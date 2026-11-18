@@ -1,12 +1,14 @@
-Of the 13 other apps, 8 are TypeScript, 2 Python, 2 Rust and 1 Go; Bate is Rust, the smallest by a factor of six, the only one that runs on macOS alone, and closest in technology to Kwant and ZeroClaw.
+Of the 16 other apps, 9 are TypeScript or JavaScript, 4 Rust, 2 Python and 1 Go; Bate is Rust, the smallest of those with public source by a factor of six, the only one that runs on macOS alone, and closest in technology to Kwant and ZeroClaw, with Tern nearest to its window and Muse nearest to its engine.
 
 # Technology inside the apps
 
-Compared 2026-11-18. This folder answers one question: what is each app built from? It does not score features; [`../components/`](../components/README.md) does that. Each per-app file has 17 rows (runtime to licence) and cites `path:line` for every claim. The tables below are the short form of those files and carry no citations of their own.
+Compared 2026-11-18. This folder answers one question: what is each app built from? It does not score features; [`../components/`](../components/README.md) does that. Files 01 to 06 have 17 rows each (runtime to licence) and cite `path:line` for every claim. File 07 covers the three apps that publish no source and names the kind of evidence behind each claim instead. The tables below are the short form of those files and carry no citations of their own.
 
 ## Apps and sizes
 
-Read from shallow clones of the default branch. Order of preference when apps disagree: pi, then omp, then the bot apps. Files are source files tracked by git (`git ls-files`, counted by extension), the same way for every app.
+Thirteen apps and Bate were read from shallow clones of the default branch. Order of preference when apps disagree: pi, then omp, then the bot apps. Files are source files tracked by git (`git ls-files`, counted by extension), the same way for every app.
+
+Tern, Grok Bot and Muse, marked † in every table, publish no source. They were read from the programs their vendors ship, without running them. That is weaker evidence than source lines: a name found in a program does not prove the program uses it, so their cells say what the program contains.
 
 | App | Repo | Commit | Source files | Largest groups | Details |
 |---|---|---|---|---|---|
@@ -23,6 +25,9 @@ Read from shallow clones of the default branch. Order of preference when apps di
 | Kwant | `alexsergivan/kwant` | `b4b040c5` | 2,872 | rs 651, mjs 265, tsx 223, ts 184 | [05](05-kwant-brigade-aionui.md) |
 | Brigade | `spinabot/brigade` | `6aa84b6b` | 1,590 | ts 1,404 | [05](05-kwant-brigade-aionui.md) |
 | AionUi | `iOfficeAI/AionUi` | `e108b6b5` | 2,347 | ts 1,052, tsx 563 | [05](05-kwant-brigade-aionui.md) |
+| Tern † | no public source | version 0.9.27 | n/a | one Rust program, 178 MB | [07](07-tern-grok-bot-muse.md) |
+| Grok Bot † | no public source | version 0.78.5 | n/a | 900 files in `app.asar`: js 644, cjs 50 | [07](07-tern-grok-bot-muse.md) |
+| Muse † | no public source | version 1.4.4 | n/a | one Rust program, 353 MB, with llama.cpp and V8 inside | [07](07-tern-grok-bot-muse.md) |
 | **Bate** | `d41sys/bate` | `78f8217` | 212 | rs 62, tsx 15, ts 15, sh 4 | [06](06-bate.md) |
 
 Three repos do not contain their own engine, so their engine rows describe only what is visible:
@@ -30,6 +35,8 @@ Three repos do not contain their own engine, so their engine rows describe only 
 - **AionUi:** the agent loop, storage, scheduling and channels are in a separate Rust binary, `aioncore`, built from another repo.
 - **OpenBot (CopilotKit):** the server, the bot computer and the supervisor ship as a published container image; their source is not in the repo.
 - **openbot (nightly-labs):** it downloads and drives vendor agent programs, so agent behaviour lives in those.
+
+Two of the † apps have no engine on the machine either: Tern runs other agents instead of its own, and no agent loop was found in Grok Bot, whose loop appears to run on its vendor's servers.
 
 ## Language, runtime and desktop shell
 
@@ -48,6 +55,9 @@ Three repos do not contain their own engine, so their engine rows describe only 
 | Kwant | Rust | Rust 2021, Tokio and Axum | Tauri 2 | React 18, Tailwind 3 |
 | Brigade | TypeScript | Node 22.12 or newer | none | pi's `pi-tui` 0.79.9 |
 | AionUi | TypeScript | Node 22 to 24; Bun for installs | Electron 37 | React 19, Arco Design, UnoCSS |
+| Tern † | Rust | native program; `tokio` is named in it; Luau scripting through `mlua` | native, no web view | own GPU-drawn interface on `wgpu` (Metal) |
+| Grok Bot † | JavaScript, with Swift and Rust helpers | Electron 42 on Chromium 148; Node version not established | Electron 42 | React (version not in the app), Base UI, StyleX |
+| Muse † | Rust, with llama.cpp (C++) compiled in | native program; the V8 engine is embedded for scripts | none (terminal program) | `ratatui` with `crossterm` |
 | **Bate** | Rust | Rust 1.92, edition 2024; threads, no async runtime in the service or engine | Tauri 2 | React 19, no component library or CSS framework |
 
 ## Processes and storage
@@ -67,6 +77,9 @@ Three repos do not contain their own engine, so their engine rows describe only 
 | Kwant | one Tokio/Axum server inside the Tauri app; one child process per turn for agent programs; SSE and WebSocket to the UI | SQLite through `sqlx` 0.8 | SQLite; memory search over embeddings plus FTS5 |
 | Brigade | one gateway; clients over WebSocket | none (files); Convex optional | pi's JSONL transcripts; `MEMORY.md` |
 | AionUi | Electron main and renderer, plus the `aioncore` child over HTTP and WebSocket | inside `aioncore`, not visible | not visible |
+| Tern † | main app, a session daemon started by launchd and a tray helper, over Unix sockets; agents as child processes over stdio | bundled SQLite, used by a data viewer; app state in plain files | kept by the agent it runs; Markdown memory for its built-in assistant; no vectors found |
+| Grok Bot † | Electron main and renderer, plus two utility processes (agent coordinator, local-tool daemon); Connect-RPC to the vendor's servers | none for app state (JSON files); `node:sqlite` only to read the Messages database | saved through the vendor's server; local file format not found; no vectors found |
+| Muse † | one program; `muse serve` hosts sessions over JSON-RPC on stdio or a Unix socket | SQLite is bundled; its use was not established | `session.jsonl` files; memory tools; no vector database found |
 | **Bate** | `appd` service as a login item; one `agentcore` child per bot over JSON lines on stdin/stdout; window over a Unix socket; other devices over HTTPS long-polling | `rusqlite` 0.37, bundled | JSONL files; Markdown memory; no vectors |
 
 ## Model calls and agent loop
@@ -86,6 +99,9 @@ Three repos do not contain their own engine, so their engine rows describe only 
 | Kwant | own `reqwest` calls and hand-written SSE | own, for API models | `claude -p`, `codex exec` and `grok`, one child process per turn |
 | Brigade | pi's `pi-ai` 0.79.9 | pi's, in-process (`pi-coding-agent` 0.79.9) | Claude Code as a child process |
 | AionUi | vendor SDKs are in the repo; use at run time not visible | none in the repo (`aioncore`) | agent programs over ACP (Claude Code, Codex, Gemini CLI and others, per its README) |
+| Tern † | none of its own | none of its own | omp over its RPC mode, by default; Claude Code, Codex and Copilot over ACP |
+| Grok Bot † | Connect-RPC to the vendor's backend; no vendor SDK; the server picks the model | none found locally; inferred to run on the vendor's servers, with the desktop supplying tools | none |
+| Muse † | own HTTP (`reqwest`) to Meta's API; local models in the embedded llama.cpp; no vendor SDK | own, in Rust | none |
 | **Bate** | own HTTP with `ureq` 3 (chat completions and Responses SSE); no vendor SDK | own, in Rust | ACP agents installed on the Mac |
 
 ## Extension protocols and sandbox
@@ -105,6 +121,9 @@ Three repos do not contain their own engine, so their engine rows describe only 
 | Kwant | own client, plus own gateway that serves its tools to agent programs | none | Docker with no network; `sandbox-exec` on macOS when switched on |
 | Brigade | own server only; no client found | none ("permanently dropped") | nothing; pattern guards only |
 | AionUi | official SDK for one built-in server; the rest in `aioncore` | the main protocol to agent programs | nothing in the repo |
+| Tern † | passes the user's MCP servers to the agents it runs | own client | nothing of its own beyond permission prompts; the app is not sandboxed |
+| Grok Bot † | client; library not identifiable | none | a shell policy with three levels; the program that would enforce it is not in the app |
+| Muse † | client, `rmcp` library | none; its own JSON-RPC session protocol instead | `sandbox-exec` on macOS, bubblewrap on Linux, own code on Windows |
 | **Bate** | own client | own client | macOS `sandbox-exec` |
 
 ## Browser, computer and voice
@@ -124,6 +143,9 @@ Three repos do not contain their own engine, so their engine rows describe only 
 | Kwant | raw CDP over WebSocket | none found | cloud speech-to-text only |
 | Brigade | `playwright-core` | none | cloud in and out; free Edge speech out |
 | AionUi | `chrome-devtools-mcp` over Electron's debugger | not visible | speech-to-text through the backend; no speech out |
+| Tern † | own browser panes on WPE WebKit, downloaded after install | `ScreenCaptureKit` and `CoreGraphics` are linked; Apple Events allowed | live voice for its built-in assistant, through omp's sign-in; no speech model found |
+| Grok Bot † | Playwright is named but not bundled | a Swift helper: `ScreenCaptureKit`, Accessibility, Vision text recognition | live voice over WebSocket to xAI; no speech model bundled |
+| Muse † | none found; web fetch and search tools only | macOS Accessibility, synthetic input events, `ScreenCaptureKit` | speech in through a remote service; no speech out found |
 | **Bate** | Chrome over CDP on a pipe, not a network port | macOS Accessibility and window capture in a helper; AppleScript | the system's Dictation in; the web view's `speechSynthesis` out |
 
 ## Channels and scheduling
@@ -143,6 +165,9 @@ Three repos do not contain their own engine, so their engine rows describe only 
 | Kwant | Telegram | own Bot API client | own; no cron crate |
 | Brigade | WhatsApp, Telegram, Discord, Slack, iMessage | Baileys, grammY, discord.js, Slack SDK | `croner` |
 | AionUi | Telegram, Lark, DingTalk, WeCom, per its README | inside `aioncore`, not visible | inside `aioncore` |
+| Tern † | none found | n/a | scheduled tasks for its built-in assistant; a launchd login agent; no cron library found |
+| Grok Bot † | Messages, Slack, Teams, Gmail, email, phone calls, seen as tool and connector names | not established; Messages is read from its local database | automations with cron and webhook triggers; where they run was not established |
+| Muse † | none | n/a | cron tools inside a session; whether jobs outlive the process was not checked |
 | **Bate** | Telegram, Discord | own Bot API and gateway clients; no bot library | own, on the `jiff` time library |
 
 ## Secrets, packaging, updates and licence
@@ -162,39 +187,28 @@ Three repos do not contain their own engine, so their engine rows describe only 
 | Kwant | AES-256-GCM vault files for site passwords; API keys in SQLite; Bitwarden optional | dmg, deb, AppImage, Windows beta, Docker, Homebrew | Tauri updater, signed | AGPL-3.0-only; a commercial licence is offered |
 | Brigade | files under `~/.brigade/`, mode 0600 | npm | `brigade update` (npm) | MIT |
 | AionUi | not visible; no keychain use found in the repo | Electron installers, web runtime, Docker, mobile app | `electron-updater` | Apache-2.0 |
+| Tern † | macOS Keychain, owner-only files as the fallback | one signed macOS app with a tray helper | own feed, hourly check, SHA-256 check | not stated in the app |
+| Grok Bot † | Electron `safeStorage` (Keychain on macOS); 1Password integration | one signed macOS Electron app | Squirrel.Mac | not stated in the app |
+| Muse † | `auth.json` and a credential store with a keychain fallback; the default was not established | one signed program | none found | proprietary |
 | **Bate** | macOS Keychain only | one macOS app | own feed, Ed25519 signature check, atomic swap | Apache-2.0 |
 
-Tests and quality tooling are row 17 of each per-app file.
-
-## Three apps read from the shipped program
-
-Tern, Grok Bot and Muse publish no source. They were read from the programs their vendors ship, which is weaker evidence than source lines: a name found in a binary does not prove the program uses it. They are kept out of the tables above and out of the counts below for that reason. All 18 rows for each are in [07](07-tern-grok-bot-muse.md).
-
-| App | Version read | Built from | Window | Model calls | Agent loop | MCP, ACP |
-|---|---|---|---|---|---|---|
-| Tern | 0.9.27 | one Rust program | own GPU-drawn UI (`wgpu` on Metal) | none of its own | none of its own: runs omp, and other agents over ACP | passes MCP servers to agents; ACP client, own code |
-| Grok Bot | 0.78.5 | Electron 42, JavaScript | Electron, React | Connect-RPC to the vendor's backend | none found locally; inferred to run on the vendor's machine | MCP client, library unknown; no ACP |
-| Muse | 1.4.4 | one Rust program with llama.cpp and V8 inside | terminal only (`ratatui`) | own HTTP (`reqwest`), no SDK | own, in Rust | MCP client (`rmcp`); no ACP |
-| **Bate** | `78f8217` | Rust, with a React window | Tauri 2 | own HTTP, no SDK | own, in Rust | own MCP client; own ACP client |
-
-- **Tern** shares the most with Bate's window: a Rust desktop app that can run other agents over ACP with its own client code, keeps secrets in the Keychain and updates with its own code. It has no engine of its own and no web view.
-- **Muse** shares the most with Bate's engine: its own loop and HTTP model calls in Rust, `sandbox-exec` on macOS, computer control through the Accessibility API, and JSONL conversation files. It also runs local models and covers Linux and Windows.
-- **Grok Bot** shares the least: Electron, with the model calls and, by inference, the agent loop on the vendor's servers.
+Tests and quality tooling are row 17 of each per-app file; a shipped program shows none.
 
 ## Where Bate sits
 
-Counted over all 14 apps, from the tables above.
+Counted over all 17 apps, from the tables above. Counts that include a † app rest on the weaker evidence described under "Apps and sizes".
 
 - **Closest relatives:** Kwant (Rust, Tauri 2, React, SQLite, own HTTP model calls, raw CDP, own Telegram client, own scheduler) and ZeroClaw (Rust, Tauri 2, bundled `rusqlite`, own HTTP model calls, own MCP client, `sandbox-exec` as one of its sandboxes). Both build their server on tokio and also run on Linux and Windows; Bate's service and engine use plain threads (tokio is present only in the window, through Tauri) and Bate runs on macOS only.
-- **Own code where others take a library:** Bate, omp, ZeroClaw and Kwant call model APIs without a vendor SDK. Bate, pi, omp, ZeroClaw and Kwant have their own MCP client. Of the apps with a desktop shell, Bate and ZeroClaw update with their own code; the rest use Sparkle, the Tauri updater or `electron-updater`.
-- **Only in Bate:** the Keychain as the only place secrets are kept, and the system's Dictation command for speech in.
-- **Not in Bate, present in several others:** a terminal UI (7: pi, omp, OpenClaw, Hermes Agent, nanobot, ZeroClaw, Brigade), vector or embedding search (4: ZeroClaw and Kwant; omp and OpenClaw as options), on-device speech models (4: omp, OpenClaw, Hermes Agent, openbot), a plugin system beyond MCP and skills, a Linux or Windows build, a mobile app (4: OpenClaw, OpenBot, openbot, AionUi).
-- **Same as most:** SQLite (12 of 14 use it somewhere; OpenBot and Brigade do not), `SKILL.md` skills (11), JSONL conversation files (pi, omp, PicoClaw, Brigade, Bate), Tauri 2 as the shell (Bate, Kwant, ZeroClaw, OpenBot, and OpenClaw on Linux).
+- **Closest of the † apps:** Tern to Bate's window (a Rust desktop app that runs other agents over ACP with its own client code, keeps secrets in the Keychain and updates with its own code, but has no engine and no web view) and Muse to Bate's engine (own loop and own HTTP model calls in Rust, `sandbox-exec` on macOS, computer control through the Accessibility API, JSONL conversation files). Grok Bot shares the least: Electron, with the model calls and, by inference, the agent loop on its vendor's servers.
+- **Own code where others take a library:** Bate, omp, ZeroClaw, Kwant and Muse call model APIs without a vendor SDK. Bate, pi, omp, ZeroClaw and Kwant have their own MCP client. Bate and Tern have their own ACP client code. Of the apps with a desktop shell, Bate, ZeroClaw and Tern update with their own code; the rest use Sparkle, the Tauri updater, `electron-updater` or Squirrel.
+- **Only in Bate:** the Keychain as the only place secrets are kept (Tern falls back to files), and the system's Dictation command for speech in.
+- **Not in Bate, present in several others:** a terminal UI (8: pi, omp, OpenClaw, Hermes Agent, nanobot, ZeroClaw, Brigade, Muse), vector or embedding search (4: ZeroClaw and Kwant; omp and OpenClaw as options), on-device speech models (4: omp, OpenClaw, Hermes Agent, openbot), models run on the device (Muse, through llama.cpp), a plugin system beyond MCP and skills, a Linux or Windows build, a mobile app (5: OpenClaw, OpenBot, openbot, AionUi, and Tern by its release notes).
+- **Same as most:** SQLite (14 of 17 use it somewhere; OpenBot and Brigade do not, and Muse bundles it without a use being established), `SKILL.md` skills (13, with Grok Bot and Muse), JSONL conversation files (pi, omp, PicoClaw, Brigade, Muse, Bate), Tauri 2 as the shell (Bate, Kwant, ZeroClaw, OpenBot, and OpenClaw on Linux).
 
 ## How this was checked
 
 1. Five readers with no shell each read two or three repos and wrote the per-app tables with `path:line` citations.
-2. Commits: all 13 confirmed with `git rev-parse` against the headings.
+2. Commits: all 13 confirmed with `git rev-parse` against the headings. The † apps have versions, not commits.
 3. Citations: a script resolved every cited path in files 01 to 05 to a file tracked in that repo with at least as many lines as the cited line number. 1,394 of 1,394 resolved, after one path that lacked its folders was corrected. A path cited without its folders was matched by its ending. The script also flagged 8 backticked strings that are not citations: five paths the apps create at run time (`data/v2.db`, `cron/jobs.json` twice, `memory/YYYY-MM-DD.md`, `runtime/agent-process-registry.json`), a container image name (`oven/bun`), a download URL, and one script the cell itself reports as missing.
 4. Content: 37 citations behind the tables above were read line by line. 36 said what the cell says; one line number was off by one and is corrected.
 5. Bate's citations were read at `78f8217`, and all 64 path and line references in file 06 resolve.
@@ -207,4 +221,4 @@ Counted over all 14 apps, from the tables above.
 - **Engines outside the repos:** `aioncore` (AionUi), the CopilotKit server image, and the vendor programs openbot drives were not read.
 - **Nothing was built or run.** Versions are the ones the manifests pin, not ones observed running.
 - **The per-app notes are in the readers' own words** ("I searched…"); they were kept as written.
-- **The three shipped-only apps.** Nothing was disassembled or run, so file 07 records what the programs contain, not what they do. REA could not finish its analysis of Grok Bot's largest file or read Muse's crate list.
+- **The three † apps.** Nothing was disassembled or run, so file 07 records what the programs contain, not what they do. REA could not finish its analysis of Grok Bot's largest file or read Muse's crate list.
