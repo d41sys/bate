@@ -166,6 +166,21 @@ Three repos do not contain their own engine, so their engine rows describe only 
 
 Tests and quality tooling are row 17 of each per-app file.
 
+## Three apps read from the shipped program
+
+Tern, Grok Bot and Muse publish no source. They were read from the programs their vendors ship, which is weaker evidence than source lines: a name found in a binary does not prove the program uses it. They are kept out of the tables above and out of the counts below for that reason. All 18 rows for each are in [07](07-tern-grok-bot-muse.md).
+
+| App | Version read | Built from | Window | Model calls | Agent loop | MCP, ACP |
+|---|---|---|---|---|---|---|
+| Tern | 0.9.27 | one Rust program | own GPU-drawn UI (`wgpu` on Metal) | none of its own | none of its own: runs omp, and other agents over ACP | passes MCP servers to agents; ACP client, own code |
+| Grok Bot | 0.78.5 | Electron 42, JavaScript | Electron, React | Connect-RPC to the vendor's backend | none found locally; inferred to run on the vendor's machine | MCP client, library unknown; no ACP |
+| Muse | 1.4.4 | one Rust program with llama.cpp and V8 inside | terminal only (`ratatui`) | own HTTP (`reqwest`), no SDK | own, in Rust | MCP client (`rmcp`); no ACP |
+| **Bate** | `78f8217` | Rust, with a React window | Tauri 2 | own HTTP, no SDK | own, in Rust | own MCP client; own ACP client |
+
+- **Tern** shares the most with Bate's window: a Rust desktop app that can run other agents over ACP with its own client code, keeps secrets in the Keychain and updates with its own code. It has no engine of its own and no web view.
+- **Muse** shares the most with Bate's engine: its own loop and HTTP model calls in Rust, `sandbox-exec` on macOS, computer control through the Accessibility API, and JSONL conversation files. It also runs local models and covers Linux and Windows.
+- **Grok Bot** shares the least: Electron, with the model calls and, by inference, the agent loop on the vendor's servers.
+
 ## Where Bate sits
 
 Counted over all 14 apps, from the tables above.
@@ -183,6 +198,7 @@ Counted over all 14 apps, from the tables above.
 3. Citations: a script resolved every cited path in files 01 to 05 to a file tracked in that repo with at least as many lines as the cited line number. 1,394 of 1,394 resolved, after one path that lacked its folders was corrected. A path cited without its folders was matched by its ending. The script also flagged 8 backticked strings that are not citations: five paths the apps create at run time (`data/v2.db`, `cron/jobs.json` twice, `memory/YYYY-MM-DD.md`, `runtime/agent-process-registry.json`), a container image name (`oven/bun`), a download URL, and one script the cell itself reports as missing.
 4. Content: 37 citations behind the tables above were read line by line. 36 said what the cell says; one line number was off by one and is corrected.
 5. Bate's citations were read at `78f8217`, and all 64 path and line references in file 06 resolve.
+6. Tern, Grok Bot and Muse: three readers inspected the shipped programs with REA and read-only system tools, without launching them. A sample of their text claims was then searched for again in the programs: 31 for Tern and Muse, 14 for Grok Bot. Two claims were corrected: `SKILL.md` appears in Tern only as a file-icon name, and vendor names do appear in Grok Bot's protocol definitions. `omp --mode rpc` is stored in Tern as separate arguments.
 
 ## Not verified
 
@@ -191,3 +207,4 @@ Counted over all 14 apps, from the tables above.
 - **Engines outside the repos:** `aioncore` (AionUi), the CopilotKit server image, and the vendor programs openbot drives were not read.
 - **Nothing was built or run.** Versions are the ones the manifests pin, not ones observed running.
 - **The per-app notes are in the readers' own words** ("I searched…"); they were kept as written.
+- **The three shipped-only apps.** Nothing was disassembled or run, so file 07 records what the programs contain, not what they do. REA could not finish its analysis of Grok Bot's largest file or read Muse's crate list.
