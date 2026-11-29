@@ -88,7 +88,7 @@ fn answered(app: &AppHandle, identifier: &str, action: &str) {
     };
     let (app, identifier) = (app.clone(), identifier.to_owned());
     std::thread::spawn(move || {
-        let sent = crate::bridge::ask(
+        let sent = native::bridge::ask(
             &proto::paths::socket(),
             &[answer, json!({"type": "list_attention"})],
         );

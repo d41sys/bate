@@ -687,6 +687,11 @@ pub fn build(rows: &[Row]) -> Vec<Item> {
     items
 }
 
+/// One more entry into the conversation, in place.
+pub fn push(items: &mut Vec<Item>, row: &Row) {
+    put(items, row);
+}
+
 /// The conversation after one more entry, as a new vector.
 pub fn add(items: &[Item], row: &Row) -> Vec<Item> {
     let mut next = items.to_vec();

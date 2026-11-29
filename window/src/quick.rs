@@ -276,7 +276,7 @@ pub fn restore(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         for _ in 0..30 {
-            let kept = crate::bridge::ask(
+            let kept = native::bridge::ask(
                 &proto::paths::socket(),
                 &[serde_json::json!({"type": "get_quick_ask"})],
             );

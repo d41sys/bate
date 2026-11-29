@@ -2009,6 +2009,7 @@ dependencies = [
 name = "native"
 version = "0.1.0"
 dependencies = [
+ "proto",
  "serde",
  "serde_json",
 ]
@@ -4461,6 +4462,7 @@ name = "window"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "native",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

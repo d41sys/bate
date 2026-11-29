@@ -3,13 +3,12 @@
 //! and a few more (open another window, start dictation, a folder or file panel, the Dock badge, a notification),
 //! keeps it on its own local files, and adds the menus and the menu-bar icon.
 
-mod bridge;
 mod files;
 mod notify;
 mod quick;
 mod service;
 
-use bridge::Bridge;
+use native::bridge::Bridge;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel};
 use service::Note;
