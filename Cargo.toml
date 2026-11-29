@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["proto", "appd", "agentcore", "window", "helper"]
+members = ["proto", "appd", "agentcore", "window", "helper", "native"]
 
 [workspace.package]
 edition = "2024"
