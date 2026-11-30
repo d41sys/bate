@@ -404,12 +404,12 @@
                             {
                               "bounds": {
                                 "h": 15.0,
-                                "w": 7.805849075317383,
-                                "x": 34.097076416015625,
+                                "w": 10.73504638671875,
+                                "x": 32.632476806640625,
                                 "y": 205.5
                               },
                               "role": "text",
-                              "text": "T"
+                              "text": "M"
                             }
                           ],
                           "role": "generic"
@@ -422,7 +422,7 @@
                             "y": 204.0
                           },
                           "role": "text",
-                          "text": "Tern"
+                          "text": "Moss"
                         },
                         {
                           "bounds": {
@@ -448,7 +448,7 @@
                       ],
                       "focusable": true,
                       "key": "bot-b4",
-                      "label": "Tern",
+                      "label": "Moss",
                       "role": "button"
                     }
                   ],

@@ -70,7 +70,7 @@ impl Data {
                 ),
                 bot(
                     "b4",
-                    "Tern",
+                    "Moss",
                     "#4a78c9",
                     Some(("p2", "Harbor")),
                     json!({"paused": true}),

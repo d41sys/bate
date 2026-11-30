@@ -99,7 +99,7 @@ fn the_bots_are_listed_by_project_with_the_state_of_each() {
     let mut w = world();
     let all = texts(&mut w.rt);
     for words in [
-        "Projects", "Orchard", "Harbor", "Bots", "Maple", "Quill", "Bram", "Tern", "Wren", "Sedge",
+        "Projects", "Orchard", "Harbor", "Bots", "Maple", "Quill", "Bram", "Moss", "Wren", "Sedge",
     ] {
         assert!(
             all.iter().any(|t| t == words),
@@ -109,8 +109,8 @@ fn the_bots_are_listed_by_project_with_the_state_of_each() {
     // The projects come before the bots in none; each bot is under its project.
     let at = |name: &str| all.iter().position(|t| t == name).expect(name);
     assert!(at("Orchard") < at("Maple") && at("Maple") < at("Quill") && at("Quill") < at("Bram"));
-    assert!(at("Bram") < at("Harbor") && at("Harbor") < at("Tern"));
-    assert!(at("Tern") < at("Bots") && at("Bots") < at("Wren") && at("Wren") < at("Sedge"));
+    assert!(at("Bram") < at("Harbor") && at("Harbor") < at("Moss"));
+    assert!(at("Moss") < at("Bots") && at("Bots") < at("Wren") && at("Wren") < at("Sedge"));
     // The states: working, needing the person, paused.
     for words in ["Working…", "Needs you", "Paused"] {
         assert!(all.iter().any(|t| t == words), "{words} in {all:?}");
