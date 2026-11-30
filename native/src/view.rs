@@ -2,8 +2,12 @@
 //! `docs/design-system.md` (`tokens`). The page it replaces is `window/ui`; each part below says
 //! which of its components it is.
 
-use crate::app::{App, BOX, COMPOSER, LOG, SEND, SHOWN_CHARS, STOP};
+use crate::activity;
+use crate::app::{App, BOX, COMPOSER, LOG, SEND, SHOWN_CHARS, STOP, Screen};
+use crate::ask;
+use crate::attention;
 use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
+use crate::conversations;
 use crate::icons::{Glyph, sign, sign_icon};
 use crate::nav::{self, RowState};
 use crate::state::Bot;
@@ -59,7 +63,7 @@ pub fn view(app: &App, cx: &Cx) -> V {
 // ---- The sidebar ----
 
 /// `.avatar`: the bot's sign on a wash of its colour.
-fn avatar(bot: &Bot, size: f32, k: &Tokens) -> V {
+pub(crate) fn avatar(bot: &Bot, size: f32, k: &Tokens) -> V {
     let tint = parse_color(&bot.color).unwrap_or(k.fg_muted);
     let mark = {
         let own = bot.avatar.chars().count();
@@ -151,7 +155,8 @@ fn name_text(name: &str, k: &Tokens) -> V {
 }
 
 fn bot_row(app: &App, k: &Tokens, bot: &Bot) -> V {
-    let current = app.state.open.as_ref().is_some_and(|o| o.bot == bot.id);
+    let current =
+        app.screen == Screen::Chat && app.state.open.as_ref().is_some_and(|o| o.bot == bot.id);
     let id = bot.id.clone();
     let mut r = side_row(k, format!("bot-{}", bot.id), &bot.name, current)
         .on_press_with(move |app: &mut App, act| {
@@ -186,20 +191,96 @@ fn bot_row(app: &App, k: &Tokens, bot: &Bot) -> V {
     r
 }
 
-/// `.sidebar h2`: a section's quiet name.
-fn heading(name: &str, k: &Tokens) -> V {
+/// `.sidebar h2`: a section's quiet name, and how many it holds when it has a count.
+fn heading(name: &str, count: Option<usize>, k: &Tokens) -> V {
+    let mut words = row().gap(SPACE_2).align(Align::Center).child(
+        text(name)
+            .role(Role::Heading)
+            .font_size(SIZE_SMALL)
+            .line_height(LEADING)
+            .weight(500)
+            .color(k.fg_muted),
+    );
+    if let Some(count) = count {
+        words = words.child(
+            text(count.to_string())
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING)
+                .color(k.fg_muted.with_alpha(0.6)),
+        );
+    }
     col()
         .pad_xy(SPACE_2, 0.0)
         .shrink(0.0)
         .child(el().h(SPACE_1).shrink(0.0))
-        .child(
-            text(name)
-                .role(Role::Heading)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING)
-                .weight(500)
-                .color(k.fg_muted),
-        )
+        .child(words)
+}
+
+/// The sidebar's first line: the page that says what needs the person, with how many.
+fn activity_row(app: &App, k: &Tokens) -> V {
+    let needs = app.needs();
+    let mut r = side_row(
+        k,
+        "activity".to_owned(),
+        "Activity",
+        app.screen == Screen::Activity,
+    )
+    .on_press(|app: &mut App| app.activity())
+    .child(sign_icon(Glyph::Inbox, k.fg_muted))
+    .child(name_text("Activity", k));
+    if needs > 0 {
+        let verb = if needs == 1 { "needs" } else { "need" };
+        r = r.child(badge(&format!("{needs} {verb} you"), k.warn_soft, k.warn));
+    }
+    r
+}
+
+/// `.talks`: the open bot's conversations, the pinned first and then the newest, a few of them.
+fn talks(app: &App, k: &Tokens) -> Option<V> {
+    let state = &app.state;
+    let open = state.open.as_ref()?;
+    if state.conversations.is_empty() {
+        return None;
+    }
+    let live = state.conversations.iter().filter(|c| !c.archived).count();
+    let mut list = col().gap(SPACE_0).shrink(0.0);
+    for c in conversations::recent(&state.conversations, 8) {
+        let current =
+            app.screen == Screen::Chat && open.conversation.as_deref() == Some(c.id.as_str());
+        let (bot, id) = (open.bot.clone(), c.id.clone());
+        let said = if c.busy {
+            "Working…".to_owned()
+        } else {
+            attention::ago(c.touched_at, app.now)
+        };
+        list = list.child(
+            side_row(
+                k,
+                format!("talk-{}", c.id),
+                conversations::label(c),
+                current,
+            )
+            .on_press_with(move |app: &mut App, act| {
+                app.open_conversation(&bot, &id);
+                act.focus(COMPOSER);
+            })
+            .child(name_text(conversations::label(c), k))
+            .child(
+                text(said)
+                    .font_size(SIZE_SMALL)
+                    .line_height(LEADING)
+                    .color(k.fg_muted)
+                    .shrink(0.0),
+            ),
+        );
+    }
+    Some(
+        col()
+            .gap(SPACE_0)
+            .shrink(0.0)
+            .child(heading("Conversations", Some(live), k))
+            .child(list),
+    )
 }
 
 fn sidebar(app: &App, k: &Tokens) -> V {
@@ -274,10 +355,12 @@ fn sidebar(app: &App, k: &Tokens) -> V {
         .scroll_y()
         .pad_xy(SPACE_2, SPACE_1)
         .gap(SPACE_3)
-        .child(heading("Projects", k))
+        .child(activity_row(app, k))
+        .child(heading("Projects", None, k))
         .child(projects)
-        .child(heading("Bots", k))
+        .child(heading("Bots", None, k))
         .child(loose)
+        .children(talks(app, k))
         .child(el().grow(1.0))
         .child(foot)
 }
@@ -299,15 +382,51 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     if let Some(error) = &app.state.error {
         s = s.child(banner(error, k));
     }
+    if app.screen == Screen::Activity {
+        return s.child(activity_header(k)).child(activity::body(app, k));
+    }
     let Some(bot) = app.bot() else {
         if app.state.open.is_some() {
             return s.child(note("Loading…", k));
         }
         return s.child(note("Choose a bot to talk to.", k));
     };
-    s.child(header(bot, k))
-        .child(conversation(app, k))
-        .child(composer(app, cx, k, bot))
+    let mut s = s.child(header(bot, k)).child(conversation(app, k));
+    // What the bot asks, and what waits, is between the conversation and the message box, in the
+    // column's width. The box keeps its place in the sheet whether there is any or not, so that the
+    // focus in it is not lost when a question comes.
+    let mut waiting = col().key("asks").shrink(0.0);
+    for q in &app.state.questions {
+        waiting = waiting.child(
+            col()
+                .shrink(0.0)
+                .pad_xy(0.0, SPACE_1)
+                .child(column(ask::card(q, None, true, k))),
+        );
+    }
+    if !app.state.queue.is_empty() {
+        waiting = waiting.child(column(ask::queue(&app.state.queue, k)));
+    }
+    s = s.child(waiting);
+    s.child(composer(app, cx, k, bot))
+}
+
+/// `main > header` of Activity: its name, at the sheet's start edge.
+fn activity_header(k: &Tokens) -> V {
+    row()
+        .key("header")
+        .h(HEAD_H)
+        .shrink(0.0)
+        .pad_xy(SPACE_5, 0.0)
+        .align(Align::Center)
+        .child(
+            text("Activity")
+                .role(Role::Heading)
+                .font_size(SIZE_HEAD)
+                .line_height(LEADING_HEAD)
+                .weight(WEIGHT_STRONG)
+                .color(k.fg),
+        )
 }
 
 /// `.note`: what is loading, or what to do, in a quiet line.
@@ -957,10 +1076,15 @@ fn line(item: &Item, k: &Tokens) -> V {
 /// first row and the one round button under them, at the end.
 fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let working = app.working();
+    let agent = bot.agent.as_ref().is_some_and(|a| !a.is_empty());
     let placeholder = if bot.paused {
         "Resume the bot to send a message".to_owned()
+    } else if working && agent {
+        "Enter queues it for when the bot is done".to_owned()
     } else if working {
-        "The bot is working. Stop it to send another message.".to_owned()
+        "Enter queues it for when the bot is done, ⌥Enter steers the turn now".to_owned()
+    } else if !app.state.questions.is_empty() {
+        "Or say what to do instead: that denies the request".to_owned()
     } else {
         format!("Message {}", bot.name)
     };
@@ -968,8 +1092,9 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .value(&app.text)
         .placeholder(&placeholder)
         .on_change(|app: &mut App, _, new| app.text = new.to_owned())
+        .on_key_with(|app: &mut App, act, ev| app.composer_key(act, ev))
         .on_submit(|app: &mut App, act| {
-            if app.submit() {
+            if app.submit(false) {
                 act.scroll_to_end(LOG);
             }
         })
@@ -993,7 +1118,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         };
         round(k, SEND, "Send", fill, Glyph::ArrowUp, ink, !ready).on_press_with(
             |app: &mut App, act| {
-                if app.submit() {
+                if app.submit(false) {
                     act.scroll_to_end(LOG);
                 }
             },

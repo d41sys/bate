@@ -33,6 +33,17 @@ pub struct Data {
     pub projects: Vec<Value>,
     /// Each bot's transcript: its rows, as the service numbers them.
     pub transcripts: HashMap<String, Vec<Value>>,
+    /// The conversations of a bot, as `list_conversations` says them. A bot that has none here has
+    /// the one its transcript is of.
+    pub talks: HashMap<String, Vec<Value>>,
+    /// The rows of a conversation that is not the one a bot's transcript is of, by its id.
+    pub older: HashMap<String, Vec<Value>>,
+    /// The questions that wait in each bot's conversation: `question` entries.
+    pub questions: HashMap<String, Vec<Value>>,
+    /// The messages that wait for each bot's turn to end: `{nonce, text}`.
+    pub queue: HashMap<String, Vec<Value>>,
+    /// Items `list_attention` says besides the ones the bots' own questions and turns make.
+    pub more_attention: Vec<Value>,
 }
 
 impl Data {
@@ -83,8 +94,102 @@ impl Data {
                 json!({"id": "p2", "name": "Harbor", "folder": "harbor", "bots": ["b4"]}),
             ],
             transcripts: HashMap::new(),
+            ..Data::default()
         };
         data.transcripts.insert("b1".into(), sample_conversation());
+        let now = crate::app::picture_now();
+        let talk = |id: &str, title: &str, at: i64, more: Value| {
+            let mut c = json!({"id": id, "bot": "b1", "createdAt": at, "touchedAt": at, "title": title,
+                "name": "", "pinned": false, "archived": false, "busy": false});
+            for (k, v) in more.as_object().into_iter().flatten() {
+                c[k] = v.clone();
+            }
+            c
+        };
+        data.talks.insert(
+            "b1".into(),
+            vec![
+                talk("c-b1", "Notes about the orchard", day_start(), json!({})),
+                talk(
+                    "c-b1-frost",
+                    "Frost on the apple blossoms",
+                    now,
+                    json!({"busy": true}),
+                ),
+                talk(
+                    "c-b1-plums",
+                    "Plum jam, three ways",
+                    now - 25 * 3_600_000,
+                    json!({}),
+                ),
+                talk(
+                    "c-b1-pears",
+                    "Pruning the pear trees",
+                    now - 3 * 86_400_000,
+                    json!({"pinned": true}),
+                ),
+                talk(
+                    "c-b1-old",
+                    "Last year's harvest",
+                    now - 90 * 86_400_000,
+                    json!({"archived": true}),
+                ),
+            ],
+        );
+        data.older.insert(
+            "c-b1-plums".into(),
+            numbered(
+                vec![
+                    json!({"type": "prompt", "nonce": "n-plum", "text": "Which plums make the best jam?"}),
+                    json!({"type": "turn_start", "nonce": "n-plum"}),
+                    json!({"type": "text", "delta": "The **late blue plums**: they hold their shape."}),
+                    json!({"type": "turn_end", "reason": "done"}),
+                ],
+                now - 25 * 3_600_000,
+            ),
+        );
+        // Quill is mid-turn, with two messages waiting behind it.
+        data.transcripts.insert(
+            "b2".into(),
+            numbered(
+                vec![
+                    json!({"type": "prompt", "nonce": "n-q1", "text": "Rename the crates in the barn folder."}),
+                    json!({"type": "turn_start", "nonce": "n-q1"}),
+                    json!({"type": "text", "delta": "I'll list the crates first, then rename each one."}),
+                ],
+                day_start(),
+            ),
+        );
+        data.queue.insert(
+            "b2".into(),
+            vec![
+                json!({"nonce": "n-q2", "text": "And then count what is left."}),
+                json!({"nonce": "n-q3", "text": "Tell me when it is done."}),
+            ],
+        );
+        // Bram asks to run a command.
+        let ask = json!({"type": "question", "question": "q-bram", "title": "Run a command",
+            "options": ["Approve", "Conversation", "Always", "Deny"], "kind": "run",
+            "target": "ls -la notes", "folder": "orchard"});
+        data.transcripts.insert(
+            "b3".into(),
+            numbered(
+                vec![
+                    json!({"type": "prompt", "nonce": "n-b1", "text": "Tidy up the notes folder."}),
+                    json!({"type": "turn_start", "nonce": "n-b1"}),
+                    json!({"type": "text", "delta": "I need to look at what is in the notes folder first."}),
+                    ask.clone(),
+                ],
+                day_start(),
+            ),
+        );
+        data.questions.insert("b3".into(), vec![ask]);
+        data.more_attention = vec![
+            json!({"bot": "b5", "conversation": "c-b5", "title": "Packing list", "atMs": now - 600_000,
+                "busy": false, "questions": [], "line": "That is everything for the trip.", "ended": "done", "error": null}),
+            json!({"bot": "b6", "conversation": "c-b6", "title": "Weekly report", "atMs": now - 7_200_000,
+                "busy": false, "questions": [], "line": "", "ended": "error", "error": "The model could not be reached."}),
+        ];
         data
     }
 
@@ -112,6 +217,15 @@ impl Data {
         }
         data
     }
+}
+
+/// `entries` as rows from `at` on: each 4 s after the one before.
+fn numbered(entries: Vec<Value>, at: i64) -> Vec<Value> {
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(n, entry)| json!({"seq": n as i64 + 1, "at": at + 4_000 * n as i64, "entry": entry}))
+        .collect()
 }
 
 /// The conversation `b1` has in the pictures: one exchange with calls, a plan, a reply of
@@ -355,12 +469,34 @@ fn conversation_of(bot: &str) -> String {
 /// Appends `entry` to `bot`'s transcript; the frame that tells a window about it.
 fn record(inner: &mut Inner, bot: &str, entry: Value) -> Value {
     inner.clock += 1_000;
+    if entry["type"] == "question" {
+        inner
+            .data
+            .questions
+            .entry(bot.to_owned())
+            .or_default()
+            .push(entry.clone());
+    }
     let rows = inner.data.transcripts.entry(bot.to_owned()).or_default();
     let seq = rows.last().map_or(0, |r| r["seq"].as_i64().unwrap_or(0)) + 1;
     let at = inner.clock;
     rows.push(json!({"seq": seq, "at": at, "entry": entry.clone()}));
     json!({"type": "transcript", "bot": bot, "conversation": conversation_of(bot),
         "seq": seq, "at": at, "entry": entry})
+}
+
+/// Whether a turn runs in `bot`'s conversation: its last turn began and has not ended.
+fn running(inner: &Inner, bot: &str) -> bool {
+    inner.data.transcripts.get(bot).is_some_and(|rows| {
+        rows.iter()
+            .rev()
+            .find_map(|r| match r["entry"]["type"].as_str() {
+                Some("turn_start") => Some(true),
+                Some("turn_end") => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false)
+    })
 }
 
 fn serve(listener: UnixListener, shared: Arc<Shared>) {
@@ -379,35 +515,35 @@ fn serve(listener: UnixListener, shared: Arc<Shared>) {
             let Ok(request) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            let reply = answer(&shared, &request);
+            let (reply, frames) = answer(&shared, &request);
             shared.write_line(&reply);
-            // A prompt makes an entry of its own, as the service writes one.
-            if request["type"] == "prompt" {
-                let bot = request["bot"].as_str().unwrap_or_default().to_owned();
-                let entry =
-                    json!({"type": "prompt", "nonce": request["nonce"], "text": request["text"]});
-                let frame = record(&mut shared.inner.lock().expect("lock"), &bot, entry);
+            for frame in frames {
                 shared.write(&frame);
             }
         }
     }
 }
 
-/// The reply to one request, and the request kept.
-fn answer(shared: &Shared, request: &Value) -> String {
+/// The reply to one request, the request kept, and the frames the service sends after the reply.
+fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
     let mut inner = shared.inner.lock().expect("lock");
     inner.requests.push(request.clone());
     shared.changed.notify_all();
     let bot_id = request["bot"].as_str().unwrap_or_default();
+    let mut frames = Vec::new();
+    let mut failure = None;
     let data = match request["type"].as_str().unwrap_or_default() {
         "hello" => json!({"protocol": 1}),
         "list_bots" => json!({"bots": inner.data.bots}),
         "list_projects" => json!({"projects": inner.data.projects}),
         "list_conversations" => {
             let at = inner.clock;
-            json!({"conversations": [{"id": conversation_of(bot_id), "bot": bot_id, "createdAt": day_start(),
-                "touchedAt": at, "title": "Notes about the orchard", "name": "", "pinned": false,
-                "archived": false, "busy": false}]})
+            let listed = inner.data.talks.get(bot_id).cloned().unwrap_or_else(|| {
+                vec![json!({"id": conversation_of(bot_id), "bot": bot_id, "createdAt": day_start(),
+                    "touchedAt": at, "title": "Notes about the orchard", "name": "", "pinned": false,
+                    "archived": false, "busy": false})]
+            });
+            json!({"conversations": listed, "current": conversation_of(bot_id)})
         }
         "open_bot" => {
             let bot = inner
@@ -420,22 +556,107 @@ fn answer(shared: &Shared, request: &Value) -> String {
             let wanted = request["conversation"].as_str();
             let here = conversation_of(bot_id);
             let none = Vec::new();
+            let current = wanted.is_none_or(|id| id == here);
             let rows = match wanted {
-                Some(id) if id != here => &none,
+                Some(id) if id != here => inner.data.older.get(id).unwrap_or(&none),
                 _ => inner.data.transcripts.get(bot_id).unwrap_or(&none),
             };
+            let (questions, queue) = if current {
+                (
+                    inner
+                        .data
+                        .questions
+                        .get(bot_id)
+                        .cloned()
+                        .unwrap_or_default(),
+                    inner.data.queue.get(bot_id).cloned().unwrap_or_default(),
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
             // The history is written straight from the transcript: a long one is not copied.
-            return format!(
-                r#"{{"id":{},"type":"response","command":"open_bot","success":true,"data":{{"bot":{bot},"conversation":{},"history":{},"more":false,"questions":[],"queue":[]}}}}"#,
+            let reply = format!(
+                r#"{{"id":{},"type":"response","command":"open_bot","success":true,"data":{{"bot":{bot},"conversation":{},"history":{},"more":false,"questions":{},"queue":{}}}}}"#,
                 request["id"],
                 json!(wanted.unwrap_or(&here)),
                 serde_json::to_string(rows).expect("rows are JSON"),
+                json!(questions),
+                json!(queue),
             );
+            return (reply, frames);
         }
         "new_conversation" => json!({"conversation": format!("{}-new", conversation_of(bot_id))}),
+        "prompt" => {
+            // A turn that runs, or messages that wait, make the message wait too.
+            let waits = running(&inner, bot_id)
+                || inner.data.queue.get(bot_id).is_some_and(|q| !q.is_empty());
+            if waits {
+                inner
+                    .data
+                    .queue
+                    .entry(bot_id.to_owned())
+                    .or_default()
+                    .push(json!({"nonce": request["nonce"], "text": request["text"]}));
+                frames.push(json!({"type": "queue_changed", "bot": bot_id,
+                    "conversation": conversation_of(bot_id)}));
+                json!({"queued": true})
+            } else {
+                // A prompt makes an entry of its own, as the service writes one.
+                let entry =
+                    json!({"type": "prompt", "nonce": request["nonce"], "text": request["text"]});
+                frames.push(record(&mut inner, bot_id, entry));
+                json!({})
+            }
+        }
+        "steer" => {
+            let entry = json!({"type": "steered", "text": request["text"]});
+            frames.push(record(&mut inner, bot_id, entry));
+            json!({})
+        }
+        "list_queue" => json!({"queue": inner.data.queue.get(bot_id).cloned().unwrap_or_default()}),
+        "remove_queued" => {
+            if let Some(queue) = inner.data.queue.get_mut(bot_id) {
+                queue.retain(|q| q["nonce"] != request["nonce"]);
+            }
+            frames.push(json!({"type": "queue_changed", "bot": bot_id,
+                "conversation": conversation_of(bot_id)}));
+            json!({})
+        }
+        "answer" => {
+            let asked = inner.data.questions.entry(bot_id.to_owned()).or_default();
+            let before = asked.len();
+            asked.retain(|q| q["question"] != request["question"]);
+            if asked.len() == before {
+                failure = Some("no such question");
+            } else {
+                frames.push(json!({"type": "question_closed", "bot": bot_id,
+                    "conversation": conversation_of(bot_id), "question": request["question"]}));
+            }
+            json!({})
+        }
+        "list_attention" => {
+            let mut items = Vec::new();
+            for bot in &inner.data.bots {
+                let id = bot["id"].as_str().unwrap_or_default();
+                let questions = inner.data.questions.get(id).cloned().unwrap_or_default();
+                let busy = bot["busy"] == true;
+                if questions.is_empty() && !busy {
+                    continue;
+                }
+                items.push(json!({"bot": id, "conversation": conversation_of(id),
+                    "title": "Notes about the orchard", "atMs": inner.clock, "busy": busy,
+                    "questions": questions, "line": "", "ended": null, "error": null}));
+            }
+            items.extend(inner.data.more_attention.iter().cloned());
+            json!({"items": items})
+        }
         _ => json!({}),
     };
-    json!({"id": request["id"], "type": "response", "command": request["type"],
-        "success": true, "data": data})
-    .to_string()
+    let reply = match failure {
+        Some(why) => json!({"id": request["id"], "type": "response", "command": request["type"],
+            "success": false, "error": why}),
+        None => json!({"id": request["id"], "type": "response", "command": request["type"],
+            "success": true, "data": data}),
+    };
+    (reply.to_string(), frames)
 }

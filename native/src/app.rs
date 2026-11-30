@@ -5,6 +5,7 @@
 //! bridge's thread has a line for it (`window::prepare` joins the two through weft's `Proxy`): a
 //! window that nothing is sent to draws no frame.
 
+use crate::attention;
 use crate::bridge::Bridge;
 use crate::chat::{self, Item, Shown};
 use crate::nav;
@@ -13,7 +14,7 @@ use crate::times::{Calendar, Fixed};
 use crate::zone::Zone;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
-use weft::Act;
+use weft::{Act, KeyEvent};
 use weft_md::Markdown;
 
 /// The key of the message box.
@@ -30,6 +31,15 @@ pub const SEND: &str = "send";
 /// The longest text of a call's arguments or output that is drawn: a bot's output is data, and a
 /// megabyte of it must not become a megabyte of laid-out text.
 pub const SHOWN_CHARS: usize = 20_000;
+
+/// What the sheet shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// The open bot's conversation.
+    Chat,
+    /// The conversations that are not idle, in groups.
+    Activity,
+}
 
 /// What one window holds.
 pub struct App {
@@ -60,6 +70,8 @@ pub struct App {
     was_loaded: bool,
     /// The conversation was shown just now: its scroller goes to its end.
     pub to_end: bool,
+    /// What the sheet shows.
+    pub screen: Screen,
 }
 
 impl App {
@@ -85,6 +97,7 @@ impl App {
             sent: 0,
             was_loaded: false,
             to_end: false,
+            screen: Screen::Chat,
         };
         if let Some(bot) = want {
             app.open(bot);
@@ -153,40 +166,110 @@ impl App {
 
     /// The person opens `bot`.
     pub fn open(&mut self, bot: &str) {
+        let shown = std::mem::replace(&mut self.screen, Screen::Chat);
+        if shown == Screen::Chat && self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
+            return;
+        }
         if self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
+            // Back from another screen to the conversation that was open: it is still read.
+            self.to_end = true;
             return;
         }
         let requests = self.state.open(bot, None);
         self.send_all(requests);
-        self.markdown.borrow_mut().clear();
-        self.runs.clear();
-        self.calls.clear();
-        self.whole.clear();
+        self.forget_view();
         self.text.clear();
         self.refold();
         self.was_loaded = false;
     }
 
-    /// The person starts a new conversation with the open bot.
-    pub fn new_conversation(&mut self) {
-        let requests = self.state.new_conversation();
+    /// The person opens `conversation` of `bot`: one of the open bot's in the sidebar, or one a
+    /// card of Activity names.
+    pub fn open_conversation(&mut self, bot: &str, conversation: &str) {
+        let shown = std::mem::replace(&mut self.screen, Screen::Chat);
+        let same = self
+            .state
+            .open
+            .as_ref()
+            .is_some_and(|o| o.bot == bot && o.conversation.as_deref() == Some(conversation));
+        if same {
+            if shown != Screen::Chat {
+                self.to_end = true;
+            }
+            return;
+        }
+        let requests = self.state.open(bot, Some(conversation));
         self.send_all(requests);
+        self.forget_view();
+        self.text.clear();
+        self.refold();
+        self.was_loaded = false;
+    }
+
+    /// The person shows what needs them.
+    pub fn activity(&mut self) {
+        self.screen = Screen::Activity;
+    }
+
+    /// How many conversations wait for the person: the sidebar's count.
+    pub fn needs(&self) -> usize {
+        self.state
+            .attention
+            .as_deref()
+            .map_or(0, attention::needs_count)
+    }
+
+    /// What the open conversation drew is no longer wanted: another is about to be shown.
+    fn forget_view(&mut self) {
         self.markdown.borrow_mut().clear();
         self.runs.clear();
         self.calls.clear();
         self.whole.clear();
     }
 
-    /// The person sends what is in the message box. True when it went; while the bot works a
-    /// message is not sent (the service would queue it, and nothing here shows a queue yet).
-    pub fn submit(&mut self) -> bool {
+    /// The person starts a new conversation with the open bot.
+    pub fn new_conversation(&mut self) {
+        self.screen = Screen::Chat;
+        let requests = self.state.new_conversation();
+        self.send_all(requests);
+        self.forget_view();
+    }
+
+    /// The person sends what is in the message box. While the bot works the service queues the
+    /// message, or, with `steer`, it goes into the turn that runs (not for an installed agent,
+    /// which cannot take it). A message while a question waits denies the question: "not this,
+    /// do that", and the bot reads it as a steer. True when it went.
+    pub fn submit(&mut self, steer: bool) -> bool {
         let text = self.text.trim().to_owned();
-        if text.is_empty() || self.working() || self.state.open.is_none() {
+        let Some(bot) = self.bot() else {
+            return false;
+        };
+        if text.is_empty() || bot.paused || self.state.open.is_none() {
             return false;
         }
-        self.sent += 1;
-        let nonce = format!("{}-{}", self.nonce_prefix, self.sent);
-        let requests = self.state.send(&text, &nonce);
+        let agent = bot.agent.as_ref().is_some_and(|a| !a.is_empty());
+        let working = self.working();
+        let instead = !self.state.questions.is_empty() && !agent;
+        let mut requests = Vec::new();
+        if instead {
+            let denied: Vec<String> = self
+                .state
+                .questions
+                .iter()
+                .filter(|q| q.options.iter().any(|o| o == "Deny"))
+                .map(|q| q.question.clone())
+                .collect();
+            for question in denied {
+                requests.extend(self.state.answer(&question, "Deny"));
+            }
+        }
+        if (steer && working && !agent) || instead {
+            requests.extend(self.state.steer(&text));
+        } else {
+            self.sent += 1;
+            let nonce = format!("{}-{}", self.nonce_prefix, self.sent);
+            requests.extend(self.state.send(&text, &nonce));
+        }
         if requests.is_empty() {
             return false;
         }
@@ -194,6 +277,81 @@ impl App {
         self.text.clear();
         self.to_end = true;
         true
+    }
+
+    /// The person answers a question of the open conversation.
+    pub fn answer(&mut self, question: &str, choice: &str) {
+        let requests = self.state.answer(question, choice);
+        self.send_all(requests);
+    }
+
+    /// The person answers a question on a card of Activity, which may be of any conversation.
+    pub fn answer_in(&mut self, bot: &str, conversation: &str, question: &str, choice: &str) {
+        let requests = self.state.answer_in(bot, conversation, question, choice);
+        self.send_all(requests);
+    }
+
+    /// The person takes a message out of the queue.
+    pub fn remove_queued(&mut self, nonce: &str) {
+        let requests = self.state.remove_queued(nonce);
+        self.send_all(requests);
+    }
+
+    /// Escape denies the question that waits (the first one, when it has a Deny), else stops a
+    /// bot that works. True when it did one of them.
+    pub fn escape(&mut self) -> bool {
+        if self.screen != Screen::Chat {
+            return false;
+        }
+        if let Some(question) = self.state.questions.first()
+            && question.options.iter().any(|o| o == "Deny")
+        {
+            let id = question.question.clone();
+            self.answer(&id, "Deny");
+            return true;
+        }
+        let working = self.working();
+        self.stop();
+        working
+    }
+
+    /// ⌘Enter allows the question that waits once: a chord, so that a stray Enter cannot approve.
+    /// True when there was one to allow.
+    pub fn approve(&mut self) -> bool {
+        if self.screen != Screen::Chat {
+            return false;
+        }
+        let Some(question) = self.state.questions.first() else {
+            return false;
+        };
+        if !question.options.iter().any(|o| o == "Approve") || question.secret.is_some() {
+            return false;
+        }
+        let id = question.question.clone();
+        self.answer(&id, "Approve");
+        true
+    }
+
+    /// A key pressed in the message box, before the box reads it: ⌘Enter allows the question that
+    /// waits (else the box's own ⌘Enter sends), ⌥Enter puts the message into the turn that runs.
+    pub fn composer_key(&mut self, act: &mut Act, ev: &KeyEvent) -> bool {
+        if ev.key != "Enter" {
+            return false;
+        }
+        let m = ev.mods;
+        if m.shift || m.ctrl {
+            return false;
+        }
+        if m.cmd && !m.alt {
+            return self.approve();
+        }
+        if m.alt && !m.cmd {
+            if self.submit(true) {
+                act.scroll_to_end(LOG);
+            }
+            return true;
+        }
+        false
     }
 
     /// The person stops the turn that runs.

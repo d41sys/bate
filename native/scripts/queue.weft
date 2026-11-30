@@ -1,0 +1,10 @@
+# A turn that runs, with two messages waiting behind it, each with its button; the message box says
+# what Enter and ⌥Enter do now. Quill is working. Light, then dark. A bot that works draws three
+# dots that never end, so the script `tick`s a time rather than `settle`s. Run it with `--scale 1`.
+size 900 640
+press bot-b2
+tick 1000
+snapshot native-queue-light
+dark on
+tick 1000
+snapshot native-queue-dark

@@ -6,12 +6,15 @@
 //! owns the [`Bridge`](crate::bridge::Bridge) sends them. Each request gets an id here, and a reply
 //! is matched to what it was asked for by that id, never by order.
 
-use crate::chat::{self, Entry, Item, Row};
+use crate::attention::{AttentionItem, changes_attention};
+use crate::chat::{self, Entry, Item, Question, Row};
 use crate::conversations::Conversation;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Deserializer, SeqAccess, Visitor};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 /// The protocol the window speaks.
 const PROTOCOL: u64 = 1;
@@ -129,6 +132,13 @@ pub struct State {
     /// The words of the last request the service refused, or of the last answer that made no sense;
     /// cleared by a new `hello` and by `open`.
     pub error: Option<String>,
+    /// The questions of the open conversation that wait for the person, oldest first.
+    pub questions: Vec<Question>,
+    /// The prompts the service holds for the open conversation until the bot is free, in the order
+    /// they go.
+    pub queue: Vec<Queued>,
+    /// The conversations that are not idle, as the service last listed them; `None` until it has.
+    pub attention: Option<Vec<AttentionItem>>,
 
     bots_came: bool,
     projects_came: bool,
@@ -141,6 +151,9 @@ pub struct State {
     opening: bool,
     /// Entries that came while it waited, of the open bot, with their conversation.
     live: Vec<(String, Row)>,
+    /// The questions the person has answered and the service has not yet closed: one answer for
+    /// each, a second would be refused.
+    answering: HashSet<String>,
 }
 
 #[derive(Debug)]
@@ -155,6 +168,14 @@ enum Asked {
     NewConversation {
         bot: String,
     },
+    Queue {
+        bot: String,
+        conversation: String,
+    },
+    Attention,
+    Answer {
+        question: String,
+    },
     /// `prompt`, `abort`: nothing to do with the reply but keep a refusal.
     Other,
 }
@@ -166,6 +187,8 @@ enum Slot {
     Projects,
     Conversations,
     Open,
+    Queue,
+    Attention,
 }
 
 impl Asked {
@@ -175,17 +198,109 @@ impl Asked {
             Asked::Projects => Some(Slot::Projects),
             Asked::Conversations { .. } => Some(Slot::Conversations),
             Asked::Open => Some(Slot::Open),
-            Asked::Hello | Asked::NewConversation { .. } | Asked::Other => None,
+            Asked::Queue { .. } => Some(Slot::Queue),
+            Asked::Attention => Some(Slot::Attention),
+            Asked::Hello | Asked::NewConversation { .. } | Asked::Answer { .. } | Asked::Other => {
+                None
+            }
         }
     }
 }
 
+/// A prompt the service holds until the bot is free.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Queued {
+    pub nonce: String,
+    pub text: String,
+}
+
+/// The reply to `open_bot`. The history is built into the conversation's items as it is read, so
+/// that a long one is never held as JSON values or as a list of entries beside its items.
 #[derive(Deserialize)]
 struct Opened {
     conversation: String,
-    history: Vec<Row>,
+    history: History,
     #[serde(default)]
     more: bool,
+    #[serde(default)]
+    questions: Vec<Question>,
+    #[serde(default)]
+    queue: Vec<Queued>,
+}
+
+/// What the entries of a history make: the items, the number of the last entry and whether the
+/// last turn in it is still running.
+struct History {
+    items: Vec<Item>,
+    last: i64,
+    running: bool,
+}
+
+impl History {
+    fn take(&mut self, row: &Row) {
+        chat::push(&mut self.items, row);
+        self.last = row.seq;
+        if let Some(running) = turn_runs(row) {
+            self.running = running;
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for History {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Rows;
+        impl<'de> Visitor<'de> for Rows {
+            type Value = History;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a list of transcript entries")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<History, A::Error> {
+                let mut history = History {
+                    items: Vec::new(),
+                    last: 0,
+                    running: false,
+                };
+                while let Some(row) = seq.next_element::<Row>()? {
+                    history.take(&row);
+                }
+                Ok(history)
+            }
+        }
+        deserializer.deserialize_seq(Rows)
+    }
+}
+
+/// What every frame says first.
+#[derive(Deserialize)]
+struct Head<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Option<std::borrow::Cow<'a, str>>,
+}
+
+/// A reply; its data is read by the command it answers, straight from the line.
+#[derive(Deserialize)]
+struct Response<'a> {
+    id: Option<u64>,
+    #[serde(default)]
+    success: Value,
+    #[serde(default)]
+    error: Value,
+    #[serde(borrow)]
+    data: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct Items {
+    #[serde(default)]
+    items: Vec<AttentionItem>,
+}
+
+#[derive(Deserialize)]
+struct Waiting {
+    #[serde(default)]
+    queue: Vec<Queued>,
 }
 
 #[derive(Deserialize)]
@@ -232,19 +347,40 @@ impl State {
             latest: HashMap::new(),
             opening: false,
             live: Vec::new(),
+            questions: Vec::new(),
+            queue: Vec::new(),
+            attention: None,
+            answering: HashSet::new(),
         }
     }
 
     /// One line from the service: updates the state and returns the request lines to send next.
     /// A line that is not JSON, or of a type this window does not know, changes nothing.
     pub fn line(&mut self, line: &str) -> Vec<String> {
+        let Ok(head) = serde_json::from_str::<Head>(line) else {
+            return Vec::new();
+        };
+        if head.kind.as_deref() == Some("response") {
+            return match serde_json::from_str::<Response>(line) {
+                Ok(response) => self.response(response),
+                Err(_) => Vec::new(),
+            };
+        }
         let Ok(frame) = serde_json::from_str::<Value>(line) else {
             return Vec::new();
         };
+        let mut requests = self.event(&frame);
+        if changes_attention(&frame) {
+            requests.push(self.ask_attention());
+        }
+        requests
+    }
+
+    /// A frame the service sends of its own accord.
+    fn event(&mut self, frame: &Value) -> Vec<String> {
         let bot = frame["bot"].as_str().map(str::to_owned);
         match frame["type"].as_str() {
-            Some("hello") => self.service_hello(&frame),
-            Some("response") => self.response(frame),
+            Some("hello") => self.service_hello(frame),
             Some("bots_changed") => vec![self.ask_bots()],
             Some("projects_changed") => vec![self.ask_bots(), self.ask_projects()],
             Some("conversations_changed") => match bot {
@@ -266,7 +402,7 @@ impl State {
             }
             Some("transcript") => {
                 let looking = self.open.as_ref().map(|open| open.bot.as_str());
-                if crate::nav::ends_unseen(&frame, looking)
+                if crate::nav::ends_unseen(frame, looking)
                     && let Some(bot) = bot
                 {
                     self.unread.insert(bot);
@@ -274,8 +410,42 @@ impl State {
                 self.transcript(frame);
                 Vec::new()
             }
+            Some("question_closed") => {
+                if self.of_open(frame)
+                    && let Some(question) = frame["question"].as_str()
+                {
+                    self.questions.retain(|q| q.question != question);
+                    self.answering.remove(question);
+                }
+                Vec::new()
+            }
+            Some("engine_stopped") => {
+                if bot.as_deref().is_some_and(|bot| self.is_open(bot)) {
+                    self.questions.clear();
+                    self.answering.clear();
+                }
+                Vec::new()
+            }
+            Some("queue_changed") => {
+                if self.of_open(frame) {
+                    self.ask_queue().into_iter().collect()
+                } else {
+                    Vec::new()
+                }
+            }
             _ => Vec::new(),
         }
+    }
+
+    /// Whether `frame` is of the open conversation: its bot, and its conversation when it names one.
+    fn of_open(&self, frame: &Value) -> bool {
+        let Some(open) = &self.open else {
+            return false;
+        };
+        frame["bot"].as_str() == Some(&open.bot)
+            && frame["conversation"]
+                .as_str()
+                .is_none_or(|of| open.conversation.as_deref().is_none_or(|here| here == of))
     }
 
     /// The person opens `bot`, at `conversation` or, with `None`, at the bot's current one.
@@ -298,6 +468,9 @@ impl State {
         // A reply to an earlier open is no longer wanted, even before this one is asked.
         self.opening = false;
         self.live.clear();
+        self.questions.clear();
+        self.queue.clear();
+        self.answering.clear();
         self.latest.remove(&Slot::Open);
         if self.connection != Connection::Connected {
             return Vec::new();
@@ -337,6 +510,61 @@ impl State {
             "new_conversation",
             fields,
         )]
+    }
+
+    /// The person answers `question` of the open conversation with `choice`, one of its options.
+    /// The card stays until the service closes the question.
+    pub fn answer(&mut self, question: &str, choice: &str) -> Vec<String> {
+        let Some(target) = self.target() else {
+            return Vec::new();
+        };
+        self.answer_to(target, question, choice)
+    }
+
+    /// `answer`, for a question of any conversation: a card of Activity names its own.
+    pub fn answer_in(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        question: &str,
+        choice: &str,
+    ) -> Vec<String> {
+        if self.connection != Connection::Connected {
+            self.error = Some("not connected to the service".to_owned());
+            return Vec::new();
+        }
+        let target = json!({"bot": bot, "conversation": conversation});
+        self.answer_to(target, question, choice)
+    }
+
+    fn answer_to(&mut self, mut fields: Value, question: &str, choice: &str) -> Vec<String> {
+        if !self.answering.insert(question.to_owned()) {
+            return Vec::new();
+        }
+        fields["question"] = json!(question);
+        fields["choice"] = json!(choice);
+        let asked = Asked::Answer {
+            question: question.to_owned(),
+        };
+        vec![self.request(asked, "answer", fields)]
+    }
+
+    /// The person puts `text` into the turn that runs.
+    pub fn steer(&mut self, text: &str) -> Vec<String> {
+        let Some(mut fields) = self.target() else {
+            return Vec::new();
+        };
+        fields["text"] = json!(text);
+        vec![self.request(Asked::Other, "steer", fields)]
+    }
+
+    /// The person takes a prompt out of the queue.
+    pub fn remove_queued(&mut self, nonce: &str) -> Vec<String> {
+        let Some(mut fields) = self.target() else {
+            return Vec::new();
+        };
+        fields["nonce"] = json!(nonce);
+        vec![self.request(Asked::Other, "remove_queued", fields)]
     }
 
     fn is_open(&self, bot: &str) -> bool {
@@ -395,6 +623,22 @@ impl State {
         self.request(asked, "list_conversations", json!({"bot": bot}))
     }
 
+    fn ask_attention(&mut self) -> String {
+        self.request(Asked::Attention, "list_attention", json!({}))
+    }
+
+    /// The open conversation's queue, once its conversation is known.
+    fn ask_queue(&mut self) -> Option<String> {
+        let open = self.open.clone()?;
+        let conversation = open.conversation?;
+        let fields = json!({"bot": open.bot, "conversation": conversation});
+        let asked = Asked::Queue {
+            bot: open.bot,
+            conversation,
+        };
+        Some(self.request(asked, "list_queue", fields))
+    }
+
     /// Reads the open conversation (again); what comes meanwhile is kept for its reply.
     fn ask_open(&mut self) -> String {
         let open = self.open.clone().expect("a conversation is open");
@@ -421,12 +665,13 @@ impl State {
         self.latest.clear();
         self.opening = false;
         self.live.clear();
+        self.answering.clear();
         self.error = None;
         vec![self.request(Asked::Hello, "hello", json!({"protocol": PROTOCOL}))]
     }
 
-    fn response(&mut self, mut frame: Value) -> Vec<String> {
-        let Some(id) = frame["id"].as_u64() else {
+    fn response(&mut self, response: Response<'_>) -> Vec<String> {
+        let Some(id) = response.id else {
             return Vec::new();
         };
         let Some(asked) = self.asked.remove(&id) else {
@@ -441,20 +686,25 @@ impl State {
         if matches!(asked, Asked::Open) {
             self.opening = false;
         }
-        if frame["success"] != true {
-            let text = frame["error"]
+        if response.success != true {
+            let text = response
+                .error
                 .as_str()
                 .unwrap_or("the service refused the request");
             self.error = Some(text.to_owned());
             self.live.clear();
+            // A refused answer leaves the question open: it may be answered again.
+            if let Asked::Answer { question } = &asked {
+                self.answering.remove(question);
+            }
             return Vec::new();
         }
-        let data = frame["data"].take();
+        let data = response.data.map_or("null", |data| data.get());
         match asked {
             Asked::Hello => {
                 self.connection = Connection::Connected;
                 (self.listed, self.bots_came, self.projects_came) = (false, false, false);
-                let mut lines = vec![self.ask_bots(), self.ask_projects()];
+                let mut lines = vec![self.ask_bots(), self.ask_projects(), self.ask_attention()];
                 if let Some(open) = self.open.clone() {
                     lines.push(self.ask_open());
                     lines.push(self.ask_conversations(&open.bot));
@@ -501,13 +751,35 @@ impl State {
                 };
                 self.open(&bot, Some(&made.conversation))
             }
+            Asked::Queue { bot, conversation } => {
+                let here = self.open.as_ref().is_some_and(|open| {
+                    open.bot == bot && open.conversation.as_deref() == Some(&conversation)
+                });
+                if here && let Some(waiting) = self.read::<Waiting>("list_queue", data) {
+                    self.queue = waiting.queue;
+                }
+                Vec::new()
+            }
+            Asked::Attention => {
+                if let Some(listed) = self.read::<Items>("list_attention", data) {
+                    self.attention = Some(listed.items);
+                }
+                Vec::new()
+            }
+            Asked::Answer { question } => {
+                // What the service says next replaces the list; until then the card is not shown.
+                for item in self.attention.iter_mut().flatten() {
+                    item.questions.retain(|q| q.question != question);
+                }
+                Vec::new()
+            }
             Asked::Other => Vec::new(),
         }
     }
 
     /// The data of a reply, or the person's error text when it is not what the command gives.
-    fn read<T: DeserializeOwned>(&mut self, command: &str, data: Value) -> Option<T> {
-        match serde_json::from_value(data) {
+    fn read<T: DeserializeOwned>(&mut self, command: &str, data: &str) -> Option<T> {
+        match serde_json::from_str(data) {
             Ok(read) => Some(read),
             Err(e) => {
                 self.error = Some(format!("the answer to {command} was not understood: {e}"));
@@ -520,22 +792,25 @@ impl State {
     fn opened(&mut self, opened: Opened) {
         let Opened {
             conversation,
-            history,
+            mut history,
             more,
+            questions,
+            queue,
         } = opened;
-        let last = history.last().map_or(0, |row| row.seq);
-        let mut rows = history;
         // What came while the reply was awaited may be in it or not.
-        let live = std::mem::take(&mut self.live);
-        rows.extend(
-            live.into_iter()
-                .filter(|(of, row)| *of == conversation && row.seq > last)
-                .map(|(_, row)| row),
-        );
-        self.items = chat::build(&rows);
+        for (of, row) in std::mem::take(&mut self.live) {
+            if of == conversation && row.seq > history.last {
+                history.take(&row);
+            }
+        }
+        self.items = history.items;
         self.revision += 1;
-        self.running = rows.iter().rev().find_map(turn_runs).unwrap_or(false);
+        self.running = history.running;
         self.more = more;
+        self.questions = questions;
+        self.answering
+            .retain(|asked| self.questions.iter().any(|q| q.question == *asked));
+        self.queue = queue;
         self.loaded = true;
         if let Some(open) = &mut self.open {
             open.conversation = Some(conversation);
@@ -543,7 +818,7 @@ impl State {
     }
 
     /// An entry of a conversation: shown if it is the open one's.
-    fn transcript(&mut self, frame: Value) {
+    fn transcript(&mut self, frame: &Value) {
         let Some(open) = &self.open else {
             return;
         };
@@ -553,7 +828,7 @@ impl State {
         let Some(of) = frame["conversation"].as_str().map(str::to_owned) else {
             return;
         };
-        let Ok(row) = serde_json::from_value::<Row>(frame) else {
+        let Ok(row) = Row::deserialize(frame) else {
             return;
         };
         if self.opening {
@@ -564,6 +839,10 @@ impl State {
         } else if open.conversation.as_deref() == Some(&of) {
             if let Some(running) = turn_runs(&row) {
                 self.running = running;
+            }
+            // History holds every question ever asked; one that comes now is open.
+            if let Entry::Question(question) = &row.entry {
+                self.questions.push(question.clone());
             }
             chat::push(&mut self.items, &row);
             self.revision += 1;
@@ -593,7 +872,10 @@ mod tests {
         assert_eq!(hello["type"], "hello");
         assert_eq!(hello["protocol"], 1);
         let asked = state.line(&ok(&hello, json!({"protocol": 1})));
-        assert_eq!(commands(&asked), ["list_bots", "list_projects"]);
+        assert_eq!(
+            commands(&asked),
+            ["list_bots", "list_projects", "list_attention"]
+        );
         state
     }
 
@@ -715,7 +997,8 @@ mod tests {
     fn a_change_of_bots_or_projects_is_read_again() {
         let mut state = connected();
         let asked = state.line(r#"{"type":"bots_changed"}"#);
-        assert_eq!(commands(&asked), ["list_bots"]);
+        // The list of what needs the person is read again with it.
+        assert_eq!(commands(&asked), ["list_bots", "list_attention"]);
         state.line(&ok(
             &request(&asked[0]),
             json!({"bots": [{"id": "b1", "name": "New"}]}),
@@ -841,14 +1124,12 @@ mod tests {
         state.line(&row("c2", 4, json!({"type": "turn_start", "nonce": "x"})));
         assert_eq!(texts(&state), ["user: hi"]);
         assert!(!state.running);
-        // Nor does a change of another bot's conversations ask for a list.
-        assert!(
-            state
-                .line(r#"{"type":"conversations_changed","bot":"b2"}"#)
-                .is_empty()
-        );
+        // Nor does a change of another bot's conversations ask for a list of them (only for what
+        // needs the person, which is of every bot).
+        let asked = state.line(r#"{"type":"conversations_changed","bot":"b2"}"#);
+        assert_eq!(commands(&asked), ["list_attention"]);
         let asked = state.line(r#"{"type":"conversations_changed","bot":"b1"}"#);
-        assert_eq!(commands(&asked), ["list_conversations"]);
+        assert_eq!(commands(&asked), ["list_conversations", "list_attention"]);
     }
 
     #[test]
@@ -989,6 +1270,7 @@ mod tests {
             [
                 "list_bots",
                 "list_projects",
+                "list_attention",
                 "open_bot",
                 "list_conversations"
             ]
@@ -1046,6 +1328,7 @@ mod tests {
             [
                 "list_bots",
                 "list_projects",
+                "list_attention",
                 "open_bot",
                 "list_conversations"
             ]
@@ -1164,5 +1447,144 @@ mod tests {
         assert!(state.unread.contains("b2"));
         state.open("b2", None);
         assert!(state.unread.is_empty());
+    }
+
+    fn asking(id: &str) -> Value {
+        json!({"type": "question", "question": id, "title": "Run a command", "options": ["Approve", "Always", "Deny"],
+            "kind": "run", "target": "ls notes"})
+    }
+
+    /// Connected, with `b1` open at `c1` and the question `q1` waiting, as `open_bot` says.
+    fn asked_one() -> State {
+        let mut state = connected();
+        let sent = state.open("b1", Some("c1"));
+        let mut data = history("c1", vec![]);
+        data["questions"] = json!([asking("q1")]);
+        data["queue"] = json!([{"nonce": "n9", "text": "later"}]);
+        state.line(&ok(&find(&sent, "open_bot"), data));
+        state
+    }
+
+    #[test]
+    fn the_questions_and_the_queue_come_with_the_conversation() {
+        let state = asked_one();
+        assert_eq!(state.questions.len(), 1);
+        assert_eq!(state.questions[0].question, "q1");
+        assert_eq!(state.questions[0].target.as_deref(), Some("ls notes"));
+        assert_eq!(state.questions[0].options, ["Approve", "Always", "Deny"]);
+        assert_eq!(
+            state.queue,
+            [Queued {
+                nonce: "n9".into(),
+                text: "later".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_question_that_comes_waits_until_the_service_closes_it() {
+        let mut state = asked_one();
+        state.line(&row("c1", 2, asking("q2")));
+        assert_eq!(state.questions.len(), 2);
+        // Another conversation's question is not this one's.
+        state.line(&row("c2", 3, asking("q3")));
+        assert_eq!(state.questions.len(), 2);
+        state.line(r#"{"type":"question_closed","bot":"b1","conversation":"c1","question":"q1"}"#);
+        assert_eq!(state.questions.len(), 1);
+        assert_eq!(state.questions[0].question, "q2");
+        state.line(r#"{"type":"question_closed","bot":"b2","conversation":"c1","question":"q2"}"#);
+        assert_eq!(
+            state.questions.len(),
+            1,
+            "another bot's close is not this one's"
+        );
+        state.line(r#"{"type":"engine_stopped","bot":"b1"}"#);
+        assert!(state.questions.is_empty());
+    }
+
+    #[test]
+    fn an_answer_names_the_question_and_the_choice_and_is_given_once() {
+        let mut state = asked_one();
+        let sent = state.answer("q1", "Approve");
+        let answer = find(&sent, "answer");
+        assert_eq!(
+            (
+                answer["bot"].clone(),
+                answer["conversation"].clone(),
+                answer["question"].clone(),
+                answer["choice"].clone()
+            ),
+            (json!("b1"), json!("c1"), json!("q1"), json!("Approve"))
+        );
+        assert!(
+            state.answer("q1", "Deny").is_empty(),
+            "a second answer to it would be refused"
+        );
+        // The card stays until the service says the question is closed.
+        assert_eq!(state.questions.len(), 1);
+        // A refusal leaves it open, to be answered again, and says why.
+        state.line(&refused(&answer, "no such question"));
+        assert_eq!(state.error.as_deref(), Some("no such question"));
+        assert_eq!(commands(&state.answer("q1", "Deny")), ["answer"]);
+    }
+
+    #[test]
+    fn a_message_put_into_the_turn_names_the_conversation() {
+        let mut state = asked_one();
+        let steer = find(&state.steer("do this instead"), "steer");
+        assert_eq!(
+            (
+                steer["bot"].clone(),
+                steer["conversation"].clone(),
+                steer["text"].clone()
+            ),
+            (json!("b1"), json!("c1"), json!("do this instead"))
+        );
+        let removed = find(&state.remove_queued("n9"), "remove_queued");
+        assert_eq!(
+            (removed["conversation"].clone(), removed["nonce"].clone()),
+            (json!("c1"), json!("n9"))
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_queue_is_read_again_and_only_for_the_open_conversation() {
+        let mut state = asked_one();
+        assert!(
+            state
+                .line(r#"{"type":"queue_changed","bot":"b2","conversation":"c1"}"#)
+                .is_empty()
+        );
+        assert!(
+            state
+                .line(r#"{"type":"queue_changed","bot":"b1","conversation":"c7"}"#)
+                .is_empty()
+        );
+        let asked = state.line(r#"{"type":"queue_changed","bot":"b1","conversation":"c1"}"#);
+        let list = find(&asked, "list_queue");
+        assert_eq!(list["conversation"], "c1");
+        state.line(&ok(&list, json!({"queue": []})));
+        assert!(state.queue.is_empty());
+    }
+
+    #[test]
+    fn what_needs_the_person_is_read_when_a_question_or_a_turn_may_have_moved() {
+        let mut state = connected();
+        let asked = state.line(&row("c1", 5, json!({"type": "turn_end", "reason": "done"})));
+        let list = find(&asked, "list_attention");
+        state.line(&ok(
+            &list,
+            json!({"items": [{"bot": "b1", "conversation": "c1", "title": "T", "atMs": 5, "busy": false,
+                "questions": [asking("q1")], "line": "", "ended": null, "error": null}]}),
+        ));
+        let items = state.attention.as_ref().expect("listed");
+        assert_eq!(items.len(), 1);
+        assert_eq!(crate::attention::needs_count(items), 1);
+        assert!(
+            state
+                .line(&row("c1", 6, json!({"type": "text", "delta": "x"})))
+                .is_empty(),
+            "a word of a reply moves nothing"
+        );
     }
 }

@@ -35,7 +35,10 @@ fn world_from(drawn: bool) -> World {
         rt.frame();
     }
     settle(&mut rt, |a| {
-        a.connected() && !a.state.bots.is_empty() && !a.state.projects.is_empty()
+        a.connected()
+            && !a.state.bots.is_empty()
+            && !a.state.projects.is_empty()
+            && a.state.attention.is_some()
     });
     World { rt, service }
 }
@@ -746,4 +749,290 @@ fn the_tray_under_a_reply_shows_while_the_pointer_is_over_it_and_copies_it() {
         0,
         "and goes when the pointer does"
     );
+}
+
+// ---- Approvals, questions, the queue, conversations and Activity ----
+
+/// The requests of `command` the service has had, in order, for what is in them.
+fn answers(service: &Fixture) -> Vec<(String, String, String, String)> {
+    requests_of(service, "answer")
+        .iter()
+        .map(|r| {
+            let field = |k: &str| r[k].as_str().unwrap_or_default().to_owned();
+            (
+                field("bot"),
+                field("conversation"),
+                field("question"),
+                field("choice"),
+            )
+        })
+        .collect()
+}
+
+fn asks_nothing(a: &App) -> bool {
+    a.state.questions.is_empty()
+}
+
+#[test]
+fn a_question_that_waits_is_a_card_with_the_choices_and_a_press_sends_the_answer() {
+    let mut w = opened("b3");
+    // What the bot asks, all of it, and the choices the service offered, Deny apart at the end.
+    for words in [
+        "Run a command",
+        "ls -la notes",
+        "Allow once",
+        "Allow in this conversation",
+        "Deny",
+    ] {
+        assert!(shows(&mut w.rt, words), "the card says `{words}`");
+    }
+    assert!(
+        w.rt.rect_of("answer-q-bram-Always").is_some(),
+        "Always allow has its button"
+    );
+    assert!(w.rt.press_key("answer-q-bram-Approve"));
+    // A second press while the first is on its way sends nothing.
+    w.rt.press_key("answer-q-bram-Approve");
+    w.rt.press_key("answer-q-bram-Deny");
+    w.service.wait_request(|r| r["type"] == "answer");
+    assert_eq!(
+        answers(&w.service),
+        [(
+            "b3".into(),
+            "c-b3".into(),
+            "q-bram".into(),
+            "Approve".into()
+        )]
+    );
+    // The card goes when the service says the question is closed, not before.
+    settle(&mut w.rt, asks_nothing);
+    w.rt.finish_rows();
+    assert!(w.rt.rect_of("question-q-bram").is_none());
+}
+
+#[test]
+fn deny_and_always_allow_send_their_own_choice() {
+    let mut w = opened("b3");
+    assert!(w.rt.press_key("answer-q-bram-Deny"));
+    w.service.wait_request(|r| r["type"] == "answer");
+    assert_eq!(answers(&w.service)[0].3, "Deny");
+    let mut w = opened("b3");
+    assert!(w.rt.press_key("answer-q-bram-Always"));
+    w.service.wait_request(|r| r["type"] == "answer");
+    assert_eq!(answers(&w.service)[0].3, "Always");
+}
+
+#[test]
+fn a_question_that_comes_while_the_conversation_is_open_is_answered_with_the_keys() {
+    let mut w = opened("b1");
+    assert!(w.rt.rect_of("question-q-live").is_none());
+    let ask = |id: &str| {
+        json!({"type": "question", "question": id, "title": "Run a command",
+            "options": ["Approve", "Deny"], "kind": "run", "target": "date"})
+    };
+    w.service.say("b1", ask("q-live"));
+    settle(&mut w.rt, |a| !a.state.questions.is_empty());
+    w.rt.finish_rows();
+    assert!(w.rt.rect_of("question-q-live").is_some());
+    assert_eq!(
+        placeholder(&mut w.rt),
+        "Or say what to do instead: that denies the request"
+    );
+    // ⌘Enter allows it once; the stray Enter of the message box does not.
+    assert!(w.rt.key_down(&KeyEvent::new("Enter").cmd()));
+    let first = w.service.wait_request(|r| r["type"] == "answer");
+    assert_eq!(
+        (first["question"].as_str(), first["choice"].as_str()),
+        (Some("q-live"), Some("Approve"))
+    );
+    settle(&mut w.rt, asks_nothing);
+    // Escape denies the next one instead of stopping the bot.
+    w.service.say("b1", ask("q-live-2"));
+    settle(&mut w.rt, |a| !a.state.questions.is_empty());
+    assert!(w.rt.key_down(&KeyEvent::new("Escape")));
+    w.service
+        .wait_request(|r| r["type"] == "answer" && r["question"] == "q-live-2");
+    assert_eq!(answers(&w.service)[1].3, "Deny");
+    assert!(requests_of(&w.service, "abort").is_empty());
+}
+
+#[test]
+fn a_message_written_while_a_question_waits_denies_it_and_steers() {
+    let mut w = opened("b3");
+    assert!(w.rt.type_text("Use cat instead."));
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    w.service.wait_request(|r| r["type"] == "steer");
+    let order: Vec<String> = w
+        .service
+        .requests()
+        .iter()
+        .filter(|r| r["type"] == "answer" || r["type"] == "steer")
+        .map(|r| r["type"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(order, ["answer", "steer"], "the question is denied first");
+    assert_eq!(answers(&w.service)[0].3, "Deny");
+    let steer = &requests_of(&w.service, "steer")[0];
+    assert_eq!(
+        (steer["bot"].as_str(), steer["text"].as_str()),
+        (Some("b3"), Some("Use cat instead."))
+    );
+    assert!(requests_of(&w.service, "prompt").is_empty());
+}
+
+#[test]
+fn enter_queues_while_a_turn_runs_and_option_enter_steers() {
+    let mut w = opened("b2");
+    assert_eq!(
+        placeholder(&mut w.rt),
+        "Enter queues it for when the bot is done, ⌥Enter steers the turn now"
+    );
+    // The two that wait are shown, each with a button to take it out.
+    assert!(shows(&mut w.rt, "And then count what is left."));
+    assert!(w.rt.rect_of("unqueue-n-q2").is_some());
+    // Enter: a prompt, which the service queues.
+    w.rt.type_text("Then rake the leaves.");
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    let queued = w.service.wait_request(|r| r["type"] == "prompt");
+    assert_eq!(queued["text"], "Then rake the leaves.");
+    assert!(requests_of(&w.service, "steer").is_empty());
+    settle(&mut w.rt, |a| a.state.queue.len() == 3);
+    w.rt.finish_rows();
+    assert!(
+        shows(&mut w.rt, "Then rake the leaves."),
+        "it waits in the queue"
+    );
+    // Option+Enter: into the turn that runs.
+    w.rt.type_text("Do the barn first.");
+    assert!(w.rt.key_down(&KeyEvent::new("Enter").alt()));
+    let steered = w.service.wait_request(|r| r["type"] == "steer");
+    assert_eq!(
+        (
+            steered["bot"].as_str(),
+            steered["conversation"].as_str(),
+            steered["text"].as_str()
+        ),
+        (Some("b2"), Some("c-b2"), Some("Do the barn first."))
+    );
+    assert_eq!(
+        requests_of(&w.service, "prompt").len(),
+        1,
+        "it was not queued too"
+    );
+    assert_eq!(w.rt.state().text, "");
+}
+
+#[test]
+fn option_enter_on_a_bot_that_does_not_work_is_a_plain_message() {
+    let mut w = opened("b1");
+    w.rt.type_text("Water the pears.");
+    assert!(w.rt.key_down(&KeyEvent::new("Enter").alt()));
+    w.service.wait_request(|r| r["type"] == "prompt");
+    assert!(requests_of(&w.service, "steer").is_empty());
+}
+
+#[test]
+fn a_message_that_waits_can_be_taken_out_of_the_queue() {
+    let mut w = opened("b2");
+    assert!(w.rt.press_key("unqueue-n-q2"));
+    let removed = w.service.wait_request(|r| r["type"] == "remove_queued");
+    assert_eq!(
+        (
+            removed["bot"].as_str(),
+            removed["conversation"].as_str(),
+            removed["nonce"].as_str()
+        ),
+        (Some("b2"), Some("c-b2"), Some("n-q2"))
+    );
+    settle(&mut w.rt, |a| a.state.queue.len() == 1);
+    w.rt.finish_rows();
+    assert!(!shows(&mut w.rt, "And then count what is left."));
+    assert!(shows(&mut w.rt, "Tell me when it is done."));
+}
+
+#[test]
+fn the_sidebar_lists_the_open_bots_conversations_and_one_is_opened_by_a_press() {
+    let mut w = opened("b1");
+    let all = texts(&mut w.rt);
+    let at = |words: &str| {
+        all.iter()
+            .position(|t| t == words)
+            .unwrap_or_else(|| panic!("no `{words}`"))
+    };
+    // The count is of the ones that are not archived; the pinned one is first, then the newest.
+    assert!(all.iter().any(|t| t == "Conversations"));
+    assert!(all.iter().any(|t| t == "4"));
+    assert!(at("Pruning the pear trees") < at("Frost on the apple blossoms"));
+    assert!(at("Frost on the apple blossoms") < at("Notes about the orchard"));
+    assert!(at("Notes about the orchard") < at("Plum jam, three ways"));
+    assert!(
+        !all.iter().any(|t| t == "Last year's harvest"),
+        "archived ones are not listed"
+    );
+    assert!(
+        all.iter().any(|t| t == "Working…"),
+        "a conversation that works says so"
+    );
+    assert!(all.iter().any(|t| t == "3 days ago"));
+    // A press opens it: the service is asked for that conversation, and its history is shown.
+    assert!(w.rt.press_key("talk-c-b1-plums"));
+    let asked = w
+        .service
+        .wait_request(|r| r["type"] == "open_bot" && r["conversation"] == "c-b1-plums");
+    assert_eq!(asked["bot"], "b1");
+    settle(&mut w.rt, |a| {
+        a.state.loaded
+            && a.state
+                .open
+                .as_ref()
+                .is_some_and(|o| o.conversation.as_deref() == Some("c-b1-plums"))
+    });
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "they hold their shape"));
+    assert!(
+        !shows(&mut w.rt, "Started the plum note"),
+        "the other conversation is gone"
+    );
+}
+
+#[test]
+fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
+    let mut w = world();
+    assert!(shows(&mut w.rt, "Activity"));
+    assert!(shows(&mut w.rt, "1 needs you"));
+    assert!(w.rt.press_key("activity"));
+    w.rt.finish_rows();
+    for words in [
+        "Needs you",
+        "Working",
+        "Done since you last looked",
+        "Failed",
+        "Bram",
+        "Run a command",
+        "Packing list",
+        "That is everything for the trip.",
+        "The model could not be reached.",
+    ] {
+        assert!(shows(&mut w.rt, words), "Activity says `{words}`");
+    }
+    // The question is answered where it stands, for its own bot and conversation.
+    assert!(w.rt.press_key("answer-q-bram-Deny"));
+    let sent = w.service.wait_request(|r| r["type"] == "answer");
+    assert_eq!(
+        (
+            sent["bot"].as_str(),
+            sent["conversation"].as_str(),
+            sent["question"].as_str(),
+            sent["choice"].as_str()
+        ),
+        (Some("b3"), Some("c-b3"), Some("q-bram"), Some("Deny"))
+    );
+    settle(&mut w.rt, |a| a.needs() == 0);
+    w.rt.finish_rows();
+    assert!(!shows(&mut w.rt, "1 needs you"));
+    // A card opens its conversation: Quill's, which is working.
+    assert!(w.rt.press_key("open-c-b2"));
+    settle(&mut w.rt, |a| {
+        a.screen == native::app::Screen::Chat
+            && a.state.open.as_ref().is_some_and(|o| o.bot == "b2")
+    });
 }
