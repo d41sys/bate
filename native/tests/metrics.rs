@@ -566,3 +566,75 @@ fn a_question_is_as_big_as_the_stylesheets_card_and_its_buttons() {
         "the gap between buttons",
     );
 }
+
+/// Presses `key` and settles, then takes the rows in.
+fn press(w: &mut World, key: &str) {
+    assert!(w.rt.press_key(key), "{key} is there");
+    w.rt.finish_rows();
+}
+
+#[test]
+fn the_buttons_of_a_tray_and_the_chips_have_the_sizes_of_the_stylesheet() {
+    let mut w = page_sized(PAGE);
+    let small = px(&rule(".item .actions button, .code .tools button", "width"));
+    assert_eq!(small, native::tokens::CONTROL_H_SMALL);
+    let keys = w.rt.tree().to_string();
+    let copy = keys
+        .split("\"key\":\"copy-")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("a Copy button");
+    let at = by_key(&mut w.rt, &format!("copy-{copy}"));
+    close(at.w, small, "the tray button's width");
+    close(
+        at.h,
+        px(&rule(
+            ".item .actions button, .code .tools button",
+            "min-height",
+        )),
+        "the tray button's height",
+    );
+    // The chip of the header is a small button; the one in the box is as tall as the buttons beside it.
+    let head = by_key(&mut w.rt, "conversation-chip");
+    close(
+        head.h,
+        native::tokens::CONTROL_H_SMALL,
+        "the chip of the header",
+    );
+    assert!(head.w <= px(&rule(".chip", "max-width")) + 0.5);
+    let model = by_key(&mut w.rt, "model-chip");
+    close(
+        model.h,
+        px(&rule(".composer .chip", "min-height")),
+        "the chip of the box",
+    );
+    assert!(model.w <= px(&rule(".chip", "max-width")) + 0.5);
+}
+
+#[test]
+fn a_list_is_as_wide_and_its_rows_as_tall_as_the_stylesheet_says() {
+    let mut w = page_sized(PAGE);
+    press(&mut w, "model-chip");
+    let list = by_key(&mut w.rt, "model-popover");
+    close(list.w, px(&rule(".popover", "width")), "the popover");
+    press(&mut w, "model-chip");
+    press(&mut w, "conversation-chip");
+    let list = by_key(&mut w.rt, "conversations-popover");
+    close(list.w, px(&rule(".popover", "width")), "the popover");
+    // A row is the control and the room the stylesheet adds to it, the foot's rows the control.
+    let control = words(&rule(".popover li > .row", "min-height"));
+    assert_eq!(control.len(), 1);
+    assert!(control[0].contains("--control-h") && control[0].contains("--space-2"));
+    let row = by_key(&mut w.rt, "talk-pick-c-b1-plums");
+    assert!(
+        row.h >= native::tokens::CONTROL_H + native::tokens::SPACE_2 - 0.5,
+        "a row of the list is {} tall",
+        row.h
+    );
+    let foot = by_key(&mut w.rt, "foot-export");
+    close(
+        foot.h,
+        px(&rule(".popover .foot .row", "min-height")),
+        "a row of the foot",
+    );
+}

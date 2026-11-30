@@ -6,6 +6,7 @@
 //! owns the [`Bridge`](crate::bridge::Bridge) sends them. Each request gets an id here, and a reply
 //! is matched to what it was asked for by that id, never by order.
 
+use crate::attach::Transfer;
 use crate::attention::{AttentionItem, changes_attention};
 use crate::chat::{self, Entry, Item, Question, Row};
 use crate::conversations::Conversation;
@@ -13,7 +14,7 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
 /// The protocol the window speaks.
@@ -139,6 +140,19 @@ pub struct State {
     pub queue: Vec<Queued>,
     /// The conversations that are not idle, as the service last listed them; `None` until it has.
     pub attention: Option<Vec<AttentionItem>>,
+    /// The models the service offers; empty until it has said, or when it offers none.
+    pub models: Vec<String>,
+    /// Why the list of models could not be read; cleared when it can.
+    pub models_error: Option<String>,
+    /// Where the last export of the open conversation went.
+    pub saved: Option<String>,
+    /// The open conversation was compacted just now, and nothing has been sent since.
+    pub compacted: bool,
+    /// Words for the message box that a reply to a request asks for: a message that could not be
+    /// sent again, or the one a fork was made from. The window takes them once.
+    pub compose: Option<Composed>,
+    /// The files the person attached for the next message, in the order they were added.
+    pub files: Vec<Attachment>,
 
     bots_came: bool,
     projects_came: bool,
@@ -154,6 +168,12 @@ pub struct State {
     /// The questions the person has answered and the service has not yet closed: one answer for
     /// each, a second would be refused.
     answering: HashSet<String>,
+    /// The models were asked for once: the service says when they change.
+    models_asked: bool,
+    /// Files read and waiting for their turn to go, and the one that goes: one at a time, as the
+    /// service takes only a few at once from a window.
+    transfers: VecDeque<Transfer>,
+    next_file: u64,
 }
 
 #[derive(Debug)]
@@ -176,6 +196,32 @@ enum Asked {
     Answer {
         question: String,
     },
+    /// `rewind`: the conversation goes back to a message, and `follow` is what is done when it has.
+    Rewind {
+        follow: Follow,
+    },
+    /// A message sent after a rewind. `edit`: the words are still in the message box, and are
+    /// emptied from it once the service has them; otherwise (Retry) they went with the rewind, and
+    /// go back into the box if the service refuses them.
+    Prompt {
+        text: String,
+        edit: bool,
+    },
+    /// `rewind` with `fork`: the conversation made is opened, with `text` in the box.
+    Fork {
+        bot: String,
+        text: String,
+    },
+    Compact,
+    Export {
+        bot: String,
+        conversation: String,
+    },
+    Models,
+    /// A part of the file the window calls `id`.
+    Attach {
+        id: u64,
+    },
     /// `prompt`, `abort`: nothing to do with the reply but keep a refusal.
     Other,
 }
@@ -189,6 +235,7 @@ enum Slot {
     Open,
     Queue,
     Attention,
+    Models,
 }
 
 impl Asked {
@@ -200,11 +247,59 @@ impl Asked {
             Asked::Open => Some(Slot::Open),
             Asked::Queue { .. } => Some(Slot::Queue),
             Asked::Attention => Some(Slot::Attention),
-            Asked::Hello | Asked::NewConversation { .. } | Asked::Answer { .. } | Asked::Other => {
-                None
-            }
+            Asked::Models => Some(Slot::Models),
+            Asked::Hello
+            | Asked::NewConversation { .. }
+            | Asked::Answer { .. }
+            | Asked::Rewind { .. }
+            | Asked::Prompt { .. }
+            | Asked::Fork { .. }
+            | Asked::Compact
+            | Asked::Export { .. }
+            | Asked::Attach { .. }
+            | Asked::Other => None,
         }
     }
+}
+
+impl Asked {
+    /// A change of the conversation that no other is made while it is unanswered (the page's
+    /// `once`): going back, forking, compacting.
+    fn changes(&self) -> bool {
+        matches!(
+            self,
+            Asked::Rewind { .. } | Asked::Prompt { .. } | Asked::Fork { .. } | Asked::Compact
+        )
+    }
+}
+
+/// What is sent when a `rewind` has gone through: the message that goes in its place.
+#[derive(Debug)]
+struct Follow {
+    /// `prompt`, or `steer` to put the words into the turn that runs.
+    command: &'static str,
+    fields: Value,
+    text: String,
+    edit: bool,
+}
+
+/// What goes back into the message box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Composed {
+    pub text: String,
+    /// The nonce of the message being edited: sending replaces it and what followed.
+    pub editing: Option<String>,
+}
+
+/// A file the person attached: it is sent to the service, which says where it put it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: u64,
+    pub name: String,
+    /// Where the service put it; `None` while it goes.
+    pub path: Option<String>,
+    /// Why it did not go.
+    pub error: Option<String>,
 }
 
 /// A prompt the service holds until the bot is free.
@@ -318,6 +413,32 @@ struct Made {
     conversation: String,
 }
 
+#[derive(Deserialize)]
+struct Saved {
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct ModelList {
+    #[serde(default)]
+    models: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Stored {
+    upload: Option<String>,
+    path: Option<String>,
+}
+
+/// What the person changes in a conversation.
+#[derive(Debug, Clone, Copy)]
+pub enum Change<'a> {
+    Pinned(bool),
+    Archived(bool),
+    /// An empty name takes it away: the title shows again.
+    Name(&'a str),
+}
+
 impl Default for State {
     fn default() -> Self {
         State::new()
@@ -350,6 +471,15 @@ impl State {
             questions: Vec::new(),
             queue: Vec::new(),
             attention: None,
+            models: Vec::new(),
+            models_error: None,
+            saved: None,
+            compacted: false,
+            compose: None,
+            files: Vec::new(),
+            transfers: VecDeque::new(),
+            next_file: 0,
+            models_asked: false,
             answering: HashSet::new(),
         }
     }
@@ -433,6 +563,13 @@ impl State {
                     Vec::new()
                 }
             }
+            Some("chatgpt_changed") => {
+                if self.models_asked {
+                    vec![self.ask_models_line()]
+                } else {
+                    Vec::new()
+                }
+            }
             _ => Vec::new(),
         }
     }
@@ -453,6 +590,9 @@ impl State {
     pub fn open(&mut self, bot: &str, conversation: Option<&str>) -> Vec<String> {
         if !self.is_open(bot) {
             self.conversations.clear();
+            // Files are for the bot they were attached for.
+            self.files.clear();
+            self.transfers.clear();
         }
         self.unread.remove(bot);
         self.open = Some(Open {
@@ -465,6 +605,8 @@ impl State {
         self.more = false;
         self.loaded = false;
         self.error = None;
+        self.saved = None;
+        self.compacted = false;
         // A reply to an earlier open is no longer wanted, even before this one is asked.
         self.opening = false;
         self.live.clear();
@@ -537,16 +679,52 @@ impl State {
         self.answer_to(target, question, choice)
     }
 
-    fn answer_to(&mut self, mut fields: Value, question: &str, choice: &str) -> Vec<String> {
+    fn answer_to(&mut self, fields: Value, question: &str, choice: &str) -> Vec<String> {
+        self.reply_to(fields, question, "answer", "choice", choice)
+    }
+
+    /// The person gives the secret a card asks for: it goes in `answer_secret` and nowhere else, and
+    /// the service keeps it in the Keychain.
+    pub fn answer_secret(&mut self, question: &str, value: &str) -> Vec<String> {
+        let Some(target) = self.target() else {
+            return Vec::new();
+        };
+        self.reply_to(target, question, "answer_secret", "value", value)
+    }
+
+    /// `answer_secret`, for a card of Activity.
+    pub fn answer_secret_in(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        question: &str,
+        value: &str,
+    ) -> Vec<String> {
+        if self.connection != Connection::Connected {
+            self.error = Some("not connected to the service".to_owned());
+            return Vec::new();
+        }
+        let target = json!({"bot": bot, "conversation": conversation});
+        self.reply_to(target, question, "answer_secret", "value", value)
+    }
+
+    fn reply_to(
+        &mut self,
+        mut fields: Value,
+        question: &str,
+        command: &str,
+        key: &str,
+        value: &str,
+    ) -> Vec<String> {
         if !self.answering.insert(question.to_owned()) {
             return Vec::new();
         }
         fields["question"] = json!(question);
-        fields["choice"] = json!(choice);
+        fields[key] = json!(value);
         let asked = Asked::Answer {
             question: question.to_owned(),
         };
-        vec![self.request(asked, "answer", fields)]
+        vec![self.request(asked, command, fields)]
     }
 
     /// The person puts `text` into the turn that runs.
@@ -565,6 +743,197 @@ impl State {
         };
         fields["nonce"] = json!(nonce);
         vec![self.request(Asked::Other, "remove_queued", fields)]
+    }
+
+    /// Every request has been answered.
+    pub fn idle(&self) -> bool {
+        self.asked.is_empty()
+    }
+
+    /// A change to the conversation is unanswered: going back, forking or compacting. Another is
+    /// not made meanwhile.
+    pub fn changing(&self) -> bool {
+        self.asked.values().any(Asked::changes)
+    }
+
+    /// The person sends a message of theirs again (Retry): the conversation goes back to just
+    /// before `entry` (its `nonce`), then `text` is sent as a new message under `nonce`.
+    pub fn retry(&mut self, entry: &str, text: &str, nonce: &str) -> Vec<String> {
+        self.go_back(entry, text, nonce, false, "prompt")
+    }
+
+    /// The person sends `text` in the place of the message `entry` (Edit): the conversation goes
+    /// back to just before it, then the words go in as a new message under `nonce` or, with
+    /// `steer`, into the turn that runs. They stay in the message box until the service has them.
+    pub fn replace(&mut self, entry: &str, text: &str, nonce: &str, steer: bool) -> Vec<String> {
+        let command = if steer { "steer" } else { "prompt" };
+        self.go_back(entry, text, nonce, true, command)
+    }
+
+    fn go_back(
+        &mut self,
+        entry: &str,
+        text: &str,
+        nonce: &str,
+        edit: bool,
+        command: &'static str,
+    ) -> Vec<String> {
+        let Some(mut rewind) = self.target() else {
+            return Vec::new();
+        };
+        let mut fields = rewind.clone();
+        rewind["entry"] = json!(entry);
+        rewind["fork"] = json!(false);
+        fields["text"] = json!(text);
+        if command == "prompt" {
+            fields["nonce"] = json!(nonce);
+        }
+        let follow = Follow {
+            command,
+            fields,
+            text: text.to_owned(),
+            edit,
+        };
+        vec![self.request(Asked::Rewind { follow }, "rewind", rewind)]
+    }
+
+    /// The person forks the conversation from before the message `entry`: the one the service
+    /// makes is opened when it answers, with `text` in the message box.
+    pub fn fork(&mut self, entry: &str, text: &str) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let mut fields = json!({"bot": open.bot, "entry": entry, "fork": true});
+        if let Some(conversation) = open.conversation {
+            fields["conversation"] = json!(conversation);
+        }
+        let asked = Asked::Fork {
+            bot: open.bot,
+            text: text.to_owned(),
+        };
+        vec![self.request(asked, "rewind", fields)]
+    }
+
+    /// The person has the bot go on from a summary of the older messages.
+    pub fn compact(&mut self) -> Vec<String> {
+        let Some(fields) = self.target() else {
+            return Vec::new();
+        };
+        vec![self.request(Asked::Compact, "compact", fields)]
+    }
+
+    /// The person changes the open conversation: pins it, names it or archives it.
+    pub fn change_conversation(&mut self, conversation: &str, change: Change<'_>) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let mut fields = json!({"bot": open.bot, "conversation": conversation});
+        match change {
+            Change::Pinned(on) => fields["pinned"] = json!(on),
+            Change::Archived(on) => fields["archived"] = json!(on),
+            Change::Name(name) => fields["name"] = json!(name),
+        }
+        vec![self.request(Asked::Other, "set_conversation", fields)]
+    }
+
+    /// The person saves the open conversation as a file; where it went comes in `saved`.
+    pub fn export_chat(&mut self) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let mut fields = json!({"bot": open.bot});
+        if let Some(conversation) = &open.conversation {
+            fields["conversation"] = json!(conversation);
+        }
+        let asked = Asked::Export {
+            bot: open.bot,
+            conversation: open.conversation.unwrap_or_default(),
+        };
+        vec![self.request(asked, "export_chat", fields)]
+    }
+
+    /// The models the service offers are asked for (again); the service says them again when the
+    /// sign-in changes.
+    pub fn ask_models(&mut self) -> Vec<String> {
+        if self.connection != Connection::Connected {
+            return Vec::new();
+        }
+        vec![self.ask_models_line()]
+    }
+
+    fn ask_models_line(&mut self) -> String {
+        self.models_asked = true;
+        self.request(Asked::Models, "list_models", json!({}))
+    }
+
+    /// The person chooses the open bot's model and thinking effort: an empty `model` goes back to
+    /// the engine's default, and an effort goes only with a model.
+    pub fn set_model(&mut self, model: &str, effort: &str) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let mut fields = json!({"bot": open.bot, "model": model});
+        if !model.is_empty() && !effort.is_empty() {
+            fields["effort"] = json!(effort);
+        }
+        vec![self.request(Asked::Other, "set_model", fields)]
+    }
+
+    /// A file the person attached is in the list while it is read and sent: this is its place.
+    pub fn add_file(&mut self, name: &str) -> u64 {
+        self.next_file += 1;
+        self.files.push(Attachment {
+            id: self.next_file,
+            name: name.to_owned(),
+            path: None,
+            error: None,
+        });
+        self.next_file
+    }
+
+    /// The file `id` cannot go.
+    pub fn fail_file(&mut self, id: u64, why: &str) {
+        if let Some(file) = self.files.iter_mut().find(|f| f.id == id) {
+            file.error = Some(why.to_owned());
+        }
+    }
+
+    /// The person takes a file out of the list.
+    pub fn remove_file(&mut self, id: u64) {
+        self.files.retain(|f| f.id != id);
+    }
+
+    /// Some file has not gone yet: nothing is sent until it has.
+    pub fn uploading(&self) -> bool {
+        self.files
+            .iter()
+            .any(|f| f.path.is_none() && f.error.is_none())
+    }
+
+    /// The file `id` is read: it goes to the service, one file at a time.
+    pub fn upload(&mut self, id: u64, bytes: Vec<u8>) -> Vec<String> {
+        let Some(file) = self
+            .files
+            .iter()
+            .find(|f| f.id == id && f.error.is_none() && f.path.is_none())
+        else {
+            return Vec::new();
+        };
+        let transfer = Transfer::new(id, file.name.clone(), bytes);
+        self.transfers.push_back(transfer);
+        if self.transfers.len() == 1 {
+            self.send_part().into_iter().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The next part of the file that goes, when there is one and a bot is open.
+    fn send_part(&mut self) -> Option<String> {
+        let bot = self.connected_open()?.bot;
+        let transfer = self.transfers.front()?;
+        let (id, fields) = (transfer.id, transfer.part(&bot));
+        Some(self.request(Asked::Attach { id }, "attach", fields))
     }
 
     fn is_open(&self, bot: &str) -> bool {
@@ -666,6 +1035,13 @@ impl State {
         self.opening = false;
         self.live.clear();
         self.answering.clear();
+        // A file on its way was lost with the connection.
+        self.transfers.clear();
+        for file in &mut self.files {
+            if file.path.is_none() && file.error.is_none() {
+                file.error = Some("the connection to the service was lost".to_owned());
+            }
+        }
         self.error = None;
         vec![self.request(Asked::Hello, "hello", json!({"protocol": PROTOCOL}))]
     }
@@ -691,12 +1067,34 @@ impl State {
                 .error
                 .as_str()
                 .unwrap_or("the service refused the request");
-            self.error = Some(text.to_owned());
             self.live.clear();
-            // A refused answer leaves the question open: it may be answered again.
-            if let Asked::Answer { question } = &asked {
-                self.answering.remove(question);
+            match &asked {
+                // A refused answer leaves the question open: it may be answered again.
+                Asked::Answer { question } => {
+                    self.answering.remove(question);
+                }
+                // The file says so itself, and the next one goes.
+                Asked::Attach { id } => {
+                    self.fail_file(*id, text);
+                    if self.transfers.front().is_some_and(|t| t.id == *id) {
+                        self.transfers.pop_front();
+                    }
+                    return self.send_part().into_iter().collect();
+                }
+                Asked::Models => {
+                    self.models_error = Some(text.to_owned());
+                    return Vec::new();
+                }
+                // A message sent again that the service refuses is not lost.
+                Asked::Prompt { text: words, edit } if !edit => {
+                    self.compose = Some(Composed {
+                        text: words.clone(),
+                        editing: None,
+                    });
+                }
+                _ => {}
             }
+            self.error = Some(text.to_owned());
             return Vec::new();
         }
         let data = response.data.map_or("null", |data| data.get());
@@ -750,6 +1148,84 @@ impl State {
                     return Vec::new();
                 };
                 self.open(&bot, Some(&made.conversation))
+            }
+            Asked::Rewind { follow } => {
+                let Follow {
+                    command,
+                    fields,
+                    text,
+                    edit,
+                } = follow;
+                vec![self.request(Asked::Prompt { text, edit }, command, fields)]
+            }
+            Asked::Prompt { edit, .. } => {
+                if edit {
+                    // The words are in; the box and the files are empty again.
+                    self.compose = Some(Composed {
+                        text: String::new(),
+                        editing: None,
+                    });
+                    self.files.clear();
+                    self.compacted = false;
+                }
+                Vec::new()
+            }
+            Asked::Fork { bot, text } => {
+                if !self.is_open(&bot) {
+                    return Vec::new();
+                }
+                let Some(made) = self.read::<Made>("rewind", data) else {
+                    return Vec::new();
+                };
+                let lines = self.open(&bot, Some(&made.conversation));
+                self.compose = Some(Composed {
+                    text,
+                    editing: None,
+                });
+                lines
+            }
+            Asked::Compact => {
+                self.compacted = true;
+                Vec::new()
+            }
+            Asked::Export { bot, conversation } => {
+                let here = self.open.as_ref().is_some_and(|open| {
+                    open.bot == bot
+                        && open.conversation.as_deref().unwrap_or_default() == conversation
+                });
+                if here && let Some(saved) = self.read::<Saved>("export_chat", data) {
+                    self.saved = Some(saved.path);
+                }
+                Vec::new()
+            }
+            Asked::Models => {
+                if let Some(listed) = self.read::<ModelList>("list_models", data) {
+                    self.models = listed.models;
+                    self.models_error = None;
+                }
+                Vec::new()
+            }
+            Asked::Attach { id } => {
+                if self.transfers.front().is_none_or(|t| t.id != id) {
+                    return Vec::new();
+                }
+                let Some(reply) = self.read::<Stored>("attach", data) else {
+                    return Vec::new();
+                };
+                if let Some(path) = reply.path {
+                    if let Some(file) = self.files.iter_mut().find(|f| f.id == id) {
+                        file.path = Some(path);
+                    }
+                    self.transfers.pop_front();
+                } else if reply.upload.is_some() {
+                    if let Some(front) = self.transfers.front_mut() {
+                        front.sent(reply.upload);
+                    }
+                } else {
+                    self.fail_file(id, "the service did not say where it put the file");
+                    self.transfers.pop_front();
+                }
+                self.send_part().into_iter().collect()
             }
             Asked::Queue { bot, conversation } => {
                 let here = self.open.as_ref().is_some_and(|open| {

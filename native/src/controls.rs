@@ -1,0 +1,85 @@
+//! The buttons that more than one part of the window has: `button.small` (a fill), `button.ghost`
+//! (none until pointed at) and the one-glyph button of a message's tray.
+
+use crate::app::App;
+use crate::icons::{Glyph, sign};
+use crate::tokens::*;
+use weft::motion::Motion;
+use weft::{Align, Cursor, El, Role, row, text};
+
+type V = El<App>;
+
+/// What every button is: a role, a place for the focus ring and a hand. A button that is
+/// `disabled` is dimmed, and does not answer a press.
+pub fn button(k: &Tokens, key: String, label: &str, disabled: bool) -> V {
+    let b = row()
+        .key(key)
+        .role(Role::Button)
+        .label(label)
+        .shrink(0.0)
+        .radius(RADIUS_M)
+        .animate(Motion::ease(FAST))
+        .cursor(Cursor::Pointer)
+        .focusable()
+        .focus_ring(k.accent)
+        .align(Align::Center);
+    if disabled {
+        b.disabled(true).opacity(0.45).cursor(Cursor::Default)
+    } else {
+        b
+    }
+}
+
+/// `button.small`: a line of words on a fill.
+pub fn small(k: &Tokens, key: String, label: &str, words: &str, disabled: bool) -> V {
+    let b = button(k, key, label, disabled)
+        .h(CONTROL_H_SMALL)
+        .pad_xy(SPACE_2, 0.0)
+        .fill(k.fill())
+        .child(
+            text(words)
+                .max_lines(1)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .weight(500)
+                .color(k.fg),
+        );
+    if disabled {
+        b
+    } else {
+        b.hover_fill(k.fill_hover())
+    }
+}
+
+/// `button.ghost.small`: a line of quiet words, a fill only while pointed at.
+pub fn ghost(k: &Tokens, key: String, label: &str, words: &str, disabled: bool) -> V {
+    let b = button(k, key, label, disabled)
+        .h(CONTROL_H_SMALL)
+        .pad_xy(SPACE_2, 0.0)
+        .child(
+            text(words)
+                .max_lines(1)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .weight(500)
+                .color(k.fg_muted),
+        );
+    if disabled {
+        b
+    } else {
+        b.hover_fill(k.bg_hover)
+    }
+}
+
+/// `.item .actions button`: one sign, a control wide, quiet until pointed at.
+pub fn tool(k: &Tokens, key: String, label: &str, glyph: Glyph, disabled: bool) -> V {
+    let b = button(k, key, label, disabled)
+        .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
+        .center()
+        .child(sign(glyph, ICON, k.fg_muted));
+    if disabled {
+        b
+    } else {
+        b.hover_fill(k.bg_hover)
+    }
+}

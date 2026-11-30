@@ -3,12 +3,14 @@
 //! which of its components it is.
 
 use crate::activity;
-use crate::app::{App, BOX, COMPOSER, LOG, SEND, SHOWN_CHARS, STOP, Screen};
+use crate::app::{ATTACH, App, BOX, COMPOSER, LOG, Popover, SEND, SHOWN_CHARS, STOP, Screen};
 use crate::ask;
 use crate::attention;
 use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
+use crate::controls;
 use crate::conversations;
 use crate::icons::{Glyph, sign, sign_icon};
+use crate::lists;
 use crate::nav::{self, RowState};
 use crate::state::Bot;
 use crate::times;
@@ -391,7 +393,17 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         }
         return s.child(note("Choose a bot to talk to.", k));
     };
-    let mut s = s.child(header(bot, k)).child(conversation(app, k));
+    let mut s = s.child(header(app, bot, k));
+    if let Some(path) = &app.state.saved {
+        s = s.child(
+            col()
+                .key("saved")
+                .pad_xy(SPACE_5, SPACE_2)
+                .shrink(0.0)
+                .child(lists::saved(path, k)),
+        );
+    }
+    s = s.child(conversation(app, k));
     // What the bot asks, and what waits, is between the conversation and the message box, in the
     // column's width. The box keeps its place in the sheet whether there is any or not, so that the
     // focus in it is not lost when a question comes.
@@ -401,14 +413,34 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             col()
                 .shrink(0.0)
                 .pad_xy(0.0, SPACE_1)
-                .child(column(ask::card(q, None, true, k))),
+                .child(column(ask::card(app, q, None, true, k))),
         );
     }
     if !app.state.queue.is_empty() {
         waiting = waiting.child(column(ask::queue(&app.state.queue, k)));
     }
-    s = s.child(waiting);
-    s.child(composer(app, cx, k, bot))
+    if let Some(attached) = lists::attached(app, k) {
+        waiting = waiting.child(column(attached));
+    }
+    if app.state.compacted {
+        waiting = waiting.child(column(
+            text(
+                "Done: the bot keeps the last four messages as they are and a summary of anything older. The chat here is unchanged.",
+            )
+            .key("compacted")
+            .role(Role::Text)
+            .font_size(SIZE_UI)
+            .line_height(LEADING)
+            .color(k.fg_muted)
+            .pad_xy(0.0, SPACE_1),
+        ));
+    }
+    s = s.child(waiting).child(composer(app, cx, k, bot));
+    // The list a chip opened is over the rest, and so last.
+    for open in lists::open_list(app, cx, k, column_room(cx)) {
+        s = s.child(open);
+    }
+    s
 }
 
 /// `main > header` of Activity: its name, at the sheet's start edge.
@@ -461,7 +493,7 @@ fn banner(error: &str, k: &Tokens) -> V {
 }
 
 /// `main > header`: the project's name before the bot's face and name, at the sheet's start edge.
-fn header(bot: &Bot, k: &Tokens) -> V {
+fn header(app: &App, bot: &Bot, k: &Tokens) -> V {
     let mut who = row().gap(SPACE_3).align(Align::Center).w(0.0).grow(1.0);
     if let Some(project) = &bot.project {
         who = who
@@ -479,11 +511,12 @@ fn header(bot: &Bot, k: &Tokens) -> V {
                     .color(k.fg_muted),
             );
     }
-    row()
+    let mut head = row()
         .key("header")
         .h(HEAD_H)
         .shrink(0.0)
         .pad_xy(SPACE_5, 0.0)
+        .gap(SPACE_2)
         .align(Align::Center)
         .child(
             who.child(
@@ -501,7 +534,13 @@ fn header(bot: &Bot, k: &Tokens) -> V {
                             .color(k.fg),
                     ),
             ),
-        )
+        );
+    if let Some(chip) = lists::conversation_chip(app, k) {
+        head = head.child(
+            chip.on_press_with(|app: &mut App, act| app.toggle(Popover::Conversations, act)),
+        );
+    }
+    head
 }
 
 // ---- The conversation ----
@@ -580,9 +619,15 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             inner = inner.child(reply(app, cx, *id, text)).child(
                 tray(
                     &k,
-                    format!("copy-reply-{id}"),
-                    "Copy the reply",
-                    text.clone(),
+                    vec![
+                        copy_button(
+                            format!("copy-reply-{id}"),
+                            "Copy the reply",
+                            text.clone(),
+                            &k,
+                        ),
+                        read_button(app, *id, text, &k),
+                    ],
                 )
                 .absolute()
                 .bottom(0.0)
@@ -591,7 +636,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
         }
         Shown::Run { id, parts } => inner = inner.child(run(app, *id, parts, live, &k)),
         Shown::Plan { steps, .. } => inner = inner.child(plan(steps, &k)),
-        Shown::Item(item) => inner = inner.child(line(item, &k)),
+        Shown::Item(item) => inner = inner.child(line(app, item, latest, &k)),
     }
     let frame = column(inner);
     if person {
@@ -707,18 +752,44 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
         );
     }
     // `.item .meta`: what can be done with it, and when it was said, while it is pointed at.
+    let busy = !app.free();
+    let mut actions = row().child(copy_button(
+        format!("copy-{}", said.id),
+        "Copy the message",
+        said.text.clone(),
+        k,
+    ));
+    // Retry, Edit and Fork go back in the conversation: not past what it has been taken back to,
+    // and not for an installed agent's.
+    if !said.past && app.can_go_back() {
+        let (id, nonce) = (said.id, said.nonce.clone());
+        let words = said.text.clone();
+        let (retry, edit, fork) = (
+            (nonce.clone(), words.clone()),
+            (nonce.clone(), words.clone()),
+            (nonce, words),
+        );
+        actions = actions
+            .child(
+                controls::tool(k, format!("retry-{id}"), "Retry", Glyph::Retry, busy)
+                    .on_press(move |app: &mut App| app.retry(&retry.0, &retry.1)),
+            )
+            .child(
+                controls::tool(k, format!("edit-{id}"), "Edit", Glyph::Pencil, busy)
+                    .on_press_with(move |app: &mut App, act| app.edit(&edit.0, &edit.1, act)),
+            )
+            .child(
+                controls::tool(k, format!("fork-{id}"), "Fork", Glyph::Fork, busy)
+                    .on_press(move |app: &mut App| app.fork(&fork.0, &fork.1)),
+            );
+    }
     let mut meta = row()
         .h(CONTROL_H_SMALL)
         .gap(SPACE_1)
         .align(Align::Center)
         .show_on_hover()
         .animate(Motion::ease(FAST))
-        .child(copy_button(
-            format!("copy-{}", said.id),
-            "Copy the message",
-            said.text.clone(),
-            k,
-        ));
+        .child(actions);
     if let Some(at) = app.said_at(&Item::User(said.clone())) {
         meta = meta.child(
             text(at)
@@ -731,28 +802,15 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
     out
 }
 
-/// `.item .actions button`: Copy, a control wide, quiet until pointed at.
+/// Copy, a control wide, quiet until pointed at.
 fn copy_button(key: String, label: &str, words: String, k: &Tokens) -> V {
-    row()
-        .key(key)
-        .role(Role::Button)
-        .label(label)
-        .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
-        .shrink(0.0)
-        .radius(RADIUS_M)
-        .hover_fill(k.bg_hover)
-        .animate(Motion::ease(FAST))
-        .cursor(Cursor::Pointer)
-        .focusable()
-        .focus_ring(k.accent)
-        .center()
+    controls::tool(k, key, label, Glyph::Copy, false)
         .on_press_with(move |_: &mut App, act| act.copy(words.clone()))
-        .child(sign(Glyph::Copy, ICON, k.fg_muted))
 }
 
 /// `.item > .actions`: a reply's tray, over the end of the message where the reading stops, on a
 /// raised fill and a faint lift; there while the message is pointed at or holds the focus.
-fn tray(k: &Tokens, key: String, label: &str, words: String) -> V {
+fn tray(k: &Tokens, buttons: Vec<V>) -> V {
     row()
         .pad(SPACE_0)
         .radius(RADIUS_M)
@@ -760,7 +818,24 @@ fn tray(k: &Tokens, key: String, label: &str, words: String) -> V {
         .shadows(shadow_1(k.scheme))
         .show_on_hover()
         .animate(Motion::ease(FAST))
-        .child(copy_button(key, label, words, k))
+        .children(buttons)
+}
+
+/// Read aloud, or, while the reply is being read, Stop reading.
+fn read_button(app: &App, id: i64, words: &str, k: &Tokens) -> V {
+    if app.reading == Some(id) {
+        return controls::tool(k, format!("read-{id}"), "Stop reading", Glyph::Stop, false)
+            .on_press(|app: &mut App| app.stop_reading());
+    }
+    let words = words.to_owned();
+    controls::tool(
+        k,
+        format!("read-{id}"),
+        "Read aloud",
+        Glyph::Speaker,
+        !app.free(),
+    )
+    .on_press(move |app: &mut App| app.read_aloud(id, &words))
 }
 
 /// A reply: Markdown in the page's own text, kept while the message is being drawn.
@@ -1009,39 +1084,71 @@ fn call_row(app: &App, call: &Call, live: bool, k: &Tokens) -> V {
 }
 
 /// What is not a reply, a run, a plan or the person's: one quiet line, or a card.
-fn line(item: &Item, k: &Tokens) -> V {
+fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
     let quiet = |words: String| {
         text(words)
             .font_size(SIZE_UI)
             .line_height(LEADING)
             .color(k.fg_muted)
     };
+    // Retry and Continue are on the newest line only: an older turn's end is past mending.
+    let busy = !app.free();
+    let retry = || {
+        (latest && app.last_prompt().is_some()).then(|| {
+            controls::small(k, "retry-turn".to_owned(), "Retry", "Retry", busy)
+                .on_press(|app: &mut App| app.again())
+        })
+    };
     match item {
         Item::Ended { reason, error, .. } => match reason.as_str() {
-            "limit" => quiet(format!(
-                "The turn stopped: {}.",
-                error.as_deref().unwrap_or("it reached its step limit")
-            )),
-            "aborted" => quiet("Stopped.".to_owned()),
-            _ => row()
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .pad_xy(SPACE_3, SPACE_2)
-                .radius(RADIUS_L)
-                .fill(k.danger.with_alpha(0.05))
-                .border(1.0, k.danger.with_alpha(0.30))
-                .child(sign(Glyph::CircleAlert, 14.0, k.danger))
-                .child(
-                    text(format!(
-                        "The reply failed: {}",
-                        error.as_deref().unwrap_or(reason)
-                    ))
-                    .font_size(SIZE_UI)
-                    .line_height(LEADING)
-                    .color(k.fg)
-                    .w(0.0)
-                    .grow(1.0),
-                ),
+            "limit" => {
+                let mut r = row().gap(SPACE_2).align(Align::Center).child(quiet(format!(
+                    "The turn stopped: {}.",
+                    error.as_deref().unwrap_or("it reached its step limit")
+                )));
+                if latest {
+                    r = r.child(
+                        controls::small(k, "continue-turn".to_owned(), "Continue", "Continue", busy)
+                            .on_press(|app: &mut App| app.proceed()),
+                    );
+                }
+                r
+            }
+            "aborted" => {
+                let mut r = row()
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .child(quiet("Stopped.".to_owned()));
+                if let Some(b) = retry() {
+                    r = r.child(b);
+                }
+                r
+            }
+            _ => {
+                let mut r = row()
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .pad_xy(SPACE_3, SPACE_2)
+                    .radius(RADIUS_L)
+                    .fill(k.danger.with_alpha(0.05))
+                    .border(1.0, k.danger.with_alpha(0.30))
+                    .child(sign(Glyph::CircleAlert, 14.0, k.danger))
+                    .child(
+                        text(format!(
+                            "The reply failed: {}",
+                            error.as_deref().unwrap_or(reason)
+                        ))
+                        .font_size(SIZE_UI)
+                        .line_height(LEADING)
+                        .color(k.fg)
+                        .w(0.0)
+                        .grow(1.0),
+                    );
+                if let Some(b) = retry() {
+                    r = r.child(b);
+                }
+                r
+            }
         },
         Item::Checked {
             result, note, by, ..
@@ -1093,6 +1200,11 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .placeholder(&placeholder)
         .on_change(|app: &mut App, _, new| app.text = new.to_owned())
         .on_key_with(|app: &mut App, act, ev| app.composer_key(act, ev))
+        .on_paste(|app: &mut App, _, item| {
+            if !item.files.is_empty() {
+                app.attach(item.files);
+            }
+        })
         .on_submit(|app: &mut App, act| {
             if app.submit(false) {
                 act.scroll_to_end(LOG);
@@ -1110,7 +1222,10 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         round(k, STOP, "Stop the bot", k.ink, Glyph::Stop, k.on_ink, false)
             .on_press(|app: &mut App| app.stop())
     } else {
-        let ready = !app.text.trim().is_empty() && !bot.paused;
+        let ready = !app.message().is_empty()
+            && !bot.paused
+            && !app.state.uploading()
+            && !app.state.changing();
         let (fill, ink) = if ready {
             (k.ink, k.on_ink)
         } else {
@@ -1124,6 +1239,18 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             },
         )
     };
+    let attach = round(
+        k,
+        ATTACH,
+        "Attach files",
+        Color::TRANSPARENT,
+        Glyph::Plus,
+        k.fg_muted,
+        false,
+    )
+    .on_press(|app: &mut App| app.choose_files());
+    let model = lists::model_chip(app, k)
+        .on_press_with(|app: &mut App, act| app.toggle(Popover::Model, act));
     col()
         .shrink(0.0)
         .child(el().h(SPACE_2).shrink(0.0))
@@ -1139,8 +1266,11 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                 .child(words)
                 .child(
                     row()
-                        .justify(Justify::End)
+                        .gap(SPACE_1)
                         .align(Align::Center)
+                        .child(attach)
+                        .child(el().grow(1.0))
+                        .child(model)
                         .child(button),
                 ),
         ))
@@ -1159,6 +1289,8 @@ fn round(
 ) -> V {
     let hover = if fill == k.ink {
         k.ink.mix(k.bg, 0.16)
+    } else if fill == Color::TRANSPARENT {
+        k.bg_hover
     } else {
         k.bg_soft_3
     };

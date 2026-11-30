@@ -1,0 +1,699 @@
+//! The chips of the header and of the message box, the lists they open (`Conversations.tsx`,
+//! `Model.tsx`, `.popover`), and what is attached to the next message (`.attached`).
+//!
+//! weft has no layer over the sheet, and no placement beside another element. A list is the last
+//! child of the sheet, put by the layout that the chips are in (the constants below), and a
+//! transparent child before it takes a press anywhere else, which closes it.
+
+use crate::app::{App, MODEL_SEARCH, Popover, RENAME};
+use crate::controls;
+use crate::conversations::{self, Conversation};
+use crate::icons::{Glyph, sign};
+use crate::models::EFFORTS;
+use crate::state::Change;
+use crate::tokens::*;
+use weft::{
+    Align, Color, ColorExt, Cx, El, Justify, Role, Span, col, el, rich, row, span, text,
+    text_field, wrap_row,
+};
+
+type V = El<App>;
+
+/// A list's longest height, as a share of the window's: `max-height: 40vh`.
+const TALL: f32 = 0.4;
+
+/// `button.small.chip`: words and a chevron. In the header it is on a fill; in the message box it
+/// has none and a control's height.
+fn chip(k: &Tokens, key: &str, label: String, words: &str, height: f32, fill: Option<Color>) -> V {
+    let ink = if fill.is_some() { k.fg } else { k.fg_muted };
+    let b = controls::button(k, key.to_owned(), &label, false)
+        .h(height)
+        .max_w(CHIP_W)
+        .pad_xy(SPACE_2, 0.0)
+        .gap(SPACE_1)
+        .child(
+            text(words)
+                .max_lines(1)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .weight(500)
+                .color(ink)
+                .shrink(1.0),
+        )
+        .child(sign(Glyph::ChevronDown, SIZE_SMALL, k.fg_muted).shrink(0.0));
+    match fill {
+        Some(fill) => b.fill(fill).hover_fill(k.fill_hover()),
+        None => b.hover_fill(k.bg_hover),
+    }
+}
+
+/// The chip of the header: the conversation shown, and, pressed, the list of them. None while the
+/// conversation is not known.
+pub fn conversation_chip(app: &App, k: &Tokens) -> Option<V> {
+    let open = app.state.open.as_ref()?;
+    let shown = open.conversation.as_deref()?;
+    let name = app
+        .state
+        .conversations
+        .iter()
+        .find(|c| c.id == shown)
+        .map_or("…", conversations::label);
+    Some(chip(
+        k,
+        "conversation-chip",
+        format!("Conversation: {name}. Choose another"),
+        name,
+        CONTROL_H_SMALL,
+        Some(k.fill()),
+    ))
+}
+
+/// The chip of the message box: the model the bot uses, and, pressed, the list of them.
+pub fn model_chip(app: &App, k: &Tokens) -> V {
+    let model = app.bot().and_then(|b| b.model.as_deref()).unwrap_or("");
+    let which = if model.is_empty() {
+        "app default"
+    } else {
+        model
+    };
+    chip(
+        k,
+        "model-chip",
+        format!(
+            "Model: {which}. {}",
+            if model.is_empty() {
+                "App default"
+            } else {
+                "This bot"
+            }
+        ),
+        if model.is_empty() {
+            "App default"
+        } else {
+            model
+        },
+        CONTROL_H,
+        None,
+    )
+}
+
+/// The list that is open, with what takes a press outside it: both go last in the sheet.
+/// `room` is the width of the conversation's column, which the list of the message box is put by.
+pub fn open_list(app: &App, cx: &Cx, k: &Tokens, room: f32) -> Vec<V> {
+    let Some(which) = app.popover else {
+        return Vec::new();
+    };
+    let (w, h) = cx.size();
+    let tall = h * TALL;
+    let scrim = el()
+        .key("scrim")
+        .absolute()
+        .left(0.0)
+        .top(0.0)
+        .right(0.0)
+        .bottom(0.0)
+        .on_press(|app: &mut App| app.close_popover());
+    let list = match which {
+        Popover::Conversations => conversations_list(app, k, tall)
+            .top((HEAD_H + CONTROL_H_SMALL) / 2.0 + SPACE_1)
+            .right(SPACE_5),
+        Popover::Model => {
+            let sheet = w - SIDE_W - SPACE_2;
+            let edge = (sheet - room) / 2.0 + SPACE_3 + CONTROL_H + SPACE_1;
+            model_list(app, k, tall)
+                .right(edge)
+                .bottom(SPACE_5 + SPACE_2 + CONTROL_H + SPACE_2)
+        }
+    };
+    vec![scrim, list]
+}
+
+/// `.popover`: the raised box a chip's list is in.
+fn popover(k: &Tokens, key: &str, label: &str) -> V {
+    col()
+        .key(key.to_owned())
+        .role(Role::Group)
+        .label(label)
+        .absolute()
+        .w(POPOVER_W)
+        .gap(SPACE_2)
+        .pad(SPACE_2)
+        .fill(k.bg_raised)
+        .radius(RADIUS_L)
+        .shadows(shadow_2(k.scheme))
+}
+
+/// A line of the UI's size, in the colour of the words.
+fn words(s: impl Into<String>, size: f32, line: f32, ink: Color) -> V {
+    text(s.into()).font_size(size).line_height(line).color(ink)
+}
+
+/// `.row.plain`: a line of a list that is pressed.
+fn pick_row(k: &Tokens, key: String, label: &str, current: bool) -> V {
+    let b = controls::button(k, key, label, false)
+        .w_full()
+        .h(CONTROL_H)
+        .pad_xy(SPACE_2, 0.0)
+        .gap(SPACE_2)
+        .justify(Justify::SpaceBetween)
+        .hover_fill(k.bg_hover);
+    if current { b.fill(k.bg_current) } else { b }
+}
+
+// ---- The model ----
+
+fn model_list(app: &App, k: &Tokens, tall: f32) -> V {
+    let model = app.bot().and_then(|b| b.model.clone()).unwrap_or_default();
+    let effort = app.bot().and_then(|b| b.effort.clone()).unwrap_or_default();
+    let choices = app.model_choices();
+    let query = app.model_query.trim().to_owned();
+    let line = |m: &str, label: String| {
+        let current = m == model;
+        let pick = m.to_owned();
+        let key = if m.is_empty() {
+            "model-default".to_owned()
+        } else {
+            format!("model-{m}")
+        };
+        let mut r = pick_row(k, key, &label, current)
+            .on_press(move |app: &mut App| app.pick_model(&pick))
+            .child(
+                text(label)
+                    .max_lines(1)
+                    .font_size(SIZE_UI)
+                    .line_height(LEADING)
+                    .color(k.fg)
+                    .w(0.0)
+                    .grow(1.0),
+            );
+        if current {
+            r = r.child(sign(Glyph::Check, ICON, k.fg_muted).shrink(0.0));
+        }
+        r
+    };
+    let mut rows = col().key("models").role(Role::List).label("Models");
+    if query.is_empty() {
+        rows = rows.child(line("", "App default".to_owned()));
+    }
+    for m in &choices.models {
+        rows = rows.child(line(m, m.clone()));
+    }
+    if let Some(typed) = &choices.typed {
+        rows = rows.child(line(typed, format!("Use “{typed}”")));
+    }
+    let mut list = popover(k, "model-popover", "Model and thinking for this bot")
+        .child(
+            text_field(MODEL_SEARCH)
+                .label("Search models")
+                .value(&app.model_query)
+                .placeholder(if app.state.models.is_empty() {
+                    "Search, or type a model's name"
+                } else {
+                    "Search models"
+                })
+                .on_change(|app: &mut App, _, new| app.model_query = new.to_owned())
+                .on_submit(|app: &mut App, _| app.pick_first_model())
+                .h(CONTROL_H)
+                .pad_xy(SPACE_3, 0.0)
+                .radius(RADIUS_M)
+                .fill(k.bg_field)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .color(k.fg)
+                .focus_ring(k.accent),
+        )
+        .child(col().scroll_y().max_h(tall).shrink(0.0).child(rows));
+    if !query.is_empty() && choices.models.is_empty() && choices.typed.is_none() {
+        list = list.child(words("No model matches.", SIZE_UI, LEADING, k.fg_muted));
+    }
+    let mut efforts = wrap_row().gap(SPACE_1).line_gap(SPACE_1);
+    for e in std::iter::once("").chain(EFFORTS) {
+        let on = e == effort;
+        let name = if e.is_empty() { "default" } else { e };
+        let pick = e.to_owned();
+        let (fill, ink) = if on {
+            (k.ink, k.on_ink)
+        } else {
+            (k.fill(), k.fg)
+        };
+        let mut b = controls::button(
+            k,
+            format!("effort-{name}"),
+            &format!("Thinking: {name}"),
+            model.is_empty(),
+        )
+        .h(CONTROL_H_SMALL)
+        .pad_xy(SPACE_2, 0.0)
+        .fill(fill)
+        .child(
+            text(name)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .weight(500)
+                .color(ink),
+        );
+        if !model.is_empty() {
+            b = b
+                .hover_fill(if on { k.ink } else { k.fill_hover() })
+                .on_press(move |app: &mut App| app.pick_effort(&pick));
+        }
+        efforts = efforts.child(b);
+    }
+    list = list.child(
+        col()
+            .gap(SPACE_1)
+            .pad_xy(SPACE_3, 0.0)
+            .child(words("Thinking", SIZE_UI, LEADING, k.fg))
+            .child(efforts),
+    );
+    if model.is_empty() {
+        list = list.child(
+            text("Choose a model first: the thinking effort is set with it.")
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .color(k.fg_muted)
+                .pad_xy(SPACE_3, 0.0),
+        );
+    }
+    if let Some(why) = &app.state.models_error {
+        list = list.child(
+            col()
+                .gap(SPACE_1)
+                .pad_xy(SPACE_3, 0.0)
+                .child(words(
+                    format!("The model list could not be read: {why}"),
+                    SIZE_SMALL,
+                    LEADING_SMALL,
+                    k.danger,
+                ))
+                .child(
+                    controls::small(
+                        k,
+                        "models-again".to_owned(),
+                        "Try again",
+                        "Try again",
+                        false,
+                    )
+                    .on_press(|app: &mut App| app.reload_models()),
+                ),
+        );
+    }
+    list
+}
+
+// ---- The conversations ----
+
+fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
+    let state = &app.state;
+    let shown = state
+        .open
+        .as_ref()
+        .and_then(|o| o.conversation.clone())
+        .unwrap_or_default();
+    let mut rows = col()
+        .key("talks")
+        .role(Role::List)
+        .label("Conversations")
+        .scroll_y()
+        .max_h(tall)
+        .shrink(0.0);
+    for c in conversations::listed(&state.conversations, &shown, app.archived) {
+        rows = rows.child(talk(app, k, c, &shown));
+    }
+    let mut list = popover(k, "conversations-popover", "Conversations of this bot").child(rows);
+    if state.conversations.iter().any(|c| c.archived) {
+        list = list.child(archived_switch(app, k));
+    }
+    let mut foot = col()
+        .child(foot_row(k, "foot-new", "New conversation", false, |app| {
+            app.new_conversation()
+        }))
+        .child(foot_row(k, "foot-export", "Export chat", false, |app| {
+            app.export_chat()
+        }));
+    if app
+        .bot()
+        .is_some_and(|b| b.agent.as_ref().is_none_or(Vec::is_empty))
+    {
+        foot = foot.child(foot_row(
+            k,
+            "foot-compact",
+            "Compact this conversation",
+            !app.free(),
+            |app| app.compact(),
+        ));
+    }
+    list.child(foot)
+}
+
+/// A line of the list's foot: it closes the list, then does its work.
+fn foot_row(
+    k: &Tokens,
+    key: &str,
+    words: &str,
+    disabled: bool,
+    work: impl Fn(&mut App) + 'static,
+) -> V {
+    let b = controls::button(k, key.to_owned(), words, disabled)
+        .w_full()
+        .h(CONTROL_H)
+        .pad_xy(SPACE_3, 0.0)
+        .child(
+            text(words)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .color(k.fg),
+        );
+    if disabled {
+        b
+    } else {
+        b.hover_fill(k.bg_hover).on_press(move |app: &mut App| {
+            app.close_popover();
+            work(app);
+        })
+    }
+}
+
+/// `Show archived`, a checkbox at the line's end.
+fn archived_switch(app: &App, k: &Tokens) -> V {
+    let on = app.archived;
+    let mark = if on {
+        sign(Glyph::Check, ICON, k.fg)
+    } else {
+        el().size(ICON, ICON)
+    };
+    controls::button(k, "show-archived".to_owned(), "Show archived", false)
+        .role(Role::Checkbox)
+        .checked(on)
+        .w_full()
+        .h(CONTROL_H)
+        .pad_xy(SPACE_3, 0.0)
+        .justify(Justify::SpaceBetween)
+        .hover_fill(k.bg_hover)
+        .on_press(|app: &mut App| app.archived = !app.archived)
+        .child(words("Show archived", SIZE_UI, LEADING, k.fg))
+        .child(mark)
+}
+
+/// `li`: a conversation, with its actions behind `…`, or the form that names it.
+fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
+    let id = c.id.clone();
+    if let Some((renaming, name)) = &app.renaming
+        && renaming == &c.id
+    {
+        let save = id.clone();
+        return row()
+            .key(format!("talk-{}", c.id))
+            .gap(SPACE_1)
+            .align(Align::Center)
+            .pad_xy(SPACE_2, SPACE_1)
+            .child(
+                text_field(RENAME)
+                    .label("Name of the conversation")
+                    .value(name)
+                    .placeholder(if c.title.is_empty() {
+                        "A name"
+                    } else {
+                        &c.title
+                    })
+                    .max_len(80)
+                    .on_change(|app: &mut App, _, new| {
+                        if let Some((_, name)) = &mut app.renaming {
+                            *name = new.to_owned();
+                        }
+                    })
+                    .on_submit({
+                        let id = save.clone();
+                        move |app: &mut App, _| app.save_name(&id)
+                    })
+                    .w(0.0)
+                    .grow(1.0)
+                    .h(CONTROL_H)
+                    .pad_xy(SPACE_3, 0.0)
+                    .radius(RADIUS_M)
+                    .fill(k.bg_field)
+                    .font_size(SIZE_UI)
+                    .line_height(LEADING)
+                    .color(k.fg)
+                    .focus_ring(k.accent),
+            )
+            .child(
+                controls::button(k, format!("rename-save-{}", c.id), "Save", false)
+                    .h(CONTROL_H)
+                    .pad_xy(SPACE_3, 0.0)
+                    .fill(k.ink)
+                    .hover_fill(k.ink.mix(k.bg, 0.16))
+                    .on_press(move |app: &mut App| app.save_name(&save))
+                    .child(
+                        text("Save")
+                            .font_size(SIZE_UI)
+                            .line_height(LEADING)
+                            .weight(500)
+                            .color(k.on_ink),
+                    ),
+            )
+            .child(
+                controls::button(k, format!("rename-cancel-{}", c.id), "Cancel", false)
+                    .h(CONTROL_H)
+                    .pad_xy(SPACE_3, 0.0)
+                    .fill(k.fill())
+                    .hover_fill(k.fill_hover())
+                    .on_press(|app: &mut App| app.renaming = None)
+                    .child(
+                        text("Cancel")
+                            .font_size(SIZE_UI)
+                            .line_height(LEADING)
+                            .weight(500)
+                            .color(k.fg),
+                    ),
+            );
+    }
+    let label = conversations::label(c);
+    let acting = app.acting.as_deref() == Some(c.id.as_str());
+    let said = if c.busy {
+        "Working…".to_owned()
+    } else {
+        conversations::when(c.touched_at, app.now, &app.zone)
+    };
+    let mut name: Vec<V> = Vec::new();
+    if c.pinned {
+        name.push(
+            sign(Glyph::Pin, SIZE_SMALL, k.fg_muted)
+                .shrink(0.0)
+                .label("Pinned"),
+        );
+    }
+    name.push(
+        text(label)
+            .max_lines(1)
+            .font_size(SIZE_UI)
+            .line_height(LEADING)
+            .color(k.fg),
+    );
+    let pick = id.clone();
+    let mut main = controls::button(k, format!("talk-pick-{}", c.id), label, false)
+        .w(0.0)
+        .grow(1.0)
+        .min_h(CONTROL_H + SPACE_2)
+        .pad_xy(SPACE_3, SPACE_1)
+        .hover_fill(k.bg_hover)
+        .on_press(move |app: &mut App| {
+            app.close_popover();
+            app.show_conversation(&pick);
+        })
+        .child(
+            col()
+                .w(0.0)
+                .grow(1.0)
+                .child(row().gap(SPACE_1).align(Align::Center).children(name))
+                .child(words(said, SIZE_SMALL, LEADING_SMALL, k.fg_muted)),
+        );
+    if c.id == shown {
+        main = main.fill(k.bg_current);
+    }
+    let more = id.clone();
+    let mut li = wrap_row()
+        .key(format!("talk-{}", c.id))
+        .role(Role::ListItem)
+        .align(Align::Center)
+        .gap(SPACE_1)
+        .radius(RADIUS_M)
+        .child(main)
+        .child(
+            controls::ghost(
+                k,
+                format!("talk-more-{}", c.id),
+                &format!("Actions for {label}"),
+                "",
+                false,
+            )
+            .pad_xy(SPACE_2, 0.0)
+            .on_press(move |app: &mut App| {
+                app.acting = if app.acting.as_deref() == Some(more.as_str()) {
+                    None
+                } else {
+                    Some(more.clone())
+                };
+            })
+            .child(sign(Glyph::Ellipsis, ICON, k.fg_muted)),
+        );
+    if acting {
+        let (pin, name, archive) = (id.clone(), id.clone(), id);
+        let (pinned, archived) = (c.pinned, c.archived);
+        let current = c.name.clone();
+        li = li.child(
+            row()
+                .w_full()
+                .justify(Justify::End)
+                .gap(SPACE_1)
+                .pad_edges(weft::Edges {
+                    top: 0.0,
+                    right: SPACE_2,
+                    bottom: SPACE_1,
+                    left: SPACE_2,
+                })
+                .child(
+                    controls::ghost(
+                        k,
+                        format!("talk-pin-{}", c.id),
+                        if pinned { "Unpin" } else { "Pin" },
+                        if pinned { "Unpin" } else { "Pin" },
+                        false,
+                    )
+                    .on_press(move |app: &mut App| {
+                        app.acting = None;
+                        app.change_conversation(&pin, Change::Pinned(!pinned));
+                    }),
+                )
+                .child(
+                    controls::ghost(
+                        k,
+                        format!("talk-rename-{}", c.id),
+                        "Rename",
+                        "Rename",
+                        false,
+                    )
+                    .on_press_with(move |app: &mut App, act| {
+                        app.renaming = Some((name.clone(), current.clone()));
+                        app.acting = None;
+                        act.focus(RENAME);
+                    }),
+                )
+                .child(
+                    controls::ghost(
+                        k,
+                        format!("talk-archive-{}", c.id),
+                        if archived { "Restore" } else { "Archive" },
+                        if archived { "Restore" } else { "Archive" },
+                        false,
+                    )
+                    .on_press(move |app: &mut App| {
+                        app.acting = None;
+                        app.change_conversation(&archive, Change::Archived(!archived));
+                    }),
+                ),
+        );
+    }
+    li
+}
+
+// ---- What is attached to the next message ----
+
+/// `.attached`: the message that is being edited, and the files that go with the next one.
+pub fn attached(app: &App, k: &Tokens) -> Option<V> {
+    if app.editing.is_none() && app.state.files.is_empty() {
+        return None;
+    }
+    let pill = |key: String| {
+        row()
+            .key(key)
+            .gap(SPACE_1)
+            .align(Align::Center)
+            .max_w(CHAT_W)
+            .pad_edges(weft::Edges {
+                top: SPACE_0,
+                right: SPACE_0,
+                bottom: SPACE_0,
+                left: SPACE_3,
+            })
+            .radius(RADIUS_M)
+            .fill(k.fill())
+    };
+    let mut list = wrap_row()
+        .key("attached")
+        .role(Role::Group)
+        .label("Attached to the message")
+        .shrink(0.0)
+        .gap(SPACE_1)
+        .line_gap(SPACE_1)
+        .pad_xy(0.0, SPACE_1);
+    if app.editing.is_some() {
+        list = list.child(
+            pill("editing".to_owned())
+                .child(words(
+                    "Editing a message: sending replaces it and what followed.",
+                    SIZE_SMALL,
+                    LEADING_SMALL,
+                    k.fg,
+                ))
+                .child(
+                    controls::ghost(
+                        k,
+                        "editing-cancel".to_owned(),
+                        "Cancel editing",
+                        "Cancel",
+                        false,
+                    )
+                    .on_press(|app: &mut App| app.cancel_edit()),
+                ),
+        );
+    }
+    for f in &app.state.files {
+        let id = f.id;
+        let mut p = pill(format!("file-{id}"))
+            .child(sign(Glyph::Paperclip, SIZE_SMALL, k.fg_muted).shrink(0.0))
+            .child(
+                text(&f.name)
+                    .max_lines(1)
+                    .font_size(SIZE_SMALL)
+                    .line_height(LEADING_SMALL)
+                    .color(k.fg),
+            );
+        if let Some(why) = &f.error {
+            p = p.child(
+                text(why)
+                    .max_lines(1)
+                    .font_size(SIZE_SMALL)
+                    .line_height(LEADING_SMALL)
+                    .color(k.danger),
+            );
+        } else if f.path.is_none() {
+            p = p.child(words("…", SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+        }
+        list = list.child(
+            p.child(
+                controls::ghost(
+                    k,
+                    format!("file-remove-{id}"),
+                    &format!("Remove {}", f.name),
+                    "",
+                    false,
+                )
+                .pad_xy(SPACE_2, 0.0)
+                .on_press(move |app: &mut App| app.state.remove_file(id))
+                .child(sign(Glyph::X, SIZE_SMALL, k.fg)),
+            ),
+        );
+    }
+    Some(list)
+}
+
+/// `.note`, with a path in it: where an export went.
+pub fn saved(path: &str, k: &Tokens) -> V {
+    let spans: Vec<Span> = vec![span("Saved to "), span(path.to_owned()).mono()];
+    rich(spans)
+        .role(Role::Text)
+        .font_size(SIZE_UI)
+        .line_height(LEADING)
+        .color(k.fg_muted)
+}

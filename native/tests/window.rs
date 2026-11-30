@@ -1036,3 +1036,931 @@ fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
             && a.state.open.as_ref().is_some_and(|o| o.bot == "b2")
     });
 }
+
+// ---- What can be done with a message, the message box and the conversation ----
+
+/// A request without the number the window gave it: what is left is what was asked.
+fn asked(request: &Value) -> Value {
+    let mut r = request.clone();
+    r.as_object_mut()
+        .expect("a request is an object")
+        .remove("id");
+    r
+}
+
+/// The keys of a message's tray that are `prefix` and a message's number, in order.
+fn tray_keys(rt: &mut Runtime<App>, prefix: &str) -> Vec<String> {
+    keys_with(rt, prefix)
+        .into_iter()
+        .filter(|k| k[prefix.len()..].parse::<i64>().is_ok())
+        .collect()
+}
+
+/// The window with `bot` open on a service that has `data`.
+fn opened_on(data: Data, bot: &str) -> World {
+    let service = Fixture::start(data);
+    let bridge = Bridge::start(service.socket().to_path_buf());
+    let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
+    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    settle(&mut rt, |a| {
+        a.connected() && !a.state.bots.is_empty() && !a.state.projects.is_empty()
+    });
+    assert!(rt.press_key(&format!("bot-{bot}")));
+    let id = bot.to_owned();
+    settle(&mut rt, move |a| {
+        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id)
+    });
+    rt.finish_rows();
+    World { rt, service }
+}
+
+/// The index of the first request of `command`.
+fn position_of(service: &Fixture, command: &str) -> usize {
+    service
+        .requests()
+        .iter()
+        .position(|r| r["type"] == command)
+        .unwrap_or_else(|| panic!("no `{command}` request"))
+}
+
+fn prompts_of(a: &App) -> Vec<(String, String)> {
+    a.state
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            native::chat::Item::User(s) => Some((s.nonce.clone(), s.text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The node of the tree that has `key`.
+fn node(rt: &mut Runtime<App>, key: &str) -> Option<Value> {
+    fn find(node: &Value, key: &str) -> Option<Value> {
+        if node["key"] == key {
+            return Some(node.clone());
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|c| find(c, key))
+    }
+    find(&rt.tree(), key)
+}
+
+const SECOND_MESSAGE: &str = "Yes, please. Start with the plums and keep it short.";
+
+#[test]
+fn retry_on_a_message_goes_back_to_before_it_and_sends_it_again() {
+    let mut w = opened("b1");
+    let key = tray_keys(&mut w.rt, "retry-")
+        .pop()
+        .expect("a message has Retry");
+    assert!(w.rt.press_key(&key));
+    let rewind = w.service.wait_request(|r| r["type"] == "rewind");
+    assert_eq!(
+        asked(&rewind),
+        json!({"type": "rewind", "bot": "b1", "conversation": "c-b1", "entry": "n2", "fork": false})
+    );
+    settle(&mut w.rt, |a| !a.state.changing());
+    let prompt = w.service.wait_request(|r| r["type"] == "prompt");
+    assert!(position_of(&w.service, "rewind") < position_of(&w.service, "prompt"));
+    assert_eq!(prompt["bot"], "b1");
+    assert_eq!(prompt["conversation"], "c-b1");
+    assert_eq!(prompt["text"], SECOND_MESSAGE);
+    let nonce = prompt["nonce"].as_str().expect("a nonce").to_owned();
+    assert_ne!(nonce, "n2", "it is a new message");
+    // The conversation is read again: the message is once in it, and the stopped turn is gone.
+    settle(&mut w.rt, move |a| {
+        prompts_of(a)
+            .iter()
+            .any(|(n, t)| *n == nonce && t == SECOND_MESSAGE)
+    });
+    w.rt.finish_rows();
+    assert_eq!(
+        prompts_of(w.rt.state())
+            .iter()
+            .filter(|(_, t)| t == SECOND_MESSAGE)
+            .count(),
+        1
+    );
+    assert!(!shows(&mut w.rt, "Stopped."));
+}
+
+#[test]
+fn retry_under_a_turn_that_stopped_or_failed_sends_the_newest_message_again() {
+    let mut w = opened("b1");
+    assert!(shows(&mut w.rt, "Stopped."));
+    assert!(w.rt.press_key("retry-turn"));
+    let rewind = w.service.wait_request(|r| r["type"] == "rewind");
+    assert_eq!(rewind["entry"], "n2");
+    assert_eq!(rewind["fork"], false);
+    settle(&mut w.rt, |a| !a.state.changing());
+    let prompt = w.service.wait_request(|r| r["type"] == "prompt");
+    assert_eq!(prompt["text"], SECOND_MESSAGE);
+    // A turn that failed has it too, with the reason.
+    let mut w = opened("b5");
+    assert!(shows(
+        &mut w.rt,
+        "The reply failed: The model could not be reached."
+    ));
+    assert!(w.rt.press_key("retry-turn"));
+    let rewind = w.service.wait_request(|r| r["type"] == "rewind");
+    assert_eq!(
+        (rewind["bot"].as_str(), rewind["entry"].as_str()),
+        (Some("b5"), Some("n-w1"))
+    );
+    settle(&mut w.rt, |a| !a.state.changing());
+    let prompt = w.service.wait_request(|r| r["type"] == "prompt");
+    assert_eq!(prompt["text"], "Pack the list for the trip.");
+}
+
+#[test]
+fn continue_after_a_turn_at_its_limit_sends_continue() {
+    let mut w = opened("b6");
+    assert!(shows(
+        &mut w.rt,
+        "The turn stopped: it reached its step limit."
+    ));
+    assert!(w.rt.press_key("continue-turn"));
+    let prompt = w.service.wait_request(|r| r["type"] == "prompt");
+    assert_eq!(
+        (
+            prompt["bot"].as_str(),
+            prompt["conversation"].as_str(),
+            prompt["text"].as_str()
+        ),
+        (Some("b6"), Some("c-b6"), Some("Continue."))
+    );
+    assert!(prompt["nonce"].as_str().is_some_and(|n| !n.is_empty()));
+    assert!(
+        requests_of(&w.service, "rewind").is_empty(),
+        "nothing is taken back"
+    );
+}
+
+#[test]
+fn edit_puts_the_message_in_the_box_and_sending_replaces_it() {
+    let mut w = opened("b1");
+    let key = tray_keys(&mut w.rt, "edit-")
+        .pop()
+        .expect("a message has Edit");
+    assert!(w.rt.press_key(&key));
+    assert_eq!(w.rt.state().text, SECOND_MESSAGE);
+    assert_eq!(w.rt.state().editing.as_deref(), Some("n2"));
+    assert!(shows(
+        &mut w.rt,
+        "Editing a message: sending replaces it and what followed."
+    ));
+    assert!(w.rt.type_text(" Thanks."));
+    let written = w.rt.state().text.clone();
+    assert!(written.contains("Thanks."));
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    let rewind = w.service.wait_request(|r| r["type"] == "rewind");
+    assert_eq!(
+        asked(&rewind),
+        json!({"type": "rewind", "bot": "b1", "conversation": "c-b1", "entry": "n2", "fork": false})
+    );
+    settle(&mut w.rt, |a| !a.state.changing());
+    let prompt = w.service.wait_request(|r| r["type"] == "prompt");
+    assert_eq!(prompt["text"], written.trim());
+    // The words stay in the box until the service has them; then it is empty and not editing.
+    settle(&mut w.rt, |a| a.text.is_empty() && a.editing.is_none());
+    w.rt.finish_rows();
+    assert!(!shows(&mut w.rt, "Editing a message"));
+    assert!(
+        prompts_of(w.rt.state())
+            .iter()
+            .any(|(_, t)| *t == written.trim())
+    );
+    assert!(!prompts_of(w.rt.state()).iter().any(|(n, _)| n == "n2"));
+}
+
+#[test]
+fn cancel_leaves_an_edit_with_an_empty_box() {
+    let mut w = opened("b1");
+    let key = tray_keys(&mut w.rt, "edit-").pop().expect("Edit");
+    assert!(w.rt.press_key(&key));
+    assert!(w.rt.press_key("editing-cancel"));
+    assert_eq!(w.rt.state().editing, None);
+    assert_eq!(w.rt.state().text, "");
+    assert!(requests_of(&w.service, "rewind").is_empty());
+}
+
+#[test]
+fn fork_makes_a_conversation_from_before_the_message_and_opens_it_with_the_words_in_the_box() {
+    let mut w = opened("b1");
+    let key = tray_keys(&mut w.rt, "fork-")
+        .pop()
+        .expect("a message has Fork");
+    assert!(w.rt.press_key(&key));
+    let rewind = w.service.wait_request(|r| r["type"] == "rewind");
+    assert_eq!(
+        asked(&rewind),
+        json!({"type": "rewind", "bot": "b1", "conversation": "c-b1", "entry": "n2", "fork": true})
+    );
+    settle(&mut w.rt, |a| {
+        a.state.loaded
+            && a.state
+                .open
+                .as_ref()
+                .is_some_and(|o| o.conversation.as_deref() == Some("c-b1-fork"))
+            && a.text == SECOND_MESSAGE
+    });
+    w.rt.finish_rows();
+    let opened = w
+        .service
+        .wait_request(|r| r["type"] == "open_bot" && r["conversation"] == "c-b1-fork");
+    assert_eq!(opened["bot"], "b1");
+    // The earlier messages are read there; the one forked from is not.
+    assert!(prompts_of(w.rt.state()).iter().any(|(n, _)| n == "n1"));
+    assert!(!prompts_of(w.rt.state()).iter().any(|(n, _)| n == "n2"));
+    assert_eq!(w.rt.state().editing, None);
+}
+
+#[test]
+fn the_actions_that_go_back_are_not_offered_while_the_bot_works() {
+    let mut w = opened("b2");
+    for prefix in ["retry-", "edit-", "fork-", "read-"] {
+        for key in tray_keys(&mut w.rt, prefix) {
+            assert!(
+                node(&mut w.rt, &key).is_some_and(|n| n["disabled"] == true),
+                "{key} is disabled while the bot works"
+            );
+            w.rt.press_key(&key);
+        }
+    }
+    assert!(requests_of(&w.service, "rewind").is_empty());
+    assert_eq!(w.rt.state().editing, None);
+}
+
+#[test]
+fn the_window_says_what_a_message_says_when_it_is_copied() {
+    let mut w = opened("b1");
+    let key = tray_keys(&mut w.rt, "copy-")
+        .first()
+        .cloned()
+        .expect("Copy");
+    assert!(w.rt.press_key(&key));
+    assert!(
+        w.rt.clipboard()
+            .is_some_and(|c| c.contains("Can you tidy up the notes")),
+        "the message is copied"
+    );
+}
+
+// ---- Read aloud ----
+
+use native::system::{Picker, Voice};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+#[derive(Default)]
+struct Spoken {
+    said: Vec<String>,
+    stopped: usize,
+    done: Option<Box<dyn FnOnce() + Send>>,
+}
+
+/// A voice that says nothing and writes down what it was asked to say.
+struct Writes(Rc<RefCell<Spoken>>);
+
+impl Voice for Writes {
+    fn speak(&self, text: &str, done: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+        let mut spoken = self.0.borrow_mut();
+        spoken.said.push(text.to_owned());
+        spoken.done = Some(done);
+        Ok(())
+    }
+
+    fn stop(&self) {
+        self.0.borrow_mut().stopped += 1;
+    }
+}
+
+#[test]
+fn read_aloud_speaks_the_reply_without_its_marks_and_stop_reading_stops_it() {
+    let mut w = opened("b1");
+    let spoken = Rc::new(RefCell::new(Spoken::default()));
+    let voice = Writes(Rc::clone(&spoken));
+    w.rt.update(|app, _| app.set_voice(Box::new(voice)));
+    let key = tray_keys(&mut w.rt, "read-")
+        .pop()
+        .expect("a reply has Read aloud");
+    let id: i64 = key["read-".len()..].parse().expect("a number");
+    assert_eq!(node(&mut w.rt, &key).expect("there")["label"], "Read aloud");
+    assert!(w.rt.press_key(&key));
+    assert_eq!(
+        spoken.borrow().said,
+        ["Started the plum note; it needs a few more facts, so I stopped here."]
+    );
+    assert_eq!(w.rt.state().reading, Some(id));
+    w.rt.finish_rows();
+    assert_eq!(
+        node(&mut w.rt, &key).expect("there")["label"],
+        "Stop reading"
+    );
+    // A press on it stops the voice.
+    assert!(w.rt.press_key(&key));
+    assert_eq!(spoken.borrow().stopped, 1);
+    assert_eq!(w.rt.state().reading, None);
+    // The voice that ends by itself is the end of reading.
+    assert!(w.rt.press_key(&key));
+    assert_eq!(w.rt.state().reading, Some(id));
+    let done = spoken
+        .borrow_mut()
+        .done
+        .take()
+        .expect("the voice was given a callback");
+    done();
+    settle(&mut w.rt, |a| a.reading.is_none());
+}
+
+#[test]
+fn what_is_read_aloud_has_no_code_or_link_addresses() {
+    let words = native::system::readable(
+        "Some **bold** words and a [link](https://example.test/x).\n\n```rust\nlet x = 1;\n```\n\n- one\n- two",
+    );
+    assert!(words.contains("bold"));
+    assert!(words.contains("link"));
+    assert!(!words.contains("example.test"));
+    assert!(!words.contains("let x"));
+    assert!(!words.contains('*'));
+}
+
+// ---- The model ----
+
+#[test]
+fn the_model_chip_lists_the_models_and_a_pick_sets_the_bots_model() {
+    let mut w = opened("b1");
+    assert!(w.rt.press_key("model-chip"));
+    w.service.wait_request(|r| r["type"] == "list_models");
+    settle(&mut w.rt, |a| a.state.models.len() == 3);
+    w.rt.finish_rows();
+    for words in [
+        "App default",
+        "model-one",
+        "model-two",
+        "model-three",
+        "Thinking",
+    ] {
+        assert!(shows(&mut w.rt, words), "the list says `{words}`");
+    }
+    // A model with an effort on it is set together; the list closes.
+    assert!(w.rt.press_key("model-model-two"));
+    let set = w.service.wait_request(|r| r["type"] == "set_model");
+    assert_eq!(
+        asked(&set),
+        json!({"type": "set_model", "bot": "b1", "model": "model-two"})
+    );
+    assert_eq!(w.rt.state().popover, None);
+    settle(&mut w.rt, |a| {
+        a.bot()
+            .is_some_and(|b| b.model.as_deref() == Some("model-two"))
+    });
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "model-two"), "the chip says the model");
+    // The effort goes with the model.
+    assert!(w.rt.press_key("model-chip"));
+    assert!(w.rt.press_key("effort-high"));
+    let set = w
+        .service
+        .wait_request(|r| r["type"] == "set_model" && r["effort"].is_string());
+    assert_eq!(
+        asked(&set),
+        json!({"type": "set_model", "bot": "b1", "model": "model-two", "effort": "high"})
+    );
+    settle(&mut w.rt, |a| {
+        a.bot().is_some_and(|b| b.effort.as_deref() == Some("high"))
+    });
+    // Another model keeps the effort, and the app's default has none.
+    w.rt.finish_rows();
+    assert!(w.rt.press_key("model-model-three"));
+    settle(&mut w.rt, |a| {
+        a.bot()
+            .is_some_and(|b| b.model.as_deref() == Some("model-three"))
+    });
+    let sets = requests_of(&w.service, "set_model");
+    assert_eq!(
+        asked(sets.last().expect("a request")),
+        json!({"type": "set_model", "bot": "b1", "model": "model-three", "effort": "high"})
+    );
+    assert!(w.rt.press_key("model-chip"));
+    assert!(w.rt.press_key("model-default"));
+    let sets = {
+        let service = &w.service;
+        service.wait_request(|r| r["type"] == "set_model" && r["model"] == "");
+        requests_of(service, "set_model")
+    };
+    assert_eq!(
+        asked(sets.last().expect("a request")),
+        json!({"type": "set_model", "bot": "b1", "model": ""})
+    );
+}
+
+#[test]
+fn the_thinking_effort_waits_for_a_model_and_a_name_can_be_searched_for() {
+    let mut data = Data::sample();
+    data.bots[0].as_object_mut().expect("a bot").remove("model");
+    let mut w = opened_on(data, "b1");
+    assert!(w.rt.press_key("model-chip"));
+    settle(&mut w.rt, |a| a.state.models.len() == 3);
+    w.rt.finish_rows();
+    assert!(node(&mut w.rt, "effort-high").is_some_and(|n| n["disabled"] == true));
+    w.rt.press_key("effort-high");
+    // A search keeps the models that have what is typed; Enter takes the first.
+    assert_eq!(
+        w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
+        Some("model-search")
+    );
+    assert!(w.rt.type_text("THREE"));
+    w.rt.finish_rows();
+    assert!(node(&mut w.rt, "model-model-three").is_some());
+    assert!(node(&mut w.rt, "model-model-one").is_none());
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    let set = w.service.wait_request(|r| r["type"] == "set_model");
+    assert_eq!(
+        asked(&set),
+        json!({"type": "set_model", "bot": "b1", "model": "model-three"})
+    );
+    assert_eq!(
+        requests_of(&w.service, "set_model").len(),
+        1,
+        "the effort was not sent"
+    );
+}
+
+#[test]
+fn escape_and_a_press_outside_close_a_list() {
+    let mut w = opened("b1");
+    assert!(w.rt.press_key("model-chip"));
+    assert_eq!(w.rt.state().popover, Some(native::app::Popover::Model));
+    assert!(w.rt.key_down(&KeyEvent::new("Escape")));
+    assert_eq!(w.rt.state().popover, None);
+    assert!(
+        requests_of(&w.service, "abort").is_empty(),
+        "Escape did not stop a bot"
+    );
+    assert!(w.rt.press_key("conversation-chip"));
+    assert_eq!(
+        w.rt.state().popover,
+        Some(native::app::Popover::Conversations)
+    );
+    w.rt.finish_rows();
+    assert!(w.rt.press_key("scrim"));
+    assert_eq!(w.rt.state().popover, None);
+    // One chip's press closes it again.
+    assert!(w.rt.press_key("model-chip"));
+    w.rt.update(|app, act| app.toggle(native::app::Popover::Model, act));
+    assert_eq!(w.rt.state().popover, None);
+}
+
+// ---- The conversation chip ----
+
+#[test]
+fn the_conversation_chip_lists_the_conversations_and_a_press_opens_one() {
+    let mut w = opened("b1");
+    assert!(shows(&mut w.rt, "Notes about the orchard"));
+    assert!(w.rt.press_key("conversation-chip"));
+    w.rt.finish_rows();
+    for words in [
+        "Plum jam, three ways",
+        "Pruning the pear trees",
+        "New conversation",
+        "Export chat",
+        "Compact this conversation",
+        "Show archived",
+    ] {
+        assert!(shows(&mut w.rt, words), "the list says `{words}`");
+    }
+    // The archived one is not listed until asked for.
+    assert!(node(&mut w.rt, "talk-c-b1-old").is_none());
+    assert!(w.rt.press_key("show-archived"));
+    w.rt.finish_rows();
+    assert!(node(&mut w.rt, "talk-c-b1-old").is_some());
+    assert!(w.rt.press_key("talk-pick-c-b1-plums"));
+    let opened = w
+        .service
+        .wait_request(|r| r["type"] == "open_bot" && r["conversation"] == "c-b1-plums");
+    assert_eq!(opened["bot"], "b1");
+    settle(&mut w.rt, |a| {
+        a.state.loaded
+            && a.state
+                .open
+                .as_ref()
+                .is_some_and(|o| o.conversation.as_deref() == Some("c-b1-plums"))
+    });
+    w.rt.finish_rows();
+    assert_eq!(w.rt.state().popover, None, "the list closes");
+    assert!(shows(&mut w.rt, "Which plums make the best jam?"));
+}
+
+#[test]
+fn pin_archive_and_rename_send_what_changed_and_the_list_follows() {
+    let mut w = opened("b1");
+    assert!(w.rt.press_key("conversation-chip"));
+    assert!(w.rt.press_key("talk-more-c-b1-plums"));
+    w.rt.finish_rows();
+    assert!(w.rt.press_key("talk-pin-c-b1-plums"));
+    let set = w.service.wait_request(|r| r["type"] == "set_conversation");
+    assert_eq!(
+        asked(&set),
+        json!({"type": "set_conversation", "bot": "b1", "conversation": "c-b1-plums", "pinned": true})
+    );
+    settle(&mut w.rt, |a| {
+        a.state
+            .conversations
+            .iter()
+            .any(|c| c.id == "c-b1-plums" && c.pinned)
+    });
+    // The actions are put away after one; the next is for the same list.
+    assert_eq!(w.rt.state().acting, None);
+    w.rt.finish_rows();
+    assert!(w.rt.press_key("talk-more-c-b1-plums"));
+    w.rt.finish_rows();
+    assert!(w.rt.press_key("talk-archive-c-b1-plums"));
+    let set = w
+        .service
+        .wait_request(|r| r["type"] == "set_conversation" && r["archived"] == true);
+    assert_eq!(
+        asked(&set),
+        json!({"type": "set_conversation", "bot": "b1", "conversation": "c-b1-plums", "archived": true})
+    );
+    settle(&mut w.rt, |a| {
+        a.state
+            .conversations
+            .iter()
+            .any(|c| c.id == "c-b1-plums" && c.archived)
+    });
+    w.rt.finish_rows();
+    assert!(
+        node(&mut w.rt, "talk-c-b1-plums").is_none(),
+        "an archived one leaves the list"
+    );
+    // Rename: a form with the field in it.
+    assert!(w.rt.press_key("talk-more-c-b1-frost"));
+    w.rt.finish_rows();
+    assert!(w.rt.press_key("talk-rename-c-b1-frost"));
+    w.rt.finish_rows();
+    assert_eq!(
+        w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
+        Some("rename")
+    );
+    assert!(w.rt.type_text("Late frost"));
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    let set = w
+        .service
+        .wait_request(|r| r["type"] == "set_conversation" && r["name"].is_string());
+    assert_eq!(
+        asked(&set),
+        json!({"type": "set_conversation", "bot": "b1", "conversation": "c-b1-frost", "name": "Late frost"})
+    );
+    settle(&mut w.rt, |a| {
+        a.state
+            .conversations
+            .iter()
+            .any(|c| c.id == "c-b1-frost" && c.name == "Late frost")
+    });
+    assert_eq!(w.rt.state().renaming, None);
+}
+
+#[test]
+fn export_compact_and_new_conversation_send_their_commands() {
+    let mut w = opened("b1");
+    assert!(w.rt.press_key("conversation-chip"));
+    w.rt.finish_rows();
+    assert!(w.rt.press_key("foot-export"));
+    let export = w.service.wait_request(|r| r["type"] == "export_chat");
+    assert_eq!(
+        asked(&export),
+        json!({"type": "export_chat", "bot": "b1", "conversation": "c-b1"})
+    );
+    settle(&mut w.rt, |a| a.state.saved.is_some());
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "Saved to"));
+    assert!(shows(&mut w.rt, "/exports/c-b1.md"));
+    assert!(w.rt.press_key("conversation-chip"));
+    w.rt.finish_rows();
+    assert!(w.rt.press_key("foot-compact"));
+    let compact = w.service.wait_request(|r| r["type"] == "compact");
+    assert_eq!(
+        asked(&compact),
+        json!({"type": "compact", "bot": "b1", "conversation": "c-b1"})
+    );
+    settle(&mut w.rt, |a| a.state.compacted);
+    w.rt.finish_rows();
+    assert!(shows(
+        &mut w.rt,
+        "Done: the bot keeps the last four messages"
+    ));
+    assert!(w.rt.press_key("conversation-chip"));
+    w.rt.finish_rows();
+    assert!(w.rt.press_key("foot-new"));
+    let made = w.service.wait_request(|r| r["type"] == "new_conversation");
+    assert_eq!(made["bot"], "b1");
+}
+
+#[test]
+fn compact_is_not_offered_while_the_bot_works() {
+    let mut w = opened("b2");
+    assert!(w.rt.press_key("conversation-chip"));
+    w.rt.finish_rows();
+    assert!(node(&mut w.rt, "foot-compact").is_some_and(|n| n["disabled"] == true));
+    w.rt.press_key("foot-compact");
+    assert!(requests_of(&w.service, "compact").is_empty());
+}
+
+// ---- Files ----
+
+/// Files made for a test: the folder is removed when this is, which is after what reads them.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("native-files-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder for the files");
+        Scratch(dir)
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, bytes).expect("a file");
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A panel that picks the files it was given, with no panel.
+struct Picks(Vec<PathBuf>);
+
+impl Picker for Picks {
+    fn pick(&self, done: Box<dyn FnOnce(Vec<PathBuf>) + Send>) {
+        done(self.0.clone());
+    }
+}
+
+fn attaches(service: &Fixture) -> Vec<Value> {
+    requests_of(service, "attach").iter().map(asked).collect()
+}
+
+#[test]
+fn an_attached_file_goes_up_in_parts_and_its_path_goes_with_the_message() {
+    let scratch = Scratch::new("parts");
+    // Bigger than a part, so that it goes in two.
+    let bytes: Vec<u8> = (0..native::attach::PART + 100)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let path = scratch.file("notes.txt", &bytes);
+    let mut w = opened("b1");
+    let picks = Picks(vec![path]);
+    w.rt.update(|app, _| app.set_picker(Box::new(picks)));
+    assert!(w.rt.press_key("attach"));
+    settle(&mut w.rt, |a| {
+        a.state.files.len() == 1 && a.state.files[0].path.is_some()
+    });
+    let parts = attaches(&w.service);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["bot"], "b1");
+    assert_eq!(parts[0]["name"], "notes.txt");
+    assert_eq!(parts[0]["last"], false);
+    assert_eq!(
+        parts[0]["data"].as_str(),
+        Some(native::attach::base64(&bytes[..native::attach::PART]).as_str())
+    );
+    assert!(parts[0].get("upload").is_none());
+    assert_eq!(parts[1]["last"], true);
+    assert!(parts[1]["upload"].as_str().is_some_and(|u| !u.is_empty()));
+    assert!(parts[1].get("name").is_none());
+    assert_eq!(
+        parts[1]["data"].as_str(),
+        Some(native::attach::base64(&bytes[native::attach::PART..]).as_str())
+    );
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "notes.txt"));
+    // The path the service gave goes under the words; the list is empty again.
+    assert!(w.rt.focus(native::app::COMPOSER));
+    assert!(w.rt.type_text("Please read this."));
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    let prompt = w.service.wait_request(|r| r["type"] == "prompt");
+    assert_eq!(
+        prompt["text"],
+        "Please read this.\n\nAttached:\n- /attachments/notes.txt"
+    );
+    assert!(w.rt.state().state.files.is_empty());
+}
+
+#[test]
+fn files_pasted_into_the_box_are_attached_and_one_can_be_taken_out() {
+    let scratch = Scratch::new("paste");
+    let one = scratch.file("one.txt", b"first");
+    let two = scratch.file("two.txt", b"second");
+    let mut w = opened("b1");
+    w.rt.set_clipboard_item(weft::ClipboardItem {
+        files: vec![one, two],
+        ..weft::ClipboardItem::default()
+    });
+    assert!(w.rt.focus(native::app::COMPOSER));
+    assert!(w.rt.key_down(&KeyEvent::new("v").cmd()));
+    settle(&mut w.rt, |a| {
+        a.state.files.len() == 2 && a.state.files.iter().all(|f| f.path.is_some())
+    });
+    let names: Vec<String> = attaches(&w.service)
+        .iter()
+        .filter_map(|r| r["name"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(names, ["one.txt", "two.txt"], "one at a time, in order");
+    w.rt.finish_rows();
+    let id = w.rt.state().state.files[0].id;
+    assert!(w.rt.press_key(&format!("file-remove-{id}")));
+    assert_eq!(w.rt.state().state.files.len(), 1);
+    assert_eq!(w.rt.state().message(), "Attached:\n- /attachments/two.txt");
+}
+
+#[test]
+fn a_file_that_is_too_big_or_not_a_file_says_so_and_sends_nothing() {
+    let scratch = Scratch::new("big");
+    let big = scratch.0.join("big.bin");
+    let handle = std::fs::File::create(&big).expect("a file");
+    handle
+        .set_len(native::attach::MAX + 1)
+        .expect("a sparse file");
+    let mut w = opened("b1");
+    let picks = Picks(vec![big, scratch.0.clone()]);
+    w.rt.update(|app, _| app.set_picker(Box::new(picks)));
+    assert!(w.rt.press_key("attach"));
+    settle(&mut w.rt, |a| a.state.files.len() == 2);
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "a file may be at most 25 MiB"));
+    assert!(shows(&mut w.rt, "this is not a file"));
+    assert!(attaches(&w.service).is_empty());
+    // Nothing that failed goes with a message.
+    assert_eq!(w.rt.state().message(), "");
+}
+
+#[test]
+fn a_message_waits_while_a_file_goes_up() {
+    let scratch = Scratch::new("wait");
+    let path = scratch.file("a.txt", b"x");
+    let mut w = opened("b1");
+    w.rt.update(|app, _| {
+        let id = app.state.add_file("a.txt");
+        assert_eq!(id, 1);
+        app.text = "words".to_owned();
+        assert!(!app.submit(false), "a file is not up yet");
+    });
+    assert!(requests_of(&w.service, "prompt").is_empty());
+    drop(path);
+}
+
+// ---- A secret ----
+
+/// A word that is no one's secret, made when the test runs.
+fn made_up_secret() -> String {
+    [
+        "not",
+        "a",
+        "real",
+        "secret",
+        &std::process::id().to_string(),
+    ]
+    .join("-")
+}
+
+#[test]
+fn a_secret_is_typed_hidden_and_goes_in_answer_secret_and_nowhere_else() {
+    let mut w = opened_on(Data::with_secret(), "b3");
+    let secret = made_up_secret();
+    for words in [
+        "Type the password for the shop",
+        "shop.example",
+        "shop-password",
+        "Save",
+        "Deny",
+    ] {
+        assert!(shows(&mut w.rt, words), "the card says `{words}`");
+    }
+    assert!(!shows(
+        &mut w.rt,
+        "Typing it is not built in this window yet."
+    ));
+    // Nothing to save yet: Save is disabled and a press sends nothing.
+    assert!(node(&mut w.rt, "secret-save-q-secret").is_some_and(|n| n["disabled"] == true));
+    w.rt.press_key("secret-save-q-secret");
+    assert!(requests_of(&w.service, "answer_secret").is_empty());
+    assert!(w.rt.focus("secret-q-secret"));
+    assert!(w.rt.type_text(&secret));
+    // The field is a password field: its text is in no tree, and it is as long as what was typed.
+    w.rt.finish_rows();
+    let field = node(&mut w.rt, "secret-q-secret").expect("the field");
+    assert_eq!(field["masked"], true);
+    assert_eq!(field["length"], secret.chars().count());
+    let tree = w.rt.tree().to_string();
+    assert!(!tree.contains(&secret), "the secret is not in the tree");
+    // A button shows it, and hides it again.
+    assert!(w.rt.press_key("secret-show-q-secret"));
+    w.rt.finish_rows();
+    assert!(node(&mut w.rt, "secret-q-secret").expect("the field")["masked"] != true);
+    assert!(w.rt.press_key("secret-show-q-secret"));
+    w.rt.finish_rows();
+    assert_eq!(
+        node(&mut w.rt, "secret-q-secret").expect("the field")["masked"],
+        true
+    );
+    assert!(w.rt.press_key("secret-save-q-secret"));
+    let sent = w.service.wait_request(|r| r["type"] == "answer_secret");
+    assert_eq!(
+        asked(&sent),
+        json!({"type": "answer_secret", "bot": "b3", "conversation": "c-b3",
+            "question": "q-secret", "value": secret})
+    );
+    assert!(
+        requests_of(&w.service, "answer").is_empty(),
+        "it is not an answer with a choice"
+    );
+    // The window does not keep it, and the card goes when the service closes the question.
+    assert_eq!(w.rt.state().typed("q-secret"), "");
+    settle(&mut w.rt, |a| {
+        a.state.questions.iter().all(|q| q.question != "q-secret")
+    });
+    w.rt.finish_rows();
+    assert!(w.rt.rect_of("question-q-secret").is_none());
+    assert!(!w.rt.tree().to_string().contains(&secret));
+}
+
+#[test]
+fn enter_in_the_secret_field_saves_and_deny_refuses_it() {
+    let mut w = opened_on(Data::with_secret(), "b3");
+    let secret = made_up_secret();
+    assert!(w.rt.focus("secret-q-secret"));
+    assert!(w.rt.type_text(&secret));
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    let sent = w.service.wait_request(|r| r["type"] == "answer_secret");
+    assert_eq!(sent["value"], secret.as_str());
+    let mut w = opened_on(Data::with_secret(), "b3");
+    assert!(w.rt.press_key("answer-q-secret-Deny"));
+    let sent = w.service.wait_request(|r| r["type"] == "answer");
+    assert_eq!(
+        asked(&sent),
+        json!({"type": "answer", "bot": "b3", "conversation": "c-b3",
+            "question": "q-secret", "choice": "Deny"})
+    );
+    assert!(requests_of(&w.service, "answer_secret").is_empty());
+}
+
+// ---- The cards and the queue wrap ----
+
+/// The window as narrow as a small one, with `bot` opened.
+fn narrow(bot: &str) -> World {
+    let mut w = world();
+    w.rt.resize((520.0, 760.0), 1.0);
+    assert!(w.rt.press_key(&format!("bot-{bot}")));
+    let id = bot.to_owned();
+    settle(&mut w.rt, move |a| {
+        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id)
+    });
+    w.rt.finish_rows();
+    w
+}
+
+#[test]
+fn the_buttons_of_a_card_and_the_pills_of_the_queue_wrap_in_a_narrow_window() {
+    let mut w = narrow("b3");
+    let card = w.rt.rect_of("question-q-bram").expect("the card");
+    let keys = [
+        "answer-q-bram-Approve",
+        "answer-q-bram-Conversation",
+        "answer-q-bram-Always",
+        "answer-q-bram-Deny",
+    ];
+    let rects: Vec<Rect> = keys
+        .iter()
+        .map(|k| w.rt.rect_of(k).expect("a button"))
+        .collect();
+    for r in &rects {
+        assert!(
+            r.x >= card.x - 0.5 && r.x + r.w <= card.x + card.w + 0.5,
+            "a button is inside the card: {r:?} in {card:?}"
+        );
+    }
+    let mut lines: Vec<i32> = rects.iter().map(|r| r.y as i32).collect();
+    lines.dedup();
+    assert!(
+        lines.len() > 1,
+        "the buttons are on more than one line: {rects:?}"
+    );
+    let mut w = narrow("b2");
+    let queue = w.rt.rect_of("queue").expect("the queue");
+    for key in ["queued-n-q2", "queued-n-q3"] {
+        let pill = w.rt.rect_of(key).expect("a pill");
+        assert!(
+            pill.x + pill.w <= queue.x + queue.w + 0.5,
+            "{key} is inside the queue"
+        );
+    }
+}

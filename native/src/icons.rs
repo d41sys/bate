@@ -21,9 +21,20 @@ pub enum Glyph {
     Inbox,
     Clock,
     X,
+    Retry,
+    Pencil,
+    Fork,
+    Speaker,
+    Plus,
+    Check,
+    Pin,
+    Ellipsis,
+    Eye,
+    EyeOff,
+    Paperclip,
 }
 
-const ALL: [Glyph; 14] = [
+const ALL: [Glyph; 25] = [
     Glyph::ArrowUp,
     Glyph::Stop,
     Glyph::Folder,
@@ -38,6 +49,17 @@ const ALL: [Glyph; 14] = [
     Glyph::Inbox,
     Glyph::Clock,
     Glyph::X,
+    Glyph::Retry,
+    Glyph::Pencil,
+    Glyph::Fork,
+    Glyph::Speaker,
+    Glyph::Plus,
+    Glyph::Check,
+    Glyph::Pin,
+    Glyph::Ellipsis,
+    Glyph::Eye,
+    Glyph::EyeOff,
+    Glyph::Paperclip,
 ];
 
 impl Glyph {
@@ -57,6 +79,17 @@ impl Glyph {
             Glyph::Inbox => "inbox",
             Glyph::Clock => "clock",
             Glyph::X => "x",
+            Glyph::Retry => "rotate-ccw",
+            Glyph::Pencil => "pencil",
+            Glyph::Fork => "git-fork",
+            Glyph::Speaker => "volume-2",
+            Glyph::Plus => "plus",
+            Glyph::Check => "check",
+            Glyph::Pin => "pin",
+            Glyph::Ellipsis => "ellipsis",
+            Glyph::Eye => "eye",
+            Glyph::EyeOff => "eye-off",
+            Glyph::Paperclip => "paperclip",
         }
     }
 
@@ -90,6 +123,35 @@ impl Glyph {
             }
             Glyph::Clock => r#"<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>"#,
             Glyph::X => r#"<path d="M18 6 6 18M6 6l12 12"/>"#,
+            Glyph::Retry => {
+                r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>"#
+            }
+            Glyph::Pencil => {
+                r#"<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>"#
+            }
+            Glyph::Fork => {
+                r#"<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>"#
+            }
+            Glyph::Speaker => {
+                r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>"#
+            }
+            Glyph::Plus => r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
+            Glyph::Check => r#"<path d="M20 6 9 17l-5-5"/>"#,
+            Glyph::Pin => {
+                r#"<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>"#
+            }
+            Glyph::Ellipsis => {
+                r#"<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>"#
+            }
+            Glyph::Eye => {
+                r#"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"#
+            }
+            Glyph::EyeOff => {
+                r#"<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>"#
+            }
+            Glyph::Paperclip => {
+                r#"<path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/>"#
+            }
         }
     }
 

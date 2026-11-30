@@ -55,6 +55,31 @@ fn the_activity_screen_looks_as_it_did() {
 }
 
 #[test]
+fn what_shows_under_a_message_of_the_person_looks_as_the_tray_does() {
+    run("tray", &[]);
+}
+
+#[test]
+fn a_turn_that_failed_and_one_at_its_limit_look_as_they_did() {
+    run("turns", &[]);
+}
+
+#[test]
+fn a_secret_that_is_asked_for_looks_as_the_card_does() {
+    run("secret", &["--secret"]);
+}
+
+#[test]
+fn the_model_list_looks_as_it_did() {
+    run("model", &[]);
+}
+
+#[test]
+fn the_conversation_list_looks_as_it_did() {
+    run("conversations", &[]);
+}
+
+#[test]
 fn every_script_in_the_folder_is_run_by_a_test() {
     let mut names: Vec<String> = std::fs::read_dir("scripts")
         .expect("the scripts folder")
@@ -71,7 +96,18 @@ fn every_script_in_the_folder_is_run_by_a_test() {
     assert_eq!(
         names,
         [
-            "activity", "approval", "dark", "hover", "light", "markdown", "queue"
+            "activity",
+            "approval",
+            "conversations",
+            "dark",
+            "hover",
+            "light",
+            "markdown",
+            "model",
+            "queue",
+            "secret",
+            "tray",
+            "turns"
         ],
         "add a test for the script (or remove it)"
     );

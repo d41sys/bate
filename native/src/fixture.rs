@@ -44,6 +44,8 @@ pub struct Data {
     pub queue: HashMap<String, Vec<Value>>,
     /// Items `list_attention` says besides the ones the bots' own questions and turns make.
     pub more_attention: Vec<Value>,
+    /// The models `list_models` says.
+    pub models: Vec<String>,
 }
 
 impl Data {
@@ -94,6 +96,7 @@ impl Data {
                 json!({"id": "p2", "name": "Harbor", "folder": "harbor", "bots": ["b4"]}),
             ],
             transcripts: HashMap::new(),
+            models: vec!["model-one".into(), "model-two".into(), "model-three".into()],
             ..Data::default()
         };
         data.transcripts.insert("b1".into(), sample_conversation());
@@ -184,6 +187,30 @@ impl Data {
             ),
         );
         data.questions.insert("b3".into(), vec![ask]);
+        // Wren's turn failed, and Sedge's stopped at its step limit: each has its Retry or Continue.
+        data.transcripts.insert(
+            "b5".into(),
+            numbered(
+                vec![
+                    json!({"type": "prompt", "nonce": "n-w1", "text": "Pack the list for the trip."}),
+                    json!({"type": "turn_start", "nonce": "n-w1"}),
+                    json!({"type": "turn_end", "reason": "error", "error": "The model could not be reached."}),
+                ],
+                day_start(),
+            ),
+        );
+        data.transcripts.insert(
+            "b6".into(),
+            numbered(
+                vec![
+                    json!({"type": "prompt", "nonce": "n-s1", "text": "Write the weekly report."}),
+                    json!({"type": "turn_start", "nonce": "n-s1"}),
+                    json!({"type": "text", "delta": "I have the first two sections done."}),
+                    json!({"type": "turn_end", "reason": "limit"}),
+                ],
+                day_start(),
+            ),
+        );
         data.more_attention = vec![
             json!({"bot": "b5", "conversation": "c-b5", "title": "Packing list", "atMs": now - 600_000,
                 "busy": false, "questions": [], "line": "That is everything for the trip.", "ended": "done", "error": null}),
@@ -215,6 +242,24 @@ impl Data {
             )}));
             push(json!({"type": "turn_end", "reason": "done"}));
         }
+        data
+    }
+
+    /// `sample`, with a bot's second question: Bram asks for a secret too.
+    pub fn with_secret() -> Data {
+        let mut data = Data::sample();
+        let ask = json!({"type": "question", "question": "q-secret",
+            "title": "Type the password for the shop", "options": ["Deny"], "kind": "secret",
+            "secret": {"name": "shop-password", "site": "shop.example"}, "folder": "orchard"});
+        if let Some(rows) = data.transcripts.get_mut("b3") {
+            let seq = rows.len() as i64 + 1;
+            let at = rows
+                .last()
+                .map_or(day_start(), |r| r["at"].as_i64().unwrap_or(0))
+                + 4_000;
+            rows.push(json!({"seq": seq, "at": at, "entry": ask.clone()}));
+        }
+        data.questions.entry("b3".into()).or_default().push(ask);
         data
     }
 }
@@ -329,6 +374,8 @@ struct Inner {
     /// The next number of an entry pushed into a transcript.
     clock: i64,
     stopping: bool,
+    /// The files on their way: the id of an upload, and the name it was given.
+    uploads: HashMap<String, String>,
 }
 
 struct Shared {
@@ -390,6 +437,7 @@ impl Fixture {
                 requests: Vec::new(),
                 clock,
                 stopping: false,
+                uploads: HashMap::new(),
             }),
             changed: Condvar::new(),
             stream: Mutex::new(None),
@@ -464,6 +512,18 @@ impl Drop for Fixture {
 /// The conversation id of a bot's transcript.
 fn conversation_of(bot: &str) -> String {
     format!("c-{bot}")
+}
+
+/// The conversations of `bot`, as `list_conversations` says them; a bot with none listed has the
+/// one its transcript is of, which is made here when one is to be changed.
+fn talks_of<'a>(data: &'a mut Data, bot: &str, at: i64) -> &'a mut Vec<Value> {
+    data.talks.entry(bot.to_owned()).or_insert_with(|| {
+        vec![
+            json!({"id": conversation_of(bot), "bot": bot, "createdAt": day_start(),
+            "touchedAt": at, "title": "Notes about the orchard", "name": "", "pinned": false,
+            "archived": false, "busy": false}),
+        ]
+    })
 }
 
 /// Appends `entry` to `bot`'s transcript; the frame that tells a window about it.
@@ -625,10 +685,133 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "answer" => {
             let asked = inner.data.questions.entry(bot_id.to_owned()).or_default();
             let before = asked.len();
-            asked.retain(|q| q["question"] != request["question"]);
-            if asked.len() == before {
-                failure = Some("no such question");
+            let secret = asked
+                .iter()
+                .any(|q| q["question"] == request["question"] && !q["secret"].is_null());
+            if secret && request["choice"] != "Deny" {
+                failure = Some(
+                    "a secret is given with `answer_secret`; here it can only be refused with `Deny`",
+                );
             } else {
+                asked.retain(|q| q["question"] != request["question"]);
+                if asked.len() == before {
+                    failure = Some("no such question");
+                } else {
+                    frames.push(json!({"type": "question_closed", "bot": bot_id,
+                        "conversation": conversation_of(bot_id), "question": request["question"]}));
+                }
+            }
+            json!({})
+        }
+        "list_models" => json!({"models": inner.data.models}),
+        "set_model" => {
+            if let Some(bot) = inner.data.bots.iter_mut().find(|b| b["id"] == bot_id)
+                && let Some(fields) = bot.as_object_mut()
+            {
+                fields.remove("model");
+                fields.remove("effort");
+                if request["model"].as_str().is_some_and(|m| !m.is_empty()) {
+                    fields.insert("model".to_owned(), request["model"].clone());
+                    if let Some(effort) = request.get("effort") {
+                        fields.insert("effort".to_owned(), effort.clone());
+                    }
+                }
+            }
+            frames.push(json!({"type": "bots_changed"}));
+            json!({})
+        }
+        "set_conversation" => {
+            let clock = inner.clock;
+            let all = talks_of(&mut inner.data, bot_id, clock);
+            if let Some(talk) = all.iter_mut().find(|c| c["id"] == request["conversation"]) {
+                for key in ["pinned", "archived", "name"] {
+                    if let Some(value) = request.get(key) {
+                        talk[key] = value.clone();
+                    }
+                }
+                frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
+            } else {
+                failure = Some("no such conversation");
+            }
+            json!({})
+        }
+        "export_chat" => {
+            let here = conversation_of(bot_id);
+            let id = request["conversation"].as_str().unwrap_or(&here);
+            json!({"path": format!("/exports/{id}.md")})
+        }
+        "compact" => json!({}),
+        "rewind" => {
+            let here = conversation_of(bot_id);
+            let conversation = request["conversation"].as_str().unwrap_or(&here).to_owned();
+            let rows = if conversation == here {
+                inner.data.transcripts.entry(bot_id.to_owned()).or_default()
+            } else {
+                inner.data.older.entry(conversation.clone()).or_default()
+            };
+            let at = rows.iter().position(|r| {
+                r["entry"]["type"] == "prompt" && r["entry"]["nonce"] == request["entry"]
+            });
+            match at {
+                None => {
+                    failure = Some("no such message");
+                    json!({})
+                }
+                Some(at) if request["fork"] == true => {
+                    let kept: Vec<Value> = rows[..at].to_vec();
+                    let id = format!("{conversation}-fork");
+                    inner.data.older.insert(id.clone(), kept);
+                    let clock = inner.clock;
+                    let all = talks_of(&mut inner.data, bot_id, clock);
+                    all.push(
+                        json!({"id": id, "bot": bot_id, "createdAt": clock, "touchedAt": clock,
+                        "title": "A fork", "name": "", "pinned": false, "archived": false,
+                        "busy": false}),
+                    );
+                    frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
+                    json!({"conversation": id})
+                }
+                Some(at) => {
+                    rows.truncate(at);
+                    frames.push(json!({"type": "history_changed", "bot": bot_id,
+                        "conversation": conversation}));
+                    json!({})
+                }
+            }
+        }
+        "attach" => {
+            let id = match request["upload"].as_str() {
+                Some(id) => id.to_owned(),
+                None => {
+                    let id = format!("u{}", inner.requests.len());
+                    let name = request["name"].as_str().unwrap_or_default().to_owned();
+                    inner.uploads.insert(id.clone(), name);
+                    id
+                }
+            };
+            match inner.uploads.get(&id).cloned() {
+                None => {
+                    failure = Some("no such upload");
+                    json!({})
+                }
+                Some(name) if request["last"] == true => {
+                    inner.uploads.remove(&id);
+                    json!({"path": format!("/attachments/{name}")})
+                }
+                Some(_) => json!({"upload": id}),
+            }
+        }
+        "answer_secret" => {
+            let asked = inner.data.questions.entry(bot_id.to_owned()).or_default();
+            let found = asked.iter().find(|q| q["question"] == request["question"]);
+            if found.is_none() {
+                failure = Some("no such question");
+            } else if found.is_some_and(|q| q["secret"].is_null()) {
+                failure = Some("this question does not ask for a secret");
+            } else if request["value"].as_str().is_none_or(str::is_empty) {
+                failure = Some("`value` must be one line of 1 to 10000 characters");
+            } else {
+                asked.retain(|q| q["question"] != request["question"]);
                 frames.push(json!({"type": "question_closed", "bot": bot_id,
                     "conversation": conversation_of(bot_id), "question": request["question"]}));
             }

@@ -11,6 +11,7 @@ use crate::app::{self, App, COMPOSER};
 use crate::bridge::Bridge;
 use crate::fixture::{Data, Fixture};
 use crate::nav::{self, Shortcut};
+use crate::system::Quiet;
 use crate::tokens;
 use crate::view::view;
 use crate::zone::Zone;
@@ -28,10 +29,12 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 
 /// What a runtime of the window needs before it runs: Bate's theme for each appearance (the
 /// system's changes, a script's `dark on` and the host's `set_dark` pick from them), the
-/// bridge's lines through the runtime's `Proxy`, and the keys of the whole window.
+/// bridge's lines through the runtime's `Proxy` (which the files, the voice and the panel use
+/// too), and the keys of the whole window.
 pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_themes(tokens::theme(Scheme::Light), tokens::theme(Scheme::Dark));
     let proxy = rt.proxy();
+    rt.state().set_proxy(proxy.clone());
     rt.state().bridge().on_lines(move || {
         proxy.send(|app: &mut App, act| app.take_in(act));
     });
@@ -103,9 +106,13 @@ pub fn settle(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) {
     }
 }
 
-/// Settled as a picture is: the bots and projects are listed and the open conversation is in.
+/// Settled as a picture is: the bots and projects are listed, the open conversation is in and the
+/// service has answered everything it was asked.
 pub fn picture_ready(app: &App) -> bool {
-    app.state.loaded && !app.state.bots.is_empty() && !app.state.projects.is_empty()
+    app.state.loaded
+        && !app.state.bots.is_empty()
+        && !app.state.projects.is_empty()
+        && app.state.idle()
 }
 
 /// What the program was asked for, past the flags weft reads.
@@ -114,6 +121,8 @@ struct Asked {
     messages: Option<usize>,
     /// The made-up service, though nothing else asks for it.
     fixture: bool,
+    /// A made-up world in which a bot asks for a secret.
+    secret: bool,
     rest: Vec<String>,
 }
 
@@ -121,12 +130,14 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
     let mut asked = Asked {
         messages: None,
         fixture: false,
+        secret: false,
         rest: Vec::new(),
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--fixture" => asked.fixture = true,
+            "--secret" => asked.secret = true,
             "--messages" => {
                 let n = args.next().ok_or("--messages needs a number")?;
                 asked.messages = Some(
@@ -156,13 +167,21 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--script file.weft`, and `--snap` or `--tree` with `--fixture` or `--messages`: as weft takes
 ///   them, on a made-up service with the sample conversation of `b1` open, so that what they make
 ///   is the same each time (a script presses things, which the real service must not feel);
-/// - `--messages N`: the made-up conversation has N messages more.
+/// - `--messages N`: the made-up conversation has N messages more;
+/// - `--secret`: in the made-up world Bram asks for a secret too.
 pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let asked = ask(args)?;
     let args = Args::parse(asked.rest)?;
     let size = args.size.unwrap_or(SIZE);
-    let made_up = asked.fixture || asked.messages.is_some() || args.script.is_some();
-    let data = || asked.messages.map_or_else(Data::sample, Data::long);
+    let made_up =
+        asked.fixture || asked.messages.is_some() || asked.secret || args.script.is_some();
+    let data = || {
+        if asked.secret {
+            Data::with_secret()
+        } else {
+            asked.messages.map_or_else(Data::sample, Data::long)
+        }
+    };
     if !args.headless() {
         // The made-up service ends after the window does.
         let service = asked.fixture.then(|| Fixture::start(data()));
@@ -179,7 +198,10 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     }
     let service = Fixture::start(data());
     let bridge = Bridge::start(service.socket().to_path_buf());
-    let app = App::new(bridge, Zone::Fixed(0), Some(app::picture_now()), Some("b1"));
+    let mut app = App::new(bridge, Zone::Fixed(0), Some(app::picture_now()), Some("b1"));
+    // A script presses things: nothing is said aloud and no panel opens.
+    app.set_voice(Box::new(Quiet));
+    app.set_picker(Box::new(Quiet));
     let mut rt = runtime(app, size, args.scale, args.dark);
     wait_until(&mut rt, picture_ready)?;
     rt.finish_rows();
@@ -191,12 +213,37 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
             .clone()
             .unwrap_or_else(|| default_snapshots(path));
         let options = Options::from_env(path.display().to_string(), snapshots);
-        if let Err(e) = script::run(&mut rt, &source, &options) {
+        if let Err(e) = run_script(&mut rt, &source, &options) {
             eprintln!("{e}");
             std::process::exit(1);
         }
     }
     output(&mut rt, &args)
+}
+
+/// Runs a script of weft's. A line that is only `wait` is this window's own: the script cannot see
+/// the service, so there the window takes in what it says until it has answered everything the
+/// window asked, and a script that pressed something that asks for a conversation or a list goes
+/// on from there, the same on every run. The lines keep their numbers in what an error says.
+fn run_script(rt: &mut Runtime<App>, source: &str, options: &Options) -> Result<(), String> {
+    let mut chunk = String::new();
+    let run = |rt: &mut Runtime<App>, chunk: &str| {
+        script::run(rt, chunk, options)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    for line in source.lines() {
+        if line.trim() == "wait" {
+            run(rt, &chunk)?;
+            wait_until(rt, picture_ready)?;
+            rt.finish_rows();
+            chunk = "\n".repeat(chunk.matches('\n').count() + 1);
+        } else {
+            chunk.push_str(line);
+            chunk.push('\n');
+        }
+    }
+    run(rt, &chunk)
 }
 
 /// `--snap` and `--tree` of what the runtime shows.
