@@ -24,9 +24,14 @@ struct World {
 
 /// The window at the size of the page's own picture, with `b1` open.
 fn page_sized(size: (f32, f32)) -> World {
+    page_sized_with(size, "b1")
+}
+
+/// `page_sized`, with `bot` open.
+fn page_sized_with(size: (f32, f32), bot: &str) -> World {
     let service = Fixture::start(Data::sample());
     let bridge = Bridge::start(service.socket().to_path_buf());
-    let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), Some("b1"));
+    let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), Some(bot));
     let mut rt = runtime(app, size, 1.0, true);
     settle(&mut rt, native::window::picture_ready);
     rt.finish_rows();
@@ -165,7 +170,11 @@ fn the_sidebar_has_the_width_the_padding_and_the_rows_of_the_stylesheet() {
     );
     close(
         heading.y,
-        pad_y + px(&words(&rule(".sidebar h2", "margin"))[0]),
+        // The Activity row is first, then the sidebar's gap, then the heading.
+        pad_y
+            + px(&rule(".sidebar .row", "min-height"))
+            + px(&rule(".sidebar", "gap"))
+            + px(&words(&rule(".sidebar h2", "margin"))[0]),
         "the first heading's top",
     );
     let new = by_key(&mut w.rt, "new-conversation");
@@ -501,5 +510,59 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
         cell_text.x - cell.x,
         px(&cell_pad[3]),
         "the room at the left of a cell's text",
+    );
+}
+
+#[test]
+fn a_question_is_as_big_as_the_stylesheets_card_and_its_buttons() {
+    let mut w = page_sized_with(PAGE, "b3");
+    let card_rule = ".card, .question, .first-run";
+    let pad = px(&rule(card_rule, "padding"));
+    let card = by_key(&mut w.rt, "question-q-bram");
+    let (font, line) = body_font();
+    // The title is the first thing in the card, at its padding, in the body's size and line.
+    let title = by_text(&mut w.rt, "Run a command");
+    close(title.x - card.x, pad, "the card's side padding");
+    close(title.y - card.y, pad, "the card's top padding");
+    text_matches(
+        &mut w.rt,
+        "Run a command",
+        font,
+        line,
+        "the question's title",
+    );
+    // The command is in a block of `pre`'s padding, `p`'s margin under the title.
+    let block = words(&rule("pre", "padding"));
+    let (pre_y, pre_x) = (px(&block[0]), px(&block[1]));
+    let margin = px(&words(&rule(".question > p", "margin"))[0]);
+    let target = by_text(&mut w.rt, "ls -la notes");
+    close(
+        target.x - title.x,
+        pre_x,
+        "the command block's side padding",
+    );
+    close(
+        target.y - (title.y + title.h),
+        margin + pre_y,
+        "the margin under the title and the block's top padding",
+    );
+    // A button is the height of a button; Deny is at the end of the card's room.
+    let allow = by_key(&mut w.rt, "answer-q-bram-Approve");
+    close(
+        allow.h,
+        px(&rule("button", "min-height")),
+        "a button's height",
+    );
+    close(allow.x - card.x, pad, "the first button is at the padding");
+    let deny = by_key(&mut w.rt, "answer-q-bram-Deny");
+    close(
+        deny.x + deny.w,
+        card.x + card.w - pad,
+        "Deny is at the end of the card's room",
+    );
+    close(
+        by_key(&mut w.rt, "answer-q-bram-Conversation").x - (allow.x + allow.w),
+        px(&rule(".actions, .tools, .find", "gap")),
+        "the gap between buttons",
     );
 }

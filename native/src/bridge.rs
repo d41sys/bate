@@ -113,7 +113,12 @@ impl Bridge {
                         _ => break,
                     }
                     line.pop();
-                    inbox.push(String::from_utf8_lossy(&line).into_owned());
+                    // The bytes become the line as they are; a conversation's history is one line of
+                    // megabytes, which is not copied, and its buffer does not stay for the next.
+                    let bytes = std::mem::take(&mut line);
+                    let text = String::from_utf8(bytes)
+                        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                    inbox.push(text);
                 }
                 *writer.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 thread::sleep(RETRY);

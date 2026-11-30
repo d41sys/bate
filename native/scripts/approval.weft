@@ -1,0 +1,11 @@
+# A bot's question as the approval card between the conversation and the message box, in the light
+# appearance and then, by the system's switch, in the dark. Bram's conversation waits for the
+# person to allow a command. A bot that works draws three dots that never end, so the script
+# `tick`s a time rather than `settle`s. Run it with `--scale 1`.
+size 900 640
+press bot-b3
+tick 1000
+snapshot native-approval-light
+dark on
+tick 1000
+snapshot native-approval-dark

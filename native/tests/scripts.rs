@@ -40,6 +40,21 @@ fn a_replys_markdown_looks_as_it_did() {
 }
 
 #[test]
+fn a_question_looks_as_the_approval_card_does() {
+    run("approval", &[]);
+}
+
+#[test]
+fn messages_that_wait_look_as_the_queue_does() {
+    run("queue", &[]);
+}
+
+#[test]
+fn the_activity_screen_looks_as_it_did() {
+    run("activity", &[]);
+}
+
+#[test]
 fn every_script_in_the_folder_is_run_by_a_test() {
     let mut names: Vec<String> = std::fs::read_dir("scripts")
         .expect("the scripts folder")
@@ -55,7 +70,9 @@ fn every_script_in_the_folder_is_run_by_a_test() {
     names.sort();
     assert_eq!(
         names,
-        ["dark", "hover", "light", "markdown"],
+        [
+            "activity", "approval", "dark", "hover", "light", "markdown", "queue"
+        ],
         "add a test for the script (or remove it)"
     );
 }

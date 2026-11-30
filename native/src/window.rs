@@ -38,13 +38,15 @@ pub fn prepare(rt: &mut Runtime<App>) {
     rt.on_key_window(shortcut);
 }
 
-/// Escape stops the turn that runs; ⌘1 to ⌘9, ⌘[ and ⌘] open a bot. Keys that nothing in the
-/// window took come here, with the message box focused or not.
+/// Escape denies the question that waits, else stops the turn that runs; ⌘Enter allows the
+/// question once; ⌘1 to ⌘9, ⌘[ and ⌘] open a bot. Keys that nothing in the window took come
+/// here, with the message box focused or not.
 fn shortcut(app: &mut App, act: &mut Act, ev: &KeyEvent) -> bool {
     if ev.key == "Escape" {
-        let working = app.working();
-        app.stop();
-        return working;
+        return app.escape();
+    }
+    if ev.key == "Enter" && ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
+        return app.approve();
     }
     let m = ev.mods;
     match nav::shortcut(&ev.key, m.cmd, m.ctrl, m.alt, m.shift) {
