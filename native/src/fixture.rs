@@ -180,7 +180,7 @@ fn sample_conversation() -> Vec<Value> {
     );
     push(
         3,
-        json!({"type": "text", "delta": "I grouped the notes by tree and wrote an index. Here is what changed:\n\n## Changes\n\n- Moved **pears** and **apples** into their own folders\n- Added `notes/index.md` that links to each\n- Left `plums` alone, because there is no note for it yet\n\n"}),
+        json!({"type": "text", "delta": "I grouped the notes by tree and wrote an index. Here is what changed:\n\n## Changes\n\n- Moved **pears** and **apples** into their own folders\n- Added `notes/index.md` that links to each\n- Left `plums` alone, because there is no note for it yet\n\n---\n\n"}),
     );
     push(
         0,

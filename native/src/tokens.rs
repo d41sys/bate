@@ -6,7 +6,7 @@
 //! `Theme` the whole window reads; `Tokens` holds the colours of one scheme for what the theme
 //! has no name for.
 
-use weft::{Color, ColorExt, Scheme, Shadow, SpringSpec, TextSize, Theme};
+use weft::{Color, ColorExt, Edges, Margin, Scheme, Shadow, SpringSpec, TextSize, Theme};
 
 /// A colour in OKLCH: lightness 0 to 1, chroma, hue in degrees, opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -516,10 +516,22 @@ pub fn theme(scheme: Scheme) -> Theme {
     p.h6 = size(SIZE_CHAT, LEADING_CHAT);
     p.heading_weight = WEIGHT_STRONG;
     p.quote_bar = 0.0;
-    p.quote_pad = SPACE_3;
-    p.code_pad = SPACE_3;
-    p.cell_pad_x = SPACE_2;
-    p.cell_pad_y = SPACE_1;
+    // A heading's and a rule's margin is what the page's is beyond the step between two blocks:
+    // the page's margins collapse into the neighbour's, the engine's add to the gap.
+    p.heading_margin = [Margin::new(SPACE_4 - SPACE_2, 0.0); 6];
+    p.rule_margin = Margin::new(SPACE_4 - SPACE_2, SPACE_4 - SPACE_2);
+    p.quote_pad_x = SPACE_3;
+    p.quote_pad_y = SPACE_2;
+    p.quote_text = Some(k.fg_muted);
+    p.code_pad_x = SPACE_4;
+    p.code_pad_y = SPACE_3;
+    p.cell_text = Some(size(SIZE_CHAT, LEADING_CHAT));
+    p.cell_pad = Edges {
+        top: SPACE_1,
+        right: SPACE_4,
+        bottom: SPACE_1,
+        left: 0.0,
+    };
 
     let code = &mut t.code;
     code.surface = k.bg_soft;
