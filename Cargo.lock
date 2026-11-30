@@ -117,6 +117,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -1015,7 +1016,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading 0.7.4",
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -2608,7 +2609,7 @@ version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "680998035259dcfcafe653688bf2aa6d3e2dc05e98be6ab46afb089dc84f1df8"
 dependencies = [
- "proc-macro-crate 3.5.0",
+ "proc-macro-crate 1.3.1",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -3398,15 +3399,6 @@ checksum = "b00f26d3400549137f92511a46ac1cd8ce37cb5598a96d382381458b992a5d24"
 dependencies = [
  "toml_datetime 0.6.3",
  "toml_edit 0.20.2",
-]
-
-[[package]]
-name = "proc-macro-crate"
-version = "3.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
-dependencies = [
- "toml_edit 0.25.19+spec-1.1.0",
 ]
 
 [[package]]
@@ -5018,18 +5010,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "toml_edit"
-version = "0.25.19+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd43688c4858d7264ae1cf9a9f874a67c3feb74a883b1cd7bebd6a4ea8307218"
-dependencies = [
- "indexmap 2.14.2",
- "toml_datetime 1.1.3+spec-1.1.0",
- "toml_parser",
- "winnow 1.0.5",
-]
-
-[[package]]
 name = "toml_parser"
 version = "1.1.5+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5701,7 +5681,7 @@ dependencies = [
 [[package]]
 name = "weft"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=d764f2971af934abe26fb57a5af129dc4680f0dd#d764f2971af934abe26fb57a5af129dc4680f0dd"
+source = "git+https://github.com/d41sys/weft?rev=369482af2e5c49053ab5b2aea4fd1bb9447a9a42#369482af2e5c49053ab5b2aea4fd1bb9447a9a42"
 dependencies = [
  "accesskit",
  "png",
@@ -5720,7 +5700,7 @@ dependencies = [
 [[package]]
 name = "weft-anim"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=d764f2971af934abe26fb57a5af129dc4680f0dd#d764f2971af934abe26fb57a5af129dc4680f0dd"
+source = "git+https://github.com/d41sys/weft?rev=369482af2e5c49053ab5b2aea4fd1bb9447a9a42#369482af2e5c49053ab5b2aea4fd1bb9447a9a42"
 dependencies = [
  "weft-base",
 ]
@@ -5728,12 +5708,12 @@ dependencies = [
 [[package]]
 name = "weft-base"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=d764f2971af934abe26fb57a5af129dc4680f0dd#d764f2971af934abe26fb57a5af129dc4680f0dd"
+source = "git+https://github.com/d41sys/weft?rev=369482af2e5c49053ab5b2aea4fd1bb9447a9a42#369482af2e5c49053ab5b2aea4fd1bb9447a9a42"
 
 [[package]]
 name = "weft-edit"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=d764f2971af934abe26fb57a5af129dc4680f0dd#d764f2971af934abe26fb57a5af129dc4680f0dd"
+source = "git+https://github.com/d41sys/weft?rev=369482af2e5c49053ab5b2aea4fd1bb9447a9a42#369482af2e5c49053ab5b2aea4fd1bb9447a9a42"
 dependencies = [
  "unicode-segmentation",
 ]
@@ -5741,7 +5721,7 @@ dependencies = [
 [[package]]
 name = "weft-gfx"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=d764f2971af934abe26fb57a5af129dc4680f0dd#d764f2971af934abe26fb57a5af129dc4680f0dd"
+source = "git+https://github.com/d41sys/weft?rev=369482af2e5c49053ab5b2aea4fd1bb9447a9a42#369482af2e5c49053ab5b2aea4fd1bb9447a9a42"
 dependencies = [
  "bytemuck",
  "png",
@@ -5753,7 +5733,7 @@ dependencies = [
 [[package]]
 name = "weft-md"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=d764f2971af934abe26fb57a5af129dc4680f0dd#d764f2971af934abe26fb57a5af129dc4680f0dd"
+source = "git+https://github.com/d41sys/weft?rev=369482af2e5c49053ab5b2aea4fd1bb9447a9a42#369482af2e5c49053ab5b2aea4fd1bb9447a9a42"
 dependencies = [
  "pulldown-cmark",
  "weft",
@@ -5762,7 +5742,7 @@ dependencies = [
 [[package]]
 name = "weft-platform"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=d764f2971af934abe26fb57a5af129dc4680f0dd#d764f2971af934abe26fb57a5af129dc4680f0dd"
+source = "git+https://github.com/d41sys/weft?rev=369482af2e5c49053ab5b2aea4fd1bb9447a9a42#369482af2e5c49053ab5b2aea4fd1bb9447a9a42"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -5780,7 +5760,7 @@ dependencies = [
 [[package]]
 name = "weft-text"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=d764f2971af934abe26fb57a5af129dc4680f0dd#d764f2971af934abe26fb57a5af129dc4680f0dd"
+source = "git+https://github.com/d41sys/weft?rev=369482af2e5c49053ab5b2aea4fd1bb9447a9a42#369482af2e5c49053ab5b2aea4fd1bb9447a9a42"
 dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -6328,9 +6308,6 @@ name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
-dependencies = [
- "memchr",
-]
 
 [[package]]
 name = "winreg"
