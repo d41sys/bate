@@ -45,9 +45,8 @@ pub struct App {
     /// The messages that are the first of their day: they say the day too.
     pub days: BTreeSet<i64>,
     made_from: u64,
-    /// A reply's Markdown, kept for as long as its message is in the conversation, so that a
-    /// reply that streams adds to what is there.
-    pub markdown: RefCell<HashMap<i64, Markdown<App>>>,
+    /// The Markdown of the replies that were drawn lately: one that streams adds to what is there.
+    pub markdown: RefCell<Replies>,
     /// Runs and calls the person opened or folded, by the id of their first entry.
     pub runs: HashMap<i64, bool>,
     pub calls: HashMap<i64, bool>,
@@ -78,7 +77,7 @@ impl App {
             shown: Vec::new(),
             days: BTreeSet::new(),
             made_from: u64::MAX,
-            markdown: RefCell::new(HashMap::new()),
+            markdown: RefCell::new(Replies::default()),
             runs: HashMap::new(),
             calls: HashMap::new(),
             whole: HashMap::new(),
@@ -253,6 +252,46 @@ impl App {
 
     pub fn connected(&self) -> bool {
         self.state.connection == Connection::Connected
+    }
+}
+
+/// How many replies' Markdown are kept before the ones drawn longest ago are let go.
+const REPLIES_KEPT: usize = 128;
+
+/// The Markdown of replies by the id of their message. A conversation of thousands of messages
+/// draws a screenful at a time, so only the replies drawn lately are kept; one that scrolls into
+/// view again is parsed again.
+#[derive(Default)]
+pub struct Replies {
+    kept: HashMap<i64, (u64, Markdown<App>)>,
+    tick: u64,
+}
+
+impl Replies {
+    /// The Markdown of reply `id`, made by `make` when there is none.
+    pub fn get(&mut self, id: i64, make: impl FnOnce() -> Markdown<App>) -> &mut Markdown<App> {
+        self.tick += 1;
+        if !self.kept.contains_key(&id) && self.kept.len() >= 2 * REPLIES_KEPT {
+            let mut ticks: Vec<u64> = self.kept.values().map(|(t, _)| *t).collect();
+            ticks.sort_unstable();
+            let oldest_kept = ticks[ticks.len() - REPLIES_KEPT];
+            self.kept.retain(|_, (t, _)| *t >= oldest_kept);
+        }
+        let entry = self.kept.entry(id).or_insert_with(|| (0, make()));
+        entry.0 = self.tick;
+        &mut entry.1
+    }
+
+    pub fn clear(&mut self) {
+        self.kept.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.kept.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.kept.is_empty()
     }
 }
 

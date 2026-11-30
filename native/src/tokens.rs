@@ -229,6 +229,9 @@ pub const SIZE_CHAT_HEAD: f32 = 19.0;
 pub const LEADING_CHAT_HEAD: f32 = 24.0;
 pub const LEADING_SMALL: f32 = 16.0;
 pub const WEIGHT_STRONG: u16 = 600;
+/// How tall a long message of the person's is before it is cut: eight lines and a step
+/// (`.bubble.folded`).
+pub const BUBBLE_FOLDED_H: f32 = 8.0 * LEADING_BUBBLE + SPACE_2;
 
 /// Every size token in px, under the name `tokens.css` gives it.
 pub const SIZE_TOKENS: &[(&str, f32)] = &[

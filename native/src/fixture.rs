@@ -226,8 +226,13 @@ struct Shared {
 
 impl Shared {
     fn write(&self, frame: &Value) {
+        self.write_line(&frame.to_string());
+    }
+
+    fn write_line(&self, line: &str) {
         if let Some(stream) = self.stream.lock().expect("stream lock").as_mut() {
-            let _ = stream.write_all(format!("{frame}\n").as_bytes());
+            let _ = stream.write_all(line.as_bytes());
+            let _ = stream.write_all(b"\n");
         }
     }
 }
@@ -375,7 +380,7 @@ fn serve(listener: UnixListener, shared: Arc<Shared>) {
                 continue;
             };
             let reply = answer(&shared, &request);
-            shared.write(&reply);
+            shared.write_line(&reply);
             // A prompt makes an entry of its own, as the service writes one.
             if request["type"] == "prompt" {
                 let bot = request["bot"].as_str().unwrap_or_default().to_owned();
@@ -389,7 +394,7 @@ fn serve(listener: UnixListener, shared: Arc<Shared>) {
 }
 
 /// The reply to one request, and the request kept.
-fn answer(shared: &Shared, request: &Value) -> Value {
+fn answer(shared: &Shared, request: &Value) -> String {
     let mut inner = shared.inner.lock().expect("lock");
     inner.requests.push(request.clone());
     shared.changed.notify_all();
@@ -414,21 +419,23 @@ fn answer(shared: &Shared, request: &Value) -> Value {
                 .unwrap_or_else(|| json!({"id": bot_id}));
             let wanted = request["conversation"].as_str();
             let here = conversation_of(bot_id);
+            let none = Vec::new();
             let rows = match wanted {
-                Some(id) if id != here => Vec::new(),
-                _ => inner
-                    .data
-                    .transcripts
-                    .get(bot_id)
-                    .cloned()
-                    .unwrap_or_default(),
+                Some(id) if id != here => &none,
+                _ => inner.data.transcripts.get(bot_id).unwrap_or(&none),
             };
-            json!({"bot": bot, "conversation": wanted.unwrap_or(&here), "history": rows,
-                "more": false, "questions": [], "queue": []})
+            // The history is written straight from the transcript: a long one is not copied.
+            return format!(
+                r#"{{"id":{},"type":"response","command":"open_bot","success":true,"data":{{"bot":{bot},"conversation":{},"history":{},"more":false,"questions":[],"queue":[]}}}}"#,
+                request["id"],
+                json!(wanted.unwrap_or(&here)),
+                serde_json::to_string(rows).expect("rows are JSON"),
+            );
         }
         "new_conversation" => json!({"conversation": format!("{}-new", conversation_of(bot_id))}),
         _ => json!({}),
     };
     json!({"id": request["id"], "type": "response", "command": request["type"],
         "success": true, "data": data})
+    .to_string()
 }

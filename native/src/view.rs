@@ -345,7 +345,7 @@ fn banner(error: &str, k: &Tokens) -> V {
 
 /// `main > header`: the project's name before the bot's face and name, at the sheet's start edge.
 fn header(bot: &Bot, k: &Tokens) -> V {
-    let mut who = row().gap(SPACE_2).align(Align::Center).w(0.0).grow(1.0);
+    let mut who = row().gap(SPACE_3).align(Align::Center).w(0.0).grow(1.0);
     if let Some(project) = &bot.project {
         who = who
             .child(
@@ -369,14 +369,20 @@ fn header(bot: &Bot, k: &Tokens) -> V {
         .pad_xy(SPACE_5, 0.0)
         .align(Align::Center)
         .child(
-            who.child(avatar(bot, AVATAR, k)).child(
-                text(&bot.name)
-                    .role(Role::Heading)
-                    .max_lines(1)
-                    .font_size(SIZE_HEAD)
-                    .line_height(LEADING_HEAD)
-                    .weight(WEIGHT_STRONG)
-                    .color(k.fg),
+            who.child(
+                row()
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .child(avatar(bot, AVATAR, k))
+                    .child(
+                        text(&bot.name)
+                            .role(Role::Heading)
+                            .max_lines(1)
+                            .font_size(SIZE_HEAD)
+                            .line_height(LEADING_HEAD)
+                            .weight(WEIGHT_STRONG)
+                            .color(k.fg),
+                    ),
             ),
         )
 }
@@ -539,7 +545,7 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
         bubble = bubble.w(colw * 0.75);
     }
     if long && !whole {
-        bubble = bubble.h(LEADING_BUBBLE * 8.0 + SPACE_2 * 2.0);
+        bubble = bubble.h(BUBBLE_FOLDED_H);
     }
     let mut out = vec![bubble];
     if long {
@@ -584,12 +590,10 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
     out
 }
 
-/// A reply: Markdown in the page's own text, kept for as long as the message is.
+/// A reply: Markdown in the page's own text, kept while the message is being drawn.
 fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
     let mut all = app.markdown.borrow_mut();
-    let md = all
-        .entry(id)
-        .or_insert_with(|| weft_md::Markdown::new().key(format!("m{id}")));
+    let md = all.get(id, || weft_md::Markdown::new().key(format!("m{id}")));
     let have = md.source().len();
     if md.source() != words {
         if words.len() >= have && words.is_char_boundary(have) && words.starts_with(md.source()) {
@@ -936,7 +940,8 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                     .key("box")
                     .w(colw)
                     .gap(SPACE_1)
-                    .pad_xy(SPACE_3, SPACE_2)
+                    // The ring is a border here, which takes a px: the padding gives it back.
+                    .pad_xy(SPACE_3 - 1.0, SPACE_2 - 1.0)
                     .fill(k.bg_raised)
                     .radius(RADIUS_BOX)
                     .border(1.0, ring_box(k.scheme, false))

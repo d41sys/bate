@@ -4,46 +4,10 @@
 
 #![cfg(feature = "gui")]
 
+use common::{dark, light};
 use native::tokens::{COLOR_TOKENS, SIZE_TOKENS, Tone};
-use std::collections::HashMap;
 
-const CSS: &str = include_str!("../../window/ui/src/tokens.css");
-
-/// The declarations `--name: value;` of the block that starts at `from` and ends at its brace.
-fn declarations(from: usize) -> HashMap<String, String> {
-    let rest = &CSS[from..];
-    let end = rest.find('}').expect("the block ends");
-    let mut out = HashMap::new();
-    for line in rest[..end].lines() {
-        let line = line.trim();
-        let Some(body) = line.strip_prefix("--") else {
-            continue;
-        };
-        let Some((name, value)) = body.split_once(':') else {
-            continue;
-        };
-        let value = value
-            .split("/*")
-            .next()
-            .unwrap_or("")
-            .trim()
-            .trim_end_matches(';');
-        out.insert(name.trim().to_owned(), value.trim().to_owned());
-    }
-    out
-}
-
-fn light() -> HashMap<String, String> {
-    declarations(CSS.find(":root {").expect("the light block") + ":root {".len())
-}
-
-fn dark() -> HashMap<String, String> {
-    let media = CSS
-        .find("prefers-color-scheme: dark")
-        .expect("the dark block");
-    let at = media + CSS[media..].find(":root {").expect("its root") + ":root {".len();
-    declarations(at)
-}
+mod common;
 
 /// `oklch(99.4% 0.001 285)` or `oklch(15% 0 0 / .35)`.
 fn tone(value: &str) -> Tone {
