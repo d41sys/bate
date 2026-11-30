@@ -14,13 +14,13 @@ Until now the window was a Rust shell around the system's web view, with the int
 
 ## What is used
 
-`weft`, the drawing engine in `legacy/weft` that Bate was first built on: styles from CSS, layout with flex and grid, text through the system, drawing through Metal. It moves from `legacy/` into the workspace. It was chosen because it reads the window's stylesheet as it is, so the look is kept by the same rules that make it today, and because it can save a picture of a screen with no display, so every screen is compared with the page's.
+`weft`, the drawing engine Bate was first built on (it was in `legacy/weft`): styles from CSS, layout with flex and grid, text through the system, drawing through Metal. It now has a repository of its own, https://github.com/d41sys/weft, with a roadmap; Bate depends on it at a pinned revision. It was chosen by the owner on 2026-11-30 because it reads the window's stylesheet as it is, so the look is kept by the same rules that make it today, because it can save a picture of a screen with no display, so every screen is compared with the page's, and because Bate then owns what draws it.
 
-A ready toolkit was tried too. It has Markdown, tables and long lists made already; every screen would be styled again by hand, about 800 crates would come with it, and it does not build with the pinned compiler.
+Two ready toolkits were tried too. Both have Markdown, tables and long lists made already and hold about 105 MB with a conversation of 6,000 messages; with either, every screen would be styled again by hand, 640 to 800 crates would come with it, and neither builds with the pinned compiler.
 
 ## What it costs
 
-- Bate owns an engine. What the page gets from a browser has to be built in it before the conversation matches: icons (vector paths), tables, text that flows around inline boxes, the logical properties and units the stylesheet uses, and Markdown as elements.
+- Bate's owner owns an engine. What the page gets from a browser has to be built in it before the conversation matches: lists that build only the rows in view, icons, tables, Markdown as elements, selecting and copying text, input methods, and the properties and units the stylesheet uses. Its roadmap puts that at about eleven weeks for one person before every screen can move.
 - The logic that is TypeScript today (`window/ui/src/*.ts`) is written again in Rust, with its tests.
 - Text a bot wrote is shown by Bate's own code: the engine must not be crashed by it (depth, size).
 - VoiceOver and typing with an input method are checked by hand before the switch, not assumed.
