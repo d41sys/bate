@@ -192,6 +192,8 @@ pub const SIDE_W: f32 = 264.0;
 pub const THREAD_W: f32 = 720.0;
 pub const CHAT_W: f32 = 880.0;
 pub const POPOVER_W: f32 = 300.0;
+pub const CHIP_W: f32 = 180.0;
+pub const CONTROL_W_SHORT: f32 = 112.0;
 
 pub const SIZE_GREETING: f32 = 36.0;
 pub const LEADING_GREETING: f32 = 44.0;
@@ -245,6 +247,8 @@ pub const SIZE_TOKENS: &[(&str, f32)] = &[
     ("thread-w", THREAD_W),
     ("chat-w", CHAT_W),
     ("popover-w", POPOVER_W),
+    ("chip-w", CHIP_W),
+    ("control-w-short", CONTROL_W_SHORT),
     ("size-greeting", SIZE_GREETING),
     ("leading-greeting", LEADING_GREETING),
     ("size-bubble", SIZE_BUBBLE),

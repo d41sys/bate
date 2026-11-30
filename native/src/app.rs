@@ -5,16 +5,20 @@
 //! bridge's thread has a line for it (`window::prepare` joins the two through weft's `Proxy`): a
 //! window that nothing is sent to draws no frame.
 
+use crate::attach::MAX;
 use crate::attention;
 use crate::bridge::Bridge;
 use crate::chat::{self, Item, Shown};
+use crate::models::{self, EFFORTS};
 use crate::nav;
-use crate::state::{Bot, Connection, State};
+use crate::state::{Bot, Change, Connection, State};
+use crate::system::{OpenPanel, Picker, SystemVoice, Voice, readable};
 use crate::times::{Calendar, Fixed};
 use crate::zone::Zone;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
-use weft::{Act, KeyEvent};
+use std::path::PathBuf;
+use weft::{Act, KeyEvent, Proxy};
 use weft_md::Markdown;
 
 /// The key of the message box.
@@ -27,6 +31,12 @@ pub const LOG: &str = "log";
 pub const STOP: &str = "stop";
 /// The key of the button that sends the message.
 pub const SEND: &str = "send";
+/// The key of the button that attaches files.
+pub const ATTACH: &str = "attach";
+/// The key of the model chip's search box.
+pub const MODEL_SEARCH: &str = "model-search";
+/// The key of the box in which a conversation is renamed.
+pub const RENAME: &str = "rename";
 
 /// The longest text of a call's arguments or output that is drawn: a bot's output is data, and a
 /// megabyte of it must not become a megabyte of laid-out text.
@@ -39,6 +49,22 @@ pub enum Screen {
     Chat,
     /// The conversations that are not idle, in groups.
     Activity,
+}
+
+/// The list a chip opens; only one is open at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Popover {
+    /// The conversations of the open bot, with what can be done to them.
+    Conversations,
+    /// The open bot's model and thinking effort.
+    Model,
+}
+
+/// A secret as it is typed into a card, and whether the card shows it.
+#[derive(Default)]
+pub struct Typed {
+    pub value: String,
+    pub shown: bool,
 }
 
 /// What one window holds.
@@ -72,6 +98,25 @@ pub struct App {
     pub to_end: bool,
     /// What the sheet shows.
     pub screen: Screen,
+    /// The nonce of the message being edited: sending replaces it and what followed.
+    pub editing: Option<String>,
+    /// The secrets being typed into cards, by the id of the question. Not kept past the answer.
+    pub secrets: HashMap<String, Typed>,
+    /// The list that is open, if one is.
+    pub popover: Option<Popover>,
+    /// What is typed in the model list's search box.
+    pub model_query: String,
+    /// The conversations list shows the archived ones too.
+    pub archived: bool,
+    /// The conversation being renamed, and the name so far.
+    pub renaming: Option<(String, String)>,
+    /// The conversation whose actions are shown in the list.
+    pub acting: Option<String>,
+    /// The reply being read aloud, by the id of its message.
+    pub reading: Option<i64>,
+    voice: Box<dyn Voice>,
+    picker: Box<dyn Picker>,
+    proxy: OnceCell<Proxy<App>>,
 }
 
 impl App {
@@ -98,6 +143,17 @@ impl App {
             was_loaded: false,
             to_end: false,
             screen: Screen::Chat,
+            editing: None,
+            secrets: HashMap::new(),
+            popover: None,
+            model_query: String::new(),
+            archived: false,
+            renaming: None,
+            acting: None,
+            reading: None,
+            voice: Box::new(SystemVoice::default()),
+            picker: Box::new(OpenPanel),
+            proxy: OnceCell::new(),
         };
         if let Some(bot) = want {
             app.open(bot);
@@ -107,6 +163,22 @@ impl App {
 
     pub fn bridge(&self) -> &Bridge {
         &self.bridge
+    }
+
+    /// The way in for other threads: what a file read, a voice or a panel has to say comes
+    /// through it. Set once, when the window is made ready.
+    pub fn set_proxy(&self, proxy: Proxy<App>) {
+        let _ = self.proxy.set(proxy);
+    }
+
+    /// A voice other than the system's.
+    pub fn set_voice(&mut self, voice: Box<dyn Voice>) {
+        self.voice = voice;
+    }
+
+    /// A file picker other than the system's panel.
+    pub fn set_picker(&mut self, picker: Box<dyn Picker>) {
+        self.picker = picker;
     }
 
     /// Takes in every line that has come, and scrolls the conversation to its end if it was just
@@ -124,6 +196,14 @@ impl App {
             self.to_end = true;
         }
         self.was_loaded = self.state.loaded;
+        if let Some(composed) = self.state.compose.take() {
+            let words = !composed.text.is_empty();
+            self.text = composed.text;
+            self.editing = composed.editing;
+            if words {
+                act.focus(COMPOSER);
+            }
+        }
         if std::mem::take(&mut self.to_end) {
             act.scroll_to_end(LOG);
         }
@@ -175,6 +255,8 @@ impl App {
             self.to_end = true;
             return;
         }
+        // What was read aloud, and what was typed for a card, is for the bot it was in.
+        self.stop_reading();
         let requests = self.state.open(bot, None);
         self.send_all(requests);
         self.forget_view();
@@ -225,6 +307,9 @@ impl App {
         self.runs.clear();
         self.calls.clear();
         self.whole.clear();
+        self.editing = None;
+        self.secrets.clear();
+        self.close_popover();
     }
 
     /// The person starts a new conversation with the open bot.
@@ -235,20 +320,387 @@ impl App {
         self.forget_view();
     }
 
+    /// What the next message says: the box's words, with the files that went to the service
+    /// listed under them (`Attached:`), each by the path the service gave.
+    pub fn message(&self) -> String {
+        let attached: Vec<String> = self
+            .state
+            .files
+            .iter()
+            .filter_map(|f| f.path.as_deref().map(|p| format!("- {p}")))
+            .collect();
+        let words = self.text.trim();
+        let files = if attached.is_empty() {
+            String::new()
+        } else {
+            format!("Attached:\n{}", attached.join("\n"))
+        };
+        [words, files.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// The bot can go back in a conversation unless it is an installed agent's.
+    pub fn can_go_back(&self) -> bool {
+        self.bot()
+            .is_some_and(|b| b.agent.as_ref().is_none_or(Vec::is_empty))
+    }
+
+    /// A change to the conversation can be made now: the bot is not at work and none is half done.
+    pub fn free(&self) -> bool {
+        !self.working() && !self.state.changing()
+    }
+
+    fn nonce(&mut self) -> String {
+        self.sent += 1;
+        format!("{}-{}", self.nonce_prefix, self.sent)
+    }
+
+    /// Retry on a message of the person's: the conversation goes back to just before it and it is
+    /// sent again.
+    pub fn retry(&mut self, entry: &str, text: &str) {
+        if !self.free() || !self.can_go_back() {
+            return;
+        }
+        let nonce = self.nonce();
+        let requests = self.state.retry(entry, text, &nonce);
+        self.send_all(requests);
+        self.to_end = true;
+    }
+
+    /// Retry under a turn that failed or stopped: the person's newest message is sent again.
+    pub fn again(&mut self) {
+        if let Some((entry, text)) = self.last_prompt() {
+            self.retry(&entry, &text);
+        }
+    }
+
+    /// The newest message of the person's that the bot still has: its `nonce` and words. None
+    /// when there is none, or the bot cannot go back.
+    pub fn last_prompt(&self) -> Option<(String, String)> {
+        if !self.can_go_back() {
+            return None;
+        }
+        self.state.items.iter().rev().find_map(|item| match item {
+            Item::User(said) => Some((!said.past).then(|| (said.nonce.clone(), said.text.clone()))),
+            _ => None,
+        })?
+    }
+
+    /// Continue, after a turn that stopped at its step limit.
+    pub fn proceed(&mut self) {
+        if !self.free() {
+            return;
+        }
+        let nonce = self.nonce();
+        let requests = self.state.send("Continue.", &nonce);
+        self.send_all(requests);
+        self.to_end = true;
+    }
+
+    /// Edit on a message of the person's: its words go into the box, and sending replaces it and
+    /// what followed.
+    pub fn edit(&mut self, entry: &str, text: &str, act: &mut Act) {
+        if !self.free() || !self.can_go_back() {
+            return;
+        }
+        self.editing = Some(entry.to_owned());
+        self.text = text.to_owned();
+        act.focus(COMPOSER);
+    }
+
+    /// Cancel, on the line that says a message is being edited.
+    pub fn cancel_edit(&mut self) {
+        self.editing = None;
+        self.text.clear();
+    }
+
+    /// Fork on a message of the person's: a new conversation from before it, with its words in the
+    /// box.
+    pub fn fork(&mut self, entry: &str, text: &str) {
+        if !self.free() || !self.can_go_back() {
+            return;
+        }
+        let requests = self.state.fork(entry, text);
+        self.send_all(requests);
+        self.editing = None;
+    }
+
+    /// The bot goes on from a summary of the older messages: offered while it can take one.
+    pub fn can_compact(&self) -> bool {
+        !self.working()
+            && self
+                .bot()
+                .is_some_and(|b| b.agent.as_ref().is_none_or(Vec::is_empty))
+    }
+
+    pub fn compact(&mut self) {
+        if !self.free() || !self.can_compact() {
+            return;
+        }
+        let requests = self.state.compact();
+        self.send_all(requests);
+    }
+
+    // ---- The lists the chips open ----
+
+    pub fn close_popover(&mut self) {
+        self.popover = None;
+        self.renaming = None;
+        self.acting = None;
+    }
+
+    /// A chip's press: its list opens, or, when it was open, closes.
+    pub fn toggle(&mut self, list: Popover, act: &mut Act) {
+        if self.popover == Some(list) {
+            self.close_popover();
+            return;
+        }
+        self.close_popover();
+        self.popover = Some(list);
+        if list == Popover::Model {
+            self.model_query.clear();
+            let requests = self.state.ask_models();
+            self.send_all(requests);
+            act.focus(MODEL_SEARCH);
+        }
+    }
+
+    /// The rows of the model list for what is typed in its search box.
+    pub fn model_choices(&self) -> models::Choices {
+        let seen: Vec<String> = self
+            .state
+            .bots
+            .iter()
+            .filter_map(|b| b.model.clone())
+            .collect();
+        let model = self
+            .bot()
+            .and_then(|b| b.model.as_deref())
+            .unwrap_or_default();
+        models::choices(&self.state.models, &seen, model, &self.model_query)
+    }
+
+    /// The open bot uses `model` from its next model call (empty: the app's default).
+    pub fn pick_model(&mut self, model: &str) {
+        let effort = self
+            .bot()
+            .and_then(|b| b.effort.clone())
+            .unwrap_or_default();
+        let requests = self.state.set_model(model, &effort);
+        self.send_all(requests);
+        self.close_popover();
+    }
+
+    /// The thinking effort of the model the open bot has (`""`: the default one).
+    pub fn pick_effort(&mut self, effort: &str) {
+        let model = self.bot().and_then(|b| b.model.clone()).unwrap_or_default();
+        if model.is_empty() || !EFFORTS.contains(&effort) && !effort.is_empty() {
+            return;
+        }
+        let requests = self.state.set_model(&model, effort);
+        self.send_all(requests);
+    }
+
+    /// Enter in the model list's search box takes the typed name, else the first row.
+    pub fn pick_first_model(&mut self) {
+        let choices = self.model_choices();
+        if let Some(first) = choices.typed.or_else(|| choices.models.first().cloned()) {
+            self.pick_model(&first);
+        }
+    }
+
+    /// Pin, rename or archive the conversation `id` of the open bot.
+    pub fn change_conversation(&mut self, id: &str, change: Change<'_>) {
+        let requests = self.state.change_conversation(id, change);
+        self.send_all(requests);
+    }
+
+    /// The conversation `id` is shown (the list closes).
+    pub fn show_conversation(&mut self, id: &str) {
+        if let Some(bot) = self.state.open.as_ref().map(|o| o.bot.clone()) {
+            self.open_conversation(&bot, id);
+        }
+    }
+
+    /// The models are asked for again, after the list could not be read.
+    pub fn reload_models(&mut self) {
+        let requests = self.state.ask_models();
+        self.send_all(requests);
+    }
+
+    /// The name typed for the conversation `id` is kept; empty takes the name away.
+    pub fn save_name(&mut self, id: &str) {
+        let Some((renaming, name)) = self.renaming.take() else {
+            return;
+        };
+        if renaming == id {
+            self.change_conversation(id, Change::Name(name.trim()));
+        }
+    }
+
+    pub fn export_chat(&mut self) {
+        let requests = self.state.export_chat();
+        self.send_all(requests);
+    }
+
+    // ---- Files ----
+
+    /// The system's panel picks files to attach.
+    pub fn choose_files(&mut self) {
+        let Some(proxy) = self.proxy.get().cloned() else {
+            return;
+        };
+        self.picker.pick(Box::new(move |paths| {
+            if !paths.is_empty() {
+                proxy.send(move |app: &mut App, _| app.attach(paths));
+            }
+        }));
+    }
+
+    /// Files are attached to the next message: each is read off this thread, then sent one at a
+    /// time. One that is too big, or is not a file, says so in the list.
+    pub fn attach(&mut self, paths: Vec<PathBuf>) {
+        let Some(proxy) = self.proxy.get().cloned() else {
+            return;
+        };
+        if self.state.open.is_none() {
+            return;
+        }
+        // Read one after the other on a thread of their own, so that they go up in the order they
+        // were attached in.
+        let mut reading = Vec::new();
+        for path in paths {
+            let name = path
+                .file_name()
+                .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+            let id = self.state.add_file(&name);
+            match std::fs::metadata(&path) {
+                Ok(m) if !m.is_file() => self.state.fail_file(id, "this is not a file"),
+                Ok(m) if m.len() > MAX => self.state.fail_file(id, "a file may be at most 25 MiB"),
+                Err(e) => self.state.fail_file(id, &e.to_string()),
+                Ok(_) => reading.push((id, path)),
+            }
+        }
+        if reading.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for (id, path) in reading {
+                let bytes = std::fs::read(&path).map_err(|e| e.to_string());
+                proxy.send(move |app: &mut App, _| app.file_read(id, bytes));
+            }
+        });
+    }
+
+    fn file_read(&mut self, id: u64, bytes: Result<Vec<u8>, String>) {
+        match bytes {
+            Ok(bytes) => {
+                let requests = self.state.upload(id, bytes);
+                self.send_all(requests);
+            }
+            Err(e) => self.state.fail_file(id, &e),
+        }
+    }
+
+    // ---- Read aloud ----
+
+    /// The reply `id`, whose Markdown is `markdown`, is read aloud; what was being read stops.
+    pub fn read_aloud(&mut self, id: i64, markdown: &str) {
+        let words = readable(markdown);
+        let Some(proxy) = self.proxy.get().cloned() else {
+            return;
+        };
+        if words.is_empty() {
+            return;
+        }
+        let done = move || proxy.send(move |app: &mut App, _| app.reading_ended(id));
+        match self.voice.speak(&words, Box::new(done)) {
+            Ok(()) => self.reading = Some(id),
+            Err(e) => self.state.error = Some(e),
+        }
+    }
+
+    pub fn stop_reading(&mut self) {
+        self.voice.stop();
+        self.reading = None;
+    }
+
+    /// The voice has said the reply `id`, or was stopped.
+    pub fn reading_ended(&mut self, id: i64) {
+        if self.reading == Some(id) {
+            self.reading = None;
+        }
+    }
+
+    // ---- Secrets ----
+
+    /// The secret typed into the card of `question` so far.
+    pub fn typed(&self, question: &str) -> &str {
+        self.secrets.get(question).map_or("", |t| t.value.as_str())
+    }
+
+    /// The person types into the card of `question`.
+    pub fn type_secret(&mut self, question: &str, value: &str) {
+        self.secrets.entry(question.to_owned()).or_default().value = value.to_owned();
+    }
+
+    /// The card shows what is typed in it, or dots.
+    pub fn toggle_secret(&mut self, question: &str) {
+        let typed = self.secrets.entry(question.to_owned()).or_default();
+        typed.shown = !typed.shown;
+    }
+
+    /// The card shows what is typed in it, rather than dots.
+    pub fn secret_shown(&self, question: &str) -> bool {
+        self.secrets.get(question).is_some_and(|t| t.shown)
+    }
+
+    /// The secret of `question` is given: it goes in `answer_secret`, to the conversation it is of
+    /// (`place`: a card of Activity names its own), and is not kept here after that.
+    pub fn save_secret(&mut self, question: &str, place: Option<(&str, &str)>) {
+        let Some(typed) = self
+            .secrets
+            .remove(question)
+            .filter(|t| !t.value.is_empty())
+        else {
+            return;
+        };
+        let requests = match place {
+            Some((bot, conversation)) => {
+                self.state
+                    .answer_secret_in(bot, conversation, question, &typed.value)
+            }
+            None => self.state.answer_secret(question, &typed.value),
+        };
+        self.send_all(requests);
+    }
+
     /// The person sends what is in the message box. While the bot works the service queues the
     /// message, or, with `steer`, it goes into the turn that runs (not for an installed agent,
     /// which cannot take it). A message while a question waits denies the question: "not this,
-    /// do that", and the bot reads it as a steer. True when it went.
+    /// do that", and the bot reads it as a steer. A message that replaces another (Edit) stays in
+    /// the box until the service has it. True when it went.
     pub fn submit(&mut self, steer: bool) -> bool {
-        let text = self.text.trim().to_owned();
+        let message = self.message();
         let Some(bot) = self.bot() else {
             return false;
         };
-        if text.is_empty() || bot.paused || self.state.open.is_none() {
+        if message.is_empty()
+            || bot.paused
+            || self.state.open.is_none()
+            || self.state.uploading()
+            || self.state.changing()
+        {
             return false;
         }
         let agent = bot.agent.as_ref().is_some_and(|a| !a.is_empty());
         let working = self.working();
+        if working && self.editing.is_some() {
+            return false;
+        }
         let instead = !self.state.questions.is_empty() && !agent;
         let mut requests = Vec::new();
         if instead {
@@ -263,18 +715,29 @@ impl App {
                 requests.extend(self.state.answer(&question, "Deny"));
             }
         }
-        if (steer && working && !agent) || instead {
-            requests.extend(self.state.steer(&text));
+        let nonce = self.nonce();
+        let steered = (steer && working && !agent) || instead;
+        if let Some(entry) = self.editing.clone() {
+            requests.extend(self.state.replace(&entry, &message, &nonce, steered));
+            if requests.is_empty() {
+                return false;
+            }
+            self.send_all(requests);
+            self.to_end = true;
+            return true;
+        }
+        if steered {
+            requests.extend(self.state.steer(&message));
         } else {
-            self.sent += 1;
-            let nonce = format!("{}-{}", self.nonce_prefix, self.sent);
-            requests.extend(self.state.send(&text, &nonce));
+            requests.extend(self.state.send(&message, &nonce));
         }
         if requests.is_empty() {
             return false;
         }
         self.send_all(requests);
         self.text.clear();
+        self.state.files.clear();
+        self.state.compacted = false;
         self.to_end = true;
         true
     }
@@ -300,6 +763,13 @@ impl App {
     /// Escape denies the question that waits (the first one, when it has a Deny), else stops a
     /// bot that works. True when it did one of them.
     pub fn escape(&mut self) -> bool {
+        if self.acting.take().is_some() {
+            return true;
+        }
+        if self.popover.is_some() {
+            self.close_popover();
+            return true;
+        }
         if self.screen != Screen::Chat {
             return false;
         }

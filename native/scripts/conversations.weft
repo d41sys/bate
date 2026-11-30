@@ -1,0 +1,12 @@
+# The conversation chip's list: the bot's conversations, the actions of one, and what the list can
+# do for the one that is shown. Light, then dark. Run it with `--scale 1`.
+size 900 640
+settle
+press conversation-chip
+settle
+press talk-more-c-b1-plums
+settle
+snapshot native-conversations-light
+dark on
+settle
+snapshot native-conversations-dark

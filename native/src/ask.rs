@@ -3,6 +3,7 @@
 
 use crate::app::App;
 use crate::chat::Question;
+use crate::controls;
 use crate::icons::{Glyph, sign};
 use crate::reveal::{self, Piece};
 use crate::state::Queued;
@@ -10,6 +11,7 @@ use crate::tokens::*;
 use weft::motion::Motion;
 use weft::{
     Align, Color, ColorExt, Cursor, Edges, El, Justify, Role, Span, col, el, rich, row, span, text,
+    text_field, wrap_row,
 };
 
 type V = El<App>;
@@ -100,6 +102,7 @@ fn choice_button(q: &Question, choice: &str, place: Option<(String, String)>, k:
         .role(Role::Button)
         .label(label)
         .h(CONTROL_H)
+        .min_w(0.0)
         .pad_xy(SPACE_3, 0.0)
         .radius(RADIUS_M)
         .fill(fill)
@@ -114,14 +117,20 @@ fn choice_button(q: &Question, choice: &str, place: Option<(String, String)>, k:
             Some((bot, conversation)) => app.answer_in(bot, conversation, &id, &picked),
             None => app.answer(&id, &picked),
         })
-        .child(words)
+        .child(words.min_w(0.0).shrink(1.0))
 }
 
 /// The card of a bot's question: what it asks, all of what will run, where, who asked for it, and
 /// the choices the service offered. `place` is the bot and conversation it is of when that is not
 /// the open one, as on a card of Activity; `framed` is false there too, where the card of the
-/// conversation is the box. A secret is not typed here yet: its card says so, and can be denied.
-pub fn card(q: &Question, place: Option<(String, String)>, framed: bool, k: &Tokens) -> V {
+/// conversation is the box. A secret is typed into the card, hidden, and goes in `answer_secret`.
+pub fn card(
+    app: &App,
+    q: &Question,
+    place: Option<(String, String)>,
+    framed: bool,
+    k: &Tokens,
+) -> V {
     let fill = k.fg.with_alpha(0.08);
     let mut c = col()
         .key(format!("question-{}", q.question))
@@ -209,15 +218,24 @@ pub fn card(q: &Question, place: Option<(String, String)>, framed: bool, k: &Tok
                 span(secret.site.clone()).weight(WEIGHT_STRONG),
                 span(", saved as "),
                 span(secret.name.clone()).mono().background(fill),
-                span(". The bot never sees it: Bate types it only on that site. Typing it is not built in this window yet."),
+                span(". The bot never sees it: Bate types it only on that site."),
             ])
             .font_size(SIZE_SMALL)
             .line_height(LEADING)
             .color(k.fg_muted),
         );
+        c = c.child(secret_field(app, q, place.clone(), k));
     }
-    // The ones that allow, in the order offered; Deny apart, at the end.
-    let mut actions = row().gap(SPACE_2).align(Align::Center).shrink(0.0);
+    // The ones that allow, in the order offered; Deny apart, at the end. A secret is given, not
+    // allowed: its card offers Save and Deny.
+    let mut actions = wrap_row()
+        .gap(SPACE_2)
+        .line_gap(SPACE_2)
+        .align(Align::Center)
+        .shrink(0.0);
+    if q.secret.is_some() {
+        actions = actions.child(save_button(app, q, place.clone(), k));
+    }
     let offered = |choice: &&String| choice.as_str() != "Deny" && q.secret.is_none();
     for choice in q.options.iter().filter(offered) {
         actions = actions.child(choice_button(q, choice, place.clone(), k));
@@ -230,14 +248,96 @@ pub fn card(q: &Question, place: Option<(String, String)>, framed: bool, k: &Tok
     c.child(actions)
 }
 
+/// What Save does: the secret goes to the service in `answer_secret`, to the conversation the card
+/// is of.
+fn give(app: &mut App, question: &str, place: &Option<(String, String)>) {
+    let place = place.as_ref().map(|(b, c)| (b.as_str(), c.as_str()));
+    app.save_secret(question, place);
+}
+
+/// The box the secret is typed in, dots by default, and the button that shows it.
+fn secret_field(app: &App, q: &Question, place: Option<(String, String)>, k: &Tokens) -> V {
+    let shown = app.secret_shown(&q.question);
+    let (typed, toggled, entered) = (q.question.clone(), q.question.clone(), q.question.clone());
+    let field = text_field(format!("secret-{}", q.question))
+        .label("The secret")
+        .masked(!shown)
+        .value(app.typed(&q.question))
+        .max_len(proto::secrets::MAX_VALUE)
+        .on_change(move |app: &mut App, _, new| app.type_secret(&typed, new))
+        .on_submit(move |app: &mut App, _| give(app, &entered, &place))
+        .w(0.0)
+        .grow(1.0)
+        .h(CONTROL_H)
+        .pad_xy(SPACE_3, 0.0)
+        .radius(RADIUS_M)
+        .fill(k.bg_field)
+        .font_size(SIZE_UI)
+        .line_height(LEADING)
+        .color(k.fg)
+        .focus_ring(k.accent);
+    let toggle = controls::button(
+        k,
+        format!("secret-show-{}", q.question),
+        if shown {
+            "Hide the secret"
+        } else {
+            "Show the secret"
+        },
+        false,
+    )
+    .size(CONTROL_H, CONTROL_H)
+    .center()
+    .hover_fill(k.bg_hover)
+    .on_press(move |app: &mut App| app.toggle_secret(&toggled))
+    .child(sign(
+        if shown { Glyph::EyeOff } else { Glyph::Eye },
+        ICON,
+        k.fg_muted,
+    ));
+    row()
+        .gap(SPACE_1)
+        .align(Align::Center)
+        .shrink(0.0)
+        .child(field)
+        .child(toggle)
+}
+
+/// Save: primary once there is something to save.
+fn save_button(app: &App, q: &Question, place: Option<(String, String)>, k: &Tokens) -> V {
+    let empty = app.typed(&q.question).is_empty();
+    let (fill, hover, ink) = if empty {
+        (k.fill(), k.fill(), k.fg_muted)
+    } else {
+        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
+    };
+    let question = q.question.clone();
+    controls::button(k, format!("secret-save-{}", q.question), "Save", empty)
+        .opacity(1.0)
+        .h(CONTROL_H)
+        .pad_xy(SPACE_3, 0.0)
+        .justify(Justify::Center)
+        .fill(fill)
+        .hover_fill(hover)
+        .on_press(move |app: &mut App| give(app, &question, &place))
+        .child(
+            text("Save")
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .weight(500)
+                .color(ink),
+        )
+}
+
 /// `ol.queue`: the messages that wait for the turn to end, each with a button that takes it out.
 pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
-    col()
+    wrap_row()
         .key("queue")
         .role(Role::Group)
         .label("Waiting to be sent")
         .shrink(0.0)
         .gap(SPACE_1)
+        .line_gap(SPACE_1)
         .align(Align::Start)
         .pad_xy(0.0, SPACE_1)
         .children(waiting.iter().map(|p| {
@@ -247,6 +347,7 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
                 .gap(SPACE_1)
                 .align(Align::Center)
                 .max_w(CHAT_W)
+                .min_w(0.0)
                 .pad_edges(Edges {
                     top: SPACE_0,
                     right: SPACE_0,
@@ -259,6 +360,8 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
                 .child(
                     text(&p.text)
                         .max_lines(1)
+                        .min_w(0.0)
+                        .shrink(1.0)
                         .font_size(SIZE_SMALL)
                         .line_height(LEADING)
                         .color(k.fg),

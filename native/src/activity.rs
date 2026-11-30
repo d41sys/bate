@@ -146,6 +146,7 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
         .child(open);
     for q in &item.questions {
         card = card.child(ask::card(
+            app,
             q,
             Some((item.bot.clone(), item.conversation.clone())),
             false,
