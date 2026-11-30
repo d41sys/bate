@@ -1,5 +1,5 @@
 #!/bin/sh
-# Signs the programs under target/{debug,release} (appd, agentcore, bate) with the self-made
+# Signs the programs under target/{debug,release} (appd, agentcore, bate, native) with the self-made
 # certificate "Bate Dev" (window/dev-identity.sh makes it the first time, #21), so the
 # access list of Bate's items in its keychain file stays valid across rebuilds: a build signed
 # ad hoc, or not at all, is a new program to macOS, which asks again after every build.
@@ -13,7 +13,7 @@ keychain=$(window/dev-identity.sh)
 
 signed=0
 for profile in debug release; do
-    for program in appd agentcore bate; do
+    for program in appd agentcore bate native; do
         file=$target/$profile/$program
         [ -f "$file" ] || continue
         # A fixed identifier: the Keychain recognises a program by it and by the certificate.

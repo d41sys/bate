@@ -148,8 +148,9 @@ fn default_snapshots(script: &Path) -> PathBuf {
 ///
 /// - no flag: the window, on the real service;
 /// - `--fixture`: the window, on a made-up service;
-/// - `--snap out.png` and `--tree`, with no `--fixture`: one picture of the real service's first
-///   bot (it lists and opens, and sends nothing else);
+/// - `--snap out.png` and `--tree`, with no `--fixture`: one picture of the real service, of the
+///   first bot in the sidebar's order that has something to show (it lists and opens, and sends
+///   nothing else);
 /// - `--script file.weft`, and `--snap` or `--tree` with `--fixture` or `--messages`: as weft takes
 ///   them, on a made-up service with the sample conversation of `b1` open, so that what they make
 ///   is the same each time (a script presses things, which the real service must not feel);
@@ -211,8 +212,8 @@ fn output(rt: &mut Runtime<App>, args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// A picture of the real service: the bots are listed and the first bot in the sidebar's order is
-/// opened. Nothing else is asked of the service, and nothing is pressed.
+/// A picture of the real service: the bots are listed and opened in the sidebar's order until one
+/// has something to show. Nothing else is asked of the service, and nothing is pressed.
 fn real_picture(args: &Args, size: (f32, f32)) -> Result<(), String> {
     if args.script.is_some() {
         return Err("a script runs on the made-up service only".to_owned());
@@ -220,10 +221,17 @@ fn real_picture(args: &Args, size: (f32, f32)) -> Result<(), String> {
     let bridge = Bridge::start(proto::paths::socket());
     let app = App::new(bridge, Zone::Local, None, None);
     let mut rt = runtime(app, size, args.scale, args.dark);
-    wait_until(&mut rt, |a| a.connected() && !a.state.bots.is_empty())
+    // Both lists first: the first bot of the sidebar is not known before the projects are.
+    wait_until(&mut rt, |a| a.connected() && a.state.listed)
         .map_err(|e| format!("{e} (is the service running?)"))?;
-    rt.update(|app, _| app.nth(1));
-    wait_until(&mut rt, |a| a.state.loaded)?;
+    // The sidebar's bots in turn (opening is only reading) until one has something to show.
+    for n in 1..=rt.state().state.bots.len() {
+        rt.update(|app, _| app.nth(n));
+        wait_until(&mut rt, |a| a.state.loaded)?;
+        if !rt.state().shown.is_empty() {
+            break;
+        }
+    }
     rt.finish_rows();
     let app = rt.state();
     eprintln!(
