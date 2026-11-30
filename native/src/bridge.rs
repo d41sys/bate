@@ -1,13 +1,14 @@
 //! The window's one connection to the service: lines of JSON over the service's socket. The
-//! page sends a line and receives the next one; it never sees the socket. When the service
-//! goes away the bridge connects again, and the service's new `hello` tells the page.
+//! window sends a line and receives the next one; it never sees the socket. When the service
+//! goes away the bridge connects again, and the service's new `hello` tells the window.
 
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -24,7 +25,14 @@ pub struct Bridge {
     to: Arc<Mutex<Option<UnixStream>>>,
     /// Set when its window is gone: no connecting again.
     stopped: Arc<AtomicBool>,
-    lines: Mutex<Receiver<String>>,
+    lines: Mutex<Inbox>,
+}
+
+/// The lines that came: the channel the connection's thread fills, and the ones already taken out
+/// of it to see whether there are any.
+struct Inbox {
+    channel: Receiver<String>,
+    taken: VecDeque<String>,
 }
 
 impl Bridge {
@@ -75,7 +83,10 @@ impl Bridge {
         Bridge {
             to,
             stopped,
-            lines: Mutex::new(lines),
+            lines: Mutex::new(Inbox {
+                channel: lines,
+                taken: VecDeque::new(),
+            }),
         }
     }
 
@@ -108,8 +119,53 @@ impl Bridge {
 
     /// Waits for the next line from the service.
     pub fn recv(&self) -> Result<String, String> {
-        let lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
-        lines.recv().map_err(|_| "the bridge stopped".to_owned())
+        let mut inbox = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(line) = inbox.taken.pop_front() {
+            return Ok(line);
+        }
+        inbox
+            .channel
+            .recv()
+            .map_err(|_| "the bridge stopped".to_owned())
+    }
+
+    /// The next line if one has come, without waiting.
+    pub fn try_recv(&self) -> Option<String> {
+        let mut inbox = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        inbox
+            .taken
+            .pop_front()
+            .or_else(|| inbox.channel.try_recv().ok())
+    }
+
+    /// Whether a line is waiting to be taken, without taking it.
+    pub fn has_line(&self) -> bool {
+        let mut inbox = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        if !inbox.taken.is_empty() {
+            return true;
+        }
+        match inbox.channel.try_recv() {
+            Ok(line) => {
+                inbox.taken.push_back(line);
+                true
+            }
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => false,
+        }
+    }
+
+    /// Waits until a line is there to be taken, without taking it. False when the bridge stopped.
+    pub fn wait_line(&self) -> bool {
+        let mut inbox = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        if !inbox.taken.is_empty() {
+            return true;
+        }
+        match inbox.channel.recv() {
+            Ok(line) => {
+                inbox.taken.push_back(line);
+                true
+            }
+            Err(_) => false,
+        }
     }
 }
 
@@ -204,7 +260,7 @@ mod tests {
         assert!(bridge.send("{}\n{}").is_err());
         assert!(bridge.send(&"x".repeat(proto::MAX_WINDOW_FRAME)).is_err());
 
-        // The service stops and starts again: the page hears its new hello.
+        // The service stops and starts again: the window hears its new hello.
         drop(service);
         drop(listener);
         let listener = listen(&socket);

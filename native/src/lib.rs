@@ -1,9 +1,24 @@
-//! The logic of Bate's native window that does not depend on the engine: the connection to the
-//! service, the state a window shows, what a conversation's transcript shows, how times are said,
-//! and how conversations are listed.
+//! Bate's native window: the connection to the service, the state a window shows, what a
+//! conversation's transcript shows, how times are said and how conversations are listed, and,
+//! with the `gui` feature, the drawing of all of it on weft.
 
 pub mod bridge;
 pub mod chat;
 pub mod conversations;
+pub mod nav;
 pub mod state;
 pub mod times;
+pub mod zone;
+
+#[cfg(feature = "gui")]
+pub mod app;
+#[cfg(feature = "gui")]
+pub mod fixture;
+#[cfg(feature = "gui")]
+pub mod icons;
+#[cfg(feature = "gui")]
+pub mod tokens;
+#[cfg(feature = "gui")]
+pub mod view;
+#[cfg(feature = "gui")]
+pub mod window;

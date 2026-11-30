@@ -1,0 +1,10 @@
+# The same in the dark appearance (run with `--dark --scale 1`).
+size 900 640
+settle
+snapshot native-dark
+scroll log -3000
+settle
+press run-3
+press call-6
+settle
+snapshot native-dark-calls

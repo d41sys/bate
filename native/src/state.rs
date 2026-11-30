@@ -11,7 +11,7 @@ use crate::conversations::Conversation;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The protocol the window speaks.
 const PROTOCOL: u64 = 1;
@@ -111,12 +111,16 @@ pub struct State {
     pub open: Option<Open>,
     /// What the open conversation shows, as `chat` makes it from the transcript.
     pub items: Vec<Item>,
+    /// Changes whenever `items` does, so that what is made from them is made again only then.
+    pub revision: u64,
     /// The open bot's conversations, as `list_conversations` gave them.
     pub conversations: Vec<Conversation>,
     /// The open conversation has a turn that runs.
     pub running: bool,
     /// Older entries than `items` come from exist.
     pub more: bool,
+    /// The bots whose turn ended while their conversation was not open: a reply not yet seen.
+    pub unread: HashSet<String>,
     /// The open conversation's history has come: until then an empty `items` is not "nothing said".
     pub loaded: bool,
     /// The words of the last request the service refused, or of the last answer that made no sense;
@@ -208,9 +212,11 @@ impl State {
             bots: Vec::new(),
             open: None,
             items: Vec::new(),
+            revision: 0,
             conversations: Vec::new(),
             running: false,
             more: false,
+            unread: HashSet::new(),
             loaded: false,
             error: None,
             next_id: 0,
@@ -251,6 +257,12 @@ impl State {
                 }
             }
             Some("transcript") => {
+                let looking = self.open.as_ref().map(|open| open.bot.as_str());
+                if crate::nav::ends_unseen(&frame, looking)
+                    && let Some(bot) = bot
+                {
+                    self.unread.insert(bot);
+                }
                 self.transcript(frame);
                 Vec::new()
             }
@@ -264,11 +276,13 @@ impl State {
         if !self.is_open(bot) {
             self.conversations.clear();
         }
+        self.unread.remove(bot);
         self.open = Some(Open {
             bot: bot.to_owned(),
             conversation: conversation.map(str::to_owned),
         });
         self.items.clear();
+        self.revision += 1;
         self.running = false;
         self.more = false;
         self.loaded = false;
@@ -506,6 +520,7 @@ impl State {
                 .map(|(_, row)| row),
         );
         self.items = chat::build(&rows);
+        self.revision += 1;
         self.running = rows.iter().rev().find_map(turn_runs).unwrap_or(false);
         self.more = more;
         self.loaded = true;
@@ -538,6 +553,7 @@ impl State {
                 self.running = running;
             }
             chat::push(&mut self.items, &row);
+            self.revision += 1;
         }
     }
 }
@@ -1114,5 +1130,23 @@ mod tests {
                 .starts_with("the answer to list_bots was not understood")
         );
         assert!(state.bots.is_empty());
+    }
+
+    #[test]
+    fn a_reply_that_ends_in_a_bot_that_is_not_open_is_unread_until_it_is_opened() {
+        let mut state = opened();
+        let ended = |bot: &str, reason: &str| {
+            json!({"type": "transcript", "bot": bot, "conversation": "c9", "seq": 5, "at": 5000,
+                "entry": {"type": "turn_end", "reason": reason}})
+            .to_string()
+        };
+        state.line(&ended("b2", "aborted"));
+        assert!(state.unread.is_empty());
+        state.line(&ended("b1", "done"));
+        assert!(state.unread.is_empty(), "the open bot's reply is seen");
+        state.line(&ended("b2", "done"));
+        assert!(state.unread.contains("b2"));
+        state.open("b2", None);
+        assert!(state.unread.is_empty());
     }
 }

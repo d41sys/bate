@@ -73,3 +73,35 @@ fn the_bridge_and_the_state_list_the_bots_the_service_answers_with() {
     bridge.stop();
     service.join().unwrap();
 }
+
+#[test]
+fn a_line_that_waits_can_be_seen_and_waited_for_before_it_is_taken() {
+    let folder = Folder(std::env::temp_dir().join(format!("native-wait-{}", std::process::id())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let socket = folder.0.join("s.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let service = thread::spawn(move || serve(listener));
+
+    let bridge = Bridge::start(socket);
+    // Waiting for a line does not take it: it is still there to be seen, and then to be taken, once.
+    assert!(bridge.wait_line());
+    assert!(bridge.has_line());
+    assert!(bridge.has_line());
+    let hello: Value = serde_json::from_str(&bridge.try_recv().unwrap()).unwrap();
+    assert_eq!(hello["type"], "hello");
+    assert!(!bridge.has_line());
+    assert_eq!(bridge.try_recv(), None);
+
+    // `recv` still takes what `has_line` saw.
+    bridge
+        .send(r#"{"id":1,"type":"hello","protocol":1}"#)
+        .unwrap();
+    bridge.send(r#"{"id":2,"type":"list_bots"}"#).unwrap();
+    assert!(bridge.wait_line());
+    assert!(bridge.has_line());
+    let next: Value = serde_json::from_str(&bridge.recv().unwrap()).unwrap();
+    assert_eq!(next["type"], "surfaces_changed");
+
+    bridge.stop();
+    service.join().unwrap();
+}

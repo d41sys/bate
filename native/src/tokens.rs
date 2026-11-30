@@ -1,0 +1,496 @@
+//! The design tokens of `docs/design-system.md`, as Rust constants under the names of
+//! `window/ui/src/tokens.css`: `--bg-side` is `BG_SIDE`, `--space-3` is `SPACE_3`.
+//!
+//! A colour is a [`Pair`] of the light and the dark value, each an OKLCH [`Tone`] written as the
+//! stylesheet writes it, so the two cannot drift apart. [`theme`] turns them into the weft
+//! `Theme` the whole window reads; `Tokens` holds the colours of one scheme for what the theme
+//! has no name for.
+
+use weft::{Color, ColorExt, Scheme, Shadow, SpringSpec, TextSize, Theme};
+
+/// A colour in OKLCH: lightness 0 to 1, chroma, hue in degrees, opacity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tone {
+    /// Lightness, 0 to 1.
+    pub l: f32,
+    pub c: f32,
+    /// Hue in degrees.
+    pub h: f32,
+    pub a: f32,
+}
+
+impl Tone {
+    /// `l` is a percentage, as `oklch(99.4% 0.001 285)` writes it.
+    pub const fn new(l: f32, c: f32, h: f32) -> Tone {
+        Tone {
+            l: l / 100.0,
+            c,
+            h,
+            a: 1.0,
+        }
+    }
+
+    pub const fn alpha(self, a: f32) -> Tone {
+        Tone { a, ..self }
+    }
+
+    /// The colour in sRGB; one outside the gamut is cut to its edge.
+    pub fn color(self) -> Color {
+        let (sin, cos) = self.h.to_radians().sin_cos();
+        let (a, b) = (self.c * cos, self.c * sin);
+        let l = (self.l + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+        let m = (self.l - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
+        let s = (self.l - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+        let encode = |v: f32| {
+            let v = v.clamp(0.0, 1.0);
+            if v <= 0.003_130_8 {
+                12.92 * v
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            }
+        };
+        Color::new(
+            encode(4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_93 * s),
+            encode(-1.268_438 * l + 2.609_757_4 * m - 0.341_319_4 * s),
+            encode(-0.004_196_086 * l - 0.703_418_6 * m + 1.707_614_7 * s),
+            self.a,
+        )
+    }
+}
+
+/// A token that has a light and a dark value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pair {
+    pub light: Tone,
+    pub dark: Tone,
+}
+
+impl Pair {
+    pub const fn new(light: Tone, dark: Tone) -> Pair {
+        Pair { light, dark }
+    }
+
+    /// The same in both: a token the dark block of the stylesheet does not change.
+    pub const fn same(tone: Tone) -> Pair {
+        Pair {
+            light: tone,
+            dark: tone,
+        }
+    }
+
+    pub fn of(self, scheme: Scheme) -> Color {
+        match scheme {
+            Scheme::Light => self.light.color(),
+            Scheme::Dark => self.dark.color(),
+        }
+    }
+}
+
+const fn t(l: f32, c: f32, h: f32) -> Tone {
+    Tone::new(l, c, h)
+}
+
+pub const BG: Pair = Pair::new(t(99.4, 0.001, 285.0), t(17.5, 0.004, 285.0));
+pub const BG_SIDE: Pair = Pair::new(t(96.4, 0.003, 285.0), t(21.5, 0.005, 285.0));
+pub const BG_RAISED: Pair = Pair::new(t(100.0, 0.0, 0.0), t(22.0, 0.005, 285.0));
+pub const BG_SOFT: Pair = Pair::new(t(96.6, 0.003, 285.0), t(21.5, 0.005, 285.0));
+pub const BG_SOFT_2: Pair = Pair::new(t(94.0, 0.004, 285.0), t(25.5, 0.005, 285.0));
+pub const BG_SOFT_3: Pair = Pair::new(t(91.0, 0.005, 285.0), t(30.0, 0.005, 285.0));
+pub const BG_FIELD: Pair = Pair::new(t(94.6, 0.004, 285.0), t(23.5, 0.005, 285.0));
+pub const BG_HOVER: Pair = Pair::new(
+    t(20.0, 0.01, 285.0).alpha(0.05),
+    t(100.0, 0.0, 0.0).alpha(0.05),
+);
+pub const BG_CURRENT: Pair = Pair::new(t(92.5, 0.006, 285.0), t(27.5, 0.006, 285.0));
+pub const FG: Pair = Pair::new(t(19.0, 0.008, 285.0), t(95.0, 0.003, 285.0));
+pub const FG_MUTED: Pair = Pair::new(t(47.0, 0.01, 285.0), t(71.0, 0.008, 285.0));
+pub const BORDER: Pair = Pair::new(t(92.0, 0.004, 285.0), t(26.0, 0.005, 285.0));
+pub const BORDER_STRONG: Pair = Pair::new(t(86.0, 0.005, 285.0), t(34.0, 0.005, 285.0));
+pub const BORDER_FIELD: Pair = Pair::new(t(62.0, 0.008, 285.0), t(56.0, 0.008, 285.0));
+pub const INK: Pair = Pair::new(t(50.0, 0.17, 300.0), t(72.0, 0.13, 300.0));
+pub const ON_INK: Pair = Pair::new(t(100.0, 0.0, 0.0), t(18.0, 0.03, 300.0));
+pub const BUBBLE_USER: Pair = Pair::new(t(95.0, 0.004, 285.0), t(25.5, 0.005, 285.0));
+pub const ACCENT: Pair = Pair::new(t(48.0, 0.16, 300.0), t(80.0, 0.1, 300.0));
+pub const DANGER: Pair = Pair::new(t(50.0, 0.19, 27.0), t(74.0, 0.14, 25.0));
+pub const ON_DANGER: Pair = Pair::new(t(100.0, 0.0, 0.0), t(14.0, 0.0, 0.0));
+pub const WARN: Pair = Pair::new(t(42.0, 0.16, 305.0), t(86.0, 0.08, 305.0));
+pub const WARN_SOFT: Pair = Pair::new(t(90.5, 0.055, 305.0), t(35.0, 0.085, 305.0));
+pub const MARK: Pair = Pair::new(t(60.0, 0.2, 305.0), t(78.0, 0.13, 305.0));
+pub const DIFF_ADD: Pair = Pair::new(t(94.0, 0.05, 150.0), t(30.0, 0.06, 150.0));
+pub const DIFF_DEL: Pair = Pair::new(t(94.0, 0.04, 25.0), t(30.0, 0.07, 25.0));
+pub const PAGE: Pair = Pair::same(t(100.0, 0.0, 0.0));
+pub const SCRIM: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.35), t(0.0, 0.0, 0.0).alpha(0.65));
+
+/// The ring round what lies on the ground, and under what floats (`--shadow-0` to `--shadow-2`).
+const RING_0: Pair = Pair::new(
+    t(15.0, 0.0, 0.0).alpha(0.07),
+    t(100.0, 0.0, 0.0).alpha(0.07),
+);
+const RING_BOX: Pair = Pair::new(
+    t(15.0, 0.0, 0.0).alpha(0.10),
+    t(100.0, 0.0, 0.0).alpha(0.10),
+);
+const RING_BOX_FOCUS: Pair = Pair::new(
+    t(15.0, 0.0, 0.0).alpha(0.20),
+    t(100.0, 0.0, 0.0).alpha(0.20),
+);
+const FALL_BOX: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.14), t(0.0, 0.0, 0.0).alpha(0.50));
+const FALL_BOX_FOCUS: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.20), t(0.0, 0.0, 0.0).alpha(0.60));
+const FALL_1: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.14), t(0.0, 0.0, 0.0).alpha(0.0));
+const FALL_2: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.24), t(0.0, 0.0, 0.0).alpha(0.80));
+
+/// Every colour token, under the name `tokens.css` gives it (without the dashes in front).
+pub const COLOR_TOKENS: &[(&str, Pair)] = &[
+    ("bg", BG),
+    ("bg-side", BG_SIDE),
+    ("bg-raised", BG_RAISED),
+    ("bg-soft", BG_SOFT),
+    ("bg-soft-2", BG_SOFT_2),
+    ("bg-soft-3", BG_SOFT_3),
+    ("bg-field", BG_FIELD),
+    ("bg-hover", BG_HOVER),
+    ("bg-current", BG_CURRENT),
+    ("fg", FG),
+    ("fg-muted", FG_MUTED),
+    ("border", BORDER),
+    ("border-strong", BORDER_STRONG),
+    ("border-field", BORDER_FIELD),
+    ("ink", INK),
+    ("on-ink", ON_INK),
+    ("bubble-user", BUBBLE_USER),
+    ("accent", ACCENT),
+    ("danger", DANGER),
+    ("on-danger", ON_DANGER),
+    ("warn", WARN),
+    ("warn-soft", WARN_SOFT),
+    ("mark", MARK),
+    ("diff-add", DIFF_ADD),
+    ("diff-del", DIFF_DEL),
+    ("page", PAGE),
+    ("scrim", SCRIM),
+];
+
+/// The colours of the highlighter that colours code in a reply: its own light and dark sets,
+/// which `tokens.css` does not hold.
+pub const CODE_PLAIN: (u32, u32) = (0x24292E, 0xC9D1D9);
+pub const CODE_KEYWORD: (u32, u32) = (0xD73A49, 0xFF7B72);
+pub const CODE_STRING: (u32, u32) = (0x032F62, 0xA5D6FF);
+pub const CODE_NUMBER: (u32, u32) = (0x005CC5, 0x79C0FF);
+pub const CODE_COMMENT: (u32, u32) = (0x6A737D, 0x8B949E);
+pub const CODE_FUNCTION: (u32, u32) = (0x6F42C1, 0xD2A8FF);
+pub const CODE_TYPE: (u32, u32) = (0xE36209, 0xFFA657);
+pub const CODE_ADDED: (u32, u32) = (0x22863A, 0x7EE787);
+pub const CODE_REMOVED: (u32, u32) = (0xB31D28, 0xFFA198);
+
+pub const SPACE_0: f32 = 2.0;
+pub const SPACE_1: f32 = 4.0;
+pub const SPACE_2: f32 = 8.0;
+pub const SPACE_3: f32 = 12.0;
+pub const SPACE_4: f32 = 16.0;
+pub const SPACE_5: f32 = 24.0;
+pub const SPACE_6: f32 = 40.0;
+
+pub const RADIUS_S: f32 = 3.0;
+pub const RADIUS_M: f32 = 6.0;
+pub const RADIUS_L: f32 = 8.0;
+pub const RADIUS_BUBBLE: f32 = 16.0;
+pub const RADIUS_BOX: f32 = 20.0;
+pub const RADIUS_PILL: f32 = 999.0;
+
+pub const CONTROL_H: f32 = 30.0;
+pub const CONTROL_H_SMALL: f32 = 26.0;
+pub const ROW_H: f32 = 36.0;
+pub const ROW_H_L: f32 = 40.0;
+pub const HEAD_H: f32 = 52.0;
+pub const TITLEBAR_H: f32 = 40.0;
+pub const AVATAR: f32 = 20.0;
+pub const AVATAR_CHAT: f32 = 24.0;
+pub const ICON: f32 = 16.0;
+pub const SIDE_W: f32 = 264.0;
+pub const THREAD_W: f32 = 720.0;
+pub const CHAT_W: f32 = 880.0;
+pub const POPOVER_W: f32 = 300.0;
+
+pub const SIZE_GREETING: f32 = 36.0;
+pub const LEADING_GREETING: f32 = 44.0;
+pub const SIZE_BUBBLE: f32 = 14.0;
+pub const LEADING_BUBBLE: f32 = 22.0;
+pub const SIZE_SMALL: f32 = 12.0;
+pub const SIZE_UI: f32 = 13.0;
+pub const SIZE_TITLE: f32 = 14.0;
+pub const SIZE_HEAD: f32 = 15.0;
+pub const SIZE_DISPLAY: f32 = 22.0;
+pub const LEADING: f32 = 18.0;
+pub const LEADING_HEAD: f32 = 20.0;
+pub const LEADING_DISPLAY: f32 = 28.0;
+pub const SIZE_CHAT: f32 = 16.0;
+pub const LEADING_CHAT: f32 = 28.0;
+pub const SIZE_CHAT_HEAD: f32 = 19.0;
+pub const LEADING_CHAT_HEAD: f32 = 24.0;
+pub const LEADING_SMALL: f32 = 16.0;
+pub const WEIGHT_STRONG: u16 = 600;
+
+/// Every size token in px, under the name `tokens.css` gives it.
+pub const SIZE_TOKENS: &[(&str, f32)] = &[
+    ("space-0", SPACE_0),
+    ("space-1", SPACE_1),
+    ("space-2", SPACE_2),
+    ("space-3", SPACE_3),
+    ("space-4", SPACE_4),
+    ("space-5", SPACE_5),
+    ("space-6", SPACE_6),
+    ("radius-s", RADIUS_S),
+    ("radius-m", RADIUS_M),
+    ("radius-l", RADIUS_L),
+    ("radius-bubble", RADIUS_BUBBLE),
+    ("radius-box", RADIUS_BOX),
+    ("radius-pill", RADIUS_PILL),
+    ("control-h", CONTROL_H),
+    ("control-h-small", CONTROL_H_SMALL),
+    ("row-h", ROW_H),
+    ("row-h-l", ROW_H_L),
+    ("head-h", HEAD_H),
+    ("titlebar-h", TITLEBAR_H),
+    ("avatar", AVATAR),
+    ("avatar-chat", AVATAR_CHAT),
+    ("icon", ICON),
+    ("side-w", SIDE_W),
+    ("thread-w", THREAD_W),
+    ("chat-w", CHAT_W),
+    ("popover-w", POPOVER_W),
+    ("size-greeting", SIZE_GREETING),
+    ("leading-greeting", LEADING_GREETING),
+    ("size-bubble", SIZE_BUBBLE),
+    ("leading-bubble", LEADING_BUBBLE),
+    ("size-small", SIZE_SMALL),
+    ("size-ui", SIZE_UI),
+    ("size-title", SIZE_TITLE),
+    ("size-head", SIZE_HEAD),
+    ("size-display", SIZE_DISPLAY),
+    ("leading", LEADING),
+    ("leading-head", LEADING_HEAD),
+    ("leading-display", LEADING_DISPLAY),
+    ("size-chat", SIZE_CHAT),
+    ("leading-chat", LEADING_CHAT),
+    ("size-chat-head", SIZE_CHAT_HEAD),
+    ("leading-chat-head", LEADING_CHAT_HEAD),
+    ("leading-small", LEADING_SMALL),
+];
+
+/// Seconds: `--fast`, `--slow`, `--spin`, `--beat`.
+pub const FAST: f32 = 0.1;
+pub const SLOW: f32 = 0.18;
+pub const SPIN: f32 = 0.9;
+pub const BEAT: f32 = 1.4;
+
+/// The colours of one scheme, by the names the components use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tokens {
+    pub scheme: Scheme,
+    pub bg: Color,
+    pub bg_side: Color,
+    pub bg_raised: Color,
+    pub bg_soft: Color,
+    pub bg_soft_2: Color,
+    pub bg_soft_3: Color,
+    pub bg_field: Color,
+    pub bg_hover: Color,
+    pub bg_current: Color,
+    pub fg: Color,
+    pub fg_muted: Color,
+    pub border: Color,
+    pub border_strong: Color,
+    pub border_field: Color,
+    pub ink: Color,
+    pub on_ink: Color,
+    pub bubble_user: Color,
+    pub accent: Color,
+    pub danger: Color,
+    pub on_danger: Color,
+    pub warn: Color,
+    pub warn_soft: Color,
+    pub mark: Color,
+    pub diff_add: Color,
+    pub diff_del: Color,
+    pub page: Color,
+    pub scrim: Color,
+}
+
+impl Tokens {
+    pub fn of(scheme: Scheme) -> Tokens {
+        Tokens {
+            scheme,
+            bg: BG.of(scheme),
+            bg_side: BG_SIDE.of(scheme),
+            bg_raised: BG_RAISED.of(scheme),
+            bg_soft: BG_SOFT.of(scheme),
+            bg_soft_2: BG_SOFT_2.of(scheme),
+            bg_soft_3: BG_SOFT_3.of(scheme),
+            bg_field: BG_FIELD.of(scheme),
+            bg_hover: BG_HOVER.of(scheme),
+            bg_current: BG_CURRENT.of(scheme),
+            fg: FG.of(scheme),
+            fg_muted: FG_MUTED.of(scheme),
+            border: BORDER.of(scheme),
+            border_strong: BORDER_STRONG.of(scheme),
+            border_field: BORDER_FIELD.of(scheme),
+            ink: INK.of(scheme),
+            on_ink: ON_INK.of(scheme),
+            bubble_user: BUBBLE_USER.of(scheme),
+            accent: ACCENT.of(scheme),
+            danger: DANGER.of(scheme),
+            on_danger: ON_DANGER.of(scheme),
+            warn: WARN.of(scheme),
+            warn_soft: WARN_SOFT.of(scheme),
+            mark: MARK.of(scheme),
+            diff_add: DIFF_ADD.of(scheme),
+            diff_del: DIFF_DEL.of(scheme),
+            page: PAGE.of(scheme),
+            scrim: SCRIM.of(scheme),
+        }
+    }
+
+    /// The fill of a button, and of a tile or well: `--fill` on a sheet.
+    pub fn fill(&self) -> Color {
+        self.bg_soft
+    }
+
+    pub fn fill_hover(&self) -> Color {
+        self.bg_soft_2
+    }
+}
+
+/// A ring of one px outside a box: what a sheet lies in (`--shadow-0`).
+pub fn shadow_ring(scheme: Scheme) -> Shadow {
+    Shadow::new(0.0, 0.0, 0.0, 1.0, RING_0.of(scheme))
+}
+
+/// The fall under the message box (`--shadow-box`); its ring is the box's border, [`ring_box`].
+pub fn shadow_box(scheme: Scheme, focused: bool) -> Shadow {
+    if focused {
+        Shadow::new(0.0, 16.0, 38.0, -14.0, FALL_BOX_FOCUS.of(scheme))
+    } else {
+        Shadow::new(0.0, 10.0, 28.0, -12.0, FALL_BOX.of(scheme))
+    }
+}
+
+pub fn ring_box(scheme: Scheme, focused: bool) -> Color {
+    if focused {
+        RING_BOX_FOCUS.of(scheme)
+    } else {
+        RING_BOX.of(scheme)
+    }
+}
+
+/// What floats on a sheet (`--shadow-1`): a soft fall, which on dark is no fall at all.
+pub fn shadow_1(scheme: Scheme) -> Shadow {
+    Shadow::new(0.0, 12.0, 32.0, -12.0, FALL_1.of(scheme))
+}
+
+/// A popover or a dialog (`--shadow-2`).
+pub fn shadow_2(scheme: Scheme) -> Shadow {
+    Shadow::new(0.0, 32.0, 64.0, -16.0, FALL_2.of(scheme))
+}
+
+fn hex(pair: (u32, u32), scheme: Scheme) -> Color {
+    Color::hex(if scheme.is_dark() { pair.1 } else { pair.0 })
+}
+
+/// The weft theme every screen of the window reads: Bate's tokens under weft's names.
+pub fn theme(scheme: Scheme) -> Theme {
+    let k = Tokens::of(scheme);
+    let mut t = Theme::for_scheme(scheme);
+    let size = |size, line| TextSize { size, line };
+
+    let c = &mut t.colors;
+    c.page = k.bg;
+    c.raised = k.bg_raised;
+    c.sunken = k.bg_soft;
+    c.overlay = k.bg_raised;
+    c.text_strong = k.fg;
+    c.text_body = k.fg;
+    c.text_muted = k.fg_muted;
+    c.text_faint = k.fg_muted;
+    c.on_accent = k.on_ink;
+    c.line = k.border;
+    c.line_strong = k.border_strong;
+    c.accent = k.accent;
+    c.accent_hover = k.accent;
+    c.danger = k.danger;
+    c.warning = k.warn;
+    c.success = k.accent;
+    c.focus_ring = k.accent;
+    c.selection = k
+        .accent
+        .with_alpha(if scheme.is_dark() { 0.34 } else { 0.22 });
+
+    t.spacing.s1 = SPACE_1;
+    t.spacing.s2 = SPACE_2;
+    t.spacing.s3 = SPACE_3;
+    t.spacing.s4 = SPACE_4;
+    t.spacing.s5 = SPACE_5;
+    t.spacing.s6 = SPACE_6;
+
+    t.radii.small = RADIUS_S;
+    t.radii.medium = RADIUS_M;
+    t.radii.large = RADIUS_L;
+    t.radii.pill = RADIUS_PILL;
+
+    t.text.xs = size(SIZE_SMALL, LEADING_SMALL);
+    t.text.sm = size(SIZE_UI, LEADING);
+    t.text.md = size(SIZE_CHAT, LEADING_CHAT);
+    t.text.lg = size(SIZE_CHAT_HEAD, LEADING_CHAT_HEAD);
+    t.text.xl = size(SIZE_DISPLAY, LEADING_DISPLAY);
+    t.text.weight.medium = 500;
+    t.text.weight.semibold = WEIGHT_STRONG;
+    t.text.weight.bold = WEIGHT_STRONG;
+
+    t.motion.fast = FAST;
+    t.motion.normal = SLOW;
+    t.motion.slow = SLOW;
+    t.motion.spring_snappy = SpringSpec {
+        stiffness: 320.0,
+        damping: 28.0,
+    };
+
+    t.shadows.low = shadow_ring(scheme);
+    t.shadows.mid = shadow_1(scheme);
+    t.shadows.high = shadow_2(scheme);
+
+    t.scrollbar.thumb = k.bg_soft_3;
+    t.scrollbar.thumb_active = k.border_field;
+    t.scrollbar.track = Color::TRANSPARENT;
+
+    let p = &mut t.prose;
+    p.gap = SPACE_2;
+    p.gap_tight = SPACE_0;
+    p.indent = 0.0;
+    p.marker_w = 16.0;
+    p.h1 = size(SIZE_CHAT_HEAD, LEADING_CHAT_HEAD);
+    p.h2 = size(SIZE_CHAT_HEAD, LEADING_CHAT_HEAD);
+    p.h3 = size(SIZE_CHAT, LEADING_CHAT);
+    p.h4 = size(SIZE_CHAT, LEADING_CHAT);
+    p.h5 = size(SIZE_CHAT, LEADING_CHAT);
+    p.h6 = size(SIZE_CHAT, LEADING_CHAT);
+    p.heading_weight = WEIGHT_STRONG;
+    p.quote_bar = 0.0;
+    p.quote_pad = SPACE_3;
+    p.code_pad = SPACE_3;
+    p.cell_pad_x = SPACE_2;
+    p.cell_pad_y = SPACE_1;
+
+    let code = &mut t.code;
+    code.surface = k.bg_soft;
+    code.strip = k.bg_soft;
+    code.plain = hex(CODE_PLAIN, scheme);
+    code.keyword = hex(CODE_KEYWORD, scheme);
+    code.string = hex(CODE_STRING, scheme);
+    code.number = hex(CODE_NUMBER, scheme);
+    code.comment = hex(CODE_COMMENT, scheme);
+    code.function = hex(CODE_FUNCTION, scheme);
+    code.ty = hex(CODE_TYPE, scheme);
+    code.punctuation = hex(CODE_PLAIN, scheme);
+    code.added = hex(CODE_ADDED, scheme);
+    code.removed = hex(CODE_REMOVED, scheme);
+    t
+}

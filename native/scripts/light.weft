@@ -1,0 +1,11 @@
+# The sample conversation of the made-up service in the light appearance: at its end, and with the
+# first reply's calls opened. Run it with `--scale 1`.
+size 900 640
+settle
+snapshot native-light
+scroll log -3000
+settle
+press run-3
+press call-6
+settle
+snapshot native-light-calls
