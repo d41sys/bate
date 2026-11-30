@@ -1,0 +1,51 @@
+//! The scripts of `scripts/` run against the built program, with the made-up service, and their
+//! snapshots are compared with the goldens of `tests/snapshots`: those pictures and trees are
+//! what the window looks like. `WEFT_UPDATE_SNAPSHOTS=1 cargo test -p native` writes them again;
+//! `WEFT_NO_GPU=1` skips the pictures (the trees are still compared).
+
+use std::process::Command;
+
+fn run(name: &str, flags: &[&str]) {
+    let script = format!("scripts/{name}.weft");
+    let out = Command::new(env!("CARGO_BIN_EXE_native"))
+        .args(["--script", &script, "--scale", "1"])
+        .args(flags)
+        .output()
+        .expect("the program starts");
+    assert!(
+        out.status.success(),
+        "{script} failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn the_conversation_in_the_light_appearance_looks_as_it_did() {
+    run("light", &[]);
+}
+
+#[test]
+fn the_conversation_in_the_dark_appearance_looks_as_it_did() {
+    run("dark", &["--dark"]);
+}
+
+#[test]
+fn every_script_in_the_folder_is_run_by_a_test() {
+    let mut names: Vec<String> = std::fs::read_dir("scripts")
+        .expect("the scripts folder")
+        .map(|e| e.expect("an entry").path())
+        .filter(|p| p.extension().is_some_and(|e| e == "weft"))
+        .map(|p| {
+            p.file_stem()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["dark", "light"],
+        "add a test for the script (or remove it)"
+    );
+}
