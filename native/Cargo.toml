@@ -15,11 +15,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
 accesskit = { version = "0.25", optional = true }
-weft = { git = "https://github.com/d41sys/weft", rev = "f276d39f2c9c0658723e718b275155a4084ff6ac", optional = true }
-weft-gfx = { git = "https://github.com/d41sys/weft", rev = "f276d39f2c9c0658723e718b275155a4084ff6ac", optional = true }
-weft-md = { git = "https://github.com/d41sys/weft", rev = "f276d39f2c9c0658723e718b275155a4084ff6ac", optional = true }
-weft-platform = { git = "https://github.com/d41sys/weft", rev = "f276d39f2c9c0658723e718b275155a4084ff6ac", optional = true }
-weft-text = { git = "https://github.com/d41sys/weft", rev = "f276d39f2c9c0658723e718b275155a4084ff6ac", optional = true }
+weft = { git = "https://github.com/d41sys/weft", rev = "2c9fcb8eb4ca0a24b411356d9fdb695c7f34f5c0", optional = true }
+weft-gfx = { git = "https://github.com/d41sys/weft", rev = "2c9fcb8eb4ca0a24b411356d9fdb695c7f34f5c0", optional = true }
+weft-md = { git = "https://github.com/d41sys/weft", rev = "2c9fcb8eb4ca0a24b411356d9fdb695c7f34f5c0", optional = true }
+weft-platform = { git = "https://github.com/d41sys/weft", rev = "2c9fcb8eb4ca0a24b411356d9fdb695c7f34f5c0", optional = true }
+weft-text = { git = "https://github.com/d41sys/weft", rev = "2c9fcb8eb4ca0a24b411356d9fdb695c7f34f5c0", optional = true }
 
 [[bin]]
 name = "native"

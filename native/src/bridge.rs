@@ -8,8 +8,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
@@ -20,27 +19,71 @@ const RETRY: Duration = Duration::from_millis(500);
 /// How long `ask` waits for the service to say something.
 const ASK_LIMIT: Duration = Duration::from_secs(10);
 
+/// What is called, on the connection's thread, when a line comes to an inbox that was empty.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
 pub struct Bridge {
     /// The connection lines are sent on; `None` while there is none.
     to: Arc<Mutex<Option<UnixStream>>>,
     /// Set when its window is gone: no connecting again.
     stopped: Arc<AtomicBool>,
-    lines: Mutex<Inbox>,
+    lines: Arc<Lines>,
 }
 
-/// The lines that came: the channel the connection's thread fills, and the ones already taken out
-/// of it to see whether there are any.
+/// The lines that came and are not yet taken, and who to tell when there are some.
+struct Lines {
+    inbox: Mutex<Inbox>,
+    arrived: Condvar,
+}
+
+#[derive(Default)]
 struct Inbox {
-    channel: Receiver<String>,
-    taken: VecDeque<String>,
+    waiting: VecDeque<String>,
+    /// The bridge was stopped: what is waiting can be taken, and no more will come.
+    closed: bool,
+    wake: Option<Wake>,
+}
+
+impl Lines {
+    fn lock(&self) -> MutexGuard<'_, Inbox> {
+        self.inbox.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn new() -> Lines {
+        Lines {
+            inbox: Mutex::new(Inbox::default()),
+            arrived: Condvar::new(),
+        }
+    }
+
+    /// Puts a line in; the wake is called for the one that finds the inbox empty, so a burst of
+    /// lines is one wake, and the taker that empties the inbox is woken again by the next line.
+    fn push(&self, line: String) {
+        let wake = {
+            let mut inbox = self.lock();
+            let first = inbox.waiting.is_empty();
+            inbox.waiting.push_back(line);
+            self.arrived.notify_one();
+            if first { inbox.wake.clone() } else { None }
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        self.arrived.notify_all();
+    }
 }
 
 impl Bridge {
     /// Connects to `socket` now and whenever the connection ends, on a thread of its own.
     pub fn start(socket: PathBuf) -> Bridge {
         let to = Arc::new(Mutex::new(None::<UnixStream>));
-        let (tx, lines) = mpsc::channel();
+        let lines = Arc::new(Lines::new());
         let writer = to.clone();
+        let inbox = lines.clone();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
         thread::spawn(move || {
@@ -70,32 +113,22 @@ impl Bridge {
                         _ => break,
                     }
                     line.pop();
-                    let text = String::from_utf8_lossy(&line).into_owned();
-                    if tx.send(text).is_err() {
-                        // The window is gone.
-                        return;
-                    }
+                    inbox.push(String::from_utf8_lossy(&line).into_owned());
                 }
                 *writer.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 thread::sleep(RETRY);
             }
         });
-        Bridge {
-            to,
-            stopped,
-            lines: Mutex::new(Inbox {
-                channel: lines,
-                taken: VecDeque::new(),
-            }),
-        }
+        Bridge { to, stopped, lines }
     }
 
-    /// Ends the connection for good; a `recv` waiting returns an error.
+    /// Ends the connection for good; a `recv` waiting returns an error once what came is taken.
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
         if let Some(stream) = self.to.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
+        self.lines.close();
     }
 
     /// Sends one line to the service.
@@ -119,52 +152,39 @@ impl Bridge {
 
     /// Waits for the next line from the service.
     pub fn recv(&self) -> Result<String, String> {
-        let mut inbox = self.lines.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(line) = inbox.taken.pop_front() {
-            return Ok(line);
+        let mut inbox = self.lines.lock();
+        loop {
+            if let Some(line) = inbox.waiting.pop_front() {
+                return Ok(line);
+            }
+            if inbox.closed {
+                return Err("the bridge stopped".to_owned());
+            }
+            inbox = self
+                .lines
+                .arrived
+                .wait(inbox)
+                .unwrap_or_else(|e| e.into_inner());
         }
-        inbox
-            .channel
-            .recv()
-            .map_err(|_| "the bridge stopped".to_owned())
     }
 
     /// The next line if one has come, without waiting.
     pub fn try_recv(&self) -> Option<String> {
-        let mut inbox = self.lines.lock().unwrap_or_else(|e| e.into_inner());
-        inbox
-            .taken
-            .pop_front()
-            .or_else(|| inbox.channel.try_recv().ok())
+        self.lines.lock().waiting.pop_front()
     }
 
-    /// Whether a line is waiting to be taken, without taking it.
-    pub fn has_line(&self) -> bool {
-        let mut inbox = self.lines.lock().unwrap_or_else(|e| e.into_inner());
-        if !inbox.taken.is_empty() {
-            return true;
-        }
-        match inbox.channel.try_recv() {
-            Ok(line) => {
-                inbox.taken.push_back(line);
-                true
-            }
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => false,
-        }
-    }
-
-    /// Waits until a line is there to be taken, without taking it. False when the bridge stopped.
-    pub fn wait_line(&self) -> bool {
-        let mut inbox = self.lines.lock().unwrap_or_else(|e| e.into_inner());
-        if !inbox.taken.is_empty() {
-            return true;
-        }
-        match inbox.channel.recv() {
-            Ok(line) => {
-                inbox.taken.push_back(line);
-                true
-            }
-            Err(_) => false,
+    /// What is called when a line comes to an empty inbox, and now if one is already waiting: the
+    /// window's way of hearing of lines without looking for them. A taker that goes on until
+    /// `try_recv` says there is none is woken again by every line after that.
+    pub fn on_lines(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let wake: Wake = Arc::new(wake);
+        let waiting = {
+            let mut inbox = self.lines.lock();
+            inbox.wake = Some(wake.clone());
+            !inbox.waiting.is_empty()
+        };
+        if waiting {
+            wake();
         }
     }
 }
@@ -277,6 +297,25 @@ mod tests {
         thread::sleep(RETRY * 3);
         assert!(listener.accept().is_err(), "it connected again");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_burst_of_lines_is_one_wake_and_the_next_line_after_it_is_taken_wakes_again() {
+        use std::sync::atomic::AtomicUsize;
+        let lines = Lines::new();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = wakes.clone();
+        lines.lock().wake = Some(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        for n in 0..500 {
+            lines.push(n.to_string());
+        }
+        assert_eq!(wakes.load(Ordering::SeqCst), 1, "one wake for the burst");
+        let taken: Vec<String> = std::iter::from_fn(|| lines.lock().waiting.pop_front()).collect();
+        assert_eq!(taken, (0..500).map(|n| n.to_string()).collect::<Vec<_>>());
+        lines.push("next".into());
+        assert_eq!(wakes.load(Ordering::SeqCst), 2, "empty, so it wakes again");
     }
 
     #[test]

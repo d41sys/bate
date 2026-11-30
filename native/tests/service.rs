@@ -6,7 +6,12 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
+
+/// How long a test waits for the service before it calls it a failure.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// A folder for the socket; it is removed when the test is over.
 struct Folder(PathBuf);
@@ -75,30 +80,34 @@ fn the_bridge_and_the_state_list_the_bots_the_service_answers_with() {
 }
 
 #[test]
-fn a_line_that_waits_can_be_seen_and_waited_for_before_it_is_taken() {
-    let folder = Folder(std::env::temp_dir().join(format!("native-wait-{}", std::process::id())));
+fn the_bridge_wakes_its_taker_for_a_line_that_finds_the_inbox_empty() {
+    let folder = Folder(std::env::temp_dir().join(format!("native-wake-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let socket = folder.0.join("s.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let service = thread::spawn(move || serve(listener));
 
     let bridge = Bridge::start(socket);
-    // Waiting for a line does not take it: it is still there to be seen, and then to be taken, once.
-    assert!(bridge.wait_line());
-    assert!(bridge.has_line());
-    assert!(bridge.has_line());
+    let (wake, woken) = mpsc::channel();
+    bridge.on_lines(move || {
+        let _ = wake.send(());
+    });
+    // The service's `hello` is the one line there is: it woke the taker, and is taken, once.
+    woken
+        .recv_timeout(PATIENCE)
+        .expect("the first line woke the taker");
     let hello: Value = serde_json::from_str(&bridge.try_recv().unwrap()).unwrap();
     assert_eq!(hello["type"], "hello");
-    assert!(!bridge.has_line());
     assert_eq!(bridge.try_recv(), None);
 
-    // `recv` still takes what `has_line` saw.
+    // The inbox is empty again, so the next line wakes the taker again.
     bridge
         .send(r#"{"id":1,"type":"hello","protocol":1}"#)
         .unwrap();
     bridge.send(r#"{"id":2,"type":"list_bots"}"#).unwrap();
-    assert!(bridge.wait_line());
-    assert!(bridge.has_line());
+    woken
+        .recv_timeout(PATIENCE)
+        .expect("the next line woke it again");
     let next: Value = serde_json::from_str(&bridge.recv().unwrap()).unwrap();
     assert_eq!(next["type"], "surfaces_changed");
 

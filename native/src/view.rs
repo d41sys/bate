@@ -2,67 +2,58 @@
 //! `docs/design-system.md` (`tokens`). The page it replaces is `window/ui`; each part below says
 //! which of its components it is.
 
-use crate::app::{App, COMPOSER, LOG, SEND, SHOWN_CHARS, STOP, WAKE};
+use crate::app::{App, BOX, COMPOSER, LOG, SEND, SHOWN_CHARS, STOP};
 use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
 use crate::icons::{Glyph, sign, sign_icon};
-use crate::nav::{self, RowState, Shortcut};
+use crate::nav::{self, RowState};
 use crate::state::Bot;
 use crate::times;
 use crate::tokens::*;
-use weft::motion::Motion;
+use weft::motion::{Motion, Repeat, Transition};
 use weft::{
     Align, Color, ColorExt, Cursor, Cx, El, Justify, Role, col, el, list, rich, row, span, text,
     text_area,
 };
+use weft_md::{CodeHeader, MdStyle, Quote, TableRules};
 
 type V = El<App>;
 
-/// The width the scroll bar and the sheet's edges leave a conversation's column.
-fn column_width(cx: &Cx) -> f32 {
+/// How a reply's Markdown is set: what `.bubble` does to a quote (a soft block, not a bar), a block
+/// of code (no line round it, its tools over the corner while it is looked at) and a table (one
+/// line under the head).
+pub const MARKDOWN: MdStyle = MdStyle {
+    quote: Quote::Soft,
+    code_border: false,
+    code_header: CodeHeader::Hover,
+    table_rules: TableRules::HeadLine,
+};
+
+/// How a working mark breathes: `@keyframes beat`, `--beat` in all, out and back. The mark is
+/// drawn at the low end when it comes in and moves to its own look, and back, for as long as
+/// the bot works (and holds the middle under reduced motion).
+fn breathing() -> Transition {
+    Transition::new(Motion::ease(BEAT / 2.0).repeat(Repeat::Forever, true))
+        .opacity(0.3)
+        .scale(0.7)
+}
+
+/// What a bubble of the person's is a share of: the room the conversation's column has (the
+/// column is `w_full().max_w(CHAT_W)`, so it is the room up to `CHAT_W`).
+fn column_room(cx: &Cx) -> f32 {
     let (w, _) = cx.size();
-    (w - SIDE_W - SPACE_2 - 2.0 * SPACE_5).clamp(240.0, CHAT_W)
+    (w - SIDE_W - SPACE_2 - 2.0 * SPACE_5).clamp(0.0, CHAT_W)
 }
 
 pub fn view(app: &App, cx: &Cx) -> V {
     let k = Tokens::of(cx.scheme());
-    row()
-        .fill(k.bg_side)
-        .on_key_with(|app: &mut App, act, ev| {
-            if ev.key == "Escape" {
-                let working = app.working();
-                app.stop();
-                return working;
-            }
-            let m = ev.mods;
-            match nav::shortcut(&ev.key, m.cmd, m.ctrl, m.alt, m.shift) {
-                Some(Shortcut::Bot(n)) => app.nth(n),
-                Some(Shortcut::PreviousBot) => app.step(-1),
-                Some(Shortcut::NextBot) => app.step(1),
-                None => return false,
-            }
-            act.focus(COMPOSER);
-            true
-        })
-        .child(sidebar(app, &k))
-        .child(
-            row()
-                .grow(1.0)
-                .w(0.0)
-                .pad_xy(0.0, SPACE_2)
-                .child(sheet(app, cx, &k))
-                .child(el().w(SPACE_2).shrink(0.0)),
-        )
-        .child(
-            el().key(WAKE)
-                .absolute()
-                .size(1.0, 1.0)
-                .on_press_with(|app: &mut App, act| {
-                    app.pump();
-                    if std::mem::take(&mut app.to_end) {
-                        act.scroll_to_end(LOG);
-                    }
-                }),
-        )
+    row().fill(k.bg_side).child(sidebar(app, &k)).child(
+        row()
+            .grow(1.0)
+            .w(0.0)
+            .pad_xy(0.0, SPACE_2)
+            .child(sheet(app, cx, &k))
+            .child(el().w(SPACE_2).shrink(0.0)),
+    )
 }
 
 // ---- The sidebar ----
@@ -178,7 +169,14 @@ fn bot_row(app: &App, k: &Tokens, bot: &Bot) -> V {
                         .color(k.fg_muted)
                         .shrink(0.0),
                 )
-                .child(el().size(8.0, 8.0).shrink(0.0).radius(4.0).fill(k.ink));
+                .child(
+                    el().key(format!("pulse-{}", bot.id))
+                        .size(8.0, 8.0)
+                        .shrink(0.0)
+                        .radius(4.0)
+                        .fill(k.ink)
+                        .enter(breathing()),
+                );
         }
         RowState::Waiting => r = r.child(badge("Needs you", k.warn_soft, k.warn)),
         RowState::Paused => r = r.child(badge("Paused", k.bg_soft, k.fg_muted)),
@@ -293,7 +291,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         .w(0.0)
         .fill(k.bg)
         .radius(RADIUS_L)
-        .shadow(shadow_ring(k.scheme))
+        .shadows(shadow_0(k.scheme))
         .clip();
     if !app.connected() {
         s = s.child(note("Connecting to the service…", k));
@@ -308,7 +306,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         return s.child(note("Choose a bot to talk to.", k));
     };
     s.child(header(bot, k))
-        .child(conversation(app, cx, k))
+        .child(conversation(app, k))
         .child(composer(app, cx, k, bot))
 }
 
@@ -389,17 +387,15 @@ fn header(bot: &Bot, k: &Tokens) -> V {
 
 // ---- The conversation ----
 
-fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
-    let shown = app.shown.len();
-    let count = shown + usize::from(app.show_working());
+fn conversation(app: &App, k: &Tokens) -> V {
+    let count = app.shown.len();
     let open = app.state.open.as_ref();
     let key = format!(
         "rows-{}-{}",
         open.map_or("", |o| o.bot.as_str()),
         open.and_then(|o| o.conversation.as_deref()).unwrap_or("")
     );
-    let _ = (cx, k);
-    col()
+    let mut log = col()
         .key(LOG)
         .grow(1.0)
         .h(0.0)
@@ -414,7 +410,12 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
                 |app: &App, cx: &Cx, i| message(app, cx, i),
             )
             .row_text(|app: &App, i| row_text(app, i)),
-        )
+        );
+    if app.show_working() {
+        // After the list, not a row of it: a row that is built does not play how it comes in.
+        log = log.child(working_row(app, k));
+    }
+    log
 }
 
 /// What a row says as plain text, for a copy that reaches a row that is not built.
@@ -434,67 +435,78 @@ fn row_text(app: &App, i: usize) -> String {
     }
 }
 
-/// `.item`: row `i` of the conversation, on the column's two edges.
+/// `.item`: row `i` of the conversation, in the column.
 fn message(app: &App, cx: &Cx, i: usize) -> V {
     let k = Tokens::of(cx.scheme());
-    let colw = column_width(cx);
-    let item = app.shown.get(i).unwrap_or(&chat::WORKING);
+    let item = app.shown.get(i).expect("a row of the list is a shown item");
     let before = i.checked_sub(1).and_then(|b| app.shown.get(b));
     let latest = i + 1 == app.shown.len();
     let live = app.working() && latest;
-    let mut inner = col().w(colw).gap(SPACE_1).pad_xy(0.0, SPACE_2);
-    let mut align_end = false;
-    let mut hover = None;
-    // The first thing the bot does after a message of the person's says who.
-    let starts_turn = !matches!(item, Shown::Item(Item::User(_)))
-        && !matches!(before, Some(b) if !matches!(b, Shown::Item(Item::User(_))))
-        && app.bot().is_some();
-    if starts_turn && let Some(bot) = app.bot() {
-        let took = match before {
-            Some(Shown::Item(Item::User(Said {
-                took: Some(took), ..
-            }))) => Some(times::took(*took)),
-            _ => None,
-        };
-        inner = inner.child(from_line(bot, took, &k));
+    let mut inner = col().gap(SPACE_1).pad_xy(0.0, SPACE_2);
+    if !matches!(item, Shown::Item(Item::User(_)))
+        && let Some(head) = turn_head(app, before, &k)
+    {
+        inner = inner.child(head);
     }
+    let mut person = false;
     match item {
         Shown::Item(Item::User(said)) => {
-            align_end = true;
-            hover = Some(said.id);
-            inner = inner.pad_xy(0.0, SPACE_2);
-            for c in user_message(app, said, colw, &k) {
+            person = true;
+            inner = inner.pad_xy(0.0, SPACE_2).align(Align::End);
+            for c in user_message(app, said, column_room(cx), &k) {
                 inner = inner.child(c);
             }
         }
-        Shown::Item(Item::Reply { id, text }) => inner = inner.child(reply(app, cx, *id, text)),
+        Shown::Item(Item::Reply { id, text }) => {
+            inner = inner.child(reply(app, cx, *id, text)).child(
+                tray(
+                    &k,
+                    format!("copy-reply-{id}"),
+                    "Copy the reply",
+                    text.clone(),
+                )
+                .absolute()
+                .bottom(0.0)
+                .right(0.0),
+            );
+        }
         Shown::Run { id, parts } => inner = inner.child(run(app, *id, parts, live, &k)),
         Shown::Plan { steps, .. } => inner = inner.child(plan(steps, &k)),
-        Shown::Working => inner = inner.child(working(&k)),
         Shown::Item(item) => inner = inner.child(line(item, &k)),
     }
-    let inner = if align_end {
-        inner.align(Align::End)
-    } else {
-        inner
-    };
-    let mut frame = row().justify(Justify::Center).child(inner);
-    if align_end {
+    let frame = column(inner);
+    if person {
         // A message of the person's starts a turn: more room above it.
-        frame = col()
+        return col()
             .child(el().h(SPACE_5 - SPACE_2).shrink(0.0))
             .child(frame);
     }
-    match hover {
-        Some(id) => frame.on_hover(move |app: &mut App, over| {
-            if over {
-                app.hovered = Some(id);
-            } else if app.hovered == Some(id) {
-                app.hovered = None;
-            }
-        }),
-        None => frame,
+    frame
+}
+
+/// The conversation's column: as wide as the sheet leaves room for up to `CHAT_W`, in the middle
+/// of the room, with the sheet's padding at its two edges.
+fn column(inner: V) -> V {
+    col()
+        .align(Align::Center)
+        .pad_xy(SPACE_5, 0.0)
+        .child(inner.w_full().max_w(CHAT_W))
+}
+
+/// `.item .from`: who said it, for the first thing the bot does after a message of the person's
+/// (`before` is what is above it).
+fn turn_head(app: &App, before: Option<&Shown>, k: &Tokens) -> Option<V> {
+    if matches!(before, Some(b) if !matches!(b, Shown::Item(Item::User(_)))) {
+        return None;
     }
+    let bot = app.bot()?;
+    let took = match before {
+        Some(Shown::Item(Item::User(Said {
+            took: Some(took), ..
+        }))) => Some(times::took(*took)),
+        _ => None,
+    };
+    Some(from_line(bot, took, k))
 }
 
 /// `.item .from`: who said it, at the head of the bot's turn.
@@ -575,25 +587,71 @@ fn user_message(app: &App, said: &Said, colw: f32, k: &Tokens) -> Vec<V> {
                 ),
         );
     }
+    // `.item .meta`: what can be done with it, and when it was said, while it is pointed at.
+    let mut meta = row()
+        .h(CONTROL_H_SMALL)
+        .gap(SPACE_1)
+        .align(Align::Center)
+        .show_on_hover()
+        .animate(Motion::ease(FAST))
+        .child(copy_button(
+            format!("copy-{}", said.id),
+            "Copy the message",
+            said.text.clone(),
+            k,
+        ));
     if let Some(at) = app.said_at(&Item::User(said.clone())) {
-        let shown = app.hovered == Some(said.id);
-        out.push(
-            row().h(CONTROL_H_SMALL).align(Align::Center).child(
-                text(at)
-                    .font_size(SIZE_SMALL)
-                    .line_height(LEADING_SMALL)
-                    .color(k.fg_muted)
-                    .opacity(if shown { 1.0 } else { 0.0 }),
-            ),
+        meta = meta.child(
+            text(at)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .color(k.fg_muted),
         );
     }
+    out.push(meta);
     out
+}
+
+/// `.item .actions button`: Copy, a control wide, quiet until pointed at.
+fn copy_button(key: String, label: &str, words: String, k: &Tokens) -> V {
+    row()
+        .key(key)
+        .role(Role::Button)
+        .label(label)
+        .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
+        .shrink(0.0)
+        .radius(RADIUS_M)
+        .hover_fill(k.bg_hover)
+        .animate(Motion::ease(FAST))
+        .cursor(Cursor::Pointer)
+        .focusable()
+        .focus_ring(k.accent)
+        .center()
+        .on_press_with(move |_: &mut App, act| act.copy(words.clone()))
+        .child(sign(Glyph::Copy, ICON, k.fg_muted))
+}
+
+/// `.item > .actions`: a reply's tray, over the end of the message where the reading stops, on a
+/// raised fill and a faint lift; there while the message is pointed at or holds the focus.
+fn tray(k: &Tokens, key: String, label: &str, words: String) -> V {
+    row()
+        .pad(SPACE_0)
+        .radius(RADIUS_M)
+        .fill(k.bg_raised)
+        .shadows(shadow_1(k.scheme))
+        .show_on_hover()
+        .animate(Motion::ease(FAST))
+        .child(copy_button(key, label, words, k))
 }
 
 /// A reply: Markdown in the page's own text, kept while the message is being drawn.
 fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
     let mut all = app.markdown.borrow_mut();
-    let md = all.get(id, || weft_md::Markdown::new().key(format!("m{id}")));
+    let md = all.get(id, || {
+        weft_md::Markdown::new()
+            .key(format!("m{id}"))
+            .style(MARKDOWN)
+    });
     let have = md.source().len();
     if md.source() != words {
         if words.len() >= have && words.is_char_boundary(have) && words.starts_with(md.source()) {
@@ -605,17 +663,28 @@ fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
     md.view(cx)
 }
 
-/// `.item.working`: three dots and a word under the last message while the bot works.
+/// `.item.working`: three dots and a word under the last message while the bot works; the
+/// first thing the bot does after a message of the person's says who.
+fn working_row(app: &App, k: &Tokens) -> V {
+    let mut inner = col().gap(SPACE_1).pad_xy(0.0, SPACE_2);
+    if let Some(head) = turn_head(app, app.shown.last(), k) {
+        inner = inner.child(head);
+    }
+    column(inner.child(working(k)))
+}
+
 fn working(k: &Tokens) -> V {
     row()
         .gap(SPACE_1)
         .align(Align::Center)
         .h(LEADING)
-        .child(
-            row()
-                .gap(SPACE_1)
-                .children((0..3).map(|_| el().size(5.0, 5.0).radius(2.5).fill(k.fg_muted))),
-        )
+        .child(row().gap(SPACE_1).children((0..3).map(|n| {
+            el().key(format!("working-dot-{n}"))
+                .size(5.0, 5.0)
+                .radius(2.5)
+                .fill(k.fg_muted)
+                .enter(breathing())
+        })))
         .child(
             text("Working…")
                 .font_size(SIZE_UI)
@@ -887,7 +956,6 @@ fn line(item: &Item, k: &Tokens) -> V {
 /// `.composer`: a box that stands out from the sheet at the log's foot, with the words in the
 /// first row and the one round button under them, at the end.
 fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
-    let colw = column_width(cx);
     let working = app.working();
     let placeholder = if bot.paused {
         "Resume the bot to send a message".to_owned()
@@ -934,27 +1002,23 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     col()
         .shrink(0.0)
         .child(el().h(SPACE_2).shrink(0.0))
-        .child(
-            row().justify(Justify::Center).pad_xy(SPACE_5, 0.0).child(
-                col()
-                    .key("box")
-                    .w(colw)
-                    .gap(SPACE_1)
-                    // The ring is a border here, which takes a px: the padding gives it back.
-                    .pad_xy(SPACE_3 - 1.0, SPACE_2 - 1.0)
-                    .fill(k.bg_raised)
-                    .radius(RADIUS_BOX)
-                    .border(1.0, ring_box(k.scheme, false))
-                    .shadow(shadow_box(k.scheme, false))
-                    .child(words)
-                    .child(
-                        row()
-                            .justify(Justify::End)
-                            .align(Align::Center)
-                            .child(button),
-                    ),
-            ),
-        )
+        .child(column(
+            col()
+                .key(BOX)
+                .gap(SPACE_1)
+                .pad_xy(SPACE_3, SPACE_2)
+                .fill(k.bg_raised)
+                .radius(RADIUS_BOX)
+                // While the words are being written the ring is stronger.
+                .shadows(shadow_box(k.scheme, cx.focus_within(BOX)))
+                .child(words)
+                .child(
+                    row()
+                        .justify(Justify::End)
+                        .align(Align::Center)
+                        .child(button),
+                ),
+        ))
         .child(el().h(SPACE_5).shrink(0.0))
 }
 

@@ -108,6 +108,9 @@ pub struct State {
     pub connection: Connection,
     pub projects: Vec<Project>,
     pub bots: Vec<Bot>,
+    /// Both lists, of bots and of projects, have come since the last `hello`: until then the
+    /// sidebar's order may still change.
+    pub listed: bool,
     pub open: Option<Open>,
     /// What the open conversation shows, as `chat` makes it from the transcript.
     pub items: Vec<Item>,
@@ -127,6 +130,8 @@ pub struct State {
     /// cleared by a new `hello` and by `open`.
     pub error: Option<String>,
 
+    bots_came: bool,
+    projects_came: bool,
     next_id: u64,
     /// What each request that has no reply yet was for.
     asked: HashMap<u64, Asked>,
@@ -217,6 +222,9 @@ impl State {
             running: false,
             more: false,
             unread: HashSet::new(),
+            listed: false,
+            bots_came: false,
+            projects_came: false,
             loaded: false,
             error: None,
             next_id: 0,
@@ -445,6 +453,7 @@ impl State {
         match asked {
             Asked::Hello => {
                 self.connection = Connection::Connected;
+                (self.listed, self.bots_came, self.projects_came) = (false, false, false);
                 let mut lines = vec![self.ask_bots(), self.ask_projects()];
                 if let Some(open) = self.open.clone() {
                     lines.push(self.ask_open());
@@ -456,12 +465,16 @@ impl State {
                 if let Some(listed) = self.read::<Listed>("list_bots", data) {
                     self.bots = listed.bots;
                 }
+                self.bots_came = true;
+                self.listed = self.bots_came && self.projects_came;
                 Vec::new()
             }
             Asked::Projects => {
                 if let Some(listed) = self.read::<Listed>("list_projects", data) {
                     self.projects = listed.projects;
                 }
+                self.projects_came = true;
+                self.listed = self.bots_came && self.projects_came;
                 Vec::new()
             }
             Asked::Conversations { bot } => {
@@ -667,11 +680,13 @@ mod tests {
         assert_eq!(state.connection, Connection::Connected);
         let bots = find(&asked, "list_bots");
         let projects = find(&asked, "list_projects");
+        assert!(!state.listed);
         // The replies come in the other order, and the page's fields the window does not know are ignored.
         state.line(&ok(
             &projects,
             json!({"projects": [{"id": "p1", "name": "Work", "folder": "/w", "bots": ["b1"], "lead": "b1", "later": 1}]}),
         ));
+        assert!(!state.listed, "the bots have not come");
         state.line(&ok(
             &bots,
             json!({"bots": [
@@ -679,6 +694,7 @@ mod tests {
                 {"id": "b2", "name": "Bo", "model": "m", "network": ["a.example"], "stepLimit": 100},
             ]}),
         ));
+        assert!(state.listed);
         let names: Vec<_> = state.bots.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, ["Ann", "Bo"]);
         assert!(state.bots[0].busy);

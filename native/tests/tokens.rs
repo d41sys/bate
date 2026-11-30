@@ -4,8 +4,10 @@
 
 #![cfg(feature = "gui")]
 
-use common::{dark, light};
-use native::tokens::{COLOR_TOKENS, SIZE_TOKENS, Tone};
+use common::{STYLE, dark, light, px, rule, words};
+use native::tokens::{self, COLOR_TOKENS, SIZE_TOKENS, Tone};
+use weft::Scheme;
+use weft_md::{CodeHeader, Quote, TableRules};
 
 mod common;
 
@@ -97,4 +99,156 @@ fn the_theme_is_made_of_the_tokens() {
         tokens::theme(Scheme::Light).colors.page,
         tokens::theme(Scheme::Dark).colors.page
     );
+}
+
+/// `0 0 0 1px oklch(15% 0 0 / .07), 0 1px 2px oklch(...)`: the layers of a shadow, as the
+/// stylesheet writes them (`x y blur spread colour`).
+fn layers(value: &str) -> Vec<(f32, f32, f32, f32, Tone)> {
+    let (mut out, mut depth, mut layer) = (Vec::new(), 0, String::new());
+    for c in value.chars().chain([',']) {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if c == ',' && depth == 0 {
+            let at = layer.find("oklch(").expect("a colour");
+            let n: Vec<f32> = layer[..at]
+                .split_whitespace()
+                .map(|w| w.trim_end_matches("px").parse().expect("a length"))
+                .collect();
+            out.push((
+                n[0],
+                n[1],
+                n[2],
+                n.get(3).copied().unwrap_or(0.0),
+                tone(layer[at..].trim()),
+            ));
+            layer.clear();
+        } else {
+            layer.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn each_shadow_is_the_stack_the_stylesheet_gives_it_in_light_and_in_dark() {
+    let (light, dark) = (light(), dark());
+    type Stack = dyn Fn(Scheme) -> Vec<weft::Shadow>;
+    let stacks: [(&str, Box<Stack>); 5] = [
+        ("shadow-0", Box::new(tokens::shadow_0)),
+        ("shadow-1", Box::new(tokens::shadow_1)),
+        ("shadow-2", Box::new(tokens::shadow_2)),
+        ("shadow-box", Box::new(|s| tokens::shadow_box(s, false))),
+        (
+            "shadow-box-focus",
+            Box::new(|s| tokens::shadow_box(s, true)),
+        ),
+    ];
+    for (name, stack) in &stacks {
+        for (scheme, block) in [(Scheme::Light, &light), (Scheme::Dark, &dark)] {
+            let css = block.get(*name).unwrap_or(&light[*name]);
+            let want = layers(css);
+            let have = stack(scheme);
+            assert_eq!(have.len(), want.len(), "--{name} ({scheme:?}): {css}");
+            for (h, (x, y, blur, spread, tone)) in have.iter().zip(want) {
+                let what = format!("--{name} ({scheme:?})");
+                assert_eq!(
+                    (h.offset.x, h.offset.y, h.blur, h.spread),
+                    (x, y, blur, spread),
+                    "{what}"
+                );
+                let c = tone.color();
+                let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+                assert!(
+                    close(h.color.r, c.r)
+                        && close(h.color.g, c.g)
+                        && close(h.color.b, c.b)
+                        && close(h.color.a, c.a),
+                    "{what}: {:?} against {c:?}",
+                    h.color
+                );
+            }
+        }
+    }
+}
+
+/// What the page's rules for a reply's Markdown (`.bubble ...`) say, against what the theme and
+/// the style give the engine that draws it.
+#[test]
+fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
+    let t = tokens::theme(Scheme::Light);
+    let p = &t.prose;
+    let size = |selector: &str| {
+        (
+            px(&rule(selector, "font-size")),
+            px(&rule(selector, "line-height")),
+        )
+    };
+    // Two sizes of heading, and the text's own for the rest, all strong.
+    let (h12, line12) = size(".bubble :is(h1, h2)");
+    assert_eq!(
+        (p.h1.size, p.h1.line, p.h2.size, p.h2.line),
+        (h12, line12, h12, line12)
+    );
+    let (text, line) = size(".bubble");
+    for h in [p.h3, p.h4, p.h5, p.h6] {
+        assert_eq!((h.size, h.line), (text, line));
+    }
+    assert_eq!(
+        f32::from(p.heading_weight),
+        px(&rule(".bubble :is(h1, h2, h3, h4, h5, h6)", "font-weight"))
+    );
+    // A list's marks are in its padding; its items are close; blocks are a step apart.
+    assert_eq!(p.marker_w, px(&rule(".bubble :is(ul, ol)", "padding-left")));
+    assert_eq!(p.gap_tight, px(&words(&rule(".bubble li", "margin"))[0]));
+    assert_eq!(p.gap, px(&words(&rule(".bubble :is(ul, ol)", "margin"))[0]));
+    // A quote is a soft block with the radius of a control; its sides are as far in as the page's.
+    let quote = words(&rule(".bubble blockquote", "padding"));
+    assert_eq!(p.quote_pad, px(&quote[1]));
+    assert_eq!(
+        t.radii.medium,
+        px(&rule(".bubble blockquote", "border-radius"))
+    );
+    assert_eq!(rule(".bubble blockquote", "background"), "var(--bg-soft)");
+    assert_eq!(native::view::MARKDOWN.quote, Quote::Soft);
+    // A table: a cell's room, and one line under the head.
+    let cell = words(&rule(".bubble th, .bubble td", "padding"));
+    assert_eq!(p.cell_pad_y, px(&cell[0]));
+    assert_eq!(
+        2.0 * p.cell_pad_x,
+        px(&cell[1]) + px(&cell[3]),
+        "the room between two columns"
+    );
+    assert_eq!(
+        rule(".bubble th", "border-bottom"),
+        "1px solid var(--border-strong)"
+    );
+    assert_eq!(native::view::MARKDOWN.table_rules, TableRules::HeadLine);
+    // Code: `.92em` of the text on the text's line, on the fill, with no line round it, its tools
+    // over the corner while it is pointed at.
+    assert_eq!(
+        rule("code, pre, kbd", "font-size"),
+        "max(.92em, var(--size-small))"
+    );
+    assert_eq!(tokens::SIZE_CODE, 0.92 * text);
+    assert!(tokens::SIZE_CODE >= px("var(--size-small)"));
+    assert_eq!(t.text.sm.size, tokens::SIZE_CODE);
+    assert_eq!(
+        t.text.sm.line + 2.0,
+        line,
+        "a block of code is on the text's line"
+    );
+    assert_eq!(
+        p.code_pad,
+        px(&words(&rule("pre", "padding"))[0]),
+        "the top and foot of a block"
+    );
+    assert_eq!(rule("pre", "background"), "var(--fill)");
+    assert_eq!(t.code.surface, tokens::Tokens::of(Scheme::Light).fill());
+    assert!(!rule("pre", "border-radius").is_empty() && !STYLE.contains("pre { border"));
+    assert!(STYLE.contains(".code:hover .tools"));
+    assert_eq!(native::view::MARKDOWN.code_header, CodeHeader::Hover);
+    const { assert!(!native::view::MARKDOWN.code_border) };
 }

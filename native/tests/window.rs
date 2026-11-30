@@ -9,7 +9,9 @@ use native::fixture::{Data, Fixture};
 use native::window::{runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
-use weft::{KeyEvent, Runtime};
+use weft::{KeyEvent, Rect, Runtime, Scheme};
+use weft_gfx::Cmd;
+use weft_platform::Scene;
 
 /// The runtime, then the service: the window's connection ends before the service does.
 struct World {
@@ -19,10 +21,19 @@ struct World {
 
 /// The window connected to the service, with no bot open.
 fn world() -> World {
+    world_from(false)
+}
+
+/// `world`, with the first frame drawn (`drawn`) before the service has said anything, as a
+/// window's is.
+fn world_from(drawn: bool) -> World {
     let service = Fixture::start(Data::sample());
     let bridge = Bridge::start(service.socket().to_path_buf());
     let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
     let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    if drawn {
+        rt.frame();
+    }
     settle(&mut rt, |a| {
         a.connected() && !a.state.bots.is_empty() && !a.state.projects.is_empty()
     });
@@ -386,4 +397,353 @@ fn a_conversation_can_be_started_anew() {
     });
     w.rt.finish_rows();
     assert!(!shows(&mut w.rt, "Started the plum note"));
+}
+
+// ---- Nothing polls: the service's lines are what wake the window ----
+
+#[test]
+fn a_window_the_service_says_nothing_to_draws_no_frame() {
+    let mut w = world();
+    w.rt.frame();
+    let before = w.rt.stats();
+    assert!(!Scene::is_dirty(&w.rt), "nothing waits for a frame");
+    assert!(!Scene::is_animating(&w.rt), "nothing moves");
+    assert_eq!(Scene::frame_delay(&w.rt), None, "no frame is asked for");
+    // The window's turns come and find nothing.
+    for _ in 0..20 {
+        Scene::poll(&mut w.rt);
+    }
+    let after = w.rt.stats();
+    assert_eq!(
+        (after.views_run, after.layouts_run, after.lists_built),
+        (before.views_run, before.layouts_run, before.lists_built)
+    );
+    assert!(!Scene::is_dirty(&w.rt));
+}
+
+#[test]
+fn five_hundred_lines_from_the_bridge_thread_arrive_in_order_and_are_one_turn() {
+    let mut w = opened("b1");
+    w.rt.frame();
+    let before = w.rt.stats();
+    for n in 0..500 {
+        w.service.say(
+            "b1",
+            json!({"type": "prompt", "nonce": format!("e{n}"), "text": format!("event {n}")}),
+        );
+    }
+    let said = |a: &App| {
+        a.state
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                native::chat::Item::User(s) if s.text.starts_with("event ") => Some(s.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    settle(&mut w.rt, |a| said(a).len() == 500);
+    let want: Vec<String> = (0..500).map(|n| format!("event {n}")).collect();
+    assert_eq!(said(w.rt.state()), want);
+    assert!(Scene::is_dirty(&w.rt), "what came waits for the next frame");
+    w.rt.frame();
+    // The lines that came in one burst may reach the window in a few turns, never one for each.
+    let views = w.rt.stats().views_run - before.views_run;
+    assert!(views < 100, "{views} views for 500 lines");
+}
+
+// ---- Bate's themes follow the system's appearance ----
+
+/// The colour of the pixel at (`x`, `y`) of the window's picture, or `None` where there is no GPU.
+fn pixel(rt: &mut Runtime<App>, x: usize, y: usize) -> Option<[u8; 3]> {
+    if std::env::var_os("WEFT_NO_GPU").is_some() {
+        return None;
+    }
+    let image = rt.snapshot().expect("a picture");
+    let at = (y * image.width as usize + x) * 4;
+    Some([image.data[at], image.data[at + 1], image.data[at + 2]])
+}
+
+fn rgb(color: weft::Color) -> [u8; 3] {
+    let byte = |c: f32| (c * 255.0).round() as u8;
+    [byte(color.r), byte(color.g), byte(color.b)]
+}
+
+/// Where the text `words` is drawn.
+fn text_rect(rt: &mut Runtime<App>, words: &str) -> Rect {
+    fn find(node: &Value, words: &str) -> Option<Rect> {
+        if node["text"] == words {
+            let b = &node["bounds"];
+            let f = |k: &str| b[k].as_f64().expect("a number") as f32;
+            return Some(Rect {
+                x: f("x"),
+                y: f("y"),
+                w: f("w"),
+                h: f("h"),
+            });
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|c| find(c, words))
+    }
+    find(&rt.tree(), words).unwrap_or_else(|| panic!("`{words}` is not drawn"))
+}
+
+/// The sidebar and the sheet are drawn from the tokens by the scheme of the view; the soft block
+/// of a quote in a reply is drawn by the engine from the theme, so it shows whose theme is in.
+#[test]
+fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
+    use native::tokens::Tokens;
+    let mut w = opened("b1");
+    let quote = "Nothing was deleted; every note is still where it was, one folder down.";
+    for (dark, scheme) in [
+        (true, Scheme::Dark),
+        (false, Scheme::Light),
+        (true, Scheme::Dark),
+    ] {
+        Scene::set_dark(&mut w.rt, dark);
+        let k = Tokens::of(scheme);
+        let at = text_rect(&mut w.rt, quote);
+        let (x, y) = ((at.x - 6.0) as usize, (at.y + at.h / 2.0) as usize);
+        let (Some(side), Some(panel)) = (pixel(&mut w.rt, 5, 300), pixel(&mut w.rt, x, y)) else {
+            return;
+        };
+        let close = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
+        assert!(
+            close(side, rgb(k.bg_side)),
+            "{scheme:?}: the sidebar is {side:?}"
+        );
+        assert!(
+            close(panel, rgb(k.bg_soft)),
+            "{scheme:?}: the quote's block is {panel:?}, not {:?}",
+            rgb(k.bg_soft)
+        );
+    }
+}
+
+// ---- The message box's ring follows the focus ----
+
+/// The colours of the shadows under the box the message box is in.
+fn box_shadows(rt: &mut Runtime<App>) -> Vec<weft::Color> {
+    let boxed = rt.rect_of(native::app::BOX).expect("the box is there");
+    rt.frame()
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            Cmd::Shadow { rect, color, .. }
+                if (rect.x - boxed.x).abs() < 0.5 && (rect.y - boxed.y).abs() < 0.5 =>
+            {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_message_boxs_ring_is_stronger_while_the_focus_is_in_it() {
+    let mut w = opened("b1");
+    // `opened` focuses the box by pressing a row; start from the box not focused.
+    w.rt.update(|_, act| act.focus("bot-b2"));
+    let resting = box_shadows(&mut w.rt);
+    assert_eq!(resting.len(), 3, "a ring and two falls: {resting:?}");
+    w.rt.update(|_, act| act.focus(COMPOSER));
+    let writing = box_shadows(&mut w.rt);
+    assert_eq!(writing.len(), 3);
+    assert!(
+        writing[0].a > resting[0].a,
+        "the ring: {} then {}",
+        resting[0].a,
+        writing[0].a
+    );
+    assert_eq!(
+        writing,
+        native::tokens::shadow_box(Scheme::Light, true)
+            .iter()
+            .map(|s| s.color)
+            .collect::<Vec<_>>()
+    );
+}
+
+// ---- A working mark breathes, and holds still when motion is reduced ----
+
+/// The opacity the mark with `key` is drawn with: of the small layer that is centred where it is
+/// placed, in the window's space or, inside the conversation's scroller, in the scroller's own.
+fn mark_opacity(rt: &mut Runtime<App>, key: &str) -> f32 {
+    let at: Rect = rt.rect_of(key).expect("the mark is there");
+    let centre = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+    let mut places = vec![centre];
+    if let (Some(log), Some((dx, dy))) = (rt.rect_of(LOG), rt.scroll_offset(LOG)) {
+        places.push((centre.0 - log.x + dx, centre.1 - log.y + dy));
+    }
+    rt.frame()
+        .cmds
+        .iter()
+        .find_map(|c| match c {
+            Cmd::PushLayer(l)
+                if l.bounds.w < 20.0
+                    && places.iter().any(|p| {
+                        (l.bounds.x + l.bounds.w / 2.0 - p.0).abs() < 1.5
+                            && (l.bounds.y + l.bounds.h / 2.0 - p.1).abs() < 1.5
+                    }) =>
+            {
+                Some(l.opacity)
+            }
+            _ => None,
+        })
+        .unwrap_or(1.0)
+}
+
+/// The opacity the three dots under the last message are drawn with: the one layer of their size
+/// that is not a finished call's dot (those are a muted `.45`, always).
+fn dots_opacity(rt: &mut Runtime<App>) -> f32 {
+    rt.frame()
+        .cmds
+        .iter()
+        .find_map(|c| match c {
+            Cmd::PushLayer(l)
+                if (l.bounds.w - 5.0).abs() < 0.1 && (l.opacity - 0.45).abs() > 1e-3 =>
+            {
+                Some(l.opacity)
+            }
+            _ => None,
+        })
+        .unwrap_or(1.0)
+}
+
+#[test]
+fn the_working_dot_of_a_bot_breathes_and_holds_the_middle_under_reduced_motion() {
+    let mut w = world_from(true);
+    w.rt.frame();
+    assert!(
+        Scene::is_animating(&w.rt),
+        "a mark that breathes keeps the window drawing"
+    );
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        w.rt.advance(0.1);
+        seen.push(mark_opacity(&mut w.rt, "pulse-b2"));
+    }
+    let (low, high) = seen
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    assert!(low < 0.45 && high > 0.9, "it goes out and back: {seen:?}");
+    // The page's `beat`: 1.4 s round, so in three seconds it has been low twice.
+    let dips = seen
+        .windows(3)
+        .filter(|t| t[1] < t[0] && t[1] < t[2])
+        .count();
+    assert!(dips >= 2, "it breathes again and again: {seen:?}");
+
+    w.rt.set_reduced_motion(true);
+    w.rt.frame();
+    w.rt.advance(0.5);
+    let held = mark_opacity(&mut w.rt, "pulse-b2");
+    for _ in 0..10 {
+        w.rt.advance(0.1);
+        assert_eq!(
+            mark_opacity(&mut w.rt, "pulse-b2"),
+            held,
+            "it stays where it is"
+        );
+    }
+    assert!(held > 0.4 && held < 0.9, "in the middle of its two: {held}");
+    assert!(
+        !Scene::is_animating(&w.rt),
+        "and the window is not kept drawing"
+    );
+}
+
+#[test]
+fn the_dots_under_the_last_message_breathe_while_the_bot_works_and_go_when_it_stops() {
+    let mut w = opened("b1");
+    w.rt.frame();
+    w.service
+        .say("b1", json!({"type": "turn_start", "nonce": "n9"}));
+    settle(&mut w.rt, |a| a.state.running);
+    w.rt.frame();
+    // Three seconds in steps of a twentieth: two turns of the page's 1.4 s `beat`.
+    let seen: Vec<f32> = (0..60)
+        .map(|_| {
+            w.rt.advance(0.05);
+            dots_opacity(&mut w.rt)
+        })
+        .collect();
+    let (low, high) = seen
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    assert!(low < 0.45 && high > 0.95, "they go out and back: {seen:?}");
+    let falls = seen.windows(2).filter(|t| t[1] < t[0] - 0.01).count();
+    assert!(falls > 5, "they dim again after they brighten: {seen:?}");
+    w.service
+        .say("b1", json!({"type": "turn_end", "reason": "done"}));
+    settle(&mut w.rt, |a| !a.state.running);
+    w.rt.frame();
+    assert!(
+        keys_with(&mut w.rt, "working-dot-").is_empty(),
+        "no dots once it is done"
+    );
+}
+
+// ---- What is done with a message shows while it is pointed at ----
+
+/// The keys of the elements that start with `prefix`.
+fn keys_with(rt: &mut Runtime<App>, prefix: &str) -> Vec<String> {
+    fn walk(node: &Value, prefix: &str, out: &mut Vec<String>) {
+        if let Some(key) = node["key"].as_str().filter(|k| k.starts_with(prefix)) {
+            out.push(key.to_owned());
+        }
+        for child in node["children"].as_array().into_iter().flatten() {
+            walk(child, prefix, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&rt.tree(), prefix, &mut out);
+    out
+}
+
+/// How many pictures (signs) are drawn inside `area`.
+fn signs_in(rt: &mut Runtime<App>, area: Rect) -> usize {
+    rt.frame()
+        .cmds
+        .iter()
+        .filter(|c| match c {
+            Cmd::Image { rect, .. } => {
+                rect.x >= area.x - 0.5
+                    && rect.y >= area.y - 0.5
+                    && rect.x + rect.w <= area.x + area.w + 0.5
+                    && rect.y + rect.h <= area.y + area.h + 0.5
+            }
+            _ => false,
+        })
+        .count()
+}
+
+#[test]
+fn the_tray_under_a_reply_shows_while_the_pointer_is_over_it_and_copies_it() {
+    let mut w = opened("b1");
+    let key = keys_with(&mut w.rt, "copy-reply-")
+        .pop()
+        .expect("a reply has a tray");
+    let tray = w.rt.rect_of(&key).expect("the button is placed");
+    w.rt.advance(1.0);
+    assert_eq!(signs_in(&mut w.rt, tray), 0, "it is not drawn yet");
+    // Over the reply, away from the button.
+    w.rt.pointer_move(tray.x - 200.0, tray.y + tray.h / 2.0);
+    w.rt.advance(1.0);
+    assert_eq!(signs_in(&mut w.rt, tray), 1, "it is there while pointed at");
+    assert!(w.rt.press_key(&key));
+    assert!(
+        w.rt.clipboard()
+            .is_some_and(|c| c.contains("Started the plum note")),
+        "it copied the reply"
+    );
+    w.rt.pointer_move(5.0, 5.0);
+    w.rt.advance(1.0);
+    assert_eq!(
+        signs_in(&mut w.rt, tray),
+        0,
+        "and goes when the pointer does"
+    );
 }
