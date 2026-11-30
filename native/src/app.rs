@@ -1,9 +1,9 @@
 //! What the window holds between two frames: the state the service's lines make, the connection,
 //! and what only this window knows (what is typed, what is folded open, what is pointed at).
 //!
-//! Lines from the service reach the state in [`App::pump`], which runs as the handler of a press
-//! on an element of the view's own (`WAKE`): a handler is the one place weft lets the state
-//! change, and a press is how a test or the host makes it run.
+//! Lines from the service reach the state in [`App::take_in`], which the window runs when the
+//! bridge's thread has a line for it (`window::prepare` joins the two through weft's `Proxy`): a
+//! window that nothing is sent to draws no frame.
 
 use crate::bridge::Bridge;
 use crate::chat::{self, Item, Shown};
@@ -13,12 +13,13 @@ use crate::times::{Calendar, Fixed};
 use crate::zone::Zone;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use weft::Act;
 use weft_md::Markdown;
 
-/// The key of the element whose press takes in what the service has sent.
-pub const WAKE: &str = "bridge";
 /// The key of the message box.
 pub const COMPOSER: &str = "composer";
+/// The key of the box the message box is in: its ring is stronger while the focus is in it.
+pub const BOX: &str = "box";
 /// The key of the conversation's scroller.
 pub const LOG: &str = "log";
 /// The key of the button that stops a turn.
@@ -54,8 +55,6 @@ pub struct App {
     pub whole: HashMap<i64, bool>,
     /// What is typed in the message box.
     pub text: String,
-    /// The message the pointer is over: its time shows.
-    pub hovered: Option<i64>,
     nonce_prefix: String,
     sent: u64,
     was_loaded: bool,
@@ -82,7 +81,6 @@ impl App {
             calls: HashMap::new(),
             whole: HashMap::new(),
             text: String::new(),
-            hovered: None,
             nonce_prefix: format!("w{}-{started:x}", std::process::id()),
             sent: 0,
             was_loaded: false,
@@ -98,16 +96,10 @@ impl App {
         &self.bridge
     }
 
-    /// A line from the service is waiting.
-    pub fn ready(&self) -> bool {
-        self.bridge.has_line()
-    }
-
-    /// Takes in every line that has come; true when there was one.
-    pub fn pump(&mut self) -> bool {
-        let mut got = false;
+    /// Takes in every line that has come, and scrolls the conversation to its end if it was just
+    /// shown.
+    pub fn take_in(&mut self, act: &mut Act) {
         while let Some(line) = self.bridge.try_recv() {
-            got = true;
             let requests = self.state.line(&line);
             self.send_all(requests);
         }
@@ -119,7 +111,9 @@ impl App {
             self.to_end = true;
         }
         self.was_loaded = self.state.loaded;
-        got
+        if std::mem::take(&mut self.to_end) {
+            act.scroll_to_end(LOG);
+        }
     }
 
     fn send_all(&mut self, lines: Vec<String>) {
@@ -169,7 +163,6 @@ impl App {
         self.calls.clear();
         self.whole.clear();
         self.text.clear();
-        self.hovered = None;
         self.refold();
         self.was_loaded = false;
     }

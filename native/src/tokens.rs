@@ -121,24 +121,6 @@ pub const DIFF_DEL: Pair = Pair::new(t(94.0, 0.04, 25.0), t(30.0, 0.07, 25.0));
 pub const PAGE: Pair = Pair::same(t(100.0, 0.0, 0.0));
 pub const SCRIM: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.35), t(0.0, 0.0, 0.0).alpha(0.65));
 
-/// The ring round what lies on the ground, and under what floats (`--shadow-0` to `--shadow-2`).
-const RING_0: Pair = Pair::new(
-    t(15.0, 0.0, 0.0).alpha(0.07),
-    t(100.0, 0.0, 0.0).alpha(0.07),
-);
-const RING_BOX: Pair = Pair::new(
-    t(15.0, 0.0, 0.0).alpha(0.10),
-    t(100.0, 0.0, 0.0).alpha(0.10),
-);
-const RING_BOX_FOCUS: Pair = Pair::new(
-    t(15.0, 0.0, 0.0).alpha(0.20),
-    t(100.0, 0.0, 0.0).alpha(0.20),
-);
-const FALL_BOX: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.14), t(0.0, 0.0, 0.0).alpha(0.50));
-const FALL_BOX_FOCUS: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.20), t(0.0, 0.0, 0.0).alpha(0.60));
-const FALL_1: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.14), t(0.0, 0.0, 0.0).alpha(0.0));
-const FALL_2: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.24), t(0.0, 0.0, 0.0).alpha(0.80));
-
 /// Every colour token, under the name `tokens.css` gives it (without the dashes in front).
 pub const COLOR_TOKENS: &[(&str, Pair)] = &[
     ("bg", BG),
@@ -224,6 +206,8 @@ pub const LEADING: f32 = 18.0;
 pub const LEADING_HEAD: f32 = 20.0;
 pub const LEADING_DISPLAY: f32 = 28.0;
 pub const SIZE_CHAT: f32 = 16.0;
+/// `code, pre`: `max(.92em, var(--size-small))` in a reply's text.
+pub const SIZE_CODE: f32 = 0.92 * SIZE_CHAT;
 pub const LEADING_CHAT: f32 = 28.0;
 pub const SIZE_CHAT_HEAD: f32 = 19.0;
 pub const LEADING_CHAT_HEAD: f32 = 24.0;
@@ -363,36 +347,88 @@ impl Tokens {
     }
 }
 
-/// A ring of one px outside a box: what a sheet lies in (`--shadow-0`).
-pub fn shadow_ring(scheme: Scheme) -> Shadow {
-    Shadow::new(0.0, 0.0, 0.0, 1.0, RING_0.of(scheme))
+/// A layer of a shadow as `tokens.css` writes it: `x y blur spread` and a colour.
+type Layer = (f32, f32, f32, f32, Tone);
+
+/// The ink the light block's shadows are made of, the white the dark block's rings are, and the
+/// black their falls are.
+const fn shade(a: f32) -> Tone {
+    t(15.0, 0.0, 0.0).alpha(a)
+}
+const fn white(a: f32) -> Tone {
+    t(100.0, 0.0, 0.0).alpha(a)
+}
+const fn black(a: f32) -> Tone {
+    t(0.0, 0.0, 0.0).alpha(a)
 }
 
-/// The fall under the message box (`--shadow-box`); its ring is the box's border, [`ring_box`].
-pub fn shadow_box(scheme: Scheme, focused: bool) -> Shadow {
-    if focused {
-        Shadow::new(0.0, 16.0, 38.0, -14.0, FALL_BOX_FOCUS.of(scheme))
-    } else {
-        Shadow::new(0.0, 10.0, 28.0, -12.0, FALL_BOX.of(scheme))
+fn stack(layers: &[Layer]) -> Vec<Shadow> {
+    layers
+        .iter()
+        .map(|&(x, y, blur, spread, tone)| Shadow::new(x, y, blur, spread, tone.color()))
+        .collect()
+}
+
+/// The ring round what lies on the ground: a sheet (`--shadow-0`). The first layer of each
+/// stack is the one on top.
+pub fn shadow_0(scheme: Scheme) -> Vec<Shadow> {
+    match scheme {
+        Scheme::Light => stack(&[(0.0, 0.0, 0.0, 1.0, shade(0.07))]),
+        Scheme::Dark => stack(&[(0.0, 0.0, 0.0, 1.0, white(0.07))]),
     }
 }
 
-pub fn ring_box(scheme: Scheme, focused: bool) -> Color {
-    if focused {
-        RING_BOX_FOCUS.of(scheme)
-    } else {
-        RING_BOX.of(scheme)
+/// What floats on a sheet (`--shadow-1`): a faint ring and a soft fall, which on dark is the ring
+/// alone.
+pub fn shadow_1(scheme: Scheme) -> Vec<Shadow> {
+    match scheme {
+        Scheme::Light => stack(&[
+            (0.0, 0.0, 0.0, 1.0, shade(0.07)),
+            (0.0, 1.0, 2.0, 0.0, shade(0.04)),
+            (0.0, 12.0, 32.0, -12.0, shade(0.14)),
+        ]),
+        Scheme::Dark => stack(&[(0.0, 0.0, 0.0, 1.0, white(0.08))]),
     }
-}
-
-/// What floats on a sheet (`--shadow-1`): a soft fall, which on dark is no fall at all.
-pub fn shadow_1(scheme: Scheme) -> Shadow {
-    Shadow::new(0.0, 12.0, 32.0, -12.0, FALL_1.of(scheme))
 }
 
 /// A popover or a dialog (`--shadow-2`).
-pub fn shadow_2(scheme: Scheme) -> Shadow {
-    Shadow::new(0.0, 32.0, 64.0, -16.0, FALL_2.of(scheme))
+pub fn shadow_2(scheme: Scheme) -> Vec<Shadow> {
+    match scheme {
+        Scheme::Light => stack(&[
+            (0.0, 0.0, 0.0, 1.0, shade(0.08)),
+            (0.0, 4.0, 12.0, 0.0, shade(0.06)),
+            (0.0, 32.0, 64.0, -16.0, shade(0.24)),
+        ]),
+        Scheme::Dark => stack(&[
+            (0.0, 0.0, 0.0, 1.0, white(0.10)),
+            (0.0, 32.0, 64.0, -16.0, black(0.80)),
+        ]),
+    }
+}
+
+/// The message box: a ring and a soft fall (`--shadow-box`), stronger and in the page's own
+/// ink while its words are being written (`--shadow-box-focus`).
+pub fn shadow_box(scheme: Scheme, focused: bool) -> Vec<Shadow> {
+    match (scheme, focused) {
+        (Scheme::Light, false) => stack(&[
+            (0.0, 0.0, 0.0, 1.0, shade(0.10)),
+            (0.0, 1.0, 2.0, 0.0, shade(0.04)),
+            (0.0, 10.0, 28.0, -12.0, shade(0.14)),
+        ]),
+        (Scheme::Light, true) => stack(&[
+            (0.0, 0.0, 0.0, 1.0, shade(0.20)),
+            (0.0, 1.0, 2.0, 0.0, shade(0.05)),
+            (0.0, 16.0, 38.0, -14.0, shade(0.20)),
+        ]),
+        (Scheme::Dark, false) => stack(&[
+            (0.0, 0.0, 0.0, 1.0, white(0.10)),
+            (0.0, 10.0, 28.0, -12.0, black(0.50)),
+        ]),
+        (Scheme::Dark, true) => stack(&[
+            (0.0, 0.0, 0.0, 1.0, white(0.20)),
+            (0.0, 16.0, 38.0, -14.0, black(0.60)),
+        ]),
+    }
 }
 
 fn hex(pair: (u32, u32), scheme: Scheme) -> Color {
@@ -440,7 +476,9 @@ pub fn theme(scheme: Scheme) -> Theme {
     t.radii.pill = RADIUS_PILL;
 
     t.text.xs = size(SIZE_SMALL, LEADING_SMALL);
-    t.text.sm = size(SIZE_UI, LEADING);
+    // What a reply's Markdown draws code and tables in (the page sets code at `.92em` of a reply's
+    // text, on the line of the text): a code block's line is this one and two more.
+    t.text.sm = size(SIZE_CODE, LEADING_CHAT - 2.0);
     t.text.md = size(SIZE_CHAT, LEADING_CHAT);
     t.text.lg = size(SIZE_CHAT_HEAD, LEADING_CHAT_HEAD);
     t.text.xl = size(SIZE_DISPLAY, LEADING_DISPLAY);
@@ -456,9 +494,10 @@ pub fn theme(scheme: Scheme) -> Theme {
         damping: 28.0,
     };
 
-    t.shadows.low = shadow_ring(scheme);
-    t.shadows.mid = shadow_1(scheme);
-    t.shadows.high = shadow_2(scheme);
+    // The theme has one shadow for each step; the stacks are in `shadow_0` to `shadow_2`.
+    t.shadows.low = shadow_0(scheme)[0];
+    t.shadows.mid = *shadow_1(scheme).last().expect("a layer");
+    t.shadows.high = *shadow_2(scheme).last().expect("a layer");
 
     t.scrollbar.thumb = k.bg_soft_3;
     t.scrollbar.thumb_active = k.border_field;
@@ -468,7 +507,7 @@ pub fn theme(scheme: Scheme) -> Theme {
     p.gap = SPACE_2;
     p.gap_tight = SPACE_0;
     p.indent = 0.0;
-    p.marker_w = 16.0;
+    p.marker_w = SPACE_5;
     p.h1 = size(SIZE_CHAT_HEAD, LEADING_CHAT_HEAD);
     p.h2 = size(SIZE_CHAT_HEAD, LEADING_CHAT_HEAD);
     p.h3 = size(SIZE_CHAT, LEADING_CHAT);

@@ -26,7 +26,17 @@ fn the_conversation_in_the_light_appearance_looks_as_it_did() {
 
 #[test]
 fn the_conversation_in_the_dark_appearance_looks_as_it_did() {
-    run("dark", &["--dark"]);
+    run("dark", &[]);
+}
+
+#[test]
+fn a_reply_pointed_at_and_a_message_box_written_in_look_as_they_did() {
+    run("hover", &[]);
+}
+
+#[test]
+fn a_replys_markdown_looks_as_it_did() {
+    run("markdown", &[]);
 }
 
 #[test]
@@ -45,7 +55,7 @@ fn every_script_in_the_folder_is_run_by_a_test() {
     names.sort();
     assert_eq!(
         names,
-        ["dark", "light"],
+        ["dark", "hover", "light", "markdown"],
         "add a test for the script (or remove it)"
     );
 }

@@ -17,9 +17,10 @@ pub enum Glyph {
     CircleDot,
     CircleCheck,
     CircleAlert,
+    Copy,
 }
 
-const ALL: [Glyph; 10] = [
+const ALL: [Glyph; 11] = [
     Glyph::ArrowUp,
     Glyph::Stop,
     Glyph::Folder,
@@ -30,6 +31,7 @@ const ALL: [Glyph; 10] = [
     Glyph::CircleDot,
     Glyph::CircleCheck,
     Glyph::CircleAlert,
+    Glyph::Copy,
 ];
 
 impl Glyph {
@@ -45,6 +47,7 @@ impl Glyph {
             Glyph::CircleDot => "circle-dot",
             Glyph::CircleCheck => "circle-check",
             Glyph::CircleAlert => "circle-alert",
+            Glyph::Copy => "copy",
         }
     }
 
@@ -69,6 +72,9 @@ impl Glyph {
             }
             Glyph::CircleAlert => {
                 r#"<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16.2h.01"/>"#
+            }
+            Glyph::Copy => {
+                r#"<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/>"#
             }
         }
     }

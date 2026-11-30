@@ -708,25 +708,19 @@ pub enum Part {
 
 /// What the conversation draws. Calls and thinking that follow each other are one `Run` (a fold: one line that
 /// opens to its parts); a plan is its checklist. Everything else is as the transcript made it (an `Item` that is
-/// never a call or thinking), and `Working` is the mark under the last message while the bot works.
-/// `id` of a run is the first part's, so it stays as a run grows.
+/// never a call or thinking). `id` of a run is the first part's, so it stays as a run grows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shown {
     Item(Item),
     Run { id: i64, parts: Vec<Part> },
     Plan { id: i64, steps: Vec<Step> },
-    Working,
 }
 
-pub const WORKING: Shown = Shown::Working;
-
 impl Shown {
-    /// `Working` has the id -1, which no entry has.
     pub fn id(&self) -> i64 {
         match self {
             Shown::Item(item) => item.id(),
             Shown::Run { id, .. } | Shown::Plan { id, .. } => *id,
-            Shown::Working => -1,
         }
     }
 
@@ -735,7 +729,6 @@ impl Shown {
             Shown::Item(item) => item.kind(),
             Shown::Run { .. } => "run",
             Shown::Plan { .. } => "plan",
-            Shown::Working => "working",
         }
     }
 }
@@ -1852,11 +1845,5 @@ mod tests {
         assert_eq!(q.asked_by, Some(vec!["a1".to_string()]));
         assert_eq!(q.folder, None);
         assert_eq!(build(&rows), vec![]);
-    }
-
-    #[test]
-    fn the_working_mark_has_an_id_no_entry_has() {
-        assert_eq!(WORKING.id(), -1);
-        assert_eq!(WORKING.kind(), "working");
     }
 }

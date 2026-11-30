@@ -1,4 +1,5 @@
-# The same in the dark appearance (run with `--dark --scale 1`).
+# The same in the dark appearance: `dark on` is the system's, and the window keeps its own colours.
+dark on
 size 900 640
 settle
 snapshot native-dark

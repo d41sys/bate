@@ -1,0 +1,12 @@
+# What shows while a reply is pointed at (its tray) and while the message box is written in (its
+# stronger ring), in the light appearance and then, by the system's switch, in the dark. Run it
+# with `--scale 1`.
+size 900 640
+settle
+move 600 454
+focus composer
+settle
+snapshot native-hover-light
+dark on
+settle
+snapshot native-hover-dark

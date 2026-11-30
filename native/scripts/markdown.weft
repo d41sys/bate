@@ -1,0 +1,13 @@
+# A reply's Markdown as the page sets it: a block of code with its tools over the corner while it
+# is pointed at, a table with one line under its head, and a quote as a soft block; in the light
+# appearance and then, by the system's switch, in the dark. Run it with `--scale 1`.
+size 900 640
+settle
+scroll log -230
+settle
+move 500 160
+settle
+snapshot native-markdown-light
+dark on
+settle
+snapshot native-markdown-dark
