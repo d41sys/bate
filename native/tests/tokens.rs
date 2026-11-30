@@ -6,7 +6,7 @@
 
 use common::{STYLE, dark, light, px, rule, words};
 use native::tokens::{self, COLOR_TOKENS, SIZE_TOKENS, Tone};
-use weft::Scheme;
+use weft::{Edges, Scheme};
 use weft_md::{CodeHeader, Quote, TableRules};
 
 mod common;
@@ -200,26 +200,65 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
         f32::from(p.heading_weight),
         px(&rule(".bubble :is(h1, h2, h3, h4, h5, h6)", "font-weight"))
     );
+    // A heading's margin and a rule's collapse into the step between two blocks on the page, and
+    // add to it in the engine: what the theme holds is what the page's goes beyond that step.
+    let step = px(&words(&rule("p", "margin"))[0]);
+    assert_eq!(p.gap, step, "the step between two blocks");
+    let beyond = |margin: f32| (margin - step).max(0.0);
+    let heading = words(&rule(".bubble :is(h1, h2, h3, h4, h5, h6)", "margin"));
+    for (level, m) in p.heading_margin.iter().enumerate() {
+        assert_eq!(m.above, beyond(px(&heading[0])), "above an h{}", level + 1);
+        assert_eq!(m.below, beyond(px(&heading[2])), "below an h{}", level + 1);
+    }
+    let hr = words(&rule(".bubble hr", "margin"));
+    assert_eq!(p.rule_margin.above, beyond(px(&hr[0])), "above a rule");
+    assert_eq!(p.rule_margin.below, beyond(px(&hr[0])), "below a rule");
     // A list's marks are in its padding; its items are close; blocks are a step apart.
     assert_eq!(p.marker_w, px(&rule(".bubble :is(ul, ol)", "padding-left")));
     assert_eq!(p.gap_tight, px(&words(&rule(".bubble li", "margin"))[0]));
     assert_eq!(p.gap, px(&words(&rule(".bubble :is(ul, ol)", "margin"))[0]));
     // A quote is a soft block with the radius of a control; its sides are as far in as the page's.
     let quote = words(&rule(".bubble blockquote", "padding"));
-    assert_eq!(p.quote_pad, px(&quote[1]));
+    assert_eq!(
+        p.quote_pad_y,
+        px(&quote[0]),
+        "above and below a quote's text"
+    );
+    assert_eq!(
+        p.quote_pad_x,
+        px(&quote[1]),
+        "at the sides of a quote's text"
+    );
+    assert_eq!(
+        rule(".bubble blockquote", "color"),
+        "var(--fg-muted)",
+        "a quote is in the muted colour"
+    );
+    assert_eq!(p.quote_text, Some(t.colors.text_muted));
     assert_eq!(
         t.radii.medium,
         px(&rule(".bubble blockquote", "border-radius"))
     );
     assert_eq!(rule(".bubble blockquote", "background"), "var(--bg-soft)");
     assert_eq!(native::view::MARKDOWN.quote, Quote::Soft);
-    // A table: a cell's room, and one line under the head.
+    // A table: a cell's text is the reply's, and its room is the page's, side by side.
     let cell = words(&rule(".bubble th, .bubble td", "padding"));
-    assert_eq!(p.cell_pad_y, px(&cell[0]));
+    assert_eq!(cell.len(), 4);
     assert_eq!(
-        2.0 * p.cell_pad_x,
-        px(&cell[1]) + px(&cell[3]),
-        "the room between two columns"
+        p.cell_pad,
+        Edges {
+            top: px(&cell[0]),
+            right: px(&cell[1]),
+            bottom: px(&cell[2]),
+            left: px(&cell[3]),
+        },
+        "the room of a cell"
+    );
+    let cell_text = p.cell_text.expect("a cell has a size of its own");
+    assert_eq!(
+        (cell_text.size, cell_text.line),
+        (text, line),
+        "the text of a cell is the reply's"
     );
     assert_eq!(
         rule(".bubble th", "border-bottom"),
@@ -240,15 +279,38 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
         line,
         "a block of code is on the text's line"
     );
-    assert_eq!(
-        p.code_pad,
-        px(&words(&rule("pre", "padding"))[0]),
-        "the top and foot of a block"
-    );
+    let pre = words(&rule("pre", "padding"));
+    assert_eq!(p.code_pad_y, px(&pre[0]), "the top and foot of a block");
+    assert_eq!(p.code_pad_x, px(&pre[1]), "the sides of a block");
     assert_eq!(rule("pre", "background"), "var(--fill)");
     assert_eq!(t.code.surface, tokens::Tokens::of(Scheme::Light).fill());
     assert!(!rule("pre", "border-radius").is_empty() && !STYLE.contains("pre { border"));
     assert!(STYLE.contains(".code:hover .tools"));
     assert_eq!(native::view::MARKDOWN.code_header, CodeHeader::Hover);
     const { assert!(!native::view::MARKDOWN.code_border) };
+}
+
+/// The sizes of the prose are the page's in the dark appearance as in the light; the quote's
+/// text is the muted colour of each.
+#[test]
+fn the_prose_is_the_same_size_in_light_and_in_dark_and_a_quote_is_muted_in_both() {
+    let (light, dark) = (
+        tokens::theme(Scheme::Light).prose,
+        tokens::theme(Scheme::Dark).prose,
+    );
+    assert_eq!(
+        weft::Prose {
+            quote_text: None,
+            ..light.clone()
+        },
+        weft::Prose {
+            quote_text: None,
+            ..dark.clone()
+        }
+    );
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let t = tokens::theme(scheme);
+        assert_eq!(t.prose.quote_text, Some(t.colors.text_muted));
+    }
+    assert_ne!(light.quote_text, dark.quote_text);
 }

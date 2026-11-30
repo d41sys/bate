@@ -356,3 +356,150 @@ fn a_long_message_is_cut_where_the_stylesheet_cuts_it() {
         "a folded message",
     );
 }
+
+/// A `padding` or `margin` of one to four values as top, right, bottom and left.
+fn sides(value: &str) -> [String; 4] {
+    let w = words(value);
+    let pick = |i: usize| w[i.min(w.len() - 1)].clone();
+    match w.len() {
+        1 => std::array::from_fn(|_| pick(0)),
+        2 => [pick(0), pick(1), pick(0), pick(1)],
+        3 => [pick(0), pick(1), pick(2), pick(1)],
+        _ => [pick(0), pick(1), pick(2), pick(3)],
+    }
+}
+
+/// The room in and between the blocks of a reply: the stylesheet's margins collapse into the step
+/// between two blocks, so what lies between two lines of text is the larger of the two.
+#[test]
+fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
+    // Tall enough that the whole reply is built.
+    let mut w = page_sized((1568.0, 3000.0));
+    let rt = &mut w.rt;
+    let step = px(&words(&rule("p", "margin"))[0]);
+    let between = |above: Bounds, below: Bounds| below.y - (above.y + above.h);
+
+    // A heading: its margin above and below is at least the step. The line of its text is drawn
+    // inside the room it has been given.
+    let head = words(&rule(".bubble :is(h1, h2, h3, h4, h5, h6)", "margin"));
+    let head_line = px(&rule(".bubble :is(h1, h2)", "line-height"));
+    let para = by_key(rt, "m14/b1");
+    let item = by_key(rt, "m14/b3/i0");
+    let heading = by_key(rt, "m14/b2");
+    let origin = rt
+        .frame()
+        .cmds
+        .iter()
+        .find_map(|cmd| match cmd {
+            Cmd::Text { origin, .. }
+                if origin.y >= heading.y && origin.y < heading.y + heading.h =>
+            {
+                Some(origin.y)
+            }
+            _ => None,
+        })
+        .expect("the heading's text is drawn");
+    let line = Bounds {
+        y: origin,
+        h: head_line,
+        ..heading
+    };
+    close(
+        between(para, line),
+        px(&head[0]).max(step),
+        "the room above a heading",
+    );
+    close(
+        between(line, item),
+        px(&head[2]).max(step),
+        "the room below a heading",
+    );
+
+    // A rule: a line, with its margin above and below.
+    let hr = px(&words(&rule(".bubble hr", "margin"))[0]).max(step);
+    let rule_line = by_key(rt, "m14/b4/line");
+    close(
+        rule_line.h,
+        px(&rule(".bubble hr", "height")),
+        "the line of a rule",
+    );
+    let last = by_key(rt, "m14/b3/i2");
+    let next = by_text(rt, "The index is small:");
+    close(between(last, rule_line), hr, "the room above a rule");
+    close(between(rule_line, next), hr, "the room below a rule");
+
+    // A block of code: the stylesheet's padding is the room round its text.
+    let pre = words(&rule("pre", "padding"));
+    let code = by_key(rt, "m14/b6");
+    let text = by_key(rt, "m14/b6/code");
+    close(text.y - code.y, px(&pre[0]), "the room above code");
+    close(
+        code.y + code.h - (text.y + text.h),
+        px(&pre[0]),
+        "the room below code",
+    );
+    close(text.x - code.x, px(&pre[1]), "the room at the left of code");
+    close(
+        code.x + code.w - (text.x + text.w),
+        px(&pre[1]),
+        "the room at the right of code",
+    );
+
+    // A quote: its text is at the padding of the page, in the muted colour.
+    let quote = sides(&rule(".bubble blockquote", "padding"));
+    let boxed = by_key(rt, "m14/b8");
+    let words_of = by_key(rt, "m14/b8/0");
+    close(
+        words_of.y - boxed.y,
+        px(&quote[0]),
+        "the room above a quote",
+    );
+    close(
+        boxed.y + boxed.h - (words_of.y + words_of.h),
+        px(&quote[2]),
+        "the room below a quote",
+    );
+    close(
+        words_of.x - boxed.x,
+        px(&quote[1]),
+        "the room at a quote's side",
+    );
+    close(
+        boxed.x + boxed.w - (words_of.x + words_of.w),
+        px(&quote[3]),
+        "the room at a quote's other side",
+    );
+
+    // A table: a cell's text is the reply's, and the room round it is the page's.
+    let cell_pad = words(&rule(".bubble th, .bubble td", "padding"));
+    let cell = by_key(rt, "m14/b7/r1c1");
+    let cell_text = by_key(rt, "m14/b7/r1c1/t");
+    check_text(
+        rt,
+        cell_text,
+        "yes",
+        px(&rule(".bubble", "font-size")),
+        px(&rule(".bubble", "line-height")),
+        "a table's cell",
+    );
+    close(
+        cell_text.y - cell.y,
+        px(&cell_pad[0]),
+        "the room above a cell's text",
+    );
+    close(
+        cell.y + cell.h - (cell_text.y + cell_text.h),
+        px(&cell_pad[2]),
+        "the room below a cell's text",
+    );
+    close(
+        cell.x + cell.w - (cell_text.x + cell_text.w),
+        px(&cell_pad[1]),
+        "the room at the right of a cell's text",
+    );
+    close(
+        cell_text.x - cell.x,
+        px(&cell_pad[3]),
+        "the room at the left of a cell's text",
+    );
+}
