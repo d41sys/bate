@@ -1,0 +1,12 @@
+# The end: Export (with its file named) and Delete. Light, then dark. Run it with `--scale 1 --bot-settings`.
+size 900 760
+press page-menu
+press page-menu-list:1
+wait
+settle
+scroll bot-settings 3000
+settle
+snapshot native-bot-settings-end-light
+dark on
+settle
+snapshot native-bot-settings-end-dark

@@ -1,0 +1,19 @@
+# The sheet that says what an adapter would fetch, and the one that asks before one is removed.
+# Light, then dark. Run it with `--scale 1 --bot-settings`.
+size 900 760
+press bot-b3
+wait
+settle
+press page-menu
+press page-menu-list:1
+wait
+settle
+scroll bot-settings 3000
+settle
+press bot:b3:adapter-check-scout-agent
+wait
+settle
+snapshot native-bot-settings-adapter-light
+dark on
+settle
+snapshot native-bot-settings-adapter-dark

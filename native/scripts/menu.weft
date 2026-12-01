@@ -1,0 +1,23 @@
+# The menu a title opens: a bot's pages, then Add-ons' pages. Light, then dark. Run it with
+# `--scale 1`.
+size 900 720
+settle
+press page-menu
+settle
+expect page-menu-list role = menu
+expect page-menu-list:0 checked = true
+snapshot native-menu-bot-light
+dark on
+settle
+snapshot native-menu-bot-dark
+key Escape
+dark off
+press addons
+wait
+press page-menu
+settle
+expect page-menu-list:0 checked = true
+snapshot native-menu-addons-light
+dark on
+settle
+snapshot native-menu-addons-dark

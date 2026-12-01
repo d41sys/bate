@@ -1,0 +1,15 @@
+# A tooltip on a control of the message box, after the pointer has rested on it. Light, then dark.
+# Run it with `--scale 1`.
+size 900 720
+settle
+move 315 664
+tick 300
+expect-missing weft-tooltip
+tick 400
+expect weft-tooltip role = tooltip
+expect attach tooltip = "Attach files"
+settle
+snapshot native-tip-light
+dark on
+settle
+snapshot native-tip-dark

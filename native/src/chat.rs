@@ -372,12 +372,17 @@ pub struct Fullness {
     pub size: u64,
 }
 
-/// How full the model is, as the newest `context` entry says; none when the engine has not said.
-pub fn fullness(rows: &[Row]) -> Option<Fullness> {
-    rows.iter().rev().find_map(|row| match row.entry {
+/// What one entry says of how full the model is: a `context` entry that has a size.
+pub fn fullness_of(row: &Row) -> Option<Fullness> {
+    match row.entry {
         Entry::Context { used, size } if size > 0 => Some(Fullness { used, size }),
         _ => None,
-    })
+    }
+}
+
+/// How full the model is, as the newest `context` entry says; none when the engine has not said.
+pub fn fullness(rows: &[Row]) -> Option<Fullness> {
+    rows.iter().rev().find_map(fullness_of)
 }
 
 fn thousands(n: u64) -> String {
@@ -430,9 +435,94 @@ pub fn day_starts(items: &[Item], cal: &impl Calendar) -> BTreeSet<i64> {
 }
 
 /// Puts one more entry into `items`, in place. Text and thinking deltas join the item they continue.
-fn put(items: &mut Vec<Item>, row: &Row) {
+/// An entry that changes an item that came before it (a call's end, a turn's start and end, an
+/// undo, a fork) does it; false when that item is not among `items`, which is so when it is in a
+/// page of the conversation that is not read yet. `None` for the other entries.
+fn late(items: &mut [Item], row: &Row) -> Option<bool> {
+    let at = row.at;
+    match &row.entry {
+        Entry::TurnStart { nonce } => {
+            let Some(at) = at else {
+                return Some(true);
+            };
+            let has = items
+                .iter()
+                .any(|i| matches!(i, Item::User(said) if said.nonce == *nonce));
+            mark(
+                items,
+                |said| said.nonce == *nonce,
+                |said| said.began = Some(at),
+            );
+            Some(has)
+        }
+        Entry::ToolEnd {
+            call,
+            output,
+            is_error,
+            undo,
+        } => {
+            // Its start is near the end.
+            let started = items.iter_mut().rev().find_map(|item| match item {
+                Item::Tool(c) if c.call == *call => Some(c),
+                _ => None,
+            });
+            let found = started.is_some();
+            if let Some(started) = started {
+                started.output = Some(output.clone());
+                started.is_error = Some(*is_error);
+                if let Some(undo) = undo.as_ref().filter(|u| !u.is_empty()) {
+                    started.undo = Some(undo.clone());
+                }
+            }
+            Some(found)
+        }
+        Entry::Undone { undo } => {
+            let kept = items.iter_mut().rev().find_map(|item| match item {
+                Item::Tool(c) if c.undo.as_ref() == Some(undo) => Some(c),
+                _ => None,
+            });
+            let found = kept.is_some();
+            if let Some(kept) = kept {
+                kept.undone = true;
+            }
+            Some(found)
+        }
+        Entry::TurnEnd { .. } => {
+            // The turn that ends is the newest one that began and has not ended.
+            let Some(at) = at else {
+                return Some(true);
+            };
+            let open = items.iter().any(
+                |i| matches!(i, Item::User(said) if said.began.is_some() && said.took.is_none()),
+            );
+            mark(
+                items,
+                |said| said.began.is_some() && said.took.is_none(),
+                |said| said.took = Some(at - said.began.unwrap_or(at)),
+            );
+            Some(open)
+        }
+        Entry::Fork { nonce } => {
+            // The bot went on from before the prompt `nonce`: that prompt and the later ones stay to read.
+            let mut found = false;
+            for item in items.iter_mut().rev() {
+                let Item::User(said) = item else { continue };
+                said.past = true;
+                if said.nonce == *nonce {
+                    found = true;
+                    break;
+                }
+            }
+            Some(found)
+        }
+        _ => None,
+    }
+}
+/// `push`, and whether the entry found what it changes: see `late`.
+fn put(items: &mut Vec<Item>, row: &Row) -> bool {
     let id = row.seq;
     let at = row.at;
+    let placed = late(items, row).unwrap_or(true);
     match &row.entry {
         Entry::Prompt { nonce, text } => items.push(Item::User(Said {
             id,
@@ -441,15 +531,6 @@ fn put(items: &mut Vec<Item>, row: &Row) {
             at,
             ..Said::default()
         })),
-        Entry::TurnStart { nonce } => {
-            if let Some(at) = at {
-                mark(
-                    items,
-                    |said| said.nonce == *nonce,
-                    |said| said.began = Some(at),
-                );
-            }
-        }
         Entry::Steered { text } => items.push(Item::Steered {
             id,
             text: text.clone(),
@@ -498,34 +579,6 @@ fn put(items: &mut Vec<Item>, row: &Row) {
                 ..Call::default()
             }));
         }
-        Entry::ToolEnd {
-            call,
-            output,
-            is_error,
-            undo,
-        } => {
-            // Its start is near the end.
-            let started = items.iter_mut().rev().find_map(|item| match item {
-                Item::Tool(c) if c.call == *call => Some(c),
-                _ => None,
-            });
-            if let Some(started) = started {
-                started.output = Some(output.clone());
-                started.is_error = Some(*is_error);
-                if let Some(undo) = undo.as_ref().filter(|u| !u.is_empty()) {
-                    started.undo = Some(undo.clone());
-                }
-            }
-        }
-        Entry::Undone { undo } => {
-            let kept = items.iter_mut().rev().find_map(|item| match item {
-                Item::Tool(c) if c.undo.as_ref() == Some(undo) => Some(c),
-                _ => None,
-            });
-            if let Some(kept) = kept {
-                kept.undone = true;
-            }
-        }
         Entry::Retry {
             attempt,
             of,
@@ -539,14 +592,6 @@ fn put(items: &mut Vec<Item>, row: &Row) {
             error: error.clone(),
         }),
         Entry::TurnEnd { reason, error } => {
-            // The turn that ends is the newest one that began and has not ended.
-            if let Some(at) = at {
-                mark(
-                    items,
-                    |said| said.began.is_some() && said.took.is_none(),
-                    |said| said.took = Some(at - said.began.unwrap_or(at)),
-                );
-            }
             // A turn that ended as it should needs no line of its own.
             if reason != "done" {
                 items.push(Item::Ended {
@@ -556,20 +601,17 @@ fn put(items: &mut Vec<Item>, row: &Row) {
                 });
             }
         }
-        Entry::Fork { nonce } => {
-            // The bot went on from before the prompt `nonce`: that prompt and the later ones stay to read.
-            for item in items.iter_mut().rev() {
-                let Item::User(said) = item else { continue };
-                said.past = true;
-                if said.nonce == *nonce {
-                    break;
-                }
-            }
-            items.push(Item::Forked { id });
-        }
-        // These make nothing in the conversation.
-        Entry::Session { .. } | Entry::Question(_) | Entry::Context { .. } | Entry::Unknown => {}
+        Entry::Fork { .. } => items.push(Item::Forked { id }),
+        // These changed what came before (`late`), or make nothing in the conversation.
+        Entry::TurnStart { .. }
+        | Entry::ToolEnd { .. }
+        | Entry::Undone { .. }
+        | Entry::Session { .. }
+        | Entry::Question(_)
+        | Entry::Context { .. }
+        | Entry::Unknown => {}
     }
+    placed
 }
 
 /// The quiet line for what a check said; `by` is the model or the bot that checked, empty when it is not said.
@@ -690,6 +732,49 @@ pub fn build(rows: &[Row]) -> Vec<Item> {
 /// One more entry into the conversation, in place.
 pub fn push(items: &mut Vec<Item>, row: &Row) {
     put(items, row);
+}
+
+/// `push`, and whether the entry found what it changes among `items`: an entry that does not is of
+/// an older page than the one `items` were made from.
+pub fn push_placed(items: &mut Vec<Item>, row: &Row) -> bool {
+    put(items, row)
+}
+
+/// Whether `row` changes an item that came before it (a call's end, a turn's start or end, an
+/// undo, a fork): such an entry is kept when its item is not yet read.
+pub fn is_late(row: &Row) -> bool {
+    matches!(
+        row.entry,
+        Entry::TurnStart { .. }
+            | Entry::TurnEnd { .. }
+            | Entry::ToolEnd { .. }
+            | Entry::Undone { .. }
+            | Entry::Fork { .. }
+    )
+}
+
+/// A page of entries that came before `items` is put in front of them: the entries that were kept
+/// for it (`late_rows`) are applied to it, a reply or thinking that goes on across the two joins,
+/// and what is still without its item is returned.
+pub fn prepend(items: &mut Vec<Item>, mut older: Vec<Item>, late_rows: Vec<Row>) -> Vec<Row> {
+    let mut unplaced = Vec::new();
+    for row in late_rows {
+        if late(&mut older, &row) == Some(false) {
+            unplaced.push(row);
+        }
+    }
+    // A reply (or thinking) whose words go on from the older page into this one is one item.
+    match (older.last_mut(), items.first()) {
+        (Some(Item::Reply { text, .. }), Some(Item::Reply { text: more, .. }))
+        | (Some(Item::Thinking { text, .. }), Some(Item::Thinking { text: more, .. })) => {
+            text.push_str(more);
+            items.remove(0);
+        }
+        _ => {}
+    }
+    older.append(items);
+    *items = older;
+    unplaced
 }
 
 /// The conversation after one more entry, as a new vector.

@@ -1,7 +1,7 @@
 # A turn that failed and a turn that stopped at its step limit, each with the button that goes on
 # from it: Retry (Wren) and Continue (Sedge). Light, then dark. Run it with `--scale 1`.
 # `wait` is this window's own line: the script goes on when the service has answered everything.
-size 900 640
+size 900 720
 press bot-b5
 wait
 settle

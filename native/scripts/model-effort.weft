@@ -1,0 +1,13 @@
+# The model chip's list with the thinking effort's select open. Light, then dark. Run it with
+# `--scale 1`.
+size 900 720
+settle
+press model-chip
+wait
+settle
+press effort
+settle
+snapshot native-model-effort-light
+dark on
+settle
+snapshot native-model-effort-dark

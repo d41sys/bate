@@ -1,0 +1,11 @@
+# A conversation with nothing said yet: the greeting and the bot's face, the message box under them
+# and the starters under the box. Light, then dark. Run it with `--scale 1`.
+# `wait` is this window's own line: the script goes on when the service has answered everything.
+size 900 720
+press new-conversation
+wait
+settle
+snapshot native-later-starters-light
+dark on
+settle
+snapshot native-later-starters-dark

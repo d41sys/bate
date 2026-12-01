@@ -1,0 +1,15 @@
+# A bot that reaches only some hosts: its box of hosts, the whole disk and the search off. Light, then dark. Run it with `--scale 1 --bot-settings`.
+size 900 760
+press bot-b5
+wait
+settle
+press page-menu
+press page-menu-list:1
+wait
+settle
+scroll bot-settings 1770
+settle
+snapshot native-bot-settings-hosts-light
+dark on
+settle
+snapshot native-bot-settings-hosts-dark

@@ -1,0 +1,59 @@
+# Add-ons, Skills: the list, a row opened, the catalog, and the sheets (install
+# from the list, add to bots, remove). Each picture in light, then dark. Run it with `--scale 1`.
+size 1000 760
+press addons
+press page-menu
+press page-menu-list:1
+wait
+settle
+snapshot native-addons-skills-light
+dark on
+settle
+snapshot native-addons-skills-dark
+dark off
+press addons:skills:open:pruning-guide
+settle
+snapshot native-addons-skills-open-light
+dark on
+settle
+snapshot native-addons-skills-open-dark
+dark off
+press catalog-skills-load
+wait
+scroll addons-page-body 2000
+settle
+snapshot native-addons-skills-catalog-light
+dark on
+settle
+snapshot native-addons-skills-catalog-dark
+dark off
+press catalog-skills-frost-watch
+wait
+settle
+settle
+snapshot native-addons-skills-install-light
+dark on
+settle
+snapshot native-addons-skills-install-dark
+dark off
+press sheet-cancel
+press skill-pruning-guide-more
+press skill-pruning-guide-menu:0
+wait
+settle
+settle
+snapshot native-addons-skills-add-light
+dark on
+settle
+snapshot native-addons-skills-add-dark
+dark off
+press sheet-cancel
+press skill-pruning-guide-more
+press skill-pruning-guide-menu:1
+settle
+settle
+snapshot native-addons-skills-remove-light
+dark on
+settle
+snapshot native-addons-skills-remove-dark
+dark off

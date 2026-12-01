@@ -1,0 +1,12 @@
+# The Check and the Tokens, scrolled to. Light, then dark. Run it with `--scale 1 --bot-settings`.
+size 900 760
+press page-menu
+press page-menu-list:1
+wait
+settle
+scroll bot-settings 560
+settle
+snapshot native-bot-settings-check-light
+dark on
+settle
+snapshot native-bot-settings-check-dark

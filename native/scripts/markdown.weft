@@ -2,7 +2,7 @@
 # is pointed at, a table with one line under its head, and a quote as a soft block; then a heading
 # and a rule above them; in the light appearance and then, by the system's switch, in the dark.
 # Run it with `--scale 1`.
-size 900 640
+size 900 720
 settle
 scroll log -230
 settle

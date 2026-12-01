@@ -1,0 +1,14 @@
+# The way back to the latest message, over the foot of a long conversation that is read further up
+# (the wheel under a pointer that stands over the log); light, then dark. Run it with `--scale 1`
+# and `--messages 60`.
+size 900 720
+settle
+wheel 450 300 0 400
+wheel 450 300 0 400
+wheel 450 300 0 400
+wheel 450 300 0 400
+settle
+snapshot native-talk-jump-light
+dark on
+settle
+snapshot native-talk-jump-dark

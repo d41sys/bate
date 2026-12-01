@@ -1,0 +1,10 @@
+# A paused bot: the banner with Resume over the message box, which says to resume the bot; light,
+# then dark. Run it with `--scale 1`.
+size 900 720
+press bot-b4
+wait
+settle
+snapshot native-talk-banner-light
+dark on
+settle
+snapshot native-talk-banner-dark

@@ -1,0 +1,7 @@
+# The line under a run that wrote files: how many, and See changes. Run it with `--changes --scale 1`.
+size 900 720
+settle
+snapshot native-changes-changed-light
+dark on
+settle
+snapshot native-changes-changed-dark

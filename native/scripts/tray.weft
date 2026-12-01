@@ -1,8 +1,8 @@
 # What shows under a message of the person's while it is pointed at: Copy, Retry, Edit and Fork,
 # and when it was said. Light, then dark. Run it with `--scale 1`.
-size 900 640
+size 900 720
 settle
-move 700 297
+move 700 377
 settle
 snapshot native-tray-light
 dark on

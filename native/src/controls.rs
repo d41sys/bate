@@ -5,9 +5,22 @@ use crate::app::App;
 use crate::icons::{Glyph, sign};
 use crate::tokens::*;
 use weft::motion::Motion;
-use weft::{Align, Cursor, El, Role, row, text};
+use weft::{Align, Color, Cursor, El, Role, rich, row, span, text};
 
 type V = El<App>;
+
+/// A line of the UI's size, in the colour of the words.
+pub fn words(s: impl Into<String>, size: f32, line: f32, ink: Color) -> V {
+    text(s.into()).font_size(size).line_height(line).color(ink)
+}
+
+/// Words in the monospace font.
+pub fn mono(words: &str, size: f32, line: f32, ink: Color) -> V {
+    rich([span(words.to_owned()).mono()])
+        .font_size(size)
+        .line_height(line)
+        .color(ink)
+}
 
 /// What every button is: a role, a place for the focus ring and a hand. A button that is
 /// `disabled` is dimmed, and does not answer a press.
@@ -71,9 +84,11 @@ pub fn ghost(k: &Tokens, key: String, label: &str, words: &str, disabled: bool) 
     }
 }
 
-/// `.item .actions button`: one sign, a control wide, quiet until pointed at.
+/// `.item .actions button`: one sign, a control wide, quiet until pointed at. Its tooltip is its
+/// label (`data-tip`); a caller whose tip says more sets its own.
 pub fn tool(k: &Tokens, key: String, label: &str, glyph: Glyph, disabled: bool) -> V {
     let b = button(k, key, label, disabled)
+        .tooltip(label)
         .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
         .center()
         .child(sign(glyph, ICON, k.fg_muted));

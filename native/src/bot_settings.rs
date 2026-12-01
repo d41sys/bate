@@ -1,0 +1,154 @@
+//! A bot's Settings: Pause, the bot, Check, Tokens, what the bot may do, Secrets, Files and
+//! network, Browser, Engine, Export and Delete (`Settings.tsx`).
+//!
+//! Each group is in a module of its own (`bot_settings_*`); this one holds what the screen keeps
+//! (what was asked of an adapter) and what it asks of the service when it is shown: the keys of
+//! all of it start `bot:<id>:` and are forgotten when the screen is left.
+
+use crate::app::App;
+use crate::bot_settings_access as access;
+use crate::bot_settings_engine::{self as engine, Ask};
+use crate::bot_settings_export as export;
+use crate::bot_settings_look as look;
+use crate::bot_settings_perms as perms;
+use crate::bot_settings_rows::{Ctx, key};
+use crate::bot_settings_usage as usage;
+use crate::forms;
+use crate::resource::Resource;
+use crate::state::Bot;
+use crate::tokens::*;
+use serde_json::json;
+use weft::{Cx, El, col, el};
+
+type V = El<App>;
+
+#[derive(Debug, Default)]
+pub struct Page {
+    /// What the bot had when the screen last looked: a change of it elsewhere shows.
+    seen: Option<Seen>,
+    /// The adapter row that was pressed, while its sheet or its answer is shown.
+    pub ask: Option<Ask>,
+}
+
+/// What of a bot a typed text stands for until it is saved.
+#[derive(Debug, Clone, PartialEq)]
+struct Seen {
+    look: (String, String, String, String, u32),
+    hosts: Vec<String>,
+    agent: Vec<String>,
+}
+
+impl Seen {
+    fn of(bot: &Bot) -> Seen {
+        Seen {
+            look: (
+                bot.name.clone(),
+                bot.instructions.clone(),
+                bot.avatar.clone(),
+                bot.color.clone(),
+                bot.step_limit,
+            ),
+            hosts: bot.network.clone().unwrap_or_default(),
+            agent: bot.agent.clone().unwrap_or_default(),
+        }
+    }
+}
+
+/// The screen is shown: what it needs is asked for (`State::watch`, keys start `bot:`).
+pub fn enter(app: &mut App) -> Vec<String> {
+    app.bot_settings = Page::default();
+    let Some(id) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
+        return Vec::new();
+    };
+    app.bot_settings.seen = app.bot().map(Seen::of);
+    let of_bot = |name: &str, command: &'static str, events: &'static [&'static str]| {
+        Resource::new(key(&id, name), command, json!({"bot": id}), events)
+    };
+    app.watch(of_bot(
+        "permissions",
+        "get_permissions",
+        &["permissions_changed"],
+    ));
+    // A turn that ended has counted.
+    app.watch(of_bot("usage", "get_usage", &["bots_changed"]));
+    app.watch(of_bot("secrets", "list_secrets", &["secrets_changed"]));
+    app.watch(Resource::new(
+        key(&id, "agents"),
+        "list_agents",
+        json!({}),
+        &[],
+    ));
+    app.watch(Resource::new(
+        key(&id, "chatgpt"),
+        "get_chatgpt",
+        json!({}),
+        &["chatgpt_changed"],
+    ));
+    // What can check the bot's answers: the models on offer.
+    app.state.ask_models()
+}
+
+/// What the screen does when the service has said something: a bot that was deleted closes, a
+/// sheet whose change went closes, and what was typed for what changed elsewhere gives way to it.
+/// Called as the window takes in what the service said.
+pub fn sync(app: &mut App) {
+    let Some(bot) = app.bot().cloned() else {
+        return;
+    };
+    let saves = &mut app.state.pages.saves;
+    if saves.saved(&key(&bot.id, "delete")) {
+        saves.edit(&key(&bot.id, "delete"));
+        app.close_bot();
+        return;
+    }
+    if app.bot_settings.ask.is_some() && saves.saved(&key(&bot.id, "adapter")) {
+        saves.edit(&key(&bot.id, "adapter"));
+        app.bot_settings.ask = None;
+    }
+    let now = Seen::of(&bot);
+    let Some(before) = app.bot_settings.seen.replace(now.clone()) else {
+        return;
+    };
+    if before.look != now.look {
+        for name in ["name", "instructions", "avatar", "color", "rounds"] {
+            app.forms.forget(&key(&bot.id, name));
+        }
+    }
+    if before.hosts != now.hosts {
+        app.forms.forget(&key(&bot.id, "hosts"));
+    }
+    if before.agent != now.agent {
+        app.forms.forget(&key(&bot.id, "agent"));
+        app.forms.set_open(&key(&bot.id, "other"), false);
+    }
+}
+
+/// What is under the header of the open bot (`bot`).
+pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
+    let cx = Ctx { app, ui, k, bot };
+    let mut groups = vec![
+        look::pause(cx),
+        look::the_bot(cx),
+        look::check(cx),
+        usage::tokens(cx),
+        perms::may(cx),
+    ];
+    groups.extend(perms::always(cx));
+    groups.extend(perms::in_conversation(cx));
+    groups.extend(perms::blocked(cx));
+    groups.push(perms::secrets(cx));
+    groups.push(access::files_and_network(cx));
+    groups.extend(access::browser(cx));
+    groups.extend(engine::engine(cx));
+    groups.push(export::export(cx));
+    groups.push(export::delete(cx));
+    // `.group` has a margin above it, the first too: the page's own padding is part of it.
+    forms::page(
+        "bot-settings",
+        THREAD_W,
+        col()
+            .child(el().h(SPACE_5 - SPACE_2).shrink(0.0))
+            .child(forms::stack(groups))
+            .child(el().h(SPACE_5 - SPACE_2).shrink(0.0)),
+    )
+}

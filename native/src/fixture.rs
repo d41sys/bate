@@ -46,6 +46,14 @@ pub struct Data {
     pub more_attention: Vec<Value>,
     /// The models `list_models` says.
     pub models: Vec<String>,
+    /// What the service keeps of add-ons.
+    pub addons: crate::addons_fixture::Addons,
+    /// The later turns the bots set for themselves, soonest first: `{id, bot, conversation,
+    /// dueMs, note}`. `list_later` leaves `bot` out, as the service does.
+    pub later: Vec<Value>,
+    /// The most rows `open_bot` gives at once, whatever `limit` asks: the rest is older, and is
+    /// read with `before`. None: as many as `limit` says.
+    pub page: Option<usize>,
 }
 
 impl Data {
@@ -92,14 +100,18 @@ impl Data {
                 bot("b6", "Sedge", "#6f8f3d", None, json!({})),
             ],
             projects: vec![
-                json!({"id": "p1", "name": "Orchard", "folder": "orchard", "bots": ["b1", "b2", "b3"]}),
-                json!({"id": "p2", "name": "Harbor", "folder": "harbor", "bots": ["b4"]}),
+                json!({"id": "p1", "name": "Orchard", "folder": "orchard", "bots": ["b1", "b2", "b3"],
+                    "workplace": "field-notes"}),
+                json!({"id": "p2", "name": "Harbor", "folder": "harbor", "bots": ["b4"],
+                    "connector": {"name": "tide-gauge", "command": "tide-gauge", "args": []}}),
             ],
             transcripts: HashMap::new(),
             models: vec!["model-one".into(), "model-two".into(), "model-three".into()],
+            page: None,
             ..Data::default()
         };
         data.transcripts.insert("b1".into(), sample_conversation());
+        data.addons = crate::addons_fixture::Addons::sample();
         let now = crate::app::picture_now();
         let talk = |id: &str, title: &str, at: i64, more: Value| {
             let mut c = json!({"id": id, "bot": "b1", "createdAt": at, "touchedAt": at, "title": title,
@@ -207,6 +219,8 @@ impl Data {
                     json!({"type": "turn_start", "nonce": "n-s1"}),
                     json!({"type": "text", "delta": "I have the first two sections done."}),
                     json!({"type": "turn_end", "reason": "limit"}),
+                    // Nearly full: past the point at which the ring warns.
+                    json!({"type": "context", "used": 228_000, "size": 272_000}),
                 ],
                 day_start(),
             ),
@@ -216,6 +230,16 @@ impl Data {
                 "busy": false, "questions": [], "line": "That is everything for the trip.", "ended": "done", "error": null}),
             json!({"bot": "b6", "conversation": "c-b6", "title": "Weekly report", "atMs": now - 7_200_000,
                 "busy": false, "questions": [], "line": "", "ended": "error", "error": "The model could not be reached."}),
+        ];
+        // Two later turns wait in the plum conversation, and one in the pear one.
+        let due = |day: u32, hour: u32, minute: u32| Fixed(0).ms(2026, 12, day, hour, minute);
+        data.later = vec![
+            json!({"id": 1, "bot": "b1", "conversation": "c-b1-plums", "dueMs": due(1, 8, 0),
+                "note": "Ask whether the jam has set."}),
+            json!({"id": 2, "bot": "b1", "conversation": "c-b1-plums", "dueMs": due(3, 17, 30),
+                "note": "Ask what to do with the leftover plums."}),
+            json!({"id": 3, "bot": "b1", "conversation": "c-b1-pears", "dueMs": due(2, 9, 0),
+                "note": "Look at the pear trees again."}),
         ];
         data
     }
@@ -264,6 +288,77 @@ impl Data {
     }
 }
 
+impl Data {
+    /// `sample`, with writes that kept the earlier file: the plum note can be undone, and an edit of
+    /// the index in a turn of its own cannot, because the file is no longer as the edit left it
+    /// (`undo_change` of `k7` is refused with `changed` unless forced).
+    pub fn with_changes() -> Data {
+        let mut data = Data::sample();
+        let rows = data.transcripts.get_mut("b1").expect("b1 has a transcript");
+        for row in rows.iter_mut() {
+            if row["entry"]["type"] == "tool_end" && row["entry"]["call"] == "t6" {
+                row["entry"]["undo"] = json!("k6");
+            }
+        }
+        let mut seq = rows.len() as i64;
+        let mut at = rows
+            .last()
+            .map_or(day_start(), |r| r["at"].as_i64().unwrap_or(0));
+        let mut push = |gap_s: i64, entry: Value| {
+            seq += 1;
+            at += gap_s * 1000;
+            rows.push(json!({"seq": seq, "at": at, "entry": entry}));
+        };
+        push(
+            60,
+            json!({"type": "prompt", "nonce": "n3", "text": "Link the plums from the index."}),
+        );
+        push(1, json!({"type": "turn_start", "nonce": "n3"}));
+        push(
+            2,
+            json!({"type": "tool_start", "call": "t7", "tool": "edit",
+            "args": {"path": "notes/index.md", "old": "- Plums: no note yet.", "new": "- [Plums](plums.md): a short note."}}),
+        );
+        push(
+            1,
+            json!({"type": "tool_end", "call": "t7", "output": "edited notes/index.md", "isError": false, "undo": "k7"}),
+        );
+        push(
+            2,
+            json!({"type": "text", "delta": "The index links the plum note now."}),
+        );
+        push(1, json!({"type": "turn_end", "reason": "done"}));
+        data
+    }
+}
+
+/// What `list_changes` says in the pictures: four files, each in another state.
+fn sample_changes() -> Value {
+    json!({"source": "git", "git": true, "more": false, "files": [
+        {"path": "notes/index.md", "status": "added"},
+        {"path": "notes/pears.md", "status": "modified"},
+        {"path": "notes/plums.md", "status": "added"},
+        {"path": "assets/map.png", "status": "modified"},
+    ]})
+}
+
+/// What `read_change` says in the pictures for `path`.
+fn sample_change(path: &str) -> Value {
+    let diff = match path {
+        "notes/index.md" => {
+            "--- /dev/null\n+++ b/notes/index.md\n@@ -0,0 +1,6 @@\n+# Orchard notes\n+\n+- [Apples](apples.md): three kinds, two are ready.\n+- [Pears](pears.md): pick in late September.\n+- Plums: no note yet.\n+\n"
+        }
+        "notes/pears.md" => {
+            "--- a/notes/pears.md\n+++ b/notes/pears.md\n@@ -1,5 +1,6 @@\n # Pears\n \n-Pick in late September.\n+Pick in late September, when the skin turns from green to yellow.\n+Keep them somewhere cool and dark.\n \n Three trees, all on the south wall.\n@@ -20,3 +21,3 @@ Harvest log\n | 2025 | 41 kg |\n-| 2026 | 38 kg |\n+| 2026 | 44 kg |\n \n"
+        }
+        "notes/plums.md" => {
+            "--- /dev/null\n+++ b/notes/plums.md\n@@ -0,0 +1,3 @@\n+# Plums\n+\n+Not ready until October.\n"
+        }
+        _ => return json!({"kind": "binary", "diff": ""}),
+    };
+    json!({"kind": "text", "diff": diff})
+}
+
 /// `entries` as rows from `at` on: each 4 s after the one before.
 fn numbered(entries: Vec<Value>, at: i64) -> Vec<Value> {
     entries
@@ -271,6 +366,58 @@ fn numbered(entries: Vec<Value>, at: i64) -> Vec<Value> {
         .enumerate()
         .map(|(n, entry)| json!({"seq": n as i64 + 1, "at": at + 4_000 * n as i64, "entry": entry}))
         .collect()
+}
+
+/// `search`: the prompts and replies of one conversation that hold the words in any case, newest
+/// first, at most `limit`. A reply is its pieces joined, and its `seq` is the first piece's.
+fn search(inner: &Inner, request: &Value) -> Value {
+    let bot = request["bot"].as_str().unwrap_or_default();
+    let wanted = request["conversation"].as_str();
+    let rows = match wanted {
+        Some(id) if id != conversation_of(bot) => inner.data.older.get(id),
+        _ => inner.data.transcripts.get(bot),
+    };
+    let words = request["text"].as_str().unwrap_or_default().to_lowercase();
+    let limit = request["limit"].as_u64().unwrap_or(50).min(200) as usize;
+    // (seq, kind, text) of each prompt and each reply.
+    let mut found: Vec<(i64, &str, String)> = Vec::new();
+    let mut reply: Option<(i64, String)> = None;
+    for row in rows.into_iter().flatten() {
+        let (seq, entry) = (row["seq"].as_i64().unwrap_or(0), &row["entry"]);
+        if entry["type"] == "text" {
+            let delta = entry["delta"].as_str().unwrap_or_default();
+            match &mut reply {
+                Some((_, whole)) => whole.push_str(delta),
+                None => reply = Some((seq, delta.to_owned())),
+            }
+            continue;
+        }
+        if let Some((first, whole)) = reply.take() {
+            found.push((first, "reply", whole));
+        }
+        if entry["type"] == "prompt" {
+            found.push((
+                seq,
+                "user",
+                entry["text"].as_str().unwrap_or_default().to_owned(),
+            ));
+        }
+    }
+    if let Some((first, whole)) = reply {
+        found.push((first, "reply", whole));
+    }
+    let hits: Vec<Value> = found
+        .into_iter()
+        .rev()
+        .filter(|(_, _, text)| !words.is_empty() && text.to_lowercase().contains(&words))
+        .take(limit)
+        .map(|(seq, kind, text)| {
+            json!({"bot": bot, "conversation": wanted.map_or_else(|| conversation_of(bot), str::to_owned),
+                "seq": seq, "atMs": day_start(), "kind": kind,
+                "snippet": text.chars().take(120).collect::<String>()})
+        })
+        .collect();
+    json!({"hits": hits})
 }
 
 /// The conversation `b1` has in the pictures: one exchange with calls, a plan, a reply of
@@ -365,8 +512,30 @@ fn sample_conversation() -> Vec<Value> {
         json!({"type": "text", "delta": "Started the plum note; it needs a few more facts, so I stopped here."}),
     );
     push(1, json!({"type": "turn_end", "reason": "aborted"}));
+    // The engine says how full the model is after each call: a little under half.
+    push(
+        0,
+        json!({"type": "context", "used": 109_000, "size": 272_000}),
+    );
     rows
 }
+
+/// What the service answers a request of one command with: its data, and frames sent after it.
+pub struct Reply {
+    pub data: Value,
+    pub then: Vec<Value>,
+}
+
+impl From<Value> for Reply {
+    fn from(data: Value) -> Reply {
+        Reply {
+            data,
+            then: Vec::new(),
+        }
+    }
+}
+
+type Handler = Arc<dyn Fn(&mut Data, &Value) -> Reply + Send + Sync>;
 
 struct Inner {
     data: Data,
@@ -376,6 +545,10 @@ struct Inner {
     stopping: bool,
     /// The files on their way: the id of an upload, and the name it was given.
     uploads: HashMap<String, String>,
+    /// What a test made the service answer in place of its own answer, by command.
+    handlers: HashMap<String, Handler>,
+    /// The commands the service refuses, with the code and the words of the refusal.
+    refusals: HashMap<String, (String, String)>,
 }
 
 struct Shared {
@@ -438,6 +611,8 @@ impl Fixture {
                 clock,
                 stopping: false,
                 uploads: HashMap::new(),
+                handlers: HashMap::new(),
+                refusals: HashMap::new(),
             }),
             changed: Condvar::new(),
             stream: Mutex::new(None),
@@ -491,6 +666,43 @@ impl Fixture {
             let mut inner = self.shared.inner.lock().expect("lock");
             record(&mut inner, bot, entry)
         };
+        self.shared.write(&frame);
+    }
+
+    /// From now on `command` is answered with `data`, whatever it was answered with before.
+    pub fn answer(&self, command: &str, data: Value) {
+        self.answer_with(command, move |_, _| data.clone());
+    }
+
+    /// From now on `command` is answered by `handler`, which is given the service's data (to read
+    /// and to change) and the request, and gives the reply's `data`, or a [`Reply`] that also has
+    /// frames to send after it.
+    pub fn answer_with<R: Into<Reply>>(
+        &self,
+        command: &str,
+        handler: impl Fn(&mut Data, &Value) -> R + Send + Sync + 'static,
+    ) {
+        let handler: Handler = Arc::new(move |data, request| handler(data, request).into());
+        let mut inner = self.shared.inner.lock().expect("lock");
+        inner.refusals.remove(command);
+        inner.handlers.insert(command.to_owned(), handler);
+    }
+
+    /// From now on `command` is refused with `code` and `message`.
+    pub fn refuse(&self, command: &str, code: &str, message: &str) {
+        let mut inner = self.shared.inner.lock().expect("lock");
+        inner
+            .refusals
+            .insert(command.to_owned(), (code.to_owned(), message.to_owned()));
+    }
+
+    /// Changes the service's data.
+    pub fn change(&self, change: impl FnOnce(&mut Data)) {
+        change(&mut self.shared.inner.lock().expect("lock").data);
+    }
+
+    /// Sends `frame` to the window, as the service does of its own accord (`later_changed`).
+    pub fn send(&self, frame: Value) {
         self.shared.write(&frame);
     }
 }
@@ -592,6 +804,18 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
     let bot_id = request["bot"].as_str().unwrap_or_default();
     let mut frames = Vec::new();
     let mut failure = None;
+    let command = request["type"].as_str().unwrap_or_default();
+    if let Some((code, why)) = inner.refusals.get(command).cloned() {
+        let reply = json!({"id": request["id"], "type": "response", "command": command,
+            "success": false, "error": why, "code": code});
+        return (reply.to_string(), frames);
+    }
+    if let Some(handler) = inner.handlers.get(command).cloned() {
+        let Reply { data, then } = handler(&mut inner.data, request);
+        let reply = json!({"id": request["id"], "type": "response", "command": command,
+            "success": true, "data": data});
+        return (reply.to_string(), then);
+    }
     let data = match request["type"].as_str().unwrap_or_default() {
         "hello" => json!({"protocol": 1}),
         "list_bots" => json!({"bots": inner.data.bots}),
@@ -634,18 +858,77 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             } else {
                 (Vec::new(), Vec::new())
             };
+            // The newest rows before `before` that `limit` (and the page the service gives) allow;
+            // the others are older.
+            let before = request["before"].as_i64().unwrap_or(i64::MAX);
+            let end = rows.partition_point(|r| r["seq"].as_i64().unwrap_or(0) < before);
+            let size = request["limit"]
+                .as_u64()
+                .map_or(usize::MAX, |l| l as usize)
+                .min(inner.data.page.unwrap_or(usize::MAX));
+            let start = end.saturating_sub(size);
             // The history is written straight from the transcript: a long one is not copied.
             let reply = format!(
-                r#"{{"id":{},"type":"response","command":"open_bot","success":true,"data":{{"bot":{bot},"conversation":{},"history":{},"more":false,"questions":{},"queue":{}}}}}"#,
+                r#"{{"id":{},"type":"response","command":"open_bot","success":true,"data":{{"bot":{bot},"conversation":{},"history":{},"more":{},"questions":{},"queue":{}}}}}"#,
                 request["id"],
                 json!(wanted.unwrap_or(&here)),
-                serde_json::to_string(rows).expect("rows are JSON"),
+                serde_json::to_string(&rows[start..end]).expect("rows are JSON"),
+                start > 0,
                 json!(questions),
                 json!(queue),
             );
             return (reply, frames);
         }
-        "new_conversation" => json!({"conversation": format!("{}-new", conversation_of(bot_id))}),
+        "new_conversation" => {
+            // It is listed, as the service lists it: with no title until the first reply.
+            let clock = inner.clock;
+            let id = format!("{}-new", conversation_of(bot_id));
+            let all = talks_of(&mut inner.data, bot_id, clock);
+            if !all.iter().any(|c| c["id"] == id) {
+                all.push(
+                    json!({"id": id, "bot": bot_id, "createdAt": clock, "touchedAt": clock,
+                    "title": "", "name": "", "pinned": false, "archived": false, "busy": false}),
+                );
+            }
+            frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
+            json!({"conversation": id})
+        }
+        "list_later" => {
+            let conversation = request["conversation"].as_str();
+            let later: Vec<Value> = inner
+                .data
+                .later
+                .iter()
+                .filter(|l| {
+                    l["bot"] == bot_id && conversation.is_none_or(|c| l["conversation"] == c)
+                })
+                .map(|l| {
+                    let mut kept = l.clone();
+                    if let Some(fields) = kept.as_object_mut() {
+                        fields.remove("bot");
+                    }
+                    kept
+                })
+                .collect();
+            json!({"later": later})
+        }
+        "cancel_later" => {
+            let found = inner
+                .data
+                .later
+                .iter()
+                .position(|l| l["bot"] == bot_id && l["id"] == request["later"]);
+            let Some(at) = found else {
+                let reply = json!({"id": request["id"], "type": "response", "command": command,
+                    "success": false, "error": "that later turn is not waiting",
+                    "code": "no_such_later"});
+                return (reply.to_string(), frames);
+            };
+            let gone = inner.data.later.remove(at);
+            frames.push(json!({"type": "later_changed", "bot": bot_id,
+                "conversation": gone["conversation"]}));
+            json!({})
+        }
         "prompt" => {
             // A turn that runs, or messages that wait, make the message wait too.
             let waits = running(&inner, bot_id)
@@ -673,6 +956,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             frames.push(record(&mut inner, bot_id, entry));
             json!({})
         }
+        "search" => search(&inner, request),
         "list_queue" => json!({"queue": inner.data.queue.get(bot_id).cloned().unwrap_or_default()}),
         "remove_queued" => {
             if let Some(queue) = inner.data.queue.get_mut(bot_id) {
@@ -833,7 +1117,33 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             items.extend(inner.data.more_attention.iter().cloned());
             json!({"items": items})
         }
-        _ => json!({}),
+        "list_changes" => sample_changes(),
+        "read_change" => sample_change(request["path"].as_str().unwrap_or_default()),
+        "undo_change" => {
+            // `k7` was written over after the edit: only a forced Undo goes through.
+            if request["change"] == "k7" && request["force"] != true {
+                let reply = json!({"id": request["id"], "type": "response", "command": command,
+                    "success": false, "error": "the file is no longer as the change left it",
+                    "code": "changed"});
+                return (reply.to_string(), frames);
+            }
+            frames.push(record(
+                &mut inner,
+                bot_id,
+                json!({"type": "undone", "undo": request["change"]}),
+            ));
+            json!({})
+        }
+        other => {
+            match crate::addons_fixture::answer(&mut inner.data, other, request, &mut frames) {
+                Some(Ok(data)) => data,
+                Some(Err(why)) => {
+                    failure = Some(why);
+                    json!({})
+                }
+                None => crate::settings_sample::answer(other).unwrap_or_else(|| json!({})),
+            }
+        }
     };
     let reply = match failure {
         Some(why) => json!({"id": request["id"], "type": "response", "command": request["type"],

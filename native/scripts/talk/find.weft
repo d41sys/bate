@@ -1,0 +1,25 @@
+# Find in the conversation: the bar over the log with the second of three hits shown and outlined,
+# then words that are nowhere; light, then dark. Run it with `--scale 1`.
+# `wait` is this window's own line: the script goes on when the service has answered everything.
+size 900 720
+settle
+key f cmd
+focus find-input
+type plum
+wait
+press find-older
+settle
+snapshot native-talk-find-hit-light
+type zz
+wait
+settle
+snapshot native-talk-find-none-light
+dark on
+settle
+snapshot native-talk-find-none-dark
+key Backspace
+key Backspace
+wait
+press find-older
+settle
+snapshot native-talk-find-hit-dark

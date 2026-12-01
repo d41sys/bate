@@ -1,0 +1,293 @@
+generic @0,0,1000,760
+ generic #sidebar @0,0,264,760 sc=0,0,0,0 end
+  generic @8,12,248,554
+   button #activity @8,12,248,30 lb="Activity" tab
+    image @16,19,16,16 deco
+    text @40,18,114.6,18 t="Activity"
+    generic @162.6,18,85.4,18
+     text @170.6,18,69.4,18 t="1 needs you"
+   generic @8,54,248,30
+    generic @16,60,47.66,18
+     heading @16,60,47.66,18 t="Projects"
+   generic @8,96,248,186
+    generic @8,96,248,124
+     generic @8,96,248,30
+      image @16,103,16,16 deco
+      text @40,102,208,18 t="Orchard"
+     generic @8,126,248,94
+      generic @8,126,248,30
+       generic @8,126,12,30
+       button #bot-b1 @20,126,236,30 lb="Maple" tab
+        generic @28,131,20,20
+         text @32.63,133.5,10.74,15 t="M"
+        text @56,132,192,18 t="Maple"
+      generic @8,158,248,30
+       generic @8,158,12,30
+       button #bot-b2 @20,158,236,30 lb="Quill" tab
+        generic @28,163,20,20
+         text @33.31,165.5,9.37,15 t="Q"
+        text @56,164,111.86,18 t="Quill"
+        text @175.86,165.5,56.14,15 t="Working…"
+        generic #pulse-b2 @240,169,8,8
+      generic @8,190,248,30
+       generic @8,190,12,30
+       button #bot-b3 @20,190,236,30 lb="Bram" tab
+        generic @28,195,20,20
+         text @33.92,197.5,8.16,15 t="B"
+        text @56,196,105.96,18 t="Bram"
+        generic @169.96,196,78.04,18
+         text @177.96,196,62.04,18 t="Needs you"
+    generic @8,222,248,60
+     generic @8,222,248,30
+      image @16,229,16,16 deco
+      text @40,228,208,18 t="Harbor"
+     generic @8,252,248,30
+      generic @8,252,248,30
+       generic @8,252,12,30
+       button #bot-b4 @20,252,236,30 lb="Moss" tab
+        generic @28,257,20,20
+         text @32.63,259.5,10.74,15 t="M"
+        text @56,258,124.74,18 t="Moss"
+        generic @188.74,258,59.26,18
+         text @196.74,258,43.26,18 t="Paused"
+   generic @8,294,248,30
+    generic @16,300,26.21,18
+     heading @16,300,26.21,18 t="Bots"
+   generic @8,336,248,62
+    button #bot-b5 @8,336,248,30 lb="Wren" tab
+     generic @16,341,20,20
+      text @20.04,343.5,11.93,15 t="W"
+     text @44,342,204,18 t="Wren"
+    button #bot-b6 @8,368,248,30 lb="Sedge" tab
+     generic @16,373,20,20
+      text @22.03,375.5,7.93,15 t="S"
+     text @44,374,204,18 t="Sedge"
+   generic @8,410,248,156
+    generic @8,410,248,18
+     generic @16,410,98.58,18
+      heading @16,410,82.86,18 t="Conversations"
+      text @106.86,410,7.72,18 t="4"
+    generic @8,440,248,126
+     button #talk-c-b1-pears @8,440,248,30 lb="Pruning the pear trees" tab
+      text @16,446,162.32,18 t="Pruning the pear trees"
+      text @186.32,446,61.68,18 t="3 days ago"
+     button #talk-c-b1-frost @8,472,248,30 lb="Frost on the apple blossoms" tab
+      text @16,478,167.86,18 t="Frost on the apple blossoms"
+      text @191.86,478,56.14,18 t="Working…"
+     button #talk-c-b1 @8,504,248,30 lb="Notes about the orchard" tab
+      text @16,510,176.36,18 t="Notes about the orchard"
+      text @200.36,510,47.64,18 t="12 h ago"
+     button #talk-c-b1-plums @8,536,248,30 lb="Plum jam, three ways" tab
+      text @16,542,170.39,18 t="Plum jam, three ways"
+      text @194.39,542,53.61,18 t="1 day ago"
+  generic @8,566,248,74
+  generic @8,640,248,108
+   generic @8,640,248,44
+    button #new-conversation @8,640,248,36 lb="New conversation" tab
+     image @64.62,650,16,16 deco
+     text @88.62,649,110.77,18 t="New conversation"
+   generic @8,686,248,62
+    button #addons @8,686,248,30 lb="Add-ons" tab
+     image @16,693,16,16 deco
+     text @40,692,208,18 t="Add-ons"
+    button #settings @8,718,248,30 lb="Settings" tab
+     image @16,725,16,16 deco
+     text @40,724,208,18 t="Settings"
+ generic @264,0,736,760
+  generic #sheet @264,8,728,744
+   generic @264,8,728,744
+    generic #header @264,8,728,52
+     generic @280,19,688,30
+      button #page-menu @280,19,140.92,30 lb="Add-ons Skills" tab
+       text @288,24,61.48,20 t="Add-ons"
+       text @357.48,24,35.44,20 t="Skills"
+       image @400.92,28,12,12 deco
+    generic #addons-page-body @264,60,728,692 sc=0,14,0,14 end
+     generic @288,46,680,682
+      generic @288,46,680,682
+       generic @288,46,680,24
+       generic @288,70,680,26
+        heading @288,74,561.37,18 t="Installed"
+        generic @861.37,70,106.63,26
+         button #skills-choose @861.37,70,106.63,26 lb="Choose folder…" tab
+          text @869.37,75,90.63,16 t="Choose folder…"
+       generic @288,96,680,8
+       generic @288,104,680,360
+        generic #skill-harvest-log @288,104,680,96
+         generic @304,112,648,50
+          generic @304,112,606,50
+           heading @304,112,606,18 t="harvest-log"
+           text @304,130,606,16 t="Keeps a dated log of each harvest."
+           text @304,146,606,16 t="By Orchard Society (not checked)"
+          generic @922,122,30,30
+           generic @922,122,30,30
+            button #skill-harvest-log-more @922,122,30,30 lb="More actions: harvest-log" tab tip="More actions"
+             image @929,129,16,16 deco
+         generic @304,174,648,18
+          button #addons:skills:open:harvest-log @304,174,648,18 lb="Open" tab
+           image @304,177,12,12 deco
+           generic @320,174,158.67,18
+            text @320,174,158.67,18 t="On for 0 of 1 bot that have it"
+        generic #skill-jam-recipes @288,204,680,80
+         generic @304,212,648,34
+          generic @304,212,606,34
+           heading @304,212,606,18 t="jam-recipes"
+           text @304,230,606,16 t="Three ways to cook each fruit, with the times."
+          generic @922,214,30,30
+           generic @922,214,30,30
+            button #skill-jam-recipes-more @922,214,30,30 lb="More actions: jam-recipes" tab tip="More actions"
+             image @929,221,16,16 deco
+         generic @304,258,648,18
+          button #addons:skills:open:jam-recipes @304,258,648,18 lb="Open" tab
+           image @304,261,12,12 deco
+           generic @320,258,156.68,18
+            text @320,258,156.68,18 t="On for 1 of 1 bot that have it"
+        generic #skill-pruning-guide @288,288,680,176
+         generic @304,296,648,50
+          generic @304,296,606,50
+           heading @304,296,606,18 t="pruning-guide"
+           text @304,314,606,16 t="Explains when and how to prune each kind of tree."
+           text @304,330,606,16 t="By Orchard Society (not checked)"
+          generic @922,306,30,30
+           generic @922,306,30,30
+            button #skill-pruning-guide-more @922,306,30,30 lb="More actions: pruning-guide" tab tip="More actions"
+             image @929,313,16,16 deco
+         generic @304,358,648,98
+          button #addons:skills:open:pruning-guide @304,358,648,18 lb="Fold" tab
+           image @304,361,12,12 deco
+           generic @320,358,166.2,18
+            text @320,358,166.2,18 t="On for 2 of 2 bots that have it"
+          generic @304,376,648,80
+           generic @304,384,648,30
+            switch #skill-pruning-guide-b1-on @304,388,72.8,18 lb="Maple" ck tab
+             generic @304,389,28,16
+              generic @318,391,12,12
+             text @340,388,36.8,18 t="Maple"
+            text @388.8,388,16.26,18 t="On"
+           generic @304,418,648,30
+            switch #skill-pruning-guide-b2-on @304,422,63.02,18 lb="Quill" ck tab
+             generic @304,423,28,16
+              generic @318,425,12,12
+             text @340,422,27.02,18 t="Quill"
+            text @379.02,422,16.26,18 t="On"
+       generic @288,464,680,24
+       generic @288,488,680,26
+        heading @288,492,544.17,18 t="Catalog"
+        generic @844.17,488,123.83,26
+         button #catalog-skills-load @844.17,488,123.83,26 lb="Reload the catalog" tab
+          text @852.17,493,107.83,16 t="Reload the catalog"
+       generic @288,514,680,8
+       generic @288,522,680,38
+        textbox #addons:catalog:skills:query @288,526,680,30 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
+       generic @288,560,680,8
+       generic @288,568,680,152
+        generic #catalog-skills-row-frost-watch @288,568,680,82
+         generic @304,576,648,66
+          generic @304,576,574.83,66
+           heading @304,576,574.83,18 t="frost-watch"
+           text @304,594,574.83,16 t="2.3 KiB"
+           text @304,610,574.83,16 t="Reads the frost forecast and says which trees to cover."
+           text @304,626,574.83,16 t="By Orchard Society (not checked)"
+          generic @890.83,596,61.17,26
+           button #catalog-skills-frost-watch @890.83,596,61.17,26 lb="Install…" tab
+            text @898.83,601,45.17,16 t="Install…"
+        generic #catalog-skills-row-graft-notes @288,654,680,66
+         generic @304,662,648,50
+          generic @304,662,574.83,50
+           heading @304,662,574.83,18 t="graft-notes"
+           text @304,680,574.83,16 t="5.2 KiB"
+           text @304,696,574.83,16 t="Keeps a note for each graft: the stock, the scion and the date."
+          generic @890.83,674,61.17,26
+           button #catalog-skills-graft-notes @890.83,674,61.17,26 lb="Install…" tab
+            text @898.83,679,45.17,16 t="Install…"
+       generic @288,720,680,8
+  generic @992,8,8,744
+ generic #sheet-scrim @0,0,1000,760 ovl
+  dialog #sheet-panel @140,40,720,680 lb="Install frost-watch"
+   generic #sheet-body @140,40,720,626 sc=0,0,0,0 end
+    generic @164,40,672,626
+     generic @164,40,672,24
+     heading #sheet-title @164,64,672,18 t="Install frost-watch"
+     generic @164,82,672,8
+     text @164,90,672,18 t="Reads the frost forecast and says which trees to cover."
+     generic @164,108,672,12
+     heading @164,120,672,18 t="Made by"
+     generic @164,138,672,8
+     text @164,146,672,36 t="Bate's list of skills, a file in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash, but is not a recommendation: Bate has not checked what the skill says."
+     generic @164,182,672,8
+     text @164,190,672,18 t="By Orchard Society (not checked)"
+     generic @164,208,672,12
+     heading @164,220,672,18 t="What it is"
+     generic @164,238,672,4
+     generic @164,242,672,36
+      generic @164,242,672,18
+       text @164,242,16,18 t="•"
+       text @180,242,656,18 t="3 files and folders, 2.3 KiB"
+      generic @164,260,672,18
+       text @164,260,16,18 t="•"
+       text @180,260,656,18 t="Instructions in SKILL.md, and the files they refer to."
+     generic @164,278,672,12
+     heading @164,290,672,18 t="What it may do"
+     generic @164,308,672,4
+     generic @164,312,672,36
+      generic @164,312,672,18
+       text @164,312,16,18 t="•"
+       text @180,312,656,18 t="It does nothing by itself: the bot reads it when a task fits, and may use the files in it."
+      generic @164,330,672,18
+       text @164,330,16,18 t="•"
+       text @180,330,656,18 t="Each command or file access the bot makes for it is asked about under that bot's permissions."
+     generic @164,348,672,12
+     group @164,360,672,294 lb="Install for"
+      heading @164,360,672,16 t="Install for"
+      generic @164,376,672,252
+       checkbox #sheet-who-b1 @164,384,672,36 lb="Maple" ck=false foc tab
+        generic @172,392.5,20,19
+         generic @176,395.5,13,13
+        generic @200,392,20,20
+         text @204.63,394.5,10.74,15 t="M"
+        generic @228,393,600,18
+         text @228,393,600,18 t="Maple"
+       checkbox #sheet-who-b2 @164,424,672,36 lb="Quill" ck=false tab
+        generic @172,432.5,20,19
+         generic @176,435.5,13,13
+        generic @200,432,20,20
+         text @205.31,434.5,9.37,15 t="Q"
+        generic @228,433,600,18
+         text @228,433,600,18 t="Quill"
+       checkbox #sheet-who-b3 @164,464,672,36 lb="Bram" ck=false tab
+        generic @172,472.5,20,19
+         generic @176,475.5,13,13
+        generic @200,472,20,20
+         text @205.92,474.5,8.16,15 t="B"
+        generic @228,473,600,18
+         text @228,473,600,18 t="Bram"
+       checkbox #sheet-who-b4 @164,504,672,36 lb="Moss" ck=false tab
+        generic @172,512.5,20,19
+         generic @176,515.5,13,13
+        generic @200,512,20,20
+         text @204.63,514.5,10.74,15 t="M"
+        generic @228,513,600,18
+         text @228,513,600,18 t="Moss"
+       checkbox #sheet-who-b5 @164,544,672,36 lb="Wren" ck=false tab
+        generic @172,552.5,20,19
+         generic @176,555.5,13,13
+        generic @200,552,20,20
+         text @204.04,554.5,11.93,15 t="W"
+        generic @228,553,600,18
+         text @228,553,600,18 t="Wren"
+       checkbox #sheet-who-b6 @164,584,672,36 lb="Sedge" ck=false tab
+        generic @172,592.5,20,19
+         generic @176,595.5,13,13
+        generic @200,592,20,20
+         text @206.03,594.5,7.93,15 t="S"
+        generic @228,593,600,18
+         text @228,593,600,18 t="Sedge"
+      generic @164,628,672,26
+       button #sheet-all @164,628,69.01,26 lb="Select all" tab
+        text @172,633,53.01,16 t="Select all"
+     generic @164,654,672,12
+   generic #sheet-actions @140,666,720,54
+    button #sheet-go @164,674,61.23,30 lb="Install" dis
+     text @176,680,37.23,18 t="Install" dis
+    button #sheet-cancel @233.23,674,66.58,30 lb="Cancel" tab
+     text @245.23,680,42.58,18 t="Cancel"

@@ -1,0 +1,69 @@
+# Add-ons, Connectors: the list, a row's menu, a row opened to each bot's line and tools, a sign-in that opens
+# the browser, the catalog, and the three sheets (new connector from the list, add to bots, remove).
+# Each picture in light, then dark. Run it with `--scale 1`.
+size 1000 760
+press addons
+wait
+settle
+snapshot native-addons-connectors-light
+dark on
+settle
+snapshot native-addons-connectors-dark
+dark off
+press connector-docs-more
+settle
+snapshot native-addons-connectors-menu-light
+dark on
+settle
+snapshot native-addons-connectors-menu-dark
+dark off
+key Escape
+settle
+press addons:connectors:open:docs
+press addons:connectors:open:docs:b1:tools
+press connector-docs-b2-signin
+wait
+expect-opened https://docs.example.net/sign-in
+settle
+snapshot native-addons-connectors-open-light
+dark on
+settle
+snapshot native-addons-connectors-open-dark
+dark off
+press catalog-connectors-load
+wait
+scroll addons-page-body 2000
+settle
+snapshot native-addons-connectors-catalog-light
+dark on
+settle
+snapshot native-addons-connectors-catalog-dark
+dark off
+press catalog-connectors-files
+settle
+settle
+snapshot native-addons-connectors-new-light
+dark on
+settle
+snapshot native-addons-connectors-new-dark
+dark off
+press sheet-cancel
+press connector-docs-more
+press connector-docs-menu:0
+settle
+settle
+snapshot native-addons-connectors-copy-light
+dark on
+settle
+snapshot native-addons-connectors-copy-dark
+dark off
+press sheet-cancel
+press connector-tracker-more
+press connector-tracker-menu:1
+settle
+settle
+snapshot native-addons-connectors-remove-light
+dark on
+settle
+snapshot native-addons-connectors-remove-dark
+dark off

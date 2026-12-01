@@ -1,0 +1,21 @@
+# The system's panels and links, as a script sees them: a panel is asked for with a tag of its own
+# and answered (or cancelled) here; a link is only kept. Run it with `--scale 1`.
+size 1000 760
+settle
+press attach
+expect-panel open attach
+panel-cancel
+press addons
+wait
+press page-menu
+press page-menu-list:1
+wait
+press skills-choose
+expect-panel open skills-folder
+panel-cancel
+press page-menu
+press page-menu-list:2
+wait
+press workplaces-choose
+expect-panel open workplaces-folder
+panel-cancel

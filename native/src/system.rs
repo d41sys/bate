@@ -1,9 +1,9 @@
 //! What the window asks of the Mac besides drawing: a voice that reads a reply aloud
-//! (`speech.ts`) and the system's panel that picks files to attach. Each is a trait, so that a
-//! test puts its own in place of the Mac's and no panel opens and no voice speaks.
+//! (`speech.ts`). It is a trait, so that a test puts its own in place of the Mac's and no voice
+//! speaks. The panels that pick files and the links that open are weft's (`Act::open_panel`,
+//! `Act::open_url`).
 
 use std::io::Write;
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -73,52 +73,8 @@ impl Voice for SystemVoice {
     }
 }
 
-/// Picks files.
-pub trait Picker {
-    /// Opens the panel; `done` runs, on any thread, with the files chosen (none when the person
-    /// cancelled).
-    fn pick(&self, done: Box<dyn FnOnce(Vec<PathBuf>) + Send>);
-}
-
-/// The system's open panel, through `osascript`'s `choose file`: weft has no open panel yet.
-pub struct OpenPanel;
-
-impl Picker for OpenPanel {
-    fn pick(&self, done: Box<dyn FnOnce(Vec<PathBuf>) + Send>) {
-        std::thread::spawn(move || {
-            let script = [
-                "tell application \"System Events\" to activate",
-                "set chosen to choose file with prompt \"Attach files\" with multiple selections allowed",
-                "set out to \"\"",
-                "repeat with f in chosen",
-                "set out to out & POSIX path of f & linefeed",
-                "end repeat",
-                "out",
-            ];
-            let mut command = Command::new("/usr/bin/osascript");
-            for line in script {
-                command.args(["-e", line]);
-            }
-            let chosen = command
-                .stderr(Stdio::null())
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .filter(|l| !l.is_empty())
-                        .map(PathBuf::from)
-                        .collect()
-                })
-                .unwrap_or_default();
-            done(chosen);
-        });
-    }
-}
-
-/// Neither speaks nor opens a panel: for a window nobody sits at (a picture, a script), which must
-/// not make a sound or put a panel up when something is pressed.
+/// Does not speak: for a window nobody sits at (a picture, a script), which must not make a sound
+/// when something is pressed.
 pub struct Quiet;
 
 impl Voice for Quiet {
@@ -128,12 +84,6 @@ impl Voice for Quiet {
     }
 
     fn stop(&self) {}
-}
-
-impl Picker for Quiet {
-    fn pick(&self, done: Box<dyn FnOnce(Vec<PathBuf>) + Send>) {
-        done(Vec::new());
-    }
 }
 
 /// What a reply says when it is read aloud: its words, as the page reads them (`readable`): no

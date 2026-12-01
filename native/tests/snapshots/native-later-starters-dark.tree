@@ -1,0 +1,150 @@
+generic @0,0,900,720
+ generic #sidebar @0,0,264,720 sc=0,0,0,10
+  generic @8,12,248,586
+   button #activity @8,12,248,30 lb="Activity" tab
+    image @16,19,16,16 deco
+    text @40,18,114.6,18 t="Activity"
+    generic @162.6,18,85.4,18
+     text @170.6,18,69.4,18 t="1 needs you"
+   generic @8,54,248,30
+    generic @16,60,47.66,18
+     heading @16,60,47.66,18 t="Projects"
+   generic @8,96,248,186
+    generic @8,96,248,124
+     generic @8,96,248,30
+      image @16,103,16,16 deco
+      text @40,102,208,18 t="Orchard"
+     generic @8,126,248,94
+      generic @8,126,248,30
+       generic @8,126,12,30
+       button #bot-b1 @20,126,236,30 lb="Maple" tab
+        generic @28,131,20,20
+         text @32.63,133.5,10.74,15 t="M"
+        text @56,132,192,18 t="Maple"
+      generic @8,158,248,30
+       generic @8,158,12,30
+       button #bot-b2 @20,158,236,30 lb="Quill" tab
+        generic @28,163,20,20
+         text @33.31,165.5,9.37,15 t="Q"
+        text @56,164,111.86,18 t="Quill"
+        text @175.86,165.5,56.14,15 t="Working…"
+        generic #pulse-b2 @240,169,8,8
+      generic @8,190,248,30
+       generic @8,190,12,30
+       button #bot-b3 @20,190,236,30 lb="Bram" tab
+        generic @28,195,20,20
+         text @33.92,197.5,8.16,15 t="B"
+        text @56,196,105.96,18 t="Bram"
+        generic @169.96,196,78.04,18
+         text @177.96,196,62.04,18 t="Needs you"
+    generic @8,222,248,60
+     generic @8,222,248,30
+      image @16,229,16,16 deco
+      text @40,228,208,18 t="Harbor"
+     generic @8,252,248,30
+      generic @8,252,248,30
+       generic @8,252,12,30
+       button #bot-b4 @20,252,236,30 lb="Moss" tab
+        generic @28,257,20,20
+         text @32.63,259.5,10.74,15 t="M"
+        text @56,258,124.74,18 t="Moss"
+        generic @188.74,258,59.26,18
+         text @196.74,258,43.26,18 t="Paused"
+   generic @8,294,248,30
+    generic @16,300,26.21,18
+     heading @16,300,26.21,18 t="Bots"
+   generic @8,336,248,62
+    button #bot-b5 @8,336,248,30 lb="Wren" tab
+     generic @16,341,20,20
+      text @20.04,343.5,11.93,15 t="W"
+     text @44,342,204,18 t="Wren"
+    button #bot-b6 @8,368,248,30 lb="Sedge" tab
+     generic @16,373,20,20
+      text @22.03,375.5,7.93,15 t="S"
+     text @44,374,204,18 t="Sedge"
+   generic @8,410,248,188
+    generic @8,410,248,18
+     generic @16,410,98.28,18
+      heading @16,410,82.86,18 t="Conversations"
+      text @106.86,410,7.42,18 t="5"
+    generic @8,440,248,158
+     button #talk-c-b1-pears @8,440,248,30 lb="Pruning the pear trees" tab
+      text @16,446,162.32,18 t="Pruning the pear trees"
+      text @186.32,446,61.68,18 t="3 days ago"
+     button #talk-c-b1-frost @8,472,248,30 lb="Frost on the apple blossoms" tab
+      text @16,478,167.86,18 t="Frost on the apple blossoms"
+      text @191.86,478,56.14,18 t="Working…"
+     button #talk-c-b1-new @8,504,248,30 lb="Untitled" tab
+      text @16,510,176.36,18 t="Untitled"
+      text @200.36,510,47.64,18 t="12 h ago"
+     button #talk-c-b1 @8,536,248,30 lb="Notes about the orchard" tab
+      text @16,542,176.36,18 t="Notes about the orchard"
+      text @200.36,542,47.64,18 t="12 h ago"
+     button #talk-c-b1-plums @8,568,248,30 lb="Plum jam, three ways" tab
+      text @16,574,170.39,18 t="Plum jam, three ways"
+      text @194.39,574,53.61,18 t="1 day ago"
+  generic @8,598,248,12
+  generic @8,610,248,108
+   generic @8,610,248,44
+    button #new-conversation @8,610,248,36 lb="New conversation" tab
+     image @64.62,620,16,16 deco
+     text @88.62,619,110.77,18 t="New conversation"
+   generic @8,656,248,62
+    button #addons @8,656,248,30 lb="Add-ons" tab
+     image @16,663,16,16 deco
+     text @40,662,208,18 t="Add-ons"
+    button #settings @8,688,248,30 lb="Settings" tab
+     image @16,695,16,16 deco
+     text @40,694,208,18 t="Settings"
+ generic @264,0,636,720
+  generic #sheet @264,8,628,704
+   generic #header @264,8,628,52
+    generic @288,19,493.82,30
+     generic @288,24,65.44,20
+      text @288,25,49.1,18 t="Orchard"
+      text @349.1,24,4.34,20 t="/"
+     button #page-menu @357.44,19,107.43,30 lb="Maple" tab
+      generic @365.44,24,20,20
+       text @370.07,26.5,10.74,15 t="M"
+      text @393.44,24,43.43,20 t="Maple"
+      image @444.86,28,12,12 deco
+    button #conversation-chip @789.82,21,78.18,26 lb="Conversation: Untitled. Choose another" tab
+     text @797.82,26,46.18,16 t="Untitled"
+     image @848,28,12,12 deco
+   generic #log @264,60,628,227
+    generic #greeting @264,219,628,68
+     generic @450.14,223,36,36
+      text @459.9,230,16.47,22 t="M"
+     text @502.14,219,227.72,44 t="Good evening."
+   generic #jump-box @264,287,628,0
+   generic #asks @264,287,628,0
+   generic @264,287,628,122
+    generic @264,287,628,8
+    generic @264,295,628,114
+     generic #box @288,295,580,114
+      textbox #composer @300,303,556,64 v="" ph="Message Maple" multi foc tab sc=0,0,0,0 end
+      generic @300,371,556,30
+       button #attach @300,371,30,30 lb="Attach files" tab tip="Attach files"
+        image @307,378,16,16 deco
+       generic @334,386,389.22,0
+       button #model-chip @727.22,371,94.78,30 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
+        text @735.22,378,62.78,16 t="model-one"
+        image @802,380,12,12 deco
+       button #send @826,371,30,30 lb="Send" dis tip="Send (Enter)"
+        image @833,378,16,16 deco dis
+   generic #starters-foot @264,409,628,303
+    generic @264,409,628,80
+     generic #starters @288,409,580,80
+      button #starter-plan-a-task @357.53,425,115.77,30 lb="Plan a task" tab
+       image @369.53,432,16,16 deco
+       text @389.53,431,71.77,18 t="Plan a task"
+      button #starter-explain-a-file @485.3,425,126.89,30 lb="Explain a file" tab
+       image @497.3,432,16,16 deco
+       text @517.3,431,82.89,18 t="Explain a file"
+      button #starter-review-my-changes @624.19,425,174.28,30 lb="Review my changes" tab
+       image @636.19,432,16,16 deco
+       text @656.19,431,130.28,18 t="Review my changes"
+      button #starter-write-a-first-draft @499.64,459,156.72,30 lb="Write a first draft" tab
+       image @511.64,466,16,16 deco
+       text @531.64,465,112.72,18 t="Write a first draft"
+  generic @892,8,8,704

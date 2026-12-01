@@ -6,127 +6,12 @@
 #![cfg(feature = "gui")]
 
 mod common;
+mod support;
 
 use common::{px, rule, words};
-use native::app::{App, COMPOSER, picture_now};
-use native::bridge::Bridge;
-use native::fixture::{Data, Fixture};
-use native::window::{runtime, settle};
-use native::zone::Zone;
-use serde_json::Value;
-use weft::Runtime;
+use native::app::COMPOSER;
+use support::*;
 use weft_gfx::Cmd;
-
-struct World {
-    rt: Runtime<App>,
-    _service: Fixture,
-}
-
-/// The window at the size of the page's own picture, with `b1` open.
-fn page_sized(size: (f32, f32)) -> World {
-    page_sized_with(size, "b1")
-}
-
-/// `page_sized`, with `bot` open.
-fn page_sized_with(size: (f32, f32), bot: &str) -> World {
-    let service = Fixture::start(Data::sample());
-    let bridge = Bridge::start(service.socket().to_path_buf());
-    let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), Some(bot));
-    let mut rt = runtime(app, size, 1.0, true);
-    settle(&mut rt, native::window::picture_ready);
-    rt.finish_rows();
-    World {
-        rt,
-        _service: service,
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Bounds {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-fn bounds_of(node: &Value) -> Bounds {
-    let b = &node["bounds"];
-    let f = |k: &str| b[k].as_f64().expect("a number") as f32;
-    Bounds {
-        x: f("x"),
-        y: f("y"),
-        w: f("w"),
-        h: f("h"),
-    }
-}
-
-fn find<'a>(node: &'a Value, is: &dyn Fn(&Value) -> bool) -> Option<&'a Value> {
-    if is(node) {
-        return Some(node);
-    }
-    node["children"]
-        .as_array()?
-        .iter()
-        .find_map(|c| find(c, is))
-}
-
-fn by_key(rt: &mut Runtime<App>, key: &str) -> Bounds {
-    let tree = rt.tree();
-    let node = find(&tree, &|n| n["key"] == key).unwrap_or_else(|| panic!("no element `{key}`"));
-    bounds_of(node)
-}
-
-fn by_text(rt: &mut Runtime<App>, text: &str) -> Bounds {
-    let tree = rt.tree();
-    let node = find(&tree, &|n| n["text"] == text).unwrap_or_else(|| panic!("no text `{text}`"));
-    bounds_of(node)
-}
-
-/// The text `text` inside the element with key `key`.
-fn by_text_under(rt: &mut Runtime<App>, key: &str, text: &str) -> Bounds {
-    let tree = rt.tree();
-    let within = find(&tree, &|n| n["key"] == key).unwrap_or_else(|| panic!("no element `{key}`"));
-    let node = find(within, &|n| n["text"] == text)
-        .unwrap_or_else(|| panic!("no text `{text}` in `{key}`"));
-    bounds_of(node)
-}
-
-/// The sizes of the glyphs drawn from the top left of `at`.
-fn font_sizes(rt: &mut Runtime<App>, at: Bounds) -> Vec<f32> {
-    let mut out = Vec::new();
-    for cmd in &rt.frame().cmds {
-        if let Cmd::Text { origin, layout, .. } = cmd
-            && (origin.x - at.x).abs() < 1.0
-            && (origin.y - at.y).abs() < 1.0
-            && let Some(glyph) = layout.glyphs.first()
-        {
-            out.push(glyph.size);
-        }
-    }
-    out
-}
-
-fn close(a: f32, b: f32, what: &str) {
-    assert!(
-        (a - b).abs() < 0.01,
-        "{what}: the window has {a}, the stylesheet {b}"
-    );
-}
-
-/// The size and the line height of the text `text`.
-fn text_matches(rt: &mut Runtime<App>, text: &str, font: f32, line: f32, what: &str) {
-    let at = by_text(rt, text);
-    check_text(rt, at, text, font, line, what);
-}
-
-fn check_text(rt: &mut Runtime<App>, at: Bounds, text: &str, font: f32, line: f32, what: &str) {
-    close(at.h, line, &format!("{what}: line height of `{text}`"));
-    let sizes = font_sizes(rt, at);
-    assert!(
-        !sizes.is_empty() && sizes.iter().all(|s| (s - font).abs() < 0.01),
-        "{what}: font size of `{text}` is {sizes:?}, the stylesheet {font}"
-    );
-}
 
 const PAGE: (f32, f32) = (1568.0, 917.0);
 
@@ -170,11 +55,14 @@ fn the_sidebar_has_the_width_the_padding_and_the_rows_of_the_stylesheet() {
     );
     close(
         heading.y,
-        // The Activity row is first, then the sidebar's gap, then the heading.
-        pad_y
+        // `.app`'s padding, the sidebar's, the Activity row, the sidebar's gap, then the heading:
+        // its line is the height of the round button beside it (`.round`'s width, a control's
+        // height), and `h2` is in the middle of it.
+        px(&words(&rule(".app", "padding"))[0])
+            + pad_y
             + px(&rule(".sidebar .row", "min-height"))
             + px(&rule(".sidebar", "gap"))
-            + px(&words(&rule(".sidebar h2", "margin"))[0]),
+            + (px(&rule("button.round", "width")) - px(&rule(".sidebar h2", "line-height"))) / 2.0,
         "the first heading's top",
     );
     let new = by_key(&mut w.rt, "new-conversation");
@@ -394,24 +282,13 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
     let head_line = px(&rule(".bubble :is(h1, h2)", "line-height"));
     let para = by_key(rt, "m14/b1");
     let item = by_key(rt, "m14/b3/i0");
-    let heading = by_key(rt, "m14/b2");
-    let origin = rt
-        .frame()
-        .cmds
-        .iter()
-        .find_map(|cmd| match cmd {
-            Cmd::Text { origin, .. }
-                if origin.y >= heading.y && origin.y < heading.y + heading.h =>
-            {
-                Some(origin.y)
-            }
-            _ => None,
-        })
-        .expect("the heading's text is drawn");
+    // The heading's box holds its line and, above it, the margin beyond the step between blocks
+    // (the stylesheet's margins collapse into the step; the engine's add to it).
+    let text = by_text(rt, "Changes");
     let line = Bounds {
-        y: origin,
+        y: text.y + (px(&head[0]) - step).max(0.0),
         h: head_line,
-        ..heading
+        ..text
     };
     close(
         between(para, line),

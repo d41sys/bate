@@ -12,6 +12,8 @@ pub trait Calendar {
     fn midnight(&self, ms: i64) -> i64;
     /// The calendar year that `ms` falls in.
     fn year(&self, ms: i64) -> i32;
+    /// The hour of the day, 0 to 23, whatever clock the locale writes.
+    fn hour(&self, ms: i64) -> u32;
     /// The time of day, short, as the locale writes it: "09:05" or "9:05 AM".
     fn clock(&self, ms: i64) -> String;
     /// The weekday, short: "Fri".
@@ -77,6 +79,10 @@ impl Calendar for Fixed {
 
     fn year(&self, ms: i64) -> i32 {
         civil_from_days(self.days(ms)).0 as i32
+    }
+
+    fn hour(&self, ms: i64) -> u32 {
+        ((ms + self.offset()).rem_euclid(DAY) / (60 * MINUTE)) as u32
     }
 
     fn clock(&self, ms: i64) -> String {
@@ -321,6 +327,15 @@ mod tests {
                 "Good evening."
             ]
         );
+    }
+
+    #[test]
+    fn the_hour_is_that_of_the_calendars_own_zone() {
+        let ms = Fixed(0).ms(2030, 1, 1, 0, 30);
+        assert_eq!(Fixed(0).hour(ms), 0);
+        assert_eq!(Fixed(60).hour(ms), 1);
+        assert_eq!(Fixed(-60).hour(ms), 23);
+        assert_eq!(Fixed(0).hour(Fixed(0).ms(2030, 1, 1, 23, 59)), 23);
     }
 
     #[test]

@@ -1,0 +1,15 @@
+# The Browser group of a bot whose browser the person has. Light, then dark. Run it with `--scale 1 --bot-settings`.
+size 900 760
+press bot-b4
+wait
+settle
+press page-menu
+press page-menu-list:1
+wait
+settle
+scroll bot-settings 1900
+settle
+snapshot native-bot-settings-browser-light
+dark on
+settle
+snapshot native-bot-settings-browser-dark

@@ -75,6 +75,16 @@ fn the_model_list_looks_as_it_did() {
 }
 
 #[test]
+fn the_menu_of_a_title_looks_as_it_did() {
+    run("menu", &[]);
+}
+
+#[test]
+fn a_tip_looks_as_it_did() {
+    run("tip", &[]);
+}
+
+#[test]
 fn the_conversation_list_looks_as_it_did() {
     run("conversations", &[]);
 }
@@ -103,12 +113,20 @@ fn every_script_in_the_folder_is_run_by_a_test() {
             "hover",
             "light",
             "markdown",
+            "menu",
             "model",
+            "model-effort",
             "queue",
             "secret",
+            "tip",
             "tray",
             "turns"
         ],
         "add a test for the script (or remove it)"
     );
+}
+
+#[test]
+fn the_thinking_efforts_select_looks_as_it_did() {
+    run("model-effort", &[]);
 }
