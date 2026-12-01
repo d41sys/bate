@@ -1,0 +1,10 @@
+# A file of a bot in the pane, opened from a link in its reply. Light, then dark. Run it with
+# `--projects --scale 1`.
+size 1280 760
+settle
+press m24/b1/link-0
+settle
+snapshot native-file-pane-light
+dark on
+settle
+snapshot native-file-pane-dark

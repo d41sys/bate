@@ -1,0 +1,15 @@
+# The pane in a window too narrow to have it beside the sheet: it floats over a scrim. Light, then
+# dark. Run it with `--projects --scale 1`.
+size 760 700
+press project-p1
+wait
+press page-menu
+press page-menu-list:2
+wait
+press surface-surface://orchard/trees
+wait
+settle
+snapshot native-surfaces-overlay-light
+dark on
+settle
+snapshot native-surfaces-overlay-dark

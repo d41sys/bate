@@ -1,6 +1,7 @@
 //! A page's title is a button, and its menu lists the pages: `PageMenu` of `main.tsx`, which is
-//! `RowMenu` given a `title` (`button.title`, `.menu.title` of `style.css`). A bot's pages here are
-//! its chat and its Settings; Add-ons has Connectors, Skills and Workplaces.
+//! `RowMenu` given a `title` (`button.title`, `.menu.title` of `style.css`). A bot's pages are
+//! Chat, Routines, Memory, Channels and Settings; a project's are Room, Bots, Surfaces, Memory and
+//! Settings; Add-ons has Connectors, Skills and Workplaces.
 
 use crate::addons::{self, Tab};
 use crate::app::{App, Popover, Screen};
@@ -62,6 +63,7 @@ pub fn title(k: &Tokens, name: &str, face: Option<V>, page: Option<&str>) -> V {
         text(name)
             .max_lines(1)
             .font_size(SIZE_HEAD)
+            .letter_spacing(SIZE_HEAD * TRACKING_HEAD)
             .line_height(LEADING_HEAD)
             .weight(WEIGHT_STRONG)
             .color(k.fg)
@@ -72,6 +74,7 @@ pub fn title(k: &Tokens, name: &str, face: Option<V>, page: Option<&str>) -> V {
             text(page)
                 .max_lines(1)
                 .font_size(SIZE_HEAD)
+                .letter_spacing(SIZE_HEAD * TRACKING_HEAD)
                 .line_height(LEADING_HEAD)
                 .color(k.fg_muted)
                 .shrink(1.0),
@@ -83,18 +86,39 @@ pub fn title(k: &Tokens, name: &str, face: Option<V>, page: Option<&str>) -> V {
 /// The menu of the pages of the screen shown, when it is open: the one shown is checked.
 pub fn menu(app: &App, cx: &Cx) -> Option<V> {
     let (label, items) = match app.screen {
-        Screen::Chat | Screen::BotSettings => {
+        s if s.of_bot() => {
             let name = app.bot()?.name.as_str();
-            let chat = app.screen == Screen::Chat;
+            let item = |name: &'static str, to: Screen| {
+                MenuItem::new(name)
+                    .checked(app.screen == to)
+                    .on_press(move |app: &mut App| app.go(to))
+            };
             (
                 format!("Pages of {name}"),
                 vec![
-                    MenuItem::new("Chat")
-                        .checked(chat)
-                        .on_press(|app: &mut App| app.go(Screen::Chat)),
-                    MenuItem::new("Settings")
-                        .checked(!chat)
-                        .on_press(|app: &mut App| app.go(Screen::BotSettings)),
+                    item("Chat", Screen::Chat),
+                    item("Routines", Screen::Routines),
+                    item("Memory", Screen::Memory),
+                    item("Channels", Screen::Channels),
+                    item("Settings", Screen::BotSettings),
+                ],
+            )
+        }
+        s if s.of_project() => {
+            let name = app.project()?.name.as_str();
+            let item = |name: &'static str, to: Screen| {
+                MenuItem::new(name)
+                    .checked(app.screen == to)
+                    .on_press(move |app: &mut App| app.go(to))
+            };
+            (
+                format!("Pages of {name}"),
+                vec![
+                    item("Room", Screen::Room),
+                    item("Bots", Screen::ProjectBots),
+                    item("Surfaces", Screen::Surfaces),
+                    item("Memory", Screen::ProjectMemory),
+                    item("Settings", Screen::ProjectSettings),
                 ],
             )
         }
@@ -109,7 +133,20 @@ pub fn menu(app: &App, cx: &Cx) -> Option<V> {
                 .collect();
             ("Pages of Add-ons".to_owned(), items)
         }
-        Screen::Activity | Screen::Settings => return None,
+        _ => return None,
     };
     Some(weft::menu(cx, LIST, TITLE, items, |app: &mut App| app.close_popover()).label(label))
+}
+
+/// `main > header` of a project's page: its name as the title (a button whose menu lists the
+/// pages) and, past the Room, the page's name.
+pub fn project_header(k: &Tokens, project: &crate::state::Project, page: Option<&str>) -> V {
+    header(true).child(
+        row()
+            .gap(SPACE_1)
+            .align(Align::Center)
+            .w(0.0)
+            .grow(1.0)
+            .child(title(k, &project.name, None, page)),
+    )
 }

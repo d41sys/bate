@@ -82,6 +82,17 @@ fn each_size_has_the_value_of_the_stylesheet() {
 }
 
 #[test]
+fn the_tracking_of_headings_is_the_stylesheets_in_em() {
+    let css = light();
+    let em: f32 = css["tracking-head"]
+        .strip_suffix("em")
+        .expect("--tracking-head is in em")
+        .parse()
+        .expect("a number");
+    assert_eq!(native::tokens::TRACKING_HEAD, em);
+}
+
+#[test]
 fn the_theme_is_made_of_the_tokens() {
     use native::tokens::{self, Tokens};
     use weft::Scheme;

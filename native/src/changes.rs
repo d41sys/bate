@@ -12,7 +12,7 @@ mod diff;
 
 use crate::app::App;
 use crate::chat::{self, Call};
-use crate::controls::{self, mono, words};
+use crate::controls::{self, Tip, mono, words};
 use crate::forms;
 use crate::icons::{Glyph, sign_icon};
 use crate::resource::Resource;
@@ -555,14 +555,10 @@ fn aside(app: &App, k: &Tokens, width: f32, overlay: bool) -> V {
         .pad_xy(0.0, SPACE_2)
         .gap(SPACE_2)
         .align(Align::Center)
-        .child(
-            title
-                .role(Role::Heading)
-                .tooltip(format!("Changes: {name}")),
-        )
+        .child(title.role(Role::Heading).tip(format!("Changes: {name}")))
         .child(
             controls::button(k, CLOSE.to_owned(), "Close", false)
-                .tooltip("Close (Esc)")
+                .tip("Close (Esc)")
                 .size(CONTROL_H, CONTROL_H)
                 .radius(RADIUS_PILL)
                 .center()
@@ -577,7 +573,12 @@ fn aside(app: &App, k: &Tokens, width: f32, overlay: bool) -> V {
         .w(width)
         .shrink(0.0)
         .fill(k.bg)
-        .radius(RADIUS_L)
+        // `.pane.overlay`: against the window's edge, its start corners round and its end ones square.
+        .radius_corners(if overlay {
+            [RADIUS_L, 0.0, 0.0, RADIUS_L]
+        } else {
+            [RADIUS_L; 4]
+        })
         .shadows(if overlay {
             shadow_2(k.scheme)
         } else {

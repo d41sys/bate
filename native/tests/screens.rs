@@ -50,9 +50,14 @@ fn a_bots_title_is_a_menu_of_its_pages_and_chat_goes_back() {
     assert_eq!(w.rt.state().popover, Some(native::app::Popover::Pages));
     // The page shown is checked.
     let chat = node_of(&mut w.rt, "page-menu-list:0").expect("Chat is in the menu");
-    let settings = node_of(&mut w.rt, "page-menu-list:1").expect("Settings is in the menu");
+    let settings = node_of(&mut w.rt, "page-menu-list:4").expect("Settings is in the menu");
     assert_eq!(chat["label"], "Chat");
     assert_eq!(settings["label"], "Settings");
+    // The pages between are the ones the page has: Routines, Memory, Channels.
+    for (at, name) in ["Routines", "Memory", "Channels"].iter().enumerate() {
+        let item = node_of(&mut w.rt, &format!("page-menu-list:{}", at + 1)).expect("an item");
+        assert_eq!(item["label"], *name);
+    }
     assert_eq!(chat["checked"], true, "{chat}");
     assert_ne!(settings["checked"], true, "{settings}");
     // Escape puts it away, and the page stays.
@@ -66,7 +71,7 @@ fn a_bots_title_is_a_menu_of_its_pages_and_chat_goes_back() {
     assert!(header_says(&mut w, "Maple") && header_says(&mut w, "Settings"));
     press(&mut w, "page-menu");
     assert_eq!(
-        node_of(&mut w.rt, "page-menu-list:1").expect("Settings")["checked"],
+        node_of(&mut w.rt, "page-menu-list:4").expect("Settings")["checked"],
         true
     );
     press(&mut w, "page-menu-list:0");

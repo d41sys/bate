@@ -28,6 +28,8 @@ pub struct Bridge {
     /// Set when its window is gone: no connecting again.
     stopped: Arc<AtomicBool>,
     lines: Arc<Lines>,
+    /// The socket it connects to: another window of the app connects to the same one.
+    socket: PathBuf,
 }
 
 /// The lines that came and are not yet taken, and who to tell when there are some.
@@ -86,6 +88,7 @@ impl Bridge {
         let inbox = lines.clone();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
+        let at = socket.clone();
         thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let Ok(stream) = UnixStream::connect(&socket) else {
@@ -124,7 +127,17 @@ impl Bridge {
                 thread::sleep(RETRY);
             }
         });
-        Bridge { to, stopped, lines }
+        Bridge {
+            to,
+            stopped,
+            lines,
+            socket: at,
+        }
+    }
+
+    /// The socket this bridge connects to.
+    pub fn socket(&self) -> &Path {
+        &self.socket
     }
 
     /// Ends the connection for good; a `recv` waiting returns an error once what came is taken.

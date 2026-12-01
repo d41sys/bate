@@ -1,0 +1,182 @@
+generic @0,0,900,760
+ generic #sidebar @0,0,264,760 sc=0,0,0,0 end
+  generic @8,12,248,554
+   button #activity @8,12,248,30 lb="Activity" tab
+    image @16,19,16,16 deco
+    text @40,18,114.6,18 t="Activity"
+    generic @162.6,18,85.4,18
+     text @170.6,18,69.4,18 t="1 needs you"
+   generic @8,54,248,30
+    generic @16,60,47.66,18
+     heading @16,60,47.66,18 t="Projects"
+    button #new-project @226,54,30,30 lb="New project" tab tip="New project"
+     image @233,61,16,16 deco
+   generic @8,96,248,186
+    generic @8,96,248,124
+     button #project-p1 @8,96,248,30 lb="Orchard" tab
+      image @16,103,16,16 deco
+      text @40,102,208,18 t="Orchard"
+     generic @8,126,248,94
+      generic #member-b1 @8,126,248,30
+       generic @8,126,12,30
+       generic #li-b1 @20,126,236,30
+        button #bot-b1 @20,126,236,30 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,131,20,20
+          text @32.63,133.5,10.74,15 t="M"
+         text @56,132,192,18 t="Maple"
+        generic @222,126,30,30
+         button #bot-more-b1 @222,126,30,30 lb="More actions: Maple" tab tip="More actions"
+          image @229,133,16,16 deco
+      generic #member-b2 @8,158,248,30
+       generic @8,158,12,30
+       generic #li-b2 @20,158,236,30
+        button #bot-b2 @20,158,236,30 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,163,20,20
+          text @33.31,165.5,9.37,15 t="Q"
+         text @56,164,111.86,18 t="Quill"
+         text @175.86,165.5,56.14,15 t="Working…"
+         generic #pulse-b2 @240,169,8,8
+        generic @222,158,30,30
+         button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
+          image @229,165,16,16 deco
+      generic #member-b3 @8,190,248,30
+       generic @8,190,12,30
+       generic #li-b3 @20,190,236,30
+        button #bot-b3 @20,190,236,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,195,20,20
+          text @33.92,197.5,8.16,15 t="B"
+         text @56,196,105.96,18 t="Bram"
+         generic @169.96,196,78.04,18
+          text @177.96,196,62.04,18 t="Needs you"
+        generic @222,190,30,30
+         button #bot-more-b3 @222,190,30,30 lb="More actions: Bram" tab tip="More actions"
+          image @229,197,16,16 deco
+    generic @8,222,248,60
+     button #project-p2 @8,222,248,30 lb="Harbor" tab
+      image @16,229,16,16 deco
+      text @40,228,208,18 t="Harbor"
+     generic @8,252,248,30
+      generic #member-b4 @8,252,248,30
+       generic @8,252,12,30
+       generic #li-b4 @20,252,236,30
+        button #bot-b4 @20,252,236,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,257,20,20
+          text @32.63,259.5,10.74,15 t="M"
+         text @56,258,124.74,18 t="Moss"
+         generic @188.74,258,59.26,18
+          text @196.74,258,43.26,18 t="Paused"
+        generic @222,252,30,30
+         button #bot-more-b4 @222,252,30,30 lb="More actions: Moss" tab tip="More actions"
+          image @229,259,16,16 deco
+   generic @8,294,248,30
+    generic @16,300,26.21,18
+     heading @16,300,26.21,18 t="Bots"
+    button #new-bot @226,294,30,30 lb="New bot" tab tip="New bot (⌘N)"
+     image @233,301,16,16 deco
+   generic @8,336,248,62
+    generic #li-b5 @8,336,248,30
+     button #bot-b5 @8,336,248,30 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
+      generic @16,341,20,20
+       text @20.04,343.5,11.93,15 t="W"
+      text @44,342,204,18 t="Wren"
+     generic @222,336,30,30
+      button #bot-more-b5 @222,336,30,30 lb="More actions: Wren" tab tip="More actions"
+       image @229,343,16,16 deco
+    generic #li-b6 @8,368,248,30
+     button #bot-b6 @8,368,248,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
+      generic @16,373,20,20
+       text @22.03,375.5,7.93,15 t="S"
+      text @44,374,204,18 t="Sedge"
+     generic @222,368,30,30
+      button #bot-more-b6 @222,368,30,30 lb="More actions: Sedge" tab tip="More actions"
+       image @229,375,16,16 deco
+   generic @8,410,248,156
+    generic @8,410,248,18
+     generic @16,410,98.58,18
+      heading @16,410,82.86,18 t="Conversations"
+      text @106.86,410,7.72,18 t="4"
+    generic @8,440,248,126
+     button #talk-c-b1-pears @8,440,248,30 lb="Pruning the pear trees" tab
+      text @16,446,162.32,18 t="Pruning the pear trees"
+      text @186.32,446,61.68,18 t="3 days ago"
+     button #talk-c-b1-frost @8,472,248,30 lb="Frost on the apple blossoms" tab
+      text @16,478,167.86,18 t="Frost on the apple blossoms"
+      text @191.86,478,56.14,18 t="Working…"
+     button #talk-c-b1 @8,504,248,30 lb="Notes about the orchard" tab
+      text @16,510,176.36,18 t="Notes about the orchard"
+      text @200.36,510,47.64,18 t="12 h ago"
+     button #talk-c-b1-plums @8,536,248,30 lb="Plum jam, three ways" tab
+      text @16,542,170.39,18 t="Plum jam, three ways"
+      text @194.39,542,53.61,18 t="1 day ago"
+  generic @8,566,248,74
+  generic @8,640,248,108
+   generic @8,640,248,44
+    button #new-conversation @8,640,248,36 lb="New conversation" tab
+     image @64.62,650,16,16 deco
+     text @88.62,649,110.77,18 t="New conversation"
+   generic @8,686,248,62
+    button #addons @8,686,248,30 lb="Add-ons" tab
+     image @16,693,16,16 deco
+     text @40,692,208,18 t="Add-ons"
+    button #settings @8,718,248,30 lb="Settings" tab
+     image @16,725,16,16 deco
+     text @40,724,208,18 t="Settings"
+ generic @264,0,636,760
+  generic #sheet @264,8,628,744
+   generic #header @264,8,628,52
+    generic @280,19,588,30
+     generic @280,19,77.44,30
+      button #crumb @280,19,65.1,30 lb="Orchard" tab
+       text @288,25,49.1,18 t="Orchard"
+      text @345.1,24,12.34,20 t="/"
+     button #page-menu @357.44,19,177.16,30 lb="Maple Channels" tab
+      generic @365.44,24,20,20
+       text @370.07,26.5,10.74,15 t="M"
+      text @393.44,24,42.68,20 t="Maple"
+      text @444.11,24,62.48,20 t="Channels"
+      image @514.6,28,12,12 deco
+   generic #channels-page @264,60,628,692 sc=0,0,0,0 end
+    generic @288,60,580,462
+     generic @288,60,580,462
+      generic @288,60,580,24
+      heading @288,84,580,18 t="Channels"
+      generic @288,102,580,8
+      text @288,110,580,36 t="Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here."
+      generic @288,146,580,12
+      generic @288,158,580,74
+       text @288,158,580,18 t="Telegram bot token"
+       password #channels:b1:token-telegram @288,180,580,30 lb="Telegram bot token" mask len=0 ph="saved" tab sc=0,0,0,0 end
+       text @288,214,580,18 t="A saved token is never shown again; enter a new one to change it."
+      generic @288,232,580,12
+      generic @288,244,580,30
+       button #channels-telegram-save @288,244,53.79,30 lb="Save" dis
+        text @300,250,29.79,18 t="Save" dis
+       button #channels-telegram-remove @349.79,244,73.3,30 lb="Remove the Telegram token" tab
+        text @361.79,250,49.3,18 t="Remove"
+      generic @288,274,580,8
+      text @288,282,580,18 t="Send this code to the bot in Telegram (5:00 left):"
+      generic @288,300,580,8
+      generic @288,308,580,58
+       generic @288,316,526.09,42
+        text @304,328,494.09,18 t="482913"
+       button #copy-channels-telegram-code @822.09,324,45.91,26 lb="Copy" tab
+        text @830.09,329,29.91,16 t="Copy"
+      generic @288,366,580,8
+      generic @288,374,580,42
+       generic #channels-telegram-chat-1001 @288,374,580,42
+        generic @304,382,548,26
+         generic @304,386,474.07,18
+          heading @304,386,474.07,18 t="Sam's phone"
+         generic @790.07,382,61.93,26
+          button #channels-telegram-chat-1001-remove @790.07,382,61.93,26 lb="Remove Sam's phone" tab
+           text @798.07,387,45.93,16 t="Remove"
+      generic @288,416,580,12
+      generic @288,428,580,52
+       text @288,428,580,18 t="Discord bot token"
+       password #channels:b1:token-discord @288,450,580,30 lb="Discord bot token" mask len=0 ph="" tab sc=0,0,0,0 end
+      generic @288,480,580,12
+      generic @288,492,580,30
+       button #channels-discord-save @288,492,53.79,30 lb="Save" dis
+        text @300,498,29.79,18 t="Save" dis
+      generic @288,522,580,0
+  generic @892,8,8,744

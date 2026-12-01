@@ -5,7 +5,7 @@
 //! the room is short, closes it on Escape and on a press outside, and moves the focus into it.
 
 use crate::app::{App, MODEL_SEARCH, Popover, RENAME};
-use crate::controls::{self, words};
+use crate::controls::{self, Tip, words};
 use crate::conversations::{self, Conversation};
 use crate::forms;
 use crate::icons::{Glyph, sign};
@@ -103,7 +103,7 @@ pub fn model_chip(app: &App, k: &Tokens) -> V {
         CONTROL_H,
         None,
     )
-    .tooltip(tip)
+    .tip(tip)
 }
 
 /// The list or menu that is open, as an overlay against what opened it. Where it is written does
@@ -330,9 +330,10 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
         }))
         .child(
             foot_row(k, "foot-changes", "Show changes", false, |app| {
+                crate::pane::close(app);
                 crate::changes::show(app)
             })
-            .tooltip("What the bot changed in its folder, as a diff to comment on"),
+            .tip("What the bot changed in its folder, as a diff to comment on"),
         );
     if app
         .bot()
@@ -346,7 +347,7 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
                 !app.free(),
                 |app| app.compact(),
             )
-            .tooltip("Have the bot go on from a summary of the older messages, to make room in what it can hold; the chat here stays whole"),
+            .tip("Have the bot go on from a summary of the older messages, to make room in what it can hold; the chat here stays whole"),
         );
     }
     list.child(foot)

@@ -227,7 +227,7 @@ fn the_arrow_keys_move_through_a_menu_and_enter_picks() {
     assert!(key(&mut w, "ArrowDown"));
     assert_eq!(focused(&mut w), "page-menu-list:1");
     assert!(key(&mut w, "Enter"));
-    assert_eq!(w.rt.state().screen, Screen::BotSettings);
+    assert_eq!(w.rt.state().screen, Screen::Routines);
     assert!(!has_key(&mut w.rt, "page-menu-list"), "the menu closed");
 }
 
@@ -263,7 +263,7 @@ fn the_title_says_the_page_when_it_is_not_the_first_and_has_a_chevron() {
 fn the_controls_of_the_message_box_have_the_tips_of_the_page() {
     let mut w = opened("b1");
     assert_eq!(tip(&mut w, "attach").as_deref(), Some("Attach files"));
-    // Nothing to send: the button is dimmed and has no tip, as a disabled one has none in weft.
+    // Nothing to send: the button is dimmed (its tip is in the test of the tips of dimmed buttons).
     press(&mut w, "model-chip");
     assert!(key(&mut w, "Escape"));
     assert_eq!(
@@ -276,6 +276,85 @@ fn the_controls_of_the_message_box_have_the_tips_of_the_page() {
     });
     w.rt.finish_rows();
     assert_eq!(tip(&mut w, "send").as_deref(), Some("Send (Enter)"));
+}
+
+#[test]
+fn a_tip_is_as_wide_as_the_page_lets_it_be_and_wraps_and_a_dimmed_button_has_one() {
+    let mut w = opened("b1");
+    // Nothing to send: Send is dimmed, and its tip shows all the same.
+    assert!(node_of(&mut w.rt, "send").is_some_and(|n| n["disabled"] == true));
+    assert_eq!(hover(&mut w, "send").as_deref(), Some("Send (Enter)"));
+    // A long tip wraps within the page's `--tip-w`, in more than one line.
+    let at = by_key(&mut w.rt, "model-chip");
+    w.rt.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0);
+    w.rt.advance(0.8);
+    let tip = node_of(&mut w.rt, "weft-tooltip").expect("the tip shows");
+    let bounds = bounds_of(&tip);
+    assert!(
+        bounds.w <= native::tokens::TIP_W + 0.5,
+        "the tip is {} wide, at most {}",
+        bounds.w,
+        native::tokens::TIP_W
+    );
+    let lines = find_texts_each(&tip);
+    assert!(
+        lines.len() > 1 || bounds.h > 2.0 * native::tokens::LEADING,
+        "the long tip wraps: {lines:?} in {bounds:?}"
+    );
+}
+
+/// The sizes of the text drawn inside the element `key`.
+fn sizes_in(w: &mut World, key: &str) -> Vec<f32> {
+    let at = by_key(&mut w.rt, key);
+    w.rt.frame()
+        .cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            weft_gfx::Cmd::Text { origin, layout, .. }
+                if origin.x >= at.x - 0.5
+                    && origin.x <= at.x + at.w
+                    && origin.y >= at.y - 0.5
+                    && origin.y <= at.y + at.h =>
+            {
+                layout.glyphs.first().map(|g| g.size)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_select_and_its_list_have_the_words_at_the_pages_size() {
+    let mut w = opened("b1");
+    press(&mut w, "model-chip");
+    let ui = native::tokens::SIZE_UI;
+    let sizes = sizes_in(&mut w, "effort");
+    assert!(!sizes.is_empty(), "the select shows its words");
+    assert!(sizes.iter().all(|s| (s - ui).abs() < 0.01), "{sizes:?}");
+    // The select is a control high, in the field's fill, with the words from the start.
+    let at = by_key(&mut w.rt, "effort");
+    assert!((at.h - native::tokens::CONTROL_H).abs() < 0.01, "{at:?}");
+    press(&mut w, "effort");
+    for at in 0..3 {
+        let sizes = sizes_in(&mut w, &format!("effort:list:{at}"));
+        assert!(!sizes.is_empty(), "option {at} is drawn");
+        assert!(sizes.iter().all(|s| (s - ui).abs() < 0.01), "{sizes:?}");
+    }
+}
+
+/// The text nodes under `node`, one by one.
+fn find_texts_each(node: &Value) -> Vec<String> {
+    let mut said = Vec::new();
+    fn walk(node: &Value, said: &mut Vec<String>) {
+        if let Some(t) = node["text"].as_str() {
+            said.push(t.to_owned());
+        }
+        for child in node["children"].as_array().into_iter().flatten() {
+            walk(child, said);
+        }
+    }
+    walk(node, &mut said);
+    said
 }
 
 #[test]

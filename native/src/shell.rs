@@ -1,0 +1,243 @@
+//! What the window asks of the machine it runs on, apart from drawing: notifications and the Dock's
+//! badge (`notify`), the shortcut that opens Quick Ask (`quick_ask`), and Dictation. Each is a
+//! trait with an inert default and the system's own in `window::main`, so that a picture or a test
+//! never speaks to the real machine, and a test puts a recording one in its place.
+
+use crate::app::App;
+use crate::controls::{self, words};
+use crate::first_run;
+use crate::notify::{self, Notifier, Quiet};
+use crate::quick_ask::Hold;
+use crate::resource::Resource;
+use crate::tokens::*;
+use serde::Deserialize;
+use serde_json::json;
+use weft::{Align, El, Role, row, text};
+
+type V = El<App>;
+
+/// The key of the Dictate button.
+pub const DICTATE: &str = "dictate";
+/// What the service says of macOS refusing it the Keychain (`get_keychain`), kept for the chat.
+const KEYCHAIN: &str = "shell:keychain";
+/// The key of "Ask again".
+const ASK_KEYCHAIN: &str = "shell:keychain:ask";
+
+/// What the person's Dictation does for the box: the system's own (the page's `Dictate` button
+/// asks the system to start it, as the Edit menu's item does).
+pub trait Dictation {
+    /// Starts Dictation, for the box that has the focus. `Err` is the words to show when it cannot.
+    fn start(&self) -> Result<(), String>;
+}
+
+/// Does nothing, and says it could not: a window nobody sits at.
+pub struct NoDictation;
+
+impl Dictation for NoDictation {
+    fn start(&self) -> Result<(), String> {
+        Err(UNAVAILABLE.to_owned())
+    }
+}
+
+/// What the window says when Dictation cannot start.
+pub const UNAVAILABLE: &str =
+    "Dictation is not available here: turn it on in System Settings, Keyboard";
+
+/// Counts the starts it is asked for, and fails as the system does when it is off. Clones share
+/// what they count.
+#[derive(Clone, Default)]
+pub struct RecordedDictation {
+    started: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    off: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RecordedDictation {
+    /// How many times Dictation was started.
+    pub fn started(&self) -> usize {
+        self.started.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Dictation is turned off in System Settings.
+    pub fn turn_off(&self) {
+        self.off.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Dictation for RecordedDictation {
+    fn start(&self) -> Result<(), String> {
+        if self.off.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(UNAVAILABLE.to_owned());
+        }
+        self.started
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// The Mac's Dictation: the action the Edit menu's "Start Dictation…" sends along the responder
+/// chain, to whichever view has the focus. No view answers it when Dictation is off.
+#[cfg(target_os = "macos")]
+pub struct SystemDictation;
+
+#[cfg(target_os = "macos")]
+impl Dictation for SystemDictation {
+    fn start(&self) -> Result<(), String> {
+        use objc2::{MainThreadMarker, sel};
+        use objc2_app_kit::NSApplication;
+        let main = MainThreadMarker::new().ok_or_else(|| UNAVAILABLE.to_owned())?;
+        let app = NSApplication::sharedApplication(main);
+        // SAFETY: the selector is a plain action with a sender; no view that does not know it is
+        // called with it.
+        let answered = unsafe { app.sendAction_to_from(sel!(startDictation:), None, None) };
+        if answered {
+            Ok(())
+        } else {
+            Err(UNAVAILABLE.to_owned())
+        }
+    }
+}
+
+/// What the window keeps of its machine.
+pub struct Shell {
+    pub notifier: Box<dyn Notifier>,
+    pub notices: notify::Page,
+    pub quick: Hold,
+    pub dictation: Box<dyn Dictation>,
+    pub first_run: first_run::Page,
+    /// The window follows the machine: the service is asked what it needs for it (see [`start`]).
+    pub active: bool,
+    /// Why Dictation did not start, said over the box until it is asked for again.
+    pub dictation_error: Option<String>,
+}
+
+impl Default for Shell {
+    fn default() -> Shell {
+        Shell {
+            notifier: Box::new(Quiet),
+            notices: notify::Page::default(),
+            quick: Hold::default(),
+            dictation: Box::new(NoDictation),
+            first_run: first_run::Page::default(),
+            active: false,
+            dictation_error: None,
+        }
+    }
+}
+
+/// The window is the one the person sits at: it asks the service for what the machine side needs
+/// (the shortcut, whether a model can be reached, what is waiting for the person), and a click on a
+/// notification reaches it through its `Proxy`. Not for a window nobody sits at, which asks for
+/// none of it, nor for a panel.
+pub fn start(app: &mut App) {
+    app.shell.active = true;
+    crate::quick_ask::start(app);
+    first_run::start(app);
+    app.watch(Resource::new(
+        KEYCHAIN,
+        "get_keychain",
+        json!({}),
+        &["keychain_changed"],
+    ));
+    let Some(proxy) = app.proxy().cloned() else {
+        return;
+    };
+    app.shell.notifier.listen(std::sync::Arc::new(move |click| {
+        proxy.send(move |app: &mut App, act| notify::clicked(app, act, click));
+    }));
+}
+
+/// The system's own notifications, Dock badge, shortcut and Dictation, and where the person's
+/// things are kept (`home`), for the window that is the program's.
+pub fn install_system(app: &mut App, home: std::path::PathBuf) {
+    #[cfg(target_os = "macos")]
+    {
+        app.shell.notifier = Box::new(notify::Dock);
+        app.shell.dictation = Box::new(SystemDictation);
+        app.shell
+            .quick
+            .set_keys(Box::new(crate::quick_ask::SystemKeys));
+    }
+    app.shell.quick.keep_in(home.clone());
+    app.shell.first_run.keep_in(home);
+}
+
+/// A line from the service, before the state takes it in.
+pub fn observe(app: &mut App, line: &str) {
+    if app.shell.active && app.panel.is_none() {
+        notify::observe(app, line);
+        first_run::observe(app, line);
+    }
+}
+
+/// After the lines that came: what the machine side follows.
+pub fn after_lines(app: &mut App) {
+    if app.panel.is_some() {
+        crate::quick_ask::after_lines(app);
+    } else if app.shell.active {
+        notify::after_lines(app);
+        crate::quick_ask::after_lines(app);
+        first_run::after_lines(app);
+    }
+}
+
+/// The Dictate button: the box has the focus, and the system's Dictation starts for it. When it
+/// cannot, the words say where to turn it on.
+pub fn dictate(app: &mut App) {
+    app.shell.dictation_error = app.shell.dictation.start().err();
+}
+
+/// `.error` over the box: why Dictation did not start.
+pub fn dictation_error(app: &App, k: &Tokens) -> Option<V> {
+    let why = app.shell.dictation_error.as_deref()?;
+    Some(
+        words(why, SIZE_UI, LEADING, k.danger)
+            .key("dictation-error")
+            .role(Role::Text)
+            .pad_xy(0.0, SPACE_1),
+    )
+}
+
+/// What the service says of the Keychain.
+#[derive(Deserialize)]
+struct Keychain {
+    refused: bool,
+}
+
+/// `KeychainNotice`: one quiet line over the box, only while macOS has refused the service its
+/// secrets: the service asks again when told to, not by itself.
+pub fn keychain_notice(app: &App, k: &Tokens) -> Option<V> {
+    if !app.state.pages.value::<Keychain>(KEYCHAIN)?.refused {
+        return None;
+    }
+    Some(
+        row()
+            .key("keychain-notice")
+            .role(Role::Text)
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .pad_xy(0.0, SPACE_1)
+            .child(words(
+                "Bate asks macOS again only when you say so.",
+                SIZE_UI,
+                LEADING,
+                k.fg_muted,
+            ))
+            .child(
+                controls::button(k, "keychain-ask".to_owned(), "Ask again", false)
+                    .h(CONTROL_H_SMALL)
+                    .pad_xy(SPACE_2, 0.0)
+                    .fill(k.bg_soft_2)
+                    .hover_fill(k.bg_soft_3)
+                    .on_press(|app: &mut App| {
+                        app.run(ASK_KEYCHAIN, "ask_keychain", json!({}), &[KEYCHAIN]);
+                    })
+                    .child(
+                        text("Ask again")
+                            .font_size(SIZE_SMALL)
+                            .line_height(LEADING_SMALL)
+                            .weight(500)
+                            .color(k.fg),
+                    ),
+            ),
+    )
+}

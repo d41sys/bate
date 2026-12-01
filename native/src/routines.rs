@@ -1,0 +1,1839 @@
+//! A bot's Routines (`Routines.tsx`, `routines.ts`): the list with its switch, badge, Test and
+//! `⋯` menu, the past runs of each, the later turns under it, and the dialog that makes or edits
+//! one.
+//!
+//! What the service says is a watched resource under `routines:<bot>:` (the list, the later turns,
+//! the bot's connectors and permissions for the dialog, the runs of each routine whose Past runs
+//! is open), so leaving the screen forgets it all. The outcome of a change is `pages.saves` under
+//! `ACT` (Test, Delete, Sign in, Cancel) or `SAVE` (the switch); the dialog's save has its own key,
+//! so that its refusal shows in the dialog.
+
+use crate::addons::{self, Flow};
+use crate::app::App;
+use crate::bot_settings_rows::{Ctx, code_span, sheet, sheet_heading, sheet_title};
+use crate::bot_settings_usage::token_count;
+use crate::connectors::{self, Connector};
+use crate::controls::{self, words};
+use crate::forms::{self, Kind};
+use crate::icons::{Glyph, sign};
+use crate::later::Later;
+use crate::resource::Resource;
+use crate::state::Bot;
+use crate::times::{self, Calendar, Schedule};
+use crate::tokens::*;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use weft::{Align, Color, Cx, El, Justify, MenuItem, Role, TextAlign, col, el, rich, row};
+use weft::{span, wrap_row};
+
+type V = El<App>;
+
+/// The unit of each frequency in the dialog's select: the value the service takes, and its words.
+const FREQUENCIES: [(&str, &str); 6] = [
+    ("minutes", "minutes"),
+    ("hourly", "hours"),
+    ("daily", "days"),
+    ("weekly", "weeks"),
+    ("monthly", "months"),
+    ("yearly", "years"),
+];
+
+/// How a turn of another bot must end for the routine to start, as the select says it.
+const OUTCOMES: [(&str, &str); 3] = [
+    ("done", "finishes"),
+    ("failed", "fails"),
+    ("any", "ends either way"),
+];
+
+/// The word beside a switch ("On", "Off") has this width at least, so the buttons before it stay in
+/// line from row to row (`3ch`, in the page's 13 px digits).
+const SWITCH_WORD_W: f32 = 3.0 * 7.0;
+
+// ---- What the screen keeps ----
+
+/// The routine being made or edited, with what its dialog shows besides the text fields (those
+/// are in `app.forms`, under `routines:dialog:`).
+#[derive(Debug, Clone)]
+pub struct Dialog {
+    /// The routine as the service said it, for an edit: what the dialog does not own is sent back.
+    edit: Option<Value>,
+    scheduled: bool,
+    after: bool,
+    watching: bool,
+    webhook: bool,
+    chat: bool,
+    frequency: String,
+    after_bot: String,
+    after_outcome: String,
+    connector: String,
+    /// Why the last try was not sent: the person's own mistake, said before the service is asked.
+    error: String,
+    /// The save is on its way: the dialog closes when it went.
+    saving: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Page {
+    pub ask: Option<Dialog>,
+}
+
+fn key(bot: &str, name: &str) -> String {
+    format!("routines:{bot}:{name}")
+}
+
+fn field_key(name: &str) -> String {
+    format!("routines:dialog:{name}")
+}
+
+fn list_key(bot: &str) -> String {
+    key(bot, "list")
+}
+
+/// The outcome of Test, Delete, Sign in and Cancel.
+fn act_key(bot: &str) -> String {
+    key(bot, "act")
+}
+
+/// The outcome of the switch.
+fn save_key(bot: &str) -> String {
+    key(bot, "save")
+}
+
+/// The outcome of the dialog's save.
+fn dialog_key(bot: &str) -> String {
+    key(bot, "dialog")
+}
+
+fn runs_open(bot: &str, id: &str) -> String {
+    key(bot, &format!("runs-open:{id}"))
+}
+
+fn runs_prefix(bot: &str, id: &str) -> String {
+    key(bot, &format!("runs:{id}:"))
+}
+
+fn open_bot(app: &App) -> Option<String> {
+    app.state.open.as_ref().map(|o| o.bot.clone())
+}
+
+/// The screen is shown: the routines and the later turns of the bot are asked for and kept.
+pub fn enter(app: &mut App) -> Vec<String> {
+    app.routines = Page::default();
+    let Some(bot) = open_bot(app) else {
+        return Vec::new();
+    };
+    app.watch(Resource::new(
+        list_key(&bot),
+        "list_routines",
+        json!({"bot": bot}),
+        &["routines_changed"],
+    ));
+    app.watch(Resource::new(
+        key(&bot, "later"),
+        "list_later",
+        json!({"bot": bot}),
+        &["later_changed"],
+    ));
+    Vec::new()
+}
+
+/// What the screen does when the service has said something: a dialog whose save went closes.
+/// Called as the window takes in what the service said.
+pub fn sync(app: &mut App) {
+    let Some(bot) = open_bot(app) else {
+        return;
+    };
+    let Some(d) = &mut app.routines.ask else {
+        return;
+    };
+    if !d.saving {
+        return;
+    }
+    let saves = &app.state.pages.saves;
+    let key = dialog_key(&bot);
+    if saves.saved(&key) {
+        app.routines.ask = None;
+    } else if saves.failure(&key).is_some() {
+        d.saving = false;
+    }
+}
+
+// ---- The rules of the page (`routines.ts`) ----
+
+const ENDS: [(&str, &str); 3] = [
+    ("done", "finishes a turn"),
+    ("failed", "fails a turn"),
+    ("any", "ends a turn"),
+];
+
+/// When a routine that follows another bot starts, in words; `name`: that bot's name, if it is known.
+pub fn after_text(after: &After, name: Option<&str>) -> String {
+    let ends = ENDS
+        .iter()
+        .find(|(outcome, _)| *outcome == after.outcome)
+        .map_or("ends a turn", |(_, words)| words);
+    format!("After {} {ends}", name.unwrap_or(&after.bot))
+}
+
+/// Why a run was skipped, in words; nothing for a run that was not skipped.
+pub fn skip_why(reason: Option<&str>, detail: Option<&str>) -> Option<String> {
+    let detail = detail.unwrap_or_default();
+    Some(match reason? {
+        "paused" => "The bot was paused.".to_owned(),
+        "signed_out" => format!("The connector {detail} needs a sign-in."),
+        "backoff" => "Held back: the last runs failed.".to_owned(),
+        "limit" => format!("The token limit stopped it: {detail}."),
+        "busy" => "The bot was busy.".to_owned(),
+        "rate" => "Held back: it already started 20 times in the last hour.".to_owned(),
+        "precheck" => format!("The precheck stopped it: {detail}"),
+        other => other.to_owned(),
+    })
+}
+
+/// The quiet badge of a routine that is held to fewer runs: how many failed in a row, and when it
+/// next runs.
+pub fn held_text(b: &Backoff, cal: &impl Calendar, now: i64) -> String {
+    let next = b.next_run_ms.map_or(String::new(), |ms| {
+        format!(", next run {}", times::day_time(cal, ms, now))
+    });
+    format!("{} failed in a row{next}", b.failures)
+}
+
+/// What a watch does, in words.
+pub fn watch_text(w: &Watch) -> String {
+    format!(
+        "Watches {}: {}, every {} minutes",
+        w.connector, w.tool, w.every
+    )
+}
+
+/// The last check of a watch, in words.
+pub fn check_text(c: &Check, cal: &impl Calendar, now: i64) -> String {
+    let verdict = match &c.error {
+        Some(error) => error.as_str(),
+        None if c.changed => "the answer changed",
+        None => "no change",
+    };
+    format!(
+        "Last check {}: {verdict}",
+        times::day_time(cal, c.at_ms, now)
+    )
+}
+
+/// The arguments the person typed for a watch's tool: a JSON object.
+pub fn watch_arguments(text: &str) -> Result<Map<String, Value>, String> {
+    let text = text.trim();
+    let parsed: Value = serde_json::from_str(if text.is_empty() { "{}" } else { text })
+        .map_err(|_| "The arguments must be JSON, like {\"state\": \"open\"}.".to_owned())?;
+    match parsed {
+        Value::Object(map) => Ok(map),
+        _ => Err("The arguments must be a JSON object, like {\"state\": \"open\"}.".to_owned()),
+    }
+}
+
+/// The tools of a connector to choose from for a watch, as the connector names them (`own`), each
+/// marked when the bot may not call it without asking (the service refuses such a watch when it
+/// is saved). Nothing when the bot's engine has not loaded the connector, so its tools are not
+/// known; `current` (a tool already set) is kept in the list. `permissions` is `get_permissions`.
+pub fn watch_tools(
+    c: Option<&Connector>,
+    current: &str,
+    permissions: Option<&Value>,
+) -> Option<Vec<(String, String)>> {
+    let c = c?;
+    if c.tool_names.is_empty() {
+        return None;
+    }
+    let mut tools = connectors::tools(c);
+    if !current.is_empty() && !tools.iter().any(|t| t.own == current) {
+        let name = format!("{}__{current}", c.name);
+        tools.push(connectors::Tool {
+            blocked: c.blocked.contains(&name),
+            name,
+            own: current.to_owned(),
+            marked: false,
+        });
+    }
+    let level = permissions.and_then(|p| p["levels"]["connector"].as_str());
+    Some(
+        tools
+            .into_iter()
+            .map(|t| {
+                let granted = permissions
+                    .and_then(|p| p["grants"].as_array())
+                    .is_some_and(|g| {
+                        g.iter()
+                            .any(|g| g["kind"] == "connector" && g["target"] == t.name.as_str())
+                    });
+                // At "read_only" a tool runs alone when it is marked and the person has confirmed it.
+                let alone = granted
+                    || (level == Some("read_only") && t.marked && !c.to_confirm.contains(&t.name));
+                let why = if t.blocked {
+                    "blocked"
+                } else if level == Some("never") {
+                    "not allowed"
+                } else if matches!(level, Some("ask" | "read_only")) && !alone {
+                    "would ask"
+                } else {
+                    ""
+                };
+                let label = if why.is_empty() {
+                    t.own.clone()
+                } else {
+                    format!("{} ({why})", t.own)
+                };
+                (t.own, label)
+            })
+            .collect(),
+    )
+}
+
+// ---- What the service says ----
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Run {
+    pub at_ms: i64,
+    pub outcome: String,
+    pub error: Option<String>,
+    pub reason: Option<String>,
+    pub detail: Option<String>,
+    pub by: Option<String>,
+    pub tokens: Option<crate::bot_settings_usage::Tally>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct After {
+    pub bot: String,
+    pub outcome: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Backoff {
+    pub failures: u64,
+    pub next_run_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Watch {
+    pub connector: String,
+    pub tool: String,
+    pub every: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Check {
+    pub at_ms: i64,
+    pub changed: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Routine {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub enabled: bool,
+    pub schedule: Option<Schedule>,
+    pub after: Option<After>,
+    pub webhook: bool,
+    pub chat: bool,
+    pub precheck: Option<String>,
+    pub watch: Option<Watch>,
+    pub hook_url: Option<String>,
+    pub next_run_ms: Option<i64>,
+    pub last_run: Option<Run>,
+    pub backoff: Option<Backoff>,
+    pub last_check: Option<Check>,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    routines: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+struct Runs {
+    runs: Vec<Run>,
+}
+
+/// The routines as the service lists them, each as typed and as it was said (what is sent back).
+fn listed(app: &App, bot: &str) -> Option<Vec<(Routine, Value)>> {
+    let list: Listed = app.state.pages.value(&list_key(bot))?;
+    Some(
+        list.routines
+            .into_iter()
+            .filter_map(|raw| Some((serde_json::from_value(raw.clone()).ok()?, raw)))
+            .collect(),
+    )
+}
+
+fn connectors_of(app: &App, bot: &str) -> Vec<Connector> {
+    app.state
+        .pages
+        .get(&key(bot, "connectors"))
+        .and_then(|v| v["connectors"].as_array())
+        .map(|all| all.iter().filter_map(Connector::from_value).collect())
+        .unwrap_or_default()
+}
+
+// ---- Changes ----
+
+/// A change the page makes at once. `done`: it says "Saved" when it went (the switch).
+fn run(app: &mut App, bot: &str, done: bool, command: &str, fields: Value) {
+    let (key, other) = if done {
+        (save_key(bot), act_key(bot))
+    } else {
+        (act_key(bot), save_key(bot))
+    };
+    let saves = &mut app.state.pages.saves;
+    saves.clear(&other);
+    saves.edit(&other);
+    saves.edit(&dialog_key(bot));
+    app.run(&key, command, fields, &[]);
+}
+
+/// The dialog opens for a new routine (`edit` none) or for `edit`.
+fn open_dialog(app: &mut App, edit: Option<Value>) {
+    let Some(bot) = open_bot(app) else {
+        return;
+    };
+    let r: Routine = edit
+        .as_ref()
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let blank = edit.is_none();
+    let set = |app: &mut App, name: &str, value: &str| app.forms.set(&field_key(name), value);
+    set(app, "name", &r.name);
+    set(app, "prompt", &r.prompt);
+    set(
+        app,
+        "interval",
+        &r.schedule.as_ref().map_or(1, |s| s.interval).to_string(),
+    );
+    set(
+        app,
+        "time",
+        r.schedule.as_ref().map_or("09:00", |s| s.time.as_str()),
+    );
+    set(app, "precheck", r.precheck.as_deref().unwrap_or(""));
+    set(
+        app,
+        "tool",
+        r.watch.as_ref().map_or("", |w| w.tool.as_str()),
+    );
+    let args = edit
+        .as_ref()
+        .and_then(|v| v.get("watch"))
+        .map_or_else(|| "{}".to_owned(), |w| w["arguments"].to_string());
+    set(app, "args", if args == "null" { "{}" } else { &args });
+    set(
+        app,
+        "every",
+        &r.watch.as_ref().map_or(5, |w| w.every).to_string(),
+    );
+    let frequency = edit
+        .as_ref()
+        .and_then(|v| v["schedule"]["frequency"].as_str())
+        .unwrap_or("daily")
+        .to_owned();
+    app.routines.ask = Some(Dialog {
+        scheduled: blank || r.schedule.is_some(),
+        after: r.after.is_some(),
+        watching: r.watch.is_some(),
+        webhook: r.webhook,
+        chat: r.chat,
+        frequency,
+        after_bot: r.after.as_ref().map_or(String::new(), |a| a.bot.clone()),
+        after_outcome: r
+            .after
+            .as_ref()
+            .map_or("done".to_owned(), |a| a.outcome.clone()),
+        connector: r
+            .watch
+            .as_ref()
+            .map_or(String::new(), |w| w.connector.clone()),
+        edit,
+        error: String::new(),
+        saving: false,
+    });
+    app.state.pages.saves.clear(&dialog_key(&bot));
+    app.watch(Resource::new(
+        key(&bot, "connectors"),
+        "list_connectors",
+        json!({"bot": bot}),
+        &["connectors_changed"],
+    ));
+    app.watch(Resource::new(
+        key(&bot, "permissions"),
+        "get_permissions",
+        json!({"bot": bot}),
+        &["permissions_changed"],
+    ));
+}
+
+fn close_dialog(app: &mut App) {
+    app.routines.ask = None;
+}
+
+fn typed<'a>(app: &'a App, name: &str) -> &'a str {
+    app.forms.value(&field_key(name), "")
+}
+
+/// A count typed into a number field, as the page's `Number(...)` reads it.
+fn count(app: &App, name: &str) -> u64 {
+    typed(app, name).parse().unwrap_or(0)
+}
+
+fn time_ok(time: &str) -> bool {
+    let b = time.as_bytes();
+    b.len() == 5
+        && b[2] == b':'
+        && b[..2].iter().chain(&b[3..]).all(u8::is_ascii_digit)
+        && time[..2].parse::<u32>().is_ok_and(|h| h < 24)
+        && time[3..].parse::<u32>().is_ok_and(|m| m < 60)
+}
+
+/// The fields the browser holds the page's form to: a name and a prompt, a time of day, a count in
+/// its range, a connector and a tool for a watch. The action is grey until they are.
+fn ready(app: &App, d: &Dialog) -> bool {
+    !typed(app, "name").is_empty()
+        && !typed(app, "prompt").is_empty()
+        && (!d.scheduled
+            || (time_ok(typed(app, "time")) && (1..=1440).contains(&count(app, "interval"))))
+        && (!d.watching
+            || (!d.connector.is_empty()
+                && !typed(app, "tool").trim().is_empty()
+                && (5..=1440).contains(&count(app, "every"))))
+}
+
+/// The routine the dialog describes, as `set_routine` takes it: what the dialog does not own
+/// (`id`, the schedule's time zone, what the service worked out) is sent back as it was.
+fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
+    if !d.scheduled && !d.after && !d.watching && !d.webhook && !d.chat {
+        return Err("Choose what starts it: a schedule, another bot, a change in a connected app, a web address or a chat.".to_owned());
+    }
+    if d.after && d.after_bot.is_empty() {
+        return Err("Choose the bot it follows.".to_owned());
+    }
+    let mut r = d
+        .edit
+        .as_ref()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let enabled = d
+        .edit
+        .as_ref()
+        .and_then(|v| v["enabled"].as_bool())
+        .unwrap_or(true);
+    r.insert("name".into(), json!(typed(app, "name")));
+    r.insert("prompt".into(), json!(typed(app, "prompt")));
+    r.insert("enabled".into(), json!(enabled));
+    r.insert("webhook".into(), json!(d.webhook));
+    r.insert("chat".into(), json!(d.chat));
+    let precheck = typed(app, "precheck").trim();
+    if precheck.is_empty() {
+        r.remove("precheck");
+    } else {
+        r.insert("precheck".into(), json!(precheck));
+    }
+    if d.scheduled {
+        let mut schedule = r
+            .get("schedule")
+            .and_then(|s| s.as_object().cloned())
+            .unwrap_or_default();
+        schedule.insert("frequency".into(), json!(d.frequency));
+        schedule.insert("interval".into(), json!(count(app, "interval")));
+        schedule.insert("time".into(), json!(typed(app, "time")));
+        r.insert("schedule".into(), Value::Object(schedule));
+    } else {
+        r.remove("schedule");
+    }
+    if d.after {
+        r.insert(
+            "after".into(),
+            json!({"bot": d.after_bot, "outcome": d.after_outcome}),
+        );
+    } else {
+        r.remove("after");
+    }
+    if d.watching {
+        r.insert(
+            "watch".into(),
+            json!({"connector": d.connector, "tool": typed(app, "tool").trim(),
+                "arguments": watch_arguments(typed(app, "args"))?, "every": count(app, "every")}),
+        );
+    } else {
+        r.remove("watch");
+    }
+    Ok(Value::Object(r))
+}
+
+fn save(app: &mut App) {
+    let Some(bot) = open_bot(app) else {
+        return;
+    };
+    let Some(d) = &app.routines.ask else {
+        return;
+    };
+    if d.saving || !ready(app, d) {
+        return;
+    }
+    match routine_of(app, d) {
+        Err(why) => {
+            if let Some(d) = &mut app.routines.ask {
+                d.error = why;
+            }
+        }
+        Ok(routine) => {
+            if let Some(d) = &mut app.routines.ask {
+                d.error.clear();
+                d.saving = true;
+            }
+            let key = dialog_key(&bot);
+            let list = list_key(&bot);
+            app.run(
+                &key,
+                "set_routine",
+                json!({"bot": bot, "routine": routine}),
+                &[&list],
+            );
+        }
+    }
+}
+
+/// A change to what the dialog holds that is not a text.
+fn edit(app: &mut App, change: impl FnOnce(&mut Dialog)) {
+    if let Some(d) = &mut app.routines.ask {
+        change(d);
+    }
+}
+
+// ---- Parts the pages of notes, mail and channels share ----
+
+/// The page under a header: a column that scrolls, `--space-5` in from the sheet's edges, its
+/// content no wider than a thread.
+pub fn page(key: &str, content: V) -> V {
+    addons::page_body(key, THREAD_W, content)
+}
+
+/// A button of a form that sends it (`form button`: the ink's fill); grey and without a press
+/// until `enabled`.
+pub fn go_button(
+    k: &Tokens,
+    key: &str,
+    label: &str,
+    enabled: bool,
+    press: impl Fn(&mut App) + 'static,
+) -> V {
+    if enabled {
+        return forms::action(k, key, label, Kind::Primary, false, true).on_press(press);
+    }
+    controls::button(k, key.to_owned(), label, true)
+        .h(CONTROL_H)
+        .pad_xy(SPACE_3, 0.0)
+        .fill(k.tile_fill())
+        .justify(Justify::Center)
+        .child(words(label, SIZE_UI, LEADING, k.fg_muted).weight(500))
+}
+
+/// `.badge`: one word on its fill, `pad` in from its edges. `quiet` is for what does not need the
+/// person. `fill` is the `--fill` of the surface it is on.
+pub fn badge(k: &Tokens, word: &str, quiet: bool, fill: Color, pad: f32) -> V {
+    let (bg, ink) = if quiet {
+        (fill, k.fg_muted)
+    } else {
+        (k.warn_soft, k.warn)
+    };
+    row()
+        .shrink(0.0)
+        .pad_xy(pad, 0.0)
+        .radius(RADIUS_S)
+        .fill(bg)
+        .child(words(word, SIZE_SMALL, LEADING, ink).weight(WEIGHT_STRONG))
+}
+
+/// `button` in a page's own text (not on a tile): a control high, on `--fill`.
+pub fn plain_button(k: &Tokens, key: &str, label: &str) -> V {
+    controls::button(k, key.to_owned(), label, false)
+        .h(CONTROL_H)
+        .pad_xy(SPACE_3, 0.0)
+        .fill(k.fill())
+        .hover_fill(k.fill_hover())
+        .justify(Justify::Center)
+        .child(
+            words(label, SIZE_UI, LEADING, k.fg)
+                .weight(500)
+                .max_lines(1),
+        )
+}
+
+/// `<details>` on a tile or a banner: its summary (small, quiet words after the drawn arrow)
+/// opens it, and `toggled` runs after the press has changed whether it is open. `pad`: the
+/// summary's padding over and under its line.
+pub fn disclosure(
+    app: &App,
+    k: &Tokens,
+    key: &str,
+    pad: f32,
+    summary: Vec<V>,
+    inside: impl FnOnce() -> Vec<V>,
+    toggled: impl Fn(&mut App) + 'static,
+) -> V {
+    let open = app.forms.is_open(key);
+    let flip = key.to_owned();
+    let head = controls::button(k, key.to_owned(), "", false)
+        .label(if open { "Fold" } else { "Open" })
+        .pad_xy(0.0, pad)
+        .gap(SPACE_1)
+        .on_press(move |app: &mut App| {
+            if app.forms.is_open(&flip) == open {
+                app.forms.toggle(&flip);
+            }
+            toggled(app);
+        })
+        .child(
+            sign(
+                if open {
+                    Glyph::ChevronDown
+                } else {
+                    Glyph::ChevronRight
+                },
+                SIZE_SMALL,
+                k.fg_muted,
+            )
+            .shrink(0.0),
+        )
+        .child(wrap_row().align(Align::Center).children(summary));
+    let mut c = col().child(head);
+    if open {
+        c = c.children(inside());
+    }
+    c
+}
+
+/// A label over its one box (`.fields.stack label`).
+pub fn labelled(k: &Tokens, label: &str, control: V) -> V {
+    col()
+        .gap(SPACE_1)
+        .child(words(label, SIZE_UI, LEADING, k.fg))
+        .child(control)
+}
+
+// ---- Drawing ----
+
+fn code_line(k: &Tokens, before: &str, code: &str) -> V {
+    rich([span(before.to_owned()), code_span(k, code)])
+        .font_size(SIZE_SMALL)
+        .line_height(LEADING_SMALL)
+        .color(k.fg_muted)
+}
+
+fn outcome_badge(k: &Tokens, run: &Run) -> V {
+    let word = match run.outcome.as_str() {
+        "sent" => "Sent",
+        "failed" => "Failed",
+        "missed" => "Missed",
+        "limit" => "Stopped",
+        "skipped" => "Skipped",
+        other => other,
+    };
+    badge(
+        k,
+        word,
+        matches!(run.outcome.as_str(), "sent" | "skipped"),
+        k.tile_fill(),
+        SPACE_2,
+    )
+}
+
+/// How a run began, in the row's small line.
+fn by_suffix(by: Option<&str>) -> &'static str {
+    match by {
+        Some("user") => " (started by you)",
+        Some("after") => " (after another bot)",
+        Some("watch") => " (a change)",
+        _ => "",
+    }
+}
+
+fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
+    let (cal, now) = (&app.zone, app.now);
+    let day = |ms: i64| times::day_time(cal, ms, now);
+    let mut title = row().align(Align::Center).child(
+        words(&r.name, SIZE_UI, LEADING, k.fg)
+            .weight(WEIGHT_STRONG)
+            .role(Role::Heading),
+    );
+    title = title.child(el().w(SPACE_1).shrink(0.0));
+    if let Some(last) = &r.last_run {
+        title = title.child(outcome_badge(k, last));
+    }
+    if let Some(b) = &r.backoff {
+        title = title.child(badge(
+            k,
+            &held_text(b, cal, now),
+            true,
+            k.tile_fill(),
+            SPACE_2,
+        ));
+    }
+    let when = if let Some(w) = &r.watch {
+        watch_text(w)
+    } else if let Some(a) = &r.after {
+        let name = app.state.bots.iter().find(|b| b.id == a.bot);
+        after_text(a, name.map(|b| b.name.as_str()))
+    } else {
+        times::when(r.schedule.as_ref())
+    };
+    let mut lines = vec![title, addons::small(k, &when)];
+    if let Some(c) = &r.last_check {
+        let text = check_text(c, cal, now);
+        lines.push(if c.error.is_some() {
+            addons::small_error(k, &text)
+        } else {
+            addons::small(k, &text)
+        });
+    }
+    let next = r
+        .backoff
+        .as_ref()
+        .and_then(|b| b.next_run_ms)
+        .or(r.next_run_ms);
+    let mut when_next = String::new();
+    if r.enabled
+        && let Some(next) = next
+    {
+        when_next = format!(
+            "{}: {}",
+            if r.watch.is_some() {
+                "Next check"
+            } else {
+                "Next"
+            },
+            day(next)
+        );
+        if r.last_run.is_some() {
+            when_next.push_str(". ");
+        }
+    }
+    if let Some(last) = &r.last_run {
+        when_next.push_str(&format!(
+            "Last: {}{}",
+            day(last.at_ms),
+            by_suffix(last.by.as_deref())
+        ));
+    }
+    if !when_next.is_empty() {
+        lines.push(addons::small(k, &when_next));
+    }
+    if let Some(last) = &r.last_run {
+        if let Some(error) = &last.error {
+            lines.push(addons::small_error(k, error));
+        }
+        if let Some(why) = skip_why(last.reason.as_deref(), last.detail.as_deref()) {
+            lines.push(addons::small(k, &why));
+        }
+        if let Some(tokens) = &last.tokens {
+            lines.push(addons::small(k, &format!("Used {}", token_count(tokens))));
+        }
+        if last.reason.as_deref() == Some("signed_out")
+            && let Some(name) = &last.detail
+        {
+            let (bot_id, name) = (bot.id.clone(), name.clone());
+            lines.push(
+                row().child(
+                    addons::button(
+                        k,
+                        format!("routine-{}-signin", r.id),
+                        &format!("Sign in to {name}"),
+                        &format!("Sign in to {name}"),
+                    )
+                    .on_press(move |app: &mut App| {
+                        let bot = bot_id.clone();
+                        let key = act_key(&bot);
+                        let saves = &mut app.state.pages.saves;
+                        saves.edit(&save_key(&bot));
+                        saves.edit(&dialog_key(&bot));
+                        app.sign_in(&key, "sign_in_connector", json!({"bot": bot, "name": name}));
+                    }),
+                ),
+            );
+        }
+    }
+    if let Some(p) = r.precheck.as_deref().filter(|p| !p.is_empty()) {
+        lines.push(code_line(k, "Checks first: ", p));
+    }
+    if r.chat {
+        lines.push(addons::small(
+            k,
+            &format!("From a paired chat: write /run {}", r.name),
+        ));
+    }
+    if let Some(url) = &r.hook_url {
+        lines.push(code_line(k, "Web address: ", url));
+    }
+
+    let (id, bot_id) = (r.id.clone(), bot.id.clone());
+    let test = {
+        let (id, bot) = (id.clone(), bot_id.clone());
+        addons::button(k, format!("routine-{id}-test"), "Test", "Test").on_press(
+            move |app: &mut App| {
+                run(
+                    app,
+                    &bot,
+                    false,
+                    "run_routine",
+                    json!({"bot": bot, "routineId": id}),
+                )
+            },
+        )
+    };
+    let toggle = {
+        let (bot, raw_id) = (bot_id.clone(), id.clone());
+        let on = r.enabled;
+        move |app: &mut App| {
+            let Some((_, mut raw)) =
+                listed(app, &bot).and_then(|l| l.into_iter().find(|(r, _)| r.id == raw_id))
+            else {
+                return;
+            };
+            raw["enabled"] = json!(!on);
+            run(
+                app,
+                &bot,
+                true,
+                "set_routine",
+                json!({"bot": bot, "routine": raw}),
+            );
+        }
+    };
+    let switch = addons::switch(
+        k,
+        format!("routine-{id}-on"),
+        &r.name,
+        if r.enabled { "On" } else { "Off" },
+        r.enabled,
+        toggle,
+    )
+    .min_w(SWITCH_W + SPACE_2 + SWITCH_WORD_W);
+    let menu = {
+        let (edit_id, edit_bot) = (id.clone(), bot_id.clone());
+        let (del_id, del_bot) = (id.clone(), bot_id.clone());
+        addons::row_menu(
+            app,
+            cx,
+            k,
+            &format!("routine-{id}"),
+            &r.name,
+            vec![
+                MenuItem::new("Edit…").on_press(move |app: &mut App| {
+                    let raw = listed(app, &edit_bot)
+                        .and_then(|l| l.into_iter().find(|(r, _)| r.id == edit_id))
+                        .map(|(_, raw)| raw);
+                    open_dialog(app, raw);
+                }),
+                MenuItem::new("Delete").on_press(move |app: &mut App| {
+                    run(
+                        app,
+                        &del_bot,
+                        false,
+                        "delete_routine",
+                        json!({"bot": del_bot, "routineId": del_id}),
+                    )
+                }),
+            ],
+        )
+    };
+    let mut more = Vec::new();
+    if !r.id.is_empty() {
+        more.push(past_runs(app, k, &bot.id, &r.id));
+    }
+    addons::tile(
+        k,
+        format!("routine-{id}"),
+        addons::tile_line(addons::what_of(lines), vec![test, switch, menu]),
+        more,
+    )
+}
+
+/// `PastRuns`: a closed disclosure under the row, one line for each run.
+fn past_runs(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
+    let (toggle_bot, toggle_id) = (bot.to_owned(), id.to_owned());
+    disclosure(
+        app,
+        k,
+        &runs_open(bot, id),
+        0.0,
+        vec![addons::summary_text(k, "Past runs")],
+        || {
+            let key = format!("{}list", runs_prefix(bot, id));
+            let pages = &app.state.pages;
+            let mut out = Vec::new();
+            if let Some(why) = pages.error(&key) {
+                out.push(forms::error(k, why).pad_xy(0.0, SPACE_2));
+            }
+            match pages.value::<Runs>(&key) {
+                None if pages.error(&key).is_none() => {
+                    out.push(addons::note(k, "Loading runs…").pad_xy(0.0, SPACE_2));
+                }
+                None => {}
+                Some(runs) if runs.runs.is_empty() => {
+                    out.push(addons::note(k, "No runs yet.").pad_xy(0.0, SPACE_2));
+                }
+                Some(runs) => {
+                    out.push(addons::inner_rows(
+                        runs.runs
+                            .iter()
+                            .map(|x| {
+                                let mut parts = vec![words(
+                                    times::day_time(&app.zone, x.at_ms, app.now),
+                                    SIZE_UI,
+                                    LEADING,
+                                    k.fg,
+                                )];
+                                if let Some(error) = &x.error {
+                                    parts.push(addons::small_error(k, error));
+                                }
+                                if let Some(why) =
+                                    skip_why(x.reason.as_deref(), x.detail.as_deref())
+                                {
+                                    parts.push(addons::small(k, &why));
+                                }
+                                match x.by.as_deref() {
+                                    Some("user") => parts.push(addons::small(k, "Started by you")),
+                                    Some("after") => {
+                                        parts.push(addons::small(k, "Started after another bot"))
+                                    }
+                                    _ => {}
+                                }
+                                parts.push(
+                                    row()
+                                        .grow(1.0)
+                                        .justify(Justify::End)
+                                        .child(outcome_badge(k, x)),
+                                );
+                                addons::inner_line(parts)
+                            })
+                            .collect(),
+                    ));
+                }
+            }
+            out
+        },
+        move |app: &mut App| {
+            // `disclosure` has flipped it; the runs are watched while it is open.
+            let open = app.forms.is_open(&runs_open(&toggle_bot, &toggle_id));
+            let watched = app
+                .state
+                .pages
+                .is_watched(&format!("{}list", runs_prefix(&toggle_bot, &toggle_id)));
+            if open != watched {
+                if open {
+                    app.watch(Resource::new(
+                        format!("{}list", runs_prefix(&toggle_bot, &toggle_id)),
+                        "list_routine_runs",
+                        json!({"bot": toggle_bot, "routineId": toggle_id}),
+                        &["routines_changed"],
+                    ));
+                } else {
+                    app.state.unwatch(&runs_prefix(&toggle_bot, &toggle_id));
+                }
+            }
+        },
+    )
+}
+
+fn later_rows(app: &App, k: &Tokens, bot: &str, later: &[Later]) -> V {
+    addons::rows(
+        later
+            .iter()
+            .map(|l| {
+                let (bot, id) = (bot.to_owned(), l.id);
+                addons::tile(
+                    k,
+                    format!("later-{id}"),
+                    addons::tile_line(
+                        addons::what(
+                            k,
+                            &times::day_time(&app.zone, l.due_ms, app.now),
+                            vec![addons::small(k, &l.note)],
+                        ),
+                        vec![
+                            addons::button(
+                                k,
+                                format!("later-{id}-cancel"),
+                                &format!("Cancel the later turn: {}", l.note),
+                                "Cancel",
+                            )
+                            .on_press(move |app: &mut App| {
+                                run(
+                                    app,
+                                    &bot,
+                                    false,
+                                    "cancel_later",
+                                    json!({"bot": bot, "later": id}),
+                                )
+                            }),
+                        ],
+                    ),
+                    Vec::new(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The screen's body, under its header.
+pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
+    let pages = &app.state.pages;
+    let routines = listed(app, &bot.id);
+    let list_error = pages.error(&list_key(&bot.id));
+    let mut flow = Flow::new();
+    if routines.is_none() && list_error.is_none() {
+        flow.p(addons::note(k, "Loading routines…"));
+    }
+    match &routines {
+        Some(routines) if routines.is_empty() => {
+            flow.push(
+                SPACE_2,
+                SPACE_2,
+                col()
+                    .align(Align::Center)
+                    .gap(SPACE_2)
+                    .child(
+                        words(
+                            "A routine is a prompt the bot gets by itself: on a schedule, from a web address or from a chat.",
+                            SIZE_UI,
+                            LEADING,
+                            k.fg_muted,
+                        )
+                        .text_align(TextAlign::Center),
+                    )
+                    .child(
+                        plain_button(k, "routines-new", "New routine")
+                            .on_press(|app: &mut App| open_dialog(app, None)),
+                    ),
+            );
+        }
+        Some(routines) => {
+            flow.push(
+                SPACE_2,
+                SPACE_2,
+                addons::rows(
+                    routines
+                        .iter()
+                        .map(|(r, _)| row_of(app, k, cx, bot, r))
+                        .collect(),
+                ),
+            );
+            let mut actions = row().gap(SPACE_2).align(Align::Center).child(
+                plain_button(k, "routines-new", "New routine…")
+                    .on_press(|app: &mut App| open_dialog(app, None)),
+            );
+            if pages.saves.saved(&save_key(&bot.id)) || pages.saves.saved(&dialog_key(&bot.id)) {
+                actions = actions
+                    .child(words("Saved", SIZE_UI, LEADING, k.fg_muted).key("routines-saved"));
+            }
+            flow.push(SPACE_2, 0.0, actions);
+        }
+        None => {}
+    }
+    let failed = list_error
+        .filter(|_| routines.is_none())
+        .or_else(|| pages.saves.error(&act_key(&bot.id)))
+        .or_else(|| pages.saves.error(&save_key(&bot.id)));
+    if let Some(why) = failed {
+        flow.p(addons::error_line(k, why).key("routines-error"));
+    }
+    let later: Vec<Later> = pages
+        .get(&key(&bot.id, "later"))
+        .and_then(|v| serde_json::from_value(v["later"].clone()).ok())
+        .unwrap_or_default();
+    if !later.is_empty() {
+        flow.push(
+            SPACE_4,
+            SPACE_1,
+            words("Later turns", SIZE_UI, LEADING, k.fg)
+                .weight(WEIGHT_STRONG)
+                .role(Role::Heading),
+        );
+        flow.p(addons::note(
+            k,
+            "Turns the bot set for itself. Each runs once, when it is due, or when the bot is free after that.",
+        ));
+        flow.push(SPACE_2, SPACE_2, later_rows(app, k, &bot.id, &later));
+    }
+    let mut out = col().child(flow.col());
+    if let Some(d) = &app.routines.ask {
+        out = out.child(dialog(app, cx, k, bot, d));
+    }
+    page("routines-page", out)
+}
+
+// ---- The dialog (`Sheet.tsx` with fields as its children) ----
+
+/// A checkbox and its words (`.fields.stack label:has(> input[type=checkbox])`).
+fn check(
+    k: &Tokens,
+    key: &str,
+    label: &str,
+    on: bool,
+    enabled: bool,
+    flip: impl Fn(&mut App) + 'static,
+) -> V {
+    let b = controls::button(k, key.to_owned(), label, !enabled)
+        .role(Role::Checkbox)
+        .checked(on)
+        .gap(SPACE_2)
+        .child(crate::sheet::checkbox(k, on))
+        .child(words(label, SIZE_UI, LEADING, k.fg));
+    if enabled { b.on_press(flip) } else { b }
+}
+
+fn note(k: &Tokens, s: &str) -> V {
+    addons::note(k, s)
+}
+
+fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
+    let sx = Ctx {
+        app,
+        ui: cx,
+        k,
+        bot,
+    };
+    let mut flow = Flow::new();
+    let submit = |app: &mut App, _: &mut weft::Act| save(app);
+    flow.push(
+        SPACE_5,
+        SPACE_2,
+        sheet_title(
+            k,
+            if d.edit.is_some() {
+                "Edit routine"
+            } else {
+                "New routine"
+            },
+        ),
+    );
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        labelled(
+            k,
+            "Name",
+            forms::field(app, k, &field_key("name"), "Name", "")
+                .max_len(80)
+                .on_submit(submit),
+        ),
+    );
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        labelled(
+            k,
+            "Prompt",
+            forms::area(app, k, &field_key("prompt"), "Prompt", "", 4.0).max_len(8000),
+        ),
+    );
+    flow.push(SPACE_3, SPACE_1, sheet_heading(k, "What starts it"));
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        check(
+            k,
+            "routines-scheduled",
+            "A schedule",
+            d.scheduled,
+            true,
+            |app| {
+                edit(app, |d| {
+                    d.scheduled = !d.scheduled;
+                    if d.scheduled {
+                        d.after = false;
+                        d.watching = false;
+                    }
+                })
+            },
+        ),
+    );
+    if d.scheduled {
+        flow.push(
+            SPACE_3,
+            SPACE_3,
+            labelled(
+                k,
+                "Every",
+                row()
+                    .gap(SPACE_2)
+                    .pad_xy(0.0, SPACE_1)
+                    .align(Align::Center)
+                    .child(
+                        forms::number(app, k, &field_key("interval"), "Every", "")
+                            .w(0.0)
+                            .grow(1.0),
+                    )
+                    .child(
+                        forms::select(
+                            app,
+                            cx,
+                            &field_key("unit"),
+                            "Unit",
+                            &FREQUENCIES,
+                            &d.frequency,
+                            |app, v| {
+                                let v = v.to_owned();
+                                edit(app, |d| d.frequency = v)
+                            },
+                        )
+                        .w(CONTROL_W_SHORT),
+                    ),
+            ),
+        );
+        flow.push(
+            SPACE_3,
+            SPACE_3,
+            labelled(
+                k,
+                "From",
+                forms::field(app, k, &field_key("time"), "From", "")
+                    .placeholder("09:00")
+                    .max_len(5)
+                    .on_submit(submit),
+            ),
+        );
+    }
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        check(
+            k,
+            "routines-after",
+            "After another bot",
+            d.after,
+            true,
+            |app| {
+                edit(app, |d| {
+                    d.after = !d.after;
+                    if d.after {
+                        d.scheduled = false;
+                        d.watching = false;
+                    }
+                })
+            },
+        ),
+    );
+    if d.after {
+        let others: Vec<(&str, &str)> = app
+            .state
+            .bots
+            .iter()
+            .filter(|b| b.id != bot.id)
+            .map(|b| (b.id.as_str(), b.name.as_str()))
+            .collect();
+        flow.push(
+            SPACE_3,
+            SPACE_3,
+            labelled(
+                k,
+                "Bot",
+                forms::select(
+                    app,
+                    cx,
+                    &field_key("after-bot"),
+                    "Choose a bot",
+                    &others,
+                    &d.after_bot,
+                    |app, v| {
+                        let v = v.to_owned();
+                        edit(app, |d| d.after_bot = v)
+                    },
+                ),
+            ),
+        );
+        flow.push(
+            SPACE_3,
+            SPACE_3,
+            labelled(
+                k,
+                "When its turn",
+                forms::select(
+                    app,
+                    cx,
+                    &field_key("outcome"),
+                    "When its turn",
+                    &OUTCOMES,
+                    &d.after_outcome,
+                    |app, v| {
+                        let v = v.to_owned();
+                        edit(app, |d| d.after_outcome = v)
+                    },
+                ),
+            ),
+        );
+        flow.p(note(
+            k,
+            "The routine gets the bot's last line in front of its prompt. A chain of these starts stops after 3 steps, and the routine starts at most 20 times an hour. A bot that is paused or busy is skipped.",
+        ));
+    }
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        check(
+            k,
+            "routines-webhook",
+            "A web address",
+            d.webhook,
+            true,
+            |app| edit(app, |d| d.webhook = !d.webhook),
+        ),
+    );
+    if d.webhook {
+        flow.p(note(
+            k,
+            "The address is shown under the routine. Anyone on this Mac who knows it can start the routine. For a new address, turn this off and save, then turn it on and save.",
+        ));
+    }
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        check(
+            k,
+            "routines-chat",
+            "A paired chat (Telegram, Discord), by writing /run and its name",
+            d.chat,
+            true,
+            |app| edit(app, |d| d.chat = !d.chat),
+        ),
+    );
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        check(
+            k,
+            "routines-watching",
+            "A change in a connected app",
+            d.watching,
+            true,
+            |app| {
+                edit(app, |d| {
+                    d.watching = !d.watching;
+                    if d.watching {
+                        d.scheduled = false;
+                        d.after = false;
+                    }
+                })
+            },
+        ),
+    );
+    if d.watching {
+        watch_fields(&mut flow, app, cx, k, bot, d);
+    }
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        labelled(
+            k,
+            "Check first, with a command",
+            forms::field(
+                app,
+                k,
+                &field_key("precheck"),
+                "Check first, with a command",
+                "",
+            )
+            .max_len(500)
+            .on_submit(submit),
+        ),
+    );
+    if !typed(app, "precheck").trim().is_empty() {
+        flow.p(note(
+            k,
+            "Runs before each run, without a model, in the bot's folder and under its limits. If it ends with 0, the bot runs and gets what it printed; any other end skips the run. Saving allows exactly this command for this routine, without asking again.",
+        ));
+    }
+    let error = if d.error.is_empty() {
+        app.state
+            .pages
+            .saves
+            .error(&dialog_key(&bot.id))
+            .map(str::to_owned)
+    } else {
+        Some(d.error.clone())
+    };
+    if let Some(why) = error {
+        flow.p(addons::error_line(k, &why).key("routines-dialog-error"));
+    }
+    let can = ready(app, d) && !d.saving;
+    let label = if d.edit.is_some() { "Save" } else { "Add" };
+    let go = go_button(k, "routines-go", label, can, save);
+    let actions = row().gap(SPACE_2).align(Align::Center).child(go).child(
+        forms::action(k, "routines-cancel", "Cancel", Kind::Fill, false, true)
+            .on_press(|app: &mut App| close_dialog(app)),
+    );
+    sheet(
+        sx,
+        "routines-dialog".to_owned(),
+        if d.edit.is_some() {
+            "Edit routine"
+        } else {
+            "New routine"
+        },
+        flow,
+        actions,
+        Some(field_key("name")),
+        close_dialog,
+    )
+}
+
+/// The fields of "A change in a connected app".
+fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) {
+    let connectors = connectors_of(app, &bot.id);
+    let mut names: Vec<String> = connectors
+        .iter()
+        .filter(|c| c.enabled)
+        .map(|c| c.name.clone())
+        .collect();
+    if !d.connector.is_empty() && !names.contains(&d.connector) {
+        names.push(d.connector.clone());
+    }
+    let options: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), n.as_str())).collect();
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        labelled(
+            k,
+            "Connector",
+            forms::select(
+                app,
+                cx,
+                &field_key("connector"),
+                "Choose…",
+                &options,
+                &d.connector,
+                |app, v| {
+                    let v = v.to_owned();
+                    app.forms.set(&field_key("tool"), "");
+                    edit(app, |d| d.connector = v)
+                },
+            ),
+        ),
+    );
+    let tool = typed(app, "tool");
+    let permissions = app.state.pages.get(&key(&bot.id, "permissions"));
+    let tools = watch_tools(
+        connectors.iter().find(|c| c.name == d.connector),
+        tool,
+        permissions,
+    );
+    match &tools {
+        Some(tools) => {
+            let options: Vec<(&str, &str)> = tools
+                .iter()
+                .map(|(own, label)| (own.as_str(), label.as_str()))
+                .collect();
+            flow.push(
+                SPACE_3,
+                SPACE_3,
+                labelled(
+                    k,
+                    "Tool",
+                    forms::select(
+                        app,
+                        cx,
+                        &field_key("tool-pick"),
+                        "Choose…",
+                        &options,
+                        tool,
+                        |app, v| app.forms.set(&field_key("tool"), v),
+                    ),
+                ),
+            );
+        }
+        None => {
+            flow.push(
+                SPACE_3,
+                SPACE_3,
+                labelled(
+                    k,
+                    "Tool",
+                    forms::field(app, k, &field_key("tool"), "Tool", "").max_len(64),
+                ),
+            );
+            if !d.connector.is_empty() {
+                flow.p(note(
+                    k,
+                    &format!(
+                        "{} has not been loaded yet, so its tools are not known. Type the tool's name; its tools are listed here once the bot has used the connector.",
+                        d.connector
+                    ),
+                ));
+            }
+        }
+    }
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        labelled(
+            k,
+            "Arguments, as JSON",
+            forms::area(app, k, &field_key("args"), "Arguments, as JSON", "", 2.0),
+        ),
+    );
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        labelled(
+            k,
+            "Look every, in minutes",
+            forms::number(app, k, &field_key("every"), "Look every, in minutes", ""),
+        ),
+    );
+    flow.p(note(
+        k,
+        "Bate calls the tool itself, without a model, and starts the routine when the answer is not the one before, with the answer in front of the prompt. The first answer is only kept. The bot must be able to use this tool without asking (its level for connectors is Always, or the tool is allowed) and it must not be blocked; a tool that would ask is refused. A call that fails never starts the routine.",
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::times::Fixed;
+
+    const CAL: Fixed = Fixed(0);
+
+    fn now() -> i64 {
+        CAL.ms(2026, 11, 21, 10, 0)
+    }
+
+    #[test]
+    fn a_skipped_run_says_why_and_names_the_connector_or_the_prechecks_line() {
+        assert_eq!(skip_why(None, None), None);
+        assert_eq!(
+            skip_why(Some("paused"), None).as_deref(),
+            Some("The bot was paused.")
+        );
+        assert_eq!(
+            skip_why(Some("signed_out"), Some("notes")).as_deref(),
+            Some("The connector notes needs a sign-in.")
+        );
+        assert_eq!(
+            skip_why(Some("precheck"), Some("nothing new")).as_deref(),
+            Some("The precheck stopped it: nothing new")
+        );
+        assert_eq!(
+            skip_why(
+                Some("limit"),
+                Some(
+                    "the bot used its limit of 50 tokens for today; it counts again from midnight"
+                )
+            )
+            .as_deref(),
+            Some(
+                "The token limit stopped it: the bot used its limit of 50 tokens for today; it counts again from midnight."
+            )
+        );
+        assert_eq!(
+            skip_why(Some("busy"), None).as_deref(),
+            Some("The bot was busy.")
+        );
+        assert_eq!(
+            skip_why(Some("rate"), None).as_deref(),
+            Some("Held back: it already started 20 times in the last hour.")
+        );
+        assert_eq!(
+            skip_why(Some("something new"), None).as_deref(),
+            Some("something new")
+        );
+    }
+
+    #[test]
+    fn the_badge_of_a_held_routine_has_the_count_and_the_next_run_if_there_is_one() {
+        let next = CAL.ms(2026, 11, 22, 9, 0);
+        let held = Backoff {
+            failures: 3,
+            next_run_ms: Some(next),
+        };
+        assert_eq!(
+            held_text(&held, &CAL, now()),
+            format!(
+                "3 failed in a row, next run {}",
+                times::day_time(&CAL, next, now())
+            )
+        );
+        let held = Backoff {
+            failures: 7,
+            next_run_ms: None,
+        };
+        assert_eq!(held_text(&held, &CAL, now()), "7 failed in a row");
+    }
+
+    #[test]
+    fn a_routine_that_follows_another_bot_says_which_bot_and_how_its_turn_must_end() {
+        let after = |outcome: &str| After {
+            bot: "b1".into(),
+            outcome: outcome.into(),
+        };
+        assert_eq!(
+            after_text(&after("done"), Some("Ada")),
+            "After Ada finishes a turn"
+        );
+        assert_eq!(
+            after_text(&after("failed"), Some("Ada")),
+            "After Ada fails a turn"
+        );
+        assert_eq!(after_text(&after("any"), None), "After b1 ends a turn");
+    }
+
+    #[test]
+    fn a_watch_and_its_last_check_are_said_in_words_an_error_in_place_of_the_verdict() {
+        let watch = Watch {
+            connector: "issues".into(),
+            tool: "list".into(),
+            every: 5,
+        };
+        assert_eq!(watch_text(&watch), "Watches issues: list, every 5 minutes");
+        let at = now();
+        let day = times::day_time(&CAL, at, at);
+        let check = Check {
+            at_ms: at,
+            changed: false,
+            error: None,
+        };
+        assert_eq!(
+            check_text(&check, &CAL, at),
+            format!("Last check {day}: no change")
+        );
+        let changed = Check {
+            changed: true,
+            ..check.clone()
+        };
+        assert_eq!(
+            check_text(&changed, &CAL, at),
+            format!("Last check {day}: the answer changed")
+        );
+        let broken = Check {
+            error: Some("server down".into()),
+            ..check
+        };
+        assert_eq!(
+            check_text(&broken, &CAL, at),
+            format!("Last check {day}: server down")
+        );
+    }
+
+    #[test]
+    fn the_arguments_of_a_watch_are_a_json_object_or_empty_for_none() {
+        assert!(watch_arguments("").expect("none").is_empty());
+        assert_eq!(
+            watch_arguments(" {\"state\": \"open\"} ").expect("an object")["state"],
+            "open"
+        );
+        assert!(
+            watch_arguments("{state")
+                .expect_err("not JSON")
+                .contains("must be JSON")
+        );
+        for not_object in ["[1]", "null"] {
+            assert!(
+                watch_arguments(not_object)
+                    .expect_err("not an object")
+                    .contains("must be a JSON object")
+            );
+        }
+    }
+
+    fn issues() -> Connector {
+        Connector::from_value(&json!({"name": "issues", "enabled": true,
+            "transport": {"type": "stdio", "command": "serve"},
+            "toolNames": ["issues__list", "issues__close", "issues__get"],
+            "blocked": ["issues__close"]}))
+        .expect("a connector")
+    }
+
+    fn labels(tools: Option<Vec<(String, String)>>) -> Vec<String> {
+        tools
+            .expect("the tools are known")
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect()
+    }
+
+    fn allow(level: &str, grants: &[&str]) -> Value {
+        json!({"levels": {"connector": level},
+            "grants": grants.iter().map(|t| json!({"kind": "connector", "target": t, "atMs": 1})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn the_tools_to_watch_are_the_connectors_own_each_marked_when_the_bot_would_not_be_let_call_it_alone()
+     {
+        let c = issues();
+        assert_eq!(
+            labels(watch_tools(Some(&c), "", Some(&allow("always", &[])))),
+            ["close (blocked)", "get", "list"]
+        );
+        assert_eq!(
+            labels(watch_tools(
+                Some(&c),
+                "",
+                Some(&allow("ask", &["issues__get"]))
+            )),
+            ["close (blocked)", "get", "list (would ask)"]
+        );
+        assert_eq!(
+            labels(watch_tools(Some(&c), "", Some(&allow("never", &[])))),
+            ["close (blocked)", "get (not allowed)", "list (not allowed)"]
+        );
+        // At "read-only tools without asking" a tool runs alone when it is marked and confirmed.
+        let marked = Connector::from_value(&json!({"name": "issues", "enabled": true,
+            "transport": {"type": "stdio", "command": "serve"},
+            "toolNames": ["issues__list", "issues__close", "issues__get", "issues__peek"],
+            "blocked": ["issues__close"], "readOnly": ["issues__get", "issues__peek"],
+            "toConfirm": ["issues__peek"]}))
+        .expect("a connector");
+        assert_eq!(
+            labels(watch_tools(
+                Some(&marked),
+                "",
+                Some(&allow("read_only", &[]))
+            )),
+            [
+                "close (blocked)",
+                "get",
+                "list (would ask)",
+                "peek (would ask)"
+            ]
+        );
+        assert_eq!(labels(watch_tools(Some(&c), "", None))[2], "list");
+        // A tool already set that the engine did not list stays; a connector never loaded has no list.
+        assert!(
+            watch_tools(Some(&c), "gone", Some(&allow("always", &[])))
+                .expect("known")
+                .iter()
+                .any(|(own, _)| own == "gone")
+        );
+        let unloaded = Connector::from_value(&json!({"name": "issues", "enabled": true,
+            "transport": {"type": "stdio", "command": "serve"}}))
+        .expect("a connector");
+        assert_eq!(
+            watch_tools(Some(&unloaded), "", Some(&allow("always", &[]))),
+            None
+        );
+        assert_eq!(watch_tools(None, "", None), None);
+    }
+
+    #[test]
+    fn a_time_of_day_is_two_digits_a_colon_and_two_digits() {
+        assert!(time_ok("09:00"));
+        assert!(time_ok("23:59"));
+        assert!(!time_ok("24:00"));
+        assert!(!time_ok("9:00"));
+        assert!(!time_ok("09:60"));
+        assert!(!time_ok(""));
+    }
+}

@@ -140,6 +140,9 @@ pub struct Pages {
     latest: HashMap<String, u64>,
     /// How many replies have been kept: a part that reads what came again does so when it moves.
     taken: u64,
+    /// How many replies and failures each key has kept: a screen that waits for the next reply to
+    /// one resource (a list read again after a change) compares it with what it saw before.
+    replies: HashMap<String, u64>,
     pub saves: Saves,
     /// The bytes fetched so far and in all, while an install downloads (`workplace_progress`).
     pub progress: Option<(u64, u64)>,
@@ -159,6 +162,7 @@ impl Pages {
         self.fetched.retain(|k, _| !k.starts_with(prefix));
         self.latest.retain(|k, _| !k.starts_with(prefix));
         self.saves.forget(prefix);
+        self.replies.retain(|k, _| !k.starts_with(prefix));
     }
 
     /// Whether the resource under `key` is kept up to date.
@@ -198,6 +202,7 @@ impl Pages {
             return false;
         }
         self.taken += 1;
+        *self.replies.entry(key.to_owned()).or_default() += 1;
         let kept = self.fetched.entry(key.to_owned()).or_default();
         match reply {
             Ok(value) => {
@@ -214,6 +219,11 @@ impl Pages {
     /// How many replies and failures have been kept, all told.
     pub fn taken(&self) -> u64 {
         self.taken
+    }
+
+    /// How many replies and failures have been kept under `key`.
+    pub fn replies(&self, key: &str) -> u64 {
+        self.replies.get(key).copied().unwrap_or(0)
     }
 
     pub fn fetched(&self, key: &str) -> Option<&Fetched> {

@@ -1,0 +1,21 @@
+# The dialog of a new routine, with a name and a prompt typed. Light, then dark.
+# Run it with `--scale 1 --bot-pages`. `wait` is this window's own line: the script goes on when the service has answered everything.
+size 900 760
+press bot-b1
+wait
+settle
+press page-menu
+press page-menu-list:1
+wait
+settle
+press routines-new
+settle
+focus routines:dialog:name
+type Weekly tidy
+focus routines:dialog:prompt
+type Tidy the notes and say what changed.
+settle
+snapshot native-botpages-routine-dialog-light
+dark on
+settle
+snapshot native-botpages-routine-dialog-dark

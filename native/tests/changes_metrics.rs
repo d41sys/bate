@@ -235,6 +235,17 @@ fn a_floating_pane_has_no_margin_and_stands_at_the_windows_edge_from_top_to_bott
         700.0 - px(&rule(".pane.overlay", "bottom")),
         "bottom: 0",
     );
+    // `border-radius: var(--radius-l) 0 0 var(--radius-l)`: round at the start, square at the edge.
+    assert_eq!(
+        words(&rule(".pane.overlay", "border-radius")),
+        ["var(--radius-l)", "0", "0", "var(--radius-l)"]
+    );
+    let radius = px(&rule(".pane", "border-radius"));
+    let drawn = radii_of(&mut w, pane);
+    assert!(
+        drawn.contains(&[radius, 0.0, 0.0, radius]),
+        "the floating pane is drawn with corners {radius} 0 0 {radius}: {drawn:?}"
+    );
     let scrim = by_key(&mut w.rt, "pane-scrim");
     close(scrim.w, 820.0, "the scrim covers the window");
     close(scrim.h, 700.0, "all of it");

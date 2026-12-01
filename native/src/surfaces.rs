@@ -1,0 +1,994 @@
+//! A project's Surfaces (`Surfaces.tsx`, `surface.ts`): the list of what the project's program
+//! offers, and one surface drawn in the pane, one part at a time, as a table, a tree or code.
+//! What the program sends is only ever drawn as text.
+
+use crate::addons::Tab;
+use crate::app::{App, Screen};
+use crate::controls::{self, mono, words};
+use crate::forms::{self, Kind};
+use crate::icons::{Glyph, sign};
+use crate::pane;
+use crate::projects::{note, small_line};
+use crate::resource::Resource;
+use crate::state::Project;
+use crate::tokens::*;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use weft::{Align, Cx, El, Role, Track, col, el, row, text, wrap_row};
+
+type V = El<App>;
+
+/// Items asked for at a time; the service never sends more than 500 whatever is asked.
+pub const PART: usize = 100;
+/// A cell of more characters than this wraps; a shorter one stays on its line. About what
+/// `--control-w` holds.
+const LONG: usize = 32;
+
+/// What the list and the surface in the pane are read under.
+pub const LIST: &str = "surfaces:list";
+/// The part of the surface that is open.
+pub const READ: &str = "pane:surface";
+const ACT: &str = "pane:act";
+const WATCH_LIST: &[&str] = &["surfaces_changed", "projects_changed"];
+const WATCH_PART: &[&str] = &["surface_changed", "projects_changed"];
+
+/// What the list says of a surface: its name, the words of its kind and what it is.
+fn kind_name(kind: &str) -> &'static str {
+    match kind {
+        "table" => "Table",
+        "tree" => "Tree",
+        _ => "Code",
+    }
+}
+
+// ---- What `surface.ts` works out ----
+
+/// One node of a tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node {
+    pub id: String,
+    pub label: String,
+    pub depth: usize,
+}
+
+/// What a surface holds, as the part says it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Items {
+    Table {
+        columns: Vec<String>,
+        rows: Vec<(String, Vec<String>)>,
+    },
+    Tree(Vec<Node>),
+    Code {
+        language: String,
+        lines: Vec<String>,
+    },
+}
+
+/// A named action of the surface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Action {
+    pub tool: String,
+    pub label: String,
+    /// It takes words the person writes.
+    pub input: bool,
+}
+
+/// One part of a surface's content (`read_surface`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    /// Where this part begins in the whole, and how many items the whole has.
+    pub offset: usize,
+    pub total: usize,
+    /// The tools the person's choosing and opening call.
+    pub select: Option<String>,
+    pub open: Option<String>,
+    pub actions: Vec<Action>,
+    pub items: Items,
+}
+
+impl Part {
+    pub fn from_value(v: &Value) -> Option<Part> {
+        let strings = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| s.as_str().unwrap_or_default().to_owned())
+                .collect()
+        };
+        let items = match v["kind"].as_str()? {
+            "table" => Items::Table {
+                columns: strings(&v["columns"]),
+                rows: v["rows"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|r| {
+                        (
+                            r["id"].as_str().unwrap_or_default().to_owned(),
+                            strings(&r["cells"]),
+                        )
+                    })
+                    .collect(),
+            },
+            "tree" => Items::Tree(
+                v["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|n| Node {
+                        id: n["id"].as_str().unwrap_or_default().to_owned(),
+                        label: n["label"].as_str().unwrap_or_default().to_owned(),
+                        depth: n["depth"].as_u64().unwrap_or_default() as usize,
+                    })
+                    .collect(),
+            ),
+            "code" => Items::Code {
+                language: v["language"].as_str().unwrap_or_default().to_owned(),
+                lines: strings(&v["lines"]),
+            },
+            _ => return None,
+        };
+        Some(Part {
+            offset: v["offset"].as_u64().unwrap_or_default() as usize,
+            total: v["total"].as_u64().unwrap_or_default() as usize,
+            select: v["select"].as_str().map(str::to_owned),
+            open: v["open"].as_str().map(str::to_owned),
+            actions: v["actions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| Action {
+                    tool: a["tool"].as_str().unwrap_or_default().to_owned(),
+                    label: a["label"].as_str().unwrap_or_default().to_owned(),
+                    input: a["input"].as_bool().unwrap_or(false),
+                })
+                .collect(),
+            items,
+        })
+    }
+
+    fn count(&self) -> usize {
+        match &self.items {
+            Items::Table { rows, .. } => rows.len(),
+            Items::Tree(nodes) => nodes.len(),
+            Items::Code { lines, .. } => lines.len(),
+        }
+    }
+
+    /// "101 to 200 of 1200".
+    pub fn range(&self) -> String {
+        match self.count() {
+            0 => "Nothing here".to_owned(),
+            n => format!(
+                "{} to {} of {}",
+                self.offset + 1,
+                self.offset + n,
+                self.total
+            ),
+        }
+    }
+
+    /// Where the next part begins, if there is one.
+    pub fn next_offset(&self) -> Option<usize> {
+        let end = self.offset + self.count();
+        (end < self.total).then_some(end)
+    }
+
+    /// Where the part before begins, if there is one.
+    pub fn prev_offset(&self) -> Option<usize> {
+        (self.offset > 0).then(|| self.offset.saturating_sub(PART))
+    }
+
+    /// Where to look instead when the content shrank under the part that was open: its last part.
+    pub fn clamp_offset(&self) -> usize {
+        if self.count() == 0 && self.offset > 0 {
+            (self.total.saturating_sub(1) / PART) * PART
+        } else {
+            self.offset
+        }
+    }
+}
+
+/// A node that shows: its place in the part, and whether it has children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    pub index: usize,
+    pub has_children: bool,
+}
+
+/// The nodes that show: those not under a collapsed node (the next nodes that are deeper than it).
+pub fn visible_nodes(nodes: &[Node], collapsed: &HashSet<String>) -> Vec<Shown> {
+    let mut shown = Vec::new();
+    let mut hidden_below = usize::MAX;
+    for (index, n) in nodes.iter().enumerate() {
+        if hidden_below != usize::MAX && n.depth > hidden_below {
+            continue;
+        }
+        hidden_below = usize::MAX;
+        shown.push(Shown {
+            index,
+            has_children: nodes
+                .get(index + 1)
+                .is_some_and(|next| next.depth > n.depth),
+        });
+        if collapsed.contains(&n.id) {
+            hidden_below = n.depth;
+        }
+    }
+    shown
+}
+
+// ---- The state of the surface in the pane ----
+
+/// What the person did to the surface that is open.
+#[derive(Default)]
+pub struct View {
+    pub offset: usize,
+    pub selected: Option<String>,
+    collapsed: HashSet<String>,
+    /// The key the last action was run under: a surface's own, so one surface's result is not
+    /// another's.
+    serial: u64,
+    /// The last action took words the person wrote.
+    with_text: bool,
+}
+
+fn act_key(app: &App) -> String {
+    format!("{ACT}:{}", app.projects.pane.view.serial)
+}
+
+/// A surface is open in the pane: it is read from its start.
+pub fn open(app: &mut App, project: &str, uri: &str) {
+    let serial = app.projects.pane.view.serial + 1;
+    app.projects.pane.view = View {
+        serial,
+        ..View::default()
+    };
+    app.state.unwatch("pane:surface");
+    app.forms.forget_prefix("pane:input:");
+    read(app, project, uri);
+}
+
+fn read(app: &mut App, project: &str, uri: &str) {
+    let offset = app.projects.pane.view.offset;
+    app.watch(Resource::new(
+        READ,
+        "read_surface",
+        json!({"projectId": project, "uri": uri, "offset": offset, "limit": PART}),
+        WATCH_PART,
+    ));
+}
+
+/// The surface that is open: its project and address.
+fn shown(app: &App) -> Option<(String, String)> {
+    match &app.projects.pane.open {
+        Some(pane::Shown::Surface { project, uri, .. }) => Some((project.clone(), uri.clone())),
+        _ => None,
+    }
+}
+
+fn part(app: &App) -> Option<Part> {
+    Part::from_value(app.state.pages.get(READ)?)
+}
+
+/// Once the service has said something: a part that is empty past the start (the content shrank)
+/// is read again from the last part there is.
+pub fn follow(app: &mut App) {
+    let Some((project, uri)) = shown(app) else {
+        return;
+    };
+    let Some(p) = part(app) else {
+        return;
+    };
+    let view = &mut app.projects.pane.view;
+    let at = p.clamp_offset();
+    if p.offset == view.offset && at != view.offset {
+        view.offset = at;
+        read(app, &project, &uri);
+    }
+}
+
+fn move_to(app: &mut App, to: usize) {
+    let Some((project, uri)) = shown(app) else {
+        return;
+    };
+    app.projects.pane.view.offset = to;
+    read(app, &project, &uri);
+}
+
+/// A tool of the program, with what was chosen (and written); the surface is read again after it.
+fn act(app: &mut App, tool: &str, target: Option<String>, words: Option<String>) {
+    let Some((project, uri)) = shown(app) else {
+        return;
+    };
+    let mut fields = json!({"projectId": project, "uri": uri, "tool": tool});
+    if let Some(target) = target {
+        fields["target"] = json!(target);
+    }
+    app.projects.pane.view.with_text = words.is_some();
+    if let Some(words) = words {
+        fields["text"] = json!(words);
+    }
+    let key = act_key(app);
+    app.run(&key, "act_surface", fields, &[READ]);
+}
+
+fn choose(app: &mut App, id: &str) {
+    app.projects.pane.view.selected = Some(id.to_owned());
+    if let Some(tool) = part(app).and_then(|p| p.select) {
+        act(app, &tool, Some(id.to_owned()), None);
+    }
+}
+
+/// A press on an item: it is chosen; one that is already chosen is opened, where the surface has
+/// a tool for opening (the page's double click).
+fn press(app: &mut App, id: &str) {
+    let chosen = app.projects.pane.view.selected.as_deref() == Some(id);
+    match part(app).and_then(|p| p.open) {
+        Some(tool) if chosen => act(app, &tool, Some(id.to_owned()), None),
+        _ => choose(app, id),
+    }
+}
+
+fn open_item(app: &mut App, id: &str) {
+    if let Some(tool) = part(app).and_then(|p| p.open) {
+        act(app, &tool, Some(id.to_owned()), None);
+    }
+}
+
+fn collapse(app: &mut App, id: &str) {
+    let c = &mut app.projects.pane.view.collapsed;
+    if !c.remove(id) {
+        c.insert(id.to_owned());
+    }
+}
+
+/// What the last action said: whether it went, and the words.
+fn result(app: &App) -> Option<(bool, String)> {
+    let key = act_key(app);
+    let saves = &app.state.pages.saves;
+    if let Some(why) = saves.error(&key) {
+        return Some((false, why.to_owned()));
+    }
+    let out = saves.output(&key)?;
+    let ok = out["ok"].as_bool().unwrap_or(false);
+    let said = out["text"].as_str().unwrap_or_default();
+    Some((
+        ok,
+        if !said.is_empty() {
+            said.to_owned()
+        } else if !ok {
+            "That did not work.".to_owned()
+        } else if !app.projects.pane.view.with_text {
+            "Done.".to_owned()
+        } else {
+            "Saved.".to_owned()
+        },
+    ))
+}
+
+// ---- The list ----
+
+/// What the screen asks for when it is shown.
+pub fn enter(app: &mut App) -> Vec<String> {
+    if let Some(id) = app.project.clone() {
+        app.watch(Resource::new(
+            LIST,
+            "list_surfaces",
+            json!({"projectId": id}),
+            WATCH_LIST,
+        ));
+    }
+    Vec::new()
+}
+
+/// `.empty`: a line, and under it the button that says what to do.
+fn empty(lines: Vec<V>, button: V) -> V {
+    col()
+        .key("surfaces-empty")
+        .align(Align::Center)
+        .gap(SPACE_2)
+        .pad_xy(SPACE_3, SPACE_5)
+        .children(lines)
+        .child(button)
+}
+
+/// The screen's body, under its header.
+pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
+    let listed = app.state.pages.get(LIST);
+    let failed = app.state.pages.error(LIST);
+    let id = project.id.clone();
+    let again = {
+        let id = id.clone();
+        forms::action(k, "surfaces-again", "Try again", Kind::Fill, false, true).on_press(
+            move |app: &mut App| {
+                app.watch(Resource::new(
+                    LIST,
+                    "list_surfaces",
+                    json!({"projectId": id}),
+                    WATCH_LIST,
+                ));
+            },
+        )
+    };
+    let inner = if let Some(why) = failed {
+        empty(vec![forms::error(k, why).key("surfaces-error")], again)
+    } else if let Some(listed) = listed {
+        let surfaces = listed["surfaces"].as_array().cloned().unwrap_or_default();
+        if surfaces.is_empty() {
+            empty(
+                vec![words(
+                    "No surfaces yet. A workplace's program fills them.",
+                    SIZE_UI,
+                    LEADING,
+                    k.fg,
+                )],
+                forms::action(
+                    k,
+                    "surfaces-workplaces",
+                    "See workplaces",
+                    Kind::Fill,
+                    false,
+                    true,
+                )
+                .on_press(|app: &mut App| {
+                    app.go(Screen::Addons);
+                    crate::addons::show(app, Tab::Workplaces);
+                }),
+            )
+        } else {
+            let current = match &app.projects.pane.open {
+                Some(pane::Shown::Surface {
+                    project: p, uri, ..
+                }) if *p == id => Some(uri.as_str()),
+                _ => None,
+            };
+            col()
+                .key("surfaces")
+                .role(Role::List)
+                .label("Surfaces of the project")
+                .gap(SPACE_0)
+                .pad_xy(0.0, SPACE_2)
+                .children(surfaces.iter().map(|s| {
+                    let uri = s["uri"].as_str().unwrap_or_default().to_owned();
+                    let name = s["name"].as_str().unwrap_or_default().to_owned();
+                    let kind = kind_name(s["kind"].as_str().unwrap_or_default());
+                    let line = match s["description"].as_str().filter(|d| !d.is_empty()) {
+                        Some(d) => format!("{kind}: {d}"),
+                        None => kind.to_owned(),
+                    };
+                    let on = current == Some(uri.as_str());
+                    let (project, shown_uri, shown_name) = (id.clone(), uri.clone(), name.clone());
+                    controls::button(k, format!("surface-{uri}"), &name, false)
+                        .w_full()
+                        .pad_xy(SPACE_2, SPACE_2)
+                        .justify(weft::Justify::Start)
+                        .fill(if on {
+                            k.bg_current
+                        } else {
+                            weft::Color::TRANSPARENT
+                        })
+                        .hover_fill(if on { k.bg_current } else { k.bg_hover })
+                        .child(
+                            col()
+                                .w(0.0)
+                                .grow(1.0)
+                                .child(words(&name, SIZE_UI, LEADING, k.fg))
+                                .child(small_line(k, &line)),
+                        )
+                        .on_press(move |app: &mut App| {
+                            pane::show_surface(app, &project, &shown_uri, &shown_name)
+                        })
+                }))
+        }
+    } else {
+        note(k, "Loading…").key("surfaces-loading")
+    };
+    forms::page("surfaces-page", THREAD_W, inner)
+}
+
+// ---- The surface in the pane ----
+
+/// A button of the surface's tools: small ghost buttons for the pager, plain ones for the tools.
+fn tools(app: &App, k: &Tokens, p: &Part) -> V {
+    let selected = app.projects.pane.view.selected.clone();
+    let mut r = wrap_row()
+        .key("surface-tools")
+        .gap(SPACE_2)
+        .line_gap(SPACE_2)
+        .align(Align::Center)
+        .pad_xy(0.0, SPACE_1);
+    for a in &p.actions {
+        if a.input {
+            let key = format!("pane:input:{}", a.tool);
+            let (tool, target, field) = (a.tool.clone(), selected.clone(), key.clone());
+            let submit = move |app: &mut App| {
+                let words = app.forms.value(&field, "").to_owned();
+                act(app, &tool, target_of(app, &target), Some(words));
+                app.forms.forget(&field);
+            };
+            let submit2 = submit.clone();
+            r = r.child(
+                row()
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .child(
+                        forms::field(app, k, &key, &a.label, "")
+                            .placeholder(&a.label)
+                            .max_len(2000)
+                            .min_w(CONTROL_W)
+                            .on_submit(move |app: &mut App, _| submit2(app)),
+                    )
+                    .child(
+                        forms::action(
+                            k,
+                            format!("surface-act-{}", a.tool),
+                            &a.label,
+                            Kind::Fill,
+                            false,
+                            true,
+                        )
+                        .on_press(submit),
+                    ),
+            );
+        } else {
+            let (tool, target) = (a.tool.clone(), selected.clone());
+            r = r.child(
+                forms::action(
+                    k,
+                    format!("surface-act-{}", a.tool),
+                    &a.label,
+                    Kind::Fill,
+                    false,
+                    true,
+                )
+                .on_press(move |app: &mut App| {
+                    let target = target_of(app, &target);
+                    act(app, &tool, target, None)
+                }),
+            );
+        }
+    }
+    if p.prev_offset().is_some() || p.next_offset().is_some() {
+        let (prev, next) = (p.prev_offset(), p.next_offset());
+        r = r.child(el().grow(1.0)).child(
+            row()
+                .gap(SPACE_1)
+                .align(Align::Center)
+                .child(small_line(k, &p.range()).key("surface-range"))
+                .child(
+                    forms::action(
+                        k,
+                        "surface-previous",
+                        "Previous",
+                        Kind::Fill,
+                        true,
+                        prev.is_some(),
+                    )
+                    .on_press(move |app: &mut App| {
+                        if let Some(to) = prev {
+                            move_to(app, to)
+                        }
+                    }),
+                )
+                .child(
+                    forms::action(k, "surface-next", "Next", Kind::Fill, true, next.is_some())
+                        .on_press(move |app: &mut App| {
+                            if let Some(to) = next {
+                                move_to(app, to)
+                            }
+                        }),
+                ),
+        );
+    }
+    r
+}
+
+/// What was chosen when the tool was drawn, or now: the window keeps one choice.
+fn target_of(app: &App, drawn: &Option<String>) -> Option<String> {
+    app.projects
+        .pane
+        .view
+        .selected
+        .clone()
+        .or_else(|| drawn.clone())
+}
+
+/// `[aria-selected]`: a row, node or line that can be chosen is filled when it is chosen, and
+/// has a bar at its start.
+fn pickable(k: &Tokens, id: &str, on: bool, key: String, cell: V, first: bool) -> V {
+    let (press_id, key_id) = (id.to_owned(), id.to_owned());
+    let mut c = cell
+        .fill(if on {
+            k.bg_current
+        } else {
+            weft::Color::TRANSPARENT
+        })
+        .hover_fill(if on { k.bg_current } else { k.bg_hover })
+        .cursor(weft::Cursor::Pointer)
+        .on_press(move |app: &mut App| press(app, &press_id));
+    if first {
+        c = c
+            .key(key)
+            .focusable()
+            .focus_ring(k.accent)
+            .on_key(move |app: &mut App, ev| match ev.key.as_str() {
+                "Enter" => {
+                    open_item(app, &key_id);
+                    true
+                }
+                " " => {
+                    choose(app, &key_id);
+                    true
+                }
+                _ => false,
+            });
+        if on {
+            c = c.child(
+                el().absolute()
+                    .left(0.0)
+                    .top(0.0)
+                    .bottom(0.0)
+                    .w(3.0)
+                    .fill(k.ink),
+            );
+        }
+    }
+    c
+}
+
+fn table(app: &App, k: &Tokens, columns: &[String], rows: &[(String, Vec<String>)], p: &Part) -> V {
+    let can = p.select.is_some() || p.open.is_some();
+    let selected = app.projects.pane.view.selected.as_deref();
+    let mut grid = el().grid(columns.iter().map(|_| Track::Auto));
+    for c in columns {
+        grid = grid.child(
+            row()
+                .align(Align::Center)
+                .min_h(CONTROL_H)
+                .pad_xy(SPACE_3, 0.0)
+                .child(
+                    text(c.clone())
+                        .max_lines(1)
+                        .font_size(SIZE_SMALL)
+                        .line_height(LEADING_SMALL)
+                        .weight(WEIGHT_STRONG)
+                        .color(k.fg_muted),
+                ),
+        );
+    }
+    for (i, (id, cells)) in rows.iter().enumerate() {
+        let on = can && selected == Some(id.as_str());
+        for (j, c) in cells.iter().enumerate() {
+            let long = c.chars().count() > LONG;
+            let mut t = text(c.clone())
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .color(k.fg);
+            if !long {
+                t = t.max_lines(1);
+            }
+            let mut cell = row()
+                .align(Align::Center)
+                .min_h(CONTROL_H)
+                .pad_xy(SPACE_3, 0.0);
+            if long {
+                cell = cell.min_w(CONTROL_W);
+            }
+            let cell = cell.child(t);
+            grid = grid.child(if can {
+                pickable(
+                    k,
+                    id,
+                    on,
+                    format!("surface-row-{}", p.offset + i),
+                    cell,
+                    j == 0,
+                )
+            } else {
+                cell
+            });
+        }
+    }
+    grid.key("surface-table")
+}
+
+fn tree(app: &App, k: &Tokens, nodes: &[Node], p: &Part) -> V {
+    let can = p.select.is_some() || p.open.is_some();
+    let view = &app.projects.pane.view;
+    let collapsed = &view.collapsed;
+    let mut c = col().key("surface-tree").role(Role::List);
+    for s in visible_nodes(nodes, collapsed) {
+        let n = &nodes[s.index];
+        let on = can && view.selected.as_deref() == Some(n.id.as_str());
+        let lead = if s.has_children {
+            let id = n.id.clone();
+            let shut = collapsed.contains(&n.id);
+            controls::ghost(
+                k,
+                format!("surface-fold-{}", p.offset + s.index),
+                &format!("{} {}", if shut { "Expand" } else { "Collapse" }, n.label),
+                "",
+                false,
+            )
+            .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
+            .pad(SPACE_0)
+            .shrink(0.0)
+            .on_press(move |app: &mut App| collapse(app, &id))
+            .child(sign(
+                if shut {
+                    Glyph::ChevronRight
+                } else {
+                    Glyph::ChevronDown
+                },
+                SIZE_SMALL,
+                k.fg_muted,
+            ))
+        } else {
+            el().w(CONTROL_H_SMALL).shrink(0.0)
+        };
+        let line = row()
+            .gap(SPACE_1)
+            .align(Align::Center)
+            .min_h(CONTROL_H)
+            .pad_edges(weft::Edges {
+                top: 0.0,
+                right: SPACE_2,
+                bottom: 0.0,
+                left: SPACE_2 + n.depth as f32 * SPACE_4,
+            })
+            .child(lead)
+            .child(words(&n.label, SIZE_UI, LEADING, k.fg).w(0.0).grow(1.0));
+        c = c.child(if can {
+            pickable(
+                k,
+                &n.id,
+                on,
+                format!("surface-row-{}", p.offset + s.index),
+                line,
+                true,
+            )
+        } else {
+            line
+        });
+    }
+    c
+}
+
+fn code(app: &App, k: &Tokens, lines: &[String], p: &Part) -> V {
+    let can = p.select.is_some() || p.open.is_some();
+    let selected = app.projects.pane.view.selected.as_deref();
+    let width = 4.0 * SIZE_UI * crate::changes::MONO_ADVANCE;
+    let mut c = col().key("surface-code").pad_xy(0.0, SPACE_1);
+    for (i, line) in lines.iter().enumerate() {
+        // A line is chosen by its number, as a person reads it.
+        let no = (p.offset + i + 1).to_string();
+        let on = can && selected == Some(no.as_str());
+        let r = row()
+            .min_h(LEADING)
+            .pad_edges(weft::Edges {
+                top: 0.0,
+                right: SPACE_3,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .child(
+                row()
+                    .w(width + SPACE_3)
+                    .shrink(0.0)
+                    .justify(weft::Justify::End)
+                    .pad_edges(weft::Edges {
+                        top: 0.0,
+                        right: SPACE_3,
+                        bottom: 0.0,
+                        left: 0.0,
+                    })
+                    .child(mono(&no, SIZE_UI, LEADING, k.fg_muted)),
+            )
+            .child(mono(line, SIZE_UI, LEADING, k.fg).w(0.0).grow(1.0));
+        c = c.child(if can {
+            pickable(k, &no, on, format!("surface-row-{}", p.offset + i), r, true)
+        } else {
+            r
+        });
+    }
+    c
+}
+
+/// The surface that is open, drawn as the pane's content.
+pub fn view(app: &App, k: &Tokens) -> V {
+    let Some(p) = part(app) else {
+        let why = app.state.pages.error(READ);
+        return match why {
+            Some(why) => col()
+                .key("surface")
+                .align(Align::Center)
+                .gap(SPACE_2)
+                .pad_xy(SPACE_3, SPACE_5)
+                .child(forms::error(k, why).key("surface-error"))
+                .child(
+                    forms::action(k, "surface-again", "Try again", Kind::Fill, false, true)
+                        .on_press(|app: &mut App| reread(app)),
+                ),
+            None => note(k, "Loading…").key("surface-loading"),
+        };
+    };
+    let mut c = col()
+        .key("surface")
+        .grow(1.0)
+        .h(0.0)
+        .child(tools(app, k, &p));
+    if let Some(why) = app.state.pages.error(READ) {
+        c = c.child(
+            forms::error(k, why)
+                .key("surface-error")
+                .pad_xy(0.0, SPACE_1),
+        );
+    }
+    if let Some((ok, said)) = result(app) {
+        c = c.child(
+            if ok {
+                words(said, SIZE_UI, LEADING, k.fg_muted)
+            } else {
+                words(said, SIZE_UI, LEADING, k.danger)
+            }
+            .key("surface-result")
+            .role(Role::Text)
+            .pad_xy(0.0, SPACE_1),
+        );
+    }
+    let body = if p.total == 0 {
+        col()
+            .key("surface-nothing")
+            .align(Align::Center)
+            .gap(SPACE_2)
+            .pad_xy(SPACE_3, SPACE_5)
+            .child(words("Nothing here yet.", SIZE_UI, LEADING, k.fg_muted))
+            .child(
+                forms::action(
+                    k,
+                    "surface-read-again",
+                    "Read again",
+                    Kind::Fill,
+                    true,
+                    true,
+                )
+                .on_press(|app: &mut App| reread(app)),
+            )
+    } else {
+        match &p.items {
+            Items::Table { columns, rows } => table(app, k, columns, rows, &p),
+            Items::Tree(nodes) => tree(app, k, nodes, &p),
+            Items::Code { language, lines } => {
+                code(app, k, lines, &p).label(if language.is_empty() {
+                    "Code".to_owned()
+                } else {
+                    format!("Code, {language}")
+                })
+            }
+        }
+    };
+    c.child(
+        col()
+            .key("surface-body")
+            .grow(1.0)
+            .h(0.0)
+            .scroll_y()
+            .radius(RADIUS_M)
+            .fill(k.bg_soft)
+            .child(body),
+    )
+}
+
+fn reread(app: &mut App) {
+    if let Some((project, uri)) = shown(app) {
+        read(app, &project, &uri);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn table(offset: usize, rows: usize, total: usize) -> Part {
+        Part {
+            offset,
+            total,
+            select: None,
+            open: None,
+            actions: Vec::new(),
+            items: Items::Table {
+                columns: vec!["A".to_owned()],
+                rows: (0..rows)
+                    .map(|i| (i.to_string(), vec!["x".to_owned()]))
+                    .collect(),
+            },
+        }
+    }
+
+    fn node(id: &str, depth: usize) -> Node {
+        Node {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            depth,
+        }
+    }
+
+    #[test]
+    fn a_part_says_which_items_of_the_whole_it_has() {
+        assert_eq!(table(100, 100, 1200).range(), "101 to 200 of 1200");
+        assert_eq!(table(0, 3, 3).range(), "1 to 3 of 3");
+        assert_eq!(table(0, 0, 0).range(), "Nothing here");
+    }
+
+    #[test]
+    fn next_and_previous_parts_begin_where_the_items_say() {
+        assert_eq!(table(0, 100, 250).next_offset(), Some(100));
+        assert_eq!(table(200, 50, 250).next_offset(), None);
+        assert_eq!(table(0, 100, 100).next_offset(), None);
+        assert_eq!(table(0, 100, 250).prev_offset(), None);
+        assert_eq!(table(100, 100, 250).prev_offset(), Some(0));
+        // A part that the program made another size: the step back is one part, never below 0.
+        assert_eq!(table(30, 50, 250).prev_offset(), Some(0));
+        assert_eq!(table(300, 50, 450).prev_offset(), Some(200));
+    }
+
+    #[test]
+    fn content_that_shrank_under_the_part_that_was_open_is_looked_for_in_its_last_part() {
+        assert_eq!(table(300, 0, 120).clamp_offset(), 100);
+        assert_eq!(table(300, 0, 100).clamp_offset(), 0);
+        assert_eq!(table(300, 0, 0).clamp_offset(), 0);
+        assert_eq!(table(100, 20, 120).clamp_offset(), 100);
+        assert_eq!(table(0, 0, 0).clamp_offset(), 0);
+    }
+
+    #[test]
+    fn nodes_under_a_collapsed_node_do_not_show() {
+        let nodes = [
+            node("a", 0),
+            node("a1", 1),
+            node("a1x", 2),
+            node("a2", 1),
+            node("b", 0),
+            node("b1", 1),
+        ];
+        let shown = |collapsed: &[&str]| -> Vec<(usize, bool)> {
+            let set: HashSet<String> = collapsed.iter().map(|s| (*s).to_owned()).collect();
+            visible_nodes(&nodes, &set)
+                .iter()
+                .map(|s| (s.index, s.has_children))
+                .collect()
+        };
+        assert_eq!(
+            shown(&[]),
+            [
+                (0, true),
+                (1, true),
+                (2, false),
+                (3, false),
+                (4, true),
+                (5, false)
+            ]
+        );
+        assert_eq!(shown(&["a"]), [(0, true), (4, true), (5, false)]);
+        assert_eq!(
+            shown(&["a1"]),
+            [(0, true), (1, true), (3, false), (4, true), (5, false)]
+        );
+        assert_eq!(shown(&["b", "a"]), [(0, true), (4, true)]);
+    }
+
+    #[test]
+    fn a_part_is_read_from_what_the_service_says() {
+        let v = json!({"kind": "tree", "offset": 0, "total": 2, "select": "pick", "actions": [
+            {"tool": "add", "label": "Add", "input": true}],
+            "nodes": [{"id": "a", "label": "A", "depth": 0}, {"id": "b", "label": "B", "depth": 1}]});
+        let p = Part::from_value(&v).expect("a part");
+        assert_eq!(p.select.as_deref(), Some("pick"));
+        assert!(p.actions[0].input);
+        assert_eq!(p.count(), 2);
+        assert!(Part::from_value(&json!({"kind": "other"})).is_none());
+    }
+}

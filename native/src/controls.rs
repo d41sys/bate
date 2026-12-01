@@ -9,6 +9,18 @@ use weft::{Align, Color, Cursor, El, Role, rich, row, span, text};
 
 type V = El<App>;
 
+/// `[data-tip]`: a hint that wraps at `--tip-w` and is shown on a disabled control too, which is
+/// where a person most wants to be told why it is.
+pub trait Tip {
+    fn tip(self, words: impl Into<String>) -> Self;
+}
+
+impl Tip for V {
+    fn tip(self, words: impl Into<String>) -> Self {
+        self.tooltip(words).tooltip_max_width(TIP_W)
+    }
+}
+
 /// A line of the UI's size, in the colour of the words.
 pub fn words(s: impl Into<String>, size: f32, line: f32, ink: Color) -> V {
     text(s.into()).font_size(size).line_height(line).color(ink)
@@ -88,7 +100,7 @@ pub fn ghost(k: &Tokens, key: String, label: &str, words: &str, disabled: bool) 
 /// label (`data-tip`); a caller whose tip says more sets its own.
 pub fn tool(k: &Tokens, key: String, label: &str, glyph: Glyph, disabled: bool) -> V {
     let b = button(k, key, label, disabled)
-        .tooltip(label)
+        .tip(label)
         .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
         .center()
         .child(sign(glyph, ICON, k.fg_muted));

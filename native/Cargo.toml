@@ -7,7 +7,7 @@ edition.workspace = true
 # The drawing: what the `native` program is made of. The web-view window shares only the connection
 # and the rules (`bridge`, `chat`, `state`, ...), so it builds without it.
 default = ["gui"]
-gui = ["dep:accesskit", "dep:weft", "dep:weft-gfx", "dep:weft-md", "dep:weft-platform", "dep:weft-text"]
+gui = ["dep:accesskit", "dep:weft", "dep:weft-gfx", "dep:weft-md", "dep:weft-platform", "dep:weft-text", "dep:objc2", "dep:objc2-app-kit", "dep:block2", "dep:objc2-foundation", "dep:objc2-user-notifications"]
 
 [dependencies]
 proto = { path = "../proto" }
@@ -15,11 +15,20 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 libc = "0.2"
 accesskit = { version = "0.25", optional = true }
-weft = { git = "https://github.com/d41sys/weft", rev = "8fddef2213fd8ae14ca1c7b15e0d1c1323d9c1b6", optional = true }
-weft-gfx = { git = "https://github.com/d41sys/weft", rev = "8fddef2213fd8ae14ca1c7b15e0d1c1323d9c1b6", optional = true }
-weft-md = { git = "https://github.com/d41sys/weft", rev = "8fddef2213fd8ae14ca1c7b15e0d1c1323d9c1b6", optional = true }
-weft-platform = { git = "https://github.com/d41sys/weft", rev = "8fddef2213fd8ae14ca1c7b15e0d1c1323d9c1b6", optional = true }
-weft-text = { git = "https://github.com/d41sys/weft", rev = "8fddef2213fd8ae14ca1c7b15e0d1c1323d9c1b6", optional = true }
+weft = { git = "https://github.com/d41sys/weft", rev = "1d6e5b280ae5b0632d8ded9471906efb26c6dba3", optional = true }
+weft-gfx = { git = "https://github.com/d41sys/weft", rev = "1d6e5b280ae5b0632d8ded9471906efb26c6dba3", optional = true }
+weft-md = { git = "https://github.com/d41sys/weft", rev = "1d6e5b280ae5b0632d8ded9471906efb26c6dba3", optional = true }
+weft-platform = { git = "https://github.com/d41sys/weft", rev = "1d6e5b280ae5b0632d8ded9471906efb26c6dba3", optional = true }
+weft-text = { git = "https://github.com/d41sys/weft", rev = "1d6e5b280ae5b0632d8ded9471906efb26c6dba3", optional = true }
+
+# What the window asks of macOS itself, as the web-view window's shell does (`window/Cargo.toml`):
+# a notification for a bot that needs the person, the Dock's badge, and the system's Dictation.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSDockTile", "NSResponder"], optional = true }
+block2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSError", "NSObject", "NSSet", "NSString"], optional = true }
+objc2-user-notifications = { version = "0.3", optional = true }
 
 [[bin]]
 name = "native"

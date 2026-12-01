@@ -1,0 +1,11 @@
+# The sidebar with its round `+` beside Projects and Bots, and a bot's row with its `⋯` menu open.
+# Light, then dark. Run it with `--scale 1`.
+size 1180 760
+settle
+focus bot-b2
+press bot-more-b2
+settle
+snapshot native-sidebar-menu-light
+dark on
+settle
+snapshot native-sidebar-menu-dark

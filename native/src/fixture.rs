@@ -368,10 +368,29 @@ fn numbered(entries: Vec<Value>, at: i64) -> Vec<Value> {
         .collect()
 }
 
-/// `search`: the prompts and replies of one conversation that hold the words in any case, newest
-/// first, at most `limit`. A reply is its pieces joined, and its `seq` is the first piece's.
+/// `search`: the prompts and replies that hold the words in any case, newest first, at most
+/// `limit`; of one conversation, of one bot, or (no `bot`) of every bot's. A reply is its pieces
+/// joined, and its `seq` is the first piece's.
 fn search(inner: &Inner, request: &Value) -> Value {
-    let bot = request["bot"].as_str().unwrap_or_default();
+    let bots: Vec<String> = match request["bot"].as_str() {
+        Some(bot) => vec![bot.to_owned()],
+        None => inner
+            .data
+            .bots
+            .iter()
+            .filter_map(|b| b["id"].as_str().map(str::to_owned))
+            .collect(),
+    };
+    let limit = request["limit"].as_u64().unwrap_or(50).min(200) as usize;
+    let hits: Vec<Value> = bots
+        .iter()
+        .flat_map(|bot| search_in(inner, bot, request))
+        .take(limit)
+        .collect();
+    json!({"hits": hits})
+}
+
+fn search_in(inner: &Inner, bot: &str, request: &Value) -> Vec<Value> {
     let wanted = request["conversation"].as_str();
     let rows = match wanted {
         Some(id) if id != conversation_of(bot) => inner.data.older.get(id),
@@ -406,7 +425,7 @@ fn search(inner: &Inner, request: &Value) -> Value {
     if let Some((first, whole)) = reply {
         found.push((first, "reply", whole));
     }
-    let hits: Vec<Value> = found
+    found
         .into_iter()
         .rev()
         .filter(|(_, _, text)| !words.is_empty() && text.to_lowercase().contains(&words))
@@ -416,8 +435,7 @@ fn search(inner: &Inner, request: &Value) -> Value {
                 "seq": seq, "atMs": day_start(), "kind": kind,
                 "snippet": text.chars().take(120).collect::<String>()})
         })
-        .collect();
-    json!({"hits": hits})
+        .collect()
 }
 
 /// The conversation `b1` has in the pictures: one exchange with calls, a plan, a reply of
@@ -554,19 +572,24 @@ struct Inner {
 struct Shared {
     inner: Mutex<Inner>,
     changed: Condvar,
-    /// The window's end of the connection, once there is one.
-    stream: Mutex<Option<UnixStream>>,
+    /// The windows' ends of their connections (Quick Ask's panel has one of its own), by number.
+    streams: Mutex<Vec<(u64, UnixStream)>>,
 }
 
 impl Shared {
+    /// A frame the service sends of its own accord: every window hears it.
     fn write(&self, frame: &Value) {
-        self.write_line(&frame.to_string());
+        let line = format!("{frame}\n");
+        let mut streams = self.streams.lock().expect("stream lock");
+        streams.retain_mut(|(_, stream)| stream.write_all(line.as_bytes()).is_ok());
     }
 
-    fn write_line(&self, line: &str) {
-        if let Some(stream) = self.stream.lock().expect("stream lock").as_mut() {
+    /// A reply: only the window that asked hears it.
+    fn write_line_to(&self, window: u64, line: &str) {
+        let line = format!("{line}\n");
+        let mut streams = self.streams.lock().expect("stream lock");
+        if let Some((_, stream)) = streams.iter_mut().find(|(n, _)| *n == window) {
             let _ = stream.write_all(line.as_bytes());
-            let _ = stream.write_all(b"\n");
         }
     }
 }
@@ -653,7 +676,7 @@ impl Fixture {
                 refusals: HashMap::new(),
             }),
             changed: Condvar::new(),
-            stream: Mutex::new(None),
+            streams: Mutex::new(Vec::new()),
         });
         let server = {
             let shared = Arc::clone(&shared);
@@ -748,7 +771,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.shared.inner.lock().expect("lock").stopping = true;
-        if let Some(stream) = self.shared.stream.lock().expect("lock").take() {
+        for (_, stream) in self.shared.streams.lock().expect("lock").drain(..) {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
         // The server waits in `accept`: a connection lets it see that it is to stop.
@@ -809,7 +832,11 @@ fn running(inner: &Inner, bot: &str) -> bool {
     })
 }
 
+/// Serves every window that connects, each on a thread of its own: the main window, and Quick
+/// Ask's panel beside it. A reply goes to the window that asked; a frame the service sends of its
+/// own accord goes to every window.
 fn serve(listener: UnixListener, shared: Arc<Shared>) {
+    static WINDOWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     for connection in listener.incoming() {
         if shared.inner.lock().expect("lock").stopping {
             return;
@@ -818,19 +845,24 @@ fn serve(listener: UnixListener, shared: Arc<Shared>) {
         let Ok(reader) = stream.try_clone() else {
             continue;
         };
-        *shared.stream.lock().expect("lock") = Some(stream);
-        shared.write(&json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 1}));
-        for line in BufReader::new(reader).lines() {
-            let Ok(line) = line else { break };
-            let Ok(request) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            let (reply, frames) = answer(&shared, &request);
-            shared.write_line(&reply);
-            for frame in frames {
-                shared.write(&frame);
+        let window = WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        shared.streams.lock().expect("lock").push((window, stream));
+        let hello = json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 1});
+        shared.write_line_to(window, &hello.to_string());
+        let shared = Arc::clone(&shared);
+        std::thread::spawn(move || {
+            for line in BufReader::new(reader).lines() {
+                let Ok(line) = line else { break };
+                let Ok(request) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let (reply, frames) = answer(&shared, &request);
+                shared.write_line_to(window, &reply);
+                for frame in frames {
+                    shared.write(&frame);
+                }
             }
-        }
+        });
     }
 }
 
@@ -1173,7 +1205,11 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             json!({})
         }
         other => {
-            match crate::addons_fixture::answer(&mut inner.data, other, request, &mut frames) {
+            let made = crate::nav_fixture::answer(&mut inner.data, other, request, &mut frames);
+            let made = made.or_else(|| {
+                crate::addons_fixture::answer(&mut inner.data, other, request, &mut frames)
+            });
+            match made {
                 Some(Ok(data)) => data,
                 Some(Err(why)) => {
                     failure = Some(why);

@@ -1,0 +1,18 @@
+# The project dialog filled in: a folder, a bot ticked, a bot that is made from a name, and the
+# ready-made Lead. Light, then dark. Run it with `--projects --scale 1`.
+size 1000 900
+press new-project
+settle
+focus projects:dialog:folder
+type /work/pears
+press dialog-bot-b5
+focus projects:dialog:botname
+type Hazel
+press dialog-add-name
+press dialog-add-lead
+wait
+settle
+snapshot native-project-dialog-filled-light
+dark on
+settle
+snapshot native-project-dialog-filled-dark

@@ -41,6 +41,7 @@ pub enum Glyph {
     ListChecks,
     Search,
     PenLine,
+    Mic,
 }
 
 const ALL: &[Glyph] = &[
@@ -78,6 +79,7 @@ const ALL: &[Glyph] = &[
     Glyph::ListChecks,
     Glyph::Search,
     Glyph::PenLine,
+    Glyph::Mic,
 ];
 
 impl Glyph {
@@ -117,6 +119,7 @@ impl Glyph {
             Glyph::ListChecks => "list-checks",
             Glyph::Search => "search",
             Glyph::PenLine => "pen-line",
+            Glyph::Mic => "mic",
         }
     }
 
@@ -199,6 +202,9 @@ impl Glyph {
             Glyph::Search => r#"<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>"#,
             Glyph::PenLine => {
                 r#"<path d="M13 21h8"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>"#
+            }
+            Glyph::Mic => {
+                r#"<path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>"#
             }
         }
     }

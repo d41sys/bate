@@ -8,14 +8,29 @@ mod common;
 mod support;
 
 use common::{px, rule, words};
-use native::app::LOG;
+use native::app::{App, LOG, picture_now};
+use native::bridge::Bridge;
+use native::fixture::{Data, Fixture};
 use native::talk::{self, FIND, FIND_INPUT, JUMP, METER};
 use native::tokens::Tokens;
+use native::window::{picture_ready, runtime, settle};
+use native::zone::Zone;
 use support::*;
 use weft::{KeyEvent, Scheme};
 use weft_gfx::Cmd;
 
 const PAGE: (f32, f32) = (1568.0, 917.0);
+
+/// `page_sized`, with a conversation long enough to be read further up.
+fn long_page(size: (f32, f32)) -> World {
+    let service = Fixture::start(Data::long(60));
+    let bridge = Bridge::start(service.socket().to_path_buf());
+    let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), Some("b1"));
+    let mut rt = runtime(app, size, 1.0, true);
+    settle(&mut rt, picture_ready);
+    rt.finish_rows();
+    World { rt, service }
+}
 
 /// `font: var(--size-ui)/var(--leading) ...` of `body`: size and line height.
 fn body_font() -> (f32, f32) {
@@ -331,8 +346,8 @@ fn the_banner_has_the_padding_the_gap_and_the_small_button_of_the_stylesheet() {
 
 #[test]
 fn the_button_to_the_latest_message_is_round_a_control_wide_and_a_gap_above_the_foot() {
-    let mut w = page_sized(PAGE);
-    w.rt.update(|app, _| talk::scrolled(app, true));
+    let mut w = long_page(PAGE);
+    assert!(w.rt.scroll_by(LOG, 0.0, -2000.0));
     w.rt.finish_rows();
     let (log, button, boxed) = (
         by_key(&mut w.rt, LOG),

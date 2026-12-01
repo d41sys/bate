@@ -416,3 +416,37 @@ fn starters_that_do_not_fit_one_line_wrap_a_row_gap_apart_and_stay_in_the_middle
         ".prompts row gap",
     );
 }
+
+/// The glyphs of the text drawn at `at`.
+fn glyphs_at(w: &mut World, at: Bounds) -> Vec<weft_text::GlyphPos> {
+    for cmd in &w.rt.frame().cmds {
+        if let weft_gfx::Cmd::Text { origin, layout, .. } = cmd
+            && (origin.x - at.x).abs() < 1.0
+            && (origin.y - at.y).abs() < 1.0
+        {
+            return layout.glyphs.clone();
+        }
+    }
+    panic!("no text at {at:?}");
+}
+
+#[test]
+fn the_greeting_is_in_the_serif_face_and_tracked_as_the_stylesheet_has_it() {
+    let mut w = fresh(PAGE);
+    assert_eq!(
+        rule(".items > .empty strong", "font-family"),
+        "var(--font-greeting)"
+    );
+    assert_eq!(
+        rule(".items > .empty strong", "letter-spacing"),
+        "var(--tracking-head)"
+    );
+    let at = by_text(&mut w.rt, "Good evening.");
+    let said = glyphs_at(&mut w, at);
+    let name = by_text_under(&mut w.rt, "greeting", "W");
+    let face = glyphs_at(&mut w, name);
+    assert_ne!(
+        said[0].font, face[0].font,
+        "the greeting is not in the face of the page's text"
+    );
+}

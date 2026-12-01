@@ -2,7 +2,7 @@
 # project. Light, then dark. Run it with `--scale 1 --bot-settings`.
 size 900 760
 press page-menu
-press page-menu-list:1
+press page-menu-list:4
 wait
 settle
 scroll bot-settings 200

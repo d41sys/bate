@@ -1,0 +1,573 @@
+//! The first run (`FirstRun.tsx`, `firstRun.ts`, `useNeedsProvider`): with no way to reach a model
+//! yet (neither ChatGPT nor a model server) the middle of the window is one card, with a sign-in
+//! and a model server's fields behind a fold. Signing in makes the first bot when there is none and
+//! opens it with a first message in its box. Where the window has no bot open and no first run,
+//! the page says what to do; in a chat with no model the sign-in is a line over the box.
+
+use crate::app::{App, Screen};
+use crate::controls::{self, words};
+use crate::forms::{self, Kind};
+use crate::icons::{Glyph, sign};
+use crate::resource::Resource;
+use crate::state::{Bot, Composed};
+use crate::tokens::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use weft::{Align, ColorExt, El, Justify, Role, TextAlign, col, row, text};
+
+type V = El<App>;
+
+/// What the service says of ChatGPT (`get_chatgpt`).
+const CHATGPT: &str = "shell:chatgpt";
+/// And of the model server (`get_provider`).
+const PROVIDER: &str = "shell:provider";
+
+/// The keys of the changes the card makes.
+const SIGN_IN: &str = "shell:first:sign-in";
+const SERVER: &str = "shell:first:server";
+const CREATE: &str = "shell:first:create";
+const SET_BOT: &str = "shell:first:set-bot";
+const SET_MODEL: &str = "shell:first:set-model";
+
+/// The card's fields: what is typed is kept under these keys, like any form's.
+const URL: &str = "first-url";
+const MODEL: &str = "first-model";
+const API_KEY: &str = "first-key";
+/// The fold of the model server's fields.
+const FOLD: &str = "first-server";
+
+/// What a bot is made from: the form's start, and the bot signing in makes.
+#[derive(Debug, Clone, Copy)]
+pub struct Starter {
+    pub name: &'static str,
+    pub purpose: &'static str,
+    pub avatar: &'static str,
+}
+
+/// The first bot, made when the person signs in, and the message the box starts with.
+pub const FIRST_BOT: Starter = Starter {
+    name: "Scout",
+    purpose: "Answers questions and works on the files in its folder.",
+    avatar: "compass",
+};
+
+/// What the box of the first bot starts with.
+pub const FIRST_MESSAGE: &str = "Say hello, then tell me three things you can do for me here.";
+
+/// What the service says of the model server (`get_provider`).
+#[derive(Debug, Deserialize)]
+struct Provider {
+    url: Option<String>,
+}
+
+/// What the service says of ChatGPT (`get_chatgpt`).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatGpt {
+    signed_in: bool,
+}
+
+/// Whether no provider is set yet: neither ChatGPT nor a model server. `fromEnv` does not count:
+/// the service sets it whenever no server is saved, with or without an address in its environment
+/// (that address is `url`).
+pub fn needs_provider(chatgpt: bool, url: Option<&str>) -> bool {
+    !chatgpt && url.is_none()
+}
+
+/// Where the first bot's making has got to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Step {
+    Create,
+    Set(String),
+    Model(String),
+}
+
+/// What the window keeps of the first run.
+#[derive(Debug, Default)]
+pub struct Page {
+    /// "Set up later" was pressed (the page keeps it, to not show the card at every start).
+    later: bool,
+    /// Where it is kept; nowhere, and it is not kept.
+    home: Option<PathBuf>,
+    /// What was last known of whether a model was needed.
+    was_needed: Option<bool>,
+    /// The model of a model server, kept until the bot it is for exists.
+    chosen: String,
+    step: Option<Step>,
+    error: Option<String>,
+}
+
+impl Page {
+    /// Keeps "Set up later" in `home` and reads it from there.
+    pub fn keep_in(&mut self, home: PathBuf) {
+        self.later = later_file(&home).exists();
+        self.home = Some(home);
+    }
+}
+
+fn later_file(home: &std::path::Path) -> PathBuf {
+    home.join("first-run-later")
+}
+
+/// The window asks for what it needs to know: whether a model can be reached.
+pub fn start(app: &mut App) {
+    app.watch(Resource::new(
+        CHATGPT,
+        "get_chatgpt",
+        json!({}),
+        &["chatgpt_changed"],
+    ));
+    app.watch(Resource::new(PROVIDER, "get_provider", json!({}), &[]));
+}
+
+/// Whether no model can be reached; none until the service has said (and for good when it refuses
+/// the sign-in's state, as it does another device).
+pub fn needed(app: &App) -> Option<bool> {
+    let chatgpt = app.state.pages.value::<ChatGpt>(CHATGPT)?;
+    let provider = app.state.pages.value::<Provider>(PROVIDER)?;
+    Some(needs_provider(chatgpt.signed_in, provider.url.as_deref()))
+}
+
+/// The first card is up: no model, nothing chosen, and "Set up later" was not pressed.
+fn showing(app: &App) -> bool {
+    needed(app) == Some(true) && !app.shell.first_run.later
+}
+
+/// A bot that has no model to answer with: the chat says so, with a sign-in. An installed agent
+/// chooses its own model.
+pub fn signs_in(app: &App, bot: &Bot) -> bool {
+    needed(app) == Some(true) && bot.agent.as_ref().is_none_or(Vec::is_empty)
+}
+
+/// A frame the service sends: a sign-in that failed in the browser says why on the card.
+pub fn observe(app: &mut App, line: &str) {
+    if !(line.contains("chatgpt_changed") && line.contains("error")) {
+        return;
+    }
+    let Ok(frame) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    if frame["type"] == "chatgpt_changed"
+        && let Some(why) = frame["error"].as_str()
+    {
+        app.shell.first_run.error = Some(why.to_owned());
+    }
+}
+
+/// After the lines that came: the first bot is made when the person has signed in, and the next
+/// step of making it is taken when the one before has gone.
+pub fn after_lines(app: &mut App) {
+    let now = needed(app);
+    let page = &mut app.shell.first_run;
+    let signed_in = page.was_needed == Some(true) && now == Some(false);
+    if now.is_some() {
+        page.was_needed = now;
+    }
+    if signed_in && app.state.bots.is_empty() && page.step.is_none() {
+        page.step = Some(Step::Create);
+        app.state.pages.saves.clear(CREATE);
+        app.run(CREATE, "create_bot", json!({"name": FIRST_BOT.name}), &[]);
+    }
+    advance(app);
+}
+
+/// A failure while making the bot is said, and the making stops.
+fn stop(app: &mut App, why: String) {
+    let page = &mut app.shell.first_run;
+    page.step = None;
+    page.error = Some(why);
+}
+
+/// What the service answered to the step `key`, or what went wrong with it: none while it is on
+/// its way.
+fn outcome(app: &mut App, key: &str) -> Option<Result<Value, String>> {
+    let saves = &app.state.pages.saves;
+    if saves.busy(key) {
+        return None;
+    }
+    if let Some(why) = saves.error(key) {
+        return Some(Err(why.to_owned()));
+    }
+    saves.output(key).cloned().map(Ok)
+}
+
+fn advance(app: &mut App) {
+    let Some(step) = app.shell.first_run.step.clone() else {
+        return;
+    };
+    let key = match &step {
+        Step::Create => CREATE,
+        Step::Set(_) => SET_BOT,
+        Step::Model(_) => SET_MODEL,
+    };
+    let Some(done) = outcome(app, key) else {
+        return;
+    };
+    let done = match done {
+        Ok(done) => done,
+        Err(why) => return stop(app, why),
+    };
+    match step {
+        Step::Create => {
+            let Some(bot) = done["bot"]["id"].as_str().map(str::to_owned) else {
+                return stop(app, "the service did not say which bot it made".to_owned());
+            };
+            app.shell.first_run.step = Some(Step::Set(bot.clone()));
+            app.run(
+                SET_BOT,
+                "set_bot",
+                json!({"bot": bot, "instructions": FIRST_BOT.purpose, "avatar": FIRST_BOT.avatar}),
+                &[],
+            );
+        }
+        Step::Set(bot) => {
+            let model = std::mem::take(&mut app.shell.first_run.chosen);
+            if model.is_empty() {
+                finish(app, &bot);
+            } else {
+                app.shell.first_run.step = Some(Step::Model(bot.clone()));
+                app.run(
+                    SET_MODEL,
+                    "set_model",
+                    json!({"bot": bot, "model": model}),
+                    &[],
+                );
+            }
+        }
+        Step::Model(bot) => finish(app, &bot),
+    }
+}
+
+/// The first bot is open, and its box starts with the first message.
+fn finish(app: &mut App, bot: &str) {
+    app.shell.first_run.step = None;
+    app.shell.first_run.error = None;
+    app.open(bot);
+    app.state.compose = Some(Composed {
+        text: FIRST_MESSAGE.to_owned(),
+        editing: None,
+    });
+}
+
+/// "Sign in" again, after "Set up later": the card is shown, and the bot in front is let go.
+pub fn sign_in_again(app: &mut App) {
+    let page = &mut app.shell.first_run;
+    page.later = false;
+    if let Some(home) = &page.home {
+        let _ = std::fs::remove_file(later_file(home));
+    }
+    app.close_bot();
+}
+
+fn later(app: &mut App) {
+    let page = &mut app.shell.first_run;
+    page.later = true;
+    if let Some(home) = &page.home
+        && std::fs::create_dir_all(home).is_ok()
+    {
+        let _ = std::fs::write(later_file(home), "");
+    }
+}
+
+/// Why the card's last change did not go: a sign-in that failed, the server that was refused, or
+/// the first bot that could not be made.
+pub fn failed(app: &App) -> Option<&str> {
+    app.shell
+        .first_run
+        .error
+        .as_deref()
+        .or_else(|| app.state.pages.saves.error(SIGN_IN))
+        .or_else(|| app.state.pages.saves.error(SERVER))
+}
+
+fn open_server(app: &mut App) {
+    let typed = |key| app.forms.typed(key).unwrap_or_default().trim().to_owned();
+    let (url, model, key) = (typed(URL), typed(MODEL), typed(API_KEY));
+    app.shell.first_run.chosen = model;
+    app.shell.first_run.error = None;
+    app.run(
+        SERVER,
+        "set_provider",
+        json!({"url": url, "key": key}),
+        &[PROVIDER, CHATGPT],
+    );
+}
+
+// ---- The view ----
+
+/// What is in the middle of the window when no bot is open: the card of the first run, or what to
+/// do next.
+pub fn body(app: &App, k: &Tokens) -> V {
+    let page = &app.shell.first_run;
+    let mut centre = col()
+        .key("empty")
+        .grow(1.0)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .pad(SPACE_5)
+        .gap(SPACE_3);
+    if showing(app) {
+        return centre.child(card(app, k));
+    }
+    // Signed in: the card is gone, but a failure while making the bot is still said.
+    if let Some(why) = &page.error {
+        centre = centre.child(
+            col()
+                .key("first-run-error")
+                .role(Role::Text)
+                .label(why)
+                .pad_xy(SPACE_4, SPACE_3)
+                .radius(RADIUS_M)
+                .fill(k.warn_soft)
+                .shrink(0.0)
+                .cursor(weft::Cursor::Pointer)
+                .on_press(|app: &mut App| app.shell.first_run.error = None)
+                .child(words(why, SIZE_UI, LEADING, k.warn)),
+        );
+    }
+    let said = if !app.state.bots.is_empty() || !app.state.projects.is_empty() {
+        "Choose a bot or a project."
+    } else {
+        "Make a bot with +, or start a project, to begin."
+    };
+    centre = centre.child(
+        words(said, SIZE_UI, LEADING, k.fg_muted)
+            .role(Role::Text)
+            .shrink(0.0),
+    );
+    if needed(app) == Some(true) && page.later {
+        centre = centre.child(
+            forms::action(k, "first-run-sign-in", "Sign in", Kind::Fill, false, true)
+                .on_press(sign_in_again),
+        );
+    }
+    centre
+}
+
+/// `.first-run`: one card, one main button, and the model server's fields folded.
+fn card(app: &App, k: &Tokens) -> V {
+    let open = app.forms.is_open(FOLD);
+    let typed = |key| app.forms.typed(key).unwrap_or_default().trim().is_empty();
+    let ready = !typed(URL) && !typed(MODEL);
+    let sign_in = controls::button(
+        k,
+        "first-run-chatgpt".to_owned(),
+        "Sign in with ChatGPT",
+        false,
+    )
+    .h(CONTROL_H + SPACE_1)
+    .pad_xy(SPACE_3, 0.0)
+    .justify(Justify::Center)
+    .fill(k.ink)
+    .hover_fill(k.ink.mix(k.bg, 0.16))
+    .on_press(|app: &mut App| {
+        app.shell.first_run.error = None;
+        app.sign_in(SIGN_IN, "sign_in_chatgpt", json!({}));
+    })
+    .child(
+        text("Sign in with ChatGPT")
+            .font_size(SIZE_UI)
+            .line_height(LEADING)
+            .weight(500)
+            .color(k.on_ink),
+    );
+    let summary = controls::button(k, FOLD.to_owned(), "", false)
+        .label(if open {
+            "Fold"
+        } else {
+            "Use a model server instead"
+        })
+        .justify(Justify::Center)
+        .gap(SPACE_2)
+        .hover_fill(k.bg_hover)
+        .on_press(|app: &mut App| app.forms.toggle(FOLD))
+        .child(
+            sign(
+                if open {
+                    Glyph::ChevronDown
+                } else {
+                    Glyph::ChevronRight
+                },
+                SIZE_SMALL,
+                k.fg_muted,
+            )
+            .shrink(0.0),
+        )
+        .child(words(
+            "Use a model server instead",
+            SIZE_UI,
+            LEADING,
+            k.fg_muted,
+        ));
+    let mut server = col().child(summary);
+    if open {
+        let labelled = |label: &str, field: V| {
+            col()
+                .gap(SPACE_1)
+                .child(words(label, SIZE_UI, LEADING, k.fg))
+                .child(field)
+        };
+        let fields = col()
+            .gap(SPACE_3)
+            .pad_edges(weft::Edges {
+                top: SPACE_2,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .child(labelled(
+                "URL",
+                forms::field(app, k, URL, "URL", "").placeholder("http://127.0.0.1:1234/v1"),
+            ))
+            .child(labelled(
+                "Model",
+                forms::field(app, k, MODEL, "Model", "").placeholder("the model's name"),
+            ))
+            .child(labelled(
+                "API key",
+                forms::field(app, k, API_KEY, "API key", "")
+                    .placeholder("optional")
+                    .masked(true),
+            ))
+            .child(use_button(app, k, ready));
+        server = server.child(fields);
+    }
+    let mut card = col()
+        .key("first-run")
+        .role(Role::Group)
+        .label("First run")
+        .w(THREAD_W / 2.0)
+        .shrink(0.0)
+        .pad_xy(SPACE_5, SPACE_6)
+        .gap(SPACE_3)
+        .radius(RADIUS_L)
+        .fill(k.bg_raised)
+        .shadows(shadow_1(k.scheme))
+        .child(
+            text("Welcome to Bate")
+                .role(Role::Heading)
+                .font_size(SIZE_DISPLAY)
+                .letter_spacing(SIZE_DISPLAY * TRACKING_HEAD)
+                .line_height(LEADING_DISPLAY)
+                .weight(WEIGHT_STRONG)
+                .text_align(TextAlign::Center)
+                .color(k.fg),
+        )
+        .child(
+            text("Sign in, and Bate makes your first bot to talk to. The sign-in happens in your browser.")
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .text_align(TextAlign::Center)
+                .color(k.fg_muted),
+        )
+        .child(sign_in)
+        .child(server)
+        .child(
+            forms::action(k, "first-run-later", "Set up later", Kind::Ghost, false, true)
+                .on_press(later),
+        );
+    if let Some(why) = failed(app) {
+        card = card.child(
+            words(why, SIZE_UI, LEADING, k.danger)
+                .role(Role::Text)
+                .text_align(TextAlign::Center),
+        );
+    }
+    card
+}
+
+/// "Use this server": a primary button of a form, which says no until it can be sent.
+fn use_button(app: &App, k: &Tokens, ready: bool) -> V {
+    let busy = app.state.pages.saves.busy(SERVER);
+    let b = controls::button(k, "first-run-server".to_owned(), "Use this server", false)
+        .h(CONTROL_H)
+        .pad_xy(SPACE_3, 0.0)
+        .justify(Justify::Center)
+        .fill(if ready && !busy { k.ink } else { k.bg_soft_2 })
+        .disabled(!ready || busy)
+        .child(
+            text("Use this server")
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .weight(500)
+                .color(if ready && !busy { k.on_ink } else { k.fg_muted }),
+        );
+    if ready && !busy {
+        b.hover_fill(k.ink.mix(k.bg, 0.16)).on_press(open_server)
+    } else {
+        b
+    }
+}
+
+/// The line over the box of a chat with no model: `{bot} has no model to answer with yet.` and the
+/// way to sign in (`.banner` with a button).
+pub fn chat_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
+    if !signs_in(app, bot) {
+        return None;
+    }
+    Some(
+        row()
+            .key("sign-in-notice")
+            .role(Role::Group)
+            .label("Sign in")
+            .align(Align::Center)
+            .gap(SPACE_2)
+            .pad_xy(SPACE_4, SPACE_3)
+            .radius(RADIUS_M)
+            .fill(k.bg_soft)
+            .shrink(0.0)
+            .child(words(
+                format!("{} has no model to answer with yet.", bot.name),
+                SIZE_UI,
+                LEADING,
+                k.fg,
+            ))
+            .child(
+                controls::button(k, "sign-in".to_owned(), "Sign in", false)
+                    .h(CONTROL_H)
+                    .pad_xy(SPACE_3, 0.0)
+                    .fill(k.bg_soft_2)
+                    .hover_fill(k.bg_soft_3)
+                    .on_press(sign_in_again)
+                    .child(
+                        text("Sign in")
+                            .font_size(SIZE_UI)
+                            .line_height(LEADING)
+                            .weight(500)
+                            .color(k.fg),
+                    ),
+            ),
+    )
+}
+
+/// Where the first run is the screen: no bot open, no project, and the card is up. For the sheet,
+/// which shows `body` then.
+pub fn is_screen(app: &App) -> bool {
+    app.screen == Screen::Chat && showing(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_run_lasts_until_chatgpt_or_a_model_server_is_set() {
+        assert!(needs_provider(false, None));
+        assert!(!needs_provider(true, None));
+        assert!(!needs_provider(false, Some("http://127.0.0.1:1234/v1")));
+        // A key alone names no server, and neither does the environment with no address in it.
+        assert!(needs_provider(false, None));
+    }
+
+    #[test]
+    fn the_first_bot_fits_what_the_service_accepts() {
+        let bot = FIRST_BOT;
+        assert!((1..=80).contains(&bot.name.chars().count()));
+        assert!((1..=8000).contains(&bot.purpose.chars().count()));
+        assert!(crate::avatars::has(bot.avatar), "an icon of the set");
+        assert!(bot.avatar.chars().count() <= 8);
+        // The purpose is the first line of the instructions.
+        assert!(!bot.purpose.contains('\n'));
+    }
+}

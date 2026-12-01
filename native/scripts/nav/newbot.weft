@@ -1,0 +1,17 @@
+# The page for a new bot (⌘N): empty, and with a card pressed. Light, then dark. Run it with
+# `--scale 1`.
+size 1180 760
+settle
+key n cmd
+settle
+snapshot native-newbot-light
+dark on
+settle
+snapshot native-newbot-dark
+dark off
+press newbot-card-researcher
+settle
+snapshot native-newbot-card-light
+dark on
+settle
+snapshot native-newbot-card-dark

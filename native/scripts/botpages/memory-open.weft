@@ -1,0 +1,24 @@
+# A note open with a change not saved, and the history of another. Light, then dark.
+# Run it with `--scale 1 --bot-pages`. `wait` is this window's own line: the script goes on when the service has answered everything.
+size 900 760
+press bot-b1
+wait
+settle
+press page-menu
+press page-menu-list:2
+wait
+settle
+press bot:b1-firmware-layout.md-more
+press bot:b1-firmware-layout.md-menu:0
+wait
+settle
+press bot:b1-update-check.md-open
+wait
+settle
+focus notes:bot:b1:text
+type A line more. 
+settle
+snapshot native-botpages-memory-open-light
+dark on
+settle
+snapshot native-botpages-memory-open-dark

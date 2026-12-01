@@ -7,6 +7,7 @@
 
 use crate::app::App;
 use crate::chat;
+use crate::controls::Tip;
 use crate::tokens::*;
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
@@ -106,7 +107,7 @@ pub fn meter(app: &App, k: &Tokens) -> Option<V> {
             .key(METER)
             .role(Role::Image)
             .label(full.text.clone())
-            .tooltip(full.text)
+            .tip(full.text)
             .h(CONTROL_H)
             .shrink(0.0)
             .pad_xy(SPACE_1, 0.0)

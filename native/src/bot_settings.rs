@@ -92,15 +92,21 @@ pub fn enter(app: &mut App) -> Vec<String> {
 /// sheet whose change went closes, and what was typed for what changed elsewhere gives way to it.
 /// Called as the window takes in what the service said.
 pub fn sync(app: &mut App) {
+    // A deleted bot is left by the open one's id, not by the list: the service says `bots_changed`
+    // after its reply, and the list that was asked for may be taken in with the reply, the bot no
+    // longer in it.
+    if let Some(open) = app.state.open.as_ref().map(|o| o.bot.clone()) {
+        let saves = &mut app.state.pages.saves;
+        if saves.saved(&key(&open, "delete")) {
+            saves.edit(&key(&open, "delete"));
+            app.close_bot();
+            return;
+        }
+    }
     let Some(bot) = app.bot().cloned() else {
         return;
     };
     let saves = &mut app.state.pages.saves;
-    if saves.saved(&key(&bot.id, "delete")) {
-        saves.edit(&key(&bot.id, "delete"));
-        app.close_bot();
-        return;
-    }
     if app.bot_settings.ask.is_some() && saves.saved(&key(&bot.id, "adapter")) {
         saves.edit(&key(&bot.id, "adapter"));
         app.bot_settings.ask = None;

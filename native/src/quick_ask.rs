@@ -1,0 +1,1245 @@
+//! Quick Ask (PROTOCOL.md, "Quick Ask"; `QuickAsk.tsx`, `quick.ts`, `window/src/quick.rs`): a
+//! global shortcut opens a small window over any app, to ask a bot at once. A bot, one box and
+//! Send; the answer comes in the same window, with the card of a question the bot raises, and
+//! "Open in Bate" goes on in the main window.
+//!
+//! Two halves. The main window's [`Hold`] keeps the shortcut the service keeps (`get_quick_ask`)
+//! with the system, through [`Keys`], and opens or puts away the panel when it is pressed. The
+//! panel is a window of its own (weft's `Window`) over a second [`App`] with a connection of its
+//! own to the service and a [`Panel`] for what only it knows; the view is [`view`].
+//!
+//! What weft's windows cannot do is not done here: the panel is an ordinary window with a title
+//! bar, it takes Bate forward when it opens, it does not sit over full-screen apps, it is placed
+//! where the system places a window, not on the pointer's screen, and it does not close when
+//! another app is clicked. It takes no selection and no screenshot of its own: the service's
+//! `quick_context` and `quick_shot` do, through Bate Helper, and the window asks for them as the
+//! page does.
+
+use crate::app::{App, Screen};
+use crate::ask;
+use crate::chat::Item;
+use crate::controls::{self, words};
+use crate::forms::{self, Kind};
+use crate::icons::{Glyph, sign_icon};
+use crate::resource::{Failure, Resource};
+use crate::settings_quick::display;
+use crate::state::{Bot, Open};
+use crate::tokens::*;
+use proto::quick::Shortcut;
+use serde::Deserialize;
+use serde_json::json;
+use std::any::Any;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use weft::{
+    Act, Align, ColorExt, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window, col, el, row,
+    text, text_area,
+};
+
+type V = El<App>;
+
+/// The panel's size in logical points; the view fills it and does not ask for another.
+pub const WIDTH: f32 = 560.0;
+pub const HEIGHT: f32 = 340.0;
+
+/// What the service keeps for Quick Ask, as the main window reads it.
+const KEPT: &str = "shell:quick";
+/// What the panel opens with.
+const CONTEXT: &str = "quick:context";
+/// The screenshot the panel asks for.
+const SHOT: &str = "quick:shot";
+
+/// What the service keeps of Quick Ask (`get_quick_ask`).
+#[derive(Debug, Deserialize)]
+struct Kept {
+    shortcut: Option<String>,
+}
+
+// ---- The shortcut ----
+
+/// Something that holds a key for the whole system, until it is let go.
+pub struct Held(#[allow(dead_code)] Box<dyn Any>);
+
+/// What a press of the key does: called on the main thread, in the window's loop.
+pub type Press = Box<dyn Fn() + Send + Sync>;
+
+/// What the window asks of the system about its shortcut: a trait, as the voice is, so that a test
+/// puts [`RecordedKeys`] in place of the system's and no key of the machine is taken.
+pub trait Keys {
+    /// Takes `shortcut` from the system for as long as the answer is kept. `Err` with the system's
+    /// reason when it cannot (another app holds the key).
+    fn hold(&mut self, shortcut: &Shortcut, press: Press) -> Result<Held, String>;
+}
+
+/// `Ctrl+Alt+Space` as the key event the system's hot key is registered by.
+pub fn event_of(shortcut: &Shortcut) -> KeyEvent {
+    let text = shortcut.to_string();
+    let mut parts: Vec<&str> = text.split('+').collect();
+    let key = parts.pop().unwrap_or_default();
+    let mut event = KeyEvent::new(key);
+    for modifier in parts {
+        event = match modifier {
+            "Ctrl" => event.ctrl(),
+            "Alt" => event.alt(),
+            "Shift" => event.shift(),
+            _ => event.cmd(),
+        };
+    }
+    event
+}
+
+/// `Ctrl+Alt+Space` in weft's chord syntax (`ctrl+alt+space`): what `Runtime::register_hotkey` and
+/// `Shortcuts::bind` read.
+pub fn weft_chord(shortcut: &Shortcut) -> String {
+    shortcut.to_string().to_lowercase()
+}
+
+/// The system's own: a hot key of the whole machine (Carbon's, through weft), which needs no
+/// permission and works whichever app is in front.
+pub struct SystemKeys;
+
+impl Keys for SystemKeys {
+    fn hold(&mut self, shortcut: &Shortcut, press: Press) -> Result<Held, String> {
+        weft_platform::register_hotkey(&event_of(shortcut), press)
+            .map(|key| Held(Box::new(key)))
+            .map_err(|why| {
+                if why.contains("already holds") {
+                    format!(
+                        "{} is used by another app or by macOS: choose another",
+                        display(&shortcut.to_string())
+                    )
+                } else {
+                    format!(
+                        "{} could not be taken: {why}",
+                        display(&shortcut.to_string())
+                    )
+                }
+            })
+    }
+}
+
+/// Takes no key of the system: for a window nobody sits at (a picture, a script).
+pub struct NoKeys;
+
+impl Keys for NoKeys {
+    fn hold(&mut self, _: &Shortcut, _: Press) -> Result<Held, String> {
+        Ok(Held(Box::new(())))
+    }
+}
+
+/// What a [`RecordedKeys`] holds.
+#[derive(Default)]
+struct Taken {
+    /// The chords held now, in weft's syntax, each with what its press does.
+    held: Vec<(u64, String, Arc<Press>)>,
+    /// The chords another app holds.
+    refused: Vec<String>,
+    next: u64,
+}
+
+/// Keeps the keys it is asked for instead of taking them from the system, and lets a test press
+/// one. Clones share what they hold, so a test keeps one and gives the window the other.
+#[derive(Clone, Default)]
+pub struct RecordedKeys(Arc<Mutex<Taken>>);
+
+struct Guard(Arc<Mutex<Taken>>, u64);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .held
+            .retain(|(id, ..)| *id != self.1);
+    }
+}
+
+impl RecordedKeys {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Taken> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The chords held now, in weft's syntax.
+    pub fn held(&self) -> Vec<String> {
+        self.lock().held.iter().map(|(_, c, _)| c.clone()).collect()
+    }
+
+    /// Another app holds `chord` (weft's syntax): asking for it is refused.
+    pub fn refuse(&self, chord: &str) {
+        self.lock().refused.push(chord.to_owned());
+    }
+
+    /// The chord is free again: asking for it is not refused.
+    pub fn allow(&self, chord: &str) {
+        self.lock().refused.retain(|c| c != chord);
+    }
+
+    /// The person presses `chord`, which must be held.
+    pub fn press(&self, chord: &str) {
+        let call = self
+            .lock()
+            .held
+            .iter()
+            .find(|(_, c, _)| c == chord)
+            .map(|(.., press)| Arc::clone(press))
+            .unwrap_or_else(|| panic!("{chord} is not held"));
+        call();
+    }
+}
+
+impl Keys for RecordedKeys {
+    fn hold(&mut self, shortcut: &Shortcut, press: Press) -> Result<Held, String> {
+        let chord = weft_chord(shortcut);
+        let mut taken = self.lock();
+        if taken.refused.contains(&chord) || taken.held.iter().any(|(_, c, _)| *c == chord) {
+            return Err(format!(
+                "{} is used by another app or by macOS: choose another",
+                display(&shortcut.to_string())
+            ));
+        }
+        taken.next += 1;
+        let id = taken.next;
+        taken.held.push((id, chord, Arc::new(press)));
+        Ok(Held(Box::new(Guard(Arc::clone(&self.0), id))))
+    }
+}
+
+/// The main window's side: the shortcut it holds and the panel it opens.
+pub struct Hold {
+    keys: Box<dyn Keys>,
+    /// The shortcut held, as the service writes it, and the system's hold on it.
+    held: Option<(String, Held)>,
+    /// How many replies of `get_quick_ask` were looked at.
+    seen: u64,
+    /// Settings has asked again for the key since it was opened (the page does, once a page).
+    rechecked: bool,
+    /// The panel, once it has been opened: it is not shown until it is open.
+    window: Option<Rc<Window<App>>>,
+    /// Where the order of the bots used is kept; none keeps nothing.
+    home: Option<PathBuf>,
+}
+
+impl Default for Hold {
+    fn default() -> Hold {
+        Hold {
+            keys: Box::new(NoKeys),
+            held: None,
+            seen: 0,
+            rechecked: false,
+            window: None,
+            home: None,
+        }
+    }
+}
+
+impl Hold {
+    /// The system's keys, or another's.
+    pub fn set_keys(&mut self, keys: Box<dyn Keys>) {
+        self.keys = keys;
+        self.held = None;
+    }
+
+    /// The folder in which the order of the bots used is kept.
+    pub fn keep_in(&mut self, home: PathBuf) {
+        self.home = Some(home);
+    }
+
+    /// The shortcut held now, as the service writes it.
+    pub fn shortcut(&self) -> Option<&str> {
+        self.held.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    /// Whether the panel is open.
+    pub fn is_open(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.is_open())
+    }
+
+    /// The panel's window, while it has been opened and not let go.
+    pub fn window(&self) -> Option<Rc<Window<App>>> {
+        self.window.clone()
+    }
+}
+
+/// Makes `shortcut` (the service's text, `Ctrl+Alt+Space`) the one that opens the panel, or none.
+/// The new key is taken before the old one is let go, so a refused key leaves the old one working.
+pub fn hold(app: &mut App, shortcut: Option<&str>) -> Result<(), String> {
+    let wanted = shortcut.map(Shortcut::parse).transpose()?;
+    let wanted_text = wanted.map(|s| s.to_string());
+    let quick = &mut app.shell.quick;
+    if quick.shortcut() == wanted_text.as_deref() {
+        return Ok(());
+    }
+    let fresh = match wanted {
+        Some(shortcut) => {
+            let proxy = app
+                .proxy()
+                .cloned()
+                .ok_or("the window is not ready for a shortcut yet")?;
+            let press: Press = Box::new(move || proxy.send(toggle));
+            let held = app.shell.quick.keys.hold(&shortcut, press)?;
+            Some((shortcut.to_string(), held))
+        }
+        None => None,
+    };
+    app.shell.quick.held = fresh;
+    Ok(())
+}
+
+/// Opens the panel, or puts it away when it is up: what the shortcut does.
+pub fn toggle(app: &mut App, act: &mut Act) {
+    let quick = &mut app.shell.quick;
+    if let Some(window) = quick.window.take()
+        && window.is_open()
+    {
+        act.close_window(window.id());
+        return;
+    }
+    let Some(main) = app.proxy().cloned() else {
+        return;
+    };
+    let window = panel(app, main);
+    act.open_window(&window);
+    app.shell.quick.window = Some(window);
+}
+
+/// What the panel's runtime needs before it opens: the colours, the lines of its connection
+/// through its `Proxy`, and Esc.
+fn prepare(rt: &mut Runtime<App>) {
+    rt.set_themes(theme(weft::Scheme::Light), theme(weft::Scheme::Dark));
+    let proxy = rt.proxy();
+    rt.state().set_proxy(proxy.clone());
+    rt.state().bridge().on_lines(move || {
+        proxy.send(|app: &mut App, act| app.take_in(act));
+    });
+    rt.on_key_window(|_: &mut App, act, ev: &KeyEvent| {
+        // Esc closes the panel, whatever has the focus; a question that is open stays open in Bate.
+        if ev.key == "Escape" {
+            act.close();
+            return true;
+        }
+        false
+    });
+}
+
+/// The panel's window: a connection to the service of its own, and nothing from the last time.
+fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
+    let mut app = of.sibling();
+    app.panel = Some(Panel::new(Some(main), of.shell.quick.home.clone()));
+    let window = Window::new(
+        "Quick Ask",
+        (WIDTH, HEIGHT),
+        app,
+        view as fn(&App, &Cx) -> V,
+    );
+    prepare(&mut window.runtime());
+    Rc::new(window)
+}
+
+/// The panel's runtime for a picture or a script: nothing of the main window is behind it.
+pub fn runtime(mut app: App, size: (f32, f32), scale: f32, dark: bool) -> Runtime<App> {
+    app.panel = Some(Panel::new(None, None));
+    let mut rt = Runtime::new(app, view as fn(&App, &Cx) -> V, size, scale, dark);
+    prepare(&mut rt);
+    rt
+}
+
+/// The panel is ready to be drawn as a picture: connected, the bots listed and what it opens with
+/// read while the question is written; and once it is sent, the answer is in and the turn is over.
+pub fn ready(app: &App) -> bool {
+    if !app.connected() || app.state.bots.is_empty() {
+        return false;
+    }
+    let panel = panel_of(app);
+    match panel.stage {
+        Stage::Writing => panel.context_applied && app.state.idle(),
+        Stage::Asked => {
+            app.state.idle() && !app.state.running && !answer_of(&app.state.items).text.is_empty()
+        }
+        Stage::Making | Stage::Shooting | Stage::Sending => false,
+    }
+}
+
+/// The question was sent and is not refused: the answer is what the panel shows.
+pub fn is_asked(app: &App) -> bool {
+    app.panel.as_ref().is_some_and(|p| p.stage == Stage::Asked)
+}
+
+/// The question is being written: nothing is sent, or what was sent was refused.
+pub fn is_writing(app: &App) -> bool {
+    app.panel
+        .as_ref()
+        .is_some_and(|p| p.stage == Stage::Writing)
+}
+
+// ---- What the panel keeps ----
+
+/// What `quick_context` found when the panel opened (`QuickContext` of `quick.ts`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Context {
+    pub quote: Option<String>,
+    pub quote_error: Option<String>,
+    pub windows: Option<Vec<Win>>,
+    pub windows_error: Option<String>,
+}
+
+/// A window of another app a screenshot can be of.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Win {
+    pub id: i64,
+    pub app: String,
+    pub title: String,
+}
+
+/// Where the question has got to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Being written.
+    Writing,
+    /// A conversation is being made for it.
+    Making,
+    /// The picture of the screen is being taken.
+    Shooting,
+    /// The question is on its way to the service, which may refuse it.
+    Sending,
+    /// Sent: the answer is shown.
+    Asked,
+}
+
+/// What the panel keeps: the question as it is written, and what came of it.
+pub struct Panel {
+    /// The main window, for "Open in Bate"; none in a picture.
+    main: Option<Proxy<App>>,
+    home: Option<PathBuf>,
+    /// The bots asked through Quick Ask, newest first.
+    used: Vec<String>,
+    /// The bot the person chose; none, and the first of the bots, until they have.
+    picked: Option<String>,
+    quote: Option<String>,
+    /// A screenshot goes with the question: of the screen (empty) or of a window (its id).
+    shot: Option<String>,
+    context_asked: bool,
+    context_applied: bool,
+    stage: Stage,
+    /// The conversation the question started: the frames of no other one are the panel's.
+    asked: Option<(String, String)>,
+    /// The question as it was sent, and the nonce it went with.
+    sent_text: String,
+    nonce: String,
+    paths: Vec<String>,
+    error: Option<String>,
+}
+
+impl Panel {
+    fn new(main: Option<Proxy<App>>, home: Option<PathBuf>) -> Panel {
+        let used = home.as_deref().map(load_used).unwrap_or_default();
+        Panel {
+            main,
+            home,
+            used,
+            picked: None,
+            quote: None,
+            shot: None,
+            context_asked: false,
+            context_applied: false,
+            stage: Stage::Writing,
+            asked: None,
+            sent_text: String::new(),
+            nonce: String::new(),
+            paths: Vec::new(),
+            error: None,
+        }
+    }
+}
+
+/// The file in `home` that keeps the order of the bots used.
+fn used_file(home: &std::path::Path) -> PathBuf {
+    home.join("quick-bots.json")
+}
+
+fn load_used(home: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(used_file(home))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_used(home: &std::path::Path, ids: &[String]) {
+    // A store that cannot be written only means the order is not kept.
+    if std::fs::create_dir_all(home).is_ok() {
+        let _ = std::fs::write(used_file(home), json!(ids).to_string());
+    }
+}
+
+// ---- The rules (`quick.ts`) ----
+
+/// What is sent: the question, then the quoted text as a block quote, then the files as the chat
+/// lists them (`Attached:` and a line for each path in the bot's folder). Empty when there is no
+/// question.
+pub fn message(text: &str, quote: Option<&str>, paths: &[String]) -> String {
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    let quoted = quote
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(|q| {
+            let lines: Vec<String> = q.split('\n').map(|line| format!("> {line}")).collect();
+            format!("Selected text:\n{}", lines.join("\n"))
+        })
+        .unwrap_or_default();
+    let attached = if paths.is_empty() {
+        String::new()
+    } else {
+        let lines: Vec<String> = paths.iter().map(|p| format!("- {p}")).collect();
+        format!("Attached:\n{}", lines.join("\n"))
+    };
+    [text.trim(), quoted.as_str(), attached.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The bots, those last asked through Quick Ask first (newest first), then the rest in their own
+/// order. A bot that is gone is skipped.
+pub fn used_first<'a>(bots: &'a [Bot], used: &[String]) -> Vec<&'a Bot> {
+    let mut out: Vec<&Bot> = used
+        .iter()
+        .flat_map(|id| bots.iter().filter(move |b| &b.id == id))
+        .collect();
+    out.extend(bots.iter().filter(|b| !used.contains(&b.id)));
+    out
+}
+
+/// `id` is the newest of the bots used; the list keeps at most 50.
+pub fn used(ids: &[String], id: &str) -> Vec<String> {
+    std::iter::once(id.to_owned())
+        .chain(ids.iter().filter(|i| i.as_str() != id).cloned())
+        .take(50)
+        .collect()
+}
+
+/// What the bot said to the question just asked, and how its turn ended, if it has.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Answer {
+    pub text: String,
+    /// `(reason, error)` of the turn's end.
+    pub ended: Option<(String, Option<String>)>,
+}
+
+/// The bot's replies since the last message of the person, and how the turn ended.
+pub fn answer_of(items: &[Item]) -> Answer {
+    let after = items
+        .iter()
+        .rposition(|i| matches!(i, Item::User(_)))
+        .map_or(items, |at| &items[at + 1..]);
+    let replies: Vec<&str> = after
+        .iter()
+        .filter_map(|i| match i {
+            Item::Reply { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let ended = after.iter().find_map(|i| match i {
+        Item::Ended { reason, error, .. } => Some((reason.clone(), error.clone())),
+        _ => None,
+    });
+    Answer {
+        text: replies.join("\n\n"),
+        ended,
+    }
+}
+
+// ---- The main window follows what the service keeps ----
+
+/// The screen asks for what it follows (the shortcut the service keeps), once, when the window is
+/// made ready.
+pub fn start(app: &mut App) {
+    app.watch(Resource::new(
+        KEPT,
+        "get_quick_ask",
+        json!({}),
+        &["quick_ask_changed"],
+    ));
+}
+
+/// Takes the shortcut the service keeps once it is read, and again whenever it changes (Settings
+/// of this window or another sends `quick_ask_changed`). A refused key (another app took it) is said
+/// where Settings shows the shortcut's own words. Settings asks once each time it is opened, as the
+/// page does: a key another app held at the start may be free now.
+fn follow(app: &mut App) {
+    let replies = app.state.pages.replies(KEPT);
+    let in_settings = app.screen == Screen::Settings;
+    let again = in_settings && !app.shell.quick.rechecked;
+    app.shell.quick.rechecked = in_settings;
+    if replies == app.shell.quick.seen && !again {
+        return;
+    }
+    app.shell.quick.seen = replies;
+    let Some(kept) = app.state.pages.value::<Kept>(KEPT) else {
+        return;
+    };
+    if let Err(why) = hold(app, kept.shortcut.as_deref()) {
+        refused(app, why);
+    }
+}
+
+/// What Settings shows under the Shortcut when the system will not give the key.
+pub fn refused(app: &mut App, why: String) {
+    let failure = Failure {
+        message: why,
+        code: "refused".to_owned(),
+    };
+    app.state
+        .pages
+        .saves
+        .failed(&crate::settings::run_key("shortcut"), failure);
+}
+
+/// What the window does after the lines that came: the main window follows the service, the panel
+/// goes on with its question.
+pub fn after_lines(app: &mut App) {
+    if app.panel.is_some() {
+        go_on(app);
+    } else {
+        follow(app);
+    }
+}
+
+// ---- The panel ----
+
+fn panel_of(app: &App) -> &Panel {
+    app.panel.as_ref().expect("this is the panel")
+}
+
+fn panel_mut(app: &mut App) -> &mut Panel {
+    app.panel.as_mut().expect("this is the panel")
+}
+
+/// The bot the panel asks: the one chosen, else the first of the bots in the order of use.
+fn bot_of(app: &App) -> Option<&Bot> {
+    let panel = panel_of(app);
+    let bots = used_first(&app.state.bots, &panel.used);
+    panel
+        .picked
+        .as_deref()
+        .and_then(|id| bots.iter().find(|b| b.id == id).copied())
+        .or_else(|| bots.first().copied())
+}
+
+/// The panel's context, once the service has said.
+fn context(app: &App) -> Option<Context> {
+    app.state.pages.value::<Context>(CONTEXT)
+}
+
+/// What the person has written can be sent: a bot, words, and nothing on its way.
+fn can_send(app: &App) -> bool {
+    let panel = panel_of(app);
+    bot_of(app).is_some()
+        && !message(&app.text, panel.quote.as_deref(), &[]).is_empty()
+        && panel.stage == Stage::Writing
+}
+
+/// Send: a conversation is made, a picture is taken if asked for, and the question goes.
+fn send(app: &mut App) {
+    if !can_send(app) {
+        return;
+    }
+    let Some(bot) = bot_of(app).map(|b| b.id.clone()) else {
+        return;
+    };
+    app.state.error = None;
+    let panel = panel_mut(app);
+    panel.error = None;
+    panel.stage = Stage::Making;
+    // The conversation is a new one: nothing is read of the bot's own.
+    app.state.open = Some(Open {
+        bot,
+        conversation: None,
+    });
+    let lines = app.state.new_conversation();
+    app.send_all(lines);
+    go_on(app);
+}
+
+/// The panel's question goes on a step when the service has said what it waited for.
+fn go_on(app: &mut App) {
+    if app.panel.is_none() {
+        return;
+    }
+    if app.connected() && !panel_of(app).context_asked {
+        panel_mut(app).context_asked = true;
+        app.read_now(CONTEXT, "quick_context", json!({}));
+    }
+    if !panel_of(app).context_applied {
+        if let Some(found) = context(app) {
+            let panel = panel_mut(app);
+            panel.context_applied = true;
+            panel.quote = found.quote.clone().filter(|q| !q.is_empty());
+            panel.shot = found.windows.is_some().then(String::new);
+        } else if let Some(why) = app.state.pages.error(CONTEXT).map(str::to_owned) {
+            let panel = panel_mut(app);
+            panel.context_applied = true;
+            panel.error = Some(why);
+        }
+    }
+    let stage = panel_of(app).stage;
+    if matches!(stage, Stage::Making | Stage::Shooting | Stage::Sending)
+        && let Some(why) = app.state.error.take()
+    {
+        // What was refused is not lost: the words stay in the box, as the page keeps them.
+        app.state.compose = None;
+        let panel = panel_mut(app);
+        panel.error = Some(why);
+        panel.asked = None;
+        panel.stage = Stage::Writing;
+        return;
+    }
+    match stage {
+        Stage::Making => {
+            let Some(open) = app.state.open.clone() else {
+                return;
+            };
+            let Some(conversation) = open.conversation else {
+                return;
+            };
+            panel_mut(app).asked = Some((open.bot.clone(), conversation));
+            match panel_of(app).shot.clone() {
+                Some(window) => {
+                    let id = window.parse::<i64>().ok();
+                    panel_mut(app).stage = Stage::Shooting;
+                    app.state.pages.saves.clear(SHOT);
+                    app.run(
+                        SHOT,
+                        "quick_shot",
+                        json!({"bot": open.bot, "window": id}),
+                        &[],
+                    );
+                }
+                None => ask(app),
+            }
+        }
+        Stage::Shooting => {
+            if let Some(why) = app.state.pages.saves.error(SHOT).map(str::to_owned) {
+                let panel = panel_mut(app);
+                panel.error = Some(why);
+                panel.asked = None;
+                panel.stage = Stage::Writing;
+            } else if let Some(path) = app
+                .state
+                .pages
+                .saves
+                .output(SHOT)
+                .and_then(|out| out["path"].as_str())
+                .map(str::to_owned)
+            {
+                app.state.pages.saves.clear(SHOT);
+                panel_mut(app).paths = vec![path];
+                ask(app);
+            }
+        }
+        // Asked, and nothing was refused: the answer is shown.
+        Stage::Sending => {
+            if app.state.idle() {
+                panel_mut(app).stage = Stage::Asked;
+            }
+        }
+        Stage::Writing | Stage::Asked => {}
+    }
+}
+
+/// The prompt goes, to the conversation made for it.
+fn ask(app: &mut App) {
+    let nonce = app.nonce();
+    let typed = app.text.trim().to_owned();
+    let panel = panel_mut(app);
+    let text = message(&typed, panel.quote.as_deref(), &panel.paths);
+    panel.nonce = nonce.clone();
+    panel.sent_text = typed;
+    panel.stage = Stage::Sending;
+    let bot = panel.asked.as_ref().map(|(b, _)| b.clone());
+    let lines = app.state.send(&text, &nonce);
+    app.send_all(lines);
+    if let (Some(bot), Some(home)) = (bot, panel_of(app).home.clone()) {
+        let ids = used(&panel_of(app).used, &bot);
+        save_used(&home, &ids);
+        panel_mut(app).used = ids;
+    } else if let Some(bot) = panel_of(app).asked.as_ref().map(|(b, _)| b.clone()) {
+        let ids = used(&panel_of(app).used, &bot);
+        panel_mut(app).used = ids;
+    }
+}
+
+/// "Open in Bate": the panel goes, and the main window shows the bot, its newest conversation (the
+/// question just asked) in front.
+fn open_in_bate(app: &mut App, act: &mut Act, bot: String) {
+    if let Some(main) = &panel_of(app).main {
+        main.send(move |app: &mut App, _| app.open(&bot));
+    }
+    act.close();
+}
+
+// ---- The view (`QuickAsk.tsx`, `.quick`) ----
+
+/// The panel: asking, or, once the question is sent, the answer.
+pub fn view(app: &App, cx: &Cx) -> V {
+    let k = Tokens::of(cx.scheme());
+    let root = col()
+        .key("quick")
+        .role(Role::Group)
+        .label("Quick Ask")
+        .fill(k.bg_raised)
+        .pad(SPACE_3)
+        .gap(SPACE_2)
+        .clip();
+    let Some(panel) = &app.panel else {
+        return root;
+    };
+    if panel.stage == Stage::Asked {
+        answering(app, cx, &k, panel, root)
+    } else {
+        asking(app, cx, &k, panel, root)
+    }
+}
+
+/// `.quick > form`: the bot, the box, what goes with it, and Send.
+fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
+    let bot = bot_of(app);
+    let options: Vec<(String, String)> = used_first(&app.state.bots, &panel.used)
+        .iter()
+        .map(|b| (b.id.clone(), b.name.clone()))
+        .collect();
+    let options: Vec<(&str, &str)> = options
+        .iter()
+        .map(|(id, name)| (id.as_str(), name.as_str()))
+        .collect();
+    let mut head = row().gap(SPACE_2).align(Align::Center).shrink(0.0);
+    if let Some(bot) = bot {
+        head = head.child(crate::view::avatar(bot, AVATAR, k));
+    }
+    head = head.child(
+        forms::select(
+            app,
+            cx,
+            "quick-bot",
+            "Ask",
+            &options,
+            bot.map_or("", |b| b.id.as_str()),
+            |app: &mut App, id| panel_mut(app).picked = Some(id.to_owned()),
+        )
+        .grow(1.0)
+        .min_w(0.0),
+    );
+    let placeholder = bot.map_or_else(|| "Ask a bot…".to_owned(), |b| format!("Ask {}…", b.name));
+    let writing = text_area("quick-text")
+        .value(&app.text)
+        .placeholder(&placeholder)
+        .label("Your question")
+        .on_change(|app: &mut App, _, new| app.text = new.to_owned())
+        .on_submit(|app: &mut App, _| send(app))
+        .submit_on_enter(true)
+        .grow(1.0)
+        .h(0.0)
+        .fill(k.bg_field)
+        .radius(RADIUS_M)
+        .pad_xy(SPACE_3, SPACE_2)
+        .font_size(SIZE_CHAT)
+        .line_height(LEADING_CHAT)
+        .color(k.fg)
+        .focus_ring(k.accent);
+    let mut body = root.child(head).child(writing);
+    let found = context(app);
+    let mut pills = weft::wrap_row().gap(SPACE_1).line_gap(SPACE_1).shrink(0.0);
+    let mut any = false;
+    if let Some(quote) = &panel.quote {
+        any = true;
+        pills = pills.child(pill(
+            k,
+            "quick-quote",
+            words(quoted(quote), SIZE_SMALL, LEADING_SMALL, k.fg),
+            "Do not send the selected text",
+            |app: &mut App| panel_mut(app).quote = None,
+        ));
+    }
+    if let Some(chosen) = &panel.shot {
+        any = true;
+        let windows = found
+            .as_ref()
+            .and_then(|c| c.windows.clone())
+            .unwrap_or_default();
+        let mut choices: Vec<(String, String)> = vec![(String::new(), "the screen".to_owned())];
+        choices.extend(windows.iter().map(|w| {
+            let said = if w.title.is_empty() {
+                w.app.clone()
+            } else {
+                format!("{}: {}", w.app, w.title)
+            };
+            (w.id.to_string(), said)
+        }));
+        let choices: Vec<(&str, &str)> = choices
+            .iter()
+            .map(|(id, said)| (id.as_str(), said.as_str()))
+            .collect();
+        let which = forms::select(
+            app,
+            cx,
+            "quick-window",
+            "Screenshot of",
+            &choices,
+            chosen,
+            |app: &mut App, id| panel_mut(app).shot = Some(id.to_owned()),
+        )
+        .h(CONTROL_H_SMALL);
+        pills = pills.child(pill(
+            k,
+            "quick-shot",
+            row()
+                .gap(SPACE_1)
+                .align(Align::Center)
+                .child(words("Screenshot of", SIZE_SMALL, LEADING_SMALL, k.fg))
+                .child(which),
+            "Do not send a screenshot",
+            |app: &mut App| panel_mut(app).shot = None,
+        ));
+    }
+    if any {
+        body = body.child(pills);
+    }
+    if let Some(why) = found.as_ref().and_then(|c| c.quote_error.as_deref()) {
+        body = body.child(note(k, &format!("Selected text: {why}")));
+    }
+    if let Some(why) = found.as_ref().and_then(|c| c.windows_error.as_deref()) {
+        body = body.child(note(k, &format!("Screenshot: {why}")));
+    }
+    if let Some(why) = problem(app, panel) {
+        body = body.child(error_line(k, &why));
+    }
+    let ready = can_send(app);
+    let send_button = controls::button(k, "quick-send".to_owned(), "Send", false)
+        .h(CONTROL_H)
+        .pad_xy(SPACE_3, 0.0)
+        .justify(Justify::Center)
+        .fill(if ready { k.ink } else { k.bg_soft_2 })
+        .disabled(!ready)
+        .child(
+            text("Send")
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .weight(500)
+                .color(if ready { k.on_ink } else { k.fg_muted }),
+        );
+    let send_button = if ready {
+        send_button
+            .hover_fill(k.ink.mix(k.bg, 0.16))
+            .on_press(|app: &mut App| send(app))
+    } else {
+        send_button
+    };
+    body.child(
+        row()
+            .shrink(0.0)
+            .align(Align::Center)
+            .justify(Justify::SpaceBetween)
+            .gap(SPACE_2)
+            .child(words(
+                "Enter sends, Esc closes",
+                SIZE_SMALL,
+                LEADING_SMALL,
+                k.fg_muted,
+            ))
+            .child(send_button),
+    )
+}
+
+/// `Selected text: “first line, cut at 60 characters…”`.
+pub fn quoted(quote: &str) -> String {
+    let first = quote.split('\n').next().unwrap_or_default();
+    let head: String = first.chars().take(60).collect();
+    let cut = quote.chars().count() > 60 || quote.contains('\n');
+    format!("Selected text: “{head}{}”", if cut { "…" } else { "" })
+}
+
+/// `.attached li`: what goes with the question, and a button that takes it off.
+fn pill(k: &Tokens, key: &str, content: V, off: &str, press: impl Fn(&mut App) + 'static) -> V {
+    row()
+        .key(key)
+        .align(Align::Center)
+        .gap(SPACE_1)
+        .pad_edges(weft::Edges {
+            top: SPACE_0,
+            right: SPACE_0,
+            bottom: SPACE_0,
+            left: SPACE_3,
+        })
+        .radius(RADIUS_M)
+        .fill(k.bg_soft_2)
+        .child(content)
+        .child(
+            controls::button(k, format!("{key}-off"), off, false)
+                .h(CONTROL_H_SMALL)
+                .pad_xy(SPACE_2, 0.0)
+                .justify(Justify::Center)
+                .hover_fill(k.bg_hover)
+                .on_press(press)
+                .child(sign_icon(Glyph::X, k.fg)),
+        )
+}
+
+fn note(k: &Tokens, why: &str) -> V {
+    words(why, SIZE_UI, LEADING, k.fg_muted)
+        .role(Role::Text)
+        .shrink(0.0)
+}
+
+fn error_line(k: &Tokens, why: &str) -> V {
+    words(why, SIZE_UI, LEADING, k.danger)
+        .role(Role::Text)
+        .shrink(0.0)
+}
+
+/// What went wrong that the panel says: its own, or the service's refusal of an answer.
+fn problem(app: &App, panel: &Panel) -> Option<String> {
+    panel.error.clone().or_else(|| app.state.error.clone())
+}
+
+/// `.quick`, once asked: who answers, what was asked, the answer as it comes, and the question
+/// the bot raises.
+fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
+    let (bot_id, conversation) = panel.asked.clone().unwrap_or_default();
+    let holder = app.state.bots.iter().find(|b| b.id == bot_id);
+    let mut head = row().gap(SPACE_2).align(Align::Center).shrink(0.0);
+    if let Some(bot) = holder {
+        head = head.child(crate::view::avatar(bot, AVATAR, k));
+    }
+    head = head
+        .child(
+            text(holder.map_or("", |b| b.name.as_str()))
+                .max_lines(1)
+                .grow(1.0)
+                .min_w(0.0)
+                .weight(WEIGHT_STRONG)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .color(k.fg),
+        )
+        .child(
+            forms::action(k, "quick-open", "Open in Bate", Kind::Fill, true, true).on_press_with(
+                move |app: &mut App, act| {
+                    let bot = panel_of(app).asked.as_ref().map(|(b, _)| b.clone());
+                    if let Some(bot) = bot {
+                        open_in_bate(app, act, bot);
+                    }
+                },
+            ),
+        );
+    let reply = answer_of(&app.state.items);
+    let queued = app.state.queue.iter().any(|q| q.nonce == panel.nonce);
+    // A turn that ended as it should leaves no line of its own: it is over when it has answered and
+    // does not run.
+    let over = !app.state.running && !reply.text.is_empty();
+    let working = reply.ended.is_none() && !queued && app.state.questions.is_empty() && !over;
+    let mut answer = col()
+        .key("quick-answer")
+        .grow(1.0)
+        .h(0.0)
+        .gap(SPACE_2)
+        .scroll_y();
+    if !reply.text.is_empty() {
+        answer = answer.child(
+            col()
+                .pad_xy(SPACE_4, SPACE_2)
+                .radius(RADIUS_BUBBLE)
+                .fill(k.bg_soft)
+                .shrink(0.0)
+                .max_w(0.75 * (WIDTH - 2.0 * SPACE_3))
+                .child(crate::view::reply(app, cx, 0, &reply.text)),
+        );
+    }
+    if queued {
+        answer = answer.child(note(
+            k,
+            "The bot is busy with other work. Your question waits its turn.",
+        ));
+    }
+    if working {
+        answer = answer.child(crate::view::working(k));
+    }
+    match reply.ended {
+        Some((reason, _)) if reason == "limit" => {
+            answer = answer.child(note(
+                k,
+                "The bot stopped at its step limit. Open it in Bate to go on.",
+            ));
+        }
+        Some((reason, _)) if reason == "aborted" => answer = answer.child(note(k, "Stopped.")),
+        Some((reason, error)) if reason == "error" => {
+            let why = error.filter(|e| !e.is_empty());
+            answer = answer.child(error_line(k, why.as_deref().unwrap_or("The turn failed.")));
+        }
+        _ => {}
+    }
+    let mut body = root
+        .child(head)
+        .child(
+            text(&panel.sent_text)
+                .max_lines(2)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .color(k.fg_muted)
+                .shrink(0.0),
+        )
+        .child(answer);
+    if let Some(q) = app.state.questions.first() {
+        body = body.child(ask::card(
+            app,
+            q,
+            Some((bot_id.clone(), conversation.clone())),
+            true,
+            k,
+        ));
+    }
+    if let Some(why) = problem(app, panel) {
+        body = body.child(error_line(k, &why));
+    }
+    body.child(el().h(0.0).shrink(0.0)).child(words(
+        "Esc closes",
+        SIZE_SMALL,
+        LEADING_SMALL,
+        k.fg_muted,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::Said;
+
+    fn bots(ids: &[&str]) -> Vec<Bot> {
+        ids.iter()
+            .map(|id| Bot {
+                id: (*id).to_owned(),
+                ..Bot::default()
+            })
+            .collect()
+    }
+
+    fn ids(bots: &[&Bot]) -> Vec<String> {
+        bots.iter().map(|b| b.id.clone()).collect()
+    }
+
+    #[test]
+    fn the_question_goes_first_then_the_quoted_text_then_the_files_and_no_question_sends_nothing() {
+        assert_eq!(message("  What is this?  ", None, &[]), "What is this?");
+        assert_eq!(
+            message(
+                "What is this?",
+                Some("one\ntwo"),
+                &["attachments/shot.png".to_owned()]
+            ),
+            "What is this?\n\nSelected text:\n> one\n> two\n\nAttached:\n- attachments/shot.png"
+        );
+        assert_eq!(message("Why?", Some("   "), &[]), "Why?");
+        assert_eq!(
+            message("   ", Some("quoted"), &["attachments/shot.png".to_owned()]),
+            ""
+        );
+    }
+
+    #[test]
+    fn the_bots_used_last_come_first_and_the_rest_keep_their_order() {
+        let all = bots(&["a", "b", "c", "d"]);
+        assert_eq!(ids(&used_first(&all, &[])), ["a", "b", "c", "d"]);
+        // A bot that is gone is skipped.
+        let order = ["c", "gone", "a"].map(str::to_owned);
+        assert_eq!(ids(&used_first(&all, &order)), ["c", "a", "b", "d"]);
+        let order = ["c", "a"].map(str::to_owned);
+        assert_eq!(used(&order, "a"), ["a", "c"]);
+        assert_eq!(used(&order, "b"), ["b", "c", "a"]);
+        let many: Vec<String> = (0..60).map(|n| n.to_string()).collect();
+        assert_eq!(used(&many, "x").len(), 50);
+    }
+
+    fn user(id: i64) -> Item {
+        Item::User(Said {
+            id,
+            nonce: format!("n{id}"),
+            text: "hi".to_owned(),
+            ..Said::default()
+        })
+    }
+
+    fn reply(id: i64, text: &str) -> Item {
+        Item::Reply {
+            id,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_answer_is_what_the_bot_said_since_the_last_question_and_how_its_turn_ended() {
+        assert_eq!(answer_of(&[user(1)]), Answer::default());
+        let streaming = [user(1), reply(2, "Hel"), reply(4, "lo")];
+        assert_eq!(
+            answer_of(&streaming),
+            Answer {
+                text: "Hel\n\nlo".to_owned(),
+                ended: None
+            }
+        );
+        let ended = [
+            user(1),
+            reply(2, "older"),
+            Item::Ended {
+                id: 3,
+                reason: "done".to_owned(),
+                error: None,
+            },
+            user(4),
+            reply(5, "new"),
+            Item::Ended {
+                id: 6,
+                reason: "error".to_owned(),
+                error: Some("no model".to_owned()),
+            },
+        ];
+        assert_eq!(
+            answer_of(&ended),
+            Answer {
+                text: "new".to_owned(),
+                ended: Some(("error".to_owned(), Some("no model".to_owned())))
+            }
+        );
+    }
+
+    #[test]
+    fn a_shortcut_is_the_same_key_in_the_services_words_the_systems_event_and_wefts_chord() {
+        let shortcut = Shortcut::parse("Ctrl+Alt+Space").unwrap();
+        assert_eq!(weft_chord(&shortcut), "ctrl+alt+space");
+        let chord = weft::Chord::parse(&weft_chord(&shortcut)).expect("weft reads it");
+        assert!(chord.matches(&event_of(&shortcut)));
+        let other = Shortcut::parse("shift + cmd + k").unwrap();
+        assert_eq!(weft_chord(&other), "shift+cmd+k");
+        let chord = weft::Chord::parse(&weft_chord(&other)).unwrap();
+        assert!(chord.matches(&event_of(&other)));
+        let function = Shortcut::parse("Alt+F12").unwrap();
+        assert!(
+            weft::Chord::parse(&weft_chord(&function))
+                .unwrap()
+                .matches(&event_of(&function))
+        );
+    }
+
+    #[test]
+    fn the_selected_text_pill_shows_the_first_line_cut_at_sixty_characters() {
+        assert_eq!(quoted("short"), "Selected text: “short”");
+        assert_eq!(quoted("one\ntwo"), "Selected text: “one…”");
+        let long = "x".repeat(70);
+        assert_eq!(
+            quoted(&long),
+            format!("Selected text: “{}…”", "x".repeat(60))
+        );
+    }
+}

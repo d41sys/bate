@@ -10,6 +10,7 @@
 use crate::app::{self, App, COMPOSER, Screen};
 use crate::bridge::Bridge;
 use crate::fixture::{Data, Fixture};
+use crate::palette::covered;
 use crate::system::Quiet;
 use crate::tokens;
 use crate::view::view;
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use weft::script::{self, Options};
-use weft::{Act, Args, Cx, El, KeyEvent, Runtime, Scheme, Shortcuts};
+use weft::{Act, Args, Cx, El, KeyEvent, Runtime, Scheme, Shortcuts, Window};
 use weft_platform::Scene;
 
 /// The window's size when it opens, in logical px.
@@ -43,12 +44,18 @@ pub fn prepare(rt: &mut Runtime<App>) {
 }
 
 /// The chords of the window (`nav.ts`, the page's `shortcut`): ⌘1 to ⌘9 and ⌘[ and ⌘] (or ⌃Tab
-/// and ⇧⌃Tab) open a bot, ⌘F finds in the conversation, ⌘, opens Settings. A bot that is opened
-/// by a key has the focus in its message box.
+/// and ⇧⌃Tab) open a bot, ⌘F finds in the conversation, ⌘, opens Settings, ⌘K the palette, ⌘N
+/// the page for a new bot and ⇧⌘N another window. A bot that is opened by a key has the focus in
+/// its message box. Behind a sheet that is open none of them does anything.
 fn shortcuts() -> Shortcuts<App> {
     let open = |app: &mut App, act: &mut Act, to: &dyn Fn(&mut App)| {
+        if covered(app) {
+            return;
+        }
         to(app);
-        act.focus(COMPOSER);
+        if app.screen == Screen::Chat {
+            act.focus(COMPOSER);
+        }
     };
     let mut table = Shortcuts::new()
         .bind("mod+[", "previous-bot", move |app, act| {
@@ -64,9 +71,26 @@ fn shortcuts() -> Shortcuts<App> {
             open(app, act, &|a| a.step(1))
         })
         .bind("mod+f", "find", |app, act| {
-            crate::talk::open_find(app, act);
+            if !covered(app) {
+                crate::talk::open_find(app, act);
+            }
         })
-        .bind("mod+,", "settings", |app, _| app.go(Screen::Settings));
+        .bind("mod+,", "settings", |app, _| {
+            if !covered(app) {
+                app.go(Screen::Settings);
+            }
+        })
+        .bind("mod+k", "palette", |app, _| crate::palette::open(app))
+        .bind("mod+n", "new-bot", |app, act| {
+            if !covered(app) {
+                crate::palette::new_bot(app, act);
+            }
+        })
+        .bind("mod+shift+n", "new-window", |app, act| {
+            if !covered(app) {
+                new_window(app, act);
+            }
+        });
     for n in 1..=9usize {
         table = table.bind(&format!("mod+{n}"), &format!("bot-{n}"), move |app, act| {
             open(app, act, &|a| a.nth(n))
@@ -89,6 +113,30 @@ fn key(app: &mut App, _: &mut Act, ev: &KeyEvent) -> bool {
         && !ev.mods.ctrl
         && !ev.mods.shift
         && app.approve()
+}
+
+/// What the window keeps for the next time, in the app's home: the comments on a bot's changes
+/// and the lines the palette picked last.
+fn keep(app: &mut App) {
+    let home = proto::paths::home().join("window");
+    app.changes.keep_in(home.join("comments"));
+    app.palette.keep_in(home.join("palette-recent.json"));
+    app.palette.home = Some(home);
+}
+
+/// ⇧⌘N, and New window of the palette: another window of the app, with its own connection to the
+/// service, and nothing open in it.
+pub fn new_window(app: &mut App, act: &mut Act) {
+    app.palette.windows.retain(|w| w.is_open());
+    let mut sibling = app.sibling();
+    if app.palette.home.is_some() {
+        sibling.settings.poll_every(crate::settings::POLL);
+        keep(&mut sibling);
+    }
+    let window = Window::new("Bate", SIZE, sibling, view as fn(&App, &Cx) -> El<App>);
+    prepare(&mut window.runtime());
+    act.open_window(&window);
+    app.palette.windows.push(window);
 }
 
 /// A runtime of the window over `app`, for a picture or a test.
@@ -138,7 +186,11 @@ pub fn settle(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) {
 /// Settled as a picture is: the bots and projects are listed, the open conversation is in and the
 /// service has answered everything it was asked.
 pub fn picture_ready(app: &App) -> bool {
-    app.state.loaded
+    // Quick Ask's panel has no conversation open until its question is sent.
+    if app.panel.is_some() {
+        return crate::quick_ask::ready(app);
+    }
+    (app.state.loaded || app.state.open.is_none())
         && !app.state.bots.is_empty()
         && !app.state.projects.is_empty()
         && app.state.idle()
@@ -154,8 +206,20 @@ struct Asked {
     secret: bool,
     /// A made-up world for a bot's Settings: what it reads and changes is answered.
     bot_settings: bool,
+    /// A made-up world for a bot's Routines, Memory, Channels and Mail.
+    bot_pages: bool,
     /// A made-up world in which a bot wrote files that can be undone, and changes to look at.
     changes: bool,
+    /// A made-up world for a project's Room, Bots, Settings and Surfaces.
+    projects: bool,
+    /// A made-up world for the machine side: a model can be reached, a shortcut, notifications.
+    shell: bool,
+    /// The same, with no way to reach a model: a chat says so.
+    signed_out: bool,
+    /// The same, with no way to reach a model and nothing open: the first run.
+    first_run: bool,
+    /// The picture is Quick Ask's panel.
+    quick: bool,
     rest: Vec<String>,
 }
 
@@ -165,7 +229,13 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         fixture: false,
         secret: false,
         bot_settings: false,
+        bot_pages: false,
         changes: false,
+        projects: false,
+        shell: false,
+        signed_out: false,
+        first_run: false,
+        quick: false,
         rest: Vec::new(),
     };
     let mut args = args.into_iter();
@@ -174,7 +244,13 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             "--fixture" => asked.fixture = true,
             "--secret" => asked.secret = true,
             "--bot-settings" => asked.bot_settings = true,
+            "--bot-pages" => asked.bot_pages = true,
             "--changes" => asked.changes = true,
+            "--projects" => asked.projects = true,
+            "--shell" => asked.shell = true,
+            "--signed-out" => asked.signed_out = true,
+            "--first-run" => asked.first_run = true,
+            "--quick" => asked.quick = true,
             "--messages" => {
                 let n = args.next().ok_or("--messages needs a number")?;
                 asked.messages = Some(
@@ -208,6 +284,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--secret`: in the made-up world Bram asks for a secret too;
 /// - `--bot-settings`: the made-up service answers what a bot's Settings reads and changes.
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
+/// - `--projects`: a project's room, bots, settings and surfaces are answered, and change.
 pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let asked = ask(args)?;
     let args = Args::parse(asked.rest.clone())?;
@@ -231,6 +308,22 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         if asked.bot_settings {
             crate::bot_settings_made_up::install(&service);
         }
+        if asked.bot_pages {
+            crate::botpages_made_up::install(&service);
+        }
+        if asked.projects {
+            crate::projects_made_up::install(&service);
+        }
+        if asked.shell || asked.signed_out || asked.first_run || asked.quick {
+            crate::shell_made_up::install(&service, !(asked.signed_out || asked.first_run));
+            if asked.signed_out {
+                // The chat then also shows the Keychain notice, so its picture is made.
+                service.answer("get_keychain", serde_json::json!({"refused": true}));
+            }
+        }
+        if asked.quick {
+            crate::shell_made_up::reply_to_prompts(&service, crate::shell_made_up::REPLY);
+        }
         service
     };
     if !args.headless() {
@@ -242,12 +335,19 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         };
         let mut app = App::new(Bridge::start(socket), Zone::Local, None, want);
         app.settings.poll_every(crate::settings::POLL);
-        // The comments on a bot's changes outlast the window; a made-up world keeps none.
+        // What the person keeps outlasts the window; a made-up world keeps none.
         if service.is_none() {
-            app.changes
-                .keep_in(proto::paths::home().join("window").join("comments"));
+            keep(&mut app);
+            crate::shell::install_system(&mut app, proto::paths::home().join("window"));
         }
-        return weft::run_with("Bate", size, app, view, prepare);
+        // The machine side asks for what it needs in the window the person sits at.
+        let watch = service.is_none() || asked.shell;
+        return weft::run_with("Bate", size, app, view, move |rt| {
+            prepare(rt);
+            if watch {
+                rt.update(|app, _| crate::shell::start(app));
+            }
+        });
     }
 
     if !made_up {
@@ -255,11 +355,24 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     }
     let service = start(&asked);
     let bridge = Bridge::start(service.socket().to_path_buf());
-    let mut app = App::new(bridge, Zone::Fixed(0), Some(app::picture_now()), Some("b1"));
+    let want = (!asked.first_run && !asked.quick).then_some("b1");
+    let mut app = App::new(bridge, Zone::Fixed(0), Some(app::picture_now()), want);
     // A script presses things: nothing is said aloud (a file panel or a link is only kept, for the
     // script to answer or to expect).
     app.set_voice(Box::new(Quiet));
-    let mut rt = runtime(app, size, args.scale, args.dark);
+    if asked.projects {
+        app.projects
+            .pane
+            .keep_home(crate::projects_made_up::home(&service));
+    }
+    let mut rt = if asked.quick {
+        crate::quick_ask::runtime(app, size, args.scale, args.dark)
+    } else {
+        runtime(app, size, args.scale, args.dark)
+    };
+    if asked.shell || asked.signed_out || asked.first_run {
+        rt.update(|app, _| crate::shell::start(app));
+    }
     wait_until(&mut rt, picture_ready)?;
     rt.finish_rows();
     if let Some(path) = &args.script {
