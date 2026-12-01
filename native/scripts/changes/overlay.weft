@@ -1,0 +1,12 @@
+# In a window too narrow for the conversation and the pane, the pane floats over the conversation
+# with a scrim behind it. Run it with `--changes --scale 1`.
+size 820 700
+settle
+press conversation-chip
+press foot-changes
+wait
+settle
+snapshot native-changes-overlay-light
+dark on
+settle
+snapshot native-changes-overlay-dark

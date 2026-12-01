@@ -1,0 +1,16 @@
+# The Shortcut button of Quick Ask while it waits for the keys, and after a chord that cannot be a
+# shortcut (it keeps waiting). Light, then dark. Run it with `--scale 1`.
+size 1000 700
+press settings
+wait
+settle
+press settings-nav-quick
+settle
+press settings-shortcut
+settle
+key k
+settle
+snapshot native-settings-recording-light
+dark on
+settle
+snapshot native-settings-recording-dark

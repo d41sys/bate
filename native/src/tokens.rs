@@ -193,6 +193,11 @@ pub const THREAD_W: f32 = 720.0;
 pub const CHAT_W: f32 = 880.0;
 pub const POPOVER_W: f32 = 300.0;
 pub const CHIP_W: f32 = 180.0;
+pub const NAV_W: f32 = 168.0;
+pub const TIP_W: f32 = 240.0;
+pub const SWITCH_W: f32 = 28.0;
+pub const SWITCH_H: f32 = 16.0;
+pub const CONTROL_W: f32 = 220.0;
 pub const CONTROL_W_SHORT: f32 = 112.0;
 
 pub const SIZE_GREETING: f32 = 36.0;
@@ -248,6 +253,11 @@ pub const SIZE_TOKENS: &[(&str, f32)] = &[
     ("chat-w", CHAT_W),
     ("popover-w", POPOVER_W),
     ("chip-w", CHIP_W),
+    ("nav-w", NAV_W),
+    ("tip-w", TIP_W),
+    ("switch-w", SWITCH_W),
+    ("switch-h", SWITCH_H),
+    ("control-w", CONTROL_W),
     ("control-w-short", CONTROL_W_SHORT),
     ("size-greeting", SIZE_GREETING),
     ("leading-greeting", LEADING_GREETING),
@@ -349,6 +359,15 @@ impl Tokens {
     pub fn fill_hover(&self) -> Color {
         self.bg_soft_2
     }
+
+    /// `--fill` on a tile, a well or anything raised: one step up from the surface it is on.
+    pub fn tile_fill(&self) -> Color {
+        self.bg_soft_2
+    }
+
+    pub fn tile_fill_hover(&self) -> Color {
+        self.bg_soft_3
+    }
 }
 
 /// A layer of a shadow as `tokens.css` writes it: `x y blur spread` and a colour.
@@ -433,6 +452,12 @@ pub fn shadow_box(scheme: Scheme, focused: bool) -> Vec<Shadow> {
             (0.0, 16.0, 38.0, -14.0, black(0.60)),
         ]),
     }
+}
+
+/// The message box while files are held over the chat: a ring of the accent, two px wide, in
+/// place of its own (`.chat.dropping .composer`).
+pub fn shadow_dropping(accent: Color) -> Vec<Shadow> {
+    vec![Shadow::new(0.0, 0.0, 0.0, 2.0, accent)]
 }
 
 fn hex(pair: (u32, u32), scheme: Scheme) -> Color {

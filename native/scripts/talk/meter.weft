@@ -1,0 +1,16 @@
+# The context meter in the message box: Maple's a little under half full, and Sedge's, nearly full,
+# in the colour that says the bot summarises soon; light, then dark. Run it with `--scale 1`.
+size 900 720
+settle
+snapshot native-talk-meter-quiet-light
+press bot-b6
+wait
+settle
+snapshot native-talk-meter-warn-light
+dark on
+settle
+snapshot native-talk-meter-warn-dark
+press bot-b1
+wait
+settle
+snapshot native-talk-meter-quiet-dark

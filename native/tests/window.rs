@@ -3,110 +3,18 @@
 
 #![cfg(feature = "gui")]
 
+mod support;
+
 use native::app::{App, COMPOSER, LOG, STOP, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
 use native::window::{runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
+use support::*;
 use weft::{KeyEvent, Rect, Runtime, Scheme};
 use weft_gfx::Cmd;
 use weft_platform::Scene;
-
-/// The runtime, then the service: the window's connection ends before the service does.
-struct World {
-    rt: Runtime<App>,
-    service: Fixture,
-}
-
-/// The window connected to the service, with no bot open.
-fn world() -> World {
-    world_from(false)
-}
-
-/// `world`, with the first frame drawn (`drawn`) before the service has said anything, as a
-/// window's is.
-fn world_from(drawn: bool) -> World {
-    let service = Fixture::start(Data::sample());
-    let bridge = Bridge::start(service.socket().to_path_buf());
-    let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
-    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
-    if drawn {
-        rt.frame();
-    }
-    settle(&mut rt, |a| {
-        a.connected()
-            && !a.state.bots.is_empty()
-            && !a.state.projects.is_empty()
-            && a.state.attention.is_some()
-    });
-    World { rt, service }
-}
-
-/// The window with `bot` opened by a press on its row, and its conversation in.
-fn opened(bot: &str) -> World {
-    let mut w = world();
-    assert!(
-        w.rt.press_key(&format!("bot-{bot}")),
-        "the row of {bot} is there"
-    );
-    let id = bot.to_owned();
-    settle(&mut w.rt, move |a| {
-        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id)
-    });
-    w.rt.finish_rows();
-    w
-}
-
-/// Every text the window shows, in order.
-fn texts(rt: &mut Runtime<App>) -> Vec<String> {
-    fn walk(node: &Value, out: &mut Vec<String>) {
-        if let Some(t) = node["text"].as_str() {
-            out.push(t.to_owned());
-        }
-        for child in node["children"].as_array().into_iter().flatten() {
-            walk(child, out);
-        }
-    }
-    let mut out = Vec::new();
-    walk(&rt.tree(), &mut out);
-    out
-}
-
-/// The placeholder of the message box.
-fn placeholder(rt: &mut Runtime<App>) -> String {
-    fn find(node: &Value) -> Option<String> {
-        if node["key"] == COMPOSER {
-            return node["placeholder"].as_str().map(str::to_owned);
-        }
-        node["children"].as_array()?.iter().find_map(find)
-    }
-    find(&rt.tree()).expect("the message box is there")
-}
-
-/// How many times the window says that something works: a row of the sidebar for each bot that
-/// does, and the mark under the last message when the open bot does.
-fn workings(rt: &mut Runtime<App>) -> usize {
-    texts(rt).iter().filter(|t| *t == "Working…").count()
-}
-
-fn shows(rt: &mut Runtime<App>, words: &str) -> bool {
-    texts(rt).iter().any(|t| t.contains(words))
-}
-
-fn at_end(rt: &mut Runtime<App>) -> bool {
-    let (_, offset) = rt.scroll_offset(LOG).expect("the log scrolls");
-    let (_, extent) = rt.scroll_extent(LOG).expect("the log scrolls");
-    extent > 0.0 && (extent - offset).abs() < 1.0
-}
-
-fn requests_of(service: &Fixture, command: &str) -> Vec<Value> {
-    service
-        .requests()
-        .into_iter()
-        .filter(|r| r["type"] == command)
-        .collect()
-}
 
 #[test]
 fn the_bots_are_listed_by_project_with_the_state_of_each() {
@@ -1311,7 +1219,7 @@ fn the_window_says_what_a_message_says_when_it_is_copied() {
 
 // ---- Read aloud ----
 
-use native::system::{Picker, Voice};
+use native::system::Voice;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -1423,7 +1331,18 @@ fn the_model_chip_lists_the_models_and_a_pick_sets_the_bots_model() {
     assert!(shows(&mut w.rt, "model-two"), "the chip says the model");
     // The effort goes with the model.
     assert!(w.rt.press_key("model-chip"));
-    assert!(w.rt.press_key("effort-high"));
+    assert_eq!(chosen(&mut w.rt, "effort"), "default");
+    assert!(w.rt.press_key("effort"));
+    assert_eq!(
+        options_of(&mut w.rt, "effort"),
+        ["default", "minimal", "low", "medium", "high"],
+        "the options of the thinking effort, the default first"
+    );
+    let at = options_of(&mut w.rt, "effort")
+        .iter()
+        .position(|o| o == "high")
+        .expect("high");
+    assert!(w.rt.press_key(&format!("effort:list:{at}")));
     let set = w
         .service
         .wait_request(|r| r["type"] == "set_model" && r["effort"].is_string());
@@ -1467,8 +1386,12 @@ fn the_thinking_effort_waits_for_a_model_and_a_name_can_be_searched_for() {
     assert!(w.rt.press_key("model-chip"));
     settle(&mut w.rt, |a| a.state.models.len() == 3);
     w.rt.finish_rows();
-    assert!(node(&mut w.rt, "effort-high").is_some_and(|n| n["disabled"] == true));
-    w.rt.press_key("effort-high");
+    assert!(node(&mut w.rt, "effort").is_some_and(|n| n["disabled"] == true));
+    assert!(
+        !w.rt.press_key("effort"),
+        "a disabled select takes no press"
+    );
+    assert!(options_of(&mut w.rt, "effort").is_empty());
     // A search keeps the models that have what is typed; Enter takes the first.
     assert_eq!(
         w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
@@ -1508,11 +1431,14 @@ fn escape_and_a_press_outside_close_a_list() {
         Some(native::app::Popover::Conversations)
     );
     w.rt.finish_rows();
-    assert!(w.rt.press_key("scrim"));
+    // A real press outside the list closes it and goes no further (the list is under the header,
+    // so the press is on the conversation: no row of it opens).
+    w.rt.press_at(700.0, 300.0);
     assert_eq!(w.rt.state().popover, None);
+    assert!(!has_key(&mut w.rt, "conversations-popover"));
     // One chip's press closes it again.
     assert!(w.rt.press_key("model-chip"));
-    w.rt.update(|app, act| app.toggle(native::app::Popover::Model, act));
+    w.rt.update(|app, _| app.toggle(native::app::Popover::Model));
     assert_eq!(w.rt.state().popover, None);
 }
 
@@ -1696,13 +1622,19 @@ impl Drop for Scratch {
     }
 }
 
-/// A panel that picks the files it was given, with no panel.
-struct Picks(Vec<PathBuf>);
-
-impl Picker for Picks {
-    fn pick(&self, done: Box<dyn FnOnce(Vec<PathBuf>) + Send>) {
-        done(self.0.clone());
-    }
+/// The button asks for the panel that picks files, and the person chooses `paths` in it.
+fn attach_from(w: &mut World, paths: Vec<PathBuf>) {
+    assert!(w.rt.press_key("attach"));
+    let panels = w.rt.pending_panels();
+    assert_eq!(panels.len(), 1, "one panel is asked for");
+    assert_eq!(panels[0].tag, native::app::ATTACH_PANEL);
+    let weft::PanelOptions::Open(options) = &panels[0].options else {
+        panic!("files are picked in an open panel");
+    };
+    assert!(options.multiple, "more than one file");
+    assert!(!options.directories, "files, not folders");
+    assert!(options.extensions.is_empty(), "any file");
+    assert!(w.rt.answer_panel(paths));
 }
 
 fn attaches(service: &Fixture) -> Vec<Value> {
@@ -1718,9 +1650,7 @@ fn an_attached_file_goes_up_in_parts_and_its_path_goes_with_the_message() {
         .collect();
     let path = scratch.file("notes.txt", &bytes);
     let mut w = opened("b1");
-    let picks = Picks(vec![path]);
-    w.rt.update(|app, _| app.set_picker(Box::new(picks)));
-    assert!(w.rt.press_key("attach"));
+    attach_from(&mut w, vec![path]);
     settle(&mut w.rt, |a| {
         a.state.files.len() == 1 && a.state.files[0].path.is_some()
     });
@@ -1791,9 +1721,7 @@ fn a_file_that_is_too_big_or_not_a_file_says_so_and_sends_nothing() {
         .set_len(native::attach::MAX + 1)
         .expect("a sparse file");
     let mut w = opened("b1");
-    let picks = Picks(vec![big, scratch.0.clone()]);
-    w.rt.update(|app, _| app.set_picker(Box::new(picks)));
-    assert!(w.rt.press_key("attach"));
+    attach_from(&mut w, vec![big, scratch.0.clone()]);
     settle(&mut w.rt, |a| a.state.files.len() == 2);
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "a file may be at most 25 MiB"));
@@ -1963,4 +1891,146 @@ fn the_buttons_of_a_card_and_the_pills_of_the_queue_wrap_in_a_narrow_window() {
             "{key} is inside the queue"
         );
     }
+}
+
+// ---- Files dropped on the chat, the chords of the window and links ----
+
+#[test]
+fn files_held_over_the_chat_light_the_box_and_the_ones_let_go_are_attached() {
+    let scratch = Scratch::new("drop");
+    let one = scratch.file("one.txt", b"first");
+    let mut w = opened("b1");
+    let at = by_key(&mut w.rt, native::app::BOX);
+    let over_the_box = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+    // The sidebar is not the chat: nothing there takes files.
+    let over_the_sidebar = (10.0, 300.0);
+    let before = placeholder(&mut w.rt);
+    assert_ne!(before, "Drop the files here to attach them");
+    w.rt.drop_over(std::slice::from_ref(&one), over_the_box.0, over_the_box.1);
+    w.rt.finish_rows();
+    assert!(w.rt.state().dropping);
+    assert_eq!(placeholder(&mut w.rt), "Drop the files here to attach them");
+    w.rt.drop_over(
+        std::slice::from_ref(&one),
+        over_the_sidebar.0,
+        over_the_sidebar.1,
+    );
+    w.rt.finish_rows();
+    assert!(!w.rt.state().dropping, "they left the chat");
+    assert_eq!(placeholder(&mut w.rt), before);
+    w.rt.drop_over(std::slice::from_ref(&one), over_the_box.0, over_the_box.1);
+    w.rt.drop_leave();
+    w.rt.finish_rows();
+    assert!(!w.rt.state().dropping, "the drag was cancelled");
+    assert!(
+        !w.rt
+            .drop_files(vec![one.clone()], over_the_sidebar.0, over_the_sidebar.1)
+    );
+    assert!(w.rt.state().state.files.is_empty());
+    // Let go over the chat: the file goes up, and the box is itself again.
+    w.rt.drop_over(std::slice::from_ref(&one), over_the_box.0, over_the_box.1);
+    assert!(w.rt.drop_files(vec![one], over_the_box.0, over_the_box.1));
+    assert!(!w.rt.state().dropping, "the drag is over");
+    settle(&mut w.rt, |a| {
+        a.state.files.len() == 1 && a.state.files[0].path.is_some()
+    });
+    w.rt.finish_rows();
+    assert_eq!(placeholder(&mut w.rt), before);
+    let names: Vec<String> = attaches(&w.service)
+        .iter()
+        .filter_map(|r| r["name"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(names, ["one.txt"]);
+    assert_eq!(w.rt.state().message(), "Attached:\n- /attachments/one.txt");
+}
+
+#[test]
+fn a_cancelled_panel_attaches_nothing() {
+    let mut w = opened("b1");
+    assert!(w.rt.press_key("attach"));
+    assert!(w.rt.answer_panel(Vec::new()));
+    w.rt.finish_rows();
+    assert!(w.rt.state().state.files.is_empty());
+    assert!(w.rt.pending_panels().is_empty());
+    assert!(attaches(&w.service).is_empty());
+}
+
+/// The bot open now.
+fn open_bot(w: &mut World) -> Option<String> {
+    w.rt.state().state.open.as_ref().map(|o| o.bot.clone())
+}
+
+#[test]
+fn the_chords_of_the_window_are_the_tables_and_each_needs_exactly_its_keys() {
+    let mut w = opened("b1");
+    assert!(w.rt.focus(COMPOSER));
+    // With the message box focused, a chord still goes to the window.
+    assert!(w.rt.key_down(&KeyEvent::new("]").cmd()));
+    assert_eq!(open_bot(&mut w).as_deref(), Some("b2"));
+    assert_eq!(
+        w.rt.focused().map(|k| k.to_string()).as_deref(),
+        Some(COMPOSER),
+        "the box of the bot opened has the focus"
+    );
+    settle(&mut w.rt, |a| a.state.loaded);
+    // Another modifier, or none, is another chord (⇧⌘] types `}`, ⇧⌘2 types `@`).
+    for ev in [
+        KeyEvent::new("}").cmd().shift(),
+        KeyEvent::new("]").cmd().alt(),
+        KeyEvent::new("]").ctrl(),
+        KeyEvent::new("@").cmd().shift(),
+        KeyEvent::new("0").cmd(),
+        KeyEvent::new("Tab").ctrl().cmd(),
+    ] {
+        w.rt.key_down(&ev);
+        assert_eq!(open_bot(&mut w).as_deref(), Some("b2"), "{ev:?}");
+    }
+    // ⌘1 to ⌘9 go to the place in the sidebar's order, ⌘, to Settings, from any screen.
+    assert!(w.rt.key_down(&KeyEvent::new(",").cmd()));
+    assert_eq!(w.rt.state().screen, native::app::Screen::Settings);
+    assert!(w.rt.key_down(&KeyEvent::new("3").cmd()));
+    assert_eq!(w.rt.state().screen, native::app::Screen::Chat);
+    assert_eq!(open_bot(&mut w).as_deref(), Some("b3"));
+    // ⌘F finds in the conversation.
+    settle(&mut w.rt, |a| a.state.loaded);
+    assert!(w.rt.key_down(&KeyEvent::new("f").cmd()));
+    assert!(w.rt.state().talk.find.open);
+}
+
+#[test]
+fn a_link_in_a_reply_opens_in_the_browser_when_it_is_a_web_address() {
+    let mut w = opened("b1");
+    w.service.say(
+        "b1",
+        json!({"type": "prompt", "nonce": "n9", "text": "Where is it?"}),
+    );
+    w.service
+        .say("b1", json!({"type": "turn_start", "nonce": "n9"}));
+    w.service.say(
+        "b1",
+        json!({"type": "text", "delta": "Read [the notes](https://example.net/notes), [write](mailto:quill@example.net) or [skip](ftp://example.net/x) and [local](notes/index.md)."}),
+    );
+    settle(&mut w.rt, |a| {
+        a.state
+            .items
+            .iter()
+            .any(|i| matches!(i, native::chat::Item::Reply { text, .. } if text.contains("local")))
+    });
+    w.rt.finish_rows();
+    let tree = w.rt.tree();
+    let link = |label: &str| {
+        let node = find(&tree, &|n| n["role"] == "link" && n["label"] == label)
+            .unwrap_or_else(|| panic!("no link `{label}`"));
+        let b = bounds_of(node);
+        (b.x + b.w / 2.0, b.y + b.h / 2.0)
+    };
+    for label in ["the notes", "write", "skip", "local"] {
+        let (x, y) = link(label);
+        w.rt.press_at(x, y);
+    }
+    assert_eq!(
+        w.rt.opened_urls(),
+        ["https://example.net/notes", "mailto:quill@example.net"],
+        "only a web address or a mail address goes to the system"
+    );
 }

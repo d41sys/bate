@@ -1,0 +1,70 @@
+# Add-ons, Workplaces: the list, a row opened, the catalog, and the sheets (install with a download,
+# update, switch on, remove, from a folder). Each picture in light, then dark. Run it with `--scale 1`.
+size 1000 760
+press addons
+press page-menu
+press page-menu-list:2
+wait
+settle
+snapshot native-addons-workplaces-light
+dark on
+settle
+snapshot native-addons-workplaces-dark
+dark off
+press addons:workplaces:open:field-notes
+settle
+snapshot native-addons-workplaces-open-light
+dark on
+settle
+snapshot native-addons-workplaces-open-dark
+dark off
+press catalog-workplaces-load
+wait
+scroll addons-page-body 2000
+settle
+snapshot native-addons-workplaces-catalog-light
+dark on
+settle
+snapshot native-addons-workplaces-catalog-dark
+dark off
+press catalog-workplaces-weather-station
+wait
+settle
+settle
+snapshot native-addons-workplaces-install-light
+dark on
+settle
+snapshot native-addons-workplaces-install-dark
+dark off
+press sheet-cancel
+press catalog-workplaces-field-notes
+wait
+settle
+settle
+snapshot native-addons-workplaces-update-light
+dark on
+settle
+snapshot native-addons-workplaces-update-dark
+dark off
+press sheet-cancel
+press workplace-tide-tables-approve
+wait
+press addons:workplaces:open:tide-tables
+press workplace-tide-tables-p1
+settle
+settle
+snapshot native-addons-workplaces-switch-light
+dark on
+settle
+snapshot native-addons-workplaces-switch-dark
+dark off
+press sheet-cancel
+press workplace-field-notes-more
+press workplace-field-notes-menu:0
+settle
+settle
+snapshot native-addons-workplaces-remove-light
+dark on
+settle
+snapshot native-addons-workplaces-remove-dark
+dark off

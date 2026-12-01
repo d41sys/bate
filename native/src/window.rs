@@ -7,10 +7,9 @@
 //! empty inbox the thread sends weft's `Proxy` a job that takes the lines in ([`App::take_in`]);
 //! the proxy wakes the window. Nothing polls: a window the service says nothing to draws no frame.
 
-use crate::app::{self, App, COMPOSER};
+use crate::app::{self, App, COMPOSER, Screen};
 use crate::bridge::Bridge;
 use crate::fixture::{Data, Fixture};
-use crate::nav::{self, Shortcut};
 use crate::system::Quiet;
 use crate::tokens;
 use crate::view::view;
@@ -19,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use weft::script::{self, Options};
-use weft::{Act, Args, Cx, El, KeyEvent, Runtime, Scheme};
+use weft::{Act, Args, Cx, El, KeyEvent, Runtime, Scheme, Shortcuts};
 use weft_platform::Scene;
 
 /// The window's size when it opens, in logical px.
@@ -29,8 +28,8 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 
 /// What a runtime of the window needs before it runs: Bate's theme for each appearance (the
 /// system's changes, a script's `dark on` and the host's `set_dark` pick from them), the
-/// bridge's lines through the runtime's `Proxy` (which the files, the voice and the panel use
-/// too), and the keys of the whole window.
+/// bridge's lines through the runtime's `Proxy` (which the files and the voice use too), the
+/// answers of the file panels, and the keys of the whole window.
 pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_themes(tokens::theme(Scheme::Light), tokens::theme(Scheme::Dark));
     let proxy = rt.proxy();
@@ -38,28 +37,58 @@ pub fn prepare(rt: &mut Runtime<App>) {
     rt.state().bridge().on_lines(move || {
         proxy.send(|app: &mut App, act| app.take_in(act));
     });
-    rt.on_key_window(shortcut);
+    rt.on_file_choice(|app: &mut App, _, choice| app.file_chosen(choice));
+    rt.set_shortcuts(shortcuts());
+    rt.on_key_window(key);
+}
+
+/// The chords of the window (`nav.ts`, the page's `shortcut`): ⌘1 to ⌘9 and ⌘[ and ⌘] (or ⌃Tab
+/// and ⇧⌃Tab) open a bot, ⌘F finds in the conversation, ⌘, opens Settings. A bot that is opened
+/// by a key has the focus in its message box.
+fn shortcuts() -> Shortcuts<App> {
+    let open = |app: &mut App, act: &mut Act, to: &dyn Fn(&mut App)| {
+        to(app);
+        act.focus(COMPOSER);
+    };
+    let mut table = Shortcuts::new()
+        .bind("mod+[", "previous-bot", move |app, act| {
+            open(app, act, &|a| a.step(-1))
+        })
+        .bind("mod+]", "next-bot", move |app, act| {
+            open(app, act, &|a| a.step(1))
+        })
+        .bind("ctrl+shift+tab", "previous-bot-tab", move |app, act| {
+            open(app, act, &|a| a.step(-1))
+        })
+        .bind("ctrl+tab", "next-bot-tab", move |app, act| {
+            open(app, act, &|a| a.step(1))
+        })
+        .bind("mod+f", "find", |app, act| {
+            crate::talk::open_find(app, act);
+        })
+        .bind("mod+,", "settings", |app, _| app.go(Screen::Settings));
+    for n in 1..=9usize {
+        table = table.bind(&format!("mod+{n}"), &format!("bot-{n}"), move |app, act| {
+            open(app, act, &|a| a.nth(n))
+        });
+    }
+    table
 }
 
 /// Escape denies the question that waits, else stops the turn that runs; ⌘Enter allows the
-/// question once; ⌘1 to ⌘9, ⌘[ and ⌘] open a bot. Keys that nothing in the window took come
-/// here, with the message box focused or not.
-fn shortcut(app: &mut App, act: &mut Act, ev: &KeyEvent) -> bool {
+/// question once. What they do depends on what is open, so they are not in the table of
+/// `shortcuts`: keys that nothing in the window took come here, with the message box focused or
+/// not.
+fn key(app: &mut App, _: &mut Act, ev: &KeyEvent) -> bool {
     if ev.key == "Escape" {
         return app.escape();
     }
-    if ev.key == "Enter" && ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift {
-        return app.approve();
-    }
-    let m = ev.mods;
-    match nav::shortcut(&ev.key, m.cmd, m.ctrl, m.alt, m.shift) {
-        Some(Shortcut::Bot(n)) => app.nth(n),
-        Some(Shortcut::PreviousBot) => app.step(-1),
-        Some(Shortcut::NextBot) => app.step(1),
-        None => return false,
-    }
-    act.focus(COMPOSER);
-    true
+    ev.key == "Enter"
+        && ev.mods.cmd
+        && !ev.mods.alt
+        && !ev.mods.ctrl
+        && !ev.mods.shift
+        && app.approve()
 }
 
 /// A runtime of the window over `app`, for a picture or a test.
@@ -123,6 +152,10 @@ struct Asked {
     fixture: bool,
     /// A made-up world in which a bot asks for a secret.
     secret: bool,
+    /// A made-up world for a bot's Settings: what it reads and changes is answered.
+    bot_settings: bool,
+    /// A made-up world in which a bot wrote files that can be undone, and changes to look at.
+    changes: bool,
     rest: Vec<String>,
 }
 
@@ -131,6 +164,8 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         messages: None,
         fixture: false,
         secret: false,
+        bot_settings: false,
+        changes: false,
         rest: Vec::new(),
     };
     let mut args = args.into_iter();
@@ -138,6 +173,8 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         match arg.as_str() {
             "--fixture" => asked.fixture = true,
             "--secret" => asked.secret = true,
+            "--bot-settings" => asked.bot_settings = true,
+            "--changes" => asked.changes = true,
             "--messages" => {
                 let n = args.next().ok_or("--messages needs a number")?;
                 asked.messages = Some(
@@ -168,40 +205,60 @@ fn default_snapshots(script: &Path) -> PathBuf {
 ///   them, on a made-up service with the sample conversation of `b1` open, so that what they make
 ///   is the same each time (a script presses things, which the real service must not feel);
 /// - `--messages N`: the made-up conversation has N messages more;
-/// - `--secret`: in the made-up world Bram asks for a secret too.
+/// - `--secret`: in the made-up world Bram asks for a secret too;
+/// - `--bot-settings`: the made-up service answers what a bot's Settings reads and changes.
+/// - `--changes`: in the made-up world Maple wrote files that can be undone.
 pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let asked = ask(args)?;
-    let args = Args::parse(asked.rest)?;
+    let args = Args::parse(asked.rest.clone())?;
     let size = args.size.unwrap_or(SIZE);
-    let made_up =
-        asked.fixture || asked.messages.is_some() || asked.secret || args.script.is_some();
-    let data = || {
+    let made_up = asked.fixture
+        || asked.messages.is_some()
+        || asked.secret
+        || asked.changes
+        || args.script.is_some();
+    let data = |asked: &Asked| {
         if asked.secret {
             Data::with_secret()
+        } else if asked.changes {
+            Data::with_changes()
         } else {
             asked.messages.map_or_else(Data::sample, Data::long)
         }
     };
+    let start = |asked: &Asked| {
+        let service = Fixture::start(data(asked));
+        if asked.bot_settings {
+            crate::bot_settings_made_up::install(&service);
+        }
+        service
+    };
     if !args.headless() {
         // The made-up service ends after the window does.
-        let service = asked.fixture.then(|| Fixture::start(data()));
+        let service = asked.fixture.then(|| start(&asked));
         let (socket, want) = match &service {
             Some(service) => (service.socket().to_path_buf(), Some("b1")),
             None => (proto::paths::socket(), None),
         };
-        let app = App::new(Bridge::start(socket), Zone::Local, None, want);
+        let mut app = App::new(Bridge::start(socket), Zone::Local, None, want);
+        app.settings.poll_every(crate::settings::POLL);
+        // The comments on a bot's changes outlast the window; a made-up world keeps none.
+        if service.is_none() {
+            app.changes
+                .keep_in(proto::paths::home().join("window").join("comments"));
+        }
         return weft::run_with("Bate", size, app, view, prepare);
     }
 
     if !made_up {
         return real_picture(&args, size);
     }
-    let service = Fixture::start(data());
+    let service = start(&asked);
     let bridge = Bridge::start(service.socket().to_path_buf());
     let mut app = App::new(bridge, Zone::Fixed(0), Some(app::picture_now()), Some("b1"));
-    // A script presses things: nothing is said aloud and no panel opens.
+    // A script presses things: nothing is said aloud (a file panel or a link is only kept, for the
+    // script to answer or to expect).
     app.set_voice(Box::new(Quiet));
-    app.set_picker(Box::new(Quiet));
     let mut rt = runtime(app, size, args.scale, args.dark);
     wait_until(&mut rt, picture_ready)?;
     rt.finish_rows();

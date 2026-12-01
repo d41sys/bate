@@ -1,0 +1,12 @@
+# The app's Settings, Colours: a select, and its list open with the three looks. Light, then dark.
+# Run it with `--scale 1`.
+size 1000 700
+press settings
+wait
+settle
+press settings-look
+settle
+snapshot native-settings-select-light
+dark on
+settle
+snapshot native-settings-select-dark

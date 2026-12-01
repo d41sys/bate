@@ -10,6 +10,7 @@ use crate::attach::Transfer;
 use crate::attention::{AttentionItem, changes_attention};
 use crate::chat::{self, Entry, Item, Question, Row};
 use crate::conversations::Conversation;
+use crate::resource::{Failure, Pages, Resource};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, SeqAccess, Visitor};
 use serde_json::value::RawValue;
@@ -120,12 +121,21 @@ pub struct State {
     pub items: Vec<Item>,
     /// Changes whenever `items` does, so that what is made from them is made again only then.
     pub revision: u64,
+    /// How full the model is, as the newest `context` entry of the open conversation says; none
+    /// until the engine has said.
+    pub context: Option<chat::Fullness>,
     /// The open bot's conversations, as `list_conversations` gave them.
     pub conversations: Vec<Conversation>,
     /// The open conversation has a turn that runs.
     pub running: bool,
     /// Older entries than `items` come from exist.
     pub more: bool,
+    /// The number of the oldest entry that `items` were made from; none until the history has come.
+    pub oldest: Option<i64>,
+    /// The page before `oldest` is asked for and has not come.
+    pub paging: bool,
+    /// Entries of the pages read that change items of an older page, kept for when it is read.
+    late: Vec<Row>,
     /// The bots whose turn ended while their conversation was not open: a reply not yet seen.
     pub unread: HashSet<String>,
     /// The open conversation's history has come: until then an empty `items` is not "nothing said".
@@ -146,6 +156,9 @@ pub struct State {
     pub models_error: Option<String>,
     /// Where the last export of the open conversation went.
     pub saved: Option<String>,
+    /// Addresses the service gave for the browser (a sign-in's), not opened yet: the window opens
+    /// them and empties this.
+    pub links: Vec<String>,
     /// The open conversation was compacted just now, and nothing has been sent since.
     pub compacted: bool,
     /// Words for the message box that a reply to a request asks for: a message that could not be
@@ -174,6 +187,8 @@ pub struct State {
     /// service takes only a few at once from a window.
     transfers: VecDeque<Transfer>,
     next_file: u64,
+    /// What the screens of settings and add-ons keep of the service.
+    pub pages: Pages,
 }
 
 #[derive(Debug)]
@@ -185,6 +200,11 @@ enum Asked {
         bot: String,
     },
     Open,
+    /// `open_bot` with `before`: the page of entries older than the one numbered `before`.
+    Older {
+        conversation: String,
+        before: i64,
+    },
     NewConversation {
         bot: String,
     },
@@ -222,6 +242,17 @@ enum Asked {
     Attach {
         id: u64,
     },
+    /// A resource a screen keeps (`State::watch`, `State::read_now`).
+    Fetch {
+        key: String,
+    },
+    /// A change a screen made (`State::run`); `then` are the resources to read again after it.
+    /// `opens`: the reply's `url` is an address for the browser (`State::sign_in`).
+    Run {
+        key: String,
+        then: Vec<String>,
+        opens: bool,
+    },
     /// `prompt`, `abort`: nothing to do with the reply but keep a refusal.
     Other,
 }
@@ -249,6 +280,7 @@ impl Asked {
             Asked::Attention => Some(Slot::Attention),
             Asked::Models => Some(Slot::Models),
             Asked::Hello
+            | Asked::Older { .. }
             | Asked::NewConversation { .. }
             | Asked::Answer { .. }
             | Asked::Rewind { .. }
@@ -257,6 +289,8 @@ impl Asked {
             | Asked::Compact
             | Asked::Export { .. }
             | Asked::Attach { .. }
+            | Asked::Fetch { .. }
+            | Asked::Run { .. }
             | Asked::Other => None,
         }
     }
@@ -327,16 +361,27 @@ struct Opened {
 /// last turn in it is still running.
 struct History {
     items: Vec<Item>,
+    /// The number of the first entry: where the page begins.
+    first: Option<i64>,
     last: i64,
     running: bool,
+    context: Option<chat::Fullness>,
+    /// The entries that change an item which is in an older page: kept until that page is read.
+    late: Vec<Row>,
 }
 
 impl History {
     fn take(&mut self, row: &Row) {
-        chat::push(&mut self.items, row);
+        if !chat::push_placed(&mut self.items, row) && chat::is_late(row) {
+            self.late.push(row.clone());
+        }
+        self.first.get_or_insert(row.seq);
         self.last = row.seq;
         if let Some(running) = turn_runs(row) {
             self.running = running;
+        }
+        if let Some(full) = chat::fullness_of(row) {
+            self.context = Some(full);
         }
     }
 }
@@ -354,8 +399,11 @@ impl<'de> Deserialize<'de> for History {
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<History, A::Error> {
                 let mut history = History {
                     items: Vec::new(),
+                    first: None,
                     last: 0,
                     running: false,
+                    context: None,
+                    late: Vec::new(),
                 };
                 while let Some(row) = seq.next_element::<Row>()? {
                     history.take(&row);
@@ -382,6 +430,8 @@ struct Response<'a> {
     success: Value,
     #[serde(default)]
     error: Value,
+    #[serde(default)]
+    code: Value,
     #[serde(borrow)]
     data: Option<&'a RawValue>,
 }
@@ -454,9 +504,13 @@ impl State {
             open: None,
             items: Vec::new(),
             revision: 0,
+            context: None,
             conversations: Vec::new(),
             running: false,
             more: false,
+            oldest: None,
+            paging: false,
+            late: Vec::new(),
             unread: HashSet::new(),
             listed: false,
             bots_came: false,
@@ -474,6 +528,7 @@ impl State {
             models: Vec::new(),
             models_error: None,
             saved: None,
+            links: Vec::new(),
             compacted: false,
             compose: None,
             files: Vec::new(),
@@ -481,6 +536,7 @@ impl State {
             next_file: 0,
             models_asked: false,
             answering: HashSet::new(),
+            pages: Pages::default(),
         }
     }
 
@@ -500,6 +556,21 @@ impl State {
             return Vec::new();
         };
         let mut requests = self.event(&frame);
+        if let Some(kind) = frame["type"].as_str() {
+            // A sign-in that failed says why, by the button that began it.
+            if kind == "chatgpt_changed"
+                && let Some(message) = frame["error"].as_str()
+            {
+                let failure = Failure {
+                    message: message.to_owned(),
+                    code: "sign_in_failed".to_owned(),
+                };
+                self.pages.saves.failed("settings:run:chatgpt", failure);
+            }
+            for resource in self.pages.stale(kind, &frame) {
+                requests.push(self.fetch(&resource));
+            }
+        }
         if changes_attention(&frame) {
             requests.push(self.ask_attention());
         }
@@ -563,6 +634,13 @@ impl State {
                     Vec::new()
                 }
             }
+            Some("workplace_progress") => {
+                if let (Some(done), Some(total)) = (frame["done"].as_u64(), frame["total"].as_u64())
+                {
+                    self.pages.progress = Some((done, total));
+                }
+                Vec::new()
+            }
             Some("chatgpt_changed") => {
                 if self.models_asked {
                     vec![self.ask_models_line()]
@@ -601,8 +679,12 @@ impl State {
         });
         self.items.clear();
         self.revision += 1;
+        self.context = None;
         self.running = false;
         self.more = false;
+        self.oldest = None;
+        self.paging = false;
+        self.late.clear();
         self.loaded = false;
         self.error = None;
         self.saved = None;
@@ -618,6 +700,27 @@ impl State {
             return Vec::new();
         }
         vec![self.ask_open(), self.ask_conversations(bot)]
+    }
+
+    /// No conversation is open any more: the bot it was of is gone.
+    pub fn close(&mut self) {
+        self.open = None;
+        self.conversations.clear();
+        self.files.clear();
+        self.transfers.clear();
+        self.items.clear();
+        self.revision += 1;
+        self.running = false;
+        self.more = false;
+        self.loaded = false;
+        self.saved = None;
+        self.compacted = false;
+        self.opening = false;
+        self.live.clear();
+        self.questions.clear();
+        self.queue.clear();
+        self.answering.clear();
+        self.latest.remove(&Slot::Open);
     }
 
     /// The person sends `text` to the open conversation; `nonce` is new for each message (the
@@ -1008,6 +1111,88 @@ impl State {
         Some(self.request(asked, "list_queue", fields))
     }
 
+    /// Asks for `resource` again, if a screen still wants it.
+    fn refetch(&mut self, key: &str) -> Option<String> {
+        let resource = self.pages.watched().into_iter().find(|r| r.key == key)?;
+        Some(self.fetch(&resource))
+    }
+
+    fn fetch(&mut self, resource: &Resource) -> String {
+        let asked = Asked::Fetch {
+            key: resource.key.clone(),
+        };
+        let line = self.request(asked, resource.command, resource.fields.clone());
+        self.pages.asked(&resource.key, self.next_id);
+        line
+    }
+
+    /// A screen wants `resource` kept as the service says it is: asked now, and again whenever one
+    /// of the frames it names says it changed (and on a new connection). The reply is
+    /// `pages.value(key)`.
+    pub fn watch(&mut self, resource: Resource) -> Vec<String> {
+        self.pages.watch(resource.clone());
+        if self.connection == Connection::Connected {
+            vec![self.fetch(&resource)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The screen that watched `prefix...` is left.
+    pub fn unwatch(&mut self, prefix: &str) {
+        self.pages.unwatch(prefix);
+    }
+
+    /// A request whose reply is kept under `key` but that is asked only when the screen says so
+    /// (a search, a file of a change): the newest wins.
+    pub fn read_now(&mut self, key: &str, command: &'static str, fields: Value) -> Vec<String> {
+        if self.connection != Connection::Connected {
+            return Vec::new();
+        }
+        self.pages.saves.clear(key);
+        let resource = Resource::new(key, command, fields, &[]);
+        vec![self.fetch(&resource)]
+    }
+
+    /// A change the person made: `command` is sent, its outcome is `pages.saves` under `key`, and
+    /// the resources named by `then` are asked again when it went. Refused at once while there is
+    /// no connection.
+    pub fn run(&mut self, key: &str, command: &str, fields: Value, then: &[&str]) -> Vec<String> {
+        self.run_with(key, command, fields, then, false)
+    }
+
+    /// A sign-in (`sign_in_chatgpt`, `sign_in_connector`): as `run`, and the address the service
+    /// answers with is put in `links` for the window to open in the browser.
+    pub fn sign_in(&mut self, key: &str, command: &str, fields: Value) -> Vec<String> {
+        self.run_with(key, command, fields, &[], true)
+    }
+
+    fn run_with(
+        &mut self,
+        key: &str,
+        command: &str,
+        fields: Value,
+        then: &[&str],
+        opens: bool,
+    ) -> Vec<String> {
+        if self.connection != Connection::Connected {
+            let failure = Failure {
+                message: "there is no connection to the service".to_owned(),
+                code: "unavailable".to_owned(),
+            };
+            self.pages.saves.failed(key, failure);
+            return Vec::new();
+        }
+        self.pages.saves.start(key);
+        self.pages.saves.clear(key);
+        let asked = Asked::Run {
+            key: key.to_owned(),
+            then: then.iter().map(|s| (*s).to_owned()).collect(),
+            opens,
+        };
+        vec![self.request(asked, command, fields)]
+    }
+
     /// Reads the open conversation (again); what comes meanwhile is kept for its reply.
     fn ask_open(&mut self) -> String {
         let open = self.open.clone().expect("a conversation is open");
@@ -1032,6 +1217,7 @@ impl State {
         self.connection = Connection::Connecting;
         self.asked.clear();
         self.latest.clear();
+        self.pages.reset();
         self.opening = false;
         self.live.clear();
         self.answering.clear();
@@ -1067,6 +1253,28 @@ impl State {
                 .error
                 .as_str()
                 .unwrap_or("the service refused the request");
+            let failure = Failure {
+                message: text.to_owned(),
+                code: response.code.as_str().unwrap_or_default().to_owned(),
+            };
+            // A screen's own reads and changes say so by their controls, not in the window's banner.
+            match &asked {
+                Asked::Fetch { key } => {
+                    self.pages.take(key, id, Err(failure));
+                    return Vec::new();
+                }
+                Asked::Run { key, .. } => {
+                    self.pages.saves.failed(key, failure);
+                    return Vec::new();
+                }
+                // The page that was not read can be asked for again; the words are the window's.
+                Asked::Older { .. } => {
+                    self.paging = false;
+                    self.error = Some(text.to_owned());
+                    return Vec::new();
+                }
+                _ => {}
+            }
             self.live.clear();
             match &asked {
                 // A refused answer leaves the question open: it may be answered again.
@@ -1107,6 +1315,9 @@ impl State {
                     lines.push(self.ask_open());
                     lines.push(self.ask_conversations(&open.bot));
                 }
+                for resource in self.pages.watched() {
+                    lines.push(self.fetch(&resource));
+                }
                 lines
             }
             Asked::Bots => {
@@ -1137,6 +1348,16 @@ impl State {
                 // `live` holds what came since the request; `opened` weighs it against the history.
                 if let Some(opened) = self.read::<Opened>("open_bot", data) {
                     self.opened(opened);
+                }
+                Vec::new()
+            }
+            Asked::Older {
+                conversation,
+                before,
+            } => {
+                self.paging = false;
+                if let Some(opened) = self.read::<Opened>("open_bot", data) {
+                    self.older_came(&conversation, before, opened);
                 }
                 Vec::new()
             }
@@ -1249,6 +1470,19 @@ impl State {
                 }
                 Vec::new()
             }
+            Asked::Fetch { key } => {
+                let value = serde_json::from_str(data).unwrap_or(Value::Null);
+                self.pages.take(&key, id, Ok(value));
+                Vec::new()
+            }
+            Asked::Run { key, then, opens } => {
+                let value: Value = serde_json::from_str(data).unwrap_or(Value::Null);
+                if opens && let Some(url) = value["url"].as_str() {
+                    self.links.push(url.to_owned());
+                }
+                self.pages.saves.done(&key, value);
+                then.iter().filter_map(|key| self.refetch(key)).collect()
+            }
             Asked::Other => Vec::new(),
         }
     }
@@ -1281,8 +1515,12 @@ impl State {
         }
         self.items = history.items;
         self.revision += 1;
+        self.context = history.context;
         self.running = history.running;
         self.more = more;
+        self.oldest = history.first;
+        self.paging = false;
+        self.late = history.late;
         self.questions = questions;
         self.answering
             .retain(|asked| self.questions.iter().any(|q| q.question == *asked));
@@ -1291,6 +1529,63 @@ impl State {
         if let Some(open) = &mut self.open {
             open.conversation = Some(conversation);
         }
+    }
+
+    /// Asks for the page of entries before the oldest one read, while there is one and none is
+    /// asked for (`open_bot` with `before`, as the page's `older`).
+    pub fn older(&mut self) -> Vec<String> {
+        let (Some(open), Some(before)) = (&self.open, self.oldest) else {
+            return Vec::new();
+        };
+        let Some(conversation) = open.conversation.clone() else {
+            return Vec::new();
+        };
+        if !self.more || self.paging || !self.loaded || self.connection != Connection::Connected {
+            return Vec::new();
+        }
+        self.paging = true;
+        let fields = json!({"bot": open.bot, "conversation": conversation, "limit": PAGE,
+            "before": before});
+        let asked = Asked::Older {
+            conversation,
+            before,
+        };
+        vec![self.request(asked, "open_bot", fields)]
+    }
+
+    /// An older page has come: in front of the items, unless the conversation, or the page that
+    /// was read first, is no longer the one it was asked for.
+    fn older_came(&mut self, asked: &str, before: i64, opened: Opened) {
+        let Opened {
+            conversation,
+            history,
+            more,
+            ..
+        } = opened;
+        let same = self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.conversation.as_deref() == Some(asked));
+        if !same || conversation != asked || self.oldest != Some(before) {
+            return;
+        }
+        let History {
+            items,
+            first,
+            context,
+            late,
+            ..
+        } = history;
+        let kept = std::mem::take(&mut self.late);
+        let mut still = chat::prepend(&mut self.items, items, kept);
+        still.extend(late);
+        self.late = still;
+        self.revision += 1;
+        if self.context.is_none() {
+            self.context = context;
+        }
+        self.oldest = first.or(self.oldest);
+        self.more = more && first.is_some();
     }
 
     /// An entry of a conversation: shown if it is the open one's.
@@ -1319,6 +1614,9 @@ impl State {
             // History holds every question ever asked; one that comes now is open.
             if let Entry::Question(question) = &row.entry {
                 self.questions.push(question.clone());
+            }
+            if let Some(full) = chat::fullness_of(&row) {
+                self.context = Some(full);
             }
             chat::push(&mut self.items, &row);
             self.revision += 1;
@@ -1422,6 +1720,148 @@ mod tests {
                 other => other.kind().to_owned(),
             })
             .collect()
+    }
+
+    /// `opened`, but the history begins at entry 5 and the service has older ones.
+    fn opened_with_more() -> State {
+        let mut state = connected();
+        let sent = state.open("b1", Some("c1"));
+        let open = find(&sent, "open_bot");
+        let entries = vec![
+            entry(5, json!({"type": "text", "delta": " and so on."})),
+            entry(
+                6,
+                json!({"type": "tool_end", "call": "t1", "output": "ok", "isError": false}),
+            ),
+            entry(7, json!({"type": "turn_end", "reason": "done"})),
+            entry(
+                8,
+                json!({"type": "prompt", "nonce": "n2", "text": "newest"}),
+            ),
+        ];
+        let mut data = history("c1", entries);
+        data["more"] = json!(true);
+        state.line(&ok(&open, data));
+        state
+    }
+
+    fn older_page() -> Vec<Value> {
+        vec![
+            entry(1, json!({"type": "prompt", "nonce": "n1", "text": "first"})),
+            entry(2, json!({"type": "turn_start", "nonce": "n1"})),
+            entry(
+                3,
+                json!({"type": "tool_start", "call": "t1", "tool": "read", "args": {}}),
+            ),
+            entry(4, json!({"type": "text", "delta": "The start"})),
+        ]
+    }
+
+    #[test]
+    fn the_page_before_the_oldest_entry_is_asked_for_with_before_and_goes_in_front() {
+        let mut state = opened_with_more();
+        assert_eq!(state.oldest, Some(5));
+        assert!(state.more);
+        let sent = state.older();
+        let ask = find(&sent, "open_bot");
+        assert_eq!(ask["bot"], "b1");
+        assert_eq!(ask["conversation"], "c1");
+        assert_eq!(ask["before"], 5);
+        assert_eq!(ask["limit"], PAGE);
+        // Asked once: the reply is awaited.
+        assert!(state.paging);
+        assert!(state.older().is_empty());
+        let mut data = history("c1", older_page());
+        data["more"] = json!(true);
+        state.line(&ok(&ask, data));
+        assert!(!state.paging);
+        assert!(state.more, "the service says there is more");
+        assert_eq!(state.oldest, Some(1));
+        // In order; the reply that goes on across the join is one item; the end of the call and
+        // of the turn that were in the newer page are applied to the older one.
+        assert_eq!(
+            texts(&state),
+            [
+                "user: first",
+                "tool",
+                "reply: The start and so on.",
+                "user: newest"
+            ]
+        );
+        let Item::Tool(call) = &state.items[1] else {
+            panic!("a call")
+        };
+        assert_eq!(call.output.as_deref(), Some("ok"));
+        let Item::User(first) = &state.items[0] else {
+            panic!("a message")
+        };
+        assert_eq!(
+            first.took,
+            Some(5000),
+            "the turn began at 2 s and ended at 7 s"
+        );
+        // Another page is asked for from the new oldest entry.
+        let again = state.older();
+        assert_eq!(find(&again, "open_bot")["before"], 1);
+    }
+
+    #[test]
+    fn the_last_page_says_there_is_no_more_and_nothing_is_asked_after_it() {
+        let mut state = opened_with_more();
+        let ask = find(&state.older(), "open_bot");
+        state.line(&ok(&ask, history("c1", older_page())));
+        assert!(!state.more);
+        assert!(state.older().is_empty());
+    }
+
+    #[test]
+    fn a_page_of_another_conversation_or_after_a_new_read_is_dropped() {
+        let mut state = opened_with_more();
+        let ask = find(&state.older(), "open_bot");
+        // Another conversation is shown before the page comes.
+        let sent = state.open("b1", Some("c2"));
+        assert!(!state.paging);
+        state.line(&ok(&ask, history("c1", older_page())));
+        assert!(state.items.is_empty(), "nothing of c1 is put in c2");
+        assert!(state.oldest.is_none());
+        let open = find(&sent, "open_bot");
+        state.line(&ok(
+            &open,
+            history(
+                "c2",
+                vec![entry(
+                    9,
+                    json!({"type": "prompt", "nonce": "m", "text": "other"}),
+                )],
+            ),
+        ));
+        assert_eq!(texts(&state), ["user: other"]);
+        // A page asked for the same conversation but before an entry that is no longer the oldest.
+        let mut state = opened_with_more();
+        let ask = find(&state.older(), "open_bot");
+        let mut again = history(
+            "c1",
+            vec![entry(
+                6,
+                json!({"type": "prompt", "nonce": "z", "text": "z"}),
+            )],
+        );
+        again["more"] = json!(false);
+        let sent = state.open("b1", Some("c1"));
+        state.line(&ok(&find(&sent, "open_bot"), again));
+        state.line(&ok(&ask, history("c1", older_page())));
+        assert_eq!(texts(&state), ["user: z"], "the stale page is not put in");
+    }
+
+    #[test]
+    fn a_refused_page_says_why_and_may_be_asked_for_again() {
+        let mut state = opened_with_more();
+        let ask = find(&state.older(), "open_bot");
+        state.line(&refused(&ask, "no such conversation"));
+        assert!(!state.paging);
+        assert_eq!(state.error.as_deref(), Some("no such conversation"));
+        assert_eq!(state.items.len(), 2, "what was read stays");
+        assert_eq!(find(&state.older(), "open_bot")["before"], 5);
     }
 
     #[test]

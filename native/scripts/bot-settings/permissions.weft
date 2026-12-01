@@ -1,0 +1,12 @@
+# What the bot may do, Always allowed, Allowed in one conversation, Blocked tools. Light, then dark. Run it with `--scale 1 --bot-settings`.
+size 900 760
+press page-menu
+press page-menu-list:1
+wait
+settle
+scroll bot-settings 1150
+settle
+snapshot native-bot-settings-permissions-light
+dark on
+settle
+snapshot native-bot-settings-permissions-dark

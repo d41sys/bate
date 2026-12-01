@@ -1,0 +1,46 @@
+//! What the made-up service says to the commands of Settings, for a picture of the screen and for
+//! a window run with `--fixture`: a ChatGPT sign-in, no model server, a network that is open with
+//! one paired device, a helper that has two of its permissions known, a Quick Ask shortcut and an
+//! update that is ready. A test that wants another answer gives it (`Fixture::answer`).
+
+use crate::app::picture_now;
+use serde_json::{Value, json};
+
+/// The answer to `command`, or none when it is not a command of Settings.
+pub fn answer(command: &str) -> Option<Value> {
+    let at = picture_now();
+    let update = json!({"state": "ready", "current": "0.9.0", "available": "0.9.1", "error": null});
+    Some(match command {
+        "get_chatgpt" => json!({"signedIn": true}),
+        "sign_in_chatgpt" => json!({"url": "https://auth.example.net/sign-in"}),
+        "get_keychain" => json!({"refused": false}),
+        "get_provider" => json!({"url": null, "hasKey": false, "fromEnv": false}),
+        "lan_status" => json!({
+            "on": true,
+            "port": 8443,
+            "urls": ["https://192.168.1.20:8443"],
+            "tailscaleUrls": [],
+            "fingerprint": "AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34",
+            "devices": [{"id": "dev1", "name": "Sam's phone",
+                "createdAt": at - 12 * 86_400_000, "lastSeen": at - 12 * 60_000}],
+        }),
+        "pair_device" => json!({"code": "739204", "expiresAt": at + 5 * 60_000}),
+        "get_helper" => json!({"installed": true, "path": "/Applications/Bate Helper.app",
+            "connected": true, "accessibility": true, "screenRecording": false,
+            "fullDiskAccess": null}),
+        "get_quick_ask" | "set_quick_ask" => {
+            json!({"shortcut": "Ctrl+Alt+Space", "selection": true, "screenshot": false})
+        }
+        "get_update" | "check_update" => update,
+        "install_update" => json!({"state": "waiting", "current": "0.9.0",
+            "available": "0.9.1", "error": null}),
+        "export_report" => json!({"path": "/exports/report.zip"}),
+        "set_lan"
+        | "set_provider"
+        | "sign_out_chatgpt"
+        | "ask_keychain"
+        | "remove_device"
+        | "open_helper_settings" => json!({}),
+        _ => return None,
+    })
+}

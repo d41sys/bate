@@ -61,8 +61,36 @@ fn scrolled(inner: V, lines: f32) -> V {
         .child(inner)
 }
 
+/// What a button's tip says (`tip` of `Question.tsx`): the keys for Allow once and Deny on the
+/// first card of the chat (`keys`), and what Always and Allow in this conversation cover.
+fn tip(q: &Question, choice: &str, keys: bool) -> Option<String> {
+    let covers = match q.kind.as_deref() {
+        Some("read") => "this exact path",
+        Some("write") => "this exact file",
+        Some("run") => "this exact command",
+        Some("connector") => "this connector tool, whatever it is given",
+        _ => "this exact action",
+    };
+    match choice {
+        "Approve" => keys.then(|| "Allow once (⌘Enter)".to_owned()),
+        "Deny" => keys.then(|| "Deny (Esc)".to_owned()),
+        "Conversation" => Some(format!(
+            "Bate stops asking for {covers} in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
+        )),
+        _ => Some(format!(
+            "Bate stops asking for {covers}. The bot still asks again for anything else. Remove it in Settings."
+        )),
+    }
+}
+
 /// One button of a card: `button`, with `.primary` and `.danger` for Allow once and Deny.
-fn choice_button(q: &Question, choice: &str, place: Option<(String, String)>, k: &Tokens) -> V {
+fn choice_button(
+    q: &Question,
+    choice: &str,
+    place: Option<(String, String)>,
+    keys: bool,
+    k: &Tokens,
+) -> V {
     let primary = choice == "Approve";
     let danger = choice == "Deny";
     let (fill, hover, ink) = if primary {
@@ -97,7 +125,7 @@ fn choice_button(q: &Question, choice: &str, place: Option<(String, String)>, k:
     .weight(500)
     .color(ink);
     let (id, picked) = (q.question.clone(), choice.to_owned());
-    row()
+    let mut b = row()
         .key(format!("answer-{}-{choice}", q.question))
         .role(Role::Button)
         .label(label)
@@ -117,7 +145,11 @@ fn choice_button(q: &Question, choice: &str, place: Option<(String, String)>, k:
             Some((bot, conversation)) => app.answer_in(bot, conversation, &id, &picked),
             None => app.answer(&id, &picked),
         })
-        .child(words.min_w(0.0).shrink(1.0))
+        .child(words.min_w(0.0).shrink(1.0));
+    if let Some(tip) = tip(q, choice, keys) {
+        b = b.tooltip(tip);
+    }
+    b
 }
 
 /// The card of a bot's question: what it asks, all of what will run, where, who asked for it, and
@@ -132,6 +164,13 @@ pub fn card(
     k: &Tokens,
 ) -> V {
     let fill = k.fg.with_alpha(0.08);
+    // Esc and ⌘Enter answer the first card of the chat.
+    let keys = place.is_none()
+        && app
+            .state
+            .questions
+            .first()
+            .is_some_and(|first| first.question == q.question);
     let mut c = col()
         .key(format!("question-{}", q.question))
         .role(Role::Group)
@@ -238,12 +277,12 @@ pub fn card(
     }
     let offered = |choice: &&String| choice.as_str() != "Deny" && q.secret.is_none();
     for choice in q.options.iter().filter(offered) {
-        actions = actions.child(choice_button(q, choice, place.clone(), k));
+        actions = actions.child(choice_button(q, choice, place.clone(), keys, k));
     }
     if q.options.iter().any(|o| o == "Deny") {
         actions = actions
             .child(el().grow(1.0))
-            .child(choice_button(q, "Deny", place, k));
+            .child(choice_button(q, "Deny", place, keys, k));
     }
     c.child(actions)
 }

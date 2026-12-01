@@ -1,0 +1,566 @@
+//! `Engine`: Bate's own, or an installed agent the service found (`list_agents`, `set_agent`), and
+//! the adapters Bate can fetch for those that need one (`preview_agent`, `install_agent`,
+//! `remove_agent`), as `Settings.tsx`, `agents.ts` and `AdapterRow.tsx` have them.
+
+use crate::addons::Flow;
+use crate::app::App;
+use crate::bot_settings_rows::{
+    Ctx, Hint, Place, code_span, key, row_of, run, sheet, sheet_danger, sheet_heading, sheet_list,
+    sheet_title,
+};
+use crate::controls::{self, words};
+use crate::forms::{self, Kind};
+use crate::state::Bot;
+use crate::tokens::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use weft::{El, col, span};
+
+type V = El<App>;
+
+/// The choice for Bate's own engine, and for a command that is none of the listed agents.
+pub const OWN: &str = "";
+pub const OTHER: &str = "other";
+
+/// What the box of a command that is none of the listed agents holds for an example.
+const EXAMPLE_COMMAND: &str = "scout-agent --acp";
+
+/// Bate's own copy of an agent's adapter: `version` is none when it has none, `used` when the
+/// program found is that copy.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Adapter {
+    pub name: String,
+    pub version: Option<String>,
+    pub used: bool,
+}
+
+/// An installed agent the service found.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Agent {
+    pub label: String,
+    pub command: Vec<String>,
+    pub path: String,
+    pub adapter: Option<Adapter>,
+}
+
+/// A known agent that is not installed, with the command that gets it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Missing {
+    pub label: String,
+    pub install: Option<String>,
+    pub adapter: Option<Adapter>,
+}
+
+/// What `list_agents` answers.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Found {
+    pub agents: Vec<Agent>,
+    pub missing: Vec<Missing>,
+}
+
+/// What `preview_agent` answers: what installing an adapter would fetch, and what it runs on.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Preview {
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub home: String,
+    pub installed_version: Option<String>,
+    pub update: bool,
+    pub packages: u64,
+    pub bytes: u64,
+    pub hosts: Vec<String>,
+    pub node: u64,
+    pub runtime: Option<Runtime>,
+    pub missing: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Runtime {
+    pub path: String,
+    pub version: String,
+}
+
+/// What the person asked of an adapter's row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Fetch it: its sheet shows what would be fetched.
+    Install,
+    /// Look for a newer one: a sheet only if there is one, else a line that it is up to date.
+    Check,
+    /// Remove Bate's copy: a sheet asks first.
+    Remove,
+}
+
+/// The adapter row that was pressed: `name` is the adapter's, `label` the agent's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub name: String,
+    pub label: String,
+    pub mode: Mode,
+}
+
+/// `42 B`, `3.5 KiB`: a size as the page says it.
+pub fn size_text(bytes: u64) -> String {
+    let units = ["B", "KiB", "MiB", "GiB"];
+    let mut n = bytes as f64;
+    let mut i = 0;
+    while n >= 1024.0 && i < units.len() - 1 {
+        n /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{n:.1} {}", units[i])
+    }
+}
+
+/// The lines of a preview that say what is fetched, from where, and what it runs on.
+pub fn adapter_facts(p: &Preview) -> Vec<String> {
+    vec![
+        format!(
+            "Version {}: {} packages, {} to download from {}.",
+            p.version,
+            p.packages,
+            size_text(p.bytes),
+            p.hosts.join(", ")
+        ),
+        "Each package is checked against the size and checksum Bate lists for it. No install script is run.".to_owned(),
+        match &p.runtime {
+            Some(r) => format!("It runs on the Node.js you have: {}, {}.", r.version, r.path),
+            None => format!(
+                "It needs Node.js {} or newer, which Bate does not install.",
+                p.node
+            ),
+        },
+    ]
+}
+
+/// The choice that shows the bot's saved command: Bate's own for none, an installed agent (its
+/// label) for its exact command, else Other. A known agent that is not installed now is Other too.
+pub fn agent_choice(saved: Option<&[String]>, agents: &[Agent]) -> String {
+    match saved {
+        None | Some([]) => OWN.to_owned(),
+        Some(saved) => agents
+            .iter()
+            .find(|a| a.command == saved)
+            .map_or(OTHER.to_owned(), |a| a.label.clone()),
+    }
+}
+
+fn found(cx: Ctx<'_>) -> Option<Found> {
+    let kept = cx.app.state.pages.fetched(&cx.key("agents"))?;
+    Some(
+        kept.value
+            .as_ref()
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+    )
+}
+
+/// The command typed for another agent, as words.
+fn typed_command(app: &App, bot: &Bot) -> Vec<String> {
+    let saved = bot.agent.clone().unwrap_or_default().join(" ");
+    app.forms
+        .value(&key(&bot.id, "agent"), &saved)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Save (Enter) in the box of the command.
+fn save_command(app: &mut App) {
+    let Some(bot) = app.bot().cloned() else {
+        return;
+    };
+    let words = typed_command(app, &bot);
+    let command = if words.is_empty() {
+        Value::Null
+    } else {
+        json!(words)
+    };
+    run(
+        app,
+        &bot.id,
+        "agent",
+        "set_agent",
+        json!({"bot": bot.id, "command": command}),
+    );
+}
+
+/// A press on a button of an adapter's row.
+fn ask(app: &mut App, name: &str, label: &str, mode: Mode) {
+    let Some(bot) = app.bot().cloned() else {
+        return;
+    };
+    let preview = key(&bot.id, "preview");
+    app.state.pages.saves.clear(&key(&bot.id, "adapter"));
+    app.state.unwatch(&preview);
+    app.bot_settings.ask = Some(Ask {
+        name: name.to_owned(),
+        label: label.to_owned(),
+        mode,
+    });
+    if mode != Mode::Remove {
+        app.read_now(&preview, "preview_agent", json!({"name": name}));
+    }
+}
+
+/// The sheet is closed.
+fn dismiss(app: &mut App) {
+    app.bot_settings.ask = None;
+    if let Some(bot) = app.bot().cloned() {
+        app.state.pages.saves.clear(&key(&bot.id, "adapter"));
+    }
+}
+
+/// `AdapterRow`: a row for Bate's copy of an agent's adapter, and its sheet when it is asked for.
+fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
+    let k = cx.k;
+    let mine = cx
+        .app
+        .bot_settings
+        .ask
+        .as_ref()
+        .filter(|a| a.name == adapter.name);
+    let preview_key = cx.key("preview");
+    let preview: Option<Preview> = mine
+        .filter(|a| a.mode != Mode::Remove)
+        .and_then(|_| cx.app.state.pages.value(&preview_key));
+    let preview_failure = mine
+        .filter(|a| a.mode != Mode::Remove)
+        .and_then(|_| cx.app.state.pages.error(&preview_key))
+        .map(str::to_owned);
+    let busy = mine
+        .is_some_and(|a| a.mode != Mode::Remove && preview.is_none() && preview_failure.is_none());
+    let note = match (mine, &preview) {
+        (Some(a), Some(p)) if a.mode == Mode::Check && !p.update => Some(format!(
+            "Up to date: version {} is the newest listed.",
+            p.version
+        )),
+        _ => None,
+    };
+    let button = |what: &str, shown: &str, mode: Mode| {
+        let (name, label) = (adapter.name.clone(), label.to_owned());
+        controls::small(
+            k,
+            cx.key(&format!("adapter-{what}-{}", adapter.name)),
+            shown,
+            shown,
+            busy,
+        )
+        .on_press(move |app: &mut App| ask(app, &name, &label, mode))
+    };
+    let mut out = Vec::new();
+    match &adapter.version {
+        None => out.push(
+            row_of(cx, &format!("{label} adapter"))
+                .hint("Bate can fetch the program that connects it, into its own folder.")
+                .error(preview_failure.clone())
+                .control(button("install", "Install…", Mode::Install)),
+        ),
+        Some(version) => {
+            let mut hint = vec![span(format!(
+                "Version {version}.{}",
+                if adapter.used {
+                    ""
+                } else {
+                    " Your own copy comes first on the PATH, so this one is not used."
+                }
+            ))];
+            if let Some(note) = note {
+                hint.push(span(format!(" {note}")));
+            }
+            out.push(
+                row_of(cx, &format!("{label} adapter, installed by Bate"))
+                    .hint(Hint::Rich(hint))
+                    .error(preview_failure.clone())
+                    .control(
+                        forms::actions(vec![
+                            button("check", "Check for updates", Mode::Check),
+                            button("remove", "Remove…", Mode::Remove),
+                        ])
+                        .gap(SPACE_2),
+                    ),
+            );
+        }
+    }
+    let Some(a) = mine else {
+        return out;
+    };
+    let run_key = cx.key("adapter");
+    let working = cx.app.state.pages.saves.busy(&run_key);
+    let agents = cx.key("agents");
+    let (name, then) = (adapter.name.clone(), agents);
+    let cancel = forms::action(
+        k,
+        cx.key("adapter-cancel"),
+        "Cancel",
+        Kind::Fill,
+        false,
+        true,
+    )
+    .on_press(|app: &mut App| dismiss(app));
+    let failure = cx.failure("adapter").map(|m| forms::error(k, &m));
+    match (a.mode, preview) {
+        (Mode::Remove, _) => {
+            let go = sheet_danger(k, cx.key("adapter-go"), "Remove", !working).on_press(
+                move |app: &mut App| {
+                    let key = key(
+                        &app.bot().map(|b| b.id.clone()).unwrap_or_default(),
+                        "adapter",
+                    );
+                    app.run(&key, "remove_agent", json!({"name": name}), &[&then]);
+                },
+            );
+            let title = format!("Remove the {label} adapter");
+            let mut flow = Flow::new();
+            flow.push(SPACE_5, SPACE_2, sheet_title(k, &title));
+            flow.p(words(
+                "This deletes Bate's copy, in Bate's own folder. A copy you installed yourself is not touched. A bot set to this agent cannot start until an adapter is installed again.",
+                SIZE_UI,
+                LEADING,
+                k.fg,
+            ));
+            if let Some(why) = failure {
+                flow.p(why);
+            }
+            out.push(sheet(
+                cx,
+                cx.key("adapter-sheet"),
+                &title,
+                flow,
+                forms::actions(vec![go, cancel]),
+                None,
+                dismiss,
+            ));
+        }
+        (mode, Some(p)) if mode == Mode::Install || p.update => {
+            let verb = if p.installed_version.is_some() {
+                "Update"
+            } else {
+                "Install"
+            };
+            let version = p.version.clone();
+            let blocked = p.missing.clone();
+            let go = forms::action(
+                k,
+                cx.key("adapter-go"),
+                verb,
+                Kind::Primary,
+                false,
+                !working && blocked.is_none(),
+            )
+            .on_press(move |app: &mut App| {
+                let key = key(
+                    &app.bot().map(|b| b.id.clone()).unwrap_or_default(),
+                    "adapter",
+                );
+                app.run(
+                    &key,
+                    "install_agent",
+                    json!({"name": name, "version": version}),
+                    &[&then],
+                );
+            });
+            let title = format!("{verb} the {label} adapter");
+            let mut flow = Flow::new();
+            flow.push(SPACE_5, SPACE_2, sheet_title(k, &title));
+            flow.p(words(&p.description, SIZE_UI, LEADING, k.fg));
+            flow.push(SPACE_3, SPACE_1, sheet_heading(k, "Made by"));
+            flow.p(words(
+                format!("Another party's program, not Bate's. Its page: {}", p.home),
+                SIZE_UI,
+                LEADING,
+                k.fg,
+            ));
+            flow.push(SPACE_3, SPACE_1, sheet_heading(k, "What it is"));
+            flow.push(SPACE_1, SPACE_1, sheet_list(k, &adapter_facts(&p)));
+            flow.push(SPACE_3, SPACE_1, sheet_heading(k, "What it may do"));
+            flow.push(
+                SPACE_1,
+                SPACE_1,
+                sheet_list(
+                    k,
+                    &[
+                        "It runs on this Mac, with your access, whenever a bot uses this agent."
+                            .to_owned(),
+                        "It goes in Bate's own folder, not in your global packages.".to_owned(),
+                    ],
+                ),
+            );
+            if let Some(why) = &blocked {
+                flow.p(forms::error(k, why));
+            }
+            if let Some(why) = failure {
+                flow.p(why);
+            }
+            out.push(sheet(
+                cx,
+                cx.key("adapter-sheet"),
+                &title,
+                flow,
+                forms::actions(vec![go, cancel]),
+                None,
+                dismiss,
+            ));
+        }
+        _ => {}
+    }
+    out
+}
+
+/// `Engine`: shown once the service has said what is installed.
+pub fn engine(cx: Ctx<'_>) -> Option<V> {
+    let k = cx.k;
+    let bot = cx.bot;
+    let found = found(cx)?;
+    let other = cx.app.forms.is_open(&cx.key("other"));
+    let choice = if other {
+        OTHER.to_owned()
+    } else {
+        agent_choice(bot.agent.as_deref(), &found.agents)
+    };
+    let chosen = found.agents.iter().find(|a| a.label == choice);
+    let mut options: Vec<(&str, &str)> = vec![(OWN, "Bate's own engine")];
+    options.extend(
+        found
+            .agents
+            .iter()
+            .map(|a| (a.label.as_str(), a.label.as_str())),
+    );
+    options.push((OTHER, "Other…"));
+    let id = bot.id.clone();
+    let agents_key = cx.key("agents");
+    let picker = cx.select("engine", "Engine", &options, &choice, move |app, value| {
+        app.state.pages.saves.edit(&key(&id, "agent"));
+        app.forms.set_open(&key(&id, "other"), value == OTHER);
+        if value == OTHER {
+            return;
+        }
+        let command = app
+            .state
+            .pages
+            .value::<Found>(&agents_key)
+            .and_then(|f| f.agents.into_iter().find(|a| a.label == value))
+            .map_or(Value::Null, |a| json!(a.command));
+        run(
+            app,
+            &id,
+            "agent",
+            "set_agent",
+            json!({"bot": id, "command": command}),
+        );
+    });
+    let hint = chosen.map(|a| Hint::Rich(vec![code_span(k, &a.path)]));
+    let mut row = row_of(cx, "Engine").saved_if("agent", choice != OTHER);
+    if choice != OTHER {
+        row = row.failing("agent");
+    }
+    if let Some(hint) = hint {
+        row = row.hint(hint);
+    }
+    let mut rows: Vec<V> = vec![row.control(picker)];
+
+    if choice == OTHER {
+        let command = forms::field(
+            cx.app,
+            k,
+            &cx.key("agent"),
+            "Command",
+            &bot.agent.clone().unwrap_or_default().join(" "),
+        )
+        .placeholder(EXAMPLE_COMMAND)
+        .on_submit(|app: &mut App, _| save_command(app))
+        .grow(1.0)
+        .w(0.0);
+        let save = forms::action(k, cx.key("save-agent"), "Save", Kind::Primary, false, true)
+            .on_press(|app: &mut App| save_command(app));
+        rows.push(
+            row_of(cx, "Command")
+                .hint("The program, then its arguments. It uses its own login, model and tools.")
+                .place(Place::Under)
+                .saved("agent")
+                .failing("agent")
+                .control(
+                    weft::row()
+                        .gap(SPACE_2)
+                        .align(weft::Align::Center)
+                        .child(command)
+                        .child(save),
+                ),
+        );
+    }
+    for agent in &found.agents {
+        if let Some(adapter) = agent.adapter.as_ref().filter(|a| a.version.is_some()) {
+            rows.extend(adapter_rows(cx, &agent.label, adapter));
+        }
+    }
+    for (n, missing) in found.missing.iter().enumerate() {
+        let title = format!("{} (not installed)", missing.label);
+        match &missing.install {
+            Some(install) => {
+                rows.push(row_of(cx, &title).place(Place::Under).control(forms::code(
+                    k,
+                    &cx.key(&format!("install-{n}")),
+                    install,
+                )))
+            }
+            None => rows.push(row_of(cx, &title).control(col())),
+        }
+        if let Some(adapter) = &missing.adapter {
+            rows.extend(adapter_rows(cx, &missing.label, adapter));
+        }
+    }
+    if !found.missing.is_empty() {
+        rows.push(forms::note(
+            k,
+            "Bate looks again each time these settings are opened.",
+        ));
+    }
+    Some(forms::group(k, "engine", "Engine", rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(label: &str, command: &[&str]) -> Agent {
+        Agent {
+            label: label.to_owned(),
+            command: command.iter().map(|s| (*s).to_owned()).collect(),
+            ..Agent::default()
+        }
+    }
+
+    #[test]
+    fn the_choice_shows_the_saved_command() {
+        let agents = [agent("Scout agent", &["scout-agent", "--acp"])];
+        let saved = |c: &[&str]| c.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(agent_choice(None, &agents), OWN);
+        assert_eq!(agent_choice(Some(&[]), &agents), OWN);
+        assert_eq!(
+            agent_choice(Some(&saved(&["scout-agent", "--acp"])), &agents),
+            "Scout agent"
+        );
+        assert_eq!(
+            agent_choice(Some(&saved(&["scout-agent"])), &agents),
+            OTHER,
+            "a command that differs is another"
+        );
+    }
+
+    #[test]
+    fn a_size_is_said_in_the_biggest_unit_it_fills() {
+        assert_eq!(size_text(512), "512 B");
+        assert_eq!(size_text(3584), "3.5 KiB");
+        assert_eq!(size_text(5 * 1024 * 1024), "5.0 MiB");
+    }
+}

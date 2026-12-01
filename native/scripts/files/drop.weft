@@ -1,0 +1,14 @@
+# Files held over the chat: the message box is ringed in the accent and its words say where they
+# land; light, then dark; and the drag leaves. Run it with `--scale 1`.
+size 900 720
+settle
+drop-hover 450 640 notes.txt report.pdf
+settle
+snapshot native-files-drop-light
+dark on
+settle
+snapshot native-files-drop-dark
+dark off
+drop-leave
+settle
+snapshot native-files-drop-left-light

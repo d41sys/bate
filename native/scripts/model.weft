@@ -1,7 +1,7 @@
 # The model chip's list: the models, the one the bot has marked, a search box and the thinking
 # effort. Light, then dark. Run it with `--scale 1`.
 # `wait` is this window's own line: the script goes on when the service has answered everything.
-size 900 640
+size 900 720
 settle
 press model-chip
 wait

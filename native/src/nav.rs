@@ -62,44 +62,6 @@ pub fn step_bot<'a>(list: &[&'a Bot], from: Option<&str>, by: i32) -> Option<&'a
     Some(list[to as usize])
 }
 
-/// A key chord the window answers in the sidebar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shortcut {
-    /// ⌘1 to ⌘9: the bot at that place of the sidebar, from 1.
-    Bot(usize),
-    PreviousBot,
-    NextBot,
-}
-
-/// The chord that `key` with these modifiers is, if it is one. `key` is what the key typed.
-pub fn shortcut(key: &str, cmd: bool, ctrl: bool, alt: bool, shift: bool) -> Option<Shortcut> {
-    if alt {
-        return None;
-    }
-    if cmd && !ctrl && !shift {
-        return match key {
-            "[" => Some(Shortcut::PreviousBot),
-            "]" => Some(Shortcut::NextBot),
-            _ => {
-                let digit = key.chars().next().and_then(|c| c.to_digit(10))?;
-                if key.len() == 1 && (1..=9).contains(&digit) {
-                    Some(Shortcut::Bot(digit as usize))
-                } else {
-                    None
-                }
-            }
-        };
-    }
-    if ctrl && !cmd && key == "Tab" {
-        return Some(if shift {
-            Shortcut::PreviousBot
-        } else {
-            Shortcut::NextBot
-        });
-    }
-    None
-}
-
 /// The one state a row shows, the most urgent first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowState {
@@ -190,34 +152,6 @@ mod tests {
         assert_eq!(step(None, 1), Some("a"));
         assert_eq!(step(None, -1), Some("d"));
         assert_eq!(step_bot(&[], None, 1), None);
-    }
-
-    #[test]
-    fn each_shortcut_stands_for_one_action_and_the_other_chords_for_none() {
-        let key = |k, cmd, ctrl, alt, shift| shortcut(k, cmd, ctrl, alt, shift);
-        assert_eq!(
-            key("[", true, false, false, false),
-            Some(Shortcut::PreviousBot)
-        );
-        assert_eq!(key("]", true, false, false, false), Some(Shortcut::NextBot));
-        assert_eq!(key("1", true, false, false, false), Some(Shortcut::Bot(1)));
-        assert_eq!(key("9", true, false, false, false), Some(Shortcut::Bot(9)));
-        assert_eq!(key("0", true, false, false, false), None);
-        assert_eq!(key("12", true, false, false, false), None);
-        assert_eq!(
-            key("Tab", false, true, false, false),
-            Some(Shortcut::NextBot)
-        );
-        assert_eq!(
-            key("Tab", false, true, false, true),
-            Some(Shortcut::PreviousBot)
-        );
-        // Not the same chord with another modifier, nor a bare key.
-        assert_eq!(key("[", true, false, true, false), None);
-        assert_eq!(key("]", true, false, false, true), None);
-        assert_eq!(key("[", false, true, false, false), None);
-        assert_eq!(key("Tab", false, false, false, false), None);
-        assert_eq!(key("1", false, false, false, false), None);
     }
 
     #[test]

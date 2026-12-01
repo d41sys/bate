@@ -1,0 +1,29 @@
+# The app's Settings: its list of sections, and each group the list jumps to (the page is longer
+# than the window). Light, then dark. Run it with `--scale 1`.
+# `wait` is this window's own line: the script goes on when the service has answered everything.
+size 1000 700
+press settings
+wait
+settle
+snapshot native-settings-top-light
+press settings-nav-devices
+settle
+snapshot native-settings-devices-light
+press settings-nav-quick
+settle
+snapshot native-settings-quick-light
+press settings-nav-report
+settle
+snapshot native-settings-end-light
+dark on
+settle
+snapshot native-settings-end-dark
+press settings-nav-quick
+settle
+snapshot native-settings-quick-dark
+press settings-nav-devices
+settle
+snapshot native-settings-devices-dark
+press settings-nav-appearance
+settle
+snapshot native-settings-top-dark

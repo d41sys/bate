@@ -1,0 +1,15 @@
+# "Pair a device": the code to enter on the other device, with its seconds left. Light, then dark.
+# Run it with `--scale 1`.
+size 1000 700
+press settings
+wait
+settle
+press settings-nav-devices
+settle
+press settings-pair
+wait
+settle
+snapshot native-settings-pairing-light
+dark on
+settle
+snapshot native-settings-pairing-dark

@@ -9,16 +9,18 @@ use crate::attach::MAX;
 use crate::attention;
 use crate::bridge::Bridge;
 use crate::chat::{self, Item, Shown};
+use crate::forms::Forms;
 use crate::models::{self, EFFORTS};
 use crate::nav;
+use crate::resource::Resource;
 use crate::state::{Bot, Change, Connection, State};
-use crate::system::{OpenPanel, Picker, SystemVoice, Voice, readable};
+use crate::system::{SystemVoice, Voice, readable};
 use crate::times::{Calendar, Fixed};
 use crate::zone::Zone;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use weft::{Act, KeyEvent, Proxy};
+use weft::{Act, DropEvent, DropPhase, FileChoice, KeyEvent, OpenOptions, Proxy};
 use weft_md::Markdown;
 
 /// The key of the message box.
@@ -33,6 +35,8 @@ pub const STOP: &str = "stop";
 pub const SEND: &str = "send";
 /// The key of the button that attaches files.
 pub const ATTACH: &str = "attach";
+/// What the panel that picks files to attach is asked for (`file_chosen` takes its answer).
+pub const ATTACH_PANEL: &str = "attach";
 /// The key of the model chip's search box.
 pub const MODEL_SEARCH: &str = "model-search";
 /// The key of the box in which a conversation is renamed.
@@ -49,15 +53,36 @@ pub enum Screen {
     Chat,
     /// The conversations that are not idle, in groups.
     Activity,
+    /// The app's Settings.
+    Settings,
+    /// The open bot's Settings.
+    BotSettings,
+    /// Connectors, Skills and Workplaces: what a bot can be given.
+    Addons,
 }
 
-/// The list a chip opens; only one is open at a time.
+impl Screen {
+    /// What the keys of what this screen asks for and what is typed in it start with (the
+    /// resources of `State::watch`, the fields of `Forms`).
+    pub fn prefix(self) -> Option<&'static str> {
+        match self {
+            Screen::Chat | Screen::Activity => None,
+            Screen::Settings => Some("settings:"),
+            Screen::BotSettings => Some("bot:"),
+            Screen::Addons => Some("addons:"),
+        }
+    }
+}
+
+/// The list or menu that is open; only one is at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Popover {
     /// The conversations of the open bot, with what can be done to them.
     Conversations,
     /// The open bot's model and thinking effort.
     Model,
+    /// The pages of the screen shown, from its title.
+    Pages,
 }
 
 /// A secret as it is typed into a card, and whether the card shows it.
@@ -114,8 +139,20 @@ pub struct App {
     pub acting: Option<String>,
     /// The reply being read aloud, by the id of its message.
     pub reading: Option<i64>,
+    /// What is typed into the fields of the screens of settings and add-ons, and what is opened.
+    pub forms: Forms,
+    pub settings: crate::settings::Page,
+    pub bot_settings: crate::bot_settings::Page,
+    pub addons: crate::addons::Page,
+    pub connectors: crate::connectors::Page,
+    pub skills: crate::skills::Page,
+    pub workplaces: crate::workplaces::Page,
+    pub changes: crate::changes::Page,
+    pub talk: crate::talk::Page,
+    pub later: crate::later::Page,
+    /// Files are being dragged over the chat (`.chat.dropping`).
+    pub dropping: bool,
     voice: Box<dyn Voice>,
-    picker: Box<dyn Picker>,
     proxy: OnceCell<Proxy<App>>,
 }
 
@@ -151,8 +188,18 @@ impl App {
             renaming: None,
             acting: None,
             reading: None,
+            forms: Forms::default(),
+            settings: Default::default(),
+            bot_settings: Default::default(),
+            addons: Default::default(),
+            connectors: Default::default(),
+            skills: Default::default(),
+            workplaces: Default::default(),
+            changes: Default::default(),
+            talk: Default::default(),
+            later: Default::default(),
+            dropping: false,
             voice: Box::new(SystemVoice::default()),
-            picker: Box::new(OpenPanel),
             proxy: OnceCell::new(),
         };
         if let Some(bot) = want {
@@ -171,14 +218,14 @@ impl App {
         let _ = self.proxy.set(proxy);
     }
 
+    /// The way in for other threads, once the window is made ready.
+    pub fn proxy(&self) -> Option<&Proxy<App>> {
+        self.proxy.get()
+    }
+
     /// A voice other than the system's.
     pub fn set_voice(&mut self, voice: Box<dyn Voice>) {
         self.voice = voice;
-    }
-
-    /// A file picker other than the system's panel.
-    pub fn set_picker(&mut self, picker: Box<dyn Picker>) {
-        self.picker = picker;
     }
 
     /// Takes in every line that has come, and scrolls the conversation to its end if it was just
@@ -188,10 +235,17 @@ impl App {
             let requests = self.state.line(&line);
             self.send_all(requests);
         }
+        crate::settings::after_lines(self);
+        crate::addons::after_lines(self);
+        crate::later::follow(self);
         if self.follow_clock {
             self.now = system_ms();
         }
         self.refold();
+        if self.screen == Screen::BotSettings {
+            crate::bot_settings::sync(self);
+        }
+        crate::changes::after(self);
         if self.state.loaded && !self.was_loaded {
             self.to_end = true;
         }
@@ -205,16 +259,61 @@ impl App {
             }
         }
         if std::mem::take(&mut self.to_end) {
-            act.scroll_to_end(LOG);
+            crate::talk::to_end(self, act);
+        }
+        for url in std::mem::take(&mut self.state.links) {
+            act.open_url(url);
+        }
+        crate::talk::took_in(self, act);
+    }
+
+    /// `job` runs on the app at the window's next turn, after the view that asks for it has been
+    /// drawn: what a view that is only told how the log was scrolled does about it. Nothing when
+    /// the window has no event loop to wake.
+    pub fn later(&self, job: impl FnOnce(&mut App, &mut Act) + Send + 'static) {
+        if let Some(proxy) = self.proxy.get() {
+            proxy.send(job);
         }
     }
 
-    fn send_all(&mut self, lines: Vec<String>) {
+    /// Asks for the page of the conversation before the oldest one read, if there is one.
+    pub fn read_older(&mut self) {
+        let lines = self.state.older();
+        self.send_all(lines);
+    }
+
+    /// Sends the request lines the state made.
+    pub fn send_all(&mut self, lines: Vec<String>) {
         for line in lines {
             if let Err(e) = self.bridge.send(&line) {
                 self.state.error = Some(e);
             }
         }
+    }
+
+    /// The screen wants `resource` kept as the service says it is (`State::watch`).
+    pub fn watch(&mut self, resource: Resource) {
+        let lines = self.state.watch(resource);
+        self.send_all(lines);
+    }
+
+    /// A read that is made when the person asks, kept under `key` (`State::read_now`).
+    pub fn read_now(&mut self, key: &str, command: &'static str, fields: serde_json::Value) {
+        let lines = self.state.read_now(key, command, fields);
+        self.send_all(lines);
+    }
+
+    /// A change the person makes (`State::run`): `then` are the resources to read again after it.
+    pub fn run(&mut self, key: &str, command: &str, fields: serde_json::Value, then: &[&str]) {
+        let lines = self.state.run(key, command, fields, then);
+        self.send_all(lines);
+    }
+
+    /// A sign-in the person asks for: the browser opens at the address the service answers with
+    /// (`State::sign_in`).
+    pub fn sign_in(&mut self, key: &str, command: &str, fields: serde_json::Value) {
+        let lines = self.state.sign_in(key, command, fields);
+        self.send_all(lines);
     }
 
     /// Makes `shown` and `days` again if the conversation's items changed.
@@ -246,7 +345,7 @@ impl App {
 
     /// The person opens `bot`.
     pub fn open(&mut self, bot: &str) {
-        let shown = std::mem::replace(&mut self.screen, Screen::Chat);
+        let shown = self.leave_screen();
         if shown == Screen::Chat && self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
             return;
         }
@@ -265,10 +364,21 @@ impl App {
         self.was_loaded = false;
     }
 
+    /// The open bot is gone (deleted): no bot is open, and the sheet says so.
+    pub fn close_bot(&mut self) {
+        self.go(Screen::Chat);
+        self.stop_reading();
+        self.state.close();
+        self.forget_view();
+        self.text.clear();
+        self.refold();
+        self.was_loaded = false;
+    }
+
     /// The person opens `conversation` of `bot`: one of the open bot's in the sidebar, or one a
     /// card of Activity names.
     pub fn open_conversation(&mut self, bot: &str, conversation: &str) {
-        let shown = std::mem::replace(&mut self.screen, Screen::Chat);
+        let shown = self.leave_screen();
         let same = self
             .state
             .open
@@ -290,7 +400,41 @@ impl App {
 
     /// The person shows what needs them.
     pub fn activity(&mut self) {
-        self.screen = Screen::Activity;
+        self.go(Screen::Activity);
+    }
+
+    /// The person goes to another screen of the sheet. Leaving Settings, a bot's Settings or
+    /// Add-ons forgets what they asked for and what was typed in them; coming to one asks for what
+    /// it shows. Back to the chat, its scroller goes to its end.
+    pub fn go(&mut self, to: Screen) {
+        if self.screen == to || (to == Screen::BotSettings && self.state.open.is_none()) {
+            return;
+        }
+        self.close_popover();
+        self.leave_screen();
+        self.screen = to;
+        let requests = match to {
+            Screen::Settings => crate::settings::enter(self),
+            Screen::BotSettings => crate::bot_settings::enter(self),
+            Screen::Addons => crate::addons::enter(self),
+            Screen::Chat => {
+                self.to_end = true;
+                Vec::new()
+            }
+            Screen::Activity => Vec::new(),
+        };
+        self.send_all(requests);
+    }
+
+    /// The sheet shows the chat again, and what the screen it leaves asked for is forgotten.
+    /// Returns the screen that was shown.
+    fn leave_screen(&mut self) -> Screen {
+        let shown = std::mem::replace(&mut self.screen, Screen::Chat);
+        if let Some(prefix) = shown.prefix() {
+            self.state.unwatch(prefix);
+            self.forms.forget_prefix(prefix);
+        }
+        shown
     }
 
     /// How many conversations wait for the person: the sidebar's count.
@@ -310,11 +454,15 @@ impl App {
         self.editing = None;
         self.secrets.clear();
         self.close_popover();
+        crate::talk::forget(self);
+        crate::changes::forget(self);
+        crate::later::leave(self);
+        crate::later::follow(self);
     }
 
     /// The person starts a new conversation with the open bot.
     pub fn new_conversation(&mut self) {
-        self.screen = Screen::Chat;
+        self.leave_screen();
         let requests = self.state.new_conversation();
         self.send_all(requests);
         self.forget_view();
@@ -353,7 +501,7 @@ impl App {
         !self.working() && !self.state.changing()
     }
 
-    fn nonce(&mut self) -> String {
+    pub(crate) fn nonce(&mut self) -> String {
         self.sent += 1;
         format!("{}-{}", self.nonce_prefix, self.sent)
     }
@@ -453,7 +601,7 @@ impl App {
     }
 
     /// A chip's press: its list opens, or, when it was open, closes.
-    pub fn toggle(&mut self, list: Popover, act: &mut Act) {
+    pub fn toggle(&mut self, list: Popover) {
         if self.popover == Some(list) {
             self.close_popover();
             return;
@@ -464,7 +612,6 @@ impl App {
             self.model_query.clear();
             let requests = self.state.ask_models();
             self.send_all(requests);
-            act.focus(MODEL_SEARCH);
         }
     }
 
@@ -548,16 +695,36 @@ impl App {
 
     // ---- Files ----
 
-    /// The system's panel picks files to attach.
-    pub fn choose_files(&mut self) {
-        let Some(proxy) = self.proxy.get().cloned() else {
+    /// The system's panel picks files to attach: they come back to [`App::file_chosen`].
+    pub fn choose_files(&self, act: &mut Act) {
+        act.open_panel(
+            ATTACH_PANEL,
+            OpenOptions::new().title("Attach files").multiple(true),
+        );
+    }
+
+    /// A file panel was answered. A panel that was cancelled changes nothing.
+    pub fn file_chosen(&mut self, choice: &FileChoice) {
+        if choice.cancelled() {
             return;
-        };
-        self.picker.pick(Box::new(move |paths| {
-            if !paths.is_empty() {
-                proxy.send(move |app: &mut App, _| app.attach(paths));
-            }
-        }));
+        }
+        let paths = choice.paths.clone();
+        match choice.tag.as_str() {
+            ATTACH_PANEL => self.attach(paths),
+            crate::skills::FOLDER_PANEL => crate::skills::chosen(self, &paths[0]),
+            crate::workplaces::FOLDER_PANEL => crate::workplaces::chosen(self, &paths[0]),
+            crate::connectors::PROGRAM_PANEL => crate::connectors::chose_program(self, &paths[0]),
+            _ => {}
+        }
+    }
+
+    /// Files are dragged over the chat, leave it, or are let go on it, where they are attached.
+    pub fn dropped(&mut self, ev: &DropEvent) {
+        match ev.phase {
+            DropPhase::Enter => self.dropping = true,
+            DropPhase::Leave => self.dropping = false,
+            DropPhase::Drop => self.attach(ev.paths.clone()),
+        }
     }
 
     /// Files are attached to the next message: each is read off this thread, then sent one at a
@@ -761,13 +928,10 @@ impl App {
     }
 
     /// Escape denies the question that waits (the first one, when it has a Deny), else stops a
-    /// bot that works. True when it did one of them.
+    /// bot that works. True when it did one of them. A list, the sheet and a pane over the
+    /// conversation are overlays: weft gives them the key first.
     pub fn escape(&mut self) -> bool {
-        if self.acting.take().is_some() {
-            return true;
-        }
-        if self.popover.is_some() {
-            self.close_popover();
+        if crate::changes::escape(self) {
             return true;
         }
         if self.screen != Screen::Chat {
@@ -817,7 +981,7 @@ impl App {
         }
         if m.alt && !m.cmd {
             if self.submit(true) {
-                act.scroll_to_end(LOG);
+                crate::talk::to_end(self, act);
             }
             return true;
         }
@@ -919,6 +1083,18 @@ impl Replies {
 impl Drop for App {
     fn drop(&mut self) {
         self.bridge.stop();
+    }
+}
+
+/// A link of a reply is opened in the browser, as the page lets it (`web` in `Markdown.ts`): an
+/// address with `http:`, `https:` or `mailto:`; any other goes nowhere.
+pub fn open_link(act: &mut Act, url: &str) {
+    let scheme = url.split_once(':').map_or("", |(scheme, _)| scheme);
+    if ["http", "https", "mailto"]
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s))
+    {
+        act.open_url(url);
     }
 }
 

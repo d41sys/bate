@@ -1,0 +1,349 @@
+generic @0,0,1000,760
+ generic #sidebar @0,0,264,760 sc=0,0,0,0 end
+  generic @8,12,248,554
+   button #activity @8,12,248,30 lb="Activity" tab
+    image @16,19,16,16 deco
+    text @40,18,114.6,18 t="Activity"
+    generic @162.6,18,85.4,18
+     text @170.6,18,69.4,18 t="1 needs you"
+   generic @8,54,248,30
+    generic @16,60,47.66,18
+     heading @16,60,47.66,18 t="Projects"
+   generic @8,96,248,186
+    generic @8,96,248,124
+     generic @8,96,248,30
+      image @16,103,16,16 deco
+      text @40,102,208,18 t="Orchard"
+     generic @8,126,248,94
+      generic @8,126,248,30
+       generic @8,126,12,30
+       button #bot-b1 @20,126,236,30 lb="Maple" tab
+        generic @28,131,20,20
+         text @32.63,133.5,10.74,15 t="M"
+        text @56,132,192,18 t="Maple"
+      generic @8,158,248,30
+       generic @8,158,12,30
+       button #bot-b2 @20,158,236,30 lb="Quill" tab
+        generic @28,163,20,20
+         text @33.31,165.5,9.37,15 t="Q"
+        text @56,164,111.86,18 t="Quill"
+        text @175.86,165.5,56.14,15 t="Working…"
+        generic #pulse-b2 @240,169,8,8
+      generic @8,190,248,30
+       generic @8,190,12,30
+       button #bot-b3 @20,190,236,30 lb="Bram" tab
+        generic @28,195,20,20
+         text @33.92,197.5,8.16,15 t="B"
+        text @56,196,105.96,18 t="Bram"
+        generic @169.96,196,78.04,18
+         text @177.96,196,62.04,18 t="Needs you"
+    generic @8,222,248,60
+     generic @8,222,248,30
+      image @16,229,16,16 deco
+      text @40,228,208,18 t="Harbor"
+     generic @8,252,248,30
+      generic @8,252,248,30
+       generic @8,252,12,30
+       button #bot-b4 @20,252,236,30 lb="Moss" tab
+        generic @28,257,20,20
+         text @32.63,259.5,10.74,15 t="M"
+        text @56,258,124.74,18 t="Moss"
+        generic @188.74,258,59.26,18
+         text @196.74,258,43.26,18 t="Paused"
+   generic @8,294,248,30
+    generic @16,300,26.21,18
+     heading @16,300,26.21,18 t="Bots"
+   generic @8,336,248,62
+    button #bot-b5 @8,336,248,30 lb="Wren" tab
+     generic @16,341,20,20
+      text @20.04,343.5,11.93,15 t="W"
+     text @44,342,204,18 t="Wren"
+    button #bot-b6 @8,368,248,30 lb="Sedge" tab
+     generic @16,373,20,20
+      text @22.03,375.5,7.93,15 t="S"
+     text @44,374,204,18 t="Sedge"
+   generic @8,410,248,156
+    generic @8,410,248,18
+     generic @16,410,98.58,18
+      heading @16,410,82.86,18 t="Conversations"
+      text @106.86,410,7.72,18 t="4"
+    generic @8,440,248,126
+     button #talk-c-b1-pears @8,440,248,30 lb="Pruning the pear trees" tab
+      text @16,446,162.32,18 t="Pruning the pear trees"
+      text @186.32,446,61.68,18 t="3 days ago"
+     button #talk-c-b1-frost @8,472,248,30 lb="Frost on the apple blossoms" tab
+      text @16,478,167.86,18 t="Frost on the apple blossoms"
+      text @191.86,478,56.14,18 t="Working…"
+     button #talk-c-b1 @8,504,248,30 lb="Notes about the orchard" tab
+      text @16,510,176.36,18 t="Notes about the orchard"
+      text @200.36,510,47.64,18 t="12 h ago"
+     button #talk-c-b1-plums @8,536,248,30 lb="Plum jam, three ways" tab
+      text @16,542,170.39,18 t="Plum jam, three ways"
+      text @194.39,542,53.61,18 t="1 day ago"
+  generic @8,566,248,74
+  generic @8,640,248,108
+   generic @8,640,248,44
+    button #new-conversation @8,640,248,36 lb="New conversation" tab
+     image @64.62,650,16,16 deco
+     text @88.62,649,110.77,18 t="New conversation"
+   generic @8,686,248,62
+    button #addons @8,686,248,30 lb="Add-ons" tab
+     image @16,693,16,16 deco
+     text @40,692,208,18 t="Add-ons"
+    button #settings @8,718,248,30 lb="Settings" tab
+     image @16,725,16,16 deco
+     text @40,724,208,18 t="Settings"
+ generic @264,0,736,760
+  generic #sheet @264,8,728,744
+   generic @264,8,728,744
+    generic #header @264,8,728,52
+     generic @280,19,688,30
+      button #page-menu @280,19,97.48,30 lb="Add-ons" tab
+       text @288,24,61.48,20 t="Add-ons"
+       image @357.48,28,12,12 deco
+    generic #addons-page-body @264,60,728,692 sc=0,274,0,274 end
+     generic @288,-214,680,942
+      generic @288,-214,680,942
+       generic @288,-214,680,24
+       generic @288,-190,680,26
+        heading @288,-186,554.81,18 t="Installed"
+        generic @854.81,-190,113.19,26
+         button #connectors-new @854.81,-190,113.19,26 lb="New connector…" tab
+          text @862.81,-185,97.19,16 t="New connector…"
+       generic @288,-164,680,8
+       generic @288,-156,680,588
+        generic #connector-docs @288,-156,680,504
+         generic @304,-148,648,34
+          generic @304,-148,606,34
+           heading @304,-148,606,18 t="docs"
+           generic @304,-130,606,16
+            generic @304,-130,215.7,16
+             text @308,-130,207.7,16 t="https://docs.example.net/mcp"
+          generic @922,-146,30,30
+           generic @922,-146,30,30
+            button #connector-docs-more @922,-146,30,30 lb="More actions: docs" tab tip="More actions"
+             image @929,-139,16,16 deco
+         generic @304,-102,648,442
+          button #addons:connectors:open:docs @304,-102,648,18 lb="Fold" tab
+           image @304,-99,12,12 deco
+           generic @320,-102,235.18,18
+            text @320,-102,166.48,18 t="On for 2 of 3 bots that have it"
+            text @486.48,-102,68.7,18 t=", 1 to look at"
+          generic @304,-84,648,424
+           generic @304,-76,648,332
+            switch #connector-docs-b1-on @304,-72,72.8,18 lb="Maple" ck tab
+             generic @304,-71,28,16
+              generic @318,-69,12,12
+             text @340,-72,36.8,18 t="Maple"
+            text @388.8,-72,92.29,18 t="Working, 4 tools"
+            text @304,-38,502.04,18 t="Marked read-only by the connector, its own claim. They ask until you confirm: read_page"
+            button #connector-docs-b1-confirm @818.04,-42,62.42,26 lb="Confirm 1 read-only tool of docs for Maple" tab
+             text @826.04,-37,46.42,16 t="Confirm"
+            button #connector-docs-b1-signout @304,-4,63.88,26 lb="Sign out" tab
+             text @312,1,47.88,16 t="Sign out"
+            generic @304,34,648,218
+             button #addons:connectors:open:docs:b1:tools @304,34,648,18 lb="Fold" tab
+              image @304,37,12,12 deco
+              generic @320,34,216.08,18
+               text @320,34,216.08,18 t="4 tools, 2 marked read-only, 1 blocked"
+             generic @304,52,648,200
+              generic @304,60,648,43
+               generic #connector-docs-b1-tool-docs__create_page @304,64,551.59,35
+                generic @304,64,551.59,19
+                 generic @304,64.5,89.6,18
+                  text @308,64.5,81.6,18 t="create_page"
+                text @304,83,551.59,16 t="Not marked read-only"
+               switch #connector-docs-b1-block-docs__create_page @867.59,72.5,84.41,18 lb="Block create_page for Maple" ck=false tab
+                generic @867.59,73.5,28,16
+                 generic @869.59,75.5,12,12
+                text @903.59,72.5,48.41,18 t="Blocked"
+              generic @304,107,648,43
+               generic #connector-docs-b1-tool-docs__delete_page @304,111,551.59,35
+                generic @304,111,551.59,19
+                 generic @304,111.5,89.6,18
+                  text @308,111.5,81.6,18 t="delete_page"
+                text @304,130,551.59,16 t="Blocked: the bot is not offered it and cannot call it"
+               switch #connector-docs-b1-block-docs__delete_page @867.59,119.5,84.41,18 lb="Block delete_page for Maple" ck tab
+                generic @867.59,120.5,28,16
+                 generic @881.59,122.5,12,12
+                text @903.59,119.5,48.41,18 t="Blocked"
+              generic @304,154,648,43
+               generic #connector-docs-b1-tool-docs__read_page @304,158,551.59,35
+                generic @304,158,551.59,19
+                 generic @304,158.5,74.76,18
+                  text @308,158.5,66.76,18 t="read_page"
+                text @304,177,551.59,16 t="Marked read-only by the connector: its own claim"
+               switch #connector-docs-b1-block-docs__read_page @867.59,166.5,84.41,18 lb="Block read_page for Maple" ck=false tab
+                generic @867.59,167.5,28,16
+                 generic @869.59,169.5,12,12
+                text @903.59,166.5,48.41,18 t="Blocked"
+              generic @304,201,648,43
+               generic #connector-docs-b1-tool-docs__search_pages @304,205,551.59,35
+                generic @304,205,551.59,19
+                 generic @304,205.5,97.02,18
+                  text @308,205.5,89.02,18 t="search_pages"
+                text @304,224,551.59,16 t="Marked read-only by the connector: its own claim"
+               switch #connector-docs-b1-block-docs__search_pages @867.59,213.5,84.41,18 lb="Block search_pages for Maple" ck=false tab
+                generic @867.59,214.5,28,16
+                 generic @869.59,216.5,12,12
+                text @903.59,213.5,48.41,18 t="Blocked"
+           generic @304,260,648,34
+            switch #connector-docs-b2-on @304,268,63.02,18 lb="Quill" ck tab
+             generic @304,269,28,16
+              generic @318,271,12,12
+             text @340,268,27.02,18 t="Quill"
+            text @379.02,268,118.26,18 t="On, but not signed in"
+            button #connector-docs-b2-signin @509.28,264,55.23,26 lb="Sign in" tab
+             text @517.28,269,39.23,16 t="Sign in"
+           generic @304,298,648,34
+            switch #connector-docs-b3-on @304,306,67.67,18 lb="Bram" ck=false tab
+             generic @304,307,28,16
+              generic @306,309,12,12
+             text @340,306,31.67,18 t="Bram"
+            text @383.67,306,17.94,18 t="Off"
+            button #connector-docs-b3-signin @413.62,302,55.23,26 lb="Sign in" tab
+             text @421.62,307,39.23,16 t="Sign in"
+        generic #connector-tracker @288,352,680,80
+         generic @304,360,648,34
+          generic @304,360,606,34
+           heading @304,360,606,18 t="tracker"
+           generic @304,378,606,16
+            generic @304,378,148.94,16
+             text @308,378,140.94,16 t="tracker-mcp --stdio"
+          generic @922,362,30,30
+           generic @922,362,30,30
+            button #connector-tracker-more @922,362,30,30 lb="More actions: tracker" tab tip="More actions"
+             image @929,369,16,16 deco
+         generic @304,406,648,18
+          button #addons:connectors:open:tracker @304,406,648,18 lb="Open" tab
+           image @304,409,12,12 deco
+           generic @320,406,234.9,18
+            text @320,406,166.2,18 t="On for 2 of 2 bots that have it"
+            text @486.2,406,68.7,18 t=", 1 to look at"
+       generic @288,432,680,24
+       generic @288,456,680,26
+        heading @288,460,544.17,18 t="Catalog"
+        generic @844.17,456,123.83,26
+         button #catalog-connectors-load @844.17,456,123.83,26 lb="Reload the catalog" tab
+          text @852.17,461,107.83,16 t="Reload the catalog"
+       generic @288,482,680,8
+       generic @288,490,680,38
+        textbox #addons:catalog:connectors:query @288,494,680,30 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
+       generic @288,528,680,8
+       generic @288,536,680,184
+        generic #catalog-connectors-row-calendar @288,536,680,98
+         generic @304,544,648,82
+          generic @304,544,586.63,82
+           heading @304,544,586.63,18 t="calendar"
+           generic @304,562,586.63,16
+            generic @304,562,245.38,16
+             text @308,562,237.38,16 t="https://calendar.example.net/mcp"
+           text #read-from-calendar @304,578,586.63,16 t="Read from https://example.net/calendar"
+            link #read-from-calendar/link-0 @365.53,578,161.68,15 ~365.53,578,161.68,15 lb="https://example.net/calendar" url="https://example.net/calendar" tab
+           text @304,594,586.63,16 t="Reads and adds calendar events."
+           text @304,610,586.63,16 t="By Orchard Society (not checked)"
+          generic @902.63,572,49.37,26
+           button #catalog-connectors-calendar @902.63,572,49.37,26 lb="Add…" tab
+            text @910.63,577,33.37,16 t="Add…"
+        generic #catalog-connectors-row-files @288,638,680,82
+         generic @304,646,648,66
+          generic @304,646,586.63,66
+           heading @304,646,586.63,18 t="files"
+           generic @304,664,586.63,16
+            generic @304,664,156.36,16
+             text @308,664,148.36,16 t="npx files-mcp --root"
+           text #read-from-files @304,680,586.63,16 t="Read from https://example.net/files"
+            link #read-from-files/link-0 @365.53,680,136.37,15 ~365.53,680,136.37,15 lb="https://example.net/files" url="https://example.net/files" tab
+           text @304,696,586.63,16 t="Reads the files in a folder it is given."
+          generic @902.63,666,49.37,26
+           button #catalog-connectors-files @902.63,666,49.37,26 lb="Add…" tab
+            text @910.63,671,33.37,16 t="Add…"
+       generic @288,720,680,8
+  generic @992,8,8,744
+ generic #sheet-scrim @0,0,1000,760 ovl
+  dialog #sheet-panel @140,62,720,636 lb="Add docs to more bots"
+   generic #sheet-body @140,62,720,582 sc=0,0,0,0 end
+    generic @164,62,672,582
+     generic @164,62,672,24
+     heading #sheet-title @164,86,672,18 t="Add docs to more bots"
+     generic @164,104,672,8
+     text @164,112,672,18 t="https://docs.example.net/mcp"
+     generic @164,130,672,12
+     heading @164,142,672,18 t="Made by"
+     generic @164,160,672,8
+     text @164,168,672,18 t="Maple's copy. Bate cannot tell who made it."
+     generic @164,186,672,12
+     heading @164,198,672,18 t="What it is"
+     generic @164,216,672,4
+     generic @164,220,672,18
+      generic @164,220,672,18
+       text @164,220,16,18 t="•"
+       text @180,220,656,18 t="It signs in on its own for each bot: you sign in once per bot."
+     generic @164,238,672,12
+     heading @164,250,672,18 t="What it may do"
+     generic @164,268,672,4
+     generic @164,272,672,54
+      generic @164,272,672,36
+       text @164,272,16,36 t="•"
+       text @180,272,656,36 t="The bot calls the server at https://docs.example.net/mcp: what it sends a tool goes there. The server signs you in."
+      generic @164,308,672,18
+       text @164,308,16,18 t="•"
+       text @180,308,656,18 t="Every tool it offers asks you first, until you answer Always for that tool."
+     generic @164,326,672,12
+     group @164,338,672,294 lb="Add for"
+      heading @164,338,672,16 t="Add for"
+      generic @164,354,672,252
+       checkbox #sheet-who-b1 @164,362,672,36 lb="Maple" ck=false dis
+        generic @172,370.5,20,19 dis
+         generic @176,373.5,13,13 dis
+        generic @200,370,20,20 dis
+         text @204.63,372.5,10.74,15 t="M" dis
+        generic @228,363,600,34 dis
+         text @228,363,600,18 t="Maple" dis
+         text @228,381,600,16 t="Has it already" dis
+       checkbox #sheet-who-b2 @164,402,672,36 lb="Quill" ck=false dis
+        generic @172,410.5,20,19 dis
+         generic @176,413.5,13,13 dis
+        generic @200,410,20,20 dis
+         text @205.31,412.5,9.37,15 t="Q" dis
+        generic @228,403,600,34 dis
+         text @228,403,600,18 t="Quill" dis
+         text @228,421,600,16 t="Has it already" dis
+       checkbox #sheet-who-b3 @164,442,672,36 lb="Bram" ck=false dis
+        generic @172,450.5,20,19 dis
+         generic @176,453.5,13,13 dis
+        generic @200,450,20,20 dis
+         text @205.92,452.5,8.16,15 t="B" dis
+        generic @228,443,600,34 dis
+         text @228,443,600,18 t="Bram" dis
+         text @228,461,600,16 t="Has it already" dis
+       checkbox #sheet-who-b4 @164,482,672,36 lb="Moss" ck=false foc tab
+        generic @172,490.5,20,19
+         generic @176,493.5,13,13
+        generic @200,490,20,20
+         text @204.63,492.5,10.74,15 t="M"
+        generic @228,491,600,18
+         text @228,491,600,18 t="Moss"
+       checkbox #sheet-who-b5 @164,522,672,36 lb="Wren" ck=false tab
+        generic @172,530.5,20,19
+         generic @176,533.5,13,13
+        generic @200,530,20,20
+         text @204.04,532.5,11.93,15 t="W"
+        generic @228,531,600,18
+         text @228,531,600,18 t="Wren"
+       checkbox #sheet-who-b6 @164,562,672,36 lb="Sedge" ck=false tab
+        generic @172,570.5,20,19
+         generic @176,573.5,13,13
+        generic @200,570,20,20
+         text @206.03,572.5,7.93,15 t="S"
+        generic @228,571,600,18
+         text @228,571,600,18 t="Sedge"
+      generic @164,606,672,26
+       button #sheet-all @164,606,69.01,26 lb="Select all" tab
+        text @172,611,53.01,16 t="Select all"
+     generic @164,632,672,12
+   generic #sheet-actions @140,644,720,54
+    button #sheet-go @164,652,48.75,30 lb="Add" dis
+     text @176,658,24.75,18 t="Add" dis
+    button #sheet-cancel @220.75,652,66.58,30 lb="Cancel" tab
+     text @232.75,658,42.58,18 t="Cancel"

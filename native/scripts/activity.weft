@@ -1,6 +1,6 @@
 # The Activity screen: a card for each conversation that is not idle, in groups, with the
 # question in the card that has one. Light, then dark. Run it with `--scale 1`.
-size 900 640
+size 900 720
 press activity
 settle
 snapshot native-activity-light

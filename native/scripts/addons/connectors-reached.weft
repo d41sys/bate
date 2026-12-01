@@ -1,0 +1,14 @@
+# Add-ons, Connectors: the new connector's sheet with the list of how it is reached open. Light,
+# then dark. Run it with `--scale 1`.
+size 1000 760
+press addons
+wait
+settle
+press connectors-new
+settle
+press addons:sheet:type
+settle
+snapshot native-addons-connectors-reached-light
+dark on
+settle
+snapshot native-addons-connectors-reached-dark

@@ -1,0 +1,27 @@
+# The changes pane beside the conversation, with the diffs of the files, then a comment being
+# written on a line, then the comments at its foot. Run it with `--changes --scale 1`.
+size 1280 760
+settle
+press conversation-chip
+press foot-changes
+wait
+settle
+snapshot native-changes-pane-light
+dark on
+settle
+snapshot native-changes-pane-dark
+dark off
+press line-notes/pears.md-4
+type Why this month, and not October?
+settle
+snapshot native-changes-compose-light
+dark on
+settle
+snapshot native-changes-compose-dark
+press comment-add-notes/pears.md
+press changes-comments-summary
+settle
+snapshot native-changes-comments-dark
+dark off
+settle
+snapshot native-changes-comments-light

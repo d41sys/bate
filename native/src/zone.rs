@@ -51,6 +51,10 @@ impl Calendar for Zone {
         self.at(ms).year(ms)
     }
 
+    fn hour(&self, ms: i64) -> u32 {
+        self.at(ms).hour(ms)
+    }
+
     fn clock(&self, ms: i64) -> String {
         self.at(ms).clock(ms)
     }
@@ -74,6 +78,14 @@ mod tests {
         let ms = Fixed(0).ms(2025, 3, 1, 10, 30);
         assert_eq!(zone.clock(ms), "09:00");
         assert_eq!(zone.midnight(ms), Fixed(-90).ms(2025, 3, 1, 0, 0));
+    }
+
+    #[test]
+    fn a_fixed_zone_says_the_hour_of_its_offset() {
+        let ms = Fixed(0).ms(2025, 3, 1, 23, 30);
+        assert_eq!(Zone::Fixed(0).hour(ms), 23);
+        assert_eq!(Zone::Fixed(60).hour(ms), 0);
+        assert_eq!(Zone::Fixed(-90).hour(ms), 22);
     }
 
     #[test]

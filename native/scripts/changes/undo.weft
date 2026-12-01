@@ -1,0 +1,21 @@
+# The calls that wrote a file, with Undo; then Undone, and a file that is no longer as the call left
+# it, with Undo anyway. Run it with `--changes --scale 1`.
+size 900 720
+settle
+press run-19
+press run-26
+settle
+scroll-to-end log
+settle
+snapshot native-changes-undo-light
+dark on
+settle
+snapshot native-changes-undo-dark
+press undo-19
+press undo-26
+wait
+settle
+snapshot native-changes-undone-dark
+dark off
+settle
+snapshot native-changes-undone-light

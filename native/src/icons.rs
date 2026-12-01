@@ -32,9 +32,18 @@ pub enum Glyph {
     Eye,
     EyeOff,
     Paperclip,
+    Gear,
+    Blocks,
+    CalendarClock,
+    ArrowDown,
+    ChevronUp,
+    FileText,
+    ListChecks,
+    Search,
+    PenLine,
 }
 
-const ALL: [Glyph; 25] = [
+const ALL: &[Glyph] = &[
     Glyph::ArrowUp,
     Glyph::Stop,
     Glyph::Folder,
@@ -60,6 +69,15 @@ const ALL: [Glyph; 25] = [
     Glyph::Eye,
     Glyph::EyeOff,
     Glyph::Paperclip,
+    Glyph::Gear,
+    Glyph::Blocks,
+    Glyph::CalendarClock,
+    Glyph::ArrowDown,
+    Glyph::ChevronUp,
+    Glyph::FileText,
+    Glyph::ListChecks,
+    Glyph::Search,
+    Glyph::PenLine,
 ];
 
 impl Glyph {
@@ -90,6 +108,15 @@ impl Glyph {
             Glyph::Eye => "eye",
             Glyph::EyeOff => "eye-off",
             Glyph::Paperclip => "paperclip",
+            Glyph::Gear => "settings",
+            Glyph::Blocks => "blocks",
+            Glyph::CalendarClock => "calendar-clock",
+            Glyph::ArrowDown => "arrow-down",
+            Glyph::ChevronUp => "chevron-up",
+            Glyph::FileText => "file-text",
+            Glyph::ListChecks => "list-checks",
+            Glyph::Search => "search",
+            Glyph::PenLine => "pen-line",
         }
     }
 
@@ -151,6 +178,27 @@ impl Glyph {
             }
             Glyph::Paperclip => {
                 r#"<path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/>"#
+            }
+            Glyph::Gear => {
+                r#"<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>"#
+            }
+            Glyph::Blocks => {
+                r#"<path d="M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2"/><rect x="14" y="2" width="8" height="8" rx="1"/>"#
+            }
+            Glyph::CalendarClock => {
+                r#"<path d="M16 2v3"/><path d="M17 15.5v1.7l1 .625"/><path d="M21 8.936V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h3.935"/><path d="M3 9h9.873"/><path d="M8 2v3"/><circle cx="17" cy="17" r="5"/>"#
+            }
+            Glyph::ArrowDown => r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#,
+            Glyph::ChevronUp => r#"<path d="m18 15-6-6-6 6"/>"#,
+            Glyph::FileText => {
+                r#"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>"#
+            }
+            Glyph::ListChecks => {
+                r#"<path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/>"#
+            }
+            Glyph::Search => r#"<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>"#,
+            Glyph::PenLine => {
+                r#"<path d="M13 21h8"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>"#
             }
         }
     }
