@@ -490,20 +490,54 @@ fn a_workplace_to_switch_on_needs_its_confirmation_before_it_is_saved() {
 }
 
 #[test]
-fn a_workplace_that_cannot_be_switched_on_now_is_listed_and_cannot_be_chosen() {
+fn a_workplace_that_cannot_be_switched_on_now_is_listed_dimmed_and_cannot_be_chosen() {
     let mut w = made_up();
     open_project(&mut w, "p2");
     on(&mut w, Screen::ProjectSettings);
     let option = option_with(&mut w, "psettings:workplace", "tide-tables");
     assert!(option.ends_with("(cannot be switched on now)"), "{option}");
     press(&mut w, "psettings:workplace");
-    let at = options_of(&mut w.rt, "psettings:workplace")
-        .iter()
-        .position(|o| *o == option)
-        .expect("listed");
-    press(&mut w, &format!("psettings:workplace:list:{at}"));
+    let names = options_of(&mut w.rt, "psettings:workplace");
+    let at = names.iter().position(|o| *o == option).expect("listed");
+    let off = format!("psettings:workplace:list:{at}");
+    // `<option disabled>`: it takes no press and no focus, and the arrows go past it.
+    assert!(disabled(&mut w, &off), "the option is disabled");
+    assert!(!w.rt.press_key(&off), "a press on it does nothing");
+    assert!(!w.rt.focus(&off), "and it takes no focus");
+    assert!(
+        has_key(&mut w.rt, &format!("psettings:workplace:list:{at}")),
+        "the list is still open"
+    );
     assert!(!has_key(&mut w.rt, "psettings-confirm"));
     assert!(!says_part(&mut w, "tide-tables needs: "));
+    // The ones that can be chosen are not disabled.
+    let first = "psettings:workplace:list:0";
+    assert!(!disabled(&mut w, first));
+    assert!(w.rt.focus(first));
+    for _ in 0..names.len() {
+        assert!(w.rt.key_down(&weft::KeyEvent::new("ArrowDown")));
+        w.rt.finish_rows();
+        let at = w.rt.focused().map(|k| k.as_str().to_owned());
+        assert_ne!(at.as_deref(), Some(off.as_str()), "the arrows go past it");
+    }
+}
+
+#[test]
+fn a_workplace_that_cannot_be_switched_on_now_can_be_chosen_when_it_is_the_projects_own() {
+    let mut data = Data::sample();
+    for p in data.projects.iter_mut().filter(|p| p["id"] == "p2") {
+        p["workplace"] = json!("tide-tables");
+    }
+    let mut w = start(data);
+    open_project(&mut w, "p2");
+    on(&mut w, Screen::ProjectSettings);
+    press(&mut w, "psettings:workplace");
+    let names = options_of(&mut w.rt, "psettings:workplace");
+    let at = names
+        .iter()
+        .position(|o| o.starts_with("tide-tables"))
+        .expect("listed");
+    assert!(!disabled(&mut w, &format!("psettings:workplace:list:{at}")));
 }
 
 #[test]

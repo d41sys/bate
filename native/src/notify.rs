@@ -172,8 +172,6 @@ pub trait Notifier {
     /// Shows the notification. The first time, the system asks the person's leave; without it
     /// nothing is shown.
     fn post(&self, post: &Post) -> Result<(), String>;
-    /// The Dock's badge: how many conversations need the person; 0 takes it off.
-    fn badge(&self, count: usize);
     /// Bate is the app in front: the system shows no banner then, and the row's mark is the notice.
     fn frontmost(&self) -> bool;
     /// What a click on a notification does: `on_click` is called on any thread.
@@ -188,20 +186,11 @@ impl Notifier for Quiet {
         Ok(())
     }
 
-    fn badge(&self, _: usize) {}
-
     fn frontmost(&self) -> bool {
         true
     }
 
     fn listen(&self, _: Arc<dyn Fn(Click) + Send + Sync>) {}
-}
-
-/// What a [`Recorder`] was told.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Said {
-    Post(Post),
-    Badge(usize),
 }
 
 /// Keeps what it is told instead of saying it, and lets a test click a notification. Clones share
@@ -211,34 +200,18 @@ type Handler = Arc<dyn Fn(Click) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct Recorder {
-    said: Arc<Mutex<Vec<Said>>>,
+    posted: Arc<Mutex<Vec<Post>>>,
     front: Arc<Mutex<bool>>,
     clicked: Arc<Mutex<Option<Handler>>>,
 }
 
 impl Recorder {
-    /// Everything said so far, in order.
-    pub fn said(&self) -> Vec<Said> {
-        self.said.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    /// The notifications posted so far.
+    /// The notifications posted so far, in order.
     pub fn posts(&self) -> Vec<Post> {
-        self.said()
-            .into_iter()
-            .filter_map(|s| match s {
-                Said::Post(post) => Some(post),
-                Said::Badge(_) => None,
-            })
-            .collect()
-    }
-
-    /// The badge the Dock shows now: none was set, or the newest count.
-    pub fn badge_now(&self) -> Option<usize> {
-        self.said().into_iter().rev().find_map(|s| match s {
-            Said::Badge(n) => Some(n),
-            Said::Post(_) => None,
-        })
+        self.posted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Whether Bate is the app in front, as far as the system says.
@@ -257,23 +230,15 @@ impl Recorder {
             .expect("the window listens for clicks");
         call(click);
     }
-
-    fn push(&self, said: Said) {
-        self.said
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(said);
-    }
 }
 
 impl Notifier for Recorder {
     fn post(&self, post: &Post) -> Result<(), String> {
-        self.push(Said::Post(post.clone()));
+        self.posted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(post.clone());
         Ok(())
-    }
-
-    fn badge(&self, count: usize) {
-        self.push(Said::Badge(count));
     }
 
     fn frontmost(&self) -> bool {
@@ -290,6 +255,13 @@ impl Notifier for Recorder {
 pub struct Page {
     /// The count the Dock shows, once it has been set.
     badge: Option<usize>,
+}
+
+impl Page {
+    /// The count the Dock's badge was last set to; none before the service said.
+    pub fn badge(&self) -> Option<usize> {
+        self.badge
+    }
 }
 
 /// A line from the service, before the state takes it in: a question that comes for a bot whose
@@ -337,22 +309,31 @@ pub fn observe(app: &mut App, line: &str) {
 }
 
 /// The Dock's badge follows the conversations that need the person (the Activity screen's "Needs
-/// you"): set when the count changes, and once the service has said.
-pub fn after_lines(app: &mut App) {
+/// you"): set when the count changes, and once the service has said. It is the application's
+/// (`Act::set_badge`), so it holds with no window open.
+pub fn after_lines(app: &mut App, act: &mut Act) {
     let Some(items) = &app.state.attention else {
         return;
     };
     let count = needs_count(items);
     if app.shell.notices.badge != Some(count) {
         app.shell.notices.badge = Some(count);
-        app.shell.notifier.badge(count);
+        act.set_badge(if count == 0 {
+            String::new()
+        } else {
+            count.to_string()
+        });
     }
 }
 
 /// A click on a notification: the body shows the bot; a button answers its question.
-pub fn clicked(app: &mut App, _act: &mut Act, click: Click) {
+pub fn clicked(app: &mut App, act: &mut Act, click: Click) {
     match click {
-        Click::Open { bot } => app.open(&bot),
+        // The body shows the bot, in a window: the application runs on with none open.
+        Click::Open { bot } => {
+            app.open(&bot);
+            act.show_main_window();
+        }
         Click::Answer {
             bot,
             conversation,
@@ -471,16 +452,6 @@ mod system {
                     &granted,
                 );
             Ok(())
-        }
-
-        fn badge(&self, count: usize) {
-            // AppKit is used on the main thread, where the window's loop runs.
-            if let Some(main) = MainThreadMarker::new() {
-                let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
-                NSApplication::sharedApplication(main)
-                    .dockTile()
-                    .setBadgeLabel(label.as_deref());
-            }
         }
 
         fn frontmost(&self) -> bool {

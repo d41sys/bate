@@ -329,10 +329,11 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         .iter()
         .map(|(v, l)| (v.as_str(), l.as_str()))
         .collect();
-    let unusable: Vec<String> = all
+    // One that cannot be switched on now is listed and cannot be chosen, unless it is the project's.
+    let unusable: Vec<&str> = all
         .iter()
         .filter(|w| w.unusable().is_some() && project.workplace.as_deref() != Some(&w.name))
-        .map(|w| w.name.clone())
+        .map(|w| w.name.as_str())
         .collect();
     workplace.push(setting(
         k,
@@ -344,18 +345,15 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
             )
         }),
         Place::End,
-        forms::row_select(
+        forms::row_select_with_off(
             app,
             cx,
             &key("workplace"),
             "Workplace",
             &options,
+            &unusable,
             &form.workplace,
             move |app: &mut App, value| {
-                // One that cannot be switched on now is listed and cannot be chosen.
-                if unusable.iter().any(|n| n == value) {
-                    return;
-                }
                 app.projects.settings.confirmed = false;
                 app.forms.set(&key("workplace"), value);
             },

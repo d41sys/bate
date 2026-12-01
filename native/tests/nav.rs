@@ -35,7 +35,7 @@ impl Drop for Scratch {
 
 /// Waits for every request to be answered, then takes the rows in.
 fn quiet(w: &mut World) {
-    settle(&mut w.rt, |a| a.state.idle());
+    settle(&mut w.rt, |a| a.state.idle() && !a.palette.waiting());
     w.rt.finish_rows();
 }
 
@@ -291,11 +291,11 @@ fn the_search_asks_for_conversations_from_two_characters_and_lists_the_hits() {
         "one character asks nothing"
     );
     type_into(&mut w, palette::INPUT, "idy up");
+    quiet(&mut w);
     let asked = sent(&w, |r| r["type"] == "search");
     assert_eq!(asked["text"], "tidy up");
     assert_eq!(asked["limit"], 20);
     assert!(asked.get("bot").is_none(), "every bot's conversations");
-    quiet(&mut w);
     assert_eq!(groups(&mut w), ["In conversations"]);
     let hit = lines(&mut w).remove(0);
     assert!(
@@ -389,11 +389,86 @@ fn a_search_that_failed_says_why() {
 }
 
 #[test]
+fn the_pause_before_a_search_is_the_pages_200_ms() {
+    assert_eq!(palette::TYPING_PAUSE, std::time::Duration::from_millis(200));
+    let mut w = world();
+    assert_eq!(
+        w.rt.state().palette.pause(),
+        palette::TYPING_PAUSE,
+        "the window waits as long as the page"
+    );
+    open_palette(&mut w);
+    // A word typed in several strokes is one search, asked for when typing pauses.
+    for stroke in ["t", "i", "d", "y", " ", "u", "p"] {
+        type_into(&mut w, palette::INPUT, stroke);
+    }
+    quiet(&mut w);
+    let asked = requests_of(&w.service, "search");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["text"], "tidy up");
+}
+
+#[test]
+fn while_typing_has_not_paused_the_line_says_the_conversations_are_searched_and_nothing_is_asked() {
+    let mut w = world();
+    w.rt.update(|app, _| app.palette.set_pause(std::time::Duration::from_secs(3600)));
+    open_palette(&mut w);
+    type_into(&mut w, palette::INPUT, "orchard");
+    assert!(has_key(&mut w.rt, palette::SEARCHING));
+    assert!(requests_of(&w.service, "search").is_empty(), "nothing yet");
+    let round = w.rt.state().palette.round();
+    // A pause that ends for words that were typed over is no search.
+    type_into(&mut w, palette::INPUT, "s");
+    w.rt.update(move |app, _| palette::pause_over(app, round));
+    assert!(requests_of(&w.service, "search").is_empty());
+    // The latest one is.
+    let round = w.rt.state().palette.round();
+    w.rt.update(move |app, _| palette::pause_over(app, round));
+    quiet(&mut w);
+    let asked = requests_of(&w.service, "search");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["text"], "orchards");
+    assert!(!has_key(&mut w.rt, palette::SEARCHING));
+}
+
+#[test]
+fn clearing_or_closing_ends_a_pause_that_was_going() {
+    let mut w = world();
+    w.rt.update(|app, _| app.palette.set_pause(std::time::Duration::from_secs(3600)));
+    open_palette(&mut w);
+    type_into(&mut w, palette::INPUT, "orchard");
+    let round = w.rt.state().palette.round();
+    w.rt.update(|app, _| palette::typed(app, ""));
+    w.rt.finish_rows();
+    assert!(
+        !has_key(&mut w.rt, palette::SEARCHING),
+        "nothing is searched for"
+    );
+    w.rt.update(move |app, _| palette::pause_over(app, round));
+    assert!(requests_of(&w.service, "search").is_empty());
+
+    type_into(&mut w, palette::INPUT, "orchard");
+    let round = w.rt.state().palette.round();
+    key(&mut w, "Escape");
+    assert!(!has_key(&mut w.rt, palette::PANEL));
+    w.rt.update(move |app, _| palette::pause_over(app, round));
+    quiet(&mut w);
+    assert!(requests_of(&w.service, "search").is_empty());
+}
+
+#[test]
 fn a_late_reply_to_an_older_search_is_dropped() {
     let mut w = world();
+    w.rt.update(|app, _| app.palette.set_pause(std::time::Duration::from_secs(3600)));
     open_palette(&mut w);
     type_into(&mut w, palette::INPUT, "tidy");
+    let round = w.rt.state().palette.round();
+    w.rt.update(move |app, _| palette::pause_over(app, round));
+    // The first search is asked, and is typed over before its reply is taken in.
+    settle(&mut w.rt, |_| !requests_of(&w.service, "search").is_empty());
     type_into(&mut w, palette::INPUT, " up");
+    let round = w.rt.state().palette.round();
+    w.rt.update(move |app, _| palette::pause_over(app, round));
     quiet(&mut w);
     assert_eq!(requests_of(&w.service, "search").len(), 2);
     let last = requests_of(&w.service, "search").pop().expect("a search");
@@ -985,22 +1060,109 @@ fn a_bot_does_not_leave_its_project_by_the_arrows() {
     );
 }
 
-#[test]
-fn a_row_dragged_down_goes_where_it_is_let_go() {
-    let mut w = world();
-    let row = by_key(&mut w.rt, "bot-b1");
-    let (x, y) = (row.x + 40.0, row.y + row.h / 2.0);
+/// Picks the row `from` up and carries it to `dy` of the middle of the row `to` (down is
+/// positive), one step short of letting go.
+fn carry(w: &mut World, from: &str, to: &str, dy: f32) -> (f32, f32) {
+    let start = by_key(&mut w.rt, &format!("bot-{from}"));
+    let end = by_key(&mut w.rt, &format!("bot-{to}"));
+    let (x, y) = (start.x + 40.0, start.y + start.h / 2.0);
+    let at = (end.x + 40.0, end.y + end.h / 2.0 + dy);
     w.rt.pointer_down(x, y);
-    w.rt.pointer_move(x, y + 17.0);
-    w.rt.pointer_move(x, y + 34.0);
-    w.rt.pointer_up(x, y + 34.0);
+    w.rt.pointer_move(x, y + 6.0);
+    w.rt.pointer_move(at.0, at.1);
     w.rt.finish_rows();
-    quiet(&mut w);
+    at
+}
+
+fn let_go(w: &mut World, at: (f32, f32)) {
+    w.rt.pointer_up(at.0, at.1);
+    w.rt.finish_rows();
+    quiet(w);
+}
+
+#[test]
+fn a_row_dragged_onto_the_lower_half_of_another_goes_after_it() {
+    let mut w = world();
+    let at = carry(&mut w, "b1", "b2", 8.0);
+    assert!(
+        has_key(&mut w.rt, "bot-b2:line"),
+        "the line shows where it lands"
+    );
+    let_go(&mut w, at);
     assert_eq!(
         requests_of(&w.service, "order_bots")[0]["bots"],
         json!(["b2", "b1", "b3", "b4", "b5", "b6"])
     );
     assert_eq!(open_bot(&w), None, "a drag does not open the bot");
+}
+
+#[test]
+fn a_row_dragged_onto_the_upper_half_of_another_goes_before_it() {
+    let mut w = world();
+    let at = carry(&mut w, "b1", "b3", -8.0);
+    assert!(has_key(&mut w.rt, "bot-b3:line"));
+    let_go(&mut w, at);
+    assert_eq!(
+        requests_of(&w.service, "order_bots")[0]["bots"],
+        json!(["b2", "b1", "b3", "b4", "b5", "b6"])
+    );
+    // And up: a loose bot to the top of the loose ones.
+    let mut w = world();
+    let at = carry(&mut w, "b6", "b5", -8.0);
+    let_go(&mut w, at);
+    assert_eq!(
+        requests_of(&w.service, "order_bots")[0]["bots"],
+        json!(["b1", "b2", "b3", "b4", "b6", "b5"])
+    );
+}
+
+#[test]
+fn a_row_let_go_where_it_was_or_on_another_list_or_after_escape_moves_nothing() {
+    // Where it was: the half of itself that does not move it.
+    let mut w = world();
+    let at = carry(&mut w, "b2", "b2", 8.0);
+    assert!(
+        !has_key(&mut w.rt, "bot-b2:line"),
+        "no line where nothing moves"
+    );
+    let_go(&mut w, at);
+    assert!(requests_of(&w.service, "order_bots").is_empty());
+
+    // On a bot of another project, or of none: each list orders its own.
+    let mut w = world();
+    let at = carry(&mut w, "b1", "b5", 8.0);
+    assert!(!has_key(&mut w.rt, "bot-b5:line"));
+    let_go(&mut w, at);
+    assert!(requests_of(&w.service, "order_bots").is_empty());
+
+    // Escape puts it back.
+    let mut w = world();
+    let at = carry(&mut w, "b1", "b3", 8.0);
+    assert!(has_key(&mut w.rt, "bot-b3:line"));
+    assert!(w.rt.key_down(&KeyEvent::new("Escape")));
+    let_go(&mut w, at);
+    assert!(requests_of(&w.service, "order_bots").is_empty());
+    assert!(!has_key(&mut w.rt, "bot-b3:line"));
+}
+
+#[test]
+fn alt_home_and_end_send_a_bot_to_the_ends_of_its_list() {
+    let mut w = world();
+    assert!(w.rt.focus("bot-b1"));
+    chord(&mut w, KeyEvent::new("End").alt());
+    quiet(&mut w);
+    assert_eq!(
+        requests_of(&w.service, "order_bots")[0]["bots"],
+        json!(["b2", "b3", "b1", "b4", "b5", "b6"]),
+        "the end of its project, not of every bot"
+    );
+    assert!(w.rt.focus("bot-b6"));
+    chord(&mut w, KeyEvent::new("Home").alt());
+    quiet(&mut w);
+    assert_eq!(
+        requests_of(&w.service, "order_bots")[1]["bots"],
+        json!(["b2", "b3", "b1", "b4", "b6", "b5"])
+    );
 }
 
 #[test]

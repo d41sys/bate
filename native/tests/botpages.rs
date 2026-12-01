@@ -649,7 +649,14 @@ fn a_watch_chooses_a_connector_and_a_tool_and_sends_the_arguments_as_json() {
         press(&mut w, "routines:dialog:connector");
         o
     };
-    assert_eq!(connectors, ["docs", "tracker"]);
+    // `<option value="" disabled>Choose…</option>` heads the list and cannot be chosen.
+    assert_eq!(connectors, ["Choose…", "docs", "tracker"]);
+    press(&mut w, "routines:dialog:connector");
+    assert!(
+        !w.rt.press_key("routines:dialog:connector:list:0"),
+        "the placeholder takes no press"
+    );
+    press(&mut w, "routines:dialog:connector");
     choose(&mut w, "routines:dialog:connector", "tracker");
     let tools = {
         press(&mut w, "routines:dialog:tool-pick");
@@ -657,7 +664,11 @@ fn a_watch_chooses_a_connector_and_a_tool_and_sends_the_arguments_as_json() {
         press(&mut w, "routines:dialog:tool-pick");
         o
     };
-    assert_eq!(tools.len(), 2, "the connector's own tools: {tools:?}");
+    assert_eq!(
+        tools.len(),
+        3,
+        "the placeholder and the connector's own tools: {tools:?}"
+    );
     assert!(tools.iter().any(|t| t.starts_with("list_issues")));
     let issues = tools
         .iter()

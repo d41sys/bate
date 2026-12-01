@@ -707,7 +707,7 @@ pub fn attached(app: &App, k: &Tokens) -> Option<V> {
 pub fn saved(path: &str, k: &Tokens) -> V {
     let spans: Vec<Span> = vec![span("Saved to "), span(path.to_owned()).mono()];
     rich(spans)
-        .role(Role::Text)
+        .role(Role::Status)
         .font_size(SIZE_UI)
         .line_height(LEADING)
         .color(k.fg_muted)

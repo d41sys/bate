@@ -287,5 +287,5 @@ generic @0,0,900,720 hov
         image @833,657,16,16 deco dis
     generic @264,688,628,24
   generic @892,8,8,704
- tooltip #weft-tooltip @265.18,611,99.64,33 lb="Attach files" ovl side="top"
-  text @277.18,619,75.64,17 t="Attach files"
+ tooltip #weft-tooltip @271.15,613,87.7,31 lb="Attach files" ovl side="top"
+  text @283.15,621,63.7,15 t="Attach files"

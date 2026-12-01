@@ -1,0 +1,62 @@
+//! What the application has outside its windows, as the web-view window's shell has it
+//! (`window/src/main.rs`): the menu bar with its items and chords, and the item in the status bar.
+//! Both are the first window's runtime's, made from its state (weft asks for them after every
+//! turn), so what is enabled follows what is open. The app runs on with no window open, and comes
+//! back from the Dock or from the status item (`prepare` in `window`).
+//!
+//! The items that need a window (Settings, New Bot, Find, the palette) bring the first window
+//! back when it was closed, then do what their chord does: they are the chords' own actions, so a
+//! chord and its item cannot differ. Behind a sheet or the palette that is open, none of them does
+//! anything, as the chords do not.
+
+use crate::app::App;
+use crate::palette::covered;
+use weft::{Command, Menu, MenuBar, MenuEntry, Standard, Tray};
+
+/// The status item's mark: the app's icon, which the web-view window's shows too.
+const ICON: &[u8] = include_bytes!("../../window/icons/icon.png");
+
+/// The name the system's own items (About, Hide, Quit) carry.
+pub const NAME: &str = "Bate";
+
+/// A page item: it shows the chord of `shortcut` and runs its action; off while a sheet is open.
+fn item(app: &App, title: &str, shortcut: &str) -> MenuEntry<App> {
+    Command::new(title)
+        .shortcut(shortcut)
+        .enabled(!covered(app))
+        .into()
+}
+
+/// The menu bar: Bate (About, Settings…, Hide, Hide Others, Show All, Quit), File (New Bot, New
+/// Window, Close Window), Edit (the field's edits, Find…), View (Command Palette…, Enter Full
+/// Screen) and Window (Minimise, Zoom). The web-view window's also lists the system's Services;
+/// weft has no such item.
+pub fn bar(app: &App) -> MenuBar<App> {
+    MenuBar::new(NAME)
+        .menu(Menu::app(NAME, [item(app, "Settings…", "settings")]))
+        .menu(
+            Menu::new("File")
+                .entry(item(app, "New Bot", "new-bot"))
+                .entry(item(app, "New Window", "new-window"))
+                .separator()
+                .standard(Standard::CloseWindow),
+        )
+        .menu(Menu::edit().separator().entry(item(app, "Find…", "find")))
+        .menu(Menu::view([item(app, "Command Palette…", "palette")]))
+        .menu(
+            Menu::new("Window")
+                .standard(Standard::Minimise)
+                .standard(Standard::Zoom),
+        )
+}
+
+/// The item in the status bar: the icon, "Bate" as its hint, and Open Bate, New Window and Quit.
+pub fn tray(_: &App) -> Tray<App> {
+    Tray::new()
+        .icon_png(ICON)
+        .tooltip(NAME)
+        .command(Command::new("Open Bate").action(|_, act| act.show_main_window()))
+        .command(Command::new("New Window").action(crate::window::new_window))
+        .separator()
+        .standard(Standard::Quit)
+}

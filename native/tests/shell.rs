@@ -12,7 +12,7 @@ use native::app::{App, COMPOSER, picture_now};
 use native::attention::needs_count;
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
-use native::notify::{Notifier, Recorder, Said};
+use native::notify::{Notifier, Recorder};
 use native::quick_ask::{self, RecordedKeys};
 use native::shell::{self, RecordedDictation, UNAVAILABLE};
 use native::shell_made_up::{self, Machine, SELECTED, SHOT};
@@ -22,7 +22,8 @@ use native::zone::Zone;
 use serde_json::{Value, json};
 use std::rc::Rc;
 use support::*;
-use weft::{KeyEvent, Window};
+use weft::{AppRequest, KeyEvent, Window, WindowLevel, WindowPlace};
+use weft_platform::Scene;
 
 /// The window the person sits at, with every part that speaks to the machine put to be read.
 struct Shell {
@@ -589,6 +590,39 @@ fn open_in_bate_shows_the_bot_in_the_main_window_and_puts_the_panel_away() {
         a.state.open.as_ref().is_some_and(|o| o.bot == "b2")
     });
     assert_eq!(s.w.rt.state().screen, native::app::Screen::Chat);
+    // The main window may be closed, the app running on: it is asked for again.
+    assert!(s.w.rt.take_app_requests().contains(&AppRequest::ShowMain));
+}
+
+#[test]
+fn the_panel_is_raised_has_no_frame_does_not_bring_bate_forward_and_goes_with_the_focus() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    let options = Scene::window_options(&*p.runtime()).clone();
+    // `NSStatusWindowLevel`, as the web-view window's panel has.
+    assert_eq!(options.level, WindowLevel::Status);
+    assert!(options.borderless, "no title bar, buttons or border");
+    assert!(!options.activating, "the app in front stays the active one");
+    assert!(!options.resizable);
+    // On the screen the pointer is on, centred, a little above the middle.
+    assert_eq!(options.place, quick_ask::PLACE);
+    let WindowPlace::PointerScreen { x, y } = options.place else {
+        panic!("placed by the pointer");
+    };
+    assert_eq!(x, 0.5);
+    assert!((0.25..0.4).contains(&y), "{y}");
+
+    // Gaining the keys keeps it; another window or app taking them puts it away.
+    Scene::focus_changed(&mut *p.runtime(), true);
+    assert!(p.is_open());
+    Scene::focus_changed(&mut *p.runtime(), false);
+    assert!(!p.is_open());
+    assert!(s.w.rt.windows().is_empty());
+    // The next press makes it again, empty.
+    press_shortcut(&mut s);
+    let again = panel_of(&s);
+    assert!(again.is_open());
+    assert_ne!(again.id(), p.id());
 }
 
 #[test]
@@ -822,6 +856,8 @@ fn a_click_on_the_notification_shows_the_bot() {
         a.state.open.as_ref().is_some_and(|o| o.bot == "b2")
     });
     assert_eq!(requests_of(&s.w.service, "answer").len(), 0);
+    // The app runs on with no window: the click asks for the first one to be shown.
+    assert!(s.w.rt.take_app_requests().contains(&AppRequest::ShowMain));
 }
 
 #[test]
@@ -855,28 +891,36 @@ fn the_dock_badge_counts_the_conversations_that_need_the_person() {
     let mut s = shell();
     let now = needs_count(s.w.rt.state().state.attention.as_deref().expect("read"));
     assert_eq!(
-        s.notes.badge_now(),
+        s.w.rt.state().shell.notices.badge(),
         Some(now),
         "set once the service has said"
     );
-    assert!(matches!(s.notes.said()[0], Said::Badge(_)) || !s.notes.posts().is_empty());
     // A bot asks: the count follows it, and is said once for each change.
     s.w.service.send(json!({"type": "attention_changed"}));
     say(&mut s.w, "b2", question("q1", "run", "ls -l"));
-    let notes = s.notes.clone();
-    settle(&mut s.w.rt, move |a| {
+    settle(&mut s.w.rt, |a| {
         a.state.idle()
-            && notes.badge_now() == Some(needs_count(a.state.attention.as_deref().unwrap_or(&[])))
+            && a.shell.notices.badge()
+                == Some(needs_count(a.state.attention.as_deref().unwrap_or(&[])))
     });
-    let badges: Vec<usize> = s
-        .notes
-        .said()
-        .into_iter()
-        .filter_map(|said| match said {
-            Said::Badge(n) => Some(n),
-            Said::Post(_) => None,
-        })
-        .collect();
+    let badges: Vec<Option<String>> =
+        s.w.rt
+            .take_app_requests()
+            .into_iter()
+            .map(|request| match request {
+                AppRequest::Badge(label) => label,
+                other => panic!("the window asked the application for {other:?}"),
+            })
+            .collect();
+    let said = |n: usize| (n > 0).then(|| n.to_string());
+    assert_eq!(badges.first(), Some(&said(now)), "{badges:?}");
+    assert_eq!(
+        badges.last(),
+        Some(&said(needs_count(
+            s.w.rt.state().state.attention.as_deref().unwrap_or(&[])
+        ))),
+        "{badges:?}"
+    );
     assert!(
         badges.windows(2).all(|pair| pair[0] != pair[1]),
         "{badges:?}"

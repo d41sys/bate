@@ -168,7 +168,7 @@ generic @0,0,1280,760
         text @900.76,101,49.99,16 t="Previous" dis
        button #surface-next @962.75,96,42.88,26 lb="Next" tab
         text @970.75,101,26.88,16 t="Next"
-     text #surface-result @804,126,456,26 t="Done."
+     status #surface-result @804,126,456,26 t="Done."
      generic #surface-body @804,152,456,588 sc=0,0,0,2802
       generic #surface-table @804,152,456,3390
        generic @804,152,76.36,30
@@ -197,7 +197,6 @@ generic @0,0,1280,760
         text @1028.49,242,25.36,18 t="Fine"
        generic #surface-row-2 @804,266,76.36,30 tab
         text @816,272,38.25,18 t="Tree 3"
-        generic @804,266,3,30
        generic @880.36,266,67.21,30
         text @892.36,272,35.1,18 t="Row 1"
        generic @947.57,266,68.92,30

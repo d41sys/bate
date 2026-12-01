@@ -34,7 +34,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
     let words = format!("{} is paused.", bot.name);
     let line = row()
         .key("paused")
-        .role(Role::Group)
+        .role(Role::Status)
         .label(words.clone())
         .gap(SPACE_2)
         .align(Align::Center)

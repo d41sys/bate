@@ -28,8 +28,8 @@ use crate::times;
 use crate::tokens::*;
 use weft::motion::{Motion, Repeat, Transition};
 use weft::{
-    Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Role, col, el, list, rich, row, span,
-    text, text_area, wrap_row,
+    Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Reorder, Role, Shadow, col, el, list,
+    rich, row, span, text, text_area, wrap_row,
 };
 use weft_md::{CodeHeader, MdStyle, Quote, TableRules};
 
@@ -196,10 +196,11 @@ fn name_text(name: &str, k: &Tokens) -> V {
 
 /// `li.bot`: a bot's row, and over its end the `⋯` that opens the menu of the bot. The row opens
 /// the bot and leaves in front the page a bot's page was (Routines, Memory, Channels, Settings);
-/// Alt+↑ and Alt+↓ on it, or dragging it up or down, move it among the bots shown with it.
-fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
+/// it is the `index`th of `order`'s list, so it is dragged up or down among the bots shown with it
+/// (a line shows where it lands), and moved by Alt+↑ and Alt+↓ too.
+fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, index: usize) -> V {
     let current = app.screen.of_bot() && app.state.open.as_ref().is_some_and(|o| o.bot == bot.id);
-    let (id, moved, dragged) = (bot.id.clone(), bot.id.clone(), bot.id.clone());
+    let id = bot.id.clone();
     let row_key = format!("bot-{}", bot.id);
     let mut r = side_row(k, row_key.clone(), &bot.name, current)
         .tip("Alt+↑ and Alt+↓ move it")
@@ -207,25 +208,6 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             app.open_keeping_page(&id);
             if app.screen == Screen::Chat {
                 act.focus(COMPOSER);
-            }
-        })
-        .on_key(move |app: &mut App, ev: &weft::KeyEvent| {
-            let m = ev.mods;
-            if !m.alt || m.cmd || m.ctrl || m.shift {
-                return false;
-            }
-            let by = match ev.key.as_str() {
-                "ArrowUp" => -1,
-                "ArrowDown" => 1,
-                _ => return false,
-            };
-            crate::palette::move_bot(app, &moved, by);
-            true
-        })
-        .on_drag(move |app: &mut App, e: weft::DragEvent| {
-            if e.phase == weft::DragPhase::End {
-                let by = (e.dy / (CONTROL_H + SPACE_0)).round() as i32;
-                crate::palette::move_bot(app, &dragged, by);
             }
         })
         .child(avatar(bot, AVATAR, k))
@@ -256,8 +238,25 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     col()
         .key(format!("li-{}", bot.id))
         .shrink(0.0)
-        .child(r)
+        .child(order.item(cx, index, row_key.clone(), r))
         .child(more(app, cx, k, bot, &row_key))
+}
+
+/// The drag and the Alt+arrows of one list of bots, named `list`: the bot at `from` goes to where
+/// the one at `to` is (`order_bots` keeps the order), among the bots of its own project or those in
+/// no project.
+fn reorder(app: &App, list: &str, members: &[usize]) -> Reorder<App> {
+    let ids: Vec<String> = members
+        .iter()
+        .map(|&b| app.state.bots[b].id.clone())
+        .collect();
+    Reorder::new(
+        format!("bots:{list}"),
+        ids.len(),
+        move |app: &mut App, from, to| {
+            crate::palette::move_bot(app, &ids[from], to as i32 - from as i32);
+        },
+    )
 }
 
 /// `li.bot > .more`: the round `⋯` button at the row's end, drawn while the row is pointed at,
@@ -445,6 +444,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
     let mut projects = col().gap(SPACE_0).shrink(0.0);
     for (p, members) in &lists.projects {
         let project = &state.projects[*p];
+        let order = reorder(app, &format!("project-{}", project.id), members);
         // The project's row and its bots' list touch: they are one `li`.
         projects = projects.child(
             col()
@@ -458,24 +458,27 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                         .child(sign_icon(Glyph::Folder, k.fg_muted))
                         .child(name_text(&project.name, k))
                 })
-                .child(
-                    col()
-                        .gap(SPACE_0)
-                        .pad_xy(0.0, 0.0)
-                        .children(members.iter().map(|&b| {
-                            row()
-                                .key(format!("member-{}", state.bots[b].id))
-                                .child(el().w(SPACE_3).shrink(0.0))
-                                .child(bot_row(app, cx, k, &state.bots[b]).grow(1.0).w(0.0))
-                        })),
-                ),
+                .child(col().gap(SPACE_0).pad_xy(0.0, 0.0).children(
+                    members.iter().enumerate().map(|(i, &b)| {
+                        row()
+                            .key(format!("member-{}", state.bots[b].id))
+                            .child(el().w(SPACE_3).shrink(0.0))
+                            .child(
+                                bot_row(app, cx, k, &state.bots[b], &order, i)
+                                    .grow(1.0)
+                                    .w(0.0),
+                            )
+                    }),
+                )),
         );
     }
+    let order = reorder(app, "loose", &lists.loose);
     let loose = col().gap(SPACE_0).shrink(0.0).children(
         lists
             .loose
             .iter()
-            .map(|&b| bot_row(app, cx, k, &state.bots[b])),
+            .enumerate()
+            .map(|(i, &b)| bot_row(app, cx, k, &state.bots[b], &order, i)),
     );
     // The foot's rows are `li`s a step apart, and the new conversation's has a margin under it.
     let mut foot = col().gap(SPACE_0).shrink(0.0);
@@ -598,6 +601,9 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         .clip();
     if !app.connected() {
         s = s.child(note("Connecting to the service…", k));
+        if let Some(why) = &app.shell.service_note {
+            s = s.child(note(why, k).key("service-note"));
+        }
     }
     if let Some(error) = &app.state.error {
         s = s.child(banner(error, k));
@@ -721,7 +727,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 "Done: the bot keeps the last four messages as they are and a summary of anything older. The chat here is unchanged.",
             )
             .key("compacted")
-            .role(Role::Text)
+            .role(Role::Status)
             .font_size(SIZE_UI)
             .line_height(LEADING)
             .color(k.fg_muted)
@@ -762,7 +768,7 @@ fn banner(error: &str, k: &Tokens) -> V {
     col().pad_xy(SPACE_5, SPACE_2).shrink(0.0).child(
         col()
             .key("error")
-            .role(Role::Group)
+            .role(Role::Alert)
             .label(error)
             .pad_xy(SPACE_4, SPACE_3)
             .radius(RADIUS_M)
@@ -1185,6 +1191,8 @@ fn working_row(app: &App, k: &Tokens) -> V {
 
 pub(crate) fn working(k: &Tokens) -> V {
     row()
+        .role(Role::Status)
+        .label("Working…")
         .gap(SPACE_1)
         .align(Align::Center)
         .h(LEADING)
@@ -1462,7 +1470,7 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                     .pad_xy(SPACE_3, SPACE_2)
                     .radius(RADIUS_L)
                     .fill(k.danger.with_alpha(0.05))
-                    .border(1.0, k.danger.with_alpha(0.30))
+                    .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.danger.with_alpha(0.30)))
                     .child(sign(Glyph::CircleAlert, 14.0, k.danger))
                     .child(
                         text(format!(

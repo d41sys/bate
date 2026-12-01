@@ -189,7 +189,7 @@ generic @0,0,1000,760
         generic #room-m4 @288,496,680,28
          text #room-m4/b1 @288,496,680,28 t="The last frost here is usually in April, so prune in the next two weeks."
     generic @264,584,728,58
-     group #room-working-b2 @264,588,728,50
+     status #room-working-b2 @264,588,728,50
       generic @280,603,20,20
        text @285.31,605.5,9.37,15 t="Q"
       text @308,604,102.12,18 t="Quill is working…"
@@ -198,24 +198,6 @@ generic @0,0,1000,760
     generic @264,642,728,8
     generic @264,650,728,56
      generic @288,650,680,56
-      generic @288,650,680,0
-       listbox #room-mentions @288,508,300,134 lb="Bots of this project"
-        option #room-mention-b1 @296,516,284,38 lb="Maple" tab
-         generic @308,525,20,20
-          text @312.63,527.5,10.74,15 t="M"
-         generic @336,526,232,18
-          text @336,526,232,18 t="Maple"
-        option #room-mention-b2 @296,554,284,42 lb="Quill" tab
-         generic @308,565,20,20
-          text @313.31,567.5,9.37,15 t="Q"
-         generic @336,558,232,34
-          text @336,558,232,18 t="Quill"
-          text @336,576,232,16 t="Working…"
-        option #room-mention-b3 @296,596,284,38 lb="Bram" tab
-         generic @308,605,20,20
-          text @313.92,607.5,8.16,15 t="B"
-         generic @336,606,232,18
-          text @336,606,232,18 t="Bram"
       generic #room-box @288,650,680,56
        generic @300,658,656,40
         textbox #room-text @300,658,622,40 lb="Message" v="@" ph="Message the project's bots" sel=[1,1] caret=1 multi foc tab sc=0,0,0,0 end
@@ -228,3 +210,21 @@ generic @0,0,1000,760
       text @725.23,710,224.1,18 t="A bot that is busy gets it when it is free."
     generic @264,728,728,24
   generic @992,8,8,744
+ listbox #room-mentions @288,508,300,134 lb="Bots of this project" ovl side="top"
+  generic @288,508,300,134
+   option #room-mention-b1 @296,516,284,38 lb="Maple" tab
+    generic @308,525,20,20
+     text @312.63,527.5,10.74,15 t="M"
+    generic @336,526,232,18
+     text @336,526,232,18 t="Maple"
+   option #room-mention-b2 @296,554,284,42 lb="Quill" tab
+    generic @308,565,20,20
+     text @313.31,567.5,9.37,15 t="Q"
+    generic @336,558,232,34
+     text @336,558,232,18 t="Quill"
+     text @336,576,232,16 t="Working…"
+   option #room-mention-b3 @296,596,284,38 lb="Bram" tab
+    generic @308,605,20,20
+     text @313.92,607.5,8.16,15 t="B"
+    generic @336,606,232,18
+     text @336,606,232,18 t="Bram"

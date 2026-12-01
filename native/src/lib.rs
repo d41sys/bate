@@ -11,6 +11,7 @@ pub mod models;
 pub mod nav;
 pub mod resource;
 pub mod reveal;
+pub mod service;
 pub mod state;
 pub mod system;
 pub mod times;
@@ -46,6 +47,8 @@ pub mod icons;
 pub mod later;
 #[cfg(feature = "gui")]
 pub mod lists;
+#[cfg(feature = "gui")]
+pub mod menus;
 #[cfg(feature = "gui")]
 pub mod pages;
 #[cfg(feature = "gui")]

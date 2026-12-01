@@ -125,7 +125,7 @@ generic @0,0,1180,760
      text @982.95,26,141.05,16 t="Notes about the orchard"
      image @1128,28,12,12 deco
    generic #log @264,60,908,570 sc=0,0,0,0 end
-    list #rows-b5-c-b5 @264,60,908,188 ls=2,0,1
+    list #rows-b5-c-b5 @264,60,908,186 ls=2,0,1
      generic #1 @264,60,908,100 i=0
       generic @264,60,908,16
       generic @264,76,908,84
@@ -143,18 +143,18 @@ generic @0,0,1180,760
           button #fork-1 @1047.04,126,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @1052.04,131,16,16 deco
          text @1077.04,131,70.96,16 t="Today 09:30"
-     generic #3 @264,160,908,88 i=1
-      generic @288,160,860,88
+     generic #3 @264,160,908,86 i=1
+      generic @288,160,860,86
        generic @288,168,860,24
         generic @288,168,24,24
          text @293.31,172,13.38,16 t="W"
         text @320,171,33.04,18 t="Wren"
         text @361.04,171,18.6,18 t="4 s"
-       generic @288,196,860,44
-        image @301,211,14,14 deco
-        text @323,209,756.96,18 t="The reply failed: The model could not be reached."
-        button #retry-turn @1087.96,205,47.04,26 lb="Retry" tab
-         text @1095.96,210,31.04,16 t="Retry"
+       generic @288,196,860,42
+        image @300,210,14,14 deco
+        text @322,208,758.96,18 t="The reply failed: The model could not be reached."
+        button #retry-turn @1088.96,204,47.04,26 lb="Retry" tab
+         text @1096.96,209,31.04,16 t="Retry"
    generic #jump-box @264,630,908,0
    generic #asks @264,630,908,0
    generic @264,630,908,122
@@ -178,9 +178,8 @@ generic @0,0,1180,760
  generic #palette-scrim @0,0,1180,760 ovl
   generic @590,16,0,91.2
   dialog #palette-panel @230,107.2,720,128 lb="Command palette"
-   generic @230,107.2,720,50
+   generic #palette-box @230,107.2,720,50
     combobox #palette-input @230,107.2,720,50 lb="Search commands, bots and conversations" v="" ph="Find a command, bot or conversation" foc tab sc=0,0,0,0 end
-    generic #palette-focus @230,155.2,720,2
    listbox #palette-list @230,157.2,720,78 lb="Results" sc=0,0,0,0 end
     group @238,161.2,704,66 lb="Recent"
      text @238,161.2,704,30 t="Recent"

@@ -643,6 +643,7 @@ pub fn project_body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
 /// `.banner`: a line on a well.
 fn forms_banner(k: &Tokens, s: &str) -> V {
     col()
+        .role(Role::Status)
         .pad_xy(SPACE_4, SPACE_3)
         .radius(RADIUS_M)
         .fill(k.bg_soft)

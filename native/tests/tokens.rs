@@ -325,3 +325,18 @@ fn the_prose_is_the_same_size_in_light_and_in_dark_and_a_quote_is_muted_in_both(
     }
     assert_ne!(light.quote_text, dark.quote_text);
 }
+
+/// Menus, selects and tooltips are the page's sizes: its own `--size-ui` in a menu and a select,
+/// `--size-small` in a tip.
+#[test]
+fn the_text_of_a_menu_a_select_and_a_tip_is_13_13_and_12() {
+    let t = tokens::theme(Scheme::Light);
+    // (`each_size_has_the_value_of_the_stylesheet` holds these two to the stylesheet.)
+    assert_eq!(t.text.menu, tokens::SIZE_UI);
+    assert_eq!(t.text.select, tokens::SIZE_UI);
+    assert_eq!(t.text.tooltip, tokens::SIZE_SMALL);
+    assert_eq!(
+        (t.text.menu, t.text.select, t.text.tooltip),
+        (13.0, 13.0, 12.0)
+    );
+}

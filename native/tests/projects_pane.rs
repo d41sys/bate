@@ -9,6 +9,7 @@ mod support;
 
 use native::app::Screen;
 use native::fixture::Data;
+use native::tokens::{POPOVER_W, SPACE_2};
 use native::window::settle;
 use projects_world::*;
 use serde_json::json;
@@ -134,6 +135,39 @@ fn enter_in_the_list_of_bots_picks_the_one_marked_and_escape_puts_the_list_away(
     say(&mut w, "room-text", "@");
     assert!(key(&mut w, "Escape"));
     assert!(!has_key(&mut w.rt, "room-mentions"));
+}
+
+#[test]
+fn the_list_of_bots_is_over_the_box_and_takes_no_focus_from_it() {
+    let mut w = room("p1");
+    say(&mut w, "room-text", "@");
+    let focused = |w: &World| w.rt.focused().map(|k| k.as_str().to_owned());
+    assert_eq!(
+        focused(&w).as_deref(),
+        Some("room-text"),
+        "the box keeps the focus"
+    );
+    // Over the box, a `--space-2` above the composer, and no wider than the page's `--popover-w`.
+    let list = by_key(&mut w.rt, "room-mentions");
+    let boxed = by_key(&mut w.rt, "room-box");
+    assert!(
+        (boxed.y - (list.y + list.h) - SPACE_2).abs() < 0.5,
+        "the list ends a gap above the box: {list:?} over {boxed:?}"
+    );
+    assert!((list.x - boxed.x).abs() < 0.5, "from the box's start");
+    assert!((list.w - POPOVER_W).abs() < 0.5);
+    // The keys the box has choose a line, and typing goes on.
+    say(&mut w, "room-text", "Q");
+    assert!(has_key(&mut w.rt, "room-mentions"));
+    assert!(has_key(&mut w.rt, "room-mention-b2"));
+    assert_eq!(focused(&w).as_deref(), Some("room-text"));
+    // A press on the pointer's way elsewhere puts it away, and the box keeps the focus.
+    w.rt.press_at(2.0, 2.0);
+    w.rt.finish_rows();
+    assert!(
+        !has_key(&mut w.rt, "room-mentions"),
+        "a press elsewhere puts it away"
+    );
 }
 
 #[test]
@@ -325,19 +359,117 @@ fn choosing_a_row_runs_the_surfaces_select_tool_on_it() {
     );
 }
 
+/// A click on the middle of the row with this key, as the `clicks`th of a row of them.
+fn click(w: &mut World, key: &str, clicks: u8) {
+    let at = by_key(&mut w.rt, key);
+    w.rt.press_at_with(
+        at.x + at.w / 2.0,
+        at.y + at.h / 2.0,
+        clicks,
+        weft_platform::Mods::default(),
+    );
+    w.rt.finish_rows();
+}
+
 #[test]
-fn a_chosen_row_pressed_again_is_opened_and_what_the_tool_says_is_shown() {
+fn a_row_is_chosen_by_a_click_and_opened_by_a_double_click_as_the_pages_is() {
     let mut w = surfaces_page();
     open_surface(&mut w, TREES);
-    press(&mut w, "surface-row-1");
-    press(&mut w, "surface-row-1");
+    click(&mut w, "surface-row-1", 1);
     sent_all(&mut w);
-    let tools: Vec<_> = got(&w, "act_surface")
-        .iter()
-        .map(|r| r["tool"].clone())
-        .collect();
-    assert_eq!(tools, [json!("pick"), json!("open")]);
+    let tools = |w: &World| -> Vec<_> {
+        got(w, "act_surface")
+            .iter()
+            .map(|r| r["tool"].clone())
+            .collect()
+    };
+    assert_eq!(tools(&w), [json!("pick")], "one click only chooses");
+    // A second press on the row that is chosen is no longer an opening: only a double click is.
+    click(&mut w, "surface-row-1", 1);
+    sent_all(&mut w);
+    assert_eq!(tools(&w), [json!("pick"), json!("pick")]);
+    click(&mut w, "surface-row-1", 2);
+    sent_all(&mut w);
+    assert_eq!(tools(&w).last(), Some(&json!("open")), "{:?}", tools(&w));
+    assert_eq!(
+        got(&w, "act_surface").last().map(|r| r["target"].clone()),
+        Some(json!("t2"))
+    );
     assert!(says(&mut w, "Opened t2."), "{:?}", texts(&mut w.rt));
+}
+
+#[test]
+fn the_chosen_row_has_a_bar_of_3px_ink_at_its_start_and_the_chosen_fill_after_it() {
+    use native::tokens::Tokens;
+    use weft::Scheme;
+    let mut w = surfaces_page();
+    open_surface(&mut w, TREES);
+    click(&mut w, "surface-row-1", 1);
+    sent_all(&mut w);
+    for (dark, scheme) in [(false, Scheme::Light), (true, Scheme::Dark)] {
+        weft_platform::Scene::set_dark(&mut w.rt, dark);
+        let k = Tokens::of(scheme);
+        let cell = by_key(&mut w.rt, "surface-row-1");
+        let y = (cell.y + cell.h / 2.0) as usize;
+        let x = cell.x as usize;
+        let (Some(bar), Some(past), Some(fill)) = (
+            pixel(&mut w.rt, x + 1, y),
+            pixel(&mut w.rt, x + 4, y),
+            pixel(&mut w.rt, x + 12, y),
+        ) else {
+            return;
+        };
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(p, q)| p.abs_diff(q) <= 2);
+        assert!(near(bar, rgb(k.ink)), "{scheme:?}: the bar is {bar:?}");
+        assert!(
+            near(past, rgb(k.bg_current)),
+            "{scheme:?}: after the bar is {past:?}"
+        );
+        assert!(
+            near(fill, rgb(k.bg_current)),
+            "{scheme:?}: the row is {fill:?}"
+        );
+    }
+}
+
+#[test]
+fn the_head_of_a_table_stays_at_the_top_of_its_scroller_while_the_rows_pass() {
+    let mut w = surfaces_page();
+    open_surface(&mut w, TREES);
+    let body = by_key(&mut w.rt, "surface-body");
+    let head = by_text(&mut w.rt, "Planted");
+    let first = by_text(&mut w.rt, "Tree 1");
+    assert!(
+        head.y >= body.y && head.y < first.y,
+        "the head is over the rows"
+    );
+    assert!(w.rt.scroll_by("surface-body", 0.0, 900.0));
+    w.rt.finish_rows();
+    let after = by_text(&mut w.rt, "Planted");
+    assert!(
+        (after.y - head.y).abs() < 0.5,
+        "the head was at {} and is at {} after the rows scrolled",
+        head.y,
+        after.y
+    );
+    assert!(
+        w.rt.scroll_offset("surface-body")
+            .is_some_and(|(_, y)| y > 100.0),
+        "the rows did scroll"
+    );
+}
+
+#[test]
+fn enter_on_a_row_opens_it_and_space_chooses_it() {
+    let mut w = surfaces_page();
+    open_surface(&mut w, TREES);
+    assert!(w.rt.focus("surface-row-1"));
+    assert!(w.rt.key_down(&weft::KeyEvent::new("Enter")));
+    sent_all(&mut w);
+    assert_eq!(got(&w, "act_surface")[0]["tool"], "open");
+    assert!(w.rt.key_down(&weft::KeyEvent::new(" ")));
+    sent_all(&mut w);
+    assert_eq!(got(&w, "act_surface")[1]["tool"], "pick");
 }
 
 #[test]
@@ -574,15 +706,41 @@ fn a_file_of_the_bot_opens_in_the_pane_as_text_and_closes() {
 }
 
 #[test]
+fn a_png_is_drawn_whole_in_the_pane_and_a_page_is_shown_as_its_text() {
+    let mut w = chat("b1");
+    with_home(&mut w);
+    w.rt.update(|a, _| native::pane::show_file(a, "b1", "chart.png"));
+    quiet(&mut w);
+    assert!(w.rt.wait_for_pictures(std::time::Duration::from_secs(10)));
+    let image = node(&mut w, "file-image");
+    assert_eq!(image["role"], "image");
+    assert_eq!(image["label"], "chart.png");
+    let (pane, file) = (by_key(&mut w.rt, "pane"), by_key(&mut w.rt, "file-image"));
+    assert!(
+        file.w > 0.0 && file.h > 0.0 && file.x >= pane.x,
+        "{file:?} in {pane:?}"
+    );
+    assert!(!says(&mut w, "chart.png cannot be shown in this window."));
+    // A page (html) is not drawn: its source is the text of the file.
+    let dir = native::projects_made_up::home(&w.service);
+    let page = dir.join("bots").join("b1").join("page.html");
+    std::fs::write(&page, "<h1>Pears</h1>\n<p>Late September.</p>\n").expect("a page");
+    w.rt.update(|a, _| native::pane::show_file(a, "b1", "page.html"));
+    quiet(&mut w);
+    assert!(says(&mut w, "<h1>Pears</h1>"));
+    assert!(!has_key(&mut w.rt, "file-image"));
+}
+
+#[test]
 fn a_file_that_is_not_there_or_cannot_be_shown_says_so() {
     let mut w = chat("b1");
     with_home(&mut w);
     w.rt.update(|a, _| native::pane::show_file(a, "b1", "notes/plums.md"));
     quiet(&mut w);
     assert!(says(&mut w, "That file is not here."));
-    w.rt.update(|a, _| native::pane::show_file(a, "b1", "chart.png"));
+    w.rt.update(|a, _| native::pane::show_file(a, "b1", "report.pdf"));
     quiet(&mut w);
-    assert!(says(&mut w, "chart.png cannot be shown in this window."));
+    assert!(says(&mut w, "report.pdf cannot be shown in this window."));
     w.rt.update(|a, _| native::pane::show_file(a, "b1", "../outside.md"));
     quiet(&mut w);
     assert!(says(&mut w, "That file is not here."));

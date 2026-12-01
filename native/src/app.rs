@@ -329,7 +329,7 @@ impl App {
             let requests = self.state.line(&line);
             self.send_all(requests);
         }
-        crate::shell::after_lines(self);
+        crate::shell::after_lines(self, act);
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);
         crate::projects::after_lines(self);

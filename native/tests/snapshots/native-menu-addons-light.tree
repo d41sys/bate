@@ -156,7 +156,7 @@ generic @0,0,900,720
            image @304,175,12,12 deco
            generic @320,172,235.18,18
             text @320,172,166.48,18 t="On for 2 of 3 bots that have it"
-            text @486.48,172,68.7,18 t=", 1 to look at"
+            alert @486.48,172,68.7,18 t=", 1 to look at"
         generic #connector-tracker @288,202,580,80
          generic @304,210,548,34
           generic @304,210,506,34
@@ -173,7 +173,7 @@ generic @0,0,900,720
            image @304,259,12,12 deco
            generic @320,256,234.9,18
             text @320,256,166.2,18 t="On for 2 of 2 bots that have it"
-            text @486.2,256,68.7,18 t=", 1 to look at"
+            alert @486.2,256,68.7,18 t=", 1 to look at"
        generic @288,282,580,24
        generic @288,306,580,26
         heading @288,310,452.1,18 t="Catalog"
@@ -184,14 +184,14 @@ generic @0,0,900,720
        text @288,340,580,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
        generic @288,358,580,8
   generic @892,8,8,704
- menu #page-menu-list @280,53,160,109 lb="Pages of Add-ons" ovl side="bottom"
-  generic @280,53,160,109
-   menuitem #page-menu-list:0 @285,58,150,33 lb="Connectors" ck foc tab
-    image @297,66.5,16,16 deco
-    text @321,66,102,17 t="Connectors"
-   menuitem #page-menu-list:1 @285,91,150,33 lb="Skills" ck=false tab
-    generic @297,99.5,16,16
-    text @321,99,102,17 t="Skills"
-   menuitem #page-menu-list:2 @285,124,150,33 lb="Workplaces" ck=false tab
-    generic @297,132.5,16,16
-    text @321,132,102,17 t="Workplaces"
+ menu #page-menu-list @280,53,160,106 lb="Pages of Add-ons" ovl side="bottom"
+  generic @280,53,160,106
+   menuitem #page-menu-list:0 @285,58,150,32 lb="Connectors" ck foc tab
+    image @297,66,16,16 deco
+    text @321,66,102,16 t="Connectors"
+   menuitem #page-menu-list:1 @285,90,150,32 lb="Skills" ck=false tab
+    generic @297,98,16,16
+    text @321,98,102,16 t="Skills"
+   menuitem #page-menu-list:2 @285,122,150,32 lb="Workplaces" ck=false tab
+    generic @297,130,16,16
+    text @321,130,102,16 t="Workplaces"

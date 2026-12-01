@@ -156,7 +156,7 @@ generic @0,0,1000,760
            image @304,175,12,12 deco
            generic @320,172,235.18,18
             text @320,172,166.48,18 t="On for 2 of 3 bots that have it"
-            text @486.48,172,68.7,18 t=", 1 to look at"
+            alert @486.48,172,68.7,18 t=", 1 to look at"
         generic #connector-tracker @288,202,680,80
          generic @304,210,648,34
           generic @304,210,606,34
@@ -173,7 +173,7 @@ generic @0,0,1000,760
            image @304,259,12,12 deco
            generic @320,256,234.9,18
             text @320,256,166.2,18 t="On for 2 of 2 bots that have it"
-            text @486.2,256,68.7,18 t=", 1 to look at"
+            alert @486.2,256,68.7,18 t=", 1 to look at"
        generic @288,282,680,24
        generic @288,306,680,26
         heading @288,310,552.1,18 t="Catalog"
@@ -184,9 +184,9 @@ generic @0,0,1000,760
        text @288,340,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
        generic @288,358,680,8
   generic @992,8,8,744
- menu #connector-docs-menu @832,162,160,76 ovl side="bottom"
-  generic @832,162,160,76
-   menuitem #connector-docs-menu:0 @837,167,150,33 lb="Add to bots…" foc tab
-    text @849,175,126,17 t="Add to bots…"
-   menuitem #connector-docs-menu:1 @837,200,150,33 lb="Remove…" tab
-    text @849,208,126,17 t="Remove…"
+ menu #connector-docs-menu @832,162,160,74 ovl side="bottom"
+  generic @832,162,160,74
+   menuitem #connector-docs-menu:0 @837,167,150,32 lb="Add to bots…" foc tab
+    text @849,175,126,16 t="Add to bots…"
+   menuitem #connector-docs-menu:1 @837,199,150,32 lb="Remove…" tab
+    text @849,207,126,16 t="Remove…"

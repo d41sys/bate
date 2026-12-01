@@ -287,20 +287,20 @@ generic @0,0,900,720
         image @833,657,16,16 deco dis
     generic @264,688,628,24
   generic @892,8,8,704
- menu #page-menu-list @357.44,53,160,175 lb="Pages of Maple" ovl side="bottom"
-  generic @357.44,53,160,175
-   menuitem #page-menu-list:0 @362.44,58,150,33 lb="Chat" ck foc tab
-    image @374.44,66.5,16,16 deco
-    text @398.44,66,102,17 t="Chat"
-   menuitem #page-menu-list:1 @362.44,91,150,33 lb="Routines" ck=false tab
-    generic @374.44,99.5,16,16
-    text @398.44,99,102,17 t="Routines"
-   menuitem #page-menu-list:2 @362.44,124,150,33 lb="Memory" ck=false tab
-    generic @374.44,132.5,16,16
-    text @398.44,132,102,17 t="Memory"
-   menuitem #page-menu-list:3 @362.44,157,150,33 lb="Channels" ck=false tab
-    generic @374.44,165.5,16,16
-    text @398.44,165,102,17 t="Channels"
-   menuitem #page-menu-list:4 @362.44,190,150,33 lb="Settings" ck=false tab
-    generic @374.44,198.5,16,16
-    text @398.44,198,102,17 t="Settings"
+ menu #page-menu-list @357.44,53,160,170 lb="Pages of Maple" ovl side="bottom"
+  generic @357.44,53,160,170
+   menuitem #page-menu-list:0 @362.44,58,150,32 lb="Chat" ck foc tab
+    image @374.44,66,16,16 deco
+    text @398.44,66,102,16 t="Chat"
+   menuitem #page-menu-list:1 @362.44,90,150,32 lb="Routines" ck=false tab
+    generic @374.44,98,16,16
+    text @398.44,98,102,16 t="Routines"
+   menuitem #page-menu-list:2 @362.44,122,150,32 lb="Memory" ck=false tab
+    generic @374.44,130,16,16
+    text @398.44,130,102,16 t="Memory"
+   menuitem #page-menu-list:3 @362.44,154,150,32 lb="Channels" ck=false tab
+    generic @374.44,162,16,16
+    text @398.44,162,102,16 t="Channels"
+   menuitem #page-menu-list:4 @362.44,186,150,32 lb="Settings" ck=false tab
+    generic @374.44,194,16,16
+    text @398.44,194,102,16 t="Settings"

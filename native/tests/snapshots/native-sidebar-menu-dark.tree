@@ -287,7 +287,7 @@ generic @0,0,1180,760
         image @1113,697,16,16 deco dis
     generic @264,728,908,24
   generic @1172,8,8,744
- menu #bot-menu-b2 @222,192,160,43 ovl side="bottom"
-  generic @222,192,160,43
-   menuitem #bot-menu-b2:0 @227,197,150,33 lb="Pause" foc tab
-    text @239,205,126,17 t="Pause"
+ menu #bot-menu-b2 @222,192,160,42 ovl side="bottom"
+  generic @222,192,160,42
+   menuitem #bot-menu-b2:0 @227,197,150,32 lb="Pause" foc tab
+    text @239,205,126,16 t="Pause"

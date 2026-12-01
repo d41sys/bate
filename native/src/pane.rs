@@ -5,8 +5,8 @@
 //! A file is read off the bot's folder (or its project's) by the window itself, by the rules the
 //! web view's `botfile:` address has (`window/src/files.rs`): a bot's name made of letters and
 //! digits, no part of the path starting with a dot, and never out of the folder. What it shows
-//! is the file's text; a file that is a page, a picture or a document cannot be drawn here and
-//! says so.
+//! is the file's text (a page, as `html` or `svg`, is its source, as text); a PNG or a JPEG is
+//! drawn, whole, in the middle of the pane; a document cannot be drawn here and says so.
 //!
 //! The window tells the service which project's surfaces it shows and which surface it has open
 //! (`watch_surfaces`), so that it hears of their changes and of no others.
@@ -57,6 +57,8 @@ pub enum Shown {
 /// A file as the pane has it.
 enum Content {
     Text(Rc<Vec<String>>),
+    /// A picture, drawn from its file (decoded off the window's thread).
+    Image(PathBuf),
     Note(String),
 }
 
@@ -166,6 +168,15 @@ fn is_text(file: &Path) -> bool {
     )
 }
 
+/// Whether a file is a picture the window draws.
+fn is_picture(file: &Path) -> bool {
+    let ext = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg")
+}
+
 fn read_file(home: &Path, bot: &str, path: &str) -> Content {
     let Some(file) = locate(home, bot, path) else {
         return Content::Note("That file is not here.".to_owned());
@@ -177,6 +188,9 @@ fn read_file(home: &Path, bot: &str, path: &str) -> Content {
         Ok(m) if m.is_file() && m.len() <= MAX_BYTES => {}
         Ok(m) if m.is_file() => return Content::Note(format!("{name} is too large to show.")),
         _ => return Content::Note("That file is not here.".to_owned()),
+    }
+    if is_picture(&file) {
+        return Content::Image(file);
     }
     if !is_text(&file) {
         return Content::Note(format!("{name} cannot be shown in this window."));
@@ -510,6 +524,19 @@ fn file(app: &App, _cx: &Cx, k: &Tokens) -> V {
                 ),
             )
         }
+        Some(Content::Image(path)) => page.child(
+            weft::image::<App>(&weft::Picture::from_file(path))
+                .key("file-image")
+                .label(
+                    path.file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                )
+                .fit(weft::ImageFit::Contain)
+                .grow(1.0)
+                .w_full()
+                .h(0.0)
+                .pad(SPACE_3),
+        ),
         Some(Content::Note(said)) => page
             .align(Align::Center)
             .pad_xy(SPACE_3, SPACE_5)

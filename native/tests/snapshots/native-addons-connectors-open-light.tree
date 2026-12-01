@@ -156,7 +156,7 @@ generic @0,0,1000,760
            image @304,175,12,12 deco
            generic @320,172,235.18,18
             text @320,172,166.48,18 t="On for 2 of 3 bots that have it"
-            text @486.48,172,68.7,18 t=", 1 to look at"
+            alert @486.48,172,68.7,18 t=", 1 to look at"
           generic @304,190,648,424
            generic @304,198,648,332
             switch #connector-docs-b1-on @304,202,72.8,18 lb="Maple" ck tab
@@ -220,7 +220,7 @@ generic @0,0,1000,760
              generic @304,543,28,16
               generic @318,545,12,12
              text @340,542,27.02,18 t="Quill"
-            text @379.02,542,118.26,18 t="On, but not signed in"
+            alert @379.02,542,118.26,18 t="On, but not signed in"
             button #connector-docs-b2-signin @509.28,538,55.23,26 lb="Sign in" tab
              text @517.28,543,39.23,16 t="Sign in"
            generic @304,572,648,34
@@ -247,7 +247,7 @@ generic @0,0,1000,760
            image @304,683,12,12 deco
            generic @320,680,234.9,18
             text @320,680,166.2,18 t="On for 2 of 2 bots that have it"
-            text @486.2,680,68.7,18 t=", 1 to look at"
+            alert @486.2,680,68.7,18 t=", 1 to look at"
        generic @288,706,680,24
        generic @288,730,680,26
         heading @288,734,552.1,18 t="Catalog"

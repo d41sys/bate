@@ -1502,19 +1502,24 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
     if !d.connector.is_empty() && !names.contains(&d.connector) {
         names.push(d.connector.clone());
     }
-    let options: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), n.as_str())).collect();
+    // `<option value="" disabled>Choose…</option>` heads the list, and is what shows until one is
+    // chosen.
+    let options: Vec<(&str, &str)> = std::iter::once(("", "Choose…"))
+        .chain(names.iter().map(|n| (n.as_str(), n.as_str())))
+        .collect();
     flow.push(
         SPACE_3,
         SPACE_3,
         labelled(
             k,
             "Connector",
-            forms::select(
+            forms::select_with_off(
                 app,
                 cx,
                 &field_key("connector"),
                 "Choose…",
                 &options,
+                &[""],
                 &d.connector,
                 |app, v| {
                     let v = v.to_owned();
@@ -1533,9 +1538,12 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
     );
     match &tools {
         Some(tools) => {
-            let options: Vec<(&str, &str)> = tools
-                .iter()
-                .map(|(own, label)| (own.as_str(), label.as_str()))
+            let options: Vec<(&str, &str)> = std::iter::once(("", "Choose…"))
+                .chain(
+                    tools
+                        .iter()
+                        .map(|(own, label)| (own.as_str(), label.as_str())),
+                )
                 .collect();
             flow.push(
                 SPACE_3,
@@ -1543,12 +1551,13 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
                 labelled(
                     k,
                     "Tool",
-                    forms::select(
+                    forms::select_with_off(
                         app,
                         cx,
                         &field_key("tool-pick"),
                         "Choose…",
                         &options,
+                        &[""],
                         tool,
                         |app, v| app.forms.set(&field_key("tool"), v),
                     ),

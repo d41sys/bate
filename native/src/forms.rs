@@ -203,7 +203,7 @@ pub fn note(k: &Tokens, s: &str) -> V {
 
 /// `.error`: why something did not go, in the colour of danger.
 pub fn error(k: &Tokens, s: &str) -> V {
-    words(s, SIZE_UI, LEADING, k.danger).role(Role::Text)
+    words(s, SIZE_UI, LEADING, k.danger).role(Role::Alert)
 }
 
 /// `.saved`: "✓ Saved", by the control that was saved; nothing before.
@@ -377,7 +377,24 @@ pub fn select(
     current: &str,
     pick: impl Fn(&mut App, &str) + 'static,
 ) -> V {
-    dropdown(app, ui, key, label, options, current, pick, true)
+    dropdown(app, ui, key, label, options, &[], current, pick, true)
+}
+
+/// [`select`] where the options whose values are in `off` are listed and cannot be chosen
+/// (`<option disabled>`): they are dimmed, take no focus (the arrows go past them) and do nothing
+/// when pressed.
+#[allow(clippy::too_many_arguments)]
+pub fn select_with_off(
+    app: &App,
+    ui: &Cx,
+    key: &str,
+    label: &str,
+    options: &[(&str, &str)],
+    off: &[&str],
+    current: &str,
+    pick: impl Fn(&mut App, &str) + 'static,
+) -> V {
+    dropdown(app, ui, key, label, options, off, current, pick, true)
 }
 
 /// What a select shares between its trigger and its list: opening or closing it, and choosing.
@@ -399,7 +416,22 @@ pub fn row_select(
     current: &str,
     pick: impl Fn(&mut App, &str) + 'static,
 ) -> V {
-    dropdown(app, ui, key, label, options, current, pick, false)
+    dropdown(app, ui, key, label, options, &[], current, pick, false)
+}
+
+/// [`row_select`] with options that cannot be chosen, as [`select_with_off`].
+#[allow(clippy::too_many_arguments)]
+pub fn row_select_with_off(
+    app: &App,
+    ui: &Cx,
+    key: &str,
+    label: &str,
+    options: &[(&str, &str)],
+    off: &[&str],
+    current: &str,
+    pick: impl Fn(&mut App, &str) + 'static,
+) -> V {
+    dropdown(app, ui, key, label, options, off, current, pick, false)
 }
 
 /// The select both are made of: `field` is the one in the text field's fill, the words from the
@@ -411,6 +443,7 @@ fn dropdown(
     key: &str,
     label: &str,
     options: &[(&str, &str)],
+    off: &[&str],
     current: &str,
     pick: impl Fn(&mut App, &str) + 'static,
     field: bool,
@@ -479,7 +512,7 @@ fn dropdown(
             .arrow_nav(weft::Nav::Vertical)
             .match_anchor_width()
             .on_dismiss(move |app: &mut App| dismiss(app, false));
-        if let Some(at) = chosen {
+        if let Some(at) = chosen.filter(|&at| !off.contains(&options[at].0)) {
             list = list.initial_focus(format!("{list_key}:{at}"));
         }
         let pick: Picks = Rc::new(pick);
@@ -488,8 +521,15 @@ fn dropdown(
             .enumerate()
             .map(|(at, &(value, name))| {
                 let option_key = format!("{list_key}:{at}");
-                let on = ui.is_focused(&option_key);
-                let ink = if on { k.on_ink } else { k.fg };
+                let cannot = off.contains(&value);
+                let on = !cannot && ui.is_focused(&option_key);
+                let ink = if on {
+                    k.on_ink
+                } else if cannot {
+                    k.fg_muted
+                } else {
+                    k.fg
+                };
                 let mark = if chosen == Some(at) {
                     weft::icon(weft::Builtin::Check)
                         .size(CHECK_SLOT - 2.0)
@@ -506,6 +546,7 @@ fn dropdown(
                     .role(Role::Option)
                     .label(name)
                     .selected(chosen == Some(at))
+                    .disabled(cannot)
                     .focusable()
                     .focus_ring(weft::Color::TRANSPARENT)
                     .align(Align::Center)

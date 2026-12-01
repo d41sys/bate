@@ -162,7 +162,7 @@ generic @0,0,900,720
          image @845,209,16,16 deco dis
     generic @264,232,628,34
      generic @288,232,580,34
-      generic @288,240,580,18
+      status @288,240,580,18 lb="Working…"
        generic @288,246.5,23,5
         generic #working-dot-0 @288.46,246.96,4.08,4.08
         generic #working-dot-1 @297.46,246.96,4.08,4.08

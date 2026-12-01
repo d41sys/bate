@@ -253,7 +253,7 @@ generic @0,0,900,720
               generic @292,192.5,5,5
             generic @309,186,506.83,18
              text @309,186,506.83,18 t="notes/plums.md"
-          text #undone-19 @823.83,184,44.17,16 t="Undone"
+          status #undone-19 @823.83,184,44.17,16 t="Undone"
         generic @288,208,580,26
          text @288,212,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,208,90.05,26 lb="See changes" tab
@@ -312,7 +312,7 @@ generic @0,0,900,720
             generic @309,486,297.96,18
              text @309,486,297.96,18 t="notes/index.md"
           generic @614.96,484,253.04,26
-           text #undo-changed-26 @614.96,489,151.59,16 t="No longer as the bot left it."
+           alert #undo-changed-26 @614.96,489,151.59,16 t="No longer as the bot left it."
            button #undo-anyway-26 @774.54,484,93.46,26 lb="Undo anyway" tab
             text @782.54,489,77.46,16 t="Undo anyway"
         generic @288,512,580,26
