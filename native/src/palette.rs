@@ -20,8 +20,10 @@ use crate::tokens::*;
 use crate::view::avatar;
 use serde_json::json;
 use std::path::PathBuf;
+use std::time::Duration;
 use weft::{
-    Act, Align, Cursor, Cx, El, Placement, Role, Window, col, el, overlay, row, text, text_field,
+    Act, Align, Cursor, Cx, El, Placement, Role, Shadow, Window, col, el, overlay, row, text,
+    text_field,
 };
 
 type V = El<App>;
@@ -56,11 +58,21 @@ pub fn option_key(i: usize) -> String {
     format!("palette-{i}")
 }
 
+/// How long typing pauses before the conversations are searched for what was typed (`Palette.tsx`:
+/// 200 ms), so that a word typed quickly is one search, not one for each letter.
+pub const TYPING_PAUSE: Duration = Duration::from_millis(200);
+
 /// What the window keeps for the palette, the menu of a bot's row and the windows it opened.
 #[derive(Default)]
 pub struct Page {
     pub open: bool,
     pub query: String,
+    /// How long typing must pause before the search is asked for; none is [`TYPING_PAUSE`].
+    pause: Option<Duration>,
+    /// Counts what was typed: a pause that ends for an older count asks for nothing.
+    round: u64,
+    /// The words were typed and the pause has not ended: nothing is asked of the service yet.
+    waiting: bool,
     /// The line chosen, as the arrows left it (the last line when it is past them).
     pub at: usize,
     hits: Vec<Hit>,
@@ -79,6 +91,27 @@ pub struct Page {
 }
 
 impl Page {
+    /// How long typing must pause before the conversations are searched.
+    pub fn pause(&self) -> Duration {
+        self.pause.unwrap_or(TYPING_PAUSE)
+    }
+
+    /// A pause of `pause` instead of [`TYPING_PAUSE`]: a test that is to end the pause itself
+    /// ([`pause_over`]) makes it long.
+    pub fn set_pause(&mut self, pause: Duration) {
+        self.pause = Some(pause);
+    }
+
+    /// What was typed last: the number a pause ends for ([`pause_over`]).
+    pub fn round(&self) -> u64 {
+        self.round
+    }
+
+    /// Words were typed, and the pause before they are searched for has not ended.
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
     /// The lines picked last are kept in `file`, and read from it now.
     pub fn keep_in(&mut self, file: PathBuf) {
         self.store = Some(file);
@@ -137,6 +170,8 @@ pub fn open(app: &mut App) {
     p.at = 0;
     p.hits.clear();
     p.searching = false;
+    p.waiting = false;
+    p.round += 1;
     p.failed = None;
 }
 
@@ -144,26 +179,59 @@ pub fn open(app: &mut App) {
 pub fn close(app: &mut App) {
     app.palette.open = false;
     app.palette.searching = false;
+    app.palette.waiting = false;
+    app.palette.round += 1;
     app.state.unwatch(SEARCH);
 }
 
-/// What is typed in the box changed: the first line is chosen again, and the conversations are
-/// searched for the words (a reply to an older search is dropped: the newest wins).
+/// What is typed in the box changed: the first line is chosen again, and, once typing pauses
+/// ([`TYPING_PAUSE`]), the conversations are searched for the words (a reply to an older search is
+/// dropped: the newest wins). The line that says they are searched shows at once.
 pub fn typed(app: &mut App, words: &str) {
     app.palette.query = words.to_owned();
     app.palette.at = 0;
     app.palette.failed = None;
+    app.palette.round += 1;
     app.state.unwatch(SEARCH);
     match nav::search_words(words) {
         None => {
             app.palette.hits.clear();
             app.palette.searching = false;
+            app.palette.waiting = false;
         }
-        Some(found) => {
-            let found = found.to_owned();
+        Some(_) => {
             app.palette.searching = true;
-            app.read_now(SEARCH, "search", json!({"text": found, "limit": LIMIT}));
+            app.palette.waiting = true;
+            wait_for_pause(app);
         }
+    }
+}
+
+/// The pause is awaited on a thread that wakes the window through its proxy when it ends; a window
+/// with none (no event loop) asks at once.
+fn wait_for_pause(app: &mut App) {
+    let round = app.palette.round;
+    let Some(proxy) = app.proxy().cloned() else {
+        pause_over(app, round);
+        return;
+    };
+    let pause = app.palette.pause();
+    std::thread::spawn(move || {
+        std::thread::sleep(pause);
+        proxy.send(move |app: &mut App, _| pause_over(app, round));
+    });
+}
+
+/// Typing paused for `round` (what [`Page::round`] was when the pause began): the conversations are
+/// searched for the words, unless more was typed since, or the palette went.
+pub fn pause_over(app: &mut App, round: u64) {
+    if !app.palette.open || app.palette.round != round || !app.palette.waiting {
+        return;
+    }
+    app.palette.waiting = false;
+    if let Some(found) = nav::search_words(&app.palette.query) {
+        let found = found.to_owned();
+        app.read_now(SEARCH, "search", json!({"text": found, "limit": LIMIT}));
     }
 }
 
@@ -387,7 +455,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         panel = panel.child(
             words(format!("Search failed: {why}"), SIZE_UI, LEADING, k.danger)
                 .key(FAILED)
-                .role(Role::Text)
+                .role(Role::Alert)
                 .pad_xy(SPACE_4, SPACE_2)
                 .shrink(0.0),
         );
@@ -423,7 +491,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         panel = panel.child(
             words("Searching conversations…", SIZE_UI, LEADING, k.fg_muted)
                 .key(SEARCHING)
-                .role(Role::Text)
+                .role(Role::Status)
                 .pad_xy(SPACE_4, SPACE_2)
                 .shrink(0.0),
         );
@@ -476,18 +544,13 @@ fn search_box(app: &App, cx: &Cx, k: &Tokens, shown: usize) -> V {
         .pad_xy(SPACE_5, SPACE_4)
         .font_size(SIZE_TITLE)
         .line_height(LEADING)
-        .color(k.fg);
-    let mut wrap = col().shrink(0.0).child(field);
+        .color(k.fg)
+        // `outline: none`: the box's own mark is the line under it.
+        .focus_ring(weft::Color::TRANSPARENT);
+    let mut wrap = col().key("palette-box").shrink(0.0).child(field);
     if cx.is_focused(INPUT) {
-        wrap = wrap.child(
-            el().key("palette-focus")
-                .absolute()
-                .left(0.0)
-                .right(0.0)
-                .bottom(0.0)
-                .h(2.0)
-                .fill(k.accent),
-        );
+        // `inset 0 -2px 0 accent`: the hole moves up by the line's width.
+        wrap = wrap.shadow(Shadow::inset(0.0, -2.0, 0.0, 0.0, k.accent));
     }
     wrap
 }

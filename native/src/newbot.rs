@@ -22,8 +22,8 @@ use crate::view::avatar;
 use serde_json::json;
 use std::path::Path;
 use weft::{
-    Align, ColorExt, Cx, El, Justify, OpenOptions, Placement, Role, Track, col, el, overlay, row,
-    text, wrap_row,
+    Align, ColorExt, Cx, El, Justify, OpenOptions, Placement, Role, Shadow, Track, col, el,
+    overlay, row, text, wrap_row,
 };
 
 type V = El<App>;
@@ -196,7 +196,7 @@ fn card(app: &App, k: &Tokens, name: &str, purpose: &str, icon: &str) -> V {
                 .child(words(purpose, SIZE_SMALL, LEADING, k.fg_muted)),
         );
     if on {
-        b = b.border(SPACE_0, k.ink);
+        b = b.shadow(Shadow::inset(0.0, 0.0, 0.0, SPACE_0, k.ink));
     }
     b
 }
@@ -247,7 +247,7 @@ fn picker(app: &App, k: &Tokens) -> V {
             .hover_fill(if on { k.bg_current } else { k.fill_hover() })
             .tip(label);
         if on {
-            cell = cell.border(SPACE_0, k.ink);
+            cell = cell.shadow(Shadow::inset(0.0, 0.0, 0.0, SPACE_0, k.ink));
         }
         let picked = choice.to_owned();
         cell = cell.on_press(move |app: &mut App| app.forms.set(ICON_KEY, &picked));

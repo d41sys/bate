@@ -192,6 +192,14 @@ pub fn home(service: &Fixture) -> PathBuf {
 }
 
 /// Maple's folder has a note to open from a link and a file that cannot be shown as text.
+/// A picture of 8 by 4 pixels, all one colour: the bot's `chart.png`.
+const CHART: [u8; 75] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 4, 8, 6, 0,
+    0, 0, 179, 205, 126, 240, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 56, 97, 163, 241, 31, 31,
+    102, 160, 189, 2, 0, 219, 51, 69, 97, 90, 224, 183, 232, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+    96, 130,
+];
+
 fn write_files(home: &Path) {
     let own = home.join("bots").join("b1");
     let made = std::fs::create_dir_all(own.join("notes"))
@@ -201,7 +209,8 @@ fn write_files(home: &Path) {
                 "# Pears\n\nPick in late September.\nThe old tree by the gate needs more care.\n",
             )
         })
-        .and_then(|()| std::fs::write(own.join("chart.png"), [0u8, 1, 2]));
+        .and_then(|()| std::fs::write(own.join("chart.png"), CHART))
+        .and_then(|()| std::fs::write(own.join("report.pdf"), [0u8, 1, 2]));
     made.expect("the made-up folder of a bot is written");
 }
 

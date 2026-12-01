@@ -339,7 +339,7 @@ generic @0,0,1280,760
       image @1237,23,16,16 deco
     generic #changes @804,54,456,686
      generic @804,54,456,44
-      text #changes-status @804,58,392.42,36 t="From Git: what is not committed yet in the bot's folder. Files that Git ignores are not shown."
+      status #changes-status @804,58,392.42,36 t="From Git: what is not committed yet in the bot's folder. Files that Git ignores are not shown."
       button #changes-reload @1204.42,58,55.58,26 lb="Reload" tab
        text @1212.42,63,39.58,16 t="Reload"
      generic #changes-files @804,98,456,486 sc=0,0,0,116
@@ -405,7 +405,6 @@ generic @0,0,1280,760
        generic #l:notes/pears.md:4 @804,354,456,32 i=14
         button #line-notes/pears.md-4 @804,354,37.09,32 lb="Comment on line 3" tab
          text @825.67,354,7.42,32 t="3"
-         generic @804,354,3,32
         text @841.09,354,418.91,32 t="+Pick in late September, when the skin turns from green to yellow."
        generic #l:notes/pears.md:5 @804,386,456,16 i=15
         button #line-notes/pears.md-5 @804,386,37.09,16 lb="Comment on line 4" tab

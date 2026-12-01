@@ -339,7 +339,7 @@ generic @0,0,1280,760
       image @1237,23,16,16 deco
     generic #changes @804,54,456,686
      generic @804,54,456,44
-      text #changes-status @804,58,392.42,36 t="From Git: what is not committed yet in the bot's folder. Files that Git ignores are not shown."
+      status #changes-status @804,58,392.42,36 t="From Git: what is not committed yet in the bot's folder. Files that Git ignores are not shown."
       button #changes-reload @1204.42,58,55.58,26 lb="Reload" tab
        text @1212.42,63,39.58,16 t="Reload"
      generic #changes-files @804,98,456,642 sc=0,0,0,0 end

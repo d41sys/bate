@@ -23,8 +23,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use weft::{
-    Act, Align, ColorExt, Cursor, Cx, DragPhase, Edges, El, Placement, Rect, Role, Side, col, el,
-    list, row, text_area, wrap_row,
+    Act, Align, ColorExt, Cursor, Cx, DragPhase, Edges, El, Placement, Rect, Role, Shadow, Side,
+    col, el, list, row, text_area, wrap_row,
 };
 
 type V = El<App>;
@@ -603,7 +603,7 @@ fn note(k: &Tokens, s: &str) -> V {
 
 fn error(k: &Tokens, s: &str) -> V {
     words(s, SIZE_UI, LEADING, k.danger)
-        .role(Role::Text)
+        .role(Role::Alert)
         .pad_xy(0.0, SPACE_2)
 }
 
@@ -652,7 +652,7 @@ fn changes(app: &App, k: &Tokens) -> V {
         .child(
             words(status, SIZE_UI, LEADING, k.fg_muted)
                 .key("changes-status")
-                .role(Role::Text)
+                .role(Role::Status)
                 .w(0.0)
                 .grow(1.0),
         )
@@ -709,7 +709,7 @@ fn changes(app: &App, k: &Tokens) -> V {
         out = out.child(
             note(k, "Sent to the bot.")
                 .key("changes-sent")
-                .role(Role::Text),
+                .role(Role::Status),
         );
     }
     if !page.comments().is_empty() {
@@ -916,7 +916,7 @@ fn slot(app: &App, cx: &Cx, i: usize) -> V {
             in_place_of_diff(words("Loading…", SIZE_UI, LEADING, k.fg_muted), last)
         }
         Slot::Body(Body::Error(why), last) => in_place_of_diff(
-            words(&why, SIZE_UI, LEADING, k.danger).role(Role::Text),
+            words(&why, SIZE_UI, LEADING, k.danger).role(Role::Alert),
             last,
         ),
         Slot::Body(Body::Note(text), last) => {
@@ -1120,14 +1120,8 @@ fn line(app: &App, k: &Tokens, path: &str, rows: &Rc<Vec<Row>>, n: usize) -> V {
             k.fg_muted,
         ));
     if marked {
-        cell = cell.child(
-            el().absolute()
-                .left(0.0)
-                .top(0.0)
-                .bottom(0.0)
-                .w(3.0)
-                .fill(k.warn),
-        );
+        // `inset 3px 0 0 warn`.
+        cell = cell.shadow(Shadow::inset(3.0, 0.0, 0.0, 0.0, k.warn));
     }
     let owned = path.to_owned();
     let mut tr = row()
@@ -1521,7 +1515,7 @@ pub fn undo(app: &App, call: &Call, k: &Tokens) -> Option<V> {
         return Some(
             words("Undone", SIZE_SMALL, LEADING_SMALL, k.fg_muted)
                 .key(format!("undone-{id}"))
-                .role(Role::Text),
+                .role(Role::Status),
         );
     }
     let key = format!("undo:{change}");
@@ -1539,13 +1533,13 @@ pub fn undo(app: &App, call: &Call, k: &Tokens) -> Option<V> {
                 k.danger,
             )
             .key(format!("undo-changed-{id}"))
-            .role(Role::Text),
+            .role(Role::Alert),
         );
     } else if let Some(failure) = failure {
         line = line.child(
             words(&failure.message, SIZE_SMALL, LEADING_SMALL, k.danger)
                 .key(format!("undo-error-{id}"))
-                .role(Role::Text),
+                .role(Role::Alert),
         );
     }
     let owned = change.to_owned();

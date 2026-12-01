@@ -207,7 +207,9 @@ impl Row<'_> {
             }
         });
         let error = self.error.map(|message| {
-            words(&message, SIZE_SMALL, LEADING_SMALL, k.danger).pad_edges(edges_below(SPACE_1))
+            words(&message, SIZE_SMALL, LEADING_SMALL, k.danger)
+                .role(Role::Alert)
+                .pad_edges(edges_below(SPACE_1))
         });
         let mut body = match self.place {
             Place::End => {

@@ -626,17 +626,21 @@ fn the_line_picked_is_the_colour_of_a_chosen_row_and_the_line_with_a_comment_has
     type_into(&mut w, "changes:compose:notes/pears.md", "Why?");
     press(&mut w, "comment-add-notes/pears.md");
     let marked = by_key(&mut w.rt, "line-notes/pears.md-4");
-    let bar = px(words(&rule(".diff .marked > .no", "box-shadow"))
-        .get(1)
-        .expect("the bar's width"));
-    let bars: Vec<Bounds> = fills_in(&mut w, marked)
+    // `inset 3px 0 0 var(--warn)`: an inset shadow of the number's cell, not a bar laid over it.
+    let declaration = rule(".diff .marked > .no", "box-shadow");
+    let bar = px(words(&declaration).get(1).expect("the bar's width"));
+    let bars: Vec<Inset> = insets_in(&mut w.rt, marked)
         .into_iter()
-        .filter(|(b, c)| (b.w - bar).abs() < 0.01 && (b.x - marked.x).abs() < 0.01 && *c == k.warn)
-        .map(|(b, _)| b)
+        .filter(|i| i.color == k.warn)
         .collect();
+    assert_eq!(bars.len(), 1, "{bars:?}");
+    assert_eq!(
+        (bars[0].dx, bars[0].dy, bars[0].blur, bars[0].spread),
+        (bar, 0.0, 0.0, 0.0)
+    );
     assert!(
-        !bars.is_empty(),
-        "a marked line has a {bar}px bar of --warn at the start of its number"
+        (bars[0].rect.x - marked.x).abs() < 0.01,
+        "at the start of its number"
     );
 }
 

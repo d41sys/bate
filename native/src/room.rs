@@ -17,7 +17,8 @@ use crate::view::{MARKDOWN, avatar, column, column_in, round};
 use serde_json::json;
 use std::cell::RefCell;
 use weft::{
-    Act, Align, Cx, El, KeyEvent, Role, col, el, rich, row, span, text, text_area, wrap_row,
+    Act, Align, Cross, Cx, El, KeyEvent, Placement, Role, Side, col, el, overlay, rich, row, span,
+    text, text_area, wrap_row,
 };
 
 type V = El<App>;
@@ -326,7 +327,7 @@ fn working(k: &Tokens, bot: &Bot) -> V {
     let id = bot.id.clone();
     row()
         .key(format!("room-working-{}", bot.id))
-        .role(Role::Group)
+        .role(Role::Status)
         .gap(SPACE_2)
         .align(Align::Center)
         .pad_xy(SPACE_4, SPACE_3)
@@ -411,21 +412,31 @@ fn mentions(app: &App, k: &Tokens, start: usize, matches: &[&Bot]) -> V {
             r.hover_fill(k.bg_hover)
         }
     });
-    // A list in the page, over the box, not an overlay: an overlay takes the focus, and the words
-    // go on being typed into the box.
-    col()
+    // An overlay over the box that takes no focus: the words go on being typed into the box, whose
+    // own keys choose a line (the arrows, Enter, Tab and Esc). A press on a line picks it; a press
+    // anywhere else, or Esc, puts the list away.
+    overlay()
         .key("room-mentions")
         .role(Role::ListBox)
         .label("Bots of this project")
-        .absolute()
-        .left(0.0)
-        .bottom(SPACE_2)
-        .w(POPOVER_W)
-        .pad(SPACE_2)
-        .fill(k.bg_raised)
-        .radius(RADIUS_L)
-        .shadows(shadow_2(k.scheme))
-        .children(rows)
+        .no_focus()
+        .anchor(BOX)
+        .placement(
+            Placement::default()
+                .side(Side::Top)
+                .cross(Cross::Start)
+                .gap(SPACE_2),
+        )
+        .on_dismiss(|app: &mut App| app.projects.room.closed = true)
+        .child(
+            col()
+                .w(POPOVER_W)
+                .pad(SPACE_2)
+                .fill(k.bg_raised)
+                .radius(RADIUS_L)
+                .shadows(shadow_2(k.scheme))
+                .children(rows),
+        )
 }
 
 fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot]) -> V {
@@ -490,13 +501,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, project: &Project, members: &[&Bot])
         .child(line);
     let mut place = col();
     if let Some((start, matches)) = mention(app, members) {
-        // Zero high, over the box: the list stands on its top edge.
-        place = place.child(
-            el().h(0.0)
-                .w_full()
-                .shrink(0.0)
-                .child(mentions(app, k, start, &matches)),
-        );
+        place = place.child(mentions(app, k, start, &matches));
     }
     column_in(CHAT_W, place.child(boxed))
 }

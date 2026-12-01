@@ -349,7 +349,7 @@ pub fn note(k: &Tokens, s: &str) -> V {
 
 /// `.error` as a paragraph, for a reader of the screen too.
 pub fn error_line(k: &Tokens, s: &str) -> V {
-    words(s, SIZE_UI, LEADING, k.danger).role(Role::Text)
+    words(s, SIZE_UI, LEADING, k.danger).role(Role::Alert)
 }
 
 /// `.rows`: the tiles of a list, `--space-1` apart.
@@ -504,7 +504,7 @@ pub fn small(k: &Tokens, s: &str) -> V {
 
 /// `.what > small` that is an error.
 pub fn small_error(k: &Tokens, s: &str) -> V {
-    words(s, SIZE_SMALL, LEADING_SMALL, k.danger).role(Role::Text)
+    words(s, SIZE_SMALL, LEADING_SMALL, k.danger).role(Role::Alert)
 }
 
 /// `<small><code>…</code></small>`: an address or a program in the mono font on the tile's fill.
@@ -569,7 +569,7 @@ pub fn inline(k: &Tokens, s: &str) -> V {
 
 /// `<small class="error">` outside `.what`.
 pub fn inline_error(k: &Tokens, s: &str) -> V {
-    words(s, SIZE_SMALL, LEADING, k.danger).role(Role::Text)
+    words(s, SIZE_SMALL, LEADING, k.danger).role(Role::Alert)
 }
 
 /// `.rows li > details .rows li`: a line of what is inside a tile, with no fill of its own, at

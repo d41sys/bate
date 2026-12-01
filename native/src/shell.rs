@@ -12,7 +12,7 @@ use crate::resource::Resource;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, El, Role, row, text};
+use weft::{Act, Align, El, Role, row, text};
 
 type V = El<App>;
 
@@ -108,6 +108,9 @@ pub struct Shell {
     pub active: bool,
     /// Why Dictation did not start, said over the box until it is asked for again.
     pub dictation_error: Option<String>,
+    /// What starting the service with the app said that the person must read (macOS wants an
+    /// approval, or it could not start), shown while the service is not there.
+    pub service_note: Option<String>,
 }
 
 impl Default for Shell {
@@ -120,6 +123,7 @@ impl Default for Shell {
             first_run: first_run::Page::default(),
             active: false,
             dictation_error: None,
+            service_note: None,
         }
     }
 }
@@ -146,6 +150,23 @@ pub fn start(app: &mut App) {
     }));
 }
 
+/// The program started from `Bate.app` asks its `appd` to register itself as the app's login item,
+/// as the web-view window does (`service`), and the window shows what that said while the service is
+/// not there. `bundle` is the app to ask: none takes the one this program is in, if it is in one
+/// and has no data folder of its own.
+pub fn launch_service(app: &mut App, bundle: Option<std::path::PathBuf>) {
+    let Some(proxy) = app.proxy().cloned() else {
+        return;
+    };
+    let said = move |note: Option<String>| {
+        proxy.send(move |app: &mut App, _| app.shell.service_note = note);
+    };
+    match bundle {
+        Some(bundle) => crate::service::start_in(bundle, said),
+        None => crate::service::start(said),
+    }
+}
+
 /// The system's own notifications, Dock badge, shortcut and Dictation, and where the person's
 /// things are kept (`home`), for the window that is the program's.
 pub fn install_system(app: &mut App, home: std::path::PathBuf) {
@@ -170,11 +191,11 @@ pub fn observe(app: &mut App, line: &str) {
 }
 
 /// After the lines that came: what the machine side follows.
-pub fn after_lines(app: &mut App) {
+pub fn after_lines(app: &mut App, act: &mut Act) {
     if app.panel.is_some() {
         crate::quick_ask::after_lines(app);
     } else if app.shell.active {
-        notify::after_lines(app);
+        notify::after_lines(app, act);
         crate::quick_ask::after_lines(app);
         first_run::after_lines(app);
     }
@@ -192,7 +213,7 @@ pub fn dictation_error(app: &App, k: &Tokens) -> Option<V> {
     Some(
         words(why, SIZE_UI, LEADING, k.danger)
             .key("dictation-error")
-            .role(Role::Text)
+            .role(Role::Alert)
             .pad_xy(0.0, SPACE_1),
     )
 }
@@ -212,7 +233,7 @@ pub fn keychain_notice(app: &App, k: &Tokens) -> Option<V> {
     Some(
         row()
             .key("keychain-notice")
-            .role(Role::Text)
+            .role(Role::Status)
             .gap(SPACE_2)
             .align(Align::Center)
             .pad_xy(0.0, SPACE_1)

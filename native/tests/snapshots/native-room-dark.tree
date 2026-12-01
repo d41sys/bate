@@ -189,7 +189,7 @@ generic @0,0,1000,760
         generic #room-m4 @288,496,680,28
          text #room-m4/b1 @288,496,680,28 t="The last frost here is usually in April, so prune in the next two weeks."
     generic @264,584,728,58
-     group #room-working-b2 @264,588,728,50
+     status #room-working-b2 @264,588,728,50
       generic @280,603,20,20
        text @285.31,605.5,9.37,15 t="Q"
       text @308,604,102.12,18 t="Quill is working…"

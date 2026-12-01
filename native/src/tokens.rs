@@ -514,6 +514,11 @@ pub fn theme(scheme: Scheme) -> Theme {
     t.text.md = size(SIZE_CHAT, LEADING_CHAT);
     t.text.lg = size(SIZE_CHAT_HEAD, LEADING_CHAT_HEAD);
     t.text.xl = size(SIZE_DISPLAY, LEADING_DISPLAY);
+    // What a menu's rows, a select's button and list, and a tooltip are set in: the page's own
+    // `--size-ui` for the first two and `--size-small` for the tip.
+    t.text.menu = SIZE_UI;
+    t.text.select = SIZE_UI;
+    t.text.tooltip = SIZE_SMALL;
     t.text.weight.medium = 500;
     t.text.weight.semibold = WEIGHT_STRONG;
     t.text.weight.bold = WEIGHT_STRONG;

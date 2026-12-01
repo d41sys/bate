@@ -14,7 +14,7 @@ use crate::state::Project;
 use crate::tokens::*;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use weft::{Align, Cx, El, Role, Track, col, el, row, text, wrap_row};
+use weft::{Align, Cx, El, Role, Shadow, Track, col, el, row, text, wrap_row};
 
 type V = El<App>;
 
@@ -321,16 +321,7 @@ fn choose(app: &mut App, id: &str) {
     }
 }
 
-/// A press on an item: it is chosen; one that is already chosen is opened, where the surface has
-/// a tool for opening (the page's double click).
-fn press(app: &mut App, id: &str) {
-    let chosen = app.projects.pane.view.selected.as_deref() == Some(id);
-    match part(app).and_then(|p| p.open) {
-        Some(tool) if chosen => act(app, &tool, Some(id.to_owned()), None),
-        _ => choose(app, id),
-    }
-}
-
+/// Opens an item, where the surface has a tool for opening: Enter, or a double click.
 fn open_item(app: &mut App, id: &str) {
     if let Some(tool) = part(app).and_then(|p| p.open) {
         act(app, &tool, Some(id.to_owned()), None);
@@ -596,9 +587,9 @@ fn target_of(app: &App, drawn: &Option<String>) -> Option<String> {
 }
 
 /// `[aria-selected]`: a row, node or line that can be chosen is filled when it is chosen, and
-/// has a bar at its start.
+/// has a bar at its start (`inset 3px 0 0 ink`). A press chooses it, a double click opens it.
 fn pickable(k: &Tokens, id: &str, on: bool, key: String, cell: V, first: bool) -> V {
-    let (press_id, key_id) = (id.to_owned(), id.to_owned());
+    let (press_id, key_id, open_id) = (id.to_owned(), id.to_owned(), id.to_owned());
     let mut c = cell
         .fill(if on {
             k.bg_current
@@ -607,7 +598,8 @@ fn pickable(k: &Tokens, id: &str, on: bool, key: String, cell: V, first: bool) -
         })
         .hover_fill(if on { k.bg_current } else { k.bg_hover })
         .cursor(weft::Cursor::Pointer)
-        .on_press(move |app: &mut App| press(app, &press_id));
+        .on_press(move |app: &mut App| choose(app, &press_id))
+        .on_double_click(move |app: &mut App| open_item(app, &open_id));
     if first {
         c = c
             .key(key)
@@ -625,14 +617,7 @@ fn pickable(k: &Tokens, id: &str, on: bool, key: String, cell: V, first: bool) -
                 _ => false,
             });
         if on {
-            c = c.child(
-                el().absolute()
-                    .left(0.0)
-                    .top(0.0)
-                    .bottom(0.0)
-                    .w(3.0)
-                    .fill(k.ink),
-            );
+            c = c.shadow(Shadow::inset(3.0, 0.0, 0.0, 0.0, k.ink));
         }
     }
     c
@@ -641,13 +626,17 @@ fn pickable(k: &Tokens, id: &str, on: bool, key: String, cell: V, first: bool) -
 fn table(app: &App, k: &Tokens, columns: &[String], rows: &[(String, Vec<String>)], p: &Part) -> V {
     let can = p.select.is_some() || p.open.is_some();
     let selected = app.projects.pane.view.selected.as_deref();
-    let mut grid = el().grid(columns.iter().map(|_| Track::Auto));
+    // The head stays at the top of the body's scroller while the rows pass under it.
+    let mut grid = el()
+        .grid(columns.iter().map(|_| Track::Auto))
+        .sticky_rows(1);
     for c in columns {
         grid = grid.child(
             row()
                 .align(Align::Center)
                 .min_h(CONTROL_H)
                 .pad_xy(SPACE_3, 0.0)
+                .fill(k.bg_soft)
                 .child(
                     text(c.clone())
                         .max_lines(1)
@@ -834,7 +823,7 @@ pub fn view(app: &App, k: &Tokens) -> V {
                 words(said, SIZE_UI, LEADING, k.danger)
             }
             .key("surface-result")
-            .role(Role::Text)
+            .role(Role::Status)
             .pad_xy(0.0, SPACE_1),
         );
     }

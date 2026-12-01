@@ -373,21 +373,6 @@ fn five_hundred_lines_from_the_bridge_thread_arrive_in_order_and_are_one_turn() 
 
 // ---- Bate's themes follow the system's appearance ----
 
-/// The colour of the pixel at (`x`, `y`) of the window's picture, or `None` where there is no GPU.
-fn pixel(rt: &mut Runtime<App>, x: usize, y: usize) -> Option<[u8; 3]> {
-    if std::env::var_os("WEFT_NO_GPU").is_some() {
-        return None;
-    }
-    let image = rt.snapshot().expect("a picture");
-    let at = (y * image.width as usize + x) * 4;
-    Some([image.data[at], image.data[at + 1], image.data[at + 2]])
-}
-
-fn rgb(color: weft::Color) -> [u8; 3] {
-    let byte = |c: f32| (c * 255.0).round() as u8;
-    [byte(color.r), byte(color.g), byte(color.b)]
-}
-
 /// Where the text `words` is drawn.
 fn text_rect(rt: &mut Runtime<App>, words: &str) -> Rect {
     fn find(node: &Value, words: &str) -> Option<Rect> {

@@ -266,12 +266,12 @@ generic @0,0,1000,700
    generic #jump-box @264,482,728,0
    generic #asks @264,482,728,88
     generic @264,482,728,34
-     text #keychain-notice @288,482,680,34
+     status #keychain-notice @288,482,680,34
       text @288,490,277.88,18 t="Bate asks macOS again only when you say so."
       button #keychain-ask @573.88,486,72.1,26 lb="Ask again" tab
        text @581.88,491,56.1,16 t="Ask again"
     generic @264,516,728,54
-     group #sign-in-notice @288,516,680,54 lb="Sign in"
+     status #sign-in-notice @288,516,680,54 lb="Sign in"
       text @304,534,238.81,18 t="Maple has no model to answer with yet."
       button #sign-in @550.81,528,65.96,30 lb="Sign in" tab
        text @562.81,534,41.96,18 t="Sign in"

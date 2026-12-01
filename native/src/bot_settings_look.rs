@@ -10,7 +10,7 @@ use crate::state::Bot;
 use crate::tokens::*;
 use crate::view::parse_color;
 use serde_json::{Value, json};
-use weft::{El, Role, el, row, text, wrap_row};
+use weft::{El, Role, Shadow, el, row, text, wrap_row};
 
 type V = El<App>;
 
@@ -191,7 +191,7 @@ fn picker(cx: Ctx<'_>, current: &str, name: &str) -> V {
             .fill(if on { k.bg_current } else { k.fill() })
             .hover_fill(if on { k.bg_current } else { k.fill_hover() });
         if on {
-            cell = cell.border(SPACE_0, k.ink);
+            cell = cell.shadow(Shadow::inset(0.0, 0.0, 0.0, SPACE_0, k.ink));
         }
         let (id, picked) = (cx.bot.id.clone(), choice.to_owned());
         cell = cell.on_press(move |app: &mut App| {

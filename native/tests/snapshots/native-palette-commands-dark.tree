@@ -290,9 +290,8 @@ generic @0,0,1180,760
  generic #palette-scrim @0,0,1180,760 ovl
   generic @590,16,0,91.2
   dialog #palette-panel @230,107.2,720,272 lb="Command palette"
-   generic @230,107.2,720,50
+   generic #palette-box @230,107.2,720,50
     combobox #palette-input @230,107.2,720,50 lb="Search commands, bots and conversations" v="" ph="Find a command, bot or conversation" foc tab sc=0,0,0,0 end
-    generic #palette-focus @230,155.2,720,2
    listbox #palette-list @230,157.2,720,222 lb="Results" sc=0,0,0,0 end
     group @238,161.2,704,210 lb="Commands"
      text @238,161.2,704,30 t="Commands"

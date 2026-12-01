@@ -540,7 +540,9 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         flow.push(SPACE_3, SPACE_3, set.role(Role::Group).label(who.legend));
     }
     if let Some(status) = &c.status {
-        flow.p(addons::note(k, status).role(Role::Text).key("sheet-status"));
+        flow.p(addons::note(k, status)
+            .role(Role::Status)
+            .key("sheet-status"));
     }
     if let Some(why) = &c.blocked {
         flow.p(addons::error_line(k, why).key("sheet-blocked"));

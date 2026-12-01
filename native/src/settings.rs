@@ -337,7 +337,7 @@ pub fn run_problem(app: &App, k: &Tokens, key: &str) -> Option<V> {
 /// `.setting > .error`: a small line under the whole row.
 fn under_row(k: &Tokens, why: &str) -> V {
     words(why, SIZE_SMALL, LEADING, k.danger)
-        .role(Role::Text)
+        .role(Role::Alert)
         .pad_edges(Edges {
             top: 0.0,
             right: 0.0,
@@ -567,7 +567,7 @@ fn keychain_notice(app: &App, k: &Tokens) -> Option<V> {
     let refused = app.state.pages.value::<Keychain>(KEYCHAIN)?.refused;
     refused.then(|| {
         weft::wrap_row()
-            .role(Role::Text)
+            .role(Role::Status)
             .gap(SPACE_2)
             .align(Align::Center)
             .pad_xy(0.0, SPACE_2)

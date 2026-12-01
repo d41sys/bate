@@ -177,7 +177,7 @@ generic @0,0,1000,760
            heading @304,164,417.01,18 t="tide-tables"
            text @304,182,417.01,16 t="0.9.0, Reads the tide tables and says when the harbour is passable."
            text @304,198,417.01,16 t="By Orchard Society (not checked)"
-           text @304,214,417.01,32 t="Its files changed since they were approved, so it is off in every project until you approve it."
+           alert @304,214,417.01,32 t="Its files changed since they were approved, so it is off in every project until you approve it."
           generic @733.01,190,218.99,30
            button #workplace-tide-tables-approve @733.01,192,180.99,26 lb="Approve the files of tide-tables as they are" tab
             text @741.01,197,164.99,16 t="Approve the files as they are"

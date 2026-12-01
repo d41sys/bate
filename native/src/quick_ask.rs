@@ -8,12 +8,12 @@
 //! panel is a window of its own (weft's `Window`) over a second [`App`] with a connection of its
 //! own to the service and a [`Panel`] for what only it knows; the view is [`view`].
 //!
-//! What weft's windows cannot do is not done here: the panel is an ordinary window with a title
-//! bar, it takes Bate forward when it opens, it does not sit over full-screen apps, it is placed
-//! where the system places a window, not on the pointer's screen, and it does not close when
-//! another app is clicked. It takes no selection and no screenshot of its own: the service's
-//! `quick_context` and `quick_shot` do, through Bate Helper, and the window asks for them as the
-//! page does.
+//! The panel is what the web-view window's is (`window/src/quick.rs`): a window with no frame at a
+//! status level, so that it shows over the windows of every app and a full-screen one's; it does
+//! not take Bate forward (the app in front stays the active one, and keeps its window), it opens on
+//! the screen the pointer is on, and it goes away when another window or app is clicked. It takes no
+//! selection and no screenshot of its own: the service's `quick_context` and `quick_shot` do,
+//! through Bate Helper, and the window asks for them as the page does.
 
 use crate::app::{App, Screen};
 use crate::ask;
@@ -33,8 +33,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use weft::{
-    Act, Align, ColorExt, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window, col, el, row,
-    text, text_area,
+    Act, Align, ColorExt, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window, WindowLevel,
+    WindowPlace, col, el, row, text, text_area,
 };
 
 type V = El<App>;
@@ -322,7 +322,15 @@ fn prepare(rt: &mut Runtime<App>) {
     });
 }
 
-/// The panel's window: a connection to the service of its own, and nothing from the last time.
+/// Where the middle of the panel is, as a part of the pointer's screen from its left and top: the
+/// web-view window puts its top a sixth of the screen down, which is about a third for the middle
+/// of a panel this tall (weft places the middle, not the top).
+pub const PLACE: WindowPlace = WindowPlace::PointerScreen { x: 0.5, y: 0.33 };
+
+/// The panel's window: a connection to the service of its own, and nothing from the last time. A
+/// panel with no frame over every other window, which does not bring Bate forward, opens on the
+/// pointer's screen and closes when the person goes elsewhere (it is made again, empty, the next
+/// time: see [`toggle`]).
 fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
     let mut app = of.sibling();
     app.panel = Some(Panel::new(Some(main), of.shell.quick.home.clone()));
@@ -331,7 +339,13 @@ fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
         (WIDTH, HEIGHT),
         app,
         view as fn(&App, &Cx) -> V,
-    );
+    )
+    .level(WindowLevel::Status)
+    .borderless()
+    .resizable(false)
+    .non_activating()
+    .place(PLACE)
+    .close_on_focus_loss();
     prepare(&mut window.runtime());
     Rc::new(window)
 }
@@ -777,7 +791,10 @@ fn ask(app: &mut App) {
 /// question just asked) in front.
 fn open_in_bate(app: &mut App, act: &mut Act, bot: String) {
     if let Some(main) = &panel_of(app).main {
-        main.send(move |app: &mut App, _| app.open(&bot));
+        main.send(move |app: &mut App, act| {
+            app.open(&bot);
+            act.show_main_window();
+        });
     }
     act.close();
 }
@@ -996,7 +1013,7 @@ fn note(k: &Tokens, why: &str) -> V {
 
 fn error_line(k: &Tokens, why: &str) -> V {
     words(why, SIZE_UI, LEADING, k.danger)
-        .role(Role::Text)
+        .role(Role::Alert)
         .shrink(0.0)
 }
 

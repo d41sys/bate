@@ -30,9 +30,15 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 /// What a runtime of the window needs before it runs: Bate's theme for each appearance (the
 /// system's changes, a script's `dark on` and the host's `set_dark` pick from them), the
 /// bridge's lines through the runtime's `Proxy` (which the files and the voice use too), the
-/// answers of the file panels, and the keys of the whole window.
+/// answers of the file panels, the keys of the whole window, and, for the window that is the
+/// program's first, the application around it: its menu bar and status item (`menus`), and that
+/// it runs on with no window, as the web-view window's does, until Quit. Only the first window's
+/// runtime is asked for those.
 pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_themes(tokens::theme(Scheme::Light), tokens::theme(Scheme::Dark));
+    rt.set_menu_bar(crate::menus::bar);
+    rt.set_tray(crate::menus::tray);
+    rt.set_keep_running(true);
     let proxy = rt.proxy();
     rt.state().set_proxy(proxy.clone());
     rt.state().bridge().on_lines(move || {
@@ -72,17 +78,23 @@ fn shortcuts() -> Shortcuts<App> {
         })
         .bind("mod+f", "find", |app, act| {
             if !covered(app) {
+                act.show_main_window();
                 crate::talk::open_find(app, act);
             }
         })
-        .bind("mod+,", "settings", |app, _| {
+        .bind("mod+,", "settings", |app, act| {
             if !covered(app) {
+                act.show_main_window();
                 app.go(Screen::Settings);
             }
         })
-        .bind("mod+k", "palette", |app, _| crate::palette::open(app))
+        .bind("mod+k", "palette", |app, act| {
+            act.show_main_window();
+            crate::palette::open(app)
+        })
         .bind("mod+n", "new-bot", |app, act| {
             if !covered(app) {
+                act.show_main_window();
                 crate::palette::new_bot(app, act);
             }
         })
@@ -183,8 +195,8 @@ pub fn settle(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) {
     }
 }
 
-/// Settled as a picture is: the bots and projects are listed, the open conversation is in and the
-/// service has answered everything it was asked.
+/// Settled as a picture is: the bots and projects are listed, the open conversation is in, the
+/// service has answered everything it was asked and typing in the palette has paused.
 pub fn picture_ready(app: &App) -> bool {
     // Quick Ask's panel has no conversation open until its question is sent.
     if app.panel.is_some() {
@@ -194,6 +206,8 @@ pub fn picture_ready(app: &App) -> bool {
         && !app.state.bots.is_empty()
         && !app.state.projects.is_empty()
         && app.state.idle()
+        // Typed words that have not paused are not yet searched for.
+        && !app.palette.waiting()
 }
 
 /// What the program was asked for, past the flags weft reads.
@@ -342,10 +356,15 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         }
         // The machine side asks for what it needs in the window the person sits at.
         let watch = service.is_none() || asked.shell;
+        let real = service.is_none();
         return weft::run_with("Bate", size, app, view, move |rt| {
             prepare(rt);
             if watch {
                 rt.update(|app, _| crate::shell::start(app));
+            }
+            // The program's own service is started with the app, and what that says is shown.
+            if real {
+                rt.update(|app, _| crate::shell::launch_service(app, None));
             }
         });
     }

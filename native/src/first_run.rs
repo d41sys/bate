@@ -315,7 +315,7 @@ pub fn body(app: &App, k: &Tokens) -> V {
         centre = centre.child(
             col()
                 .key("first-run-error")
-                .role(Role::Text)
+                .role(Role::Alert)
                 .label(why)
                 .pad_xy(SPACE_4, SPACE_3)
                 .radius(RADIUS_M)
@@ -470,7 +470,7 @@ fn card(app: &App, k: &Tokens) -> V {
     if let Some(why) = failed(app) {
         card = card.child(
             words(why, SIZE_UI, LEADING, k.danger)
-                .role(Role::Text)
+                .role(Role::Alert)
                 .text_align(TextAlign::Center),
         );
     }
@@ -509,7 +509,7 @@ pub fn chat_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
     Some(
         row()
             .key("sign-in-notice")
-            .role(Role::Group)
+            .role(Role::Status)
             .label("Sign in")
             .align(Align::Center)
             .gap(SPACE_2)

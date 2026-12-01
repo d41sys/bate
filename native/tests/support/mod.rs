@@ -324,3 +324,68 @@ pub fn choose(w: &mut World, key: &str, words: &str) {
         "the list shuts with the choice"
     );
 }
+
+/// The colour of the pixel at (`x`, `y`) of the window's picture, or `None` where there is no GPU.
+pub fn pixel(rt: &mut Runtime<App>, x: usize, y: usize) -> Option<[u8; 3]> {
+    if std::env::var_os("WEFT_NO_GPU").is_some() {
+        return None;
+    }
+    let image = rt.snapshot().expect("a picture");
+    let at = (y * image.width as usize + x) * 4;
+    Some([image.data[at], image.data[at + 1], image.data[at + 2]])
+}
+
+pub fn rgb(color: weft::Color) -> [u8; 3] {
+    let byte = |c: f32| (c * 255.0).round() as u8;
+    [byte(color.r), byte(color.g), byte(color.b)]
+}
+
+/// An inset shadow of the window's picture: the box that has it, how it is moved, blurred and
+/// spread, and its colour.
+#[derive(Debug, Clone, Copy)]
+pub struct Inset {
+    pub rect: Bounds,
+    pub dx: f32,
+    pub dy: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: weft::Color,
+}
+
+/// The inset shadows drawn for boxes inside `at`.
+pub fn insets_in(rt: &mut Runtime<App>, at: Bounds) -> Vec<Inset> {
+    rt.frame()
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            weft_gfx::Cmd::Shadow {
+                rect,
+                offset,
+                blur,
+                spread,
+                color,
+                inset: true,
+                ..
+            } if rect.x >= at.x - 0.01
+                && rect.y >= at.y - 0.01
+                && rect.x + rect.w <= at.x + at.w + 0.01
+                && rect.y + rect.h <= at.y + at.h + 0.01 =>
+            {
+                Some(Inset {
+                    rect: Bounds {
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
+                    },
+                    dx: offset.x,
+                    dy: offset.y,
+                    blur: *blur,
+                    spread: *spread,
+                    color: *color,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
