@@ -1,0 +1,13 @@
+# Quick Ask after Send: the question as the person's, the answer streamed in, and Open in Bate.
+# Light, then dark. Run it with `--quick --scale 1`.
+size 560 340
+press quick-shot-off
+focus quick-text
+type Which plums keep their shape in the pan?
+press quick-send
+wait
+settle
+snapshot native-quick-answer-light
+dark on
+settle
+snapshot native-quick-answer-dark

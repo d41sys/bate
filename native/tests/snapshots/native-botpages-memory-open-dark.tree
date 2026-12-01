@@ -1,0 +1,250 @@
+generic @0,0,900,760
+ generic #sidebar @0,0,264,760 sc=0,0,0,0 end
+  generic @8,12,248,554
+   button #activity @8,12,248,30 lb="Activity" tab
+    image @16,19,16,16 deco
+    text @40,18,114.6,18 t="Activity"
+    generic @162.6,18,85.4,18
+     text @170.6,18,69.4,18 t="1 needs you"
+   generic @8,54,248,30
+    generic @16,60,47.66,18
+     heading @16,60,47.66,18 t="Projects"
+    button #new-project @226,54,30,30 lb="New project" tab tip="New project"
+     image @233,61,16,16 deco
+   generic @8,96,248,186
+    generic @8,96,248,124
+     button #project-p1 @8,96,248,30 lb="Orchard" tab
+      image @16,103,16,16 deco
+      text @40,102,208,18 t="Orchard"
+     generic @8,126,248,94
+      generic #member-b1 @8,126,248,30
+       generic @8,126,12,30
+       generic #li-b1 @20,126,236,30
+        button #bot-b1 @20,126,236,30 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,131,20,20
+          text @32.63,133.5,10.74,15 t="M"
+         text @56,132,192,18 t="Maple"
+        generic @222,126,30,30
+         button #bot-more-b1 @222,126,30,30 lb="More actions: Maple" tab tip="More actions"
+          image @229,133,16,16 deco
+      generic #member-b2 @8,158,248,30
+       generic @8,158,12,30
+       generic #li-b2 @20,158,236,30
+        button #bot-b2 @20,158,236,30 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,163,20,20
+          text @33.31,165.5,9.37,15 t="Q"
+         text @56,164,111.86,18 t="Quill"
+         text @175.86,165.5,56.14,15 t="Working…"
+         generic #pulse-b2 @240,169,8,8
+        generic @222,158,30,30
+         button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
+          image @229,165,16,16 deco
+      generic #member-b3 @8,190,248,30
+       generic @8,190,12,30
+       generic #li-b3 @20,190,236,30
+        button #bot-b3 @20,190,236,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,195,20,20
+          text @33.92,197.5,8.16,15 t="B"
+         text @56,196,105.96,18 t="Bram"
+         generic @169.96,196,78.04,18
+          text @177.96,196,62.04,18 t="Needs you"
+        generic @222,190,30,30
+         button #bot-more-b3 @222,190,30,30 lb="More actions: Bram" tab tip="More actions"
+          image @229,197,16,16 deco
+    generic @8,222,248,60
+     button #project-p2 @8,222,248,30 lb="Harbor" tab
+      image @16,229,16,16 deco
+      text @40,228,208,18 t="Harbor"
+     generic @8,252,248,30
+      generic #member-b4 @8,252,248,30
+       generic @8,252,12,30
+       generic #li-b4 @20,252,236,30
+        button #bot-b4 @20,252,236,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,257,20,20
+          text @32.63,259.5,10.74,15 t="M"
+         text @56,258,124.74,18 t="Moss"
+         generic @188.74,258,59.26,18
+          text @196.74,258,43.26,18 t="Paused"
+        generic @222,252,30,30
+         button #bot-more-b4 @222,252,30,30 lb="More actions: Moss" tab tip="More actions"
+          image @229,259,16,16 deco
+   generic @8,294,248,30
+    generic @16,300,26.21,18
+     heading @16,300,26.21,18 t="Bots"
+    button #new-bot @226,294,30,30 lb="New bot" tab tip="New bot (⌘N)"
+     image @233,301,16,16 deco
+   generic @8,336,248,62
+    generic #li-b5 @8,336,248,30
+     button #bot-b5 @8,336,248,30 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
+      generic @16,341,20,20
+       text @20.04,343.5,11.93,15 t="W"
+      text @44,342,204,18 t="Wren"
+     generic @222,336,30,30
+      button #bot-more-b5 @222,336,30,30 lb="More actions: Wren" tab tip="More actions"
+       image @229,343,16,16 deco
+    generic #li-b6 @8,368,248,30
+     button #bot-b6 @8,368,248,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
+      generic @16,373,20,20
+       text @22.03,375.5,7.93,15 t="S"
+      text @44,374,204,18 t="Sedge"
+     generic @222,368,30,30
+      button #bot-more-b6 @222,368,30,30 lb="More actions: Sedge" tab tip="More actions"
+       image @229,375,16,16 deco
+   generic @8,410,248,156
+    generic @8,410,248,18
+     generic @16,410,98.58,18
+      heading @16,410,82.86,18 t="Conversations"
+      text @106.86,410,7.72,18 t="4"
+    generic @8,440,248,126
+     button #talk-c-b1-pears @8,440,248,30 lb="Pruning the pear trees" tab
+      text @16,446,162.32,18 t="Pruning the pear trees"
+      text @186.32,446,61.68,18 t="3 days ago"
+     button #talk-c-b1-frost @8,472,248,30 lb="Frost on the apple blossoms" tab
+      text @16,478,167.86,18 t="Frost on the apple blossoms"
+      text @191.86,478,56.14,18 t="Working…"
+     button #talk-c-b1 @8,504,248,30 lb="Notes about the orchard" tab
+      text @16,510,176.36,18 t="Notes about the orchard"
+      text @200.36,510,47.64,18 t="12 h ago"
+     button #talk-c-b1-plums @8,536,248,30 lb="Plum jam, three ways" tab
+      text @16,542,170.39,18 t="Plum jam, three ways"
+      text @194.39,542,53.61,18 t="1 day ago"
+  generic @8,566,248,74
+  generic @8,640,248,108
+   generic @8,640,248,44
+    button #new-conversation @8,640,248,36 lb="New conversation" tab
+     image @64.62,650,16,16 deco
+     text @88.62,649,110.77,18 t="New conversation"
+   generic @8,686,248,62
+    button #addons @8,686,248,30 lb="Add-ons" tab
+     image @16,693,16,16 deco
+     text @40,692,208,18 t="Add-ons"
+    button #settings @8,718,248,30 lb="Settings" tab
+     image @16,725,16,16 deco
+     text @40,724,208,18 t="Settings"
+ generic @264,0,636,760
+  generic #sheet @264,8,628,744
+   generic #header @264,8,628,52
+    generic @280,19,588,30
+     generic @280,19,77.44,30
+      button #crumb @280,19,65.1,30 lb="Orchard" tab
+       text @288,25,49.1,18 t="Orchard"
+      text @345.1,24,12.34,20 t="/"
+     button #page-menu @357.44,19,169.9,30 lb="Maple Memory" tab
+      generic @365.44,24,20,20
+       text @370.07,26.5,10.74,15 t="M"
+      text @393.44,24,42.68,20 t="Maple"
+      text @444.11,24,55.22,20 t="Memory"
+      image @507.33,28,12,12 deco
+   generic #memory-page @264,60,628,692 sc=0,0,0,198
+    generic @288,60,580,866
+     generic @288,60,580,866
+      generic @288,60,580,24
+      generic @288,84,580,34
+       generic @288,84,433.67,34
+        heading @288,84,433.67,18 t="Maple's notes"
+        text @288,102,433.67,16 t="Only this bot reads them, at the start of every turn."
+       generic @733.67,88,134.33,26
+        button #bot:b1-add @733.67,88,70.75,26 lb="New note" dis
+         text @741.67,93,54.75,16 t="New note" dis
+        button #bot:b1-reload @812.42,88,55.58,26 lb="Reload" tab
+         text @820.42,93,39.58,16 t="Reload"
+      generic @288,118,580,8
+      generic @288,126,580,584
+       generic #bot:b1-firmware-layout.md @288,126,580,188
+        generic @304,134,548,34
+         generic @304,134,451.01,34
+          heading @304,134,451.01,18 t="Layout"
+          text @304,152,451.01,16 t="firmware-layout.md, 91 B, Today 16:45"
+         generic @767.01,136,84.99,30
+          button #bot:b1-firmware-layout.md-open @767.01,138,46.99,26 lb="Open firmware-layout.md" dis
+           text @775.01,143,30.99,16 t="Open" dis
+          generic @822,136,30,30
+           button #bot:b1-firmware-layout.md-more @822,136,30,30 lb="More actions: firmware-layout.md" tab tip="More actions"
+            image @829,143,16,16 deco
+        generic #bot:b1-firmware-layout.md-versions @304,180,548,126
+         text @328,180,524,18 t="Earlier versions"
+         generic @328,198,524,104 lb="Earlier versions of firmware-layout.md"
+          generic #bot:b1-firmware-layout.md-v-v2 @328,198,524,50
+           generic @344,206,492,34
+            generic @344,206,419.41,34
+             text @344,206,419.41,18 t="Today 19:45"
+             text @344,224,419.41,16 t="410 B, changed by the bot"
+            generic @775.41,210,60.59,26
+             button #bot:b1-firmware-layout.md-restore-v2 @775.41,210,60.59,26 lb="Restore the version of firmware-layout.md from Today 19:45" dis
+              text @783.41,215,44.59,16 t="Restore" dis
+          generic #bot:b1-firmware-layout.md-v-v1 @328,252,524,50
+           generic @344,260,492,34
+            generic @344,260,419.41,34
+             text @344,260,419.41,18 t="Yesterday 15:45"
+             text @344,278,419.41,16 t="380 B, changed by you"
+            generic @775.41,264,60.59,26
+             button #bot:b1-firmware-layout.md-restore-v1 @775.41,264,60.59,26 lb="Restore the version of firmware-layout.md from Yesterday 15:45" dis
+              text @783.41,269,44.59,16 t="Restore" dis
+       generic #bot:b1-update-check.md @288,318,580,392
+        generic @304,326,548,34
+         generic @304,326,449.41,34
+          heading @304,326,449.41,18 t="Update check"
+          text @304,344,449.41,16 t="update-check.md, 58 B, Today 21:15"
+         generic @765.41,328,86.59,30
+          button #bot:b1-update-check.md-open @765.41,330,48.59,26 lb="Close update-check.md" dis
+           text @773.41,335,32.59,16 t="Close" dis
+          generic @822,328,30,30
+           button #bot:b1-update-check.md-more @822,328,30,30 lb="More actions: update-check.md" tab tip="More actions"
+            image @829,335,16,16 deco
+        generic #bot:b1-form @304,372,548,330 lb="update-check.md"
+         generic @304,372,548,12
+         generic @304,384,548,276
+          text @304,384,548,18 t="Text"
+          textbox #notes:bot:b1:text @304,406,548,232 lb="Text" v="# Update check\n\nAsks `updates.example.net` every 6 hours.\nA line more. " sel=[71,71] caret=71 multi foc tab sc=0,0,0,0 end
+          text @304,642,548,18 t="A note is at most 64 KiB."
+         generic @304,660,548,12
+         generic @304,672,548,30
+          button #bot:b1-save @304,672,53.79,30 lb="Save" tab
+           text @316,678,29.79,18 t="Save"
+          button #bot:b1-discard @365.79,672,127.39,30 lb="Discard changes" tab
+           text @377.79,678,103.39,18 t="Discard changes"
+          text #bot:b1-saved @501.18,678,0,18 t=""
+          text @509.18,678,333.18,18 t="Unsaved. Save or discard before opening another note."
+         generic @304,702,548,0
+      generic @288,710,580,12
+      generic @288,722,580,26
+       button #bot:b1-deleted @288,722,580,26 lb="Open" tab
+        image @288,729,12,12 deco
+        generic @304,726,96.94,18
+         text @304,726,96.94,18 t="Deleted notes (1)"
+      generic @288,748,580,24
+      generic @288,772,580,34
+       generic @288,772,433.67,34
+        heading @288,772,433.67,18 t="Project notes"
+        text @288,790,433.67,16 t="Every bot in this project reads them, and can add to them."
+       generic @733.67,776,134.33,26
+        button #project:p1-add @733.67,776,70.75,26 lb="New note" tab
+         text @741.67,781,54.75,16 t="New note"
+        button #project:p1-reload @812.42,776,55.58,26 lb="Reload" tab
+         text @820.42,781,39.58,16 t="Reload"
+      generic @288,806,580,8
+      generic @288,814,580,104
+       generic #project:p1-findings.md @288,814,580,50
+        generic @304,822,548,34
+         generic @304,822,451.01,34
+          heading @304,822,451.01,18 t="Findings"
+          text @304,840,451.01,16 t="findings.md, 109 B, Today 19:45"
+         generic @767.01,824,84.99,30
+          button #project:p1-findings.md-open @767.01,826,46.99,26 lb="Open findings.md" tab
+           text @775.01,831,30.99,16 t="Open"
+          generic @822,824,30,30
+           button #project:p1-findings.md-more @822,824,30,30 lb="More actions: findings.md" tab tip="More actions"
+            image @829,831,16,16 deco
+       generic #project:p1-glossary.md @288,868,580,50
+        generic @304,876,548,34
+         generic @304,876,451.01,34
+          heading @304,876,451.01,18 t="Words"
+          text @304,894,451.01,16 t="glossary.md, 68 B, Fri 21:45"
+         generic @767.01,878,84.99,30
+          button #project:p1-glossary.md-open @767.01,880,46.99,26 lb="Open glossary.md" tab
+           text @775.01,885,30.99,16 t="Open"
+          generic @822,878,30,30
+           button #project:p1-glossary.md-more @822,878,30,30 lb="More actions: glossary.md" tab tip="More actions"
+            image @829,885,16,16 deco
+      generic @288,918,580,8
+  generic @892,8,8,744

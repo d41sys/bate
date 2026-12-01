@@ -1,7 +1,7 @@
 //! Quick Ask (`QuickSettings.tsx`): the shortcut that opens its panel, and the two things it may
-//! take from the screen. The shortcut is recorded from the next chord pressed in the window; the
-//! system-wide registration of it is the window system's, which weft does not offer yet, so the
-//! service keeps the shortcut and nothing else listens for it.
+//! take from the screen. The shortcut is recorded from the next chord pressed in the window and
+//! registered with the system (`quick_ask`) before the service keeps it, so that a key another app
+//! holds is told to the person here and not kept.
 
 use crate::app::App;
 use crate::forms::{self, Kind};
@@ -99,9 +99,14 @@ pub fn display(shortcut: &str) -> String {
         .collect()
 }
 
-/// Sets the shortcut (`None` clears it).
+/// Sets the shortcut (`None` clears it): the system takes it first, and the service keeps it only
+/// when the system does.
 fn set_shortcut(app: &mut App, shortcut: Option<&str>) {
     app.settings.recording = false;
+    if let Err(why) = crate::quick_ask::hold(app, shortcut) {
+        crate::quick_ask::refused(app, why);
+        return;
+    }
     app.run(
         &run_key("shortcut"),
         "set_quick_ask",

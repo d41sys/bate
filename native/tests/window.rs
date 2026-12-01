@@ -37,17 +37,23 @@ fn the_bots_are_listed_by_project_with_the_state_of_each() {
     for words in ["Working…", "Needs you", "Paused"] {
         assert!(all.iter().any(|t| t == words), "{words} in {all:?}");
     }
-    assert!(all.contains(&"Choose a bot to talk to.".to_owned()));
+    assert!(all.contains(&"Choose a bot or a project.".to_owned()));
 }
 
 #[test]
 fn a_press_on_a_bot_opens_its_conversation() {
     let mut w = opened("b1");
+    // The conversation is taller than the window and opens at its end: what is read last is built.
+    assert!(shows(&mut w.rt, "Started the plum note"));
+    assert!(at_end(&mut w.rt), "a conversation opens at its end");
+    assert!(w.rt.scroll_by(LOG, 0.0, -10000.0));
+    w.rt.finish_rows();
     assert!(shows(
         &mut w.rt,
         "Can you tidy up the notes about the orchard"
     ));
-    assert!(shows(&mut w.rt, "Started the plum note"));
+    assert!(w.rt.scroll_to_end(LOG));
+    w.rt.finish_rows();
     assert_eq!(
         placeholder(&mut w.rt),
         "Message Maple",
@@ -285,6 +291,8 @@ fn what_is_shown_can_be_selected_and_copied() {
 #[test]
 fn a_run_of_calls_opens_to_its_calls_and_folds_again() {
     let mut w = opened("b1");
+    assert!(w.rt.scroll_by(LOG, 0.0, -10000.0));
+    w.rt.finish_rows();
     assert!(!shows(&mut w.rt, "ls notes | wc -l"));
     assert!(w.rt.press_key("run-3"));
     w.rt.finish_rows();
@@ -1205,6 +1213,8 @@ fn the_actions_that_go_back_are_not_offered_while_the_bot_works() {
 #[test]
 fn the_window_says_what_a_message_says_when_it_is_copied() {
     let mut w = opened("b1");
+    assert!(w.rt.scroll_by(LOG, 0.0, -10000.0));
+    w.rt.finish_rows();
     let key = tray_keys(&mut w.rt, "copy-")
         .first()
         .cloned()

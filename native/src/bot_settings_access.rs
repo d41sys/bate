@@ -12,7 +12,7 @@ use weft::El;
 type V = El<App>;
 
 /// What the hosts' box says under its title (`network.ts`).
-const HOSTS_HINT: &str = "One host per line: example.com, *.example.com (its subdomains), 10.0.0.5:8080. Without a port, 80 and 443.";
+pub(crate) const HOSTS_HINT: &str = "One host per line: example.com, *.example.com (its subdomains), 10.0.0.5:8080. Without a port, 80 and 443.";
 
 /// The hosts typed one per line (or separated by commas or spaces), without the empty ones.
 pub fn host_lines(text: &str) -> Vec<&str> {

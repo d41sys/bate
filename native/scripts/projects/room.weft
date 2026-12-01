@@ -1,0 +1,18 @@
+# A project's Room: what was said, who is working, the box and its hints; then the list of bots an
+# `@` calls up. Light, then dark. Run it with `--projects --scale 1`.
+size 1000 760
+press project-p1
+wait
+settle
+snapshot native-room-light
+dark on
+settle
+snapshot native-room-dark
+dark off
+focus room-text
+type @
+settle
+snapshot native-room-mention-light
+dark on
+settle
+snapshot native-room-mention-dark

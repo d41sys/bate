@@ -1,0 +1,20 @@
+# A project's Bots, and the dialog that edits who is in it. Light, then dark. Run it with
+# `--projects --scale 1`.
+size 1000 760
+press project-p1
+wait
+press page-menu
+press page-menu-list:1
+wait
+settle
+snapshot native-project-bots-light
+dark on
+settle
+snapshot native-project-bots-dark
+dark off
+press pbots-edit
+settle
+snapshot native-project-bots-edit-light
+dark on
+settle
+snapshot native-project-bots-edit-dark

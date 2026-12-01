@@ -12,7 +12,6 @@ use native::times::Fixed;
 use native::window::settle;
 use serde_json::{Value, json};
 use support::*;
-use weft::KeyEvent;
 
 /// Takes in what the service has sent so far: a frame sent after it is answered once the ones
 /// before it were taken in, so the answer says they were.
@@ -461,9 +460,7 @@ fn a_press_on_a_starter_puts_its_words_in_the_box_with_the_focus_and_sends_nothi
         let field = find(&tree, &|n| n["key"] == COMPOSER).expect("the box");
         assert_eq!(field["value"], said, "{label}");
         assert_eq!(focused(&w).as_deref(), Some(COMPOSER), "{label}");
-        // Weft has no way for the window to put the caret in a field: it stays at the start of the
-        // words, and the End key takes it to where the person goes on.
-        assert!(w.rt.key_down(&KeyEvent::new("End")), "{label}");
+        // The caret is after the words, where the person goes on, with no key pressed.
         let tree = w.rt.tree();
         let field = find(&tree, &|n| n["key"] == COMPOSER).expect("the box");
         assert_eq!(
@@ -484,7 +481,6 @@ fn a_press_on_a_starter_puts_its_words_in_the_box_with_the_focus_and_sends_nothi
 fn a_starter_goes_on_in_the_box_and_the_page_is_left_when_the_message_is_sent() {
     let mut w = fresh();
     press(&mut w, "starter-plan-a-task");
-    assert!(w.rt.key_down(&KeyEvent::new("End")));
     assert!(w.rt.type_text("the garden."));
     w.rt.finish_rows();
     assert_eq!(w.rt.state().text, "Help me plan this task: the garden.");

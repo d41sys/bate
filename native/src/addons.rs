@@ -6,7 +6,7 @@
 //! summary that opens), and the one sheet's state (`sheet`).
 
 use crate::app::App;
-use crate::controls::{mono, words};
+use crate::controls::{Tip, mono, words};
 use crate::forms;
 use crate::icons::{Glyph, sign};
 use crate::pages;
@@ -480,7 +480,7 @@ pub fn row_menu(
         .center()
         .hover_fill(k.bg_hover)
         .expanded(open)
-        .tooltip("More actions")
+        .tip("More actions")
         .on_press(move |app: &mut App| app.forms.toggle(&toggle))
         .child(sign(Glyph::Ellipsis, ICON, k.fg_muted));
     let mut out = row().align(Align::Center).child(trigger);
@@ -591,7 +591,7 @@ pub fn inner_rows(items: Vec<V>) -> V {
 
 /// `main > section` under the page's header: the page's own padding is `0 --space-5 --space-5`, so
 /// the first heading's margin is all there is over it.
-fn page_body(key: &str, max_w: f32, content: V) -> V {
+pub(crate) fn page_body(key: &str, max_w: f32, content: V) -> V {
     col()
         .key(key.to_owned())
         .grow(1.0)

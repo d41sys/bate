@@ -1,0 +1,45 @@
+# The command palette (⌘K): with nothing typed, with what was picked last, with words that match
+# bots, pages and the words of conversations, and with words that match nothing. Light, then dark.
+# Run it with `--scale 1`. `wait` is this window's own line: the script goes on when the service
+# has answered everything.
+size 1180 760
+settle
+key k cmd
+settle
+snapshot native-palette-commands-light
+dark on
+settle
+snapshot native-palette-commands-dark
+dark off
+type orchard
+wait
+settle
+snapshot native-palette-typed-light
+dark on
+settle
+snapshot native-palette-typed-dark
+dark off
+focus palette-input
+select-all
+type zzzz
+wait
+settle
+snapshot native-palette-nothing-light
+dark on
+settle
+snapshot native-palette-nothing-dark
+dark off
+press palette-clear
+key Escape
+settle
+key k cmd
+type wren
+key Enter
+wait
+settle
+key k cmd
+settle
+snapshot native-palette-recent-light
+dark on
+settle
+snapshot native-palette-recent-dark

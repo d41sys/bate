@@ -1,7 +1,7 @@
 # The top of a bot's Settings: Pause, the bot's name, instructions, icon, tool rounds and colour. Light, then dark. Run it with `--scale 1 --bot-settings`.
 size 900 760
 press page-menu
-press page-menu-list:1
+press page-menu-list:4
 wait
 settle
 snapshot native-bot-settings-look-light

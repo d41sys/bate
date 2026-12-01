@@ -1,0 +1,39 @@
+# A project's Surfaces, and a table in the pane beside them, with a row chosen; then a tree and some
+# code. Light, then dark. Run it with `--projects --scale 1`.
+size 1280 760
+press project-p1
+wait
+press page-menu
+press page-menu-list:2
+wait
+settle
+snapshot native-surfaces-light
+dark on
+settle
+snapshot native-surfaces-dark
+dark off
+press surface-surface://orchard/trees
+wait
+press surface-row-2
+wait
+settle
+snapshot native-surfaces-table-light
+dark on
+settle
+snapshot native-surfaces-table-dark
+dark off
+press surface-surface://orchard/plots
+wait
+settle
+snapshot native-surfaces-tree-light
+dark on
+settle
+snapshot native-surfaces-tree-dark
+dark off
+press surface-surface://orchard/prune.py
+wait
+settle
+snapshot native-surfaces-code-light
+dark on
+settle
+snapshot native-surfaces-code-dark

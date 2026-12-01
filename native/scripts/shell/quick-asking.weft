@@ -1,0 +1,10 @@
+# Quick Ask while the question is written: the bot, the selected text and the screenshot it opens
+# with, and Send. The panel is 560 by 340. Light, then dark. Run it with `--quick --scale 1`.
+size 560 340
+focus quick-text
+type Which plums keep their shape in the pan?
+settle
+snapshot native-quick-asking-light
+dark on
+settle
+snapshot native-quick-asking-dark

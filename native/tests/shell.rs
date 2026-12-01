@@ -1,0 +1,1330 @@
+//! What the window does for the machine it runs on, against the made-up service: the shortcut that
+//! opens Quick Ask and its panel, the notification for a bot that needs the person and the Dock's
+//! badge, the first run and the sign-in notice of a chat, Dictation, and the Keychain notice. The
+//! system's own parts (the hot key, the notification centre, Dictation) are replaced by ones that
+//! keep what they are told; nothing is posted to the real machine.
+
+#![cfg(feature = "gui")]
+
+mod support;
+
+use native::app::{App, COMPOSER, picture_now};
+use native::attention::needs_count;
+use native::bridge::Bridge;
+use native::fixture::{Data, Fixture};
+use native::notify::{Notifier, Recorder, Said};
+use native::quick_ask::{self, RecordedKeys};
+use native::shell::{self, RecordedDictation, UNAVAILABLE};
+use native::shell_made_up::{self, Machine, SELECTED, SHOT};
+use native::system::Quiet;
+use native::window::{runtime, settle};
+use native::zone::Zone;
+use serde_json::{Value, json};
+use std::rc::Rc;
+use support::*;
+use weft::{KeyEvent, Window};
+
+/// The window the person sits at, with every part that speaks to the machine put to be read.
+struct Shell {
+    w: World,
+    machine: Machine,
+    notes: Recorder,
+    keys: RecordedKeys,
+    dictation: RecordedDictation,
+}
+
+/// What a test may arrange before the window is made.
+struct Setup {
+    signed_in: bool,
+    open: Option<&'static str>,
+    bots: bool,
+    keys: RecordedKeys,
+    home: Option<std::path::PathBuf>,
+    after: Box<dyn Fn(&Fixture)>,
+}
+
+impl Setup {
+    fn new() -> Setup {
+        Setup {
+            signed_in: true,
+            open: None,
+            bots: true,
+            keys: RecordedKeys::default(),
+            home: None,
+            after: Box::new(|_| {}),
+        }
+    }
+}
+
+fn shell_from(setup: Setup) -> Shell {
+    let service = Fixture::start(Data::sample());
+    let machine = shell_made_up::install(&service, setup.signed_in);
+    if !setup.bots {
+        service.change(|d| d.bots.clear());
+    }
+    (setup.after)(&service);
+    let notes = Recorder::default();
+    let dictation = RecordedDictation::default();
+    let bridge = Bridge::start(service.socket().to_path_buf());
+    let mut app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), setup.open);
+    app.set_voice(Box::new(Quiet));
+    app.shell.notifier = Box::new(notes.clone());
+    app.shell.dictation = Box::new(dictation.clone());
+    app.shell.quick.set_keys(Box::new(setup.keys.clone()));
+    if let Some(home) = setup.home {
+        app.shell.quick.keep_in(home.clone());
+        app.shell.first_run.keep_in(home);
+    }
+    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    rt.update(|app, _| shell::start(app));
+    let bots = setup.bots;
+    let open = setup.open.is_some();
+    settle(&mut rt, move |a| {
+        a.connected()
+            && (!bots || !a.state.bots.is_empty())
+            && a.state.attention.is_some()
+            && (!open || a.state.loaded)
+            && native::first_run::needed(a).is_some()
+            && a.state.pages.get("shell:quick").is_some()
+            && a.state.idle()
+    });
+    rt.finish_rows();
+    Shell {
+        w: World { rt, service },
+        machine,
+        notes,
+        keys: setup.keys,
+        dictation,
+    }
+}
+
+fn shell() -> Shell {
+    shell_from(Setup::new())
+}
+
+fn say(w: &mut World, bot: &str, entry: Value) {
+    w.service.say(bot, entry);
+}
+
+/// Takes in what the service has sent so far: a frame sent after it is answered once the ones
+/// before it were taken in, so the answer says they were.
+fn barrier(w: &mut World) {
+    let lists = requests_of(&w.service, "list_bots").len();
+    w.service.send(json!({"type": "bots_changed"}));
+    let service = &w.service;
+    settle(&mut w.rt, |_| {
+        requests_of(service, "list_bots").len() > lists
+    });
+    w.rt.finish_rows();
+}
+
+fn idle(w: &mut World) {
+    settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
+}
+
+const SPACE: &str = "ctrl+alt+space";
+
+// ---- The shortcut and the panel ----
+
+fn panel_of(s: &Shell) -> Rc<Window<App>> {
+    s.w.rt
+        .state()
+        .shell
+        .quick
+        .window()
+        .expect("the panel was opened")
+}
+
+/// What the panel shows once it has what it opens with.
+fn settle_panel(p: &Window<App>) {
+    settle(&mut p.runtime(), quick_ask::ready);
+    p.runtime().finish_rows();
+}
+
+/// The shortcut is pressed: the panel opens (or is put away), and shows what it opens with.
+fn press_shortcut(s: &mut Shell) {
+    s.keys.press(SPACE);
+    s.w.rt.run_proxied();
+}
+
+fn open_panel(s: &mut Shell) -> Rc<Window<App>> {
+    press_shortcut(s);
+    let p = panel_of(s);
+    assert!(p.is_open());
+    settle_panel(&p);
+    p
+}
+
+fn panel_texts(p: &Window<App>) -> Vec<String> {
+    texts(&mut p.runtime())
+}
+
+fn panel_shows(p: &Window<App>, words: &str) -> bool {
+    panel_texts(p).iter().any(|t| t.contains(words))
+}
+
+fn panel_press(p: &Window<App>, key: &str) {
+    let mut rt = p.runtime();
+    assert!(rt.press_key(key), "{key} is there");
+    rt.finish_rows();
+}
+
+fn panel_type(p: &Window<App>, words: &str) {
+    let mut rt = p.runtime();
+    assert!(rt.focus("quick-text"), "the box is there");
+    assert!(rt.type_text(words));
+    rt.finish_rows();
+}
+
+#[test]
+fn the_shortcut_the_service_keeps_is_held_with_the_system() {
+    let s = shell();
+    assert_eq!(s.keys.held(), [SPACE]);
+    assert_eq!(requests_of(&s.w.service, "get_quick_ask").len(), 1);
+    assert_eq!(
+        s.w.rt.state().shell.quick.shortcut(),
+        Some("Ctrl+Alt+Space")
+    );
+}
+
+#[test]
+fn a_window_that_is_not_made_ready_asks_for_none_of_it() {
+    let w = world();
+    for command in [
+        "get_quick_ask",
+        "get_chatgpt",
+        "get_provider",
+        "get_keychain",
+    ] {
+        assert!(requests_of(&w.service, command).is_empty(), "{command}");
+    }
+}
+
+#[test]
+fn the_shortcut_opens_the_panel_and_a_second_press_puts_it_away() {
+    let mut s = shell();
+    assert!(s.w.rt.windows().is_empty());
+    press_shortcut(&mut s);
+    assert_eq!(s.w.rt.windows().len(), 1);
+    let first = panel_of(&s);
+    assert!(first.is_open());
+    press_shortcut(&mut s);
+    assert!(!first.is_open());
+    assert!(s.w.rt.windows().is_empty());
+    // Pressed again, it is a new panel, with nothing of the last one in it.
+    press_shortcut(&mut s);
+    let second = panel_of(&s);
+    assert!(second.is_open());
+    assert_ne!(first.id(), second.id());
+}
+
+#[test]
+fn the_panel_asks_what_it_opens_with_and_shows_the_selection_and_the_screenshot() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    assert_eq!(requests_of(&s.w.service, "quick_context").len(), 1);
+    let said = panel_texts(&p);
+    assert!(said.contains(&"Enter sends, Esc closes".to_owned()));
+    assert!(
+        said.contains(&"Selected text: “Late blue plums keep their shape in the pan.…”".to_owned())
+    );
+    assert!(said.contains(&"Screenshot of".to_owned()));
+    assert_eq!(chosen(&mut p.runtime(), "quick-bot"), "Maple");
+    assert_eq!(chosen(&mut p.runtime(), "quick-window"), "the screen");
+    assert_eq!(
+        node_of(&mut p.runtime(), "quick-text").expect("the box")["placeholder"],
+        "Ask Maple…"
+    );
+}
+
+#[test]
+fn what_the_selection_and_the_picture_could_not_find_is_said_under_the_box() {
+    let mut s = shell();
+    s.w.service.answer(
+        "quick_context",
+        json!({"quote": null, "quoteError": "Accessibility is not allowed",
+            "windows": null, "windowsError": "Screen Recording is not allowed"}),
+    );
+    let p = open_panel(&mut s);
+    assert!(panel_shows(
+        &p,
+        "Selected text: Accessibility is not allowed"
+    ));
+    assert!(panel_shows(
+        &p,
+        "Screenshot: Screen Recording is not allowed"
+    ));
+    assert!(!panel_shows(&p, "Screenshot of"));
+    assert!(!has_key(&mut p.runtime(), "quick-quote"));
+}
+
+#[test]
+fn a_question_is_a_new_conversation_a_picture_and_one_prompt_with_the_quote_and_the_file() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    panel_type(&p, "Which plums keep their shape?");
+    let before = s.w.service.requests().len();
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    let sent: Vec<Value> = s.w.service.requests().into_iter().skip(before).collect();
+    // The window reads the conversation it made between them; those are not what is looked at.
+    let sent: Vec<&Value> = sent
+        .iter()
+        .filter(|r| {
+            ["new_conversation", "quick_shot", "prompt"]
+                .contains(&r["type"].as_str().unwrap_or_default())
+        })
+        .collect();
+    let kinds: Vec<&str> = sent.iter().filter_map(|r| r["type"].as_str()).collect();
+    assert_eq!(kinds, ["new_conversation", "quick_shot", "prompt"]);
+    assert_eq!(sent[0]["bot"], "b1");
+    // The screen, not a window.
+    assert_eq!(sent[1]["bot"], "b1");
+    assert_eq!(sent[1]["window"], Value::Null);
+    assert_eq!(sent[2]["bot"], "b1");
+    assert_eq!(sent[2]["conversation"], "c-b1");
+    let text = sent[2]["text"].as_str().expect("words");
+    let quote: Vec<String> = SELECTED.lines().map(|l| format!("> {l}")).collect();
+    assert_eq!(
+        text,
+        format!(
+            "Which plums keep their shape?\n\nSelected text:\n{}\n\nAttached:\n- {SHOT}",
+            quote.join("\n")
+        )
+    );
+    assert!(sent[2]["nonce"].as_str().is_some_and(|n| !n.is_empty()));
+}
+
+#[test]
+fn a_chosen_window_is_the_one_the_picture_is_of_and_a_pill_taken_off_sends_nothing_of_it() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    choose_in(&p, "quick-window", "Notes: Jam");
+    panel_press(&p, "quick-quote-off");
+    assert!(!has_key(&mut p.runtime(), "quick-quote"));
+    panel_type(&p, "What is in it?");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    let shot = requests_of(&s.w.service, "quick_shot");
+    assert_eq!(shot.len(), 1);
+    assert_eq!(shot[0]["window"], 41);
+    let prompt = &requests_of(&s.w.service, "prompt")[0];
+    assert_eq!(
+        prompt["text"],
+        format!("What is in it?\n\nAttached:\n- {SHOT}")
+    );
+
+    // With the picture taken off too, only the words go, and no picture is asked for.
+    let mut t = shell();
+    let q = open_panel(&mut t);
+    panel_press(&q, "quick-shot-off");
+    panel_press(&q, "quick-quote-off");
+    panel_type(&q, "  Plain words  ");
+    panel_press(&q, "quick-send");
+    settle(&mut q.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    assert!(requests_of(&t.w.service, "quick_shot").is_empty());
+    assert_eq!(
+        requests_of(&t.w.service, "prompt")[0]["text"],
+        "Plain words"
+    );
+}
+
+/// Opens the select `key` of the panel and presses the option that says `words`.
+fn choose_in(p: &Window<App>, key: &str, words: &str) {
+    panel_press(p, key);
+    let at = options_of(&mut p.runtime(), key)
+        .iter()
+        .position(|o| o == words)
+        .unwrap_or_else(|| panic!("`{key}` has no option `{words}`"));
+    panel_press(p, &format!("{key}:list:{at}"));
+}
+
+#[test]
+fn nothing_is_sent_without_a_question_and_the_bot_chosen_is_the_one_asked() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    let send = node_of(&mut p.runtime(), "quick-send").expect("Send");
+    assert_eq!(send["disabled"], true);
+    assert!(
+        !p.runtime().press_key("quick-send")
+            || requests_of(&s.w.service, "new_conversation").is_empty()
+    );
+    choose_in(&p, "quick-bot", "Quill");
+    assert_eq!(
+        node_of(&mut p.runtime(), "quick-text").expect("the box")["placeholder"],
+        "Ask Quill…"
+    );
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Hello");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    assert_eq!(
+        requests_of(&s.w.service, "new_conversation")[0]["bot"],
+        "b2"
+    );
+}
+
+#[test]
+fn the_answer_comes_in_the_panel_while_the_bot_works_and_when_it_is_done() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Which plums keep their shape?");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    // Who answers, what was asked, and that the bot works.
+    assert!(panel_shows(&p, "Maple"));
+    assert!(panel_shows(&p, "Which plums keep their shape?"));
+    assert!(panel_shows(&p, "Open in Bate"));
+    assert!(panel_shows(&p, "Esc closes"));
+    assert!(panel_shows(&p, "Working…"));
+    say(&mut s.w, "b1", json!({"type": "turn_start", "nonce": "x"}));
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "text", "delta": "The **late blue** plums."}),
+    );
+    settle(&mut p.runtime(), |a| {
+        a.state
+            .items
+            .iter()
+            .any(|i| matches!(i, native::chat::Item::Reply { .. }))
+    });
+    p.runtime().finish_rows();
+    assert!(
+        panel_shows(&p, "The late blue plums."),
+        "{:?}",
+        panel_texts(&p)
+    );
+    assert!(panel_shows(&p, "Working…"));
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "turn_end", "reason": "done"}),
+    );
+    settle(&mut p.runtime(), |a| !a.state.running);
+    p.runtime().finish_rows();
+    assert!(!panel_shows(&p, "Working…"));
+    assert!(panel_shows(&p, "The late blue plums."));
+}
+
+#[test]
+fn how_a_turn_ended_is_said_in_the_panel() {
+    for (end, words, absent) in [
+        (
+            json!({"type": "turn_end", "reason": "limit"}),
+            "The bot stopped at its step limit. Open it in Bate to go on.",
+            "Working…",
+        ),
+        (
+            json!({"type": "turn_end", "reason": "aborted"}),
+            "Stopped.",
+            "Working…",
+        ),
+        (
+            json!({"type": "turn_end", "reason": "error", "error": "The model could not be reached."}),
+            "The model could not be reached.",
+            "The turn failed.",
+        ),
+        (
+            json!({"type": "turn_end", "reason": "error"}),
+            "The turn failed.",
+            "Working…",
+        ),
+    ] {
+        let mut s = shell();
+        let p = open_panel(&mut s);
+        panel_press(&p, "quick-shot-off");
+        panel_press(&p, "quick-quote-off");
+        panel_type(&p, "Hello");
+        panel_press(&p, "quick-send");
+        settle(&mut p.runtime(), |a| {
+            a.state.idle() && quick_ask::is_asked(a)
+        });
+        say(&mut s.w, "b1", json!({"type": "turn_start", "nonce": "x"}));
+        say(&mut s.w, "b1", end);
+        settle(&mut p.runtime(), |a| {
+            a.state
+                .items
+                .iter()
+                .any(|i| matches!(i, native::chat::Item::Ended { .. }))
+        });
+        p.runtime().finish_rows();
+        assert!(panel_shows(&p, words), "{words}: {:?}", panel_texts(&p));
+        assert!(!panel_shows(&p, absent), "{absent}");
+    }
+}
+
+#[test]
+fn a_question_that_waits_for_the_bot_is_said_to_wait() {
+    let mut s = shell();
+    s.w.service.change(|d| {
+        d.queue.insert(
+            "b1".into(),
+            vec![json!({"nonce": "other", "text": "an earlier one"})],
+        );
+    });
+    let p = open_panel(&mut s);
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Hello");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a) && !a.state.queue.is_empty()
+    });
+    p.runtime().finish_rows();
+    assert!(panel_shows(
+        &p,
+        "The bot is busy with other work. Your question waits its turn."
+    ));
+    assert!(!panel_shows(&p, "Working…"));
+}
+
+#[test]
+fn a_refused_question_says_why_and_is_not_lost() {
+    let mut s = shell();
+    s.w.service.refuse("prompt", "bot_gone", "the bot is gone");
+    let p = open_panel(&mut s);
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Hello there");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_writing(a)
+    });
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "the bot is gone"));
+    assert!(!panel_shows(&p, "Open in Bate"), "still the form");
+    assert_eq!(
+        node_of(&mut p.runtime(), "quick-text").expect("the box")["value"],
+        "Hello there"
+    );
+    assert_ne!(
+        node_of(&mut p.runtime(), "quick-send").expect("Send")["disabled"],
+        true,
+        "it can be sent again"
+    );
+}
+
+#[test]
+fn a_picture_that_could_not_be_taken_says_why_and_nothing_is_asked() {
+    let mut s = shell();
+    s.w.service.refuse(
+        "quick_shot",
+        "helper_failed",
+        "Screen Recording is not allowed",
+    );
+    let p = open_panel(&mut s);
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Hello");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_writing(a)
+    });
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "Screen Recording is not allowed"));
+    assert!(requests_of(&s.w.service, "prompt").is_empty());
+}
+
+#[test]
+fn a_question_the_bot_raises_is_answered_in_the_panel() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Tidy the notes");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    say(&mut s.w, "b1", json!({"type": "turn_start", "nonce": "x"}));
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "question", "question": "q9", "title": "Run a command?",
+            "options": ["Approve", "Conversation", "Always", "Deny"], "kind": "run", "target": "ls -l"}),
+    );
+    settle(&mut p.runtime(), |a| !a.state.questions.is_empty());
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "Run a command?"));
+    assert!(panel_shows(&p, "ls -l"));
+    assert!(!panel_shows(&p, "Working…"), "the bot waits for the person");
+    panel_press(&p, "answer-q9-Approve");
+    let answered = s.w.service.wait_request(|r| r["type"] == "answer");
+    assert_eq!(answered["bot"], "b1");
+    assert_eq!(answered["conversation"], "c-b1");
+    assert_eq!(answered["question"], "q9");
+    assert_eq!(answered["choice"], "Approve");
+}
+
+#[test]
+fn open_in_bate_shows_the_bot_in_the_main_window_and_puts_the_panel_away() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-quote-off");
+    choose_in(&p, "quick-bot", "Quill");
+    panel_type(&p, "Hello");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    panel_press(&p, "quick-open");
+    assert!(!p.is_open());
+    s.w.rt.run_proxied();
+    settle(&mut s.w.rt, |a| {
+        a.state.open.as_ref().is_some_and(|o| o.bot == "b2")
+    });
+    assert_eq!(s.w.rt.state().screen, native::app::Screen::Chat);
+}
+
+#[test]
+fn escape_puts_the_panel_away() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    assert!(p.runtime().key_down(&KeyEvent::new("Escape")));
+    assert!(!p.is_open());
+    assert!(s.w.rt.windows().is_empty());
+}
+
+#[test]
+fn the_bot_asked_last_is_first_the_next_time() {
+    let home = Home::new("used");
+    let mut setup = Setup::new();
+    setup.home = Some(home.0.clone());
+    let mut s = shell_from(setup);
+    let p = open_panel(&mut s);
+    choose_in(&p, "quick-bot", "Quill");
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Hello");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    press_shortcut(&mut s);
+    assert!(!p.is_open());
+    let again = open_panel(&mut s);
+    assert_eq!(chosen(&mut again.runtime(), "quick-bot"), "Quill");
+    assert_eq!(options_of_open(&again), ["Quill", "Maple"]);
+}
+
+/// The first two options of the bot select.
+fn options_of_open(p: &Window<App>) -> Vec<String> {
+    panel_press(p, "quick-bot");
+    let options = options_of(&mut p.runtime(), "quick-bot");
+    panel_press(p, "quick-bot");
+    options.into_iter().take(2).collect()
+}
+
+// ---- Settings: the shortcut is taken from the system first ----
+
+fn open_settings(s: &mut Shell) {
+    press(&mut s.w, "settings");
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.get("settings:quick").is_some()
+    });
+    s.w.rt.finish_rows();
+}
+
+#[test]
+fn a_shortcut_the_system_gives_is_held_then_saved_and_the_old_one_is_let_go() {
+    let mut s = shell();
+    open_settings(&mut s);
+    press(&mut s.w, "settings-shortcut");
+    assert!(s.w.rt.key_down(&KeyEvent::new("j").ctrl().alt()));
+    assert_eq!(s.keys.held(), ["ctrl+alt+j"]);
+    s.w.service.wait_request(|r| r["type"] == "set_quick_ask");
+    assert_eq!(
+        requests_of(&s.w.service, "set_quick_ask")[0]["shortcut"],
+        "Ctrl+Alt+J"
+    );
+    settle(&mut s.w.rt, |a| {
+        a.state
+            .pages
+            .get("settings:quick")
+            .is_some_and(|q| q["shortcut"] == "Ctrl+Alt+J")
+            && a.state.idle()
+    });
+    assert_eq!(
+        s.keys.held(),
+        ["ctrl+alt+j"],
+        "the service's words change nothing"
+    );
+    // The new key opens the panel; the old one does nothing.
+    s.keys.press("ctrl+alt+j");
+    s.w.rt.run_proxied();
+    assert_eq!(s.w.rt.windows().len(), 1);
+}
+
+#[test]
+fn a_shortcut_cleared_is_let_go() {
+    let mut s = shell();
+    open_settings(&mut s);
+    press(&mut s.w, "settings-shortcut-clear");
+    assert!(s.keys.held().is_empty());
+    s.w.service.wait_request(|r| r["type"] == "set_quick_ask");
+    assert_eq!(
+        requests_of(&s.w.service, "set_quick_ask")[0]["shortcut"],
+        Value::Null
+    );
+}
+
+#[test]
+fn a_key_another_app_holds_is_told_by_the_shortcut_and_is_not_kept() {
+    let mut s = shell();
+    s.keys.refuse("ctrl+alt+k");
+    open_settings(&mut s);
+    press(&mut s.w, "settings-shortcut");
+    assert!(s.w.rt.key_down(&KeyEvent::new("k").ctrl().alt()));
+    s.w.rt.finish_rows();
+    assert!(shows(
+        &mut s.w.rt,
+        "⌃⌥K is used by another app or by macOS: choose another"
+    ));
+    assert!(requests_of(&s.w.service, "set_quick_ask").is_empty());
+    assert_eq!(s.keys.held(), [SPACE], "the old one still works");
+    // Not the red banner of the window.
+    assert!(!has_key(&mut s.w.rt, "error"));
+}
+
+#[test]
+fn a_key_that_was_taken_at_the_start_is_asked_for_again_when_settings_opens() {
+    let keys = RecordedKeys::default();
+    keys.refuse(SPACE);
+    let mut setup = Setup::new();
+    setup.keys = keys.clone();
+    let mut s = shell_from(setup);
+    assert!(s.keys.held().is_empty());
+    open_settings(&mut s);
+    s.w.rt.finish_rows();
+    assert!(shows(
+        &mut s.w.rt,
+        "⌃⌥Space is used by another app or by macOS: choose another"
+    ));
+    // The other app lets go; the next visit gets the key.
+    keys.allow(SPACE);
+    press(&mut s.w, "bot-b1");
+    settle(&mut s.w.rt, |a| a.state.loaded && a.state.idle());
+    open_settings(&mut s);
+    settle(&mut s.w.rt, |a| a.state.idle());
+    assert_eq!(keys.held(), [SPACE]);
+}
+
+// ---- Notifications and the Dock's badge ----
+
+fn question(id: &str, kind: &str, target: &str) -> Value {
+    json!({"type": "question", "question": id, "title": "Run a command?",
+        "options": ["Approve", "Conversation", "Always", "Deny"], "kind": kind, "target": target,
+        "folder": "orchard"})
+}
+
+fn posted(s: &mut Shell, count: usize) {
+    let notes = s.notes.clone();
+    settle(&mut s.w.rt, move |_| notes.posts().len() >= count);
+}
+
+#[test]
+fn a_question_for_a_bot_that_is_not_in_front_is_posted_with_what_it_asks() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.notes.set_frontmost(true);
+    say(&mut s.w, "b2", question("q1", "run", "ls -l"));
+    posted(&mut s, 1);
+    let post = &s.notes.posts()[0];
+    assert_eq!(post.bot, "b2");
+    assert_eq!(post.conversation, "c-b2");
+    assert_eq!(post.question, "q1");
+    assert_eq!(post.notice.title, "Needs you");
+    assert_eq!(post.notice.body, "Quill: Run a command?\nls -l");
+    assert!(post.notice.actions);
+    assert_eq!(post.identifier(), "b2\nc-b2\nq1");
+}
+
+#[test]
+fn a_question_for_the_chat_in_front_is_not_posted_but_is_when_bate_is_not_in_front() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.notes.set_frontmost(true);
+    say(&mut s.w, "b1", question("q1", "run", "ls -l"));
+    barrier(&mut s.w);
+    assert!(s.notes.posts().is_empty(), "the card is in the chat");
+    s.notes.set_frontmost(false);
+    say(&mut s.w, "b1", question("q2", "run", "ls -a"));
+    posted(&mut s, 1);
+    assert_eq!(s.notes.posts()[0].question, "q2");
+}
+
+#[test]
+fn a_question_is_posted_when_another_screen_is_in_front_of_the_chat() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.notes.set_frontmost(true);
+    open_settings(&mut s);
+    say(&mut s.w, "b1", question("q1", "run", "ls -l"));
+    posted(&mut s, 1);
+}
+
+#[test]
+fn a_secret_and_a_question_that_is_asked_every_time_have_no_buttons() {
+    let mut s = shell();
+    say(
+        &mut s.w,
+        "b2",
+        json!({"type": "question", "question": "q1", "title": "Type the password for the shop",
+            "options": ["Deny"], "kind": "secret", "secret": {"name": "shop-password", "site": "shop.example"}}),
+    );
+    say(
+        &mut s.w,
+        "b3",
+        question("q2", "apple_change", "Send a message to Ada"),
+    );
+    posted(&mut s, 2);
+    let posts = s.notes.posts();
+    assert!(posts.iter().all(|p| !p.notice.actions));
+    assert!(
+        posts[0]
+            .notice
+            .body
+            .contains("asks for a secret for shop.example")
+    );
+}
+
+#[test]
+fn a_click_on_the_notification_shows_the_bot() {
+    let mut s = shell();
+    say(&mut s.w, "b2", question("q1", "run", "ls -l"));
+    posted(&mut s, 1);
+    let id = s.notes.posts()[0].identifier();
+    s.notes
+        .click(&id, "com.apple.UNNotificationDefaultActionIdentifier");
+    s.w.rt.run_proxied();
+    settle(&mut s.w.rt, |a| {
+        a.state.open.as_ref().is_some_and(|o| o.bot == "b2")
+    });
+    assert_eq!(requests_of(&s.w.service, "answer").len(), 0);
+}
+
+#[test]
+fn the_buttons_answer_that_question_once_or_deny_it() {
+    let mut s = shell();
+    say(&mut s.w, "b2", question("q1", "run", "ls -l"));
+    say(&mut s.w, "b3", question("q2", "write", "notes/pears.md"));
+    posted(&mut s, 2);
+    let posts = s.notes.posts();
+    s.notes.click(&posts[0].identifier(), "allow");
+    s.notes.click(&posts[1].identifier(), "deny");
+    s.w.rt.run_proxied();
+    s.w.service
+        .wait_request(|r| r["type"] == "answer" && r["question"] == "q2");
+    let sent = requests_of(&s.w.service, "answer");
+    let of = |question: &str| {
+        sent.iter()
+            .find(|r| r["question"] == question)
+            .cloned()
+            .expect("sent")
+    };
+    assert_eq!(of("q1")["bot"], "b2");
+    assert_eq!(of("q1")["conversation"], "c-b2");
+    assert_eq!(of("q1")["choice"], "Approve");
+    assert_eq!(of("q2")["bot"], "b3");
+    assert_eq!(of("q2")["choice"], "Deny");
+}
+
+#[test]
+fn the_dock_badge_counts_the_conversations_that_need_the_person() {
+    let mut s = shell();
+    let now = needs_count(s.w.rt.state().state.attention.as_deref().expect("read"));
+    assert_eq!(
+        s.notes.badge_now(),
+        Some(now),
+        "set once the service has said"
+    );
+    assert!(matches!(s.notes.said()[0], Said::Badge(_)) || !s.notes.posts().is_empty());
+    // A bot asks: the count follows it, and is said once for each change.
+    s.w.service.send(json!({"type": "attention_changed"}));
+    say(&mut s.w, "b2", question("q1", "run", "ls -l"));
+    let notes = s.notes.clone();
+    settle(&mut s.w.rt, move |a| {
+        a.state.idle()
+            && notes.badge_now() == Some(needs_count(a.state.attention.as_deref().unwrap_or(&[])))
+    });
+    let badges: Vec<usize> = s
+        .notes
+        .said()
+        .into_iter()
+        .filter_map(|said| match said {
+            Said::Badge(n) => Some(n),
+            Said::Post(_) => None,
+        })
+        .collect();
+    assert!(
+        badges.windows(2).all(|pair| pair[0] != pair[1]),
+        "{badges:?}"
+    );
+}
+
+// ---- The first run ----
+
+fn first_run() -> Shell {
+    shell_from(Setup {
+        signed_in: false,
+        ..Setup::new()
+    })
+}
+
+#[test]
+fn with_no_model_the_middle_of_the_window_is_the_first_run() {
+    let mut s = first_run();
+    for words in [
+        "Welcome to Bate",
+        "Sign in, and Bate makes your first bot to talk to. The sign-in happens in your browser.",
+        "Sign in with ChatGPT",
+        "Use a model server instead",
+        "Set up later",
+    ] {
+        assert!(shows(&mut s.w.rt, words), "{words}");
+    }
+    assert!(!shows(&mut s.w.rt, "Choose a bot"));
+    assert!(
+        !has_key(&mut s.w.rt, "first-url"),
+        "the server fields are folded"
+    );
+    for command in ["get_chatgpt", "get_provider"] {
+        assert!(!requests_of(&s.w.service, command).is_empty(), "{command}");
+    }
+}
+
+#[test]
+fn a_model_that_can_be_reached_shows_no_first_run() {
+    let mut s = shell();
+    assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
+    assert!(shows(&mut s.w.rt, "Choose a bot or a project."));
+}
+
+#[test]
+fn sign_in_with_chatgpt_asks_the_service_and_opens_the_address_it_gives() {
+    let mut s = first_run();
+    press(&mut s.w, "first-run-chatgpt");
+    s.w.service.wait_request(|r| r["type"] == "sign_in_chatgpt");
+    settle(&mut s.w.rt, |a| a.state.idle());
+    assert_eq!(s.w.rt.opened_urls(), ["https://auth.example.net/sign-in"]);
+}
+
+#[test]
+fn a_sign_in_that_failed_in_the_browser_says_why_on_the_card() {
+    let mut s = first_run();
+    s.machine
+        .sign_in_failed(&s.w.service, "The sign-in was cancelled.");
+    settle(&mut s.w.rt, |a| native::first_run::failed(a).is_some());
+    s.w.rt.finish_rows();
+    assert!(shows(&mut s.w.rt, "The sign-in was cancelled."));
+    assert!(shows(&mut s.w.rt, "Welcome to Bate"));
+}
+
+#[test]
+fn a_model_server_needs_its_address_and_a_model_and_is_sent_trimmed() {
+    let mut s = first_run();
+    press(&mut s.w, "first-server");
+    assert!(has_key(&mut s.w.rt, "first-url"));
+    let use_it = |s: &mut Shell| {
+        node_of(&mut s.w.rt, "first-run-server").expect("the button")["disabled"] == true
+    };
+    assert!(use_it(&mut s), "no address and no model yet");
+    type_into(&mut s.w, "first-url", " http://127.0.0.1:1234/v1 ");
+    assert!(use_it(&mut s), "no model yet");
+    type_into(&mut s.w, "first-model", " plum-1 ");
+    type_into(&mut s.w, "first-key", " secret-key ");
+    assert!(!use_it(&mut s));
+    press(&mut s.w, "first-run-server");
+    let sent = s.w.service.wait_request(|r| r["type"] == "set_provider");
+    assert_eq!(sent["url"], "http://127.0.0.1:1234/v1");
+    assert_eq!(sent["key"], "secret-key");
+    // The service has a server now: the card goes, without a frame of the service's.
+    settle(&mut s.w.rt, |a| native::first_run::needed(a) == Some(false));
+    s.w.rt.finish_rows();
+    assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
+    assert_eq!(
+        s.machine.server().as_deref(),
+        Some("http://127.0.0.1:1234/v1")
+    );
+}
+
+#[test]
+fn a_server_the_service_refuses_says_why_on_the_card() {
+    let mut s = first_run();
+    s.w.service.refuse(
+        "set_provider",
+        "bad_request",
+        "that address is not a server",
+    );
+    press(&mut s.w, "first-server");
+    type_into(&mut s.w, "first-url", "nonsense");
+    type_into(&mut s.w, "first-model", "plum-1");
+    press(&mut s.w, "first-run-server");
+    settle(&mut s.w.rt, |a| a.state.idle());
+    s.w.rt.finish_rows();
+    assert!(shows(&mut s.w.rt, "that address is not a server"));
+    assert!(shows(&mut s.w.rt, "Welcome to Bate"));
+}
+
+/// A folder in the system's temporary files that is removed when it is dropped.
+struct Home(std::path::PathBuf);
+
+impl Home {
+    fn new(name: &str) -> Home {
+        let dir = std::env::temp_dir().join(format!("native-shell-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Home(dir)
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn set_up_later_puts_the_card_away_until_sign_in_is_pressed_and_is_kept() {
+    let home = Home::new("later");
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        home: Some(home.0.clone()),
+        ..Setup::new()
+    });
+    press(&mut s.w, "first-run-later");
+    assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
+    assert!(shows(&mut s.w.rt, "Choose a bot or a project."));
+    assert!(has_key(&mut s.w.rt, "first-run-sign-in"));
+    // Kept: the next window of this home does not show the card.
+    drop(s);
+    let mut next = shell_from(Setup {
+        signed_in: false,
+        home: Some(home.0.clone()),
+        ..Setup::new()
+    });
+    assert!(!shows(&mut next.w.rt, "Welcome to Bate"));
+    press(&mut next.w, "first-run-sign-in");
+    assert!(shows(&mut next.w.rt, "Welcome to Bate"));
+    // And the sign-in's press is kept too: the card is back at the next start.
+    drop(next);
+    let again = shell_from(Setup {
+        signed_in: false,
+        home: Some(home.0.clone()),
+        ..Setup::new()
+    });
+    let mut again = again;
+    assert!(shows(&mut again.w.rt, "Welcome to Bate"));
+}
+
+#[test]
+fn the_page_says_to_make_a_bot_when_there_is_none() {
+    let mut s = shell_from(Setup {
+        bots: false,
+        after: Box::new(|service| service.change(|d| d.projects.clear())),
+        ..Setup::new()
+    });
+    assert!(shows(
+        &mut s.w.rt,
+        "Make a bot with +, or start a project, to begin."
+    ));
+}
+
+#[test]
+fn signing_in_with_no_bot_makes_the_first_bot_and_opens_it_with_the_first_message() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        bots: false,
+        ..Setup::new()
+    });
+    s.machine.sign_in(&s.w.service);
+    settle(&mut s.w.rt, |a| {
+        a.state.open.is_some() && a.state.loaded && a.state.idle()
+    });
+    s.w.rt.finish_rows();
+    let created = requests_of(&s.w.service, "create_bot");
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["name"], "Scout");
+    let set = &requests_of(&s.w.service, "set_bot")[0];
+    assert_eq!(
+        set["instructions"],
+        "Answers questions and works on the files in its folder."
+    );
+    assert_eq!(set["avatar"], "compass");
+    assert!(
+        requests_of(&s.w.service, "set_model").is_empty(),
+        "ChatGPT chooses its own"
+    );
+    let open = s.w.rt.state().state.open.clone().expect("open");
+    assert_eq!(open.bot, set["bot"].as_str().expect("a bot"));
+    assert_eq!(
+        s.w.rt.state().text,
+        "Say hello, then tell me three things you can do for me here."
+    );
+    assert_eq!(
+        s.w.rt.focused().map(|k| k.to_string()),
+        Some(COMPOSER.to_owned())
+    );
+    assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
+}
+
+#[test]
+fn a_model_server_chosen_on_the_card_is_the_model_of_the_first_bot() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        bots: false,
+        ..Setup::new()
+    });
+    press(&mut s.w, "first-server");
+    type_into(&mut s.w, "first-url", "http://127.0.0.1:1234/v1");
+    type_into(&mut s.w, "first-model", "plum-1");
+    press(&mut s.w, "first-run-server");
+    settle(&mut s.w.rt, |a| {
+        a.state.open.is_some() && a.state.loaded && a.state.idle()
+    });
+    let set = s.w.service.wait_request(|r| r["type"] == "set_model");
+    assert_eq!(set["model"], "plum-1");
+    assert_eq!(set["bot"], requests_of(&s.w.service, "set_bot")[0]["bot"]);
+}
+
+#[test]
+fn signing_in_when_there_are_bots_makes_none() {
+    let mut s = first_run();
+    s.machine.sign_in(&s.w.service);
+    settle(&mut s.w.rt, |a| native::first_run::needed(a) == Some(false));
+    idle(&mut s.w);
+    assert!(requests_of(&s.w.service, "create_bot").is_empty());
+}
+
+#[test]
+fn a_failure_while_making_the_first_bot_is_said_and_the_making_stops() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        bots: false,
+        ..Setup::new()
+    });
+    s.w.service
+        .refuse("create_bot", "bad_request", "a bot needs a folder");
+    s.machine.sign_in(&s.w.service);
+    settle(&mut s.w.rt, |a| native::first_run::failed(a).is_some());
+    s.w.rt.finish_rows();
+    assert!(shows(&mut s.w.rt, "a bot needs a folder"));
+    assert!(requests_of(&s.w.service, "set_bot").is_empty());
+}
+
+// ---- A chat with no model ----
+
+#[test]
+fn a_chat_with_no_model_says_so_with_a_sign_in_and_cannot_send() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    assert!(shows(&mut s.w.rt, "Maple has no model to answer with yet."));
+    assert!(has_key(&mut s.w.rt, "sign-in"));
+    assert!(
+        !has_key(&mut s.w.rt, "model-chip"),
+        "the model is the sign-in's"
+    );
+    type_into(&mut s.w, COMPOSER, "Hello");
+    assert_eq!(
+        node_of(&mut s.w.rt, native::app::SEND).expect("Send")["disabled"],
+        true
+    );
+    s.w.rt.update(|app, _| {
+        assert!(!app.submit(false), "Enter does not send either");
+    });
+    assert!(requests_of(&s.w.service, "prompt").is_empty());
+}
+
+#[test]
+fn the_sign_in_of_a_chat_closes_the_bot_and_shows_the_first_run() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    press(&mut s.w, "sign-in");
+    assert!(s.w.rt.state().state.open.is_none());
+    assert!(shows(&mut s.w.rt, "Welcome to Bate"));
+}
+
+#[test]
+fn an_installed_agent_needs_no_sign_in_and_keeps_its_model_chip_off() {
+    let mut s = shell_from(Setup {
+        signed_in: false,
+        open: Some("b1"),
+        after: Box::new(|service| {
+            service.change(|d| d.bots[0]["agent"] = json!(["scout-agent", "--acp"]));
+        }),
+        ..Setup::new()
+    });
+    assert!(!shows(&mut s.w.rt, "has no model to answer with yet."));
+    assert!(!has_key(&mut s.w.rt, "sign-in"));
+}
+
+#[test]
+fn a_chat_with_a_model_has_none_of_it() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    assert!(!shows(&mut s.w.rt, "has no model to answer with yet."));
+    assert!(has_key(&mut s.w.rt, "model-chip"));
+}
+
+// ---- Dictation ----
+
+#[test]
+fn the_dictate_button_focuses_the_box_and_starts_the_systems_dictation() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    assert_eq!(s.dictation.started(), 0);
+    press(&mut s.w, shell::DICTATE);
+    assert_eq!(s.dictation.started(), 1);
+    assert_eq!(
+        s.w.rt.focused().map(|k| k.to_string()),
+        Some(COMPOSER.to_owned())
+    );
+    assert!(!shows(&mut s.w.rt, UNAVAILABLE));
+    // No request of the service: it is the Mac's own.
+    assert!(requests_of(&s.w.service, "dictate").is_empty());
+}
+
+#[test]
+fn dictation_that_is_off_says_where_to_turn_it_on_and_goes_when_it_starts() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.dictation.turn_off();
+    press(&mut s.w, shell::DICTATE);
+    assert_eq!(s.dictation.started(), 0);
+    assert!(shows(
+        &mut s.w.rt,
+        "Dictation is not available here: turn it on in System Settings, Keyboard"
+    ));
+    assert!(!has_key(&mut s.w.rt, "error"), "not the red banner");
+}
+
+// ---- The Keychain notice ----
+
+#[test]
+fn the_keychain_notice_shows_in_a_chat_only_while_macos_has_refused_the_service() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        after: Box::new(|service| service.answer("get_keychain", json!({"refused": true}))),
+        ..Setup::new()
+    });
+    settle(&mut s.w.rt, |a| {
+        a.state.pages.get("shell:keychain").is_some()
+    });
+    s.w.rt.finish_rows();
+    assert!(shows(
+        &mut s.w.rt,
+        "Bate asks macOS again only when you say so."
+    ));
+    press(&mut s.w, "keychain-ask");
+    let asked = s.w.service.wait_request(|r| r["type"] == "ask_keychain");
+    assert_eq!(asked["type"], "ask_keychain");
+    // The service says it is allowed now: the line goes.
+    s.w.service
+        .answer("get_keychain", json!({"refused": false}));
+    s.w.service.send(json!({"type": "keychain_changed"}));
+    settle(&mut s.w.rt, |a| {
+        a.state
+            .pages
+            .get("shell:keychain")
+            .is_some_and(|k| k["refused"] == false)
+    });
+    s.w.rt.finish_rows();
+    assert!(!shows(
+        &mut s.w.rt,
+        "Bate asks macOS again only when you say so."
+    ));
+}
+
+#[test]
+fn a_quiet_notifier_says_nothing_and_a_window_not_made_ready_is_not_followed() {
+    let quiet = native::notify::Quiet;
+    assert!(
+        quiet
+            .post(&native::notify::Post {
+                bot: "b1".into(),
+                conversation: "c1".into(),
+                question: "q".into(),
+                notice: native::notify::notice_for(
+                    "A",
+                    &native::chat::Question {
+                        question: "q".into(),
+                        title: "t".into(),
+                        options: vec![],
+                        kind: None,
+                        target: None,
+                        secret: None,
+                        folder: None,
+                        asked_by: None,
+                    }
+                ),
+            })
+            .is_ok()
+    );
+    assert!(quiet.frontmost());
+}
+
+// ---- Goldens ----
+
+#[test]
+fn quick_ask_asking_looks_as_the_page_draws_it() {
+    run_script(
+        "shell/quick-asking",
+        &["--quick", "--snapshots", "tests/snapshots"],
+    );
+}
+
+#[test]
+fn quick_ask_answering_looks_as_the_page_draws_it() {
+    run_script(
+        "shell/quick-answer",
+        &["--quick", "--snapshots", "tests/snapshots"],
+    );
+}
+
+#[test]
+fn the_first_run_looks_as_the_page_draws_it() {
+    run_script(
+        "shell/first-run",
+        &["--first-run", "--snapshots", "tests/snapshots"],
+    );
+}
+
+#[test]
+fn the_notices_of_a_chat_look_as_the_page_draws_them() {
+    run_script(
+        "shell/sign-in-notice",
+        &["--signed-out", "--snapshots", "tests/snapshots"],
+    );
+}

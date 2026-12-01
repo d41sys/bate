@@ -43,17 +43,25 @@ pub struct Find {
     /// The hit that is shown once older pages have brought it in: the seq of it, and the oldest
     /// entry read when the last page was asked for.
     reach: Option<(i64, Option<i64>)>,
+    /// A hit of another conversation (the palette's): shown as soon as that conversation is read.
+    jump: Option<i64>,
     /// The words were typed in another conversation: they are searched for in this one as soon
     /// as it is known.
     stale: bool,
 }
 
 impl Find {
+    /// A hit of the conversation being opened waits to be shown: the log is not sent to its end.
+    pub fn reaching(&self) -> bool {
+        self.jump.is_some() || self.reach.is_some()
+    }
+
     pub(super) fn forget(&mut self) {
         self.hits = None;
         self.at = 0;
         self.marked = None;
         self.reach = None;
+        self.jump = None;
         self.stale = self.open && !self.needle.trim().is_empty();
     }
 }
@@ -171,13 +179,54 @@ fn show_read(app: &mut App, act: &mut Act, seq: i64) {
         return;
     };
     app.talk.find.marked = Some(app.shown[index].id());
-    act.scroll_to_row(rows_key(app), index);
-    super::scrolled(app, index + 1 < app.shown.len());
+    act.scroll_to_row(rows_key(app), index, Align::Center);
+}
+
+/// A search hit of another place (the palette's): `conversation` of `bot` is opened and the item
+/// that has `seq` is shown in it, older pages read to reach it; at once when that conversation is
+/// the one shown.
+pub fn reach(app: &mut App, act: &mut Act, bot: &str, conversation: &str, seq: i64) {
+    let shown = app.state.loaded
+        && app.screen == Screen::Chat
+        && app
+            .state
+            .open
+            .as_ref()
+            .is_some_and(|o| o.bot == bot && o.conversation.as_deref() == Some(conversation));
+    app.open_conversation(bot, conversation);
+    if shown {
+        show(app, act, seq);
+    } else {
+        app.talk.find.jump = Some(seq);
+    }
 }
 
 /// What came in since the last time: the search that was asked for gives its hits, and shows the
 /// newest.
 pub(super) fn took_in(app: &mut App, act: &mut Act) {
+    if let Some(seq) = app.talk.find.jump
+        && app.state.loaded
+        && app
+            .state
+            .open
+            .as_ref()
+            .is_some_and(|o| o.conversation.is_some())
+    {
+        app.talk.find.jump = None;
+        show(app, act, seq);
+    }
+    // A hit that waits for older pages: the next one is asked for when one came, and what is read
+    // is shown when the page that was asked for did not bring anything (it was refused).
+    if let Some((seq, from)) = app.talk.find.reach
+        && !app.state.paging
+    {
+        if needs_older(app, seq) && app.state.oldest != from {
+            app.talk.find.reach = Some((seq, app.state.oldest));
+            app.read_older();
+        } else {
+            show_read(app, act, seq);
+        }
+    }
     if !app.talk.find.open {
         return;
     }
@@ -192,18 +241,6 @@ pub(super) fn took_in(app: &mut App, act: &mut Act) {
         app.talk.find.stale = false;
         if !app.talk.find.needle.trim().is_empty() {
             search(app);
-        }
-    }
-    // A hit that waits for older pages: the next one is asked for when one came, and what is read
-    // is shown when the page that was asked for did not bring anything (it was refused).
-    if let Some((seq, from)) = app.talk.find.reach
-        && !app.state.paging
-    {
-        if needs_older(app, seq) && app.state.oldest != from {
-            app.talk.find.reach = Some((seq, app.state.oldest));
-            app.read_older();
-        } else {
-            show_read(app, act, seq);
         }
     }
     if let Some(Hits { hits }) = app.state.pages.value::<Hits>(FIND_KEY) {

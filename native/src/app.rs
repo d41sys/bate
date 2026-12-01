@@ -59,6 +59,26 @@ pub enum Screen {
     BotSettings,
     /// Connectors, Skills and Workplaces: what a bot can be given.
     Addons,
+    /// The page for making a bot (⌘N).
+    NewBot,
+    /// The projects, and the dialog for a new one.
+    Projects,
+    /// The open bot's Routines.
+    Routines,
+    /// The open bot's notes (and its project's).
+    Memory,
+    /// The open bot's Channels.
+    Channels,
+    /// The open project's Room.
+    Room,
+    /// The open project's Bots.
+    ProjectBots,
+    /// The open project's Surfaces.
+    Surfaces,
+    /// The open project's notes.
+    ProjectMemory,
+    /// The open project's Settings.
+    ProjectSettings,
 }
 
 impl Screen {
@@ -70,7 +90,40 @@ impl Screen {
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
             Screen::Addons => Some("addons:"),
+            Screen::NewBot => Some("newbot:"),
+            Screen::Projects => Some("projects:"),
+            Screen::Routines => Some("routines:"),
+            Screen::Memory | Screen::ProjectMemory => Some("memory:"),
+            Screen::Channels => Some("channels:"),
+            Screen::Room => Some("room:"),
+            Screen::ProjectBots => Some("pbots:"),
+            Screen::Surfaces => Some("surfaces:"),
+            Screen::ProjectSettings => Some("psettings:"),
         }
+    }
+
+    /// A page of the open bot: its title's menu lists them.
+    pub fn of_bot(self) -> bool {
+        matches!(
+            self,
+            Screen::Chat
+                | Screen::Routines
+                | Screen::Memory
+                | Screen::Channels
+                | Screen::BotSettings
+        )
+    }
+
+    /// A page of the open project: its title's menu lists them.
+    pub fn of_project(self) -> bool {
+        matches!(
+            self,
+            Screen::Room
+                | Screen::ProjectBots
+                | Screen::Surfaces
+                | Screen::ProjectMemory
+                | Screen::ProjectSettings
+        )
     }
 }
 
@@ -148,10 +201,24 @@ pub struct App {
     pub skills: crate::skills::Page,
     pub workplaces: crate::workplaces::Page,
     pub changes: crate::changes::Page,
+    pub projects: crate::projects::Page,
     pub talk: crate::talk::Page,
     pub later: crate::later::Page,
+    pub routines: crate::routines::Page,
+    pub memory: crate::memory::Page,
+    pub channels: crate::channels::Page,
+    pub mail: crate::mail::Page,
     /// Files are being dragged over the chat (`.chat.dropping`).
     pub dropping: bool,
+    /// The project whose pages are shown (`Screen::of_project`): its id.
+    pub project: Option<String>,
+    /// The command palette, the menu of a bot's row and the windows this one opened.
+    pub palette: crate::palette::Page,
+    /// What the window asks of the machine: notifications, the Dock's badge, the shortcut of Quick
+    /// Ask, Dictation, and the first run.
+    pub shell: crate::shell::Shell,
+    /// This window is Quick Ask's panel: what only it keeps.
+    pub panel: Option<crate::quick_ask::Panel>,
     voice: Box<dyn Voice>,
     proxy: OnceCell<Proxy<App>>,
 }
@@ -196,14 +263,40 @@ impl App {
             skills: Default::default(),
             workplaces: Default::default(),
             changes: Default::default(),
+            projects: Default::default(),
             talk: Default::default(),
             later: Default::default(),
+            routines: Default::default(),
+            memory: Default::default(),
+            channels: Default::default(),
+            mail: Default::default(),
             dropping: false,
+            project: None,
+            palette: Default::default(),
+            shell: Default::default(),
+            panel: None,
             voice: Box::new(SystemVoice::default()),
             proxy: OnceCell::new(),
         };
         if let Some(bot) = want {
             app.open(bot);
+        }
+        app
+    }
+
+    /// A window of the same kind as this one, to show beside it: its own connection to the same
+    /// service and its own state, and nothing open. A picture or a test (its clock is fixed) is
+    /// as silent as this one.
+    pub fn sibling(&self) -> App {
+        let now = (!self.follow_clock).then_some(self.now);
+        let mut app = App::new(
+            Bridge::start(self.bridge.socket().to_path_buf()),
+            self.zone,
+            now,
+            None,
+        );
+        if !self.follow_clock {
+            app.voice = Box::new(crate::system::Quiet);
         }
         app
     }
@@ -232,12 +325,19 @@ impl App {
     /// shown.
     pub fn take_in(&mut self, act: &mut Act) {
         while let Some(line) = self.bridge.try_recv() {
+            crate::shell::observe(self, &line);
             let requests = self.state.line(&line);
             self.send_all(requests);
         }
+        crate::shell::after_lines(self);
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);
+        crate::projects::after_lines(self);
         crate::later::follow(self);
+        crate::mail::follow(self);
+        crate::routines::sync(self);
+        crate::memory::sync(self);
+        crate::channels::sync(self);
         if self.follow_clock {
             self.now = system_ms();
         }
@@ -246,7 +346,10 @@ impl App {
             crate::bot_settings::sync(self);
         }
         crate::changes::after(self);
-        if self.state.loaded && !self.was_loaded {
+        crate::palette::after_lines(self);
+        crate::newbot::after(self);
+        // A conversation just read starts at its end, unless a hit of it waits to be shown.
+        if self.state.loaded && !self.was_loaded && !self.talk.find.reaching() {
             self.to_end = true;
         }
         self.was_loaded = self.state.loaded;
@@ -364,6 +467,23 @@ impl App {
         self.was_loaded = false;
     }
 
+    /// The person opens `bot` from its row or by a key: the page of a bot that is in front
+    /// (Routines, Memory, Channels, Settings) stays in front, as `goBot` of the page does.
+    pub fn open_keeping_page(&mut self, bot: &str) {
+        let page = if self.screen.of_bot() {
+            self.screen
+        } else {
+            Screen::Chat
+        };
+        if page != Screen::Chat && self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
+            return;
+        }
+        self.open(bot);
+        if page != Screen::Chat {
+            self.go(page);
+        }
+    }
+
     /// The open bot is gone (deleted): no bot is open, and the sheet says so.
     pub fn close_bot(&mut self) {
         self.go(Screen::Chat);
@@ -403,11 +523,35 @@ impl App {
         self.go(Screen::Activity);
     }
 
+    /// The person opens `project`: the page of a project that is shown, else its Room.
+    pub fn open_project(&mut self, project: &str) {
+        let to = if self.screen.of_project() {
+            self.screen
+        } else {
+            Screen::Room
+        };
+        if self.project.as_deref() != Some(project) {
+            self.leave_screen();
+            self.project = Some(project.to_owned());
+        }
+        self.go(to);
+    }
+
+    /// The project whose pages are shown, as the service lists it.
+    pub fn project(&self) -> Option<&crate::state::Project> {
+        let id = self.project.as_deref()?;
+        self.state.projects.iter().find(|p| p.id == id)
+    }
+
     /// The person goes to another screen of the sheet. Leaving Settings, a bot's Settings or
     /// Add-ons forgets what they asked for and what was typed in them; coming to one asks for what
     /// it shows. Back to the chat, its scroller goes to its end.
     pub fn go(&mut self, to: Screen) {
-        if self.screen == to || (to == Screen::BotSettings && self.state.open.is_none()) {
+        let needs_bot = matches!(
+            to,
+            Screen::BotSettings | Screen::Routines | Screen::Memory | Screen::Channels
+        ) && self.state.open.is_none();
+        if self.screen == to || needs_bot || (to.of_project() && self.project.is_none()) {
             return;
         }
         self.close_popover();
@@ -417,6 +561,16 @@ impl App {
             Screen::Settings => crate::settings::enter(self),
             Screen::BotSettings => crate::bot_settings::enter(self),
             Screen::Addons => crate::addons::enter(self),
+            Screen::NewBot => crate::newbot::enter(self),
+            Screen::Projects => crate::projects::enter(self),
+            Screen::Routines => crate::routines::enter(self),
+            Screen::Memory => crate::memory::enter(self),
+            Screen::Channels => crate::channels::enter(self),
+            Screen::Room => crate::room::enter(self),
+            Screen::ProjectBots => crate::project_bots::enter(self),
+            Screen::Surfaces => crate::surfaces::enter(self),
+            Screen::ProjectMemory => crate::memory::enter(self),
+            Screen::ProjectSettings => crate::project_settings::enter(self),
             Screen::Chat => {
                 self.to_end = true;
                 Vec::new()
@@ -424,6 +578,7 @@ impl App {
             Screen::Activity => Vec::new(),
         };
         self.send_all(requests);
+        crate::pane::sync(self);
     }
 
     /// The sheet shows the chat again, and what the screen it leaves asked for is forgotten.
@@ -458,6 +613,7 @@ impl App {
         crate::changes::forget(self);
         crate::later::leave(self);
         crate::later::follow(self);
+        crate::mail::follow(self);
     }
 
     /// The person starts a new conversation with the open bot.
@@ -714,6 +870,8 @@ impl App {
             crate::skills::FOLDER_PANEL => crate::skills::chosen(self, &paths[0]),
             crate::workplaces::FOLDER_PANEL => crate::workplaces::chosen(self, &paths[0]),
             crate::connectors::PROGRAM_PANEL => crate::connectors::chose_program(self, &paths[0]),
+            crate::newbot::IMPORT_PANEL => crate::newbot::chosen(self, &paths[0]),
+            tag if tag.starts_with("projects-") => crate::projects::chosen(self, tag, &paths[0]),
             _ => {}
         }
     }
@@ -860,6 +1018,7 @@ impl App {
             || self.state.open.is_none()
             || self.state.uploading()
             || self.state.changing()
+            || crate::first_run::signs_in(self, bot)
         {
             return false;
         }
@@ -931,7 +1090,7 @@ impl App {
     /// bot that works. True when it did one of them. A list, the sheet and a pane over the
     /// conversation are overlays: weft gives them the key first.
     pub fn escape(&mut self) -> bool {
-        if crate::changes::escape(self) {
+        if crate::changes::escape(self) || crate::pane::escape(self) {
             return true;
         }
         if self.screen != Screen::Chat {
@@ -1004,7 +1163,7 @@ impl App {
             nav::step_bot(&list, from, by).map(|b| b.id.clone())
         };
         if let Some(id) = target {
-            self.open(&id);
+            self.open_keeping_page(&id);
         }
     }
 
@@ -1014,7 +1173,7 @@ impl App {
             .get(n.wrapping_sub(1))
             .map(|b| b.id.clone());
         if let Some(id) = target {
-            self.open(&id);
+            self.open_keeping_page(&id);
         }
     }
 

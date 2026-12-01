@@ -1,0 +1,20 @@
+# A project's Settings: the groups, and the delete that asks first. Light, then dark. Run it with
+# `--projects --scale 1`.
+size 1000 1500
+press project-p1
+wait
+press page-menu
+press page-menu-list:4
+wait
+settle
+snapshot native-project-settings-light
+dark on
+settle
+snapshot native-project-settings-dark
+dark off
+press psettings-delete
+settle
+snapshot native-project-settings-delete-light
+dark on
+settle
+snapshot native-project-settings-delete-dark

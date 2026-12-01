@@ -97,6 +97,7 @@ pub fn px(value: &str) -> f32 {
                 "+" => total += n,
                 "-" => total -= n,
                 "*" => total *= n,
+                "/" => total /= n,
                 op => panic!("`{op}` in `{value}`"),
             }
         }

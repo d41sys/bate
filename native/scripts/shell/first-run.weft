@@ -1,0 +1,14 @@
+# The first run: the card with one main button, then with the model server's fields opened. Light,
+# then dark. Run it with `--first-run --scale 1`.
+size 1000 700
+settle
+snapshot native-first-run-light
+press first-server
+settle
+snapshot native-first-run-server-light
+dark on
+settle
+snapshot native-first-run-server-dark
+press first-server
+settle
+snapshot native-first-run-dark

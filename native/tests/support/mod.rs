@@ -219,7 +219,7 @@ pub fn press(w: &mut World, key: &str) {
 
 /// The pages of a bot, in the menu its title opens.
 pub const CHAT_PAGE: usize = 0;
-pub const SETTINGS_PAGE: usize = 1;
+pub const SETTINGS_PAGE: usize = 4;
 
 /// A page of the menu the title opens (`pages`): the title is pressed, then the item.
 pub fn go_page(w: &mut World, item: usize) {
@@ -281,8 +281,10 @@ pub fn run_script(name: &str, flags: &[&str]) {
         .expect("the program starts");
     assert!(
         out.status.success(),
-        "{script} failed:\n{}",
-        String::from_utf8_lossy(&out.stderr)
+        "{script} failed with {}:\n{}{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
     );
 }
 

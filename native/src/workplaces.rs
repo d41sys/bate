@@ -117,7 +117,7 @@ pub struct Workplace {
 }
 
 impl Workplace {
-    fn from_value(v: &Value) -> Option<Workplace> {
+    pub fn from_value(v: &Value) -> Option<Workplace> {
         Some(Workplace {
             name: v["name"].as_str()?.to_owned(),
             version: v["version"].as_str().unwrap_or_default().to_owned(),
@@ -136,7 +136,7 @@ impl Workplace {
         })
     }
 
-    fn needs(&self) -> Vec<String> {
+    pub fn needs(&self) -> Vec<String> {
         match &self.manifest {
             Some(m) => m.needs(),
             None => vec!["Nothing beyond its own folder.".to_owned()],

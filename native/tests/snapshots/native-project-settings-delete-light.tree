@@ -1,0 +1,219 @@
+generic @0,0,1000,1500
+ generic #sidebar @0,0,264,1500 sc=0,0,0,0 end
+  generic @8,12,248,554
+   button #activity @8,12,248,30 lb="Activity" tab
+    image @16,19,16,16 deco
+    text @40,18,114.6,18 t="Activity"
+    generic @162.6,18,85.4,18
+     text @170.6,18,69.4,18 t="1 needs you"
+   generic @8,54,248,30
+    generic @16,60,47.66,18
+     heading @16,60,47.66,18 t="Projects"
+    button #new-project @226,54,30,30 lb="New project" tab tip="New project"
+     image @233,61,16,16 deco
+   generic @8,96,248,186
+    generic @8,96,248,124
+     button #project-p1 @8,96,248,30 lb="Orchard" tab
+      image @16,103,16,16 deco
+      text @40,102,208,18 t="Orchard"
+     generic @8,126,248,94
+      generic #member-b1 @8,126,248,30
+       generic @8,126,12,30
+       generic #li-b1 @20,126,236,30
+        button #bot-b1 @20,126,236,30 lb="Maple" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,131,20,20
+          text @32.63,133.5,10.74,15 t="M"
+         text @56,132,192,18 t="Maple"
+        generic @222,126,30,30
+         button #bot-more-b1 @222,126,30,30 lb="More actions: Maple" tab tip="More actions"
+          image @229,133,16,16 deco
+      generic #member-b2 @8,158,248,30
+       generic @8,158,12,30
+       generic #li-b2 @20,158,236,30
+        button #bot-b2 @20,158,236,30 lb="Quill" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,163,20,20
+          text @33.31,165.5,9.37,15 t="Q"
+         text @56,164,111.86,18 t="Quill"
+         text @175.86,165.5,56.14,15 t="Working…"
+         generic #pulse-b2 @240,169,8,8
+        generic @222,158,30,30
+         button #bot-more-b2 @222,158,30,30 lb="More actions: Quill" tab tip="More actions"
+          image @229,165,16,16 deco
+      generic #member-b3 @8,190,248,30
+       generic @8,190,12,30
+       generic #li-b3 @20,190,236,30
+        button #bot-b3 @20,190,236,30 lb="Bram" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,195,20,20
+          text @33.92,197.5,8.16,15 t="B"
+         text @56,196,105.96,18 t="Bram"
+         generic @169.96,196,78.04,18
+          text @177.96,196,62.04,18 t="Needs you"
+        generic @222,190,30,30
+         button #bot-more-b3 @222,190,30,30 lb="More actions: Bram" tab tip="More actions"
+          image @229,197,16,16 deco
+    generic @8,222,248,60
+     button #project-p2 @8,222,248,30 lb="Harbor" tab
+      image @16,229,16,16 deco
+      text @40,228,208,18 t="Harbor"
+     generic @8,252,248,30
+      generic #member-b4 @8,252,248,30
+       generic @8,252,12,30
+       generic #li-b4 @20,252,236,30
+        button #bot-b4 @20,252,236,30 lb="Moss" tab tip="Alt+↑ and Alt+↓ move it"
+         generic @28,257,20,20
+          text @32.63,259.5,10.74,15 t="M"
+         text @56,258,124.74,18 t="Moss"
+         generic @188.74,258,59.26,18
+          text @196.74,258,43.26,18 t="Paused"
+        generic @222,252,30,30
+         button #bot-more-b4 @222,252,30,30 lb="More actions: Moss" tab tip="More actions"
+          image @229,259,16,16 deco
+   generic @8,294,248,30
+    generic @16,300,26.21,18
+     heading @16,300,26.21,18 t="Bots"
+    button #new-bot @226,294,30,30 lb="New bot" tab tip="New bot (⌘N)"
+     image @233,301,16,16 deco
+   generic @8,336,248,62
+    generic #li-b5 @8,336,248,30
+     button #bot-b5 @8,336,248,30 lb="Wren" tab tip="Alt+↑ and Alt+↓ move it"
+      generic @16,341,20,20
+       text @20.04,343.5,11.93,15 t="W"
+      text @44,342,204,18 t="Wren"
+     generic @222,336,30,30
+      button #bot-more-b5 @222,336,30,30 lb="More actions: Wren" tab tip="More actions"
+       image @229,343,16,16 deco
+    generic #li-b6 @8,368,248,30
+     button #bot-b6 @8,368,248,30 lb="Sedge" tab tip="Alt+↑ and Alt+↓ move it"
+      generic @16,373,20,20
+       text @22.03,375.5,7.93,15 t="S"
+      text @44,374,204,18 t="Sedge"
+     generic @222,368,30,30
+      button #bot-more-b6 @222,368,30,30 lb="More actions: Sedge" tab tip="More actions"
+       image @229,375,16,16 deco
+   generic @8,410,248,156
+    generic @8,410,248,18
+     generic @16,410,98.58,18
+      heading @16,410,82.86,18 t="Conversations"
+      text @106.86,410,7.72,18 t="4"
+    generic @8,440,248,126
+     button #talk-c-b1-pears @8,440,248,30 lb="Pruning the pear trees" tab
+      text @16,446,162.32,18 t="Pruning the pear trees"
+      text @186.32,446,61.68,18 t="3 days ago"
+     button #talk-c-b1-frost @8,472,248,30 lb="Frost on the apple blossoms" tab
+      text @16,478,167.86,18 t="Frost on the apple blossoms"
+      text @191.86,478,56.14,18 t="Working…"
+     button #talk-c-b1 @8,504,248,30 lb="Notes about the orchard" tab
+      text @16,510,176.36,18 t="Notes about the orchard"
+      text @200.36,510,47.64,18 t="12 h ago"
+     button #talk-c-b1-plums @8,536,248,30 lb="Plum jam, three ways" tab
+      text @16,542,170.39,18 t="Plum jam, three ways"
+      text @194.39,542,53.61,18 t="1 day ago"
+  generic @8,566,248,814
+  generic @8,1380,248,108
+   generic @8,1380,248,44
+    button #new-conversation @8,1380,248,36 lb="New conversation" tab
+     image @64.62,1390,16,16 deco
+     text @88.62,1389,110.77,18 t="New conversation"
+   generic @8,1426,248,62
+    button #addons @8,1426,248,30 lb="Add-ons" tab
+     image @16,1433,16,16 deco
+     text @40,1432,208,18 t="Add-ons"
+    button #settings @8,1458,248,30 lb="Settings" tab
+     image @16,1465,16,16 deco
+     text @40,1464,208,18 t="Settings"
+ generic @264,0,736,1500
+  generic #sheet @264,8,728,1484
+   generic #header @264,8,728,52
+    generic @280,19,688,30
+     button #page-menu @280,19,156.59,30 lb="Orchard Settings" tab
+      text @288,24,57.19,20 t="Orchard"
+      text @353.19,24,55.4,20 t="Settings"
+      image @416.59,28,12,12 deco
+   generic #psettings-page @264,60,728,1432 sc=0,0,0,0 end
+    generic @288,68,680,1056
+     generic @288,68,680,1056
+      generic @288,76,680,24
+      generic #group-project @288,100,680,320
+       heading @288,100,680,18 t="Project"
+       generic @288,122,680,298
+        generic @288,122,680,38
+         generic @288,132,35.25,18
+          text @288,132,35.25,18 t="Name"
+         textbox #psettings:name @339.25,126,628.75,30 lb="Name" v="Orchard" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+        generic @288,160,680,64
+         generic @288,164,680,18
+          text @288,164,680,18 t="Folder"
+         generic @288,190,680,30
+          textbox #psettings:folder @288,190,550.88,30 lb="Folder" v="orchard" ph="Pick one, or type its whole path" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+          button #psettings-choose-folder @846.88,190,121.12,30 lb="Choose folder…" tab
+           text @858.88,196,97.12,18 t="Choose folder…"
+        generic @288,224,680,158
+         generic @288,228,680,18
+          text @288,228,680,18 t="Instructions for all its bots, after their own"
+         textbox #psettings:instructions @288,254,680,124 lb="Instructions" v="" multi tab sc=0,0,0,0 end
+        generic @288,382,680,38
+         generic @288,392,444,18
+          text @288,392,444,18 t="Lead, who gets a room message with no @name"
+         generic @748,386,220,30
+          combobox #psettings:lead @748,386,220,30 lb="The first bot" tab
+           text @865.77,392,74.23,18 t="The first bot"
+           image @944,395,12,12 deco
+      generic @288,420,680,24
+      generic #group-network @288,444,680,142
+       heading @288,444,680,18 t="Network"
+       generic @288,466,680,120
+        generic @288,466,680,120
+         generic @288,470,680,34
+          text @288,470,680,18 t="Hosts its bots with a network limit may also reach"
+          text @288,488,680,16 t="One host per line: example.com, *.example.com (its subdomains), 10.0.0.5:8080. Without a port, 80 and 443."
+         textbox #psettings:hosts @288,512,680,70 lb="Hosts" v="" ph="example.com" multi tab sc=0,0,0,0 end
+      generic @288,586,680,24
+      generic #group-workplace @288,610,680,112
+       heading @288,610,680,18 t="Workplace"
+       generic @288,632,680,90
+        generic @288,632,680,42
+         generic @288,636,444,34
+          text @288,636,444,18 t="Workplace"
+          text @288,654,444,16 t="A project has a workplace or a connector of its own, not both."
+         generic @748,638,220,30
+          combobox #psettings:workplace @748,638,220,30 lb="field-notes 1.2.0" tab
+           text @842.25,644,97.75,18 t="field-notes 1.2.0"
+           image @944,647,12,12 deco
+        text #psettings-needs @288,674,680,48 t="field-notes needs: Folders: notes; Commands: sort. Its program runs as this project's connector and reaches only the network hosts listed above; its skills go to every bot of the project."
+      generic @288,722,680,24
+      generic #group-connector @288,746,680,172
+       heading @288,746,680,18 t="Connector for all its bots"
+       generic @288,768,680,150
+        generic @288,768,680,38
+         generic @288,778,35.25,18
+          text @288,778,35.25,18 t="Name"
+         textbox #psettings:connector-name @339.25,772,628.75,30 lb="Name" v="" ph="notes" dis sc=0,0,0,0 end
+        generic @288,806,680,112
+         generic @288,810,680,66
+          text @288,810,680,18 t="Program and arguments"
+          text @288,828,680,48 t="Bate runs it once for the project, limited to the project's folder and a folder of its own, and every bot of the project gets its tools. It serves MCP over HTTP on the unix socket named in BATE_MCP_SOCKET. Arguments are split at spaces; leave it empty for no connector."
+         textbox #psettings:connector-line @288,884,680,30 lb="Program and arguments" v="" ph="python3 server.py" dis sc=0,0,0,0 end
+      generic @288,918,680,16
+      generic @288,934,680,30
+       button #psettings-save @288,934,53.79,30 lb="Save" tab
+        text @300,940,29.79,18 t="Save"
+      generic @288,964,680,24
+      generic #group-delete @288,988,680,128
+       heading @288,988,680,18 t="Delete"
+       generic @288,1010,680,106
+        text @288,1010,680,34 t="Delete Orchard? Its folder stays."
+        generic @288,1044,680,42
+         generic @288,1048,644,34
+          text @288,1048,644,18 t="Also delete its 3 bots (Maple, Quill, Bram) and move their folders to the Trash"
+          text @288,1066,644,16 t="Left unticked, they stay in no project."
+         generic @948,1055.5,20,19
+          checkbox #psettings-delete-bots @948,1055.5,20,19 lb="Also delete its 3 bots (Maple, Quill, Bram) and move their folders to the Trash" ck=false tab
+           generic @948,1055.5,20,19
+            generic @952,1058.5,13,13
+        generic @288,1086,680,30
+         button #psettings-delete-go @288,1086,64.16,30 lb="Delete" tab
+          text @300,1092,40.16,18 t="Delete"
+         button #psettings-delete-cancel @360.16,1086,66.58,30 lb="Cancel" tab
+          text @372.16,1092,42.58,18 t="Cancel"
+      generic @288,1116,680,0
+  generic @992,8,8,1484

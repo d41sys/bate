@@ -366,6 +366,13 @@ fn a_hit_far_above_is_scrolled_to_and_a_newer_one_brings_the_view_back() {
         at.y >= log.y - 1.0 && at.y + at.h <= log.y + log.h + 1.0,
         "the outlined item {at:?} is in the log {log:?}"
     );
+    // `scrollToIndex(index, {align: "center"})`: the item is in the middle of the view.
+    close_to(
+        at.y + at.h / 2.0,
+        log.y + log.h / 2.0,
+        native::tokens::SPACE_5,
+        "the middle of the hit and of the log",
+    );
     // The newest hit of a word that is everywhere is at the end.
     w.rt.update(|app, _| talk::typed(app, "harvest"));
     settle(&mut w.rt, |a| {
@@ -512,14 +519,50 @@ fn the_arc_is_drawn_for_each_step_of_the_ring_and_a_full_one_is_a_circle() {
 
 // ---- Go to the latest message ----
 
+/// `a` is within `by` of `b`.
+fn close_to(a: f32, b: f32, by: f32, what: &str) {
+    assert!(
+        (a - b).abs() <= by,
+        "{what}: {a} and {b} are more than {by} apart"
+    );
+}
+
+/// How far the log's view is from the end of its content, as the page measures it
+/// (`scrollHeight - scrollTop - clientHeight`).
+fn from_end(w: &mut World) -> f32 {
+    let view = w.rt.scroll_state(LOG).expect("the log scrolls");
+    view.content.h - view.offset.y - view.viewport.h
+}
+
 #[test]
-fn the_jump_button_follows_the_one_flag_and_pressing_it_goes_to_the_end() {
+fn the_button_shows_from_forty_pixels_up_and_not_before() {
+    let mut w = opened_on(Data::long(200), "b1");
+    assert!(at_end(&mut w.rt));
+    // 30 px up: still at the end, as `scrollHeight - scrollTop - clientHeight < 40` has it.
+    assert!(w.rt.scroll_by(LOG, 0.0, -30.0));
+    w.rt.finish_rows();
+    let up = from_end(&mut w);
+    assert!((up - 30.0).abs() < 1.0, "{up} from the end");
+    assert!(!has_key(&mut w.rt, JUMP), "{up} px from the end: no button");
+    // 50 px up: away.
+    assert!(w.rt.scroll_by(LOG, 0.0, -20.0));
+    w.rt.finish_rows();
+    let up = from_end(&mut w);
+    assert!((up - 50.0).abs() < 1.0, "{up} from the end");
+    assert!(has_key(&mut w.rt, JUMP), "{up} px from the end: the button");
+    // And back within 40: it goes.
+    assert!(w.rt.scroll_by(LOG, 0.0, 20.0));
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, JUMP));
+}
+
+#[test]
+fn the_jump_button_follows_where_the_log_is_read_and_pressing_it_goes_to_the_end() {
     let mut w = opened_on(Data::long(200), "b1");
     assert!(at_end(&mut w.rt));
     assert!(!has_key(&mut w.rt, JUMP), "no button at the end");
-    // The log is read further up: what a scroll hook will say.
+    // The log is read further up: its scroll view says so.
     assert!(w.rt.scroll_by(LOG, 0.0, -2000.0));
-    w.rt.update(|app, _| talk::scrolled(app, true));
     w.rt.finish_rows();
     let button = node(&mut w.rt, JUMP).expect("the button shows");
     assert_eq!(button["label"], "Go to the latest message");
@@ -543,7 +586,7 @@ fn the_jump_button_follows_the_one_flag_and_pressing_it_goes_to_the_end() {
 #[test]
 fn the_button_is_over_the_foot_of_the_log_in_the_middle_and_takes_no_room() {
     let mut w = opened_on(Data::long(200), "b1");
-    w.rt.update(|app, _| talk::scrolled(app, true));
+    assert!(w.rt.scroll_by(LOG, 0.0, -2000.0));
     w.rt.finish_rows();
     let (log, button, boxed) = (
         by_key(&mut w.rt, LOG),
@@ -576,8 +619,7 @@ fn a_reply_that_comes_while_the_person_reads_further_up_brings_the_button_and_le
     assert!(w.rt.scroll_by(LOG, 0.0, -3000.0));
     w.rt.finish_rows();
     let at = w.rt.scroll_offset(LOG).unwrap().1;
-    // The rows the list built when the person scrolled tell, at the runs of the view that
-    // follow: the conversation grows, as a reply streams in.
+    // The conversation grows, as a reply streams in: the view stays where it was read.
     for n in 0..3 {
         w.service.say(
             "b1",
@@ -603,17 +645,9 @@ fn scrolling_back_to_the_end_takes_the_button_away() {
     let mut w = opened_on(Data::long(200), "b1");
     assert!(w.rt.scroll_by(LOG, 0.0, -3000.0));
     w.rt.finish_rows();
-    for _ in 0..2 {
-        w.rt.update(|_, _| ());
-        w.rt.finish_rows();
-    }
     assert!(has_key(&mut w.rt, JUMP), "away shows the button");
     assert!(w.rt.scroll_to_end(LOG));
     w.rt.finish_rows();
-    for _ in 0..2 {
-        w.rt.update(|_, _| ());
-        w.rt.finish_rows();
-    }
     assert!(!has_key(&mut w.rt, JUMP), "at the end it goes");
 }
 
@@ -621,7 +655,6 @@ fn scrolling_back_to_the_end_takes_the_button_away() {
 fn a_message_sent_goes_to_the_end_and_the_button_goes() {
     let mut w = opened_on(Data::long(200), "b1");
     assert!(w.rt.scroll_by(LOG, 0.0, -3000.0));
-    w.rt.update(|app, _| talk::scrolled(app, true));
     w.rt.finish_rows();
     assert!(has_key(&mut w.rt, JUMP));
     assert!(w.rt.focus("composer"));
@@ -642,7 +675,7 @@ fn a_message_sent_goes_to_the_end_and_the_button_goes() {
 #[test]
 fn another_conversation_starts_at_its_end_with_no_button() {
     let mut w = opened_on(Data::long(200), "b1");
-    w.rt.update(|app, _| talk::scrolled(app, true));
+    assert!(w.rt.scroll_by(LOG, 0.0, -2000.0));
     w.rt.finish_rows();
     assert!(has_key(&mut w.rt, JUMP));
     press(&mut w, "bot-b5");
@@ -897,6 +930,40 @@ fn a_hit_in_an_older_page_is_reached_by_reading_pages_until_it_is_in() {
 }
 
 #[test]
+fn a_hit_of_another_conversation_opens_it_reads_back_to_the_hit_and_shows_it() {
+    let mut w = opened_on(in_pages(), "b5");
+    // A hit of Maple's conversation, far back: what the palette gives.
+    let base = Data::sample().transcripts["b1"].len() as i64;
+    let seq = base + 3 * 4 + 1;
+    w.rt.update(|app, act| native::talk::reach(app, act, "b1", "c-b1", seq));
+    settle(&mut w.rt, |a| a.talk.find.marked.is_some());
+    // The rows that were not built are built and measured, and the hit stays where it was put.
+    for _ in 0..2 {
+        w.rt.update(|_, _| ());
+        w.rt.finish_rows();
+    }
+    let app = w.rt.state();
+    assert_eq!(app.state.open.as_ref().map(|o| o.bot.as_str()), Some("b1"));
+    assert_eq!(app.screen, native::app::Screen::Chat);
+    assert!(app.state.oldest.unwrap() <= seq, "read back to the hit");
+    assert!(!befores(&w).is_empty());
+    let log = by_key(&mut w.rt, LOG);
+    let at = by_key(&mut w.rt, "marked");
+    assert!(at.y >= log.y - 1.0 && at.y + at.h <= log.y + log.h + 1.0);
+    close_to(
+        at.y + at.h / 2.0,
+        log.y + log.h / 2.0,
+        native::tokens::SPACE_5,
+        "the hit is in the middle of the log",
+    );
+    assert!(!at_end(&mut w.rt), "the log is not at its end");
+    assert!(shows(
+        &mut w.rt,
+        "Question 3: how does step 3 of the harvest plan go?"
+    ));
+}
+
+#[test]
 fn a_hit_that_no_page_has_shows_the_oldest_entry_read_when_the_service_has_no_more() {
     // The hit is in a conversation of one page: nothing older to ask for.
     let mut w = opened_on(Data::sample(), "b1");
@@ -950,6 +1017,31 @@ fn the_log_read_near_its_top_asks_for_the_page_before_and_keeps_its_place() {
         has_key(&mut w.rt, JUMP),
         "away from the end: the way back shows"
     );
+}
+
+#[test]
+fn the_page_before_is_asked_for_when_the_view_is_less_than_300_px_from_the_top() {
+    let mut w = opened_on(in_pages(), "b1");
+    let to = |w: &mut World, y: f32| {
+        let now = w.rt.scroll_offset(LOG).unwrap().1;
+        assert!(w.rt.scroll_by(LOG, 0.0, y - now));
+        w.rt.finish_rows();
+    };
+    // 320 px from the top: nothing is asked for.
+    to(&mut w, 320.0);
+    w.rt.update(|_, _| ());
+    w.rt.finish_rows();
+    assert!(
+        befores(&w).is_empty(),
+        "320 px from the top asks for nothing"
+    );
+    // 280 px from the top: the page before the oldest read.
+    let newest = w.rt.state().state.oldest.unwrap();
+    to(&mut w, 280.0);
+    settle(&mut w.rt, move |a| {
+        a.state.oldest.is_some_and(|o| o < newest)
+    });
+    assert_eq!(befores(&w), [newest]);
 }
 
 #[test]

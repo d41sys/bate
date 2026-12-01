@@ -3,7 +3,7 @@
 
 use crate::app::App;
 use crate::chat::Question;
-use crate::controls;
+use crate::controls::{self, Tip};
 use crate::icons::{Glyph, sign};
 use crate::reveal::{self, Piece};
 use crate::state::Queued;
@@ -147,7 +147,7 @@ fn choice_button(
         })
         .child(words.min_w(0.0).shrink(1.0));
     if let Some(tip) = tip(q, choice, keys) {
-        b = b.tooltip(tip);
+        b = b.tip(tip);
     }
     b
 }

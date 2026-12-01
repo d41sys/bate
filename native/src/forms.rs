@@ -363,11 +363,11 @@ pub fn area(app: &App, k: &Tokens, key: &str, label: &str, saved: &str, lines: f
 }
 
 /// `select`: the chosen option's words and a chevron, in the text field's fill; pressed it opens
-/// the list of `options` against itself (weft's `select`). `options` are `(value, words)`; the one
-/// that is `current` is chosen, and none is when `current` is not among them (then `label` shows).
-/// Choosing one runs `pick` with its value; the caller sets the width (`--control-w` at a row's
-/// end). Whether the list is open is kept under `key`, and the trigger has that key; the options
-/// are keyed `<key>:list:<position>`.
+/// the list of `options` against itself. The words are the page's own size (`--size-ui`).
+/// `options` are `(value, words)`; the one that is `current` is chosen, and none is when `current`
+/// is not among them (then `label` shows). Choosing one runs `pick` with its value; the caller sets
+/// the width (`--control-w` at a row's end). Whether the list is open is kept under `key`, and the
+/// trigger has that key; the options are keyed `<key>:list:<position>`.
 pub fn select(
     app: &App,
     ui: &Cx,
@@ -377,30 +377,7 @@ pub fn select(
     current: &str,
     pick: impl Fn(&mut App, &str) + 'static,
 ) -> V {
-    let k = Tokens::of(ui.scheme());
-    let words: Vec<&str> = options.iter().map(|&(_, shown)| shown).collect();
-    let values: Vec<String> = options.iter().map(|&(value, _)| value.to_owned()).collect();
-    let chosen = options.iter().position(|&(value, _)| value == current);
-    let opened = key.to_owned();
-    weft::select(
-        ui,
-        key.to_owned(),
-        label,
-        &words,
-        chosen,
-        app.forms.is_open(key),
-        move |app: &mut App, open| app.forms.set_open(&opened, open),
-        move |app: &mut App, at| {
-            if let Some(value) = values.get(at) {
-                pick(app, value);
-            }
-        },
-    )
-    .h(CONTROL_H)
-    .pad_xy(SPACE_3, 0.0)
-    .fill(k.bg_field)
-    .border(0.0, k.bg_field)
-    .focus_ring(k.accent)
+    dropdown(app, ui, key, label, options, current, pick, true)
 }
 
 /// What a select shares between its trigger and its list: opening or closing it, and choosing.
@@ -422,6 +399,22 @@ pub fn row_select(
     current: &str,
     pick: impl Fn(&mut App, &str) + 'static,
 ) -> V {
+    dropdown(app, ui, key, label, options, current, pick, false)
+}
+
+/// The select both are made of: `field` is the one in the text field's fill, the words from the
+/// start; otherwise the one at a row's end.
+#[allow(clippy::too_many_arguments)]
+fn dropdown(
+    app: &App,
+    ui: &Cx,
+    key: &str,
+    label: &str,
+    options: &[(&str, &str)],
+    current: &str,
+    pick: impl Fn(&mut App, &str) + 'static,
+    field: bool,
+) -> V {
     let k = Tokens::of(ui.scheme());
     let theme = ui.theme();
     let open = app.forms.is_open(key);
@@ -438,12 +431,12 @@ pub fn row_select(
         .expanded(open)
         .focusable()
         .align(Align::Center)
-        .justify(Justify::End)
+        .justify(if field { Justify::Start } else { Justify::End })
         .gap(SPACE_1)
         .h(CONTROL_H)
         .pad_xy(SPACE_3, 0.0)
         .radius(RADIUS_M)
-        .fill(if open {
+        .fill(if open || field {
             k.bg_field
         } else {
             weft::Color::TRANSPARENT
@@ -454,7 +447,8 @@ pub fn row_select(
             text(shown)
                 .font_size(SIZE_UI)
                 .line_height(LEADING)
-                .color(k.fg),
+                .color(k.fg)
+                .grow(if field { 1.0 } else { 0.0 }),
         )
         .child(
             weft::icon(weft::Builtin::ChevronDown)
@@ -682,6 +676,7 @@ pub fn page_header(k: &Tokens, title: &str, page: Option<&str>, trailing: Vec<V>
                 .role(Role::Heading)
                 .max_lines(1)
                 .font_size(SIZE_HEAD)
+                .letter_spacing(SIZE_HEAD * TRACKING_HEAD)
                 .line_height(LEADING_HEAD)
                 .weight(WEIGHT_STRONG)
                 .color(k.fg),
@@ -691,6 +686,7 @@ pub fn page_header(k: &Tokens, title: &str, page: Option<&str>, trailing: Vec<V>
             text(page)
                 .max_lines(1)
                 .font_size(SIZE_HEAD)
+                .letter_spacing(SIZE_HEAD * TRACKING_HEAD)
                 .line_height(LEADING_HEAD)
                 .color(k.fg_muted),
         );

@@ -1,0 +1,14 @@
+group #quick @0,0,560,340 lb="Quick Ask"
+ generic @12,12,536,26
+  generic @12,15,20,20
+   text @16.63,17.5,10.74,15 t="M"
+  text @40,16,409.81,18 t="Maple"
+  button #quick-open @457.81,12,90.19,26 lb="Open in Bate" tab
+   text @465.81,17,74.19,16 t="Open in Bate"
+ text @12,46,536,18 t="Which plums keep their shape in the pan?"
+ generic #quick-answer @12,72,536,224 sc=0,0,0,0 end
+  generic @12,72,402,72
+   generic #m0 @28,80,370,56
+    text #m0/b1 @28,80,370,56 t="Use the late blue plums: they hold their shape in the pan."
+ generic @12,304,536,0
+ text @12,312,536,16 t="Esc closes"

@@ -1,0 +1,410 @@
+//! A bot's Channels (`Channels.tsx`): writing to the bot from Telegram or Discord. Each has its
+//! bot token (saved, never shown again), the chats that may write, and a code to pair one more.
+//!
+//! What the service says is the watched resource `channels:<bot>:list` (`get_channels`, read again
+//! at each `channels_changed` of the bot). A change is kept under its own key, so that its
+//! "Saved" or its refusal is by the control that made it: `channels:<bot>:token-<kind>` for the
+//! token, `…:pair-<kind>-<n>` for a pairing, `…:chat-<kind>` for removing a chat.
+
+use crate::addons::{self, Flow};
+use crate::app::App;
+use crate::controls::words;
+use crate::forms::{self, Kind};
+use crate::resource::Resource;
+use crate::routines::page;
+use crate::state::Bot;
+use crate::tokens::*;
+use serde::Deserialize;
+use serde_json::json;
+use weft::{Align, Cx, El, Role, col};
+
+type V = El<App>;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Chat {
+    chat: String,
+    name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Channel {
+    kind: String,
+    has_token: bool,
+    pairing: bool,
+    chats: Vec<Chat>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    channels: Vec<Channel>,
+}
+
+/// The code the service gave to pair a chat, and when it stops being good.
+#[derive(Debug, Clone)]
+struct Code {
+    kind: String,
+    code: String,
+    expires_at: i64,
+}
+
+#[derive(Debug, Default)]
+pub struct Page {
+    code: Option<Code>,
+    /// A pairing that was asked for: its kind and the key its outcome is under.
+    pairing: Option<(String, String)>,
+    /// Tokens that are being saved: the field is emptied when the save went.
+    sending: Vec<String>,
+    serial: u32,
+}
+
+fn name_of(kind: &str) -> &str {
+    match kind {
+        "telegram" => "Telegram",
+        "discord" => "Discord",
+        other => other,
+    }
+}
+
+fn key(bot: &str, name: &str) -> String {
+    format!("channels:{bot}:{name}")
+}
+
+fn open_bot(app: &App) -> Option<String> {
+    app.state.open.as_ref().map(|o| o.bot.clone())
+}
+
+fn channels_of(app: &App, bot: &str) -> Option<Vec<Channel>> {
+    app.state
+        .pages
+        .value::<Listed>(&key(bot, "list"))
+        .map(|l| l.channels)
+}
+
+/// What the screen asks for when it is shown.
+pub fn enter(app: &mut App) -> Vec<String> {
+    app.channels.code = None;
+    app.channels.pairing = None;
+    app.channels.sending.clear();
+    if let Some(bot) = open_bot(app) {
+        app.watch(Resource::new(
+            key(&bot, "list"),
+            "get_channels",
+            json!({"bot": bot}),
+            &["channels_changed"],
+        ));
+    }
+    Vec::new()
+}
+
+/// What the screen does when the service has said something: a token that was saved is emptied
+/// from its field, and the code a pairing gave is kept. Called as the window takes in the lines.
+pub fn sync(app: &mut App) {
+    let Some(bot) = open_bot(app) else {
+        return;
+    };
+    let saves = &app.state.pages.saves;
+    let sent: Vec<String> = app
+        .channels
+        .sending
+        .iter()
+        .filter(|kind| saves.saved(&key(&bot, &format!("token-{kind}"))))
+        .cloned()
+        .collect();
+    for kind in sent {
+        app.forms.set(&key(&bot, &format!("token-{kind}")), "");
+        app.channels.sending.retain(|k| *k != kind);
+    }
+    if let Some((kind, at)) = app.channels.pairing.clone()
+        && let Some(v) = app.state.pages.saves.output(&at)
+    {
+        let code = Code {
+            kind,
+            code: v["code"].as_str().unwrap_or_default().to_owned(),
+            expires_at: v["expiresAt"].as_i64().unwrap_or_default(),
+        };
+        app.channels.code = Some(code);
+        app.channels.pairing = None;
+    }
+}
+
+/// The seconds a code has left.
+pub fn seconds_left(expires_at: i64, now: i64) -> i64 {
+    (((expires_at - now) as f64 / 1000.0).round() as i64).max(0)
+}
+
+/// `m:ss`.
+pub fn clock(left: i64) -> String {
+    format!("{}:{:02}", left / 60, left % 60)
+}
+
+fn set_token(app: &mut App, bot: &str, kind: &str, token: &str) {
+    let at = key(bot, &format!("token-{kind}"));
+    app.channels.sending.push(kind.to_owned());
+    let list = key(bot, "list");
+    app.run(
+        &at,
+        "set_channel",
+        json!({"bot": bot, "kind": kind, "token": token}),
+        &[&list],
+    );
+}
+
+fn remove_token(app: &mut App, bot: &str, kind: &str) {
+    let at = key(bot, &format!("token-{kind}"));
+    let list = key(bot, "list");
+    app.run(
+        &at,
+        "set_channel",
+        json!({"bot": bot, "kind": kind, "token": ""}),
+        &[&list],
+    );
+}
+
+fn pair(app: &mut App, bot: &str, kind: &str) {
+    app.channels.serial += 1;
+    let at = key(bot, &format!("pair-{kind}-{}", app.channels.serial));
+    app.channels.pairing = Some((kind.to_owned(), at.clone()));
+    let list = key(bot, "list");
+    app.run(
+        &at,
+        "pair_channel",
+        json!({"bot": bot, "kind": kind}),
+        &[&list],
+    );
+}
+
+fn remove_chat(app: &mut App, bot: &str, kind: &str, chat: &str) {
+    let at = key(bot, &format!("chat-{kind}"));
+    let list = key(bot, "list");
+    app.run(
+        &at,
+        "remove_chat",
+        json!({"bot": bot, "kind": kind, "chat": chat}),
+        &[&list],
+    );
+}
+
+/// The screen's body, under its header.
+pub fn body(app: &App, _cx: &Cx, k: &Tokens, bot: &Bot) -> V {
+    let pages = &app.state.pages;
+    let list = key(&bot.id, "list");
+    let channels = channels_of(app, &bot.id);
+    let mut flow = Flow::new();
+    flow.push(
+        SPACE_5,
+        SPACE_1,
+        words("Channels", SIZE_UI, LEADING, k.fg_muted)
+            .weight(500)
+            .role(Role::Heading),
+    );
+    flow.p(words(
+        "Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here.",
+        SIZE_UI,
+        LEADING,
+        k.fg,
+    ));
+    if channels.is_none() && pages.error(&list).is_none() {
+        flow.p(addons::note(k, "Loading…"));
+    }
+    if let Some(why) = pages.error(&list) {
+        flow.p(addons::error_line(k, why).key("channels-error"));
+    }
+    for c in channels.iter().flatten() {
+        one(&mut flow, app, k, bot, c);
+    }
+    page("channels-page", flow.col())
+}
+
+/// One kind's `<form class="fields stack">`: its blocks are the page's, so that their margins
+/// collapse with those of the blocks around them.
+fn one(flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
+    let name = name_of(&c.kind);
+    let (token, kind, bot_id) = (
+        key(&bot.id, &format!("token-{}", c.kind)),
+        c.kind.clone(),
+        bot.id.clone(),
+    );
+    let typed = app.forms.value(&token, "").to_owned();
+    let can = !typed.trim().is_empty();
+    let (b, kd, tk) = (bot_id.clone(), kind.clone(), token.clone());
+    let mut field_col = col()
+        .gap(SPACE_1)
+        .child(words(format!("{name} bot token"), SIZE_UI, LEADING, k.fg))
+        .child(
+            forms::field(app, k, &token, &format!("{name} bot token"), "")
+                .masked(true)
+                .placeholder(if c.has_token { "saved" } else { "" })
+                .on_submit(move |app: &mut App, _| {
+                    let text = app.forms.value(&tk, "").to_owned();
+                    if !text.trim().is_empty() {
+                        set_token(app, &b, &kd, &text);
+                    }
+                }),
+        );
+    if c.has_token {
+        field_col = field_col.child(addons::inline(
+            k,
+            "A saved token is never shown again; enter a new one to change it.",
+        ));
+    }
+    if let Some(why) = app.state.pages.saves.error(&token) {
+        field_col = field_col.child(addons::inline_error(k, why));
+    }
+    flow.push(SPACE_3, SPACE_3, field_col);
+
+    let mut actions = weft::wrap_row()
+        .gap(SPACE_2)
+        .line_gap(SPACE_2)
+        .align(Align::Center);
+    let (b, kd, tk) = (bot_id.clone(), kind.clone(), token.clone());
+    actions = actions.child(crate::routines::go_button(
+        k,
+        &format!("channels-{kind}-save"),
+        "Save",
+        can,
+        move |app| {
+            let text = app.forms.value(&tk, "").to_owned();
+            set_token(app, &b, &kd, &text);
+        },
+    ));
+    let code = app
+        .channels
+        .code
+        .as_ref()
+        .filter(|code| code.kind == c.kind && c.pairing)
+        .map(|code| (code, seconds_left(code.expires_at, app.now)))
+        .filter(|(_, left)| *left > 0);
+    if c.has_token {
+        let (b, kd) = (bot_id.clone(), kind.clone());
+        actions = actions.child(
+            forms::action(
+                k,
+                format!("channels-{kind}-remove"),
+                "Remove",
+                Kind::Fill,
+                false,
+                true,
+            )
+            .label(format!("Remove the {name} token"))
+            .on_press(move |app: &mut App| remove_token(app, &b, &kd)),
+        );
+        if code.is_none() {
+            let (b, kd) = (bot_id.clone(), kind.clone());
+            actions = actions.child(
+                forms::action(
+                    k,
+                    format!("channels-{kind}-pair"),
+                    "Pair a chat",
+                    Kind::Fill,
+                    false,
+                    true,
+                )
+                .on_press(move |app: &mut App| pair(app, &b, &kd)),
+            );
+        }
+    }
+    if let Some(saved) = forms::saved(app, k, &token) {
+        actions = actions.child(saved.key(format!("channels-{kind}-saved")));
+    }
+    flow.push(SPACE_3, 0.0, actions);
+    if let Some((_, at)) = &app.channels.pairing
+        && at.contains(&format!("pair-{kind}-"))
+        && let Some(why) = app.state.pages.saves.error(at)
+    {
+        flow.p(addons::error_line(k, why));
+    }
+    if let Some((code, left)) = &code {
+        flow.p(words(
+            format!(
+                "Send this code to the bot in {name} ({} left):",
+                clock(*left)
+            ),
+            SIZE_UI,
+            LEADING,
+            k.fg,
+        ));
+        flow.push(
+            0.0,
+            0.0,
+            forms::code(k, &format!("channels-{kind}-code"), &code.code),
+        );
+    }
+    if let Some(error) = &c.error {
+        flow.p(addons::error_line(
+            k,
+            &format!("{name} is not connected: {error}"),
+        ));
+    }
+    if c.has_token && c.chats.is_empty() {
+        flow.p(addons::note(
+            k,
+            "No chat is paired yet. Choose Pair a chat, then send the code to the bot.",
+        ));
+    }
+    if !c.chats.is_empty() {
+        let tiles = c
+            .chats
+            .iter()
+            .map(|chat| {
+                let (b, kd, id) = (bot_id.clone(), kind.clone(), chat.chat.clone());
+                addons::tile(
+                    k,
+                    format!("channels-{kind}-chat-{}", chat.chat),
+                    addons::tile_line(
+                        addons::what(k, &chat.name, Vec::new()),
+                        vec![
+                            forms::action(
+                                k,
+                                format!("channels-{kind}-chat-{}-remove", chat.chat),
+                                "Remove",
+                                Kind::Fill,
+                                true,
+                                true,
+                            )
+                            .label(format!("Remove {}", chat.name))
+                            .on_press(move |app: &mut App| remove_chat(app, &b, &kd, &id)),
+                        ],
+                    ),
+                    Vec::new(),
+                )
+            })
+            .collect();
+        flow.p(addons::rows(tiles));
+    }
+    if let Some(why) = app
+        .state
+        .pages
+        .saves
+        .error(&key(&bot.id, &format!("chat-{kind}")))
+    {
+        flow.p(addons::error_line(k, why));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_code_counts_down_in_whole_seconds_and_stops_at_nought() {
+        assert_eq!(seconds_left(300_000, 0), 300);
+        assert_eq!(seconds_left(300_000, 1_400), 299);
+        assert_eq!(seconds_left(300_000, 400_000), 0);
+    }
+
+    #[test]
+    fn the_time_left_is_minutes_and_two_digits_of_seconds() {
+        assert_eq!(clock(300), "5:00");
+        assert_eq!(clock(61), "1:01");
+        assert_eq!(clock(9), "0:09");
+    }
+
+    #[test]
+    fn a_kind_the_page_does_not_know_keeps_its_own_name() {
+        assert_eq!(name_of("telegram"), "Telegram");
+        assert_eq!(name_of("matrix"), "matrix");
+    }
+}

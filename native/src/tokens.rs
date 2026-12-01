@@ -195,6 +195,9 @@ pub const POPOVER_W: f32 = 300.0;
 pub const CHIP_W: f32 = 180.0;
 pub const NAV_W: f32 = 168.0;
 pub const TIP_W: f32 = 240.0;
+/// `--tracking-head`, in em: the space after each letter of a page's title, a heading in a reply and
+/// the greeting.
+pub const TRACKING_HEAD: f32 = -0.01;
 pub const SWITCH_W: f32 = 28.0;
 pub const SWITCH_H: f32 = 16.0;
 pub const CONTROL_W: f32 = 220.0;

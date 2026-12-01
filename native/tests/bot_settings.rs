@@ -1203,11 +1203,28 @@ fn delete_removes_the_bot_and_the_window_has_no_bot_open() {
     });
     settle(&mut w.rt, |a| !a.state.bots.iter().any(|b| b.id == "b1"));
     w.rt.finish_rows();
-    assert!(shows(&mut w.rt, "Choose a bot to talk to."));
+    assert!(shows(&mut w.rt, "Choose a bot or a project."));
     assert!(
         !has_key(&mut w.rt, "bot-b1"),
         "its row is gone from the sidebar"
     );
+}
+
+#[test]
+fn a_delete_is_done_when_its_reply_and_the_list_without_the_bot_are_taken_in_together() {
+    // The reply and the list that `bots_changed` asked for come in one go (a loaded machine reads
+    // them together): the bot is no longer in the list when the window looks at the reply.
+    let mut w = settings("b1");
+    w.rt.update(|app, act| {
+        let id = k("b1", "delete");
+        app.state.pages.saves.start(&id);
+        app.state.pages.saves.done(&id, json!({}));
+        app.state.bots.retain(|b| b.id != "b1");
+        app.take_in(act);
+    });
+    w.rt.finish_rows();
+    assert_eq!(w.rt.state().screen, Screen::Chat);
+    assert!(w.rt.state().state.open.is_none());
 }
 
 #[test]

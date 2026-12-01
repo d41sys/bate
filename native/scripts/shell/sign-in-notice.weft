@@ -1,0 +1,9 @@
+# A chat of a bot with no model to answer with, and macOS having refused the service its Keychain:
+# both notices over the box, whose Send waits. Light, then dark. Run it with `--signed-out --scale 1`.
+size 1000 700
+wait
+settle
+snapshot native-chat-notices-light
+dark on
+settle
+snapshot native-chat-notices-dark
