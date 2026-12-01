@@ -574,6 +574,45 @@ impl Shared {
 /// A folder in the system's temporary files that is removed when it is dropped.
 struct Folder(PathBuf);
 
+impl Folder {
+    /// Where the folders go: the system's temporary files, unless the path to a socket there
+    /// would not fit in an address of a socket (about a hundred bytes), and then `/tmp`.
+    fn base() -> PathBuf {
+        /// The longest name of a folder that happens (seven digits of a process, four of a fixture and
+        /// two of a name taken), `/` and the socket.
+        const LONGEST: usize = "native-fixture-1234567-1234-12/service.sock".len();
+        let base = std::env::temp_dir();
+        if base.as_os_str().len() + 1 + LONGEST < 100 {
+            base
+        } else {
+            PathBuf::from("/tmp")
+        }
+    }
+
+    /// A folder made now, in `base`, and by no one before: a process that was killed leaves its
+    /// folder, and the system gives its number to another process, so a name that is taken is
+    /// not used again, whatever it holds (a socket that is still there).
+    fn fresh(base: &Path, process: u32, n: u32) -> Folder {
+        for taken in 0.. {
+            let name = if taken == 0 {
+                format!("native-fixture-{process}-{n}")
+            } else {
+                format!("native-fixture-{process}-{n}-{taken}")
+            };
+            let path = base.join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Folder(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!(
+                    "cannot make a folder for the socket at {}: {e}",
+                    path.display()
+                ),
+            }
+        }
+        unreachable!("a name that is free is found")
+    }
+}
+
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -592,11 +631,10 @@ impl Fixture {
     pub fn start(data: Data) -> Fixture {
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let folder =
-            Folder(std::env::temp_dir().join(format!("native-fixture-{}-{n}", std::process::id())));
-        std::fs::create_dir_all(&folder.0).expect("a folder for the socket");
+        let folder = Folder::fresh(&Folder::base(), std::process::id(), n);
         let socket = folder.0.join("service.sock");
-        let listener = UnixListener::bind(&socket).expect("the socket");
+        let listener = UnixListener::bind(&socket)
+            .unwrap_or_else(|e| panic!("cannot bind the socket {}: {e}", socket.display()));
         let clock = data
             .transcripts
             .values()
@@ -1152,4 +1190,33 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             "success": true, "data": data}),
     };
     (reply.to_string(), frames)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A killed process leaves its folder, with the socket in it, and the system gives its number
+    /// to another process: the folder for the same number is not the stale one, and the stale one
+    /// is left as it was.
+    #[test]
+    fn a_folder_left_by_a_process_that_had_the_same_number_is_not_used() {
+        let base = std::env::temp_dir().join(format!("nf{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("a base");
+        let _base = Folder(base.clone());
+        let stale = base.join("native-fixture-4242-0");
+        std::fs::create_dir(&stale).expect("the stale folder");
+        let _socket = UnixListener::bind(stale.join("service.sock")).expect("the stale socket");
+        let first = Folder::fresh(&base, 4242, 0);
+        let second = Folder::fresh(&base, 4242, 0);
+        assert_ne!(first.0, stale);
+        assert_ne!(second.0, stale);
+        assert_ne!(first.0, second.0);
+        assert!(UnixListener::bind(first.0.join("service.sock")).is_ok());
+        assert!(
+            stale.join("service.sock").exists(),
+            "the stale folder is not touched"
+        );
+    }
 }
