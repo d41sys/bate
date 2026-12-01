@@ -20,7 +20,7 @@ use crate::zone::Zone;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use weft::{Act, DropEvent, DropPhase, FileChoice, KeyEvent, OpenOptions, Proxy};
+use weft::{Act, DropEvent, DropPhase, FileChoice, KeyEvent, OpenOptions, Proxy, WindowId};
 use weft_md::Markdown;
 
 /// The key of the message box.
@@ -219,6 +219,10 @@ pub struct App {
     pub shell: crate::shell::Shell,
     /// This window is Quick Ask's panel: what only it keeps.
     pub panel: Option<crate::quick_ask::Panel>,
+    /// The id of this window when it is one the person opened beside the first (`new_window`);
+    /// `None` for the first window. What a chord of the window does to bring "the window" forward
+    /// is this window, not the first.
+    pub window: Option<WindowId>,
     voice: Box<dyn Voice>,
     proxy: OnceCell<Proxy<App>>,
 }
@@ -275,6 +279,7 @@ impl App {
             palette: Default::default(),
             shell: Default::default(),
             panel: None,
+            window: None,
             voice: Box::new(SystemVoice::default()),
             proxy: OnceCell::new(),
         };
@@ -299,6 +304,16 @@ impl App {
             app.voice = Box::new(crate::system::Quiet);
         }
         app
+    }
+
+    /// Brings this window in front of the others, whatever hides it: another of the app's windows,
+    /// another program's, the Dock. The first window is opened again when it was closed with the
+    /// app running on; another window that was closed cannot be asked for, and is not.
+    pub fn show(&self, act: &mut Act) {
+        match self.window {
+            Some(id) => act.bring_window_forward(id),
+            None => act.show_main_window(),
+        }
     }
 
     pub fn bridge(&self) -> &Bridge {

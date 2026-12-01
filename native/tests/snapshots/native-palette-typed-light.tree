@@ -238,8 +238,8 @@ generic @0,0,1180,760
         text @320,459,38.27,18 t="Maple"
         text @366.27,459,17.63,18 t="7 s"
        generic @288,484,860,52
-        generic @288,484,860,26
-         button #run-19 @288,484,108.75,26 lb="Wrote 1 file" tab
+        disclosure #run-19 @288,484,860,26
+         summary #run-19/summary @288,484,860,26 lb="Wrote 1 file" tab
           generic @288,494.5,13,5
            generic @292,494.5,5,5
           text @309,488,67.75,18 t="Wrote 1 file"

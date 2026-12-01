@@ -4,9 +4,9 @@ size 900 760
 press bot-b1
 wait
 settle
-press mail-open
+press mail-open/summary
 settle
-press mail-check-1
+press mail-check-1/summary
 settle
 snapshot native-botpages-mail-light
 dark on

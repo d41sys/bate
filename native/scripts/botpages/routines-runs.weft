@@ -8,7 +8,7 @@ press page-menu
 press page-menu-list:1
 wait
 settle
-press routines:b1:runs-open:r1
+press routines:b1:runs-open:r1/summary
 wait
 settle
 snapshot native-botpages-routines-runs-light

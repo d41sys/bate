@@ -78,23 +78,23 @@ fn shortcuts() -> Shortcuts<App> {
         })
         .bind("mod+f", "find", |app, act| {
             if !covered(app) {
-                act.show_main_window();
+                app.show(act);
                 crate::talk::open_find(app, act);
             }
         })
         .bind("mod+,", "settings", |app, act| {
             if !covered(app) {
-                act.show_main_window();
+                app.show(act);
                 app.go(Screen::Settings);
             }
         })
         .bind("mod+k", "palette", |app, act| {
-            act.show_main_window();
+            app.show(act);
             crate::palette::open(app)
         })
         .bind("mod+n", "new-bot", |app, act| {
             if !covered(app) {
-                act.show_main_window();
+                app.show(act);
                 crate::palette::new_bot(app, act);
             }
         })
@@ -146,6 +146,8 @@ pub fn new_window(app: &mut App, act: &mut Act) {
         keep(&mut sibling);
     }
     let window = Window::new("Bate", SIZE, sibling, view as fn(&App, &Cx) -> El<App>);
+    let id = window.id();
+    window.runtime().update(|app, _| app.window = Some(id));
     prepare(&mut window.runtime());
     act.open_window(&window);
     app.palette.windows.push(window);

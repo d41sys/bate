@@ -515,3 +515,47 @@ fn a_list_is_as_wide_and_its_rows_as_tall_as_the_stylesheet_says() {
         "a row of the foot",
     );
 }
+
+/// The glyphs of the first text drawn that is `len` bytes long, at font size `size`.
+fn glyphs_of(w: &mut World, len: usize, size: f32) -> Vec<weft_text::GlyphPos> {
+    for cmd in &w.rt.frame().cmds {
+        if let Cmd::Text { layout, .. } = cmd
+            && layout.text_len == len
+            && layout.glyphs.first().is_some_and(|g| g.size == size)
+        {
+            return layout.glyphs.clone();
+        }
+    }
+    panic!("no text of {len} bytes at size {size}");
+}
+
+/// `.bubble :is(h1, h2) { letter-spacing: var(--tracking-head) }`: a heading of a reply is drawn
+/// that many em closer, letter by letter, than it would be with none.
+#[test]
+fn a_heading_in_a_reply_is_tracked_as_the_stylesheet_has_it() {
+    let em = {
+        let css = common::light();
+        css["tracking-head"]
+            .strip_suffix("em")
+            .expect("in em")
+            .parse::<f32>()
+            .expect("a number")
+    };
+    let size = px(&rule(".bubble :is(h1, h2)", "font-size"));
+    let mut w = page_sized((1568.0, 3000.0));
+    // "Changes", the reply's heading.
+    let tracked = glyphs_of(&mut w, "Changes".len(), size);
+    let span = |g: &[weft_text::GlyphPos]| g[g.len() - 1].x - g[0].x;
+    // The same page with no tracking at all in the theme.
+    let mut flat = native::tokens::theme(weft::Scheme::Dark);
+    flat.prose.heading_tracking = [0.0; 6];
+    w.rt.set_themes(native::tokens::theme(weft::Scheme::Light), flat);
+    w.rt.finish_rows();
+    let loose = glyphs_of(&mut w, "Changes".len(), size);
+    assert_eq!(tracked.len(), loose.len());
+    close(
+        span(&tracked) - span(&loose),
+        em * size * (tracked.len() - 1) as f32,
+        "closer by --tracking-head, in em of its size, between each two letters",
+    );
+}

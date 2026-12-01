@@ -418,6 +418,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
             app,
             k,
             &format!("addons:skills:open:{}", r.name),
+            &addons::on_for(on, r.users.len(), bots),
             vec![summary_text(k, &addons::on_for(on, r.users.len(), bots))],
             || {
                 vec![addons::inner_rows(

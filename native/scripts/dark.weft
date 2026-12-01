@@ -5,7 +5,7 @@ settle
 snapshot native-dark
 scroll log -3000
 settle
-press run-3
-press call-6
+press run-3/summary
+press call-6/summary
 settle
 snapshot native-dark-calls

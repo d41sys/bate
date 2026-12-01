@@ -372,16 +372,10 @@ fn card(app: &App, k: &Tokens) -> V {
             .weight(500)
             .color(k.on_ink),
     );
-    let summary = controls::button(k, FOLD.to_owned(), "", false)
-        .label(if open {
-            "Fold"
-        } else {
-            "Use a model server instead"
-        })
+    let summary = controls::button(k, FOLD.to_owned(), "Use a model server instead", false)
         .justify(Justify::Center)
         .gap(SPACE_2)
         .hover_fill(k.bg_hover)
-        .on_press(|app: &mut App| app.forms.toggle(FOLD))
         .child(
             sign(
                 if open {
@@ -400,7 +394,7 @@ fn card(app: &App, k: &Tokens) -> V {
             LEADING,
             k.fg_muted,
         ));
-    let mut server = col().child(summary);
+    let mut fields = col();
     if open {
         let labelled = |label: &str, field: V| {
             col()
@@ -408,7 +402,7 @@ fn card(app: &App, k: &Tokens) -> V {
                 .child(words(label, SIZE_UI, LEADING, k.fg))
                 .child(field)
         };
-        let fields = col()
+        fields = col()
             .gap(SPACE_3)
             .pad_edges(weft::Edges {
                 top: SPACE_2,
@@ -431,8 +425,14 @@ fn card(app: &App, k: &Tokens) -> V {
                     .masked(true),
             ))
             .child(use_button(app, k, ready));
-        server = server.child(fields);
     }
+    let server = weft::disclosure_with(
+        FOLD,
+        summary,
+        open,
+        |app: &mut App, to| app.forms.set_open(FOLD, to),
+        fields,
+    );
     let mut card = col()
         .key("first-run")
         .role(Role::Group)

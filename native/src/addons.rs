@@ -519,42 +519,17 @@ pub fn small_code(k: &Tokens, s: &str) -> V {
 }
 
 /// `<details><summary>`: a line of small quiet words with the drawn arrow before it, turned
-/// down while it is open. `key` is the line's key; what is open is kept in `app.forms`.
+/// down while it is open. `key` is the whole's key (the line's is `<key>/summary`); what is open
+/// is kept in `app.forms`. `label` is the line's words, as a screen reader says them.
 pub fn details(
     app: &App,
     k: &Tokens,
     key: &str,
+    label: &str,
     summary: Vec<V>,
     inside: impl FnOnce() -> Vec<V>,
 ) -> V {
-    let open = app.forms.is_open(key);
-    let toggle = key.to_owned();
-    let mut line = wrap_row().align(Align::Center);
-    for part in summary {
-        line = line.child(part);
-    }
-    let head = crate::controls::button(k, key.to_owned(), "", false)
-        .label(if open { "Fold" } else { "Open" })
-        .gap(SPACE_1)
-        .on_press(move |app: &mut App| app.forms.toggle(&toggle))
-        .child(
-            sign(
-                if open {
-                    Glyph::ChevronDown
-                } else {
-                    Glyph::ChevronRight
-                },
-                SIZE_SMALL,
-                k.fg_muted,
-            )
-            .shrink(0.0),
-        )
-        .child(line);
-    let mut c = col().child(head);
-    if open {
-        c = c.children(inside());
-    }
-    c
+    crate::routines::disclosure(app, k, key, label, 0.0, summary, inside, |_| {})
 }
 
 /// The text of a summary: small, quiet.

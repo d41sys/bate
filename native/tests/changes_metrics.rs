@@ -729,7 +729,7 @@ fn the_comments_at_the_foot_have_the_padding_the_rows_and_the_least_height_of_th
         0.0,
         "the comments follow the files (flex: none under flex: 1)",
     );
-    let summary = by_key(&mut w.rt, "changes-comments-summary");
+    let summary = by_key(&mut w.rt, "changes-comments-list/summary");
     close(
         summary.y - foot.y,
         px(&rule(".changes .comments", "padding-top")),
@@ -740,7 +740,7 @@ fn the_comments_at_the_foot_have_the_padding_the_rows_and_the_least_height_of_th
         px(&rule(".changes summary", "min-height")),
         "the summary is a row tall",
     );
-    press(&mut w, "changes-comments-summary");
+    press(&mut w, "changes-comments-list/summary");
     let ids: Vec<String> = {
         let tree = w.rt.tree();
         let mut out = Vec::new();
@@ -794,7 +794,7 @@ fn the_comments_at_the_foot_have_the_padding_the_rows_and_the_least_height_of_th
     // Four rows are more than the list shows: it is three rows tall, a margin under the summary,
     // and scrolls.
     let list = by_key(&mut w.rt, "changes-comment-rows");
-    let summary = by_key(&mut w.rt, "changes-comments-summary");
+    let summary = by_key(&mut w.rt, "changes-comments-list/summary");
     close(
         list.h,
         px(&rule(".changes .comments .rows", "max-height")),
@@ -853,7 +853,7 @@ fn the_buttons_under_a_run_and_its_line_have_the_size_the_padding_the_gap_and_th
         "the changed line",
     );
     // Undo, in the calls of the opened runs.
-    press(&mut w, "run-19");
+    press(&mut w, "run-19/summary");
     let undo = by_key(&mut w.rt, "undo-19");
     close(undo.h, px(&small), "Undo is a small button");
     let word = by_text_under(&mut w.rt, "undo-19", "Undo");
@@ -877,7 +877,7 @@ fn the_buttons_under_a_run_and_its_line_have_the_size_the_padding_the_gap_and_th
         "Undone",
     );
     // Refused with `changed`, it gives the reason and Undo anyway, a gap apart.
-    press(&mut w, "run-26");
+    press(&mut w, "run-26/summary");
     press(&mut w, "undo-26");
     settle(&mut w.rt, |a| {
         a.state.pages.saves.failure("undo:k7").is_some()

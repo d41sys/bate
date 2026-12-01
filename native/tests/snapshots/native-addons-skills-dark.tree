@@ -151,8 +151,8 @@ generic @0,0,1000,760
            generic @922,136,30,30
             button #skill-harvest-log-more @922,136,30,30 lb="More actions: harvest-log" tab tip="More actions"
              image @929,143,16,16 deco
-         generic @304,188,648,18
-          button #addons:skills:open:harvest-log @304,188,648,18 lb="Open" tab
+         disclosure #addons:skills:open:harvest-log @304,188,648,18
+          summary #addons:skills:open:harvest-log/summary @304,188,648,18 lb="On for 0 of 1 bot that have it" tab
            image @304,191,12,12 deco
            generic @320,188,158.67,18
             text @320,188,158.67,18 t="On for 0 of 1 bot that have it"
@@ -165,8 +165,8 @@ generic @0,0,1000,760
            generic @922,228,30,30
             button #skill-jam-recipes-more @922,228,30,30 lb="More actions: jam-recipes" tab tip="More actions"
              image @929,235,16,16 deco
-         generic @304,272,648,18
-          button #addons:skills:open:jam-recipes @304,272,648,18 lb="Open" tab
+         disclosure #addons:skills:open:jam-recipes @304,272,648,18
+          summary #addons:skills:open:jam-recipes/summary @304,272,648,18 lb="On for 1 of 1 bot that have it" tab
            image @304,275,12,12 deco
            generic @320,272,156.68,18
             text @320,272,156.68,18 t="On for 1 of 1 bot that have it"
@@ -180,8 +180,8 @@ generic @0,0,1000,760
            generic @922,320,30,30
             button #skill-pruning-guide-more @922,320,30,30 lb="More actions: pruning-guide" tab tip="More actions"
              image @929,327,16,16 deco
-         generic @304,372,648,18
-          button #addons:skills:open:pruning-guide @304,372,648,18 lb="Open" tab
+         disclosure #addons:skills:open:pruning-guide @304,372,648,18
+          summary #addons:skills:open:pruning-guide/summary @304,372,648,18 lb="On for 2 of 2 bots that have it" tab
            image @304,375,12,12 deco
            generic @320,372,166.2,18
             text @320,372,166.2,18 t="On for 2 of 2 bots that have it"

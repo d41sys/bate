@@ -22,8 +22,8 @@ use native::zone::Zone;
 use serde_json::{Value, json};
 use std::rc::Rc;
 use support::*;
-use weft::{AppRequest, KeyEvent, Window, WindowLevel, WindowPlace};
-use weft_platform::Scene;
+use weft::{Anchor, AppRequest, KeyEvent, Window, WindowLevel, WindowPlace};
+use weft_platform::{Area, EditCommand, Scene, place_anchored};
 
 /// The window the person sits at, with every part that speaks to the machine put to be read.
 struct Shell {
@@ -604,13 +604,16 @@ fn the_panel_is_raised_has_no_frame_does_not_bring_bate_forward_and_goes_with_th
     assert!(options.borderless, "no title bar, buttons or border");
     assert!(!options.activating, "the app in front stays the active one");
     assert!(!options.resizable);
-    // On the screen the pointer is on, centred, a little above the middle.
+    // On the screen the pointer is on, as the web-view window places it.
     assert_eq!(options.place, quick_ask::PLACE);
-    let WindowPlace::PointerScreen { x, y } = options.place else {
-        panic!("placed by the pointer");
-    };
-    assert_eq!(x, 0.5);
-    assert!((0.25..0.4).contains(&y), "{y}");
+    assert_eq!(
+        options.place,
+        WindowPlace::PointerScreenAnchored {
+            anchor: Anchor::TOP,
+            x: 0.5,
+            y: 1.0 / 6.0
+        }
+    );
 
     // Gaining the keys keeps it; another window or app taking them puts it away.
     Scene::focus_changed(&mut *p.runtime(), true);
@@ -623,6 +626,94 @@ fn the_panel_is_raised_has_no_frame_does_not_bring_bate_forward_and_goes_with_th
     let again = panel_of(&s);
     assert!(again.is_open());
     assert_ne!(again.id(), p.id());
+}
+
+/// The web-view window puts the panel's top edge a sixth of the screen down, in the middle of the
+/// width (`place` in `window/src/quick.rs`), and gives it this size. The same anchor and fraction,
+/// on screens of several sizes and places (the origin is the bottom left of the main screen, y
+/// going up), come to the same corner.
+#[test]
+fn the_panel_is_placed_where_the_web_view_window_places_it() {
+    let web = include_str!("../../window/src/quick.rs");
+    assert!(web.contains("const WIDTH: f64 = 560.0;"));
+    assert!(web.contains("const HEIGHT: f64 = 340.0;"));
+    assert_eq!((quick_ask::WIDTH, quick_ask::HEIGHT), (560.0, 340.0));
+    assert!(
+        web.contains("let x = origin.x + (area.width as i32 - size.width as i32) / 2;")
+            && web.contains("let y = origin.y + area.height as i32 / 6;"),
+        "the web-view window's rule has changed: change `quick_ask::PLACE` with it"
+    );
+    let WindowPlace::PointerScreenAnchored { anchor, x, y } = quick_ask::PLACE else {
+        panic!("placed by an anchor");
+    };
+    let size = (f64::from(quick_ask::WIDTH), f64::from(quick_ask::HEIGHT));
+    for (screen_x, screen_y, w, h) in [
+        (0.0, 0.0, 1512.0, 982.0),
+        (0.0, 0.0, 1280.0, 800.0),
+        (-2560.0, 120.0, 2560.0, 1440.0),
+        (1512.0, -300.0, 1920.0, 1080.0),
+    ] {
+        let area = Area::new(screen_x, screen_y, w, h);
+        let (left, bottom) = place_anchored(area, size, anchor, f64::from(x), f64::from(y));
+        // The web-view window works in whole physical pixels: less than one of them apart.
+        let across = (w - size.0) / 2.0;
+        let down = h / 6.0;
+        assert!(
+            (left - (screen_x + across)).abs() < 1.0,
+            "left on {w}x{h}: {left}"
+        );
+        let top = screen_y + h - bottom - size.1;
+        assert!(
+            (top - down).abs() < 1.0,
+            "the top edge's distance from the screen's top on {w}x{h}: {top}"
+        );
+    }
+}
+
+/// The menu bar is the first window's. With the panel in front, the items that show a chord go to
+/// the panel when it has a shortcut for that chord, and it has none: they are the first window's,
+/// which comes forward (the panel goes away as the keys leave it). The Edit items go to the box in
+/// the panel that has the keys.
+#[test]
+fn with_the_panel_in_front_the_items_are_the_first_windows_and_the_edits_are_the_panels() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    s.w.rt.take_app_requests();
+    p.runtime().take_app_requests();
+    for chord in [
+        KeyEvent::new(",").cmd(),
+        KeyEvent::new("n").cmd(),
+        KeyEvent::new("n").cmd().shift(),
+        KeyEvent::new("f").cmd(),
+        KeyEvent::new("k").cmd(),
+    ] {
+        assert!(
+            !Scene::shortcut_chosen(&mut *p.runtime(), &chord),
+            "{chord:?} is not the panel's"
+        );
+    }
+    // Nothing of the first window moved by that, and the panel did not bring anything forward.
+    assert!(p.runtime().take_app_requests().is_empty());
+    assert!(s.w.rt.take_app_requests().is_empty());
+    // The first window's item runs, and asks for its window.
+    assert!(s.w.rt.press_menu(&["View", "Command Palette…"]));
+    assert!(s.w.rt.take_app_requests().contains(&AppRequest::ShowMain));
+    assert!(s.w.rt.state().palette.open);
+
+    // The box has the keys: the Edit items are its own.
+    panel_type(&p, "ripe pears");
+    assert!(Scene::can_edit(&mut *p.runtime(), EditCommand::SelectAll));
+    assert!(Scene::edit(&mut *p.runtime(), EditCommand::SelectAll));
+    assert!(Scene::edit(&mut *p.runtime(), EditCommand::Cut));
+    assert_eq!(
+        node_of(&mut p.runtime(), "quick-text").expect("the box")["value"],
+        ""
+    );
+    assert!(Scene::edit(&mut *p.runtime(), EditCommand::Undo));
+    assert_eq!(
+        node_of(&mut p.runtime(), "quick-text").expect("the box")["value"],
+        "ripe pears"
+    );
 }
 
 #[test]
@@ -988,7 +1079,7 @@ fn a_sign_in_that_failed_in_the_browser_says_why_on_the_card() {
 #[test]
 fn a_model_server_needs_its_address_and_a_model_and_is_sent_trimmed() {
     let mut s = first_run();
-    press(&mut s.w, "first-server");
+    press(&mut s.w, "first-server/summary");
     assert!(has_key(&mut s.w.rt, "first-url"));
     let use_it = |s: &mut Shell| {
         node_of(&mut s.w.rt, "first-run-server").expect("the button")["disabled"] == true
@@ -1021,7 +1112,7 @@ fn a_server_the_service_refuses_says_why_on_the_card() {
         "bad_request",
         "that address is not a server",
     );
-    press(&mut s.w, "first-server");
+    press(&mut s.w, "first-server/summary");
     type_into(&mut s.w, "first-url", "nonsense");
     type_into(&mut s.w, "first-model", "plum-1");
     press(&mut s.w, "first-run-server");
@@ -1139,7 +1230,7 @@ fn a_model_server_chosen_on_the_card_is_the_model_of_the_first_bot() {
         bots: false,
         ..Setup::new()
     });
-    press(&mut s.w, "first-server");
+    press(&mut s.w, "first-server/summary");
     type_into(&mut s.w, "first-url", "http://127.0.0.1:1234/v1");
     type_into(&mut s.w, "first-model", "plum-1");
     press(&mut s.w, "first-run-server");

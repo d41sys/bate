@@ -1284,18 +1284,12 @@ fn run(app: &App, id: i64, parts: &[Part], live: bool, k: &Tokens) -> V {
     let described = chat::describe(parts, live);
     let open = app.runs.get(&id).copied().unwrap_or(live);
     let mut summary = row()
-        .key(format!("run-{id}"))
-        .role(Role::Button)
         .label(described.text.clone())
         .gap(SPACE_2)
         .pad_xy(0.0, SPACE_1)
         .align(Align::Center)
         .cursor(Cursor::Pointer)
-        .focusable()
         .focus_ring(k.accent)
-        .on_press(move |app: &mut App| {
-            app.runs.insert(id, !open);
-        })
         .child(if described.running {
             dot(k.accent, 1.0)
         } else if described.failed > 0 {
@@ -1319,14 +1313,22 @@ fn run(app: &App, id: i64, parts: &[Part], live: bool, k: &Tokens) -> V {
         12.0,
         k.fg_muted,
     ));
-    let mut out = col().child(row().child(summary));
-    if open {
-        out = out.child(
-            col()
-                .pad_xy(0.0, SPACE_0)
-                .children(parts.iter().map(|part| part_row(app, part, live, k))),
-        );
-    }
+    let body = if open {
+        col()
+            .pad_xy(0.0, SPACE_0)
+            .children(parts.iter().map(|part| part_row(app, part, live, k)))
+    } else {
+        col()
+    };
+    let mut out = col().child(weft::disclosure_with(
+        format!("run-{id}"),
+        summary,
+        open,
+        move |app: &mut App, to| {
+            app.runs.insert(id, to);
+        },
+        body,
+    ));
     if let Some(changed) = changes::changed(app, id, parts, k) {
         out = out.child(changed);
     }
@@ -1369,18 +1371,12 @@ fn call_row(app: &App, call: &Call, live: bool, k: &Tokens) -> V {
     };
     let aim = chat::aim(call);
     let head = row()
-        .key(format!("call-{id}"))
-        .role(Role::Button)
         .label(aim.to_string())
         .gap(SPACE_2)
         .pad_xy(0.0, SPACE_0)
         .align(Align::Start)
         .cursor(Cursor::Pointer)
-        .focusable()
         .focus_ring(k.accent)
-        .on_press(move |app: &mut App| {
-            app.calls.insert(id, !open);
-        })
         .child(el().h(LEADING).shrink(0.0).center().child(mark))
         .child(col().w(0.0).grow(1.0).child(
             // The code and, as the summary's inline text, " failed" after it.
@@ -1396,21 +1392,29 @@ fn call_row(app: &App, call: &Call, live: bool, k: &Tokens) -> V {
                     .max_lines(1)
             },
         ));
-    let mut out = col().child(head);
-    if open {
+    let shown = if open {
         let given = chat::given(&call.args);
-        out = out.child(
-            col()
-                .pad_edges(Edges {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: DOT_ROOM,
-                })
-                .child(detail(&given, k))
-                .children(call.output.as_deref().map(|o| detail(o, k))),
-        );
-    }
+        col()
+            .pad_edges(Edges {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: DOT_ROOM,
+            })
+            .child(detail(&given, k))
+            .children(call.output.as_deref().map(|o| detail(o, k)))
+    } else {
+        col()
+    };
+    let out = weft::disclosure_with(
+        format!("call-{id}"),
+        head,
+        open,
+        move |app: &mut App, to| {
+            app.calls.insert(id, to);
+        },
+        shown,
+    );
     // Undo is at the end of the call's first line, and wraps under it when the line is narrow.
     match changes::undo(app, call, k) {
         Some(undo) => wrap_row()

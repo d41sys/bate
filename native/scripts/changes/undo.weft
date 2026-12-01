@@ -2,8 +2,8 @@
 # it, with Undo anyway. Run it with `--changes --scale 1`.
 size 900 720
 settle
-press run-19
-press run-26
+press run-19/summary
+press run-26/summary
 settle
 scroll-to-end log
 settle

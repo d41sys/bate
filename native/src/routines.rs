@@ -675,11 +675,15 @@ pub fn plain_button(k: &Tokens, key: &str, label: &str) -> V {
 
 /// `<details>` on a tile or a banner: its summary (small, quiet words after the drawn arrow)
 /// opens it, and `toggled` runs after the press has changed whether it is open. `pad`: the
-/// summary's padding over and under its line.
+/// summary's padding over and under its line. The summary row is the control (`Role::Summary`, key
+/// `<key>/summary`, expanded while open); the whole is `Role::Disclosure` with the key `key`, and
+/// `inside` is built only while it is open.
+#[allow(clippy::too_many_arguments)]
 pub fn disclosure(
     app: &App,
     k: &Tokens,
     key: &str,
+    label: &str,
     pad: f32,
     summary: Vec<V>,
     inside: impl FnOnce() -> Vec<V>,
@@ -687,16 +691,9 @@ pub fn disclosure(
 ) -> V {
     let open = app.forms.is_open(key);
     let flip = key.to_owned();
-    let head = controls::button(k, key.to_owned(), "", false)
-        .label(if open { "Fold" } else { "Open" })
+    let head = controls::button(k, key.to_owned(), label, false)
         .pad_xy(0.0, pad)
         .gap(SPACE_1)
-        .on_press(move |app: &mut App| {
-            if app.forms.is_open(&flip) == open {
-                app.forms.toggle(&flip);
-            }
-            toggled(app);
-        })
         .child(
             sign(
                 if open {
@@ -710,11 +707,21 @@ pub fn disclosure(
             .shrink(0.0),
         )
         .child(wrap_row().align(Align::Center).children(summary));
-    let mut c = col().child(head);
-    if open {
-        c = c.children(inside());
-    }
-    c
+    let body = if open {
+        col().children(inside())
+    } else {
+        col()
+    };
+    weft::disclosure_with(
+        key.to_owned(),
+        head,
+        open,
+        move |app: &mut App, to| {
+            app.forms.set_open(&flip, to);
+            toggled(app);
+        },
+        body,
+    )
 }
 
 /// A label over its one box (`.fields.stack label`).
@@ -969,6 +976,7 @@ fn past_runs(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
         app,
         k,
         &runs_open(bot, id),
+        "Past runs",
         0.0,
         vec![addons::summary_text(k, "Past runs")],
         || {
@@ -1238,7 +1246,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
         labelled(
             k,
             "Prompt",
-            forms::area(app, k, &field_key("prompt"), "Prompt", "", 4.0).max_len(8000),
+            forms::area(app, k, &field_key("prompt"), "Prompt", "", 4).max_len(8000),
         ),
     );
     flow.push(SPACE_3, SPACE_1, sheet_heading(k, "What starts it"));
@@ -1591,7 +1599,7 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
         labelled(
             k,
             "Arguments, as JSON",
-            forms::area(app, k, &field_key("args"), "Arguments, as JSON", "", 2.0),
+            forms::area(app, k, &field_key("args"), "Arguments, as JSON", "", 2),
         ),
     );
     flow.push(

@@ -151,86 +151,90 @@ generic @0,0,1000,760
            generic @922,-146,30,30
             button #connector-docs-more @922,-146,30,30 lb="More actions: docs" tab tip="More actions"
              image @929,-139,16,16 deco
-         generic @304,-102,648,442
-          button #addons:connectors:open:docs @304,-102,648,18 lb="Fold" tab
+         disclosure #addons:connectors:open:docs @304,-102,648,442
+          summary #addons:connectors:open:docs/summary @304,-102,648,18 lb="On for 2 of 3 bots that have it, 1 to look at" tab
            image @304,-99,12,12 deco
            generic @320,-102,235.18,18
             text @320,-102,166.48,18 t="On for 2 of 3 bots that have it"
             alert @486.48,-102,68.7,18 t=", 1 to look at"
-          generic @304,-84,648,424
-           generic @304,-76,648,332
-            switch #connector-docs-b1-on @304,-72,72.8,18 lb="Maple" ck tab
-             generic @304,-71,28,16
-              generic @318,-69,12,12
-             text @340,-72,36.8,18 t="Maple"
-            text @388.8,-72,92.29,18 t="Working, 4 tools"
-            text @304,-38,502.04,18 t="Marked read-only by the connector, its own claim. They ask until you confirm: read_page"
-            button #connector-docs-b1-confirm @818.04,-42,62.42,26 lb="Confirm 1 read-only tool of docs for Maple" tab
-             text @826.04,-37,46.42,16 t="Confirm"
-            button #connector-docs-b1-signout @304,-4,63.88,26 lb="Sign out" tab
-             text @312,1,47.88,16 t="Sign out"
-            generic @304,34,648,218
-             button #addons:connectors:open:docs:b1:tools @304,34,648,18 lb="Fold" tab
-              image @304,37,12,12 deco
-              generic @320,34,216.08,18
-               text @320,34,216.08,18 t="4 tools, 2 marked read-only, 1 blocked"
-             generic @304,52,648,200
-              generic @304,60,648,43
-               generic #connector-docs-b1-tool-docs__create_page @304,64,551.59,35
-                generic @304,64,551.59,19
-                 generic @304,64.5,89.6,18
-                  text @308,64.5,81.6,18 t="create_page"
-                text @304,83,551.59,16 t="Not marked read-only"
-               switch #connector-docs-b1-block-docs__create_page @867.59,72.5,84.41,18 lb="Block create_page for Maple" ck=false tab
-                generic @867.59,73.5,28,16
-                 generic @869.59,75.5,12,12
-                text @903.59,72.5,48.41,18 t="Blocked"
-              generic @304,107,648,43
-               generic #connector-docs-b1-tool-docs__delete_page @304,111,551.59,35
-                generic @304,111,551.59,19
-                 generic @304,111.5,89.6,18
-                  text @308,111.5,81.6,18 t="delete_page"
-                text @304,130,551.59,16 t="Blocked: the bot is not offered it and cannot call it"
-               switch #connector-docs-b1-block-docs__delete_page @867.59,119.5,84.41,18 lb="Block delete_page for Maple" ck tab
-                generic @867.59,120.5,28,16
-                 generic @881.59,122.5,12,12
-                text @903.59,119.5,48.41,18 t="Blocked"
-              generic @304,154,648,43
-               generic #connector-docs-b1-tool-docs__read_page @304,158,551.59,35
-                generic @304,158,551.59,19
-                 generic @304,158.5,74.76,18
-                  text @308,158.5,66.76,18 t="read_page"
-                text @304,177,551.59,16 t="Marked read-only by the connector: its own claim"
-               switch #connector-docs-b1-block-docs__read_page @867.59,166.5,84.41,18 lb="Block read_page for Maple" ck=false tab
-                generic @867.59,167.5,28,16
-                 generic @869.59,169.5,12,12
-                text @903.59,166.5,48.41,18 t="Blocked"
-              generic @304,201,648,43
-               generic #connector-docs-b1-tool-docs__search_pages @304,205,551.59,35
-                generic @304,205,551.59,19
-                 generic @304,205.5,97.02,18
-                  text @308,205.5,89.02,18 t="search_pages"
-                text @304,224,551.59,16 t="Marked read-only by the connector: its own claim"
-               switch #connector-docs-b1-block-docs__search_pages @867.59,213.5,84.41,18 lb="Block search_pages for Maple" ck=false tab
-                generic @867.59,214.5,28,16
-                 generic @869.59,216.5,12,12
-                text @903.59,213.5,48.41,18 t="Blocked"
-           generic @304,260,648,34
-            switch #connector-docs-b2-on @304,268,63.02,18 lb="Quill" ck tab
-             generic @304,269,28,16
-              generic @318,271,12,12
-             text @340,268,27.02,18 t="Quill"
-            alert @379.02,268,118.26,18 t="On, but not signed in"
-            button #connector-docs-b2-signin @509.28,264,55.23,26 lb="Sign in" tab
-             text @517.28,269,39.23,16 t="Sign in"
-           generic @304,298,648,34
-            switch #connector-docs-b3-on @304,306,67.67,18 lb="Bram" ck=false tab
-             generic @304,307,28,16
-              generic @306,309,12,12
-             text @340,306,31.67,18 t="Bram"
-            text @383.67,306,17.94,18 t="Off"
-            button #connector-docs-b3-signin @413.62,302,55.23,26 lb="Sign in" tab
-             text @421.62,307,39.23,16 t="Sign in"
+          generic #addons:connectors:open:docs/body @304,-84,648,424
+           generic @304,-84,648,424
+            generic @304,-84,648,424
+             generic @304,-76,648,332
+              switch #connector-docs-b1-on @304,-72,72.8,18 lb="Maple" ck tab
+               generic @304,-71,28,16
+                generic @318,-69,12,12
+               text @340,-72,36.8,18 t="Maple"
+              text @388.8,-72,92.29,18 t="Working, 4 tools"
+              text @304,-38,502.04,18 t="Marked read-only by the connector, its own claim. They ask until you confirm: read_page"
+              button #connector-docs-b1-confirm @818.04,-42,62.42,26 lb="Confirm 1 read-only tool of docs for Maple" tab
+               text @826.04,-37,46.42,16 t="Confirm"
+              button #connector-docs-b1-signout @304,-4,63.88,26 lb="Sign out" tab
+               text @312,1,47.88,16 t="Sign out"
+              disclosure #addons:connectors:open:docs:b1:tools @304,34,648,218
+               summary #addons:connectors:open:docs:b1:tools/summary @304,34,648,18 lb="4 tools, 2 marked read-only, 1 blocked" tab
+                image @304,37,12,12 deco
+                generic @320,34,216.08,18
+                 text @320,34,216.08,18 t="4 tools, 2 marked read-only, 1 blocked"
+               generic #addons:connectors:open:docs:b1:tools/body @304,52,648,200
+                generic @304,52,648,200
+                 generic @304,52,648,200
+                  generic @304,60,648,43
+                   generic #connector-docs-b1-tool-docs__create_page @304,64,551.59,35
+                    generic @304,64,551.59,19
+                     generic @304,64.5,89.6,18
+                      text @308,64.5,81.6,18 t="create_page"
+                    text @304,83,551.59,16 t="Not marked read-only"
+                   switch #connector-docs-b1-block-docs__create_page @867.59,72.5,84.41,18 lb="Block create_page for Maple" ck=false tab
+                    generic @867.59,73.5,28,16
+                     generic @869.59,75.5,12,12
+                    text @903.59,72.5,48.41,18 t="Blocked"
+                  generic @304,107,648,43
+                   generic #connector-docs-b1-tool-docs__delete_page @304,111,551.59,35
+                    generic @304,111,551.59,19
+                     generic @304,111.5,89.6,18
+                      text @308,111.5,81.6,18 t="delete_page"
+                    text @304,130,551.59,16 t="Blocked: the bot is not offered it and cannot call it"
+                   switch #connector-docs-b1-block-docs__delete_page @867.59,119.5,84.41,18 lb="Block delete_page for Maple" ck tab
+                    generic @867.59,120.5,28,16
+                     generic @881.59,122.5,12,12
+                    text @903.59,119.5,48.41,18 t="Blocked"
+                  generic @304,154,648,43
+                   generic #connector-docs-b1-tool-docs__read_page @304,158,551.59,35
+                    generic @304,158,551.59,19
+                     generic @304,158.5,74.76,18
+                      text @308,158.5,66.76,18 t="read_page"
+                    text @304,177,551.59,16 t="Marked read-only by the connector: its own claim"
+                   switch #connector-docs-b1-block-docs__read_page @867.59,166.5,84.41,18 lb="Block read_page for Maple" ck=false tab
+                    generic @867.59,167.5,28,16
+                     generic @869.59,169.5,12,12
+                    text @903.59,166.5,48.41,18 t="Blocked"
+                  generic @304,201,648,43
+                   generic #connector-docs-b1-tool-docs__search_pages @304,205,551.59,35
+                    generic @304,205,551.59,19
+                     generic @304,205.5,97.02,18
+                      text @308,205.5,89.02,18 t="search_pages"
+                    text @304,224,551.59,16 t="Marked read-only by the connector: its own claim"
+                   switch #connector-docs-b1-block-docs__search_pages @867.59,213.5,84.41,18 lb="Block search_pages for Maple" ck=false tab
+                    generic @867.59,214.5,28,16
+                     generic @869.59,216.5,12,12
+                    text @903.59,213.5,48.41,18 t="Blocked"
+             generic @304,260,648,34
+              switch #connector-docs-b2-on @304,268,63.02,18 lb="Quill" ck tab
+               generic @304,269,28,16
+                generic @318,271,12,12
+               text @340,268,27.02,18 t="Quill"
+              alert @379.02,268,118.26,18 t="On, but not signed in"
+              button #connector-docs-b2-signin @509.28,264,55.23,26 lb="Sign in" tab
+               text @517.28,269,39.23,16 t="Sign in"
+             generic @304,298,648,34
+              switch #connector-docs-b3-on @304,306,67.67,18 lb="Bram" ck=false tab
+               generic @304,307,28,16
+                generic @306,309,12,12
+               text @340,306,31.67,18 t="Bram"
+              text @383.67,306,17.94,18 t="Off"
+              button #connector-docs-b3-signin @413.62,302,55.23,26 lb="Sign in" tab
+               text @421.62,307,39.23,16 t="Sign in"
         generic #connector-tracker @288,352,680,80
          generic @304,360,648,34
           generic @304,360,606,34
@@ -242,8 +246,8 @@ generic @0,0,1000,760
            generic @922,362,30,30
             button #connector-tracker-more @922,362,30,30 lb="More actions: tracker" tab tip="More actions"
              image @929,369,16,16 deco
-         generic @304,406,648,18
-          button #addons:connectors:open:tracker @304,406,648,18 lb="Open" tab
+         disclosure #addons:connectors:open:tracker @304,406,648,18
+          summary #addons:connectors:open:tracker/summary @304,406,648,18 lb="On for 2 of 2 bots that have it, 1 to look at" tab
            image @304,409,12,12 deco
            generic @320,406,234.9,18
             text @320,406,166.2,18 t="On for 2 of 2 bots that have it"

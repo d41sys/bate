@@ -123,7 +123,7 @@ fn a_routines_tile_has_the_padding_the_lines_and_the_gap_of_the_stylesheet() {
         "routine-r1",
         "From a paired chat: write /run Morning digest",
     );
-    let runs = by_key(&mut w.rt, "routines:b1:runs-open:r1");
+    let runs = by_key(&mut w.rt, "routines:b1:runs-open:r1/summary");
     close(
         runs.y - bottom(last),
         px(&rule(".rows li", "gap")),
@@ -455,7 +455,7 @@ fn the_versions_of_a_note_are_set_in_by_the_padding_of_the_stylesheet() {
 fn the_deleted_notes_have_their_margin_and_a_summary_of_small_quiet_words() {
     let mut w = on(PAGE, "b1", Some(2));
     let list = by_key(&mut w.rt, "bot:b1-update-check.md");
-    let deleted = by_key(&mut w.rt, "bot:b1-deleted");
+    let deleted = by_key(&mut w.rt, "bot:b1-deleted/summary");
     close(
         deleted.y - bottom(list),
         px(&rule(".deleted", "margin-top")),
@@ -580,7 +580,7 @@ fn the_closed_mail_is_a_banner_with_its_padding_one_strong_line_and_a_margin_und
     let (pad_y, pad_x) = pad2(".banner");
     close(banner.h, leading + 2.0 * pad_y, ".banner padding");
     // The summary's own arrow is first in the line, at the banner's padding.
-    let line = by_key(&mut w.rt, "mail-open");
+    let line = by_key(&mut w.rt, "mail-open/summary");
     close(line.x - banner.x, pad_x, ".banner padding-left");
     close(line.y - banner.y, pad_y, ".banner padding-top");
     let summary = by_text(&mut w.rt, "Messages with other bots, 2 open");
@@ -604,7 +604,7 @@ fn the_closed_mail_is_a_banner_with_its_padding_one_strong_line_and_a_margin_und
 fn a_message_is_a_row_with_no_padding_at_the_sides_and_a_control_high_at_the_least() {
     let mut w = on(PAGE, "b1", None);
     quiet(&mut w);
-    press(&mut w, "mail-open");
+    press(&mut w, "mail-open/summary");
     let (_, leading) = body_font();
     let banner = by_key(&mut w.rt, "mail");
     let row = by_key(&mut w.rt, "mail-3");
@@ -651,9 +651,9 @@ fn a_message_is_a_row_with_no_padding_at_the_sides_and_a_control_high_at_the_lea
 fn a_check_is_a_small_quiet_line_with_the_padding_of_the_stylesheet() {
     let mut w = on(PAGE, "b1", None);
     quiet(&mut w);
-    press(&mut w, "mail-open");
+    press(&mut w, "mail-open/summary");
     let (_, leading) = body_font();
-    let check = by_key(&mut w.rt, "mail-check-1");
+    let check = by_key(&mut w.rt, "mail-check-1/summary");
     let pad = px(&words(&rule(".check > summary", "padding"))[0]);
     close(check.h, leading + 2.0 * pad, ".check > summary padding");
     let tree = w.rt.tree();

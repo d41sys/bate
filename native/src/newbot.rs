@@ -320,7 +320,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         .child(labelled(
             k,
             "Purpose",
-            forms::area(app, k, PURPOSE, "Purpose", "", 3.0)
+            forms::area(app, k, PURPOSE, "Purpose", "", 3)
                 .w_full()
                 .max_len(8000)
                 .placeholder("What this bot is for and how it should answer"),

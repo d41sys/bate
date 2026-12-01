@@ -151,8 +151,8 @@ generic @0,0,1000,760
            generic @922,122,30,30
             button #skill-harvest-log-more @922,122,30,30 lb="More actions: harvest-log" tab tip="More actions"
              image @929,129,16,16 deco
-         generic @304,174,648,18
-          button #addons:skills:open:harvest-log @304,174,648,18 lb="Open" tab
+         disclosure #addons:skills:open:harvest-log @304,174,648,18
+          summary #addons:skills:open:harvest-log/summary @304,174,648,18 lb="On for 0 of 1 bot that have it" tab
            image @304,177,12,12 deco
            generic @320,174,158.67,18
             text @320,174,158.67,18 t="On for 0 of 1 bot that have it"
@@ -165,8 +165,8 @@ generic @0,0,1000,760
            generic @922,214,30,30
             button #skill-jam-recipes-more @922,214,30,30 lb="More actions: jam-recipes" tab tip="More actions"
              image @929,221,16,16 deco
-         generic @304,258,648,18
-          button #addons:skills:open:jam-recipes @304,258,648,18 lb="Open" tab
+         disclosure #addons:skills:open:jam-recipes @304,258,648,18
+          summary #addons:skills:open:jam-recipes/summary @304,258,648,18 lb="On for 1 of 1 bot that have it" tab
            image @304,261,12,12 deco
            generic @320,258,156.68,18
             text @320,258,156.68,18 t="On for 1 of 1 bot that have it"
@@ -180,24 +180,26 @@ generic @0,0,1000,760
            generic @922,306,30,30
             button #skill-pruning-guide-more @922,306,30,30 lb="More actions: pruning-guide" tab tip="More actions"
              image @929,313,16,16 deco
-         generic @304,358,648,98
-          button #addons:skills:open:pruning-guide @304,358,648,18 lb="Fold" tab
+         disclosure #addons:skills:open:pruning-guide @304,358,648,98
+          summary #addons:skills:open:pruning-guide/summary @304,358,648,18 lb="On for 2 of 2 bots that have it" tab
            image @304,361,12,12 deco
            generic @320,358,166.2,18
             text @320,358,166.2,18 t="On for 2 of 2 bots that have it"
-          generic @304,376,648,80
-           generic @304,384,648,30
-            switch #skill-pruning-guide-b1-on @304,388,72.8,18 lb="Maple" ck tab
-             generic @304,389,28,16
-              generic @318,391,12,12
-             text @340,388,36.8,18 t="Maple"
-            text @388.8,388,16.26,18 t="On"
-           generic @304,418,648,30
-            switch #skill-pruning-guide-b2-on @304,422,63.02,18 lb="Quill" ck tab
-             generic @304,423,28,16
-              generic @318,425,12,12
-             text @340,422,27.02,18 t="Quill"
-            text @379.02,422,16.26,18 t="On"
+          generic #addons:skills:open:pruning-guide/body @304,376,648,80
+           generic @304,376,648,80
+            generic @304,376,648,80
+             generic @304,384,648,30
+              switch #skill-pruning-guide-b1-on @304,388,72.8,18 lb="Maple" ck tab
+               generic @304,389,28,16
+                generic @318,391,12,12
+               text @340,388,36.8,18 t="Maple"
+              text @388.8,388,16.26,18 t="On"
+             generic @304,418,648,30
+              switch #skill-pruning-guide-b2-on @304,422,63.02,18 lb="Quill" ck tab
+               generic @304,423,28,16
+                generic @318,425,12,12
+               text @340,422,27.02,18 t="Quill"
+              text @379.02,422,16.26,18 t="On"
        generic @288,464,680,24
        generic @288,488,680,26
         heading @288,492,544.17,18 t="Catalog"

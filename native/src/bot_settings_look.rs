@@ -226,7 +226,7 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
         &cx.key("instructions"),
         "Instructions",
         &cx.bot.instructions,
-        6.0,
+        6,
     )
     .placeholder("What this bot is for and how it should answer")
     .max_len(INSTRUCTIONS_MAX);

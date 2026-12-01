@@ -5685,7 +5685,7 @@ dependencies = [
 [[package]]
 name = "weft"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=84066138231219d165dab5438d61d63bec845354#84066138231219d165dab5438d61d63bec845354"
+source = "git+https://github.com/d41sys/weft?rev=b28cf8126e332967084bbcee699e7ca03ab61fc7#b28cf8126e332967084bbcee699e7ca03ab61fc7"
 dependencies = [
  "accesskit",
  "png",
@@ -5705,7 +5705,7 @@ dependencies = [
 [[package]]
 name = "weft-anim"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=84066138231219d165dab5438d61d63bec845354#84066138231219d165dab5438d61d63bec845354"
+source = "git+https://github.com/d41sys/weft?rev=b28cf8126e332967084bbcee699e7ca03ab61fc7#b28cf8126e332967084bbcee699e7ca03ab61fc7"
 dependencies = [
  "weft-base",
 ]
@@ -5713,12 +5713,12 @@ dependencies = [
 [[package]]
 name = "weft-base"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=84066138231219d165dab5438d61d63bec845354#84066138231219d165dab5438d61d63bec845354"
+source = "git+https://github.com/d41sys/weft?rev=b28cf8126e332967084bbcee699e7ca03ab61fc7#b28cf8126e332967084bbcee699e7ca03ab61fc7"
 
 [[package]]
 name = "weft-edit"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=84066138231219d165dab5438d61d63bec845354#84066138231219d165dab5438d61d63bec845354"
+source = "git+https://github.com/d41sys/weft?rev=b28cf8126e332967084bbcee699e7ca03ab61fc7#b28cf8126e332967084bbcee699e7ca03ab61fc7"
 dependencies = [
  "unicode-segmentation",
 ]
@@ -5726,7 +5726,7 @@ dependencies = [
 [[package]]
 name = "weft-gfx"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=84066138231219d165dab5438d61d63bec845354#84066138231219d165dab5438d61d63bec845354"
+source = "git+https://github.com/d41sys/weft?rev=b28cf8126e332967084bbcee699e7ca03ab61fc7#b28cf8126e332967084bbcee699e7ca03ab61fc7"
 dependencies = [
  "bytemuck",
  "png",
@@ -5738,7 +5738,7 @@ dependencies = [
 [[package]]
 name = "weft-md"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=84066138231219d165dab5438d61d63bec845354#84066138231219d165dab5438d61d63bec845354"
+source = "git+https://github.com/d41sys/weft?rev=b28cf8126e332967084bbcee699e7ca03ab61fc7#b28cf8126e332967084bbcee699e7ca03ab61fc7"
 dependencies = [
  "pulldown-cmark",
  "weft",
@@ -5747,7 +5747,7 @@ dependencies = [
 [[package]]
 name = "weft-platform"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=84066138231219d165dab5438d61d63bec845354#84066138231219d165dab5438d61d63bec845354"
+source = "git+https://github.com/d41sys/weft?rev=b28cf8126e332967084bbcee699e7ca03ab61fc7#b28cf8126e332967084bbcee699e7ca03ab61fc7"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -5766,7 +5766,7 @@ dependencies = [
 [[package]]
 name = "weft-text"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=84066138231219d165dab5438d61d63bec845354#84066138231219d165dab5438d61d63bec845354"
+source = "git+https://github.com/d41sys/weft?rev=b28cf8126e332967084bbcee699e7ca03ab61fc7#b28cf8126e332967084bbcee699e7ca03ab61fc7"
 dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",

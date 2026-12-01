@@ -404,3 +404,59 @@ fn the_page_is_the_thread_wide_column_and_scrolls_under_its_header() {
         "the page is under the header",
     );
 }
+
+/// `textarea { resize: vertical }`: a text area of a form has the handle at its corner, and is
+/// dragged taller or as short as `min-height`, a control. It stays as it was dragged to.
+#[test]
+fn a_text_area_has_the_handle_of_the_stylesheet_and_is_no_shorter_than_a_control() {
+    assert_eq!(rule("textarea", "resize"), "vertical");
+    let selector =
+        "input:not([type=checkbox], [type=radio], [type=file], [type=range]), select, textarea";
+    let least = px(&rule(selector, "min-height"));
+    let mut w = maple();
+    let key = k("b1", "instructions");
+    let grip = format!("{key}/grip");
+    let before = by_key(&mut w.rt, &key);
+    let at = w.rt.rect_of(&grip).expect("the handle");
+    let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+    assert!(
+        at.x + at.w <= before.x + before.w && at.y + at.h <= before.y + before.h,
+        "the handle is in the corner: {at:?} in {before:?}"
+    );
+
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(x, y + 90.0);
+    w.rt.pointer_up(x, y + 90.0);
+    close(
+        by_key(&mut w.rt, &key).h,
+        before.h + 90.0,
+        "dragged 90 px taller",
+    );
+    // The row under it moved with it, and it stays so when the page is drawn again.
+    w.rt.update(|_, _| {});
+    close(by_key(&mut w.rt, &key).h, before.h + 90.0, "kept");
+
+    let at = w.rt.rect_of(&grip).expect("the handle");
+    let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(x, y - 900.0);
+    w.rt.pointer_up(x, y - 900.0);
+    close(
+        by_key(&mut w.rt, &key).h,
+        least,
+        "no shorter than `min-height`",
+    );
+}
+
+/// The message box has `resize: none`, as the Quick Ask box does: no handle.
+#[test]
+fn the_message_box_has_no_handle() {
+    assert_eq!(rule(".composer textarea", "resize"), "none");
+    assert_eq!(rule(".quick textarea", "resize"), "none");
+    let mut w = opened("b1");
+    assert!(has_key(&mut w.rt, native::app::COMPOSER));
+    assert!(
+        w.rt.rect_of(&format!("{}/grip", native::app::COMPOSER))
+            .is_none()
+    );
+}

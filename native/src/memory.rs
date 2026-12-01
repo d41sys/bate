@@ -932,7 +932,7 @@ fn editor_form(part: &Part) -> V {
         col()
             .gap(SPACE_1)
             .child(words(text_label, SIZE_UI, LEADING, k.fg))
-            .child(forms::area(app, k, &text_key(id), text_label, "", 12.0))
+            .child(forms::area(app, k, &text_key(id), text_label, "", 12))
             .child(addons::inline(k, "A note is at most 64 KiB.")),
     );
     let t = part.target();
@@ -1079,6 +1079,7 @@ fn deleted_list(part: &Part, gone: &[Deleted]) -> V {
         app,
         k,
         &format!("{id}-deleted"),
+        &format!("Deleted notes ({})", gone.len()),
         SPACE_1,
         vec![addons::summary_text(
             k,

@@ -163,29 +163,31 @@ generic @0,0,900,760
            generic @822,102,30,30
             button #routine-r1-more @822,102,30,30 lb="More actions: Morning digest" tab tip="More actions"
              image @829,109,16,16 deco
-         generic @304,170,548,132
-          button #routines:b1:runs-open:r1 @304,170,548,18 lb="Fold" tab
+         disclosure #routines:b1:runs-open:r1 @304,170,548,132
+          summary #routines:b1:runs-open:r1/summary @304,170,548,18 lb="Past runs" tab
            image @304,173,12,12 deco
            generic @320,170,52.82,18
             text @320,170,52.82,18 t="Past runs"
-          generic @304,188,548,114
-           generic @304,196,548,30
-            text @304,200,71.75,18 t="Today 11:45"
-            generic @387.75,200,464.25,18
-             generic @808.92,200,43.08,18
-              text @816.92,200,27.08,18 t="Sent"
-           generic @304,230,548,30
-            text @304,234,95.22,18 t="Yesterday 11:45"
-            text @411.22,235,82.59,16 t="Started by you"
-            generic @505.81,234,346.19,18
-             generic @808.92,234,43.08,18
-              text @816.92,234,27.08,18 t="Sent"
-           generic @304,264,548,30
-            text @304,268,55.47,18 t="Sat 11:45"
-            text @371.47,269,102.16,16 t="The bot was busy."
-            generic @485.64,268,366.36,18
-             generic @787.9,268,64.1,18
-              text @795.9,268,48.1,18 t="Skipped"
+          generic #routines:b1:runs-open:r1/body @304,188,548,114
+           generic @304,188,548,114
+            generic @304,188,548,114
+             generic @304,196,548,30
+              text @304,200,71.75,18 t="Today 11:45"
+              generic @387.75,200,464.25,18
+               generic @808.92,200,43.08,18
+                text @816.92,200,27.08,18 t="Sent"
+             generic @304,230,548,30
+              text @304,234,95.22,18 t="Yesterday 11:45"
+              text @411.22,235,82.59,16 t="Started by you"
+              generic @505.81,234,346.19,18
+               generic @808.92,234,43.08,18
+                text @816.92,234,27.08,18 t="Sent"
+             generic @304,264,548,30
+              text @304,268,55.47,18 t="Sat 11:45"
+              text @371.47,269,102.16,16 t="The bot was busy."
+              generic @485.64,268,366.36,18
+               generic @787.9,268,64.1,18
+                text @795.9,268,48.1,18 t="Skipped"
         generic #routine-r2 @288,314,580,96
          generic @304,322,548,50
           generic @304,322,392.44,50
@@ -206,8 +208,8 @@ generic @0,0,900,760
            generic @822,332,30,30
             button #routine-r2-more @822,332,30,30 lb="More actions: Check Quill's work" tab tip="More actions"
              image @829,339,16,16 deco
-         generic @304,384,548,18
-          button #routines:b1:runs-open:r2 @304,384,548,18 lb="Open" tab
+         disclosure #routines:b1:runs-open:r2 @304,384,548,18
+          summary #routines:b1:runs-open:r2/summary @304,384,548,18 lb="Past runs" tab
            image @304,387,12,12 deco
            generic @320,384,52.82,18
             text @320,384,52.82,18 t="Past runs"
@@ -229,8 +231,8 @@ generic @0,0,900,760
            generic @822,432,30,30
             button #routine-r3-more @822,432,30,30 lb="More actions: New issues" tab tip="More actions"
              image @829,439,16,16 deco
-         generic @304,484,548,18
-          button #routines:b1:runs-open:r3 @304,484,548,18 lb="Open" tab
+         disclosure #routines:b1:runs-open:r3 @304,484,548,18
+          summary #routines:b1:runs-open:r3/summary @304,484,548,18 lb="Past runs" tab
            image @304,487,12,12 deco
            generic @320,484,52.82,18
             text @320,484,52.82,18 t="Past runs"

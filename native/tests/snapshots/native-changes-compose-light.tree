@@ -238,8 +238,8 @@ generic @0,0,1280,760
         text @320,199,38.27,18 t="Maple"
         text @366.27,199,17.63,18 t="7 s"
        generic @288,224,472,52
-        generic @288,224,472,26
-         button #run-19 @288,224,108.75,26 lb="Wrote 1 file" tab
+        disclosure #run-19 @288,224,472,26
+         summary #run-19/summary @288,224,472,26 lb="Wrote 1 file" tab
           generic @288,234.5,13,5
            generic @292,234.5,5,5
           text @309,228,67.75,18 t="Wrote 1 file"
@@ -286,8 +286,8 @@ generic @0,0,1280,760
         text @320,501,38.27,18 t="Maple"
         text @366.27,501,18.51,18 t="6 s"
        generic @288,526,472,52
-        generic @288,526,472,26
-         button #run-26 @288,526,110.96,26 lb="Edited 1 file" tab
+        disclosure #run-26 @288,526,472,26
+         summary #run-26/summary @288,526,472,26 lb="Edited 1 file" tab
           generic @288,536.5,13,5
            generic @292,536.5,5,5
           text @309,530,69.96,18 t="Edited 1 file"
@@ -345,7 +345,7 @@ generic @0,0,1280,760
      generic #changes-files @804,98,456,642 sc=0,0,0,76
       list #changes-rows-0-0 @804,98,456,718 ls=33,0,32
        generic #s:notes/index.md @804,98,456,36 i=0
-        button #file-notes/index.md @804,98,456,36 lb="notes/index.md" tab
+        summary #file-notes/index.md @804,98,456,36 lb="notes/index.md" tab
          generic @816,107,432,18
           text @816,107,103.85,18 t="notes/index.md"
           generic @927.85,107,41.95,18
@@ -380,7 +380,7 @@ generic @0,0,1280,760
         text @841.09,230,418.91,16 t="+"
        generic #e:notes/index.md @804,246,456,0 i=8
        generic #s:notes/pears.md @804,246,456,40 i=9
-        button #file-notes/pears.md @804,250,456,36 lb="notes/pears.md" tab
+        summary #file-notes/pears.md @804,250,456,36 lb="notes/pears.md" tab
          generic @816,259,432,18
           text @816,259,103.85,18 t="notes/pears.md"
           generic @927.85,259,68.74,18
@@ -452,7 +452,7 @@ generic @0,0,1280,760
         text @841.09,622,418.91,16 t=" "
        generic #e:notes/pears.md @804,638,456,0 i=24
        generic #s:notes/plums.md @804,638,456,40 i=25
-        button #file-notes/plums.md @804,642,456,36 lb="notes/plums.md" tab
+        summary #file-notes/plums.md @804,642,456,36 lb="notes/plums.md" tab
          generic @816,651,432,18
           text @816,651,103.85,18 t="notes/plums.md"
           generic @927.85,651,41.95,18
@@ -475,7 +475,7 @@ generic @0,0,1280,760
         text @841.09,726,418.91,16 t="+Not ready until October."
        generic #e:notes/plums.md @804,742,456,0 i=30
        generic #s:assets/map.png @804,742,456,40 i=31
-        button #file-assets/map.png @804,746,456,36 lb="assets/map.png" tab
+        summary #file-assets/map.png @804,746,456,36 lb="assets/map.png" tab
          generic @816,755,432,18
           text @816,755,103.85,18 t="assets/map.png"
           generic @927.85,755,68.74,18

@@ -618,7 +618,7 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
             labelled(
                 k,
                 "Arguments, one on each line",
-                forms::area(app, k, ARGS, "Arguments, one on each line", "", 3.0),
+                forms::area(app, k, ARGS, "Arguments, one on each line", "", 3),
             ),
         ));
     } else {
@@ -782,6 +782,7 @@ fn for_bot(app: &App, k: &Tokens, rid: &str, bot: &str, c: &Connector) -> V {
                 app,
                 k,
                 &format!("addons:connectors:open:{rid}:{bot}:tools"),
+                &tools_summary(&listed),
                 vec![summary_text(k, &tools_summary(&listed))],
                 || {
                     vec![addons::inner_rows(
@@ -939,6 +940,11 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
             app,
             k,
             &format!("addons:connectors:open:{rid}"),
+            &if problems > 0 {
+                format!("{text}, {problems} to look at")
+            } else {
+                text.clone()
+            },
             summary_parts,
             || {
                 vec![addons::inner_rows(

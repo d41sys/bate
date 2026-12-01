@@ -238,7 +238,7 @@ fn the_card_has_the_padding_the_gap_and_the_main_button_of_the_stylesheet() {
         px(&rule(".first-run button.primary", "min-height")),
         "the main button is a control and a little",
     );
-    let fold = by_key(&mut w.rt, "first-server");
+    let fold = by_key(&mut w.rt, "first-server/summary");
     let later = by_key(&mut w.rt, "first-run-later");
     near(
         fold.y - bottom(sign_in),
@@ -274,9 +274,9 @@ fn the_heading_is_the_display_size_and_the_summary_is_muted_and_in_the_middle() 
 #[test]
 fn the_fold_shows_the_fields_left_aligned_and_a_second_gap_under_its_summary() {
     let mut w = signed_out(None);
-    press(&mut w, "first-server");
+    press(&mut w, "first-server/summary");
     let card = by_key(&mut w.rt, "first-run");
-    let fold = by_key(&mut w.rt, "first-server");
+    let fold = by_key(&mut w.rt, "first-server/summary");
     let url = by_key(&mut w.rt, "first-url");
     let pad = words(&rule("main > .first-run", "padding"));
     let side = px(&pad[1]);

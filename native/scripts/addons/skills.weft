@@ -11,7 +11,7 @@ dark on
 settle
 snapshot native-addons-skills-dark
 dark off
-press addons:skills:open:pruning-guide
+press addons:skills:open:pruning-guide/summary
 settle
 snapshot native-addons-skills-open-light
 dark on

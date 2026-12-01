@@ -294,10 +294,10 @@ fn a_run_of_calls_opens_to_its_calls_and_folds_again() {
     assert!(w.rt.scroll_by(LOG, 0.0, -10000.0));
     w.rt.finish_rows();
     assert!(!shows(&mut w.rt, "ls notes | wc -l"));
-    assert!(w.rt.press_key("run-3"));
+    assert!(w.rt.press_key("run-3/summary"));
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "ls notes | wc -l"));
-    assert!(w.rt.press_key("run-3"));
+    assert!(w.rt.press_key("run-3/summary"));
     w.rt.finish_rows();
     assert!(!shows(&mut w.rt, "ls notes | wc -l"));
 }

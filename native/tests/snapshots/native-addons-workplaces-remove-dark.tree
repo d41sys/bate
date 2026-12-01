@@ -148,29 +148,31 @@ generic @0,0,1000,760
            generic @922,-54,30,30
             button #workplace-field-notes-more @922,-54,30,30 lb="More actions: field-notes" tab tip="More actions"
              image @929,-47,16,16 deco
-         generic @304,-2,648,178
-          button #addons:workplaces:open:field-notes @304,-2,648,18 lb="Fold" tab
+         disclosure #addons:workplaces:open:field-notes @304,-2,648,178
+          summary #addons:workplaces:open:field-notes/summary @304,-2,648,18 lb="On in 1 of 2 projects" tab
            image @304,1,12,12 deco
            generic @320,-2,113.32,18
             text @320,-2,113.32,18 t="On in 1 of 2 projects"
-          generic @304,16,648,80
-           text @304,16,648,16 t="Program: field-notes-server --stdio"
-           text @304,32,648,16 t="Needs: Folders: notes; Commands: sort"
-           text @304,48,648,16 t="Skills: note-taking"
-           text @304,64,648,16 t="Roles: scribe.md"
-           text @304,80,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
-          generic @304,96,648,80
-           generic @304,104,648,30
-            switch #workplace-field-notes-p1 @304,108,85.1,18 lb="Orchard" ck tab
-             generic @304,109,28,16
-              generic @318,111,12,12
-             text @340,108,49.1,18 t="Orchard"
-           generic @304,138,648,30
-            switch #workplace-field-notes-p2 @304,142,77.93,18 lb="Harbor" ck=false dis
-             generic @304,143,28,16 dis
-              generic @306,145,12,12 dis
-             text @340,142,41.93,18 t="Harbor" dis
-            text @393.93,142,150.8,18 t="Has a connector of its own"
+          generic #addons:workplaces:open:field-notes/body @304,16,648,160
+           generic @304,16,648,160
+            generic @304,16,648,80
+             text @304,16,648,16 t="Program: field-notes-server --stdio"
+             text @304,32,648,16 t="Needs: Folders: notes; Commands: sort"
+             text @304,48,648,16 t="Skills: note-taking"
+             text @304,64,648,16 t="Roles: scribe.md"
+             text @304,80,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
+            generic @304,96,648,80
+             generic @304,104,648,30
+              switch #workplace-field-notes-p1 @304,108,85.1,18 lb="Orchard" ck tab
+               generic @304,109,28,16
+                generic @318,111,12,12
+               text @340,108,49.1,18 t="Orchard"
+             generic @304,138,648,30
+              switch #workplace-field-notes-p2 @304,142,77.93,18 lb="Harbor" ck=false dis
+               generic @304,143,28,16 dis
+                generic @306,145,12,12 dis
+               text @340,142,41.93,18 t="Harbor" dis
+              text @393.93,142,150.8,18 t="Has a connector of its own"
         generic #workplace-tide-tables @288,188,680,224
          generic @304,196,648,50
           generic @304,196,606,50
@@ -181,27 +183,29 @@ generic @0,0,1000,760
            generic @922,206,30,30
             button #workplace-tide-tables-more @922,206,30,30 lb="More actions: tide-tables" tab tip="More actions"
              image @929,213,16,16 deco
-         generic @304,258,648,146
-          button #addons:workplaces:open:tide-tables @304,258,648,18 lb="Fold" tab
+         disclosure #addons:workplaces:open:tide-tables @304,258,648,146
+          summary #addons:workplaces:open:tide-tables/summary @304,258,648,18 lb="On in 0 of 2 projects" tab
            image @304,261,12,12 deco
            generic @320,258,115.31,18
             text @320,258,115.31,18 t="On in 0 of 2 projects"
-          generic @304,276,648,48
-           text @304,276,648,16 t="Program: tide-tables-server --stdio"
-           text @304,292,648,16 t="Needs: Nothing beyond its own folder."
-           text @304,308,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
-          generic @304,324,648,80
-           generic @304,332,648,30
-            switch #workplace-tide-tables-p1 @304,336,85.1,18 lb="Orchard" ck=false tab
-             generic @304,337,28,16
-              generic @306,339,12,12
-             text @340,336,49.1,18 t="Orchard"
-           generic @304,366,648,30
-            switch #workplace-tide-tables-p2 @304,370,77.93,18 lb="Harbor" ck=false dis
-             generic @304,371,28,16 dis
-              generic @306,373,12,12 dis
-             text @340,370,41.93,18 t="Harbor" dis
-            text @393.93,370,150.8,18 t="Has a connector of its own"
+          generic #addons:workplaces:open:tide-tables/body @304,276,648,128
+           generic @304,276,648,128
+            generic @304,276,648,48
+             text @304,276,648,16 t="Program: tide-tables-server --stdio"
+             text @304,292,648,16 t="Needs: Nothing beyond its own folder."
+             text @304,308,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
+            generic @304,324,648,80
+             generic @304,332,648,30
+              switch #workplace-tide-tables-p1 @304,336,85.1,18 lb="Orchard" ck=false tab
+               generic @304,337,28,16
+                generic @306,339,12,12
+               text @340,336,49.1,18 t="Orchard"
+             generic @304,366,648,30
+              switch #workplace-tide-tables-p2 @304,370,77.93,18 lb="Harbor" ck=false dis
+               generic @304,371,28,16 dis
+                generic @306,373,12,12 dis
+               text @340,370,41.93,18 t="Harbor" dis
+              text @393.93,370,150.8,18 t="Has a connector of its own"
        generic @288,412,680,24
        generic @288,436,680,26
         heading @288,440,544.17,18 t="Catalog"

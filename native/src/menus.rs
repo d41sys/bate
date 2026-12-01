@@ -27,10 +27,11 @@ fn item(app: &App, title: &str, shortcut: &str) -> MenuEntry<App> {
         .into()
 }
 
-/// The menu bar: Bate (About, Settings…, Hide, Hide Others, Show All, Quit), File (New Bot, New
-/// Window, Close Window), Edit (the field's edits, Find…), View (Command Palette…, Enter Full
-/// Screen) and Window (Minimise, Zoom). The web-view window's also lists the system's Services;
-/// weft has no such item.
+/// The menu bar: Bate (About, Settings…, Services, Hide, Hide Others, Show All, Quit), File (New
+/// Bot, New Window, Close Window), Edit (the field's edits, Find…), View (Command Palette…, Enter
+/// Full Screen) and Window (Minimise, Zoom). An item that shows a chord goes to the window that has
+/// the keys when that window has a shortcut for the chord (a second window of the app), else to the
+/// first window (Quick Ask's panel has none).
 pub fn bar(app: &App) -> MenuBar<App> {
     MenuBar::new(NAME)
         .menu(Menu::app(NAME, [item(app, "Settings…", "settings")]))
