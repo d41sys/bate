@@ -270,10 +270,8 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
             .clone()
             .unwrap_or_else(|| default_snapshots(path));
         let options = Options::from_env(path.display().to_string(), snapshots);
-        if let Err(e) = run_script(&mut rt, &source, &options) {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
+        // An error goes up to `main`, so that the made-up service is dropped and its folder removed.
+        run_script(&mut rt, &source, &options)?;
     }
     output(&mut rt, &args)
 }
