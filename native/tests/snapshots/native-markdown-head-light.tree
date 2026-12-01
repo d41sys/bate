@@ -164,8 +164,8 @@ generic @0,0,900,720 hov
         text @320,68,38.27,18 t="Maple"
         text @366.27,68,24.46,18 t="19 s"
        generic @288,93,580,26
-        generic @288,93,580,26
-         button #run-3 @288,93,269.9,26 lb="Read 2 files, ran 2 commands" tab
+        disclosure #run-3 @288,93,580,26
+         summary #run-3/summary @288,93,580,26 lb="Read 2 files, ran 2 commands" tab
           generic @288,103.5,13,5
            generic @292,103.5,5,5
           text @309,97,228.9,18 t="Read 2 files, ran 2 commands, 1 failed"

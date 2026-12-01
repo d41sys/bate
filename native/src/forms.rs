@@ -345,8 +345,10 @@ pub fn number(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> V {
     )
 }
 
-/// `textarea`: several lines; `lines` is how many are shown before it scrolls.
-pub fn area(app: &App, k: &Tokens, key: &str, label: &str, saved: &str, lines: f32) -> V {
+/// `textarea`: `rows` lines are shown, as `rows` of the page's element does, and it scrolls past
+/// them. It has the handle of `resize: vertical` (`textarea` in `style.css`): dragged, it is as
+/// short as a control (`min-height: var(--control-h)`) and as tall as `RESIZE_MAX_H`.
+pub fn area(app: &App, k: &Tokens, key: &str, label: &str, saved: &str, rows: u32) -> V {
     let typed = key.to_owned();
     fielded(
         text_area(key.to_owned())
@@ -356,11 +358,17 @@ pub fn area(app: &App, k: &Tokens, key: &str, label: &str, saved: &str, lines: f
                 app.state.pages.saves.edit(&typed);
                 app.forms.set(&typed, new)
             })
-            .min_h(lines * LEADING + 2.0 * SPACE_2)
+            .min_rows(rows)
+            .max_rows(rows)
+            .resizable(CONTROL_H, RESIZE_MAX_H)
             .pad_xy(SPACE_3, SPACE_2),
         k,
     )
 }
+
+/// The tallest a person can drag a text area to. The page's has no limit but the window's; weft
+/// wants one, and no window of the app is taller.
+pub const RESIZE_MAX_H: f32 = 4000.0;
 
 /// `select`: the chosen option's words and a chevron, in the text field's fill; pressed it opens
 /// the list of `options` against itself. The words are the page's own size (`--size-ui`).

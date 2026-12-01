@@ -14,10 +14,12 @@ use native::bridge::Bridge;
 use native::shell;
 use native::window::{runtime, settle};
 use native::zone::Zone;
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use support::*;
-use weft::AppRequest;
-use weft_platform::{Entry, Lifetime, Scene};
+use weft::{AppRequest, KeyEvent};
+use weft_platform::{Entry, Found, Lifetime, MenuTarget, Scene, SharedScene, route_menu};
 
 /// The titles of the entries of the menu `menu`, separators as `-`.
 fn entries(w: &mut World, menu: &str) -> Vec<String> {
@@ -56,6 +58,8 @@ fn the_menu_bar_has_the_menus_of_the_web_view_window() {
             "About Bate",
             "-",
             "Settings…",
+            "-",
+            "Services",
             "-",
             "Hide Bate",
             "Hide Others",
@@ -123,8 +127,8 @@ fn an_item_does_what_its_chord_does_and_asks_for_the_window() {
     w.rt.update(|app, _| native::palette::close(app));
     assert!(w.rt.press_menu(&["File", "New Window"]));
     assert_eq!(w.rt.windows().len(), 1, "another window of the app");
-    // The first window may have been closed with the app running on: each of these brings it
-    // back (the application ignores that while it is open).
+    // The first window may have been closed with the app running on, or be behind other windows or
+    // in the Dock: each of these brings it forward.
     let shown =
         w.rt.take_app_requests()
             .into_iter()
@@ -242,6 +246,105 @@ fn the_status_item_opens_bate_makes_a_window_and_quits() {
     assert_eq!(w.rt.windows().len(), 1);
     assert!(w.rt.press_tray_item(&["Quit Bate"]));
     assert_eq!(w.rt.take_app_requests(), [AppRequest::Quit]);
+}
+
+/// "Open Bate" with the window open is a request to bring it forward, and it is one whatever hides
+/// it (behind other windows, behind other programs, in the Dock): weft's host does the stepping
+/// out of the Dock, the raising and the activating (`Act::show_main_window`), and asks nothing of
+/// a window that is in front already.
+#[test]
+fn open_bate_brings_the_window_forward_whether_it_is_open_or_not() {
+    let mut w = world();
+    w.rt.frame();
+    assert!(w.rt.press_tray_item(&["Open Bate"]));
+    assert_eq!(w.rt.take_app_requests(), [AppRequest::ShowMain]);
+    // The notification's click and a chord that needs the window do the same.
+    w.rt.update(|app, act| app.show(act));
+    assert_eq!(w.rt.take_app_requests(), [AppRequest::ShowMain]);
+}
+
+// ---- Another window, and menu items that go to the window that has the keys ----
+
+/// The item at `path` of the first window's bar: its number and its chord, as the host has them.
+fn item(rt: &mut weft::Runtime<App>, path: &[&str]) -> (u32, Option<weft_platform::KeyEvent>) {
+    match rt.menu_bar().expect("a menu bar").find(path) {
+        Some(Found::Item(i)) => (i.id, i.key.clone()),
+        other => panic!("no item at {path:?}: {other:?}"),
+    }
+}
+
+#[test]
+fn an_item_goes_to_a_second_window_that_has_the_keys_and_brings_that_window_forward() {
+    let mut w = world();
+    assert!(w.rt.press_menu(&["File", "New Window"]));
+    let second = &w.rt.state().palette.windows[0];
+    assert!(second.is_open());
+    let id = second.id();
+    // What the host does when the second window has the keys: ask it first, with the item's chord.
+    for (chord, screen) in [
+        (KeyEvent::new(",").cmd(), Some(Screen::Settings)),
+        (KeyEvent::new("n").cmd(), Some(Screen::NewBot)),
+    ] {
+        assert!(Scene::shortcut_chosen(&mut *second.runtime(), &chord));
+        assert_eq!(Some(second.runtime().state().screen), screen);
+        // It brings itself forward, not the first window.
+        assert_eq!(
+            second.runtime().take_app_requests(),
+            [AppRequest::BringForward(id)]
+        );
+    }
+    assert!(Scene::shortcut_chosen(
+        &mut *second.runtime(),
+        &KeyEvent::new("k").cmd()
+    ));
+    assert!(second.runtime().state().palette.open);
+    assert_eq!(
+        second.runtime().take_app_requests(),
+        [AppRequest::BringForward(id)]
+    );
+    // The first window has not moved.
+    assert_eq!(w.rt.state().screen, Screen::Chat);
+    assert!(!w.rt.state().palette.open);
+    assert!(w.rt.take_app_requests().is_empty());
+}
+
+#[test]
+fn the_menu_routes_a_chord_to_the_key_window_and_the_rest_to_the_first() {
+    let World { rt, service } = world();
+    let main = Rc::new(RefCell::new(rt));
+    let sibling = main.borrow().state().sibling();
+    let key = Rc::new(RefCell::new(runtime(sibling, (900.0, 600.0), 1.0, false)));
+    let (key_scene, main_scene): (SharedScene, SharedScene) = (key.clone(), main.clone());
+
+    let (id, chord) = item(&mut main.borrow_mut(), &["View", "Command Palette…"]);
+    assert_eq!(
+        route_menu(Some(&key_scene), &main_scene, id, chord.as_ref()),
+        MenuTarget::KeyWindow
+    );
+    assert!(
+        key.borrow().state().palette.open,
+        "the key window's palette"
+    );
+    assert!(
+        !main.borrow().state().palette.open,
+        "not the first window's"
+    );
+
+    // With no key window, or the first window having the keys, the item is the first window's.
+    let (id, chord) = item(&mut main.borrow_mut(), &["Bate", "Settings…"]);
+    assert_eq!(
+        route_menu(None, &main_scene, id, chord.as_ref()),
+        MenuTarget::Main
+    );
+    assert_eq!(main.borrow().state().screen, Screen::Settings);
+    let (id, chord) = item(&mut main.borrow_mut(), &["File", "New Bot"]);
+    assert_eq!(
+        route_menu(Some(&main_scene), &main_scene, id, chord.as_ref()),
+        MenuTarget::Main
+    );
+    assert_eq!(main.borrow().state().screen, Screen::NewBot);
+    assert_eq!(key.borrow().state().screen, Screen::Chat);
+    drop(service);
 }
 
 // ---- The service's start ----

@@ -11,7 +11,7 @@ dark on
 settle
 snapshot native-addons-workplaces-dark
 dark off
-press addons:workplaces:open:field-notes
+press addons:workplaces:open:field-notes/summary
 settle
 snapshot native-addons-workplaces-open-light
 dark on
@@ -49,7 +49,7 @@ dark off
 press sheet-cancel
 press workplace-tide-tables-approve
 wait
-press addons:workplaces:open:tide-tables
+press addons:workplaces:open:tide-tables/summary
 press workplace-tide-tables-p1
 settle
 settle

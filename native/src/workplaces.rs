@@ -723,6 +723,7 @@ fn tile(app: &App, cx: &Cx, k: &Tokens, w: &Workplace) -> V {
         app,
         k,
         &format!("addons:workplaces:open:{}", w.name),
+        &format!("On in {} of {} projects", w.used_by.len(), projects.len()),
         vec![summary_text(
             k,
             &format!("On in {} of {} projects", w.used_by.len(), projects.len()),

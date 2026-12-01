@@ -33,8 +33,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use weft::{
-    Act, Align, ColorExt, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window, WindowLevel,
-    WindowPlace, col, el, row, text, text_area,
+    Act, Align, Anchor, ColorExt, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window,
+    WindowLevel, WindowPlace, col, el, row, text, text_area,
 };
 
 type V = El<App>;
@@ -322,10 +322,13 @@ fn prepare(rt: &mut Runtime<App>) {
     });
 }
 
-/// Where the middle of the panel is, as a part of the pointer's screen from its left and top: the
-/// web-view window puts its top a sixth of the screen down, which is about a third for the middle
-/// of a panel this tall (weft places the middle, not the top).
-pub const PLACE: WindowPlace = WindowPlace::PointerScreen { x: 0.5, y: 0.33 };
+/// Where the panel goes, as the web-view window puts it (`place` in `window/src/quick.rs`): its top
+/// edge, in the middle of the width, a sixth of the pointer's screen down.
+pub const PLACE: WindowPlace = WindowPlace::PointerScreenAnchored {
+    anchor: Anchor::TOP,
+    x: 0.5,
+    y: 1.0 / 6.0,
+};
 
 /// The panel's window: a connection to the service of its own, and nothing from the last time. A
 /// panel with no frame over every other window, which does not bring Bate forward, opens on the

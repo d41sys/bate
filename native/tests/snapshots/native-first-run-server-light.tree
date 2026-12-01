@@ -107,22 +107,23 @@ generic @0,0,1000,700
      text @472,178,312,36 t="Sign in, and Bate makes your first bot to talk to. The sign-in happens in your browser."
      button #first-run-chatgpt @472,226,312,34 lb="Sign in with ChatGPT" tab
       text @562.57,234,130.86,18 t="Sign in with ChatGPT"
-     generic @472,272,312,248
-      button #first-server @472,272,312,18 lb="Fold" tab
+     disclosure #first-server @472,272,312,248
+      summary #first-server/summary @472,272,312,18 lb="Use a model server instead" tab
        image @535.75,275,12,12 deco
        text @555.75,272,164.49,18 t="Use a model server instead"
-      generic @472,290,312,230
-       generic @472,298,312,52
-        text @472,298,312,18 t="URL"
-        textbox #first-url @472,320,312,30 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
-       generic @472,362,312,52
-        text @472,362,312,18 t="Model"
-        textbox #first-model @472,384,312,30 lb="Model" v="" ph="the model's name" tab sc=0,0,0,0 end
-       generic @472,426,312,52
-        text @472,426,312,18 t="API key"
-        password #first-key @472,448,312,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
-       button #first-run-server @472,490,312,30 lb="Use this server" dis
-        text @581.46,496,93.07,18 t="Use this server" dis
+      generic #first-server/body @472,290,312,230
+       generic @472,290,312,230
+        generic @472,298,312,52
+         text @472,298,312,18 t="URL"
+         textbox #first-url @472,320,312,30 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
+        generic @472,362,312,52
+         text @472,362,312,18 t="Model"
+         textbox #first-model @472,384,312,30 lb="Model" v="" ph="the model's name" tab sc=0,0,0,0 end
+        generic @472,426,312,52
+         text @472,426,312,18 t="API key"
+         password #first-key @472,448,312,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
+        button #first-run-server @472,490,312,30 lb="Use this server" dis
+         text @581.46,496,93.07,18 t="Use this server" dis
      button #first-run-later @472,532,312,30 lb="Set up later" tab
       text @592.22,538,71.57,18 t="Set up later"
   generic @992,8,8,684

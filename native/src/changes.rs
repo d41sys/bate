@@ -1001,7 +1001,8 @@ fn summary(app: &App, k: &Tokens, path: &str, first: bool) -> V {
         .child(
             row()
                 .key(format!("file-{path}"))
-                .role(Role::Button)
+                .role(Role::Summary)
+                .expanded(app.changes.is_file_open(path, files.len()))
                 .label(path)
                 .w_full()
                 .min_h(ROW_H)
@@ -1189,6 +1190,8 @@ fn compose(app: &App, k: &Tokens, path: &str, rows: &Rc<Vec<Row>>, range: Range)
             .label(format!("Comment on {place}"))
             .value(&typed)
             .min_rows(2)
+            .max_rows(2)
+            .resizable(CONTROL_H, forms::RESIZE_MAX_H)
             .on_change(move |app: &mut App, _, new| app.forms.set(&typed_key, new))
             .radius(RADIUS_M)
             .fill(k.bg_field)
@@ -1324,15 +1327,14 @@ fn comments(app: &App, k: &Tokens) -> V {
             top: SPACE_2,
             ..Edges::default()
         })
-        .child(
-            row()
-                .key("changes-comments-summary")
-                .role(Role::Button)
-                .label(if n == 1 {
-                    "1 comment".to_owned()
-                } else {
-                    format!("{n} comments")
-                })
+        .child({
+            let said = if n == 1 {
+                "1 comment".to_owned()
+            } else {
+                format!("{n} comments")
+            };
+            let summary = row()
+                .label(said.clone())
                 .w_full()
                 .min_h(ROW_H)
                 .pad_xy(SPACE_3, 0.0)
@@ -1340,32 +1342,27 @@ fn comments(app: &App, k: &Tokens) -> V {
                 .radius(RADIUS_M)
                 .fill(k.bg_soft)
                 .cursor(Cursor::Pointer)
-                .focusable()
                 .focus_ring(k.accent)
-                .on_press(|app: &mut App| app.forms.toggle("changes:comments"))
-                .child(words(
-                    if n == 1 {
-                        "1 comment".to_owned()
-                    } else {
-                        format!("{n} comments")
-                    },
-                    SIZE_UI,
-                    LEADING,
-                    k.fg,
-                )),
-        );
-    if open {
-        let mut rows = col()
-            .key("changes-comment-rows")
-            .gap(SPACE_1)
-            .max_h(ROW_H * COMMENT_ROWS)
-            .scroll_y();
-        for c in kept {
-            rows = rows.child(comment_row(k, c));
-        }
-        // `.rows` has `margin: var(--space-2) 0`.
-        section = section.child(col().pad_xy(0.0, SPACE_2).child(rows));
-    }
+                .child(words(said, SIZE_UI, LEADING, k.fg));
+            let mut rows = col()
+                .key("changes-comment-rows")
+                .gap(SPACE_1)
+                .max_h(ROW_H * COMMENT_ROWS)
+                .scroll_y();
+            if open {
+                for c in kept {
+                    rows = rows.child(comment_row(k, c));
+                }
+            }
+            weft::disclosure_with(
+                "changes-comments-list",
+                summary,
+                open,
+                |app: &mut App, to| app.forms.set_open("changes:comments", to),
+                // `.rows` has `margin: var(--space-2) 0`.
+                col().pad_xy(0.0, SPACE_2).child(rows),
+            )
+        });
     if let Some(why) = &page.failed {
         section = section.child(error(k, why));
     }

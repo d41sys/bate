@@ -140,7 +140,7 @@ fn connectors_are_one_row_each_with_how_many_bots_have_it_on_and_what_needs_a_lo
     }
     // The lines of each bot are behind the row until it is opened.
     assert!(!has_key(&mut w.rt, "connector-docs-b1-on"));
-    press(&mut w, "addons:connectors:open:docs");
+    press(&mut w, "addons:connectors:open:docs/summary");
     assert!(has_key(&mut w.rt, "connector-docs-b1-on"));
     assert!(shows(&mut w.rt, "On, but not signed in"));
     assert!(shows(&mut w.rt, "Working, 4 tools"));
@@ -149,7 +149,7 @@ fn connectors_are_one_row_each_with_how_many_bots_have_it_on_and_what_needs_a_lo
 #[test]
 fn a_switch_turns_a_connector_on_or_off_for_one_bot() {
     let mut w = on_page("Connectors");
-    press(&mut w, "addons:connectors:open:docs");
+    press(&mut w, "addons:connectors:open:docs/summary");
     press(&mut w, "connector-docs-b1-on");
     let set = sent(&w, |r| r["type"] == "set_connector");
     assert_eq!(set["bot"], "b1");
@@ -174,7 +174,7 @@ fn a_refused_change_is_shown_by_the_list_and_not_in_the_banner() {
     let mut w = on_page("Connectors");
     w.service
         .refuse("set_connector", "forbidden", "not on this device");
-    press(&mut w, "addons:connectors:open:docs");
+    press(&mut w, "addons:connectors:open:docs/summary");
     press(&mut w, "connector-docs-b1-on");
     settle(&mut w.rt, |a| {
         a.state.pages.saves.error("addons:connectors:act").is_some()
@@ -188,7 +188,7 @@ fn a_refused_change_is_shown_by_the_list_and_not_in_the_banner() {
 #[test]
 fn sign_in_opens_the_browser_at_the_address_and_sign_out_leaves() {
     let mut w = on_page("Connectors");
-    press(&mut w, "addons:connectors:open:docs");
+    press(&mut w, "addons:connectors:open:docs/summary");
     press(&mut w, "connector-docs-b2-signin");
     let r = sent(&w, |r| r["type"] == "sign_in_connector");
     assert_eq!(
@@ -216,7 +216,7 @@ fn a_refused_sign_in_says_why_by_the_button() {
     let mut w = on_page("Connectors");
     w.service
         .refuse("sign_in_connector", "forbidden", "sign in on the Mac");
-    press(&mut w, "addons:connectors:open:docs");
+    press(&mut w, "addons:connectors:open:docs/summary");
     press(&mut w, "connector-docs-b2-signin");
     settle(&mut w.rt, |a| {
         a.state
@@ -232,13 +232,13 @@ fn a_refused_sign_in_says_why_by_the_button() {
 #[test]
 fn read_only_tools_are_confirmed_and_a_tool_is_blocked_or_let_back() {
     let mut w = on_page("Connectors");
-    press(&mut w, "addons:connectors:open:docs");
+    press(&mut w, "addons:connectors:open:docs/summary");
     press(&mut w, "connector-docs-b1-confirm");
     let r = sent(&w, |r| r["type"] == "confirm_read_tools");
     assert_eq!(r["bot"], "b1");
     assert_eq!(r["tools"], json!(["docs__read_page"]));
     quiet(&mut w);
-    press(&mut w, "addons:connectors:open:docs:b1:tools");
+    press(&mut w, "addons:connectors:open:docs:b1:tools/summary");
     assert!(shows(&mut w.rt, "4 tools, 2 marked read-only, 1 blocked"));
     press(&mut w, "connector-docs-b1-block-docs__create_page");
     let r = sent(&w, |r| r["type"] == "block_tool");
@@ -519,7 +519,7 @@ fn skills_are_one_row_each_and_a_switch_tells_a_bot_of_it_or_not() {
     ] {
         assert!(shows(&mut w.rt, words), "`{words}` is shown");
     }
-    press(&mut w, "addons:skills:open:harvest-log");
+    press(&mut w, "addons:skills:open:harvest-log/summary");
     assert!(shows(&mut w.rt, "Off: the bot is not told of it"));
     press(&mut w, "skill-harvest-log-b1-on");
     let r = sent(&w, |r| r["type"] == "set_skill_enabled");
@@ -663,7 +663,7 @@ fn workplaces_say_where_they_are_on_what_they_need_and_what_changed() {
     ] {
         assert!(shows(&mut w.rt, words), "`{words}`");
     }
-    press(&mut w, "addons:workplaces:open:field-notes");
+    press(&mut w, "addons:workplaces:open:field-notes/summary");
     for words in [
         "Needs: Folders: notes; Commands: sort",
         "Skills: note-taking",
@@ -723,7 +723,7 @@ fn a_workplace_is_switched_on_in_a_project_after_the_sheet_says_what_it_needs_an
     let mut w = on_page("Workplaces");
     press(&mut w, "workplace-tide-tables-approve");
     quiet(&mut w);
-    press(&mut w, "addons:workplaces:open:tide-tables");
+    press(&mut w, "addons:workplaces:open:tide-tables/summary");
     // A project with a connector of its own cannot have one.
     assert!(shows(&mut w.rt, "Has a connector of its own"));
     press(&mut w, "workplace-tide-tables-p1");
@@ -756,7 +756,7 @@ fn a_refused_switch_is_shown_by_the_sheet() {
     let mut w = on_page("Workplaces");
     press(&mut w, "workplace-tide-tables-approve");
     quiet(&mut w);
-    press(&mut w, "addons:workplaces:open:tide-tables");
+    press(&mut w, "addons:workplaces:open:tide-tables/summary");
     press(&mut w, "workplace-tide-tables-p1");
     w.service
         .refuse("set_project", "forbidden", "not on this device");

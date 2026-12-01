@@ -163,8 +163,8 @@ generic @0,0,900,760
            generic @822,102,30,30
             button #routine-r1-more @822,102,30,30 lb="More actions: Morning digest" tab tip="More actions"
              image @829,109,16,16 deco
-         generic @304,170,548,18
-          button #routines:b1:runs-open:r1 @304,170,548,18 lb="Open" tab
+         disclosure #routines:b1:runs-open:r1 @304,170,548,18
+          summary #routines:b1:runs-open:r1/summary @304,170,548,18 lb="Past runs" tab
            image @304,173,12,12 deco
            generic @320,170,52.82,18
             text @320,170,52.82,18 t="Past runs"
@@ -188,8 +188,8 @@ generic @0,0,900,760
            generic @822,218,30,30
             button #routine-r2-more @822,218,30,30 lb="More actions: Check Quill's work" tab tip="More actions"
              image @829,225,16,16 deco
-         generic @304,270,548,18
-          button #routines:b1:runs-open:r2 @304,270,548,18 lb="Open" tab
+         disclosure #routines:b1:runs-open:r2 @304,270,548,18
+          summary #routines:b1:runs-open:r2/summary @304,270,548,18 lb="Past runs" tab
            image @304,273,12,12 deco
            generic @320,270,52.82,18
             text @320,270,52.82,18 t="Past runs"
@@ -211,8 +211,8 @@ generic @0,0,900,760
            generic @822,318,30,30
             button #routine-r3-more @822,318,30,30 lb="More actions: New issues" tab tip="More actions"
              image @829,325,16,16 deco
-         generic @304,370,548,18
-          button #routines:b1:runs-open:r3 @304,370,548,18 lb="Open" tab
+         disclosure #routines:b1:runs-open:r3 @304,370,548,18
+          summary #routines:b1:runs-open:r3/summary @304,370,548,18 lb="Past runs" tab
            image @304,373,12,12 deco
            generic @320,370,52.82,18
             text @320,370,52.82,18 t="Past runs"

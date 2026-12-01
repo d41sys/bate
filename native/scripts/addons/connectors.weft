@@ -19,8 +19,8 @@ snapshot native-addons-connectors-menu-dark
 dark off
 key Escape
 settle
-press addons:connectors:open:docs
-press addons:connectors:open:docs:b1:tools
+press addons:connectors:open:docs/summary
+press addons:connectors:open:docs:b1:tools/summary
 press connector-docs-b2-signin
 wait
 expect-opened https://docs.example.net/sign-in

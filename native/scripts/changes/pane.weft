@@ -19,7 +19,7 @@ dark on
 settle
 snapshot native-changes-compose-dark
 press comment-add-notes/pears.md
-press changes-comments-summary
+press changes-comments-list/summary
 settle
 snapshot native-changes-comments-dark
 dark off

@@ -140,55 +140,59 @@ generic @0,0,900,760
    generic #mail-lane @264,60,628,324
     generic @264,60,628,316
      generic #mail @288,60,580,316
-      generic @304,72,548,292
-       button #mail-open @304,72,548,18 lb="Fold" tab
+      disclosure #mail-open @304,72,548,292
+       summary #mail-open/summary @304,72,548,18 lb="Messages with other bots, 2 open" tab
         image @304,75,12,12 deco
         generic @320,72,212.99,18
          text @320,72,212.99,18 t="Messages with other bots, 2 open"
-       generic @304,90,548,274
-        generic #mail-1 @304,98,548,128
-         generic @304,106,477.47,112
-          generic @304,106,477.47,18
-           text @304,106,46.91,18 t="To Quill"
-           text @350.91,106,84.22,18 t=", Today, 18:45"
-          text @304,124,477.47,18 t="Read `updater` and list the functions that touch the manifest."
-          generic @304,142,477.47,60
-           button #mail-check-1 @304,142,477.47,26 lb="Fold" tab
-            image @304,149,12,12 deco
-            generic @320,146,283.16,18
-             text @320,146,283.16,18 t="Check: test -s notes/functions.md, Passed"
-           generic @304,168,477.47,34 sc=0,0,0,0 end
-            generic @304,172,477.47,26
-             text @312,176,461.47,18 t="test -s notes/functions.md"
-          text @304,202,477.47,16 t="Answer: Fourteen, in four groups; the list is in notes/functions.md."
-         generic @793.47,153,58.53,18
-          generic @793.47,153,58.53,18
-           text @793.47,153,58.53,18 t="Answered"
-        generic #mail-2 @304,230,548,78
-         generic @304,238,469.55,62
-          generic @304,238,469.55,18
-           text @304,238,64.22,18 t="From Quill"
-           text @368.22,238,83.31,18 t=", Today, 21:25"
-          text @304,256,469.55,18 t="Which key signs the manifest, if any?"
-          generic @304,274,469.55,26
-           button #mail-check-2 @304,274,469.55,26 lb="Open" tab
-            image @304,281,12,12 deco
-            generic @320,278,342.74,18
-             text @320,278,342.74,18 t="Check: grep -q 'ed25519' notes/keys.md, Not run yet"
-         generic @785.55,260,66.45,18
-          generic @785.55,260,66.45,18
-           text @785.55,260,66.45,18 t="In progress"
-        generic #mail-3 @304,312,548,52
-         generic @304,320,427.92,36
-          generic @304,320,427.92,18
-           text @304,320,46.91,18 t="To Quill"
-           text @350.91,320,83.88,18 t=", Today, 21:43"
-          text @304,338,427.92,18 t="Trace the updater's network calls."
-         generic @743.92,325,108.08,26
-          generic @743.92,329,44.35,18
-           text @743.92,329,44.35,18 t="Waiting"
-          button #mail-3-cancel @796.27,325,55.73,26 lb="Cancel: To Quill" tab
-           text @804.27,330,39.73,16 t="Cancel"
+       generic #mail-open/body @304,90,548,274
+        generic @304,90,548,274
+         generic @304,90,548,274
+          generic #mail-1 @304,98,548,128
+           generic @304,106,477.47,112
+            generic @304,106,477.47,18
+             text @304,106,46.91,18 t="To Quill"
+             text @350.91,106,84.22,18 t=", Today, 18:45"
+            text @304,124,477.47,18 t="Read `updater` and list the functions that touch the manifest."
+            disclosure #mail-check-1 @304,142,477.47,60
+             summary #mail-check-1/summary @304,142,477.47,26 lb="Check: test -s notes/functions.md, Passed" tab
+              image @304,149,12,12 deco
+              generic @320,146,283.16,18
+               text @320,146,283.16,18 t="Check: test -s notes/functions.md, Passed"
+             generic #mail-check-1/body @304,168,477.47,34
+              generic @304,168,477.47,34
+               generic @304,168,477.47,34 sc=0,0,0,0 end
+                generic @304,172,477.47,26
+                 text @312,176,461.47,18 t="test -s notes/functions.md"
+            text @304,202,477.47,16 t="Answer: Fourteen, in four groups; the list is in notes/functions.md."
+           generic @793.47,153,58.53,18
+            generic @793.47,153,58.53,18
+             text @793.47,153,58.53,18 t="Answered"
+          generic #mail-2 @304,230,548,78
+           generic @304,238,469.55,62
+            generic @304,238,469.55,18
+             text @304,238,64.22,18 t="From Quill"
+             text @368.22,238,83.31,18 t=", Today, 21:25"
+            text @304,256,469.55,18 t="Which key signs the manifest, if any?"
+            disclosure #mail-check-2 @304,274,469.55,26
+             summary #mail-check-2/summary @304,274,469.55,26 lb="Check: grep -q 'ed25519' notes/keys.md, Not run yet" tab
+              image @304,281,12,12 deco
+              generic @320,278,342.74,18
+               text @320,278,342.74,18 t="Check: grep -q 'ed25519' notes/keys.md, Not run yet"
+           generic @785.55,260,66.45,18
+            generic @785.55,260,66.45,18
+             text @785.55,260,66.45,18 t="In progress"
+          generic #mail-3 @304,312,548,52
+           generic @304,320,427.92,36
+            generic @304,320,427.92,18
+             text @304,320,46.91,18 t="To Quill"
+             text @350.91,320,83.88,18 t=", Today, 21:43"
+            text @304,338,427.92,18 t="Trace the updater's network calls."
+           generic @743.92,325,108.08,26
+            generic @743.92,329,44.35,18
+             text @743.92,329,44.35,18 t="Waiting"
+            button #mail-3-cancel @796.27,325,55.73,26 lb="Cancel: To Quill" tab
+             text @804.27,330,39.73,16 t="Cancel"
    generic #log @264,384,628,246 sc=0,917,0,917 end
     list #rows-b1-c-b1 @264,-533,628,1163 ls=8,3,7
      generic #14 @264,-277,628,625 i=3
@@ -290,8 +294,8 @@ generic @0,0,900,760
         text @320,459,38.27,18 t="Maple"
         text @366.27,459,17.63,18 t="7 s"
        generic @288,484,580,52
-        generic @288,484,580,26
-         button #run-19 @288,484,108.75,26 lb="Wrote 1 file" tab
+        disclosure #run-19 @288,484,580,26
+         summary #run-19/summary @288,484,580,26 lb="Wrote 1 file" tab
           generic @288,494.5,13,5
            generic @292,494.5,5,5
           text @309,488,67.75,18 t="Wrote 1 file"

@@ -148,8 +148,8 @@ generic @0,0,1000,760
            generic @922,128,30,30
             button #workplace-field-notes-more @922,128,30,30 lb="More actions: field-notes" tab tip="More actions"
              image @929,135,16,16 deco
-         generic @304,180,648,18
-          button #addons:workplaces:open:field-notes @304,180,648,18 lb="Open" tab
+         disclosure #addons:workplaces:open:field-notes @304,180,648,18
+          summary #addons:workplaces:open:field-notes/summary @304,180,648,18 lb="On in 1 of 2 projects" tab
            image @304,183,12,12 deco
            generic @320,180,113.32,18
             text @320,180,113.32,18 t="On in 1 of 2 projects"
@@ -166,8 +166,8 @@ generic @0,0,1000,760
            generic @922,244,30,30
             button #workplace-tide-tables-more @922,244,30,30 lb="More actions: tide-tables" tab tip="More actions"
              image @929,251,16,16 deco
-         generic @304,312,648,18
-          button #addons:workplaces:open:tide-tables @304,312,648,18 lb="Open" tab
+         disclosure #addons:workplaces:open:tide-tables @304,312,648,18
+          summary #addons:workplaces:open:tide-tables/summary @304,312,648,18 lb="On in 0 of 2 projects" tab
            image @304,315,12,12 deco
            generic @320,312,115.31,18
             text @320,312,115.31,18 t="On in 0 of 2 projects"

@@ -101,7 +101,7 @@ pub fn files_and_network(cx: Ctx<'_>) -> V {
             &cx.key("hosts"),
             "Hosts",
             &bot.network.clone().unwrap_or_default().join("\n"),
-            4.0,
+            4,
         )
         .placeholder("example.com");
         rows.push(

@@ -238,24 +238,25 @@ generic @0,0,900,720
         text @320,127,38.27,18 t="Maple"
         text @366.27,127,17.63,18 t="7 s"
        generic @288,152,580,82
-        generic @288,152,580,26
-         button #run-19 @288,152,108.75,26 lb="Wrote 1 file" tab
+        disclosure #run-19 @288,152,580,56
+         summary #run-19/summary @288,152,580,26 lb="Wrote 1 file" tab
           generic @288,162.5,13,5
            generic @292,162.5,5,5
           text @309,156,67.75,18 t="Wrote 1 file"
           image @384.75,159,12,12 deco
-        generic @288,178,580,30
-         generic @288,180,580,26
-          generic @288,180,525.11,22
-           button #call-19 @288,180,525.11,22 lb="notes/plums.md" tab
-            generic @288,182,13,18
-             generic @288,188.5,13,5
-              generic @292,188.5,5,5
-            generic @309,182,504.11,18
-             text @309,182,504.11,18 t="notes/plums.md"
-          generic @821.11,180,46.89,26
-           button #undo-19 @821.11,180,46.89,26 lb="Undo" tab
-            text @829.11,185,30.89,16 t="Undo"
+         generic #run-19/body @288,178,580,30
+          generic @288,178,580,30
+           generic @288,180,580,26
+            disclosure #call-19 @288,180,525.11,22
+             summary #call-19/summary @288,180,525.11,22 lb="notes/plums.md" tab
+              generic @288,182,13,18
+               generic @288,188.5,13,5
+                generic @292,188.5,5,5
+              generic @309,182,504.11,18
+               text @309,182,504.11,18 t="notes/plums.md"
+            generic @821.11,180,46.89,26
+             button #undo-19 @821.11,180,46.89,26 lb="Undo" tab
+              text @829.11,185,30.89,16 t="Undo"
         generic @288,208,580,26
          text @288,212,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,208,90.05,26 lb="See changes" tab
@@ -298,24 +299,25 @@ generic @0,0,900,720
         text @320,431,38.27,18 t="Maple"
         text @366.27,431,18.51,18 t="6 s"
        generic @288,456,580,82
-        generic @288,456,580,26
-         button #run-26 @288,456,110.96,26 lb="Edited 1 file" tab
+        disclosure #run-26 @288,456,580,56
+         summary #run-26/summary @288,456,580,26 lb="Edited 1 file" tab
           generic @288,466.5,13,5
            generic @292,466.5,5,5
           text @309,460,69.96,18 t="Edited 1 file"
           image @386.96,463,12,12 deco
-        generic @288,482,580,30
-         generic @288,484,580,26
-          generic @288,484,525.11,22
-           button #call-26 @288,484,525.11,22 lb="notes/index.md" tab
-            generic @288,486,13,18
-             generic @288,492.5,13,5
-              generic @292,492.5,5,5
-            generic @309,486,504.11,18
-             text @309,486,504.11,18 t="notes/index.md"
-          generic @821.11,484,46.89,26
-           button #undo-26 @821.11,484,46.89,26 lb="Undo" tab
-            text @829.11,489,30.89,16 t="Undo"
+         generic #run-26/body @288,482,580,30
+          generic @288,482,580,30
+           generic @288,484,580,26
+            disclosure #call-26 @288,484,525.11,22
+             summary #call-26/summary @288,484,525.11,22 lb="notes/index.md" tab
+              generic @288,486,13,18
+               generic @288,492.5,13,5
+                generic @292,492.5,5,5
+              generic @309,486,504.11,18
+               text @309,486,504.11,18 t="notes/index.md"
+            generic @821.11,484,46.89,26
+             button #undo-26 @821.11,484,46.89,26 lb="Undo" tab
+              text @829.11,489,30.89,16 t="Undo"
         generic @288,512,580,26
          text @288,516,85.95,18 t="Changed 1 file"
          button #see-changes-26 @381.95,512,90.05,26 lb="See changes" tab

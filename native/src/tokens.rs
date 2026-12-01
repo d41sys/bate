@@ -556,6 +556,10 @@ pub fn theme(scheme: Scheme) -> Theme {
     // A heading's and a rule's margin is what the page's is beyond the step between two blocks:
     // the page's margins collapse into the neighbour's, the engine's add to the gap.
     p.heading_margin = [Margin::new(SPACE_4 - SPACE_2, 0.0); 6];
+    // `.bubble :is(h1, h2)` has `letter-spacing: var(--tracking-head)` (em, of its own size); the
+    // other headings of a reply have none.
+    let tracked = SIZE_CHAT_HEAD * TRACKING_HEAD;
+    p.heading_tracking = [tracked, tracked, 0.0, 0.0, 0.0, 0.0];
     p.rule_margin = Margin::new(SPACE_4 - SPACE_2, SPACE_4 - SPACE_2);
     p.quote_pad_x = SPACE_3;
     p.quote_pad_y = SPACE_2;

@@ -164,55 +164,57 @@ generic @0,0,900,720
         text @320,193,38.27,18 t="Maple"
         text @366.27,193,24.46,18 t="19 s"
        generic @288,218,580,229
-        generic @288,218,580,26
-         button #run-3 @288,218,269.9,26 lb="Read 2 files, ran 2 commands" tab
+        disclosure #run-3 @288,218,580,229
+         summary #run-3/summary @288,218,580,26 lb="Read 2 files, ran 2 commands" tab
           generic @288,228.5,13,5
            generic @292,228.5,5,5
           text @309,222,228.9,18 t="Read 2 files, ran 2 commands, 1 failed"
           image @545.9,225,12,12 deco
-        generic @288,244,580,203
-         generic @288,246,580,22
-          generic @288,248,13,18
-           generic @288,254.5,13,5
-            generic @292,254.5,5,5
-          text @309,248,559,18 t="I will read the notes first, then group them by tree."
-         generic @288,268,580,22
-          button #call-4 @288,268,580,22 lb="notes/pears.md" tab
-           generic @288,270,13,18
-            generic @288,276.5,13,5
-             generic @292,276.5,5,5
-           generic @309,270,559,18
-            text @309,270,559,18 t="notes/pears.md"
-         generic @288,290,580,110
-          button #call-6 @288,290,580,22 lb="notes/apples.md" tab
-           generic @288,292,13,18
-            generic @288,298.5,13,5
-             generic @292,298.5,5,5
-           generic @309,292,559,18
-            text @309,292,559,18 t="notes/apples.md"
-          generic @288,312,580,88
-           generic @309,312,559,26
-            generic @309,316,1,18
-            generic @310,316,558,18
-             text @322,316,534,18 t="notes/apples.md"
-           generic @309,338,559,62
-            generic @309,342,1,54
-            generic @310,342,558,54
-             text @322,342,534,54 t="# Apples\n\nThree kinds; two are ready."
-         generic @288,400,580,22
-          button #call-8 @288,400,580,22 lb="ls notes | wc -l" tab
-           generic @288,402,13,18
-            generic @288,408.5,13,5
-             generic @292,408.5,5,5
-           generic @309,402,559,18
-            text @309,402,559,18 t="ls notes | wc -l"
-         generic @288,422,580,23
-          button #call-10 @288,422,580,23 lb="cat notes/plums.md" tab
-           generic @288,424,13,18
-            generic @288,430.5,13,5
-             generic @292,430.5,5,5
-           generic @309,424,559,19
-            text @309,424,559,19 t="cat notes/plums.md failed"
+         generic #run-3/body @288,244,580,203
+          generic @288,244,580,203
+           generic @288,246,580,22
+            generic @288,248,13,18
+             generic @288,254.5,13,5
+              generic @292,254.5,5,5
+            text @309,248,559,18 t="I will read the notes first, then group them by tree."
+           disclosure #call-4 @288,268,580,22
+            summary #call-4/summary @288,268,580,22 lb="notes/pears.md" tab
+             generic @288,270,13,18
+              generic @288,276.5,13,5
+               generic @292,276.5,5,5
+             generic @309,270,559,18
+              text @309,270,559,18 t="notes/pears.md"
+           disclosure #call-6 @288,290,580,110
+            summary #call-6/summary @288,290,580,22 lb="notes/apples.md" tab
+             generic @288,292,13,18
+              generic @288,298.5,13,5
+               generic @292,298.5,5,5
+             generic @309,292,559,18
+              text @309,292,559,18 t="notes/apples.md"
+            generic #call-6/body @288,312,580,88
+             generic @288,312,580,88
+              generic @309,312,559,26
+               generic @309,316,1,18
+               generic @310,316,558,18
+                text @322,316,534,18 t="notes/apples.md"
+              generic @309,338,559,62
+               generic @309,342,1,54
+               generic @310,342,558,54
+                text @322,342,534,54 t="# Apples\n\nThree kinds; two are ready."
+           disclosure #call-8 @288,400,580,22
+            summary #call-8/summary @288,400,580,22 lb="ls notes | wc -l" tab
+             generic @288,402,13,18
+              generic @288,408.5,13,5
+               generic @292,408.5,5,5
+             generic @309,402,559,18
+              text @309,402,559,18 t="ls notes | wc -l"
+           disclosure #call-10 @288,422,580,23
+            summary #call-10/summary @288,422,580,23 lb="cat notes/plums.md" tab
+             generic @288,424,13,18
+              generic @288,430.5,13,5
+               generic @292,430.5,5,5
+             generic @309,424,559,19
+              text @309,424,559,19 t="cat notes/plums.md failed"
      generic #12 @264,455,628,86 i=2
       generic @288,455,580,86
        generic @288,463,580,70

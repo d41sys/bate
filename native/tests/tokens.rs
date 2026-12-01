@@ -211,6 +211,27 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
         f32::from(p.heading_weight),
         px(&rule(".bubble :is(h1, h2, h3, h4, h5, h6)", "font-weight"))
     );
+    // Tracking: h1 and h2 are set `--tracking-head` (em) apart, as the page's own titles are; the
+    // others have none.
+    assert_eq!(
+        rule(".bubble :is(h1, h2)", "letter-spacing"),
+        "var(--tracking-head)"
+    );
+    assert_eq!(
+        rule(".bubble :is(h1, h2, h3, h4, h5, h6)", "letter-spacing"),
+        "0"
+    );
+    assert_eq!(
+        p.heading_tracking,
+        [
+            h12 * tokens::TRACKING_HEAD,
+            h12 * tokens::TRACKING_HEAD,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+        ]
+    );
     // A heading's margin and a rule's collapse into the step between two blocks on the page, and
     // add to it in the engine: what the theme holds is what the page's goes beyond that step.
     let step = px(&words(&rule("p", "margin"))[0]);

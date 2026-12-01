@@ -72,8 +72,8 @@ const INDEX: &str = "26";
 
 /// Folds open the two runs that wrote, so that their calls are there.
 fn open_runs(w: &mut World) {
-    press(w, &format!("run-{PLUMS}"));
-    press(w, &format!("run-{INDEX}"));
+    press(w, &format!("run-{PLUMS}/summary"));
+    press(w, &format!("run-{INDEX}/summary"));
 }
 
 /// The pane opened by the conversation list's Show changes, with the list and every open file
@@ -275,7 +275,7 @@ fn a_failed_call_and_a_call_with_no_copy_have_no_undo() {
     w.rt.finish_rows();
     open_runs(&mut w);
     for run in keys(&mut w.rt, "run-") {
-        if !run.ends_with(PLUMS) && !run.ends_with(INDEX) {
+        if run.ends_with("/summary") && !run.contains(PLUMS) && !run.contains(INDEX) {
             press(&mut w, &run);
         }
     }
@@ -886,7 +886,7 @@ fn adding_a_comment_keeps_it_marks_its_line_and_lists_it_at_the_foot() {
     assert!(has_key(&mut w.rt, "changes-send") && has_key(&mut w.rt, "changes-discard"));
     // The list of them is folded away until it is asked for.
     assert!(!shows(&mut w.rt, "Why this month?"));
-    press(&mut w, "changes-comments-summary");
+    press(&mut w, "changes-comments-list/summary");
     assert!(shows(&mut w.rt, "Why this month?"), "trimmed, in the list");
     assert!(texts(&mut w.rt).iter().any(|t| t == "line 3"));
     // A second comment, on lines of the other file.
@@ -905,7 +905,7 @@ fn remove_takes_one_comment_away_and_discard_all_of_them() {
     press(&mut w, "line-notes/plums.md-2");
     type_into(&mut w, "changes:compose:notes/plums.md", "Second");
     press(&mut w, "comment-add-notes/plums.md");
-    press(&mut w, "changes-comments-summary");
+    press(&mut w, "changes-comments-list/summary");
     let ids = kept(&mut w.rt);
     assert_eq!(ids.len(), 2);
     let first = ids[0].trim_start_matches("comment-").to_owned();

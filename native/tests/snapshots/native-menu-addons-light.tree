@@ -151,8 +151,8 @@ generic @0,0,900,720
            generic @822,128,30,30
             button #connector-docs-more @822,128,30,30 lb="More actions: docs" tab tip="More actions"
              image @829,135,16,16 deco
-         generic @304,172,548,18
-          button #addons:connectors:open:docs @304,172,548,18 lb="Open" tab
+         disclosure #addons:connectors:open:docs @304,172,548,18
+          summary #addons:connectors:open:docs/summary @304,172,548,18 lb="On for 2 of 3 bots that have it, 1 to look at" tab
            image @304,175,12,12 deco
            generic @320,172,235.18,18
             text @320,172,166.48,18 t="On for 2 of 3 bots that have it"
@@ -168,8 +168,8 @@ generic @0,0,900,720
            generic @822,212,30,30
             button #connector-tracker-more @822,212,30,30 lb="More actions: tracker" tab tip="More actions"
              image @829,219,16,16 deco
-         generic @304,256,548,18
-          button #addons:connectors:open:tracker @304,256,548,18 lb="Open" tab
+         disclosure #addons:connectors:open:tracker @304,256,548,18
+          summary #addons:connectors:open:tracker/summary @304,256,548,18 lb="On for 2 of 2 bots that have it, 1 to look at" tab
            image @304,259,12,12 deco
            generic @320,256,234.9,18
             text @320,256,166.2,18 t="On for 2 of 2 bots that have it"

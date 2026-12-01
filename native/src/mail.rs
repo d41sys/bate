@@ -187,6 +187,7 @@ fn check_of(app: &App, k: &Tokens, seq: i64, c: &Check) -> V {
     } else {
         k.fg_muted
     };
+    let said = format!("Check: {line}, {state}");
     let summary = rich([
         span("Check: ".to_owned()),
         span(line).mono().background(k.tile_fill()),
@@ -199,6 +200,7 @@ fn check_of(app: &App, k: &Tokens, seq: i64, c: &Check) -> V {
         app,
         k,
         &format!("mail-check-{seq}"),
+        &said,
         SPACE_1,
         vec![summary],
         || {
@@ -237,20 +239,15 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
             .map_or("(deleted bot)", |b| b.name.as_str())
     };
     let open = mail.iter().filter(|m| m.state != "answered").count();
-    let summary = words(
-        format!(
-            "Messages with other bots, {}",
-            if open > 0 {
-                format!("{open} open")
-            } else {
-                "none open".to_owned()
-            }
-        ),
-        SIZE_UI,
-        LEADING,
-        k.fg,
-    )
-    .weight(WEIGHT_STRONG);
+    let said = format!(
+        "Messages with other bots, {}",
+        if open > 0 {
+            format!("{open} open")
+        } else {
+            "none open".to_owned()
+        }
+    );
+    let summary = words(said.clone(), SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG);
     let cancel_failure = pages.saves.error(CANCEL).map(str::to_owned);
     let bot_id = bot.to_owned();
     let inside = || {
@@ -350,7 +347,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
         }
         out
     };
-    let line = disclosure(app, k, OPEN, 0.0, vec![summary], inside, |_| {});
+    let line = disclosure(app, k, OPEN, &said, 0.0, vec![summary], inside, |_| {});
     let lane = starters::lane(app);
     // `.mail` has a margin of `--space-2` under it.
     Some(

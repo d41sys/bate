@@ -272,7 +272,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
                 &key("instructions"),
                 "Instructions",
                 project.instructions.as_deref().unwrap_or_default(),
-                6.0,
+                6,
             )
             .max_len(8000),
         ),
@@ -311,7 +311,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         "Hosts its bots with a network limit may also reach",
         Some(hint(k, HOSTS_HINT)),
         Place::Under,
-        forms::area(app, k, &key("hosts"), "Hosts", &form.hosts, 3.0).placeholder("example.com"),
+        forms::area(app, k, &key("hosts"), "Hosts", &form.hosts, 3).placeholder("example.com"),
     )];
 
     let mut workplace = Vec::new();

@@ -3,7 +3,14 @@
 # (agentcore) in Contents/MacOS, the service's login item in Contents/Library/LaunchAgents,
 # and Bate Helper.app (helper/bundle.sh) in Contents/Helpers.
 #
-#   window/bundle.sh [folder]     folder defaults to target/release; Bate.app is made in it
+#   window/bundle.sh [--native] [folder]
+#                                 folder defaults to target/release; Bate.app is made in it
+#
+# --native makes the trial bundle: the same app (the same bundle id, Info.plist, service, engine,
+# helper and signing), but with the native window (`native`, #355) as its main program in place
+# of the web-view one. It is made in target/release/native-trial by default, so that it never
+# replaces the usual build; nothing is installed or opened. The page is still built: the service
+# serves it to other devices.
 #
 # SIGN_IDENTITY names the certificate to sign with. Unset: "Bate Dev" if window/dev-identity.sh
 # has made it on this Mac (#21; run it once), else "-", an ad-hoc signature. A Developer ID
@@ -19,7 +26,17 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 target=${CARGO_TARGET_DIR:-target}
-app="${1:-$target/release}/Bate.app"
+# The window the app opens with: the program that is copied in as `bate`.
+window=window
+program=bate
+folder=$target/release
+if [ "${1:-}" = "--native" ]; then
+    shift
+    window=native
+    program=native
+    folder=$target/release/native-trial
+fi
+app="${1:-$folder}/Bate.app"
 
 identity=${SIGN_IDENTITY:-}
 # The keychain file "Bate Dev" is in; a named identity is looked for in the user's own.
@@ -40,13 +57,15 @@ sign_options="--options runtime"
 
 # The page is compiled into the window.
 (cd window/ui && { [ -d node_modules ] || npm ci; } && npm run build)
-cargo build --release --locked -p appd -p agentcore -p window
+cargo build --release --locked -p appd -p agentcore -p "$window"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Library/LaunchAgents"
-for program in bate appd agentcore; do
-    cp "$target/release/$program" "$app/Contents/MacOS/$program"
+# `CFBundleExecutable` is `bate` either way.
+cp "$target/release/$program" "$app/Contents/MacOS/bate"
+for helper in appd agentcore; do
+    cp "$target/release/$helper" "$app/Contents/MacOS/$helper"
 done
 sed "s/__VERSION__/$version/g" window/bundle/Info.plist > "$app/Contents/Info.plist"
 cp window/bundle/com.oursnever.bate.appd.plist "$app/Contents/Library/LaunchAgents/"

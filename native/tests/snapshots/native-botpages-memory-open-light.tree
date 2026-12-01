@@ -207,8 +207,8 @@ generic @0,0,900,760
           text @509.18,678,333.18,18 t="Unsaved. Save or discard before opening another note."
          generic @304,702,548,0
       generic @288,710,580,12
-      generic @288,722,580,26
-       button #bot:b1-deleted @288,722,580,26 lb="Open" tab
+      disclosure #bot:b1-deleted @288,722,580,26
+       summary #bot:b1-deleted/summary @288,722,580,26 lb="Deleted notes (1)" tab
         image @288,729,12,12 deco
         generic @304,726,96.94,18
          text @304,726,96.94,18 t="Deleted notes (1)"

@@ -148,29 +148,31 @@ generic @0,0,1000,760
            generic @922,-86,30,30
             button #workplace-field-notes-more @922,-86,30,30 lb="More actions: field-notes" tab tip="More actions"
              image @929,-79,16,16 deco
-         generic @304,-34,648,178
-          button #addons:workplaces:open:field-notes @304,-34,648,18 lb="Fold" tab
+         disclosure #addons:workplaces:open:field-notes @304,-34,648,178
+          summary #addons:workplaces:open:field-notes/summary @304,-34,648,18 lb="On in 1 of 2 projects" tab
            image @304,-31,12,12 deco
            generic @320,-34,113.32,18
             text @320,-34,113.32,18 t="On in 1 of 2 projects"
-          generic @304,-16,648,80
-           text @304,-16,648,16 t="Program: field-notes-server --stdio"
-           text @304,0,648,16 t="Needs: Folders: notes; Commands: sort"
-           text @304,16,648,16 t="Skills: note-taking"
-           text @304,32,648,16 t="Roles: scribe.md"
-           text @304,48,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
-          generic @304,64,648,80
-           generic @304,72,648,30
-            switch #workplace-field-notes-p1 @304,76,85.1,18 lb="Orchard" ck tab
-             generic @304,77,28,16
-              generic @318,79,12,12
-             text @340,76,49.1,18 t="Orchard"
-           generic @304,106,648,30
-            switch #workplace-field-notes-p2 @304,110,77.93,18 lb="Harbor" ck=false dis
-             generic @304,111,28,16 dis
-              generic @306,113,12,12 dis
-             text @340,110,41.93,18 t="Harbor" dis
-            text @393.93,110,150.8,18 t="Has a connector of its own"
+          generic #addons:workplaces:open:field-notes/body @304,-16,648,160
+           generic @304,-16,648,160
+            generic @304,-16,648,80
+             text @304,-16,648,16 t="Program: field-notes-server --stdio"
+             text @304,0,648,16 t="Needs: Folders: notes; Commands: sort"
+             text @304,16,648,16 t="Skills: note-taking"
+             text @304,32,648,16 t="Roles: scribe.md"
+             text @304,48,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
+            generic @304,64,648,80
+             generic @304,72,648,30
+              switch #workplace-field-notes-p1 @304,76,85.1,18 lb="Orchard" ck tab
+               generic @304,77,28,16
+                generic @318,79,12,12
+               text @340,76,49.1,18 t="Orchard"
+             generic @304,106,648,30
+              switch #workplace-field-notes-p2 @304,110,77.93,18 lb="Harbor" ck=false dis
+               generic @304,111,28,16 dis
+                generic @306,113,12,12 dis
+               text @340,110,41.93,18 t="Harbor" dis
+              text @393.93,110,150.8,18 t="Has a connector of its own"
         generic #workplace-tide-tables @288,156,680,128
          generic @304,164,648,82
           generic @304,164,417.01,82
@@ -184,8 +186,8 @@ generic @0,0,1000,760
            generic @922,190,30,30
             button #workplace-tide-tables-more @922,190,30,30 lb="More actions: tide-tables" tab tip="More actions"
              image @929,197,16,16 deco
-         generic @304,258,648,18
-          button #addons:workplaces:open:tide-tables @304,258,648,18 lb="Open" tab
+         disclosure #addons:workplaces:open:tide-tables @304,258,648,18
+          summary #addons:workplaces:open:tide-tables/summary @304,258,648,18 lb="On in 0 of 2 projects" tab
            image @304,261,12,12 deco
            generic @320,258,115.31,18
             text @320,258,115.31,18 t="On in 0 of 2 projects"

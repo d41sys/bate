@@ -107,8 +107,8 @@ generic @0,0,1000,700
      text @472,293,312,36 t="Sign in, and Bate makes your first bot to talk to. The sign-in happens in your browser."
      button #first-run-chatgpt @472,341,312,34 lb="Sign in with ChatGPT" tab
       text @562.57,349,130.86,18 t="Sign in with ChatGPT"
-     generic @472,387,312,18
-      button #first-server @472,387,312,18 lb="Use a model server instead" tab
+     disclosure #first-server @472,387,312,18
+      summary #first-server/summary @472,387,312,18 lb="Use a model server instead" tab
        image @535.75,390,12,12 deco
        text @555.75,387,164.49,18 t="Use a model server instead"
      button #first-run-later @472,417,312,30 lb="Set up later" tab

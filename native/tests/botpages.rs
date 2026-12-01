@@ -301,7 +301,7 @@ fn past_runs_are_read_when_opened_and_say_how_each_went() {
         0,
         "not before they are asked for"
     );
-    press(&mut w, "routines:b1:runs-open:r1");
+    press(&mut w, "routines:b1:runs-open:r1/summary");
     quiet(&mut w);
     let r = last(&w, "list_routine_runs");
     assert_eq!(
@@ -311,7 +311,7 @@ fn past_runs_are_read_when_opened_and_say_how_each_went() {
     assert!(said(&mut w, "Skipped"));
     assert!(said(&mut w, "The bot was busy."));
     assert!(said(&mut w, "Started by you"));
-    press(&mut w, "routines:b1:runs-open:r1");
+    press(&mut w, "routines:b1:runs-open:r1/summary");
     assert!(!said(&mut w, "The bot was busy."), "closing hides them");
 }
 
@@ -319,7 +319,7 @@ fn past_runs_are_read_when_opened_and_say_how_each_went() {
 fn a_routine_with_no_past_runs_says_so() {
     let mut w = routines();
     w.service.answer("list_routine_runs", json!({"runs": []}));
-    press(&mut w, "routines:b1:runs-open:r1");
+    press(&mut w, "routines:b1:runs-open:r1/summary");
     quiet(&mut w);
     assert!(said(&mut w, "No runs yet."));
 }
@@ -1164,7 +1164,7 @@ fn a_refused_restore_says_why_in_the_row() {
 fn the_deleted_notes_are_closed_until_asked_for_and_restore_brings_one_back() {
     let mut w = memory("b1");
     assert!(!said(&mut w, "draft-plan.md"), "closed");
-    press(&mut w, "bot:b1-deleted");
+    press(&mut w, "bot:b1-deleted/summary");
     assert!(said(&mut w, "draft-plan.md"));
     assert!(said_part(&mut w, "96 B, last changed by you, "));
     assert_eq!(
@@ -1499,7 +1499,7 @@ fn a_bot_with_no_mail_has_no_line() {
 fn the_rows_say_to_whom_or_from_whom_what_and_how_it_stands() {
     let mut w = open("b1");
     quiet(&mut w);
-    press(&mut w, "mail-open");
+    press(&mut w, "mail-open/summary");
     for words in [
         "To Quill",
         "From Quill",
@@ -1526,7 +1526,7 @@ fn the_rows_say_to_whom_or_from_whom_what_and_how_it_stands() {
 fn the_check_of_a_message_says_its_state_and_opens_to_the_command() {
     let mut w = open("b1");
     quiet(&mut w);
-    press(&mut w, "mail-open");
+    press(&mut w, "mail-open/summary");
     assert!(said_part(&mut w, "Check: "));
     assert!(said_part(&mut w, ", Passed"));
     assert!(said_part(&mut w, ", Not run yet"));
@@ -1534,7 +1534,7 @@ fn the_check_of_a_message_says_its_state_and_opens_to_the_command() {
         !said(&mut w, "test -s notes/functions.md"),
         "the command is in its own block once opened"
     );
-    press(&mut w, "mail-check-1");
+    press(&mut w, "mail-check-1/summary");
     assert!(said(&mut w, "test -s notes/functions.md"));
 }
 
@@ -1542,7 +1542,7 @@ fn the_check_of_a_message_says_its_state_and_opens_to_the_command() {
 fn cancel_sends_the_message_number_and_the_row_then_says_it_got_no_answer() {
     let mut w = open("b1");
     quiet(&mut w);
-    press(&mut w, "mail-open");
+    press(&mut w, "mail-open/summary");
     press(&mut w, "mail-3-cancel");
     quiet(&mut w);
     assert_eq!(last(&w, "cancel_mail")["seq"], 3);
@@ -1559,7 +1559,7 @@ fn cancel_sends_the_message_number_and_the_row_then_says_it_got_no_answer() {
 fn a_refused_cancel_says_why_under_its_message() {
     let mut w = open("b1");
     quiet(&mut w);
-    press(&mut w, "mail-open");
+    press(&mut w, "mail-open/summary");
     w.service
         .refuse("cancel_mail", "not_waiting", "the bot has taken it");
     press(&mut w, "mail-3-cancel");
