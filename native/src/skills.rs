@@ -17,6 +17,9 @@ type V = El<App>;
 const ACT: &str = "addons:skills:act";
 /// Where `discover_skills` results are watched.
 const DISCOVER: &str = "addons:skills:discover";
+/// Form field keys for browser skill recording and review.
+const RECORD_URL: &str = "skills:record:url";
+const REVIEW_MD: &str = "skills:review:markdown";
 /// What the panel that picks a folder with a skill in it is asked for (`App::file_chosen`).
 pub const FOLDER_PANEL: &str = "skills-folder";
 
@@ -25,7 +28,9 @@ pub struct Page {
     pub catalog: catalog::State,
     /// A preview that was asked for and has not come: the sheet opens when it does.
     looking: Option<Looking>,
-    /// Why the last preview was refused.
+    /// A `stop_recording` request in flight: the review sheet opens when it answers.
+    stopping: Option<(String, String)>,
+    /// Why the last preview or recording stop was refused.
     look_error: Option<String>,
     serial: u64,
 }
@@ -106,6 +111,13 @@ pub enum Ask {
     },
     Remove {
         name: String,
+    },
+    Record {
+        bot: String,
+    },
+    Review {
+        bot: String,
+        steps: u64,
     },
 }
 
@@ -199,8 +211,20 @@ pub fn chosen(app: &mut App, folder: &std::path::Path) {
     );
 }
 
-/// A preview that was asked for has come, or was refused.
+/// A preview or stopped recording that was asked for has come, or was refused.
 pub fn opened(app: &mut App) {
+    if let Some((key, bot)) = app.skills.stopping.clone() {
+        if let Some(value) = app.state.pages.get(&key).cloned() {
+            app.skills.stopping = None;
+            let steps = value["steps"].as_u64().unwrap_or(0);
+            let markdown = value["markdown"].as_str().unwrap_or_default().to_owned();
+            app.forms.set(REVIEW_MD, &markdown);
+            sheet::open(app, sheet::Ask::Skill(Ask::Review { bot, steps }));
+        } else if let Some(why) = app.state.pages.error(&key) {
+            app.skills.look_error = Some(why.to_owned());
+            app.skills.stopping = None;
+        }
+    }
     let Some(looking) = &app.skills.looking else {
         return;
     };
@@ -234,7 +258,7 @@ pub fn opened(app: &mut App) {
 }
 
 /// What the sheet of `ask` shows.
-pub fn sheet(app: &App, _k: &Tokens, ask: &Ask) -> Option<Content> {
+pub fn sheet(app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
     Some(match ask {
         Ask::Install {
             preview,
@@ -365,6 +389,127 @@ pub fn sheet(app: &App, _k: &Tokens, ask: &Ask) -> Option<Content> {
                 }),
             }
         }
+        Ask::Record { bot } => {
+            let url = app.forms.value(RECORD_URL, "").trim().to_owned();
+            let field = weft::col()
+                .gap(SPACE_1)
+                .child(crate::controls::words(
+                    "Starting address (optional)",
+                    SIZE_SMALL,
+                    LEADING,
+                    k.fg_muted,
+                ))
+                .child(
+                    forms::field(app, k, RECORD_URL, "Starting address (optional)", "")
+                        .placeholder("https://example.com"),
+                );
+            Content {
+                title: "Record a skill".to_owned(),
+                about: Some(
+                    "Perform the workflow in the bot's Chrome window, then press Stop recording to review the drafted SKILL.md. Passwords and saved Secrets are never recorded in plain text."
+                        .to_owned(),
+                ),
+                maker: None,
+                author: None,
+                facts: Vec::new(),
+                may: Vec::new(),
+                agree: None,
+                fields: vec![(SPACE_3, SPACE_3, field)],
+                who: Some(Who {
+                    legend: "Bot browser",
+                    items: app
+                        .state
+                        .bots
+                        .iter()
+                        .map(|b| Item {
+                            id: b.id.clone(),
+                            bot: Some(b.clone()),
+                            label: b.name.clone(),
+                            note: None,
+                            off: false,
+                        })
+                        .collect(),
+                    ticked: vec![bot.clone()],
+                    optional: false,
+                }),
+                action: "Start recording".to_owned(),
+                danger: false,
+                status: None,
+                blocked: None,
+                ready: true,
+                steps: Box::new(move |ids, _| {
+                    let mut out = Vec::new();
+                    if let Some(bot) = ids.first() {
+                        let mut fields = json!({"bot": bot});
+                        if !url.is_empty() {
+                            fields["url"] = json!(url);
+                        }
+                        out.push(Step {
+                            who: bot.clone(),
+                            command: "start_recording",
+                            fields,
+                            then: Vec::new(),
+                        });
+                    }
+                    out
+                }),
+            }
+        }
+        Ask::Review { bot, steps } => {
+            let markdown = app.forms.value(REVIEW_MD, "").to_owned();
+            let field = weft::col()
+                .gap(SPACE_1)
+                .child(crate::controls::words(
+                    "SKILL.md", SIZE_SMALL, LEADING, k.fg_muted,
+                ))
+                .child(forms::area(app, k, REVIEW_MD, "SKILL.md", "", 12));
+            let ready = !markdown.trim().is_empty();
+            Content {
+                title: "Review recorded skill".to_owned(),
+                about: Some(format!(
+                    "Captured {steps} {}. Edit the SKILL.md below before saving, or cancel to discard it. Passwords and saved Secrets are redacted as Secret: <name>.",
+                    if *steps == 1 { "step" } else { "steps" }
+                )),
+                maker: None,
+                author: None,
+                facts: Vec::new(),
+                may: Vec::new(),
+                agree: None,
+                fields: vec![(SPACE_3, SPACE_3, field)],
+                who: Some(Who {
+                    legend: "Save for",
+                    items: app
+                        .state
+                        .bots
+                        .iter()
+                        .map(|b| Item {
+                            id: b.id.clone(),
+                            bot: Some(b.clone()),
+                            label: b.name.clone(),
+                            note: None,
+                            off: false,
+                        })
+                        .collect(),
+                    ticked: vec![bot.clone()],
+                    optional: false,
+                }),
+                action: "Save skill".to_owned(),
+                danger: false,
+                status: None,
+                blocked: None,
+                ready,
+                steps: Box::new(move |ids, _| {
+                    ids.iter()
+                        .map(|bot| Step {
+                            who: bot.clone(),
+                            command: "save_recorded_skill",
+                            fields: json!({"bot": bot, "markdown": markdown}),
+                            then: vec![addons::list_key("skills", bot)],
+                        })
+                        .collect()
+                }),
+            }
+        }
     })
 }
 
@@ -385,22 +530,56 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     let bots = app.state.bots.len();
     let rows_of = addons::placed(&typed, |s| s.name.clone(), |s| s.name.clone());
     let mut flow = Flow::new();
-    addons::head(
-        &mut flow,
-        k,
-        "Installed",
-        vec![
-            forms::action(k, "skills-choose", "Choose folder…", Kind::Fill, true, true)
-                .on_press_with(|_: &mut App, act| {
-                    act.open_panel(
-                        FOLDER_PANEL,
-                        weft::OpenOptions::new()
-                            .directories(true)
-                            .title("Choose folder"),
-                    );
-                }),
-        ],
+    let mut head_buttons = Vec::new();
+    if let Some(recording_bot) = app.state.bots.iter().find(|b| b.recording) {
+        let bot_id = recording_bot.id.clone();
+        let label = format!("Stop recording ({})", recording_bot.name);
+        head_buttons.push(
+            forms::action(k, "skills-stop-record", &label, Kind::Primary, true, true).on_press(
+                move |app: &mut App| {
+                    app.skills.serial += 1;
+                    let key = format!("addons:skills:stop:{}", app.skills.serial);
+                    app.skills.look_error = None;
+                    app.skills.stopping = Some((key.clone(), bot_id.clone()));
+                    app.read_now(&key, "stop_recording", json!({"bot": bot_id}));
+                },
+            ),
+        );
+    } else if let Some(first) = app.state.bots.first() {
+        let bot_id = first.id.clone();
+        head_buttons.push(
+            forms::action(
+                k,
+                "skills-record",
+                "Record from browser…",
+                Kind::Fill,
+                true,
+                true,
+            )
+            .on_press(move |app: &mut App| {
+                app.forms.set(RECORD_URL, "");
+                sheet::open(
+                    app,
+                    sheet::Ask::Skill(Ask::Record {
+                        bot: bot_id.clone(),
+                    }),
+                );
+            }),
+        );
+    }
+    head_buttons.push(
+        forms::action(k, "skills-choose", "Choose folder…", Kind::Fill, true, true).on_press_with(
+            |_: &mut App, act| {
+                act.open_panel(
+                    FOLDER_PANEL,
+                    weft::OpenOptions::new()
+                        .directories(true)
+                        .title("Choose folder"),
+                );
+            },
+        ),
     );
+    addons::head(&mut flow, k, "Installed", head_buttons);
     if rows_of.is_empty() {
         flow.p(addons::note(
             k,

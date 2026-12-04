@@ -304,6 +304,37 @@ pub fn answer(
         }
         "list_skills" => json!({"skills": a.skills.get(&bot).cloned().unwrap_or_default()}),
         "discover_skills" => json!({"skills": a.discovered.clone()}),
+        "start_recording" => {
+            if let Some(b) = data.bots.iter_mut().find(|b| b["id"] == bot) {
+                b["recording"] = json!(true);
+            }
+            frames.push(json!({"type": "bots_changed"}));
+            json!({"recording": true, "bot": bot})
+        }
+        "stop_recording" => {
+            if let Some(b) = data.bots.iter_mut().find(|b| b["id"] == bot) {
+                b["recording"] = json!(false);
+            }
+            frames.push(json!({"type": "bots_changed"}));
+            json!({
+                "name": "recorded-workflow",
+                "description": "Repeatable browser workflow recorded in Bate.",
+                "steps": 2,
+                "markdown": "---\nname: recorded-workflow\ndescription: Repeatable browser workflow recorded in Bate.\n---\n\n1. Open `https://example.com`.\n2. Click button \"Go\".\n"
+            })
+        }
+        "save_recorded_skill" => {
+            let list = a.skills.entry(bot.clone()).or_default();
+            if !list.iter().any(|s| s["name"] == "recorded-workflow") {
+                list.push(json!({
+                    "name": "recorded-workflow",
+                    "description": "Repeatable browser workflow recorded in Bate.",
+                    "enabled": true,
+                }));
+            }
+            frames.push(json!({"type": "skills_changed", "bot": bot}));
+            json!({"skill": {"name": "recorded-workflow", "description": "Repeatable browser workflow recorded in Bate."}})
+        }
         "set_skill_enabled" => {
             match named(a.skills.entry(bot.clone()).or_default(), &name) {
                 Some(s) => s["enabled"] = request["enabled"].clone(),

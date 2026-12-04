@@ -680,6 +680,36 @@ fn discovered_local_skills_appear_under_on_this_mac_and_open_the_install_sheet()
     assert_eq!(i["path"], "/Users/demo/.agents/skills/local-helper");
 }
 
+#[test]
+fn record_skill_from_browser_and_review_sheet_saves_skill() {
+    let mut w = on_page("Skills");
+    assert!(has_key(&mut w.rt, "skills-record"));
+    press(&mut w, "skills-record");
+    assert!(shows(&mut w.rt, "Record a skill"));
+    confirm(&mut w);
+    quiet(&mut w);
+    let started = requests_of(&w.service, "start_recording").remove(0);
+    assert_eq!(started["bot"], "b1");
+    assert!(has_key(&mut w.rt, "skills-stop-record"));
+
+    press(&mut w, "skills-stop-record");
+    quiet(&mut w);
+    assert!(shows(&mut w.rt, "Review recorded skill"));
+    assert!(shows(&mut w.rt, "Captured 2 steps."));
+    assert!(has_key(&mut w.rt, "skills:review:markdown"));
+    confirm(&mut w);
+    quiet(&mut w);
+    let saved = requests_of(&w.service, "save_recorded_skill").remove(0);
+    assert_eq!(saved["bot"], "b1");
+    assert!(
+        saved["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("name: recorded-workflow")
+    );
+    assert!(shows(&mut w.rt, "recorded-workflow"));
+}
+
 // ---- Workplaces -------------------------------------------------------------------------
 
 #[test]

@@ -13,9 +13,9 @@ use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -44,14 +44,102 @@ const MAX_ELEMENTS: usize = 200;
 const MAX_TYPED: usize = 10_000;
 /// Most bytes of one message from Chrome.
 const MAX_MESSAGE: usize = 64 << 20;
+/// Most recorded user actions kept in one browser recording session.
+const MAX_RECORDED_STEPS: usize = 100;
 /// The name under which the page tells the service that the user clicked or typed.
 const BINDING: &str = "bateUser";
 /// The page's isolated world, where the page's own scripts cannot see or call the binding.
 const WORLD: &str = "bate";
 /// Runs in the isolated world of every page: input that a person made (not a script) is
-/// the user taking over.
-const WATCH: &str = "for (const t of ['pointerdown', 'mousedown', 'keydown', 'touchstart']) \
-    addEventListener(t, e => { if (e.isTrusted) bateUser(t) }, true);";
+/// the user taking over, and while a skill recording is active, structured steps are sent
+/// over the same isolated-world binding. Password fields never have their values read.
+const WATCH: &str = r#"(() => {
+  if (globalThis.__bateWatched) return;
+  globalThis.__bateWatched = true;
+  for (const t of ['pointerdown', 'mousedown', 'keydown', 'touchstart']) {
+    addEventListener(t, e => { if (e.isTrusted) bateUser(t); }, true);
+  }
+  const clean = s => String(s || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+  const isPw = el => el && el.tagName === 'INPUT' && (el.type === 'password' || el.autocomplete === 'one-time-code');
+  const labelOf = el => {
+    if (!el) return '';
+    if (el.id) {
+      const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      if (l && l.innerText) return clean(l.innerText);
+    }
+    const wrap = el.closest && el.closest('label');
+    if (wrap && wrap.innerText) return clean(wrap.innerText);
+    return clean(el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name')) || (isPw(el) ? '' : el.innerText));
+  };
+  const selOf = el => {
+    if (!el || !el.tagName) return '';
+    if (el.id) return '#' + el.id.slice(0, 60);
+    const tid = el.getAttribute && el.getAttribute('data-testid');
+    if (tid) return `[data-testid="${tid.slice(0, 60)}"]`;
+    const name = el.getAttribute && el.getAttribute('name');
+    if (name) return `${el.tagName.toLowerCase()}[name="${name.slice(0, 60)}"]`;
+    return el.tagName.toLowerCase();
+  };
+  const roleOf = el => {
+    if (!el || !el.tagName) return '';
+    const r = el.getAttribute && el.getAttribute('role');
+    if (r) return clean(r);
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'a') return 'link';
+    if (tag === 'button') return 'button';
+    if (tag === 'select') return 'select';
+    if (tag === 'textarea') return 'field';
+    if (tag === 'input') return isPw(el) ? 'password' : (el.type || 'field');
+    return tag;
+  };
+  const send = obj => { try { bateUser(JSON.stringify(obj)); } catch (_) {} };
+  const noteOpen = () => {
+    if (location.protocol === 'http:' || location.protocol === 'https:') {
+      send({ kind: 'open', url: location.href.slice(0, 2000), title: clean(document.title) });
+    }
+  };
+  noteOpen();
+  addEventListener('hashchange', noteOpen, true);
+  addEventListener('popstate', noteOpen, true);
+  addEventListener('click', e => {
+    if (!e.isTrusted || !(e.target instanceof Element)) return;
+    const el = e.target.closest('a,button,input,select,textarea,summary,[role=button],[role=link],label') || e.target;
+    send({ kind: 'click', role: roleOf(el), label: labelOf(el), selector: selOf(el), url: location.href.slice(0, 2000) });
+  }, true);
+  addEventListener('change', e => {
+    if (!e.isTrusted || !(e.target instanceof Element)) return;
+    const el = e.target;
+    if (el.tagName === 'SELECT') {
+      const opt = el.selectedOptions && el.selectedOptions[0] ? clean(el.selectedOptions[0].text) : '';
+      send({ kind: 'select', role: 'select', label: labelOf(el), selector: selOf(el), value: opt, url: location.href.slice(0, 2000) });
+      return;
+    }
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      const pw = isPw(el);
+      send({ kind: 'type', role: roleOf(el), label: labelOf(el), selector: selOf(el), value: pw ? '' : String(el.value || '').slice(0, 500), password: pw, url: location.href.slice(0, 2000) });
+    }
+  }, true);
+})();"#;
+
+/// One user action captured from the isolated-world `bateUser` binding during a skill recording.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct RecordedStep {
+    pub kind: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub selector: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub password: bool,
+}
 
 /// What a `type` action puts in a field.
 #[derive(Debug, PartialEq)]
@@ -253,13 +341,20 @@ pub struct Job {
 enum Work {
     Act(Job),
     HandBack,
+    StartRecording {
+        url: Option<String>,
+        reply: Sender<Result<(), String>>,
+    },
 }
 
 /// The service's side of a bot's browser: the thread that drives it runs until the service
 /// stops.
+#[derive(Clone)]
 pub struct Handle {
     work: Sender<Work>,
     taken: Arc<AtomicBool>,
+    recording: Arc<AtomicBool>,
+    steps: Arc<Mutex<Vec<RecordedStep>>>,
 }
 
 impl Handle {
@@ -268,16 +363,25 @@ impl Handle {
     pub fn start(bot: &str, profile: PathBuf, tx: Sender<Msg>, proxy: Option<u16>) -> Handle {
         let (work, jobs) = mpsc::channel();
         let taken = Arc::new(AtomicBool::new(false));
+        let recording = Arc::new(AtomicBool::new(false));
+        let steps = Arc::new(Mutex::new(Vec::new()));
         let mut browser = Browser {
             bot: bot.to_owned(),
             profile,
             tx,
             taken: taken.clone(),
+            recording: recording.clone(),
+            steps: steps.clone(),
             proxy,
             chrome: None,
         };
         thread::spawn(move || browser.serve(jobs));
-        Handle { work, taken }
+        Handle {
+            work,
+            taken,
+            recording,
+            steps,
+        }
     }
 
     pub fn act(&self, job: Job) {
@@ -289,12 +393,134 @@ impl Handle {
         self.taken.load(Ordering::SeqCst)
     }
 
+    /// Whether a skill recording session is active on this browser.
+    pub fn recording(&self) -> bool {
+        self.recording.load(Ordering::SeqCst)
+    }
+
+    /// Starts recording user actions in the bot's browser, launching and attaching Chrome if
+    /// needed (optionally navigating to `url`). Blocks on the browser thread's reply: call off
+    /// `Core::run`.
+    pub fn start_recording(&self, url: Option<String>) -> Result<(), String> {
+        if let Some(ref u) = url
+            && !web(u)
+        {
+            return Err("`url` must be an http or https address".into());
+        }
+        let (tx, rx) = mpsc::channel();
+        self.work
+            .send(Work::StartRecording { url, reply: tx })
+            .map_err(|_| "the browser stopped".to_owned())?;
+        rx.recv().map_err(|_| "the browser stopped".to_owned())?
+    }
+
+    /// Stops recording and returns all captured steps since `start_recording`.
+    pub fn stop_recording(&self) -> Vec<RecordedStep> {
+        self.recording.store(false, Ordering::SeqCst);
+        let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *steps)
+    }
+
     /// The user hands the browser back: a waiting action goes on.
     pub fn hand_back(&self) {
         if self.taken.swap(false, Ordering::SeqCst) {
             let _ = self.work.send(Work::HandBack);
         }
     }
+}
+
+/// Formats recorded browser steps as a clean, editable `SKILL.md` draft. Password fields and any
+/// values matching the bot's saved Secrets are replaced with `Secret: <name>` placeholders and
+/// never appear in raw form.
+pub fn draft_skill(
+    name: &str,
+    description: &str,
+    steps: &[RecordedStep],
+    secrets: &[Secret],
+) -> String {
+    let mut out = format!(
+        "---\nname: {name}\ndescription: {description}\n---\n\n\
+         Use the browser tool to repeat this workflow:\n\n"
+    );
+    let mut lines = Vec::new();
+    let mut last_url = String::new();
+    for step in steps {
+        let clean_url = redact(&step.url, secrets);
+        let clean_label = redact(step.label.trim(), secrets);
+        let clean_selector = redact(step.selector.trim(), secrets);
+        let target = match (clean_label.is_empty(), clean_selector.is_empty()) {
+            (false, false) => format!("\"{clean_label}\" (`{clean_selector}`)"),
+            (false, true) => format!("\"{clean_label}\""),
+            (true, false) => format!("`{clean_selector}`"),
+            (true, true) => "the element".to_owned(),
+        };
+        match step.kind.as_str() {
+            "open" if !clean_url.is_empty() => {
+                if clean_url == last_url {
+                    continue;
+                }
+                last_url = clean_url.clone();
+                lines.push(format!("Open `{clean_url}`."));
+            }
+            "click" => {
+                let role = if step.role.is_empty() {
+                    "element"
+                } else {
+                    step.role.as_str()
+                };
+                lines.push(format!("Click {role} {target}."));
+            }
+            "select" => {
+                let opt = redact_step_value(&step.value, secrets);
+                lines.push(format!("Select `{opt}` in {target}."));
+            }
+            "type" => {
+                if step.password {
+                    let host = proto::secrets::host(&step.url);
+                    let secret_ref = host
+                        .as_deref()
+                        .and_then(|h| secrets.iter().find(|s| s.site == h))
+                        .map(|s| format!("Secret: {}", s.name))
+                        .unwrap_or_else(|| "Secret: <secret-name>".to_owned());
+                    lines.push(format!("Type `{secret_ref}` into password field {target}."));
+                } else {
+                    let val = redact_step_value(&step.value, secrets);
+                    lines.push(format!("Type `{val}` into {target}."));
+                }
+            }
+            _ => {}
+        }
+    }
+    if lines.is_empty() {
+        out.push_str("1. Open the target page in the browser and complete the task.\n");
+    } else {
+        for (i, line) in lines.iter().enumerate() {
+            out.push_str(&format!("{}. {line}\n", i + 1));
+        }
+    }
+    out
+}
+
+/// Replaces any exact or embedded bot Secret value with `Secret: <name>` so recorded skill drafts
+/// never contain raw secret values.
+fn redact_step_value(value: &str, secrets: &[Secret]) -> String {
+    let mut longest_first: Vec<&Secret> = secrets.iter().filter(|s| !s.value.is_empty()).collect();
+    longest_first.sort_by_key(|s| std::cmp::Reverse(s.value.len()));
+    let mut out = value.to_owned();
+    for s in longest_first {
+        let placeholder = format!("Secret: {}", s.name);
+        for form in [
+            s.value.clone(),
+            percent(&s.value, true),
+            percent(&s.value, false),
+        ] {
+            if out == form {
+                return placeholder;
+            }
+            out = out.replace(&form, &placeholder);
+        }
+    }
+    out
 }
 
 /// A running Chrome, and the page it is driven on.
@@ -316,6 +542,8 @@ struct Browser {
     profile: PathBuf,
     tx: Sender<Msg>,
     taken: Arc<AtomicBool>,
+    recording: Arc<AtomicBool>,
+    steps: Arc<Mutex<Vec<RecordedStep>>>,
     proxy: Option<u16>,
     chrome: Option<Chrome>,
 }
@@ -337,12 +565,51 @@ impl Browser {
                         self.run(job);
                     }
                 }
+                Work::StartRecording { url, reply } => {
+                    let result = self.begin_recording(url.as_deref());
+                    let _ = reply.send(result);
+                }
             }
         }
         if let Some(mut chrome) = self.chrome.take() {
             let _ = chrome.child.kill();
             let _ = chrome.child.wait();
         }
+    }
+
+    fn begin_recording(&mut self, url: Option<&str>) -> Result<(), String> {
+        {
+            let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+            steps.clear();
+        }
+        let gone = self
+            .chrome
+            .as_ref()
+            .is_some_and(|c| c.gone.load(Ordering::SeqCst));
+        if gone && let Some(mut chrome) = self.chrome.take() {
+            let _ = chrome.child.kill();
+            let _ = chrome.child.wait();
+        }
+        if self.chrome.is_none() {
+            self.chrome = Some(self.launch()?);
+        }
+        let chrome = self.chrome.as_mut().expect("launched above");
+        let page = match chrome.page() {
+            Ok(page) => page,
+            Err(_) => {
+                chrome.page = None;
+                chrome.page()?
+            }
+        };
+        self.recording.store(true, Ordering::SeqCst);
+        if let Some(u) = url {
+            let went = chrome.call(Some(&page), "Page.navigate", json!({"url": u}))?;
+            if let Some(error) = went["errorText"].as_str().filter(|e| !e.is_empty()) {
+                self.recording.store(false, Ordering::SeqCst);
+                return Err(format!("{u} did not open: {error}"));
+            }
+        }
+        Ok(())
     }
 
     fn run(&mut self, job: Job) {
@@ -449,8 +716,10 @@ impl Browser {
         let (replies_tx, replies) = mpsc::channel();
         let gone = Arc::new(AtomicBool::new(false));
         let acting = Arc::new(AtomicBool::new(false));
-        let (taken, tx, bot, ended, quiet) = (
+        let (taken, recording, steps, tx, bot, ended, quiet) = (
             self.taken.clone(),
+            self.recording.clone(),
+            self.steps.clone(),
             self.tx.clone(),
             self.bot.clone(),
             gone.clone(),
@@ -486,7 +755,22 @@ impl Browser {
                 if message["method"] == "Runtime.bindingCalled"
                     && message["params"]["name"] == BINDING
                 {
-                    if !quiet.load(Ordering::SeqCst) && !taken.swap(true, Ordering::SeqCst) {
+                    let payload = message["params"]["payload"].as_str().unwrap_or("");
+                    if payload.starts_with('{') {
+                        if recording.load(Ordering::SeqCst)
+                            && !quiet.load(Ordering::SeqCst)
+                            && let Ok(mut step) = serde_json::from_str::<RecordedStep>(payload)
+                        {
+                            // Never keep any value from a password field even if a caller sent one.
+                            if step.password {
+                                step.value.clear();
+                            }
+                            let mut list = steps.lock().unwrap_or_else(|e| e.into_inner());
+                            if list.len() < MAX_RECORDED_STEPS {
+                                list.push(step);
+                            }
+                        }
+                    } else if !quiet.load(Ordering::SeqCst) && !taken.swap(true, Ordering::SeqCst) {
                         let _ = tx.send(Msg::BrowserTaken { bot: bot.clone() });
                     }
                 } else if message.get("id").is_some() && replies_tx.send(message).is_err() {
@@ -1017,5 +1301,81 @@ mod tests {
         );
         // A value that is empty hides nothing (and cannot loop).
         assert_eq!(redact("text", &[secret("none", "")]), "text");
+    }
+
+    #[test]
+    fn recorded_steps_draft_a_skill_with_passwords_and_secrets_redacted() {
+        let secrets = [
+            Secret {
+                name: "shop_login".into(),
+                site: "shop.example.com".into(),
+                value: "s3cr3t-pass!".into(),
+            },
+            Secret {
+                name: "api_key".into(),
+                site: "api.example.com".into(),
+                value: "tok-998877".into(),
+            },
+        ];
+        let steps = vec![
+            RecordedStep {
+                kind: "open".into(),
+                url: "https://shop.example.com/login".into(),
+                ..Default::default()
+            },
+            // Consecutive duplicate open is collapsed.
+            RecordedStep {
+                kind: "open".into(),
+                url: "https://shop.example.com/login".into(),
+                ..Default::default()
+            },
+            RecordedStep {
+                kind: "type".into(),
+                url: "https://shop.example.com/login".into(),
+                label: "Token".into(),
+                selector: "#token".into(),
+                value: "tok-998877".into(),
+                password: false,
+                ..Default::default()
+            },
+            RecordedStep {
+                kind: "type".into(),
+                url: "https://shop.example.com/login".into(),
+                label: "Password".into(),
+                selector: "#pw".into(),
+                value: "should-never-appear".into(),
+                password: true,
+                ..Default::default()
+            },
+            RecordedStep {
+                kind: "click".into(),
+                url: "https://shop.example.com/login".into(),
+                role: "button".into(),
+                label: "Sign in".into(),
+                selector: "button[name=\"go\"]".into(),
+                ..Default::default()
+            },
+        ];
+        let md = draft_skill("shop-signin", "Sign in to shop.", &steps, &secrets);
+        assert!(md.contains("name: shop-signin"), "{md}");
+        assert!(
+            md.contains("1. Open `https://shop.example.com/login`."),
+            "{md}"
+        );
+        assert!(
+            md.contains("2. Type `Secret: api_key` into \"Token\" (`#token`)."),
+            "{md}"
+        );
+        assert!(
+            md.contains("3. Type `Secret: shop_login` into password field \"Password\" (`#pw`)."),
+            "{md}"
+        );
+        assert!(
+            md.contains("4. Click button \"Sign in\" (`button[name=\"go\"]`)."),
+            "{md}"
+        );
+        assert!(!md.contains("s3cr3t-pass!"), "{md}");
+        assert!(!md.contains("tok-998877"), "{md}");
+        assert!(!md.contains("should-never-appear"), "{md}");
     }
 }

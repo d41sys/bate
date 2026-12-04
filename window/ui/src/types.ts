@@ -15,6 +15,7 @@ export type Bot = {
   network: string[] | null;
   agent?: string[];
   browserTaken?: boolean;
+  recording?: boolean;
   instructions: string;
   /** Tool rounds a turn may take before it stops and asks to continue. */
   stepLimit: number;

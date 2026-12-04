@@ -173,6 +173,13 @@ pub enum Msg {
     BrowserTaken {
         bot: String,
     },
+    /// A browser skill-recording session finished starting off the core's thread.
+    RecordingStarted {
+        client: u64,
+        id: Value,
+        bot: String,
+        result: Result<(), String>,
+    },
     /// What the helper app did for a bot.
     Desktopped {
         bot: String,
@@ -1152,6 +1159,21 @@ impl Core {
             Msg::BrowserTaken { bot } => {
                 log!("bot {bot}: the user took over its browser");
                 self.broadcast(&json!({"type": "bots_changed"}));
+            }
+            Msg::RecordingStarted {
+                client,
+                id,
+                bot,
+                result,
+            } => {
+                let reply = match result {
+                    Ok(()) => {
+                        self.broadcast(&json!({"type": "bots_changed"}));
+                        Ok(json!({"recording": true, "bot": bot}))
+                    }
+                    Err(e) => Err(("browser_failed", e)),
+                };
+                self.reply(client, &id, "start_recording", reply);
             }
             Msg::Desktopped {
                 bot,
@@ -2591,6 +2613,78 @@ impl Core {
                 }
                 Ok(Some(json!({})))
             }
+            "start_recording" => {
+                let bot = self.bot_of(f)?;
+                let url = match f.get("url") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        let s = v.as_str().ok_or(bad("`url` must be a string"))?.trim();
+                        if s.is_empty() {
+                            None
+                        } else {
+                            Some(s.to_owned())
+                        }
+                    }
+                };
+                self.start_browser(&bot)
+                    .map_err(|e| ("browser_failed", e))?;
+                let handle = self
+                    .browsers
+                    .get(&bot)
+                    .expect("browser started above")
+                    .clone();
+                let (tx, id) = (self.tx.clone(), id.clone());
+                thread::spawn(move || {
+                    let result = handle.start_recording(url);
+                    let _ = tx.send(Msg::RecordingStarted {
+                        client,
+                        id,
+                        bot,
+                        result,
+                    });
+                });
+                Ok(None)
+            }
+            "stop_recording" => {
+                let bot = self.bot_of(f)?;
+                let steps = self
+                    .browsers
+                    .get(&bot)
+                    .map(browser::Handle::stop_recording)
+                    .unwrap_or_default();
+                let secrets = self.secrets_of(&bot).map_err(|e| ("keychain_failed", e))?;
+                let name = f
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("recorded-workflow");
+                let description = f
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Repeatable browser workflow recorded in Bate.");
+                let markdown = browser::draft_skill(name, description, &steps, &secrets);
+                self.broadcast(&json!({"type": "bots_changed"}));
+                Ok(Some(json!({
+                    "name": name,
+                    "description": description,
+                    "steps": steps.len(),
+                    "markdown": markdown,
+                })))
+            }
+            "save_recorded_skill" => {
+                let bot = self.bot_of(f)?;
+                let markdown = str_field(f, "markdown")?;
+                let skill =
+                    skills::install_markdown(&bot, markdown).map_err(|e| ("invalid_skill", e))?;
+                self.store
+                    .set_skill_off(&bot, &skill.name, false)
+                    .map_err(internal)?;
+                self.skills_changed(&bot);
+                Ok(Some(json!({"skill": skill})))
+            }
             "get_helper" => Ok(Some(self.desktop.info())),
             "open_helper_settings" => {
                 self.desktop
@@ -3755,6 +3849,13 @@ impl Core {
         row["network"] = json!(self.store.network(bot).unwrap_or(None));
         if self.browsers.get(bot).is_some_and(browser::Handle::taken) {
             row["browserTaken"] = json!(true);
+        }
+        if self
+            .browsers
+            .get(bot)
+            .is_some_and(browser::Handle::recording)
+        {
+            row["recording"] = json!(true);
         }
         if let Ok(Some(agent)) = self.store.agent(bot) {
             row["agent"] = json!(agent);

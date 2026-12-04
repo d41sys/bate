@@ -11,7 +11,11 @@ import { sizeText } from "./workplaces.ts";
 
 /** Where a skill is copied from: a folder, the same skill on a bot that has it, or an entry of Bate's list (`sha256`: the archive that was shown). */
 type Source = { path: string } | { fromBot: string; name: string } | { catalog: string; sha256: string };
-type Ask = { preview: SkillPreview; source: Source; maker: string } | { remove: string };
+type Ask =
+  | { preview: SkillPreview; source: Source; maker: string }
+  | { remove: string }
+  | { record: { bot: string; url: string } }
+  | { review: { bot: string; steps: number; markdown: string } };
 
 /** The skills of every bot in one list: what each is, who has it, and one install for as many bots as chosen. */
 export function Skills({ bots }: { bots: Bot[] }) {
@@ -20,6 +24,8 @@ export function Skills({ bots }: { bots: Bot[] }) {
   const [ask, setAsk] = useState<Ask>();
   const [error, setError] = useState("");
   const [discovered, setDiscovered] = useState<DiscoveredSkill[]>([]);
+  const [recordingBot, setRecordingBot] = useState<string>();
+  const activeRecording = bots.find((b) => b.recording)?.id ?? recordingBot;
   useEffect(() => {
     if (!inShell) return;
     let gone = false;
@@ -45,11 +51,34 @@ export function Skills({ bots }: { bots: Bot[] }) {
       (err: Error) => setError(err.message),
     );
 
+  const stopRecording = (bot: string) =>
+    request<{ steps: number; markdown: string }>("stop_recording", { bot }).then(
+      (draft) => {
+        setRecordingBot(undefined);
+        setError("");
+        setAsk({ review: { bot, steps: draft.steps, markdown: draft.markdown } });
+      },
+      (e: Error) => setError(e.message),
+    );
+
   return (
     <section>
       <div className="head">
         <h2>Installed</h2>
-        <Choose small folder set={(path) => void look({ path }, madeBy.folder)} fail={setError} />
+        <div className="actions">
+          {inShell && bots.length > 0 && (
+            activeRecording ? (
+              <button type="button" className="small" onClick={() => void stopRecording(activeRecording)}>
+                Stop recording ({names([activeRecording])})
+              </button>
+            ) : (
+              <button type="button" className="small" onClick={() => setAsk({ record: { bot: bots[0].id, url: "" } })}>
+                Record from browser…
+              </button>
+            )
+          )}
+          <Choose small folder set={(path) => void look({ path }, madeBy.folder)} fail={setError} />
+        </div>
       </div>
       {rows.length === 0 && <p className="note">No skills yet.{inShell ? " Choose a folder with a SKILL.md in it." : ""}</p>}
       <ul className="rows">
@@ -149,6 +178,66 @@ export function Skills({ bots }: { bots: Bot[] }) {
           go={(ids) => each(ids, (bot) => request("delete_skill", { bot, name: ask.remove }))}
           close={() => setAsk(undefined)}
         />
+      )}
+      {ask && "record" in ask && (
+        <Sheet
+          title="Record a skill"
+          about="Perform the workflow in the bot's Chrome window, then press Stop recording to review the drafted SKILL.md. Passwords and saved Secrets are never recorded in plain text."
+          action="Start recording"
+          go={async () => {
+            const { bot, url } = ask.record;
+            await request("start_recording", { bot, url: url.trim() || undefined });
+            setRecordingBot(bot);
+            setError("");
+          }}
+          close={() => setAsk(undefined)}
+        >
+          <div className="field">
+            <label htmlFor="record-skill-bot">Bot browser</label>
+            <select
+              id="record-skill-bot"
+              value={ask.record.bot}
+              onChange={(e) => setAsk({ record: { ...ask.record, bot: e.target.value } })}
+            >
+              {bots.map((b) => (
+                <option key={b.id} value={b.id}>{b.name}</option>
+              ))}
+            </select>
+          </div>
+          <label>
+            Starting address (optional)
+            <input
+              type="url"
+              placeholder="https://example.com"
+              value={ask.record.url}
+              onChange={(e) => setAsk({ record: { ...ask.record, url: e.target.value } })}
+            />
+          </label>
+        </Sheet>
+      )}
+      {ask && "review" in ask && (
+        <Sheet
+          title="Review recorded skill"
+          about={`Captured ${ask.review.steps} ${ask.review.steps === 1 ? "step" : "steps"}. Edit the SKILL.md below before saving, or cancel to discard it. Passwords and saved Secrets are redacted as Secret: <name>.`}
+          who={{
+            legend: "Save for",
+            items: bots.map((b) => ({ id: b.id, bot: b, label: b.name })),
+            ticked: [ask.review.bot],
+          }}
+          action="Save skill"
+          go={(ids) => each(ids, (bot) => request("save_recorded_skill", { bot, markdown: ask.review.markdown }))}
+          close={() => setAsk(undefined)}
+        >
+          <label>
+            SKILL.md
+            <textarea
+              required
+              rows={12}
+              value={ask.review.markdown}
+              onChange={(e) => setAsk({ review: { ...ask.review, markdown: e.target.value } })}
+            />
+          </label>
+        </Sheet>
       )}
     </section>
   );
