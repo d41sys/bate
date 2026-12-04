@@ -8,6 +8,8 @@ use crate::sys::Dir;
 use crate::sys::log;
 use crate::{paths, sys};
 use proto::skills::{self, DIR, FILE, Skill};
+use serde::Serialize;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -30,6 +32,87 @@ const SKILL: Limits = Limits {
 };
 /// Most bytes read of a `SKILL.md`.
 const MAX_FILE: u64 = 64 * 1024;
+/// Most local skills returned by `discover`.
+const MAX_DISCOVERED: usize = 200;
+
+/// One skill folder found on this Mac outside Bate's own bots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Discovered {
+    pub name: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    pub path: String,
+    /// Human-readable parent folder where the skill was found (e.g. `~/.agents/skills`).
+    pub from: String,
+}
+
+/// Standard local folders where `SKILL.md` skills live on a Mac.
+const DISCOVER_SUBDIRS: &[&str] = &[
+    ".agents/skills",
+    ".claude/skills",
+    ".codex/skills",
+    ".cursor/skills",
+    ".gemini/skills",
+];
+
+fn discover_roots() -> Vec<(PathBuf, String)> {
+    if let Ok(custom) = std::env::var("BATE_DISCOVER_SKILLS_DIRS") {
+        return custom
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(|p| (PathBuf::from(p), p.to_owned()))
+            .collect();
+    }
+    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(home);
+    DISCOVER_SUBDIRS
+        .iter()
+        .map(|sub| (home.join(sub), format!("~/{sub}")))
+        .collect()
+}
+
+/// Scans standard local skill folders on this Mac for valid `SKILL.md` folders that can be
+/// previewed and installed into a bot. Read-only, bounded, and deduplicated by real path.
+pub fn discover() -> Vec<Discovered> {
+    discover_in(&discover_roots())
+}
+
+fn discover_in(roots: &[(PathBuf, String)]) -> Vec<Discovered> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for (root, label) in roots {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if found.len() >= MAX_DISCOVERED {
+                break;
+            }
+            let Ok(real) = fs::canonicalize(entry.path()) else {
+                continue;
+            };
+            if !seen.insert(real.clone()) {
+                continue;
+            }
+            let Ok((_, skill)) = open(&real) else {
+                continue;
+            };
+            found.push(Discovered {
+                name: skill.name,
+                description: skill.description,
+                author: skill.author,
+                path: real.to_string_lossy().into_owned(),
+                from: label.clone(),
+            });
+        }
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.from.cmp(&b.from)));
+    found
+}
 
 fn parse(file: fs::File) -> Result<Skill, String> {
     let mut text = String::new();
@@ -291,6 +374,36 @@ mod tests {
         assert!(swap(&dir, &root.join("new"), "x", &out).unwrap());
         assert_eq!(fs::read_to_string(&text).unwrap(), "new");
         assert_eq!(fs::read_to_string(out.join("SKILL.md")).unwrap(), "old");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn discover_finds_valid_skills_and_deduplicates_symlinks() {
+        let root = std::env::temp_dir().join(format!("appd-{}-skill-discover", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir_a = root.join("a/skills");
+        let dir_b = root.join("b/skills");
+        fs::create_dir_all(dir_a.join("alpha")).unwrap();
+        fs::create_dir_all(dir_a.join("broken")).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        fs::write(
+            dir_a.join("alpha/SKILL.md"),
+            "---\nname: alpha\ndescription: Does alpha things\nauthor: Ada\n---\nBody\n",
+        )
+        .unwrap();
+        fs::write(dir_a.join("broken/SKILL.md"), "not front matter").unwrap();
+        // A symlink in the second root pointing to the same real folder is deduplicated.
+        std::os::unix::fs::symlink(dir_a.join("alpha"), dir_b.join("alpha")).unwrap();
+
+        let found = discover_in(&[
+            (dir_a.clone(), "~/.a/skills".into()),
+            (dir_b.clone(), "~/.b/skills".into()),
+        ]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "alpha");
+        assert_eq!(found[0].description, "Does alpha things");
+        assert_eq!(found[0].author.as_deref(), Some("Ada"));
+        assert_eq!(found[0].from, "~/.a/skills");
         fs::remove_dir_all(&root).unwrap();
     }
 }

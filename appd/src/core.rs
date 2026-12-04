@@ -2315,6 +2315,12 @@ impl Core {
                     .collect();
                 Ok(Some(json!({"skills": listed})))
             }
+            "discover_skills" => {
+                self.reply_later(client, id, "discover_skills", || {
+                    Ok(json!({"skills": skills::discover()}))
+                });
+                Ok(None)
+            }
             "set_skill_enabled" => {
                 let bot = self.bot_of(f)?;
                 let name = str_field(f, "name")?;
@@ -2391,6 +2397,7 @@ impl Core {
                         }
                         self.keep_note(owner, &place, name)?;
                         memory::write(&place, name, text.as_bytes()).map_err(failed)?;
+                        let _ = self.store.upsert_memory(owner, name, text, now_ms());
                         self.broadcast(&changed);
                         Ok(Some(json!({})))
                     }
@@ -2399,6 +2406,7 @@ impl Core {
                         if !memory::delete(&place, name).map_err(failed)? {
                             return Err(missing());
                         }
+                        let _ = self.store.delete_memory_entry(owner, name);
                         self.broadcast(&changed);
                         Ok(Some(json!({})))
                     }
@@ -2423,6 +2431,8 @@ impl Core {
                     .ok_or(("no_such_change", "that version is not kept".to_owned()))?;
                 self.keep_note(owner, &place, name)?;
                 memory::write(&place, name, &bytes).map_err(|e| ("internal", e.to_string()))?;
+                let restored = String::from_utf8_lossy(&bytes);
+                let _ = self.store.upsert_memory(owner, name, &restored, now_ms());
                 self.broadcast(&changed);
                 Ok(Some(json!({})))
             }
@@ -3151,6 +3161,73 @@ impl Core {
                         text,
                         limit as usize,
                     )
+                    .map_err(internal)?;
+                Ok(Some(json!({"hits": hits})))
+            }
+            "search_memory" => {
+                let text = str_field(f, "text")?.trim();
+                if text.is_empty() || text.len() > 200 {
+                    return Err(bad("`text` must be 1 to 200 bytes"));
+                }
+                let bot = match f.get("bot") {
+                    Some(Value::Null) | None => None,
+                    Some(_) => Some(self.bot_of(f)?),
+                };
+                let project = match f.get("projectId") {
+                    Some(Value::Null) | None => None,
+                    Some(_) => {
+                        let id = str_field(f, "projectId")?;
+                        let proj = self
+                            .store
+                            .projects()
+                            .map_err(internal)?
+                            .into_iter()
+                            .find(|p| p.id.as_deref() == Some(id))
+                            .ok_or(("no_such_project", format!("no project `{id}`")))?;
+                        Some(proj)
+                    }
+                };
+                if bot.is_some() && project.is_some() {
+                    return Err(bad("give either `bot` or `projectId`, not both"));
+                }
+                let limit = f
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(50)
+                    .min(200);
+                if let Some(ref bot_id) = bot {
+                    self.sync_memory_place(store::Owner::Bot(bot_id), &memory::Place::bot(bot_id));
+                } else if let Some(ref proj) = project {
+                    if let Some(id) = proj.id.as_deref() {
+                        self.sync_memory_place(
+                            store::Owner::Project(id),
+                            &memory::Place::project(&proj.folder),
+                        );
+                    }
+                } else {
+                    if let Ok(bots) = self.store.bots() {
+                        for b in bots {
+                            self.sync_memory_place(
+                                store::Owner::Bot(&b.id),
+                                &memory::Place::bot(&b.id),
+                            );
+                        }
+                    }
+                    if let Ok(projects) = self.store.projects() {
+                        for p in projects {
+                            if let Some(id) = p.id.as_deref() {
+                                self.sync_memory_place(
+                                    store::Owner::Project(id),
+                                    &memory::Place::project(&p.folder),
+                                );
+                            }
+                        }
+                    }
+                }
+                let project_id = project.as_ref().and_then(|p| p.id.as_deref());
+                let hits = self
+                    .store
+                    .search_memory(bot.as_deref(), project_id, text, limit as usize)
                     .map_err(internal)?;
                 Ok(Some(json!({"hits": hits})))
             }
@@ -4698,6 +4775,35 @@ impl Core {
             undone: false,
         };
         self.store.keep(owner, &copy).map_err(internal)
+    }
+
+    /// Syncs `memory_index` with the plain `.md` files in `place`, reading only notes whose
+    /// `modified_ms` changed and removing entries whose files were deleted.
+    fn sync_memory_place(&self, owner: Owner, place: &memory::Place) {
+        let Ok(disk) = memory::list(place) else {
+            return;
+        };
+        let Ok(indexed) = self.store.indexed_memory(owner) else {
+            return;
+        };
+        let indexed: HashMap<String, u64> = indexed.into_iter().collect();
+        let mut present = HashSet::with_capacity(disk.len());
+        for note in disk {
+            present.insert(note.name.clone());
+            if indexed.get(&note.name).copied() == Some(note.modified_ms) {
+                continue;
+            }
+            if let Ok(Some(text)) = memory::read(place, &note.name) {
+                let _ = self
+                    .store
+                    .upsert_memory(owner, &note.name, &text, note.modified_ms);
+            }
+        }
+        for name in indexed.keys() {
+            if !present.contains(name) {
+                let _ = self.store.delete_memory_entry(owner, name);
+            }
+        }
     }
 
     /// Whether a path in the bot's own folder must be full because relative paths start in a
