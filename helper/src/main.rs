@@ -11,7 +11,7 @@ use proto::{read_frame, write_frame};
 use std::io::{self, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::exit;
+use std::process::{ExitCode, exit};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -19,19 +19,25 @@ use std::time::Duration;
 const NO_ACCESSIBILITY: &str = "Bate Helper is not allowed to control apps. The user must allow it in System Settings > Privacy & Security > Accessibility.";
 const NO_SCREEN: &str = "Bate Helper is not allowed to record the screen. The user must allow it in System Settings > Privacy & Security > Screen Recording.";
 
-fn main() {
+fn main() -> ExitCode {
     // The service passes its socket when it starts the helper.
     let socket = std::env::args_os()
         .nth(1)
         .map_or_else(proto::paths::helper_socket, PathBuf::from);
-    let stream = connect(&socket).unwrap_or_else(|e| {
-        eprintln!("bate-helper: cannot use {}: {e}", socket.display());
-        exit(1)
-    });
-    let out = Arc::new(Mutex::new(stream.try_clone().unwrap_or_else(|e| {
-        eprintln!("bate-helper: {e}");
-        exit(1)
-    })));
+    let stream = match connect(&socket) {
+        Ok(stream) => stream,
+        Err(e) => {
+            eprintln!("bate-helper: cannot use {}: {e}", socket.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let out = match stream.try_clone() {
+        Ok(cloned) => Arc::new(Mutex::new(cloned)),
+        Err(e) => {
+            eprintln!("bate-helper: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let status = || {
         (
             ax::trusted(),
@@ -66,9 +72,9 @@ fn main() {
     loop {
         let request = match read_frame::<Request>(&mut input, MAX_FRAME, &mut buf) {
             Ok(Some(request)) => request,
-            Ok(None) => exit(0),
+            Ok(None) => return ExitCode::SUCCESS,
             Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
-            Err(_) => exit(0),
+            Err(_) => return ExitCode::SUCCESS,
         };
         let reply = match run(request.call, &mut tree) {
             Ok((output, png)) => Frame::Reply {
@@ -120,6 +126,8 @@ fn frame((accessibility, screen_recording, full_disk_access): (bool, bool, bool)
 fn send(out: &Mutex<UnixStream>, frame: &Frame) {
     let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
     if write_frame(&mut *out, frame, MAX_FRAME).is_err() {
+        // Called from the permission-watcher thread as well as main; exit the process at once.
+        #[allow(clippy::disallowed_methods)]
         exit(0);
     }
 }

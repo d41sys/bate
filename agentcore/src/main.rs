@@ -29,6 +29,7 @@ impl Out {
         if let Err(e) = proto::write_frame(&mut *lock(&self.0), event, MAX_EVENT_FRAME) {
             // The service reads our output; without it there is nothing left to do.
             eprintln!("cannot send an event: {e}");
+            #[allow(clippy::disallowed_methods)]
             std::process::exit(1);
         }
     }
@@ -128,6 +129,8 @@ fn main() {
     // Another engine in the same program: an installed agent in place of our own turns.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "acp") {
+        // Top-level dispatch to the ACP engine mode; forward its exact process exit code.
+        #[allow(clippy::disallowed_methods)]
         std::process::exit(acp::run(&args[1..]));
     }
     let out = Out(Arc::new(Mutex::new(io::stdout())));

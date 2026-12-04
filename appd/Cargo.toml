@@ -21,3 +21,6 @@ ureq = "3"
 
 [dev-dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }
+
+[lints]
+workspace = true

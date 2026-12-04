@@ -6,6 +6,9 @@ on:
     tags: ["v*", "wp-*"]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: macos-latest # the service is macOS-only (launchd); the toolchain comes from rust-toolchain.toml

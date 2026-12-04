@@ -89,6 +89,8 @@ fn out(event: &Event) {
             // SAFETY: a plain signal to our own child.
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
+        // The service stdout pipe is gone; abort immediately after killing the child agent.
+        #[allow(clippy::disallowed_methods)]
         std::process::exit(1);
     }
 }
