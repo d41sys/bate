@@ -4,6 +4,7 @@
 
 use crate::addons::{self, Flow, made_by, summary_text};
 use crate::app::App;
+use crate::brand_icons::{BrandNamespace, brand_mark};
 use crate::catalog::{self, Action};
 use crate::controls::{self, mono, words};
 use crate::forms::{self, Kind};
@@ -959,7 +960,12 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
             k,
             format!("connector-{rid}"),
             addons::tile_line(
-                addons::what(k, &r.name, vec![addons::small_code(k, &first.address())]),
+                addons::what_with_icon(
+                    k,
+                    brand_mark(k, BrandNamespace::Connector, &r.name, &r.name),
+                    &r.name,
+                    vec![addons::small_code(k, &first.address())],
+                ),
                 buttons,
             ),
             vec![inside],

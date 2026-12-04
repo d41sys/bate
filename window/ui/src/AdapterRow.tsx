@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { adapterFacts, type Adapter, type AdapterPreview } from "./agents.ts";
+import { BrandGlyph } from "./BrandIcon.tsx";
 import { Setting } from "./Form.tsx";
 import { Sheet } from "./Sheet.tsx";
 import { request } from "./service.ts";
@@ -24,11 +25,12 @@ export function AdapterRow({ label, adapter, reload }: { label: string; adapter:
   return (
     <>
       {adapter.version === null ? (
-        <Setting title={`${label} adapter`} hint="Bate can fetch the program that connects it, into its own folder." error={error}>
+        <Setting icon={<BrandGlyph namespace="agent" id={adapter.name} />} title={`${label} adapter`} hint="Bate can fetch the program that connects it, into its own folder." error={error}>
           <button type="button" disabled={busy} onClick={() => look(false)}>Install…</button>
         </Setting>
       ) : (
         <Setting
+          icon={<BrandGlyph namespace="agent" id={adapter.name} />}
           title={`${label} adapter, installed by Bate`}
           hint={<>{`Version ${adapter.version}.${adapter.used ? "" : " Your own copy comes first on the PATH, so this one is not used."}`} <span role="status">{note}</span></>}
           error={error}

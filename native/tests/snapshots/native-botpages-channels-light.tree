@@ -144,7 +144,9 @@ generic @0,0,900,760
       text @288,110,580,36 t="Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here."
       generic @288,146,580,12
       generic @288,158,580,74
-       text @288,158,580,18 t="Telegram bot token"
+       generic @288,158,580,18
+        image @288,159,16,16 deco
+        text @312,158,116.86,18 t="Telegram bot token"
        password #channels:b1:token-telegram @288,180,580,30 lb="Telegram bot token" mask len=0 ph="saved" tab sc=0,0,0,0 end
        text @288,214,580,18 t="A saved token is never shown again; enter a new one to change it."
       generic @288,232,580,12
@@ -172,7 +174,9 @@ generic @0,0,900,760
            text @798.07,387,45.93,16 t="Remove"
       generic @288,416,580,12
       generic @288,428,580,52
-       text @288,428,580,18 t="Discord bot token"
+       generic @288,428,580,18
+        image @288,429,16,16 deco
+        text @312,428,107.63,18 t="Discord bot token"
        password #channels:b1:token-discord @288,450,580,30 lb="Discord bot token" mask len=0 ph="" tab sc=0,0,0,0 end
       generic @288,480,580,12
       generic @288,492,580,30

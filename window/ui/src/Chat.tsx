@@ -10,7 +10,8 @@ import { answerCommand } from "./secret.ts";
 import { canRead, hush, readable, speak } from "./speech.ts";
 import { clock, day, dayTime, greeting, took } from "./times.ts";
 import type { Bot, QueuedPrompt } from "./types.ts";
-import { ArrowDown, ArrowUp, CalendarClock, Circle, CircleAlert, CircleCheck, CircleDot, Clock, Eye, FileText, GitFork, ListChecks, Mic, Paperclip, PenLine, Pencil, Plus, RotateCcw, Square, Volume2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CalendarClock, Circle, CircleAlert, CircleCheck, CircleDot, Clock, GitFork, Mic, Paperclip, Pencil, Plus, RotateCcw, Square, Volume2, X } from "lucide-react";
+import { ExplainFileMark, PlanTaskMark, ReviewChangesMark, type StarterIcon, WriteDraftMark } from "./StarterIcons.ts";
 import { upload } from "./upload.ts";
 import { useLater } from "./useLater.ts";
 
@@ -22,11 +23,11 @@ const PAGE = 2000;
 /** How long (ms) a row that just came in counts as arriving: a little longer than its fade (`--slow`). */
 const ARRIVING = 400;
 /** What an empty conversation offers under the box: a click puts the words in the box and sends nothing. */
-const STARTERS: [label: string, words: string, Icon: typeof ArrowUp][] = [
-  ["Plan a task", "Help me plan this task: ", ListChecks],
-  ["Explain a file", "Explain what this file does: ", FileText],
-  ["Review my changes", "Review the changes in this folder and list what could break.", Eye],
-  ["Write a first draft", "Write a first draft of ", PenLine],
+const STARTERS: [label: string, words: string, Icon: StarterIcon][] = [
+  ["Plan a task", "Help me plan this task: ", PlanTaskMark],
+  ["Explain a file", "Explain what this file does: ", ExplainFileMark],
+  ["Review my changes", "Review the changes in this folder and list what could break.", ReviewChangesMark],
+  ["Write a first draft", "Write a first draft of ", WriteDraftMark],
 ];
 
 type Hit = { seq: number };

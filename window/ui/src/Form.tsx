@@ -25,11 +25,11 @@ export const Saved = ({ on }: { on: boolean }) => <span className="saved" role="
 export const Problem = ({ text }: { text?: string }) => (text ? <p className="error" role="alert">{text}</p> : null);
 
 /** A form row: a label over its one control, a hint and an error under it. The control takes the label's id and describes itself by both. */
-export function Field({ id, label, hint, error, children }: { id: string; label: string; hint?: ReactNode; error?: string; children: ReactElement<Record<string, unknown>> }) {
+export function Field({ id, label, icon, hint, error, children }: { id: string; label: string; icon?: ReactNode; hint?: ReactNode; error?: string; children: ReactElement<Record<string, unknown>> }) {
   const by = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(" ") || undefined;
   return (
     <div className="field">
-      <label htmlFor={id}>{label}</label>
+      <label htmlFor={id} className={icon ? "field-title" : undefined}>{icon}{label}</label>
       {cloneElement(children, { id, "aria-describedby": by, "aria-invalid": error ? true : undefined })}
       {hint && <small id={`${id}-hint`}>{hint}</small>}
       {error && <small id={`${id}-error`} className="error" role="alert">{error}</small>}
@@ -57,9 +57,11 @@ const FIELDS = ["input", "select", "textarea"];
  * made of several (a box and its button) is given the id (and `aria-describedby="<id>-hint"`) by its caller.
  * With no `id` the title is plain text: the row's control is a button that names itself.
  */
-export function Setting({ id, title, hint, error, saved, wide, inline, children }: {
+export function Setting({ id, title, icon, hint, error, saved, wide, inline, children }: {
   id?: string;
   title: string;
+  /** Optional leading icon rendered beside the row's title. */
+  icon?: ReactNode;
   hint?: ReactNode;
   error?: string;
   /** "Saved" beside the control: a change that takes effect at once says so. */
@@ -78,7 +80,7 @@ export function Setting({ id, title, hint, error, saved, wide, inline, children 
   return (
     <div className={`setting${wide ? " wide" : ""}${atEnd ? " inline" : ""}`}>
       <div className="what">
-        {id ? <label htmlFor={id}>{title}</label> : <span>{title}</span>}
+        {id ? <label htmlFor={id} className={icon ? "setting-title" : undefined}>{icon}{title}</label> : <span className={icon ? "setting-title" : undefined}>{icon}{title}</span>}
         {hint && <small id={id && `${id}-hint`}>{hint}</small>}
       </div>
       <div className="control">

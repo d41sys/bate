@@ -61,10 +61,12 @@ fn a_row_is_a_tile_with_the_padding_the_gap_and_the_height_of_the_stylesheet() {
     let min = px(&rule(".rows li", "min-height"));
     assert!(tracker.h >= min, "a row is at least {min} high");
     let name = by_text_under(&mut w.rt, "connector-tracker", "tracker");
+    let brand_w = px(&rule(".brand-mark", "width"));
+    let brand_gap = px(&rule(".what.branded", "gap"));
     close(
         name.x - tracker.x,
-        pad_x,
-        "the padding at the side of a row",
+        pad_x + brand_w + brand_gap,
+        "the padding and brand mark at the side of a connector row",
     );
     assert!(
         name.y - tracker.y >= pad_y - 0.5,

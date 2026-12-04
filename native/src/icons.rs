@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 use weft::{Color, El, Icon, icon};
 
-use crate::tokens::ICON;
+use crate::tokens::{ICON, Tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Glyph {
@@ -131,7 +131,7 @@ impl Glyph {
                 r#"<path d="M3.5 7.5a2 2 0 0 1 2-2H9l2 2.5h7.5a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>"#
             }
             Glyph::NewConversation => {
-                r#"<path d="M12 4H7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5"/><path d="M17.5 3.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/>"#
+                r##"<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6" fill="#000" fill-opacity="0.16"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>"##
             }
             Glyph::ChevronRight => r#"<path d="M9 6l6 6-6 6"/>"#,
             Glyph::ChevronDown => r#"<path d="M6 9l6 6 6-6"/>"#,
@@ -237,4 +237,182 @@ pub fn sign<S>(glyph: Glyph, size: f32, color: Color) -> El<S> {
 /// The sign at the size of every icon (`--icon`).
 pub fn sign_icon<S>(glyph: Glyph, color: Color) -> El<S> {
     sign(glyph, ICON, color)
+}
+
+// ---- Two-tone sidebar shelf marks (`ShelfIcons.ts`, matching `d41sys/ours`) ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shelf {
+    Activity,
+    Project,
+    Addons,
+    Settings,
+}
+
+const SHELVES: &[Shelf] = &[
+    Shelf::Activity,
+    Shelf::Project,
+    Shelf::Addons,
+    Shelf::Settings,
+];
+
+impl Shelf {
+    fn name(self) -> &'static str {
+        match self {
+            Shelf::Activity => "shelf-activity",
+            Shelf::Project => "shelf-project",
+            Shelf::Addons => "shelf-addons",
+            Shelf::Settings => "shelf-settings",
+        }
+    }
+
+    fn body(self, active: bool) -> String {
+        let wash = if active {
+            r##" fill="#000" fill-opacity="0.16""##
+        } else {
+            ""
+        };
+        match self {
+            Shelf::Activity => format!(
+                r#"<path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"{wash}/><path d="M22 12h-6l-2 3h-4l-2-3H2"/>"#
+            ),
+            Shelf::Project => format!(
+                r#"<path d="M3.75 7.25a2 2 0 0 1 2-2h3.2a2 2 0 0 1 1.52.7l1.06 1.25a2 2 0 0 0 1.52.7h5.2a2 2 0 0 1 2 2v7.85a2 2 0 0 1-2 2H5.75a2 2 0 0 1-2-2z"{wash}/><path d="M3.75 10.4h16.5"/>"#
+            ),
+            Shelf::Addons => format!(
+                r#"<path d="M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2"{wash}/><rect x="14" y="2" width="8" height="8" rx="1.5"{wash}/>"#
+            ),
+            Shelf::Settings => format!(
+                r#"<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"{wash}/><circle cx="12" cy="12" r="3"/>"#
+            ),
+        }
+    }
+
+    fn svg(self, active: bool) -> String {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" \
+             stroke=\"#000\" stroke-width=\"1.75\" stroke-linecap=\"round\" \
+             stroke-linejoin=\"round\">{}</svg>",
+            self.body(active)
+        )
+    }
+
+    fn drawn(self, active: bool) -> Icon {
+        static SET: LazyLock<Vec<(Icon, Icon)>> = LazyLock::new(|| {
+            SHELVES
+                .iter()
+                .map(|s| {
+                    let idle = Icon::from_svg(s.name(), &s.svg(false))
+                        .expect("a shelf drawing is valid SVG");
+                    let filled = Icon::from_svg(&format!("{}-active", s.name()), &s.svg(true))
+                        .expect("an active shelf drawing is valid SVG");
+                    (idle, filled)
+                })
+                .collect()
+        });
+        let at = SHELVES.iter().position(|s| *s == self).expect("in SHELVES");
+        if active {
+            SET[at].1.clone()
+        } else {
+            SET[at].0.clone()
+        }
+    }
+}
+
+/// Sidebar navigation mark: tints `k.fg` with a 16% inner wash when active, else `k.fg_muted`.
+pub fn sign_shelf<S>(shelf: Shelf, active: bool, k: &Tokens) -> El<S> {
+    let color = if active { k.fg } else { k.fg_muted };
+    icon(shelf.drawn(active)).size(ICON).color(color).el()
+}
+
+// ---- 16x16 pixel-snapped starter marks (`StarterIcons.ts`, matching `d41sys/ours`) ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StarterMark {
+    PlanTask,
+    ExplainFile,
+    ReviewChanges,
+    WriteDraft,
+}
+
+const STARTERS: &[StarterMark] = &[
+    StarterMark::PlanTask,
+    StarterMark::ExplainFile,
+    StarterMark::ReviewChanges,
+    StarterMark::WriteDraft,
+];
+
+impl StarterMark {
+    fn name(self) -> &'static str {
+        match self {
+            StarterMark::PlanTask => "starter-plan-task",
+            StarterMark::ExplainFile => "starter-explain-file",
+            StarterMark::ReviewChanges => "starter-review-changes",
+            StarterMark::WriteDraft => "starter-write-draft",
+        }
+    }
+
+    fn body(self) -> &'static str {
+        match self {
+            StarterMark::PlanTask => {
+                r##"<path d="M2.25 4.25l1.5 1.5 2.75-3"/><rect x="2.5" y="9.5" width="4" height="4" rx="1.25" fill="#000" fill-opacity="0.16"/><path d="M9.5 4.5h4.5M9.5 11.5h4.5"/>"##
+            }
+            StarterMark::ExplainFile => {
+                r##"<path d="M4.5 1.5h5l3 3v9a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1z" fill="#000" fill-opacity="0.16"/><path d="M9.5 1.5v3h3"/><path d="M5.5 7.5h5M5.5 10.5h3.5"/>"##
+            }
+            StarterMark::ReviewChanges => {
+                r##"<path d="M6.5 14.5h-3a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1h7a1 1 0 0 1 1 1v4.5"/><path d="M5 4.5h4M5 7.5h2.5"/><circle cx="11" cy="11" r="2.5" fill="#000" fill-opacity="0.16"/><path d="M12.85 12.85 14.5 14.5"/>"##
+            }
+            StarterMark::WriteDraft => {
+                r##"<path d="M8.5 13.5h5"/><path d="M11.6 2.4a1.35 1.35 0 0 1 1.9 1.9l-7.2 7.2-2.8.8.8-2.8z" fill="#000" fill-opacity="0.16"/>"##
+            }
+        }
+    }
+
+    fn svg(self) -> String {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" fill=\"none\" \
+             stroke=\"#000\" stroke-width=\"1.2\" stroke-linecap=\"round\" \
+             stroke-linejoin=\"round\">{}</svg>",
+            self.body()
+        )
+    }
+
+    fn drawn(self) -> Icon {
+        static SET: LazyLock<Vec<Icon>> = LazyLock::new(|| {
+            STARTERS
+                .iter()
+                .map(|m| Icon::from_svg(m.name(), &m.svg()).expect("a starter mark is valid SVG"))
+                .collect()
+        });
+        let at = STARTERS
+            .iter()
+            .position(|m| *m == self)
+            .expect("in STARTERS");
+        SET[at].clone()
+    }
+}
+
+/// 16x16 pixel-snapped starter mark tinted `color`.
+pub fn sign_starter<S>(mark: StarterMark, color: Color) -> El<S> {
+    icon(mark.drawn()).size(ICON).color(color).el()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_glyph_shelf_and_starter_svg_parses() {
+        for &g in ALL {
+            let _ = g.drawn();
+        }
+        for &s in SHELVES {
+            let _ = s.drawn(false);
+            let _ = s.drawn(true);
+        }
+        for &m in STARTERS {
+            let _ = m.drawn();
+        }
+    }
 }

@@ -3,6 +3,7 @@
 
 use crate::addons::{self, Flow, by_line, matches};
 use crate::app::App;
+use crate::brand_icons::{BrandNamespace, TRADEMARK_NOTE, brand_mark};
 use crate::forms;
 use crate::tokens::*;
 use serde_json::{Value, json};
@@ -169,15 +170,28 @@ pub fn add(
                 ]
             })
             .unwrap_or_default();
+        let title_col = if kind == "connectors" {
+            addons::what_with_icon(
+                k,
+                brand_mark(k, BrandNamespace::Connector, name, name),
+                name,
+                what,
+            )
+        } else {
+            addons::what(k, name, what)
+        };
         rows.push(addons::tile(
             k,
             format!("catalog-{kind}-row-{name}"),
-            addons::tile_line(addons::what(k, name, what), buttons),
+            addons::tile_line(title_col, buttons),
             Vec::new(),
         ));
     }
     flow.push(SPACE_2, SPACE_2, addons::rows(rows));
     if !query.is_empty() && shown.is_empty() {
         flow.p(addons::note(k, "Nothing in the catalog matches."));
+    }
+    if kind == "connectors" && !shown.is_empty() {
+        flow.p(addons::note(k, TRADEMARK_NOTE));
     }
 }

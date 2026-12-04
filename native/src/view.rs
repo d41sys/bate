@@ -15,7 +15,7 @@ use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
 use crate::controls::{self, Tip, mono};
 use crate::conversations;
 use crate::forms;
-use crate::icons::{Glyph, sign, sign_icon};
+use crate::icons::{Glyph, Shelf, sign, sign_icon, sign_shelf};
 use crate::later;
 use crate::lists;
 use crate::nav::{self, RowState};
@@ -373,15 +373,11 @@ fn add_button(
 /// The sidebar's first line: the page that says what needs the person, with how many.
 fn activity_row(app: &App, k: &Tokens) -> V {
     let needs = app.needs();
-    let mut r = side_row(
-        k,
-        "activity".to_owned(),
-        "Activity",
-        app.screen == Screen::Activity,
-    )
-    .on_press(|app: &mut App| app.activity())
-    .child(sign_icon(Glyph::Inbox, k.fg_muted))
-    .child(name_text("Activity", k));
+    let active = app.screen == Screen::Activity;
+    let mut r = side_row(k, "activity".to_owned(), "Activity", active)
+        .on_press(|app: &mut App| app.activity())
+        .child(sign_shelf(Shelf::Activity, active, k))
+        .child(name_text("Activity", k));
     if needs > 0 {
         let verb = if needs == 1 { "needs" } else { "need" };
         r = r.child(badge(&format!("{needs} {verb} you"), k.warn_soft, k.warn));
@@ -455,7 +451,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                         && app.project.as_deref() == Some(project.id.as_str());
                     side_row(k, format!("project-{}", project.id), &project.name, current)
                         .on_press(move |app: &mut App| app.open_project(&id))
-                        .child(sign_icon(Glyph::Folder, k.fg_muted))
+                        .child(sign_shelf(Shelf::Project, current, k))
                         .child(name_text(&project.name, k))
                 })
                 .child(col().gap(SPACE_0).pad_xy(0.0, 0.0).children(
@@ -531,7 +527,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 k,
                 "addons",
                 "Add-ons",
-                Glyph::Blocks,
+                Shelf::Addons,
                 Screen::Addons,
             ))
             .child(foot_row(
@@ -539,7 +535,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 k,
                 "settings",
                 "Settings",
-                Glyph::Gear,
+                Shelf::Settings,
                 Screen::Settings,
             )),
     );
@@ -746,10 +742,11 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
 }
 
 /// `.sidebar .foot` rows of pages: Add-ons and Settings.
-fn foot_row(app: &App, k: &Tokens, key: &str, name: &str, glyph: Glyph, screen: Screen) -> V {
-    side_row(k, key.to_owned(), name, app.screen == screen)
+fn foot_row(app: &App, k: &Tokens, key: &str, name: &str, shelf: Shelf, screen: Screen) -> V {
+    let active = app.screen == screen;
+    side_row(k, key.to_owned(), name, active)
         .on_press(move |app: &mut App| app.go(screen))
-        .child(sign_icon(glyph, k.fg_muted))
+        .child(sign_shelf(shelf, active, k))
         .child(name_text(name, k))
 }
 

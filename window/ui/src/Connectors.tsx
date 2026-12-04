@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { type ConnectorForm, connectorMay, connectorOf, connectorState, connectorSummary, connectorTools, each, formOf, madeBy, placed } from "./addons.ts";
+import { BrandIcon } from "./BrandIcon.tsx";
 import { Catalog } from "./Catalog.tsx";
 import { Choose } from "./ProjectDialog.tsx";
 import { RowMenu } from "./RowMenu.tsx";
@@ -48,9 +49,12 @@ export function Connectors({ bots }: { bots: Bot[] }) {
           const sum = connectorSummary(r.users.map((u) => u.item), bots.length);
           return (
             <li key={`${r.name}${address(r.users[0].item)}`}>
-              <div className="what">
-                <strong>{r.name}</strong>
-                <small><code>{address(r.users[0].item)}</code></small>
+              <div className="what branded">
+                <BrandIcon namespace="connector" id={r.name} name={r.name} />
+                <div className="what-lines">
+                  <strong>{r.name}</strong>
+                  <small><code>{address(r.users[0].item)}</code></small>
+                </div>
               </div>
               <div className="actions">
                 <RowMenu

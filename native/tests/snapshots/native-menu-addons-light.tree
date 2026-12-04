@@ -143,10 +143,13 @@ generic @0,0,900,720
         generic #connector-docs @288,118,580,80
          generic @304,126,548,34
           generic @304,126,506,34
-           heading @304,126,506,18 t="docs"
-           generic @304,144,506,16
-            generic @304,144,215.7,16
-             text @308,144,207.7,16 t="https://docs.example.net/mcp"
+           generic @304,126,24,24
+            text @306.88,130,18.25,16 t="DO"
+           generic @340,126,470,34
+            heading @340,126,470,18 t="docs"
+            generic @340,144,470,16
+             generic @340,144,215.7,16
+              text @344,144,207.7,16 t="https://docs.example.net/mcp"
           generic @822,128,30,30
            generic @822,128,30,30
             button #connector-docs-more @822,128,30,30 lb="More actions: docs" tab tip="More actions"
@@ -160,10 +163,13 @@ generic @0,0,900,720
         generic #connector-tracker @288,202,580,80
          generic @304,210,548,34
           generic @304,210,506,34
-           heading @304,210,506,18 t="tracker"
-           generic @304,228,506,16
-            generic @304,228,148.94,16
-             text @308,228,140.94,16 t="tracker-mcp --stdio"
+           generic @304,210,24,24
+            text @308.02,214,15.96,16 t="TR"
+           generic @340,210,470,34
+            heading @340,210,470,18 t="tracker"
+            generic @340,228,470,16
+             generic @340,228,148.94,16
+              text @344,228,140.94,16 t="tracker-mcp --stdio"
           generic @822,212,30,30
            generic @822,212,30,30
             button #connector-tracker-more @822,212,30,30 lb="More actions: tracker" tab tip="More actions"

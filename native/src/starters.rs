@@ -5,7 +5,7 @@
 
 use crate::app::{App, COMPOSER, LOG};
 use crate::controls::words;
-use crate::icons::{Glyph, sign_icon};
+use crate::icons::{StarterMark, sign_starter};
 use crate::state::Bot;
 use crate::times::{self, Calendar};
 use crate::tokens::*;
@@ -16,22 +16,26 @@ type V = El<App>;
 
 /// What an empty conversation offers under the box: the label, the words a press puts in the
 /// box, and the sign.
-pub const STARTERS: [(&str, &str, Glyph); 4] = [
-    ("Plan a task", "Help me plan this task: ", Glyph::ListChecks),
+pub const STARTERS: [(&str, &str, StarterMark); 4] = [
+    (
+        "Plan a task",
+        "Help me plan this task: ",
+        StarterMark::PlanTask,
+    ),
     (
         "Explain a file",
         "Explain what this file does: ",
-        Glyph::FileText,
+        StarterMark::ExplainFile,
     ),
     (
         "Review my changes",
         "Review the changes in this folder and list what could break.",
-        Glyph::Eye,
+        StarterMark::ReviewChanges,
     ),
     (
         "Write a first draft",
         "Write a first draft of ",
-        Glyph::PenLine,
+        StarterMark::WriteDraft,
     ),
 ];
 
@@ -114,7 +118,7 @@ fn prompts(k: &Tokens) -> V {
             bottom: 0.0,
             left: 0.0,
         })
-        .children(STARTERS.iter().map(|(label, said, glyph)| {
+        .children(STARTERS.iter().map(|(label, said, mark)| {
             row()
                 .key(key(label))
                 .role(Role::Button)
@@ -136,7 +140,7 @@ fn prompts(k: &Tokens) -> V {
                     // The box takes the words as typed: the caret is after them.
                     act.set_caret(COMPOSER, said.len());
                 })
-                .child(sign_icon(*glyph, k.fg_muted))
+                .child(sign_starter(*mark, k.fg_muted))
                 .child(words(*label, SIZE_TITLE, LEADING, k.fg_muted).weight(500))
         }))
 }
