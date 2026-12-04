@@ -1288,6 +1288,7 @@ fn run(app: &App, id: i64, parts: &[Part], live: bool, k: &Tokens) -> V {
         .gap(SPACE_2)
         .pad_xy(0.0, SPACE_1)
         .align(Align::Center)
+        .align_self(Align::Start)
         .cursor(Cursor::Pointer)
         .focus_ring(k.accent)
         .child(if described.running {

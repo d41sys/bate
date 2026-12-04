@@ -11,7 +11,7 @@
 
 use crate::app::App;
 use crate::palette::covered;
-use weft::{Command, Menu, MenuBar, MenuEntry, Standard, Tray};
+use weft::{Command, Menu, MenuBar, MenuEntry, Standard, Strings, Tray};
 
 /// The status item's mark: the app's icon, which the web-view window's shows too.
 const ICON: &[u8] = include_bytes!("../../window/icons/icon.png");
@@ -33,6 +33,7 @@ fn item(app: &App, title: &str, shortcut: &str) -> MenuEntry<App> {
 /// the keys when that window has a shortcut for the chord (a second window of the app), else to the
 /// first window (Quick Ask's panel has none).
 pub fn bar(app: &App) -> MenuBar<App> {
+    let strings = Strings::new();
     MenuBar::new(NAME)
         .menu(Menu::app(NAME, [item(app, "Settings…", "settings")]))
         .menu(
@@ -42,8 +43,15 @@ pub fn bar(app: &App) -> MenuBar<App> {
                 .separator()
                 .standard(Standard::CloseWindow),
         )
-        .menu(Menu::edit().separator().entry(item(app, "Find…", "find")))
-        .menu(Menu::view([item(app, "Command Palette…", "palette")]))
+        .menu(
+            Menu::edit(&strings)
+                .separator()
+                .entry(item(app, "Find…", "find")),
+        )
+        .menu(Menu::view(
+            &strings,
+            [item(app, "Command Palette…", "palette")],
+        ))
         .menu(
             Menu::new("Window")
                 .standard(Standard::Minimise)

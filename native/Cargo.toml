@@ -15,11 +15,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 libc = "0.2"
 accesskit = { version = "0.25", optional = true }
-weft = { git = "https://github.com/d41sys/weft", rev = "b28cf8126e332967084bbcee699e7ca03ab61fc7", optional = true }
-weft-gfx = { git = "https://github.com/d41sys/weft", rev = "b28cf8126e332967084bbcee699e7ca03ab61fc7", optional = true }
-weft-md = { git = "https://github.com/d41sys/weft", rev = "b28cf8126e332967084bbcee699e7ca03ab61fc7", optional = true }
-weft-platform = { git = "https://github.com/d41sys/weft", rev = "b28cf8126e332967084bbcee699e7ca03ab61fc7", optional = true }
-weft-text = { git = "https://github.com/d41sys/weft", rev = "b28cf8126e332967084bbcee699e7ca03ab61fc7", optional = true }
+weft = { git = "https://github.com/d41sys/weft", rev = "38084d9349359c5124817308b476401017c53ced", optional = true }
+weft-gfx = { git = "https://github.com/d41sys/weft", rev = "38084d9349359c5124817308b476401017c53ced", optional = true }
+weft-md = { git = "https://github.com/d41sys/weft", rev = "38084d9349359c5124817308b476401017c53ced", optional = true }
+weft-platform = { git = "https://github.com/d41sys/weft", rev = "38084d9349359c5124817308b476401017c53ced", optional = true }
+weft-text = { git = "https://github.com/d41sys/weft", rev = "38084d9349359c5124817308b476401017c53ced", optional = true }
 
 # What the window asks of macOS itself, as the web-view window's shell does (`window/Cargo.toml`):
 # a notification for a bot that needs the person, and the system's Dictation. The Dock's badge,

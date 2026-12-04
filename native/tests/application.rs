@@ -37,6 +37,7 @@ fn entries(w: &mut World, menu: &str) -> Vec<String> {
             Entry::Standard(s) => s.title(&app),
             Entry::Separator => "-".to_owned(),
             Entry::Submenu(m) => m.title.clone(),
+            Entry::Windows => "Windows".to_owned(),
         })
         .collect()
 }
@@ -236,6 +237,7 @@ fn the_status_item_opens_bate_makes_a_window_and_quits() {
             Entry::Standard(s) => s.title("Bate"),
             Entry::Separator => "-".into(),
             Entry::Submenu(m) => m.title.clone(),
+            Entry::Windows => "Windows".to_owned(),
         })
         .collect();
     assert_eq!(items, ["Open Bate", "New Window", "-", "Quit Bate"]);
