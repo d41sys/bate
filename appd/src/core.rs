@@ -5087,7 +5087,7 @@ impl Core {
             return;
         }
         match update::install(staged) {
-            Ok(()) => {
+            Ok(code) => {
                 log!("update {} installed: restarting", staged.version);
                 // shortcut: a pause for the answer to `install_update` to leave the socket;
                 // windows reconnect either way.
@@ -5095,7 +5095,7 @@ impl Core {
                 for id in self.servers.keys().cloned().collect::<Vec<_>>() {
                     self.stop_server(&id);
                 }
-                std::process::exit(update::RESTART_CODE);
+                std::process::exit(code);
             }
             Err(e) => {
                 log!("update not installed: {e}");
