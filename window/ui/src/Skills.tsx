@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { byLine, each, madeBy, onFor, placed } from "./addons.ts";
 import { Catalog } from "./Catalog.tsx";
 import { Choose } from "./ProjectDialog.tsx";
@@ -6,7 +6,7 @@ import { RowMenu } from "./RowMenu.tsx";
 import { Sheet } from "./Sheet.tsx";
 import { usePerBot } from "./usePerBot.ts";
 import { inShell, request } from "./service.ts";
-import type { Bot, InstalledSkill, SkillListed, SkillPreview } from "./types.ts";
+import type { Bot, DiscoveredSkill, InstalledSkill, SkillListed, SkillPreview } from "./types.ts";
 import { sizeText } from "./workplaces.ts";
 
 /** Where a skill is copied from: a folder, the same skill on a bot that has it, or an entry of Bate's list (`sha256`: the archive that was shown). */
@@ -19,6 +19,18 @@ export function Skills({ bots }: { bots: Bot[] }) {
   const rows = placed(lists);
   const [ask, setAsk] = useState<Ask>();
   const [error, setError] = useState("");
+  const [discovered, setDiscovered] = useState<DiscoveredSkill[]>([]);
+  useEffect(() => {
+    if (!inShell) return;
+    let gone = false;
+    request<{ skills: DiscoveredSkill[] }>("discover_skills", {}).then(
+      (d) => gone || setDiscovered(d.skills),
+      () => {},
+    );
+    return () => {
+      gone = true;
+    };
+  }, []);
   const names = (ids: string[]) => ids.map((id) => bots.find((b) => b.id === id)?.name ?? id).join(", ");
   const has = (name: string) => rows.find((r) => r.name === name)?.users.map((u) => u.bot) ?? [];
 
@@ -75,6 +87,28 @@ export function Skills({ bots }: { bots: Bot[] }) {
         ))}
       </ul>
       {!inShell && <p className="note">Skills are added in Bate's own window on the Mac.</p>}
+      {inShell && discovered.length > 0 && (
+        <>
+          <div className="head">
+            <h2>On this Mac</h2>
+          </div>
+          <ul className="rows">
+            {discovered.map((d) => (
+              <li key={d.path}>
+                <div className="what">
+                  <strong>{d.name}</strong>
+                  <small>{d.description}</small>
+                  {d.author && <small>{byLine(d.author)}</small>}
+                  <small>{d.from}</small>
+                </div>
+                <div className="actions">
+                  <button type="button" className="small" onClick={() => void look({ path: d.path }, madeBy.found)}>Install…</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {inShell && (
         <Catalog<SkillListed>
           kind="skills"

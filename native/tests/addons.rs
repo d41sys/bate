@@ -649,6 +649,37 @@ fn a_skill_is_removed_from_each_bot_ticked_and_a_failure_keeps_that_bot_ticked()
     assert!(!sheet_is_open(&mut w));
 }
 
+#[test]
+fn discovered_local_skills_appear_under_on_this_mac_and_open_the_install_sheet() {
+    let mut w = world();
+    w.service.change(|d| {
+        d.addons.discovered.push(json!({
+            "name": "local-helper",
+            "description": "Found in a local skills folder.",
+            "author": "Ada",
+            "path": "/Users/demo/.agents/skills/local-helper",
+            "from": "~/.agents/skills",
+        }));
+    });
+    press(&mut w, "addons");
+    go_addons_page(&mut w, "Skills");
+    quiet(&mut w);
+    assert!(shows(&mut w.rt, "On this Mac"));
+    assert!(shows(&mut w.rt, "local-helper"));
+    assert!(shows(&mut w.rt, "~/.agents/skills"));
+    press(&mut w, "install-discovered-local-helper");
+    let r = sent(&w, |r| r["type"] == "preview_skill");
+    assert_eq!(r["path"], "/Users/demo/.agents/skills/local-helper");
+    quiet(&mut w);
+    assert!(shows(&mut w.rt, "Install local-helper"));
+    assert!(shows(&mut w.rt, "A skill folder found on this Mac."));
+    press(&mut w, "sheet-who-b1");
+    confirm(&mut w);
+    let i = requests_of(&w.service, "install_skill").remove(0);
+    assert_eq!(i["bot"], "b1");
+    assert_eq!(i["path"], "/Users/demo/.agents/skills/local-helper");
+}
+
 // ---- Workplaces -------------------------------------------------------------------------
 
 #[test]

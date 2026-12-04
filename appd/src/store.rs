@@ -337,6 +337,19 @@ CREATE INDEX IF NOT EXISTS mail_from ON mail(from_bot);
 CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS file_copies_path ON file_copies(path);
 CREATE TABLE IF NOT EXISTS seen(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS search_items(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS search_items_conversation ON search_items(conversation, seq);
+CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(text, content='search_items', content_rowid='seq', tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS search_items_ai AFTER INSERT ON search_items BEGIN INSERT INTO search_fts(rowid, text) VALUES (new.seq, new.text); END;
+CREATE TRIGGER IF NOT EXISTS search_items_ad AFTER DELETE ON search_items BEGIN INSERT INTO search_fts(search_fts, rowid, text) VALUES('delete', old.seq, old.text); END;
+CREATE TRIGGER IF NOT EXISTS search_items_au AFTER UPDATE ON search_items BEGIN INSERT INTO search_fts(search_fts, rowid, text) VALUES('delete', old.seq, old.text); INSERT INTO search_fts(rowid, text) VALUES (new.seq, new.text); END;
+CREATE TABLE IF NOT EXISTS memory_index(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_key TEXT NOT NULL, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, text TEXT NOT NULL, modified_ms INTEGER NOT NULL, UNIQUE(owner_key, name));
+CREATE INDEX IF NOT EXISTS memory_index_bot ON memory_index(bot);
+CREATE INDEX IF NOT EXISTS memory_index_project ON memory_index(project);
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(name, text, content='memory_index', content_rowid='id', tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS memory_index_ai AFTER INSERT ON memory_index BEGIN INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
+CREATE TRIGGER IF NOT EXISTS memory_index_ad AFTER DELETE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); END;
+CREATE TRIGGER IF NOT EXISTS memory_index_au AFTER UPDATE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
 ";
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
@@ -469,6 +482,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         }
     }
     let first_seen = !has_table(&tx, "seen")?;
+    let first_search = !has_table(&tx, "search_items")?;
     tx.execute_batch(SCHEMA)?;
     // A database of version 2 made before a message kept the one its sender was working on.
     if !has_column(&tx, "mail", "parent")? {
@@ -546,8 +560,62 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    if first_search {
+        rebuild_search_index(&tx)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
+}
+
+/// Populates `search_items` (and via its trigger, `search_fts`) from existing `transcript` rows.
+/// Uses the same reply-coalescing rules as `append` so upgraded databases search identically.
+fn rebuild_search_index(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM search_items", [])?;
+    let mut read = conn.prepare(
+        "SELECT seq, conversation, at, entry FROM transcript ORDER BY conversation, seq",
+    )?;
+    let mut insert = conn.prepare(
+        "INSERT INTO search_items(seq, conversation, at, kind, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    let mut rows = read.query([])?;
+    let mut item: Option<(i64, String, u64, &'static str, String)> = None;
+    let mut flush = |item: Option<(i64, String, u64, &'static str, String)>| -> Result<()> {
+        if let Some((seq, conversation, at, kind, text)) = item
+            && matches!(kind, "user" | "reply")
+        {
+            insert.execute(params![seq, conversation, at, kind, text])?;
+        }
+        Ok(())
+    };
+    while let Some(row) = rows.next()? {
+        let (seq, row_conversation, at): (i64, String, u64) =
+            (row.get(0)?, row.get(1)?, row.get(2)?);
+        let entry: Value = parse(row.get(3)?)?;
+        let same = item
+            .as_ref()
+            .is_some_and(|(_, c, ..)| *c == row_conversation);
+        let text = |key: &str| entry[key].as_str().unwrap_or("").to_owned();
+        let next = match entry["type"].as_str() {
+            Some("prompt") => Some(("user", text("text"))),
+            Some("text") => {
+                if let Some((_, _, _, "reply", so_far)) = item.as_mut().filter(|_| same) {
+                    so_far.push_str(entry["delta"].as_str().unwrap_or(""));
+                    continue;
+                }
+                Some(("reply", text("delta")))
+            }
+            Some("thinking" | "tool_start") => Some(("other", String::new())),
+            Some("turn_end") if entry["reason"] != "done" => Some(("other", String::new())),
+            _ => None,
+        };
+        if !same {
+            flush(item.take())?;
+        }
+        if let Some((kind, text)) = next {
+            flush(item.replace((seq, row_conversation, at, kind, text)))?;
+        }
+    }
+    flush(item)
 }
 
 fn has_table(conn: &Connection, name: &str) -> Result<bool> {
@@ -709,6 +777,43 @@ pub struct Hit {
     /// `user` (a prompt) or `reply`.
     pub kind: &'static str,
     pub snippet: String,
+}
+
+/// A memory note where `search_memory` found the words.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryHit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub name: String,
+    pub modified_ms: u64,
+    pub snippet: String,
+}
+
+/// Whether `needle` can be answered directly by SQLite FTS5's `trigram` tokenizer without
+/// missing Unicode case-folded matches.
+fn can_use_trigram(needle: &str) -> bool {
+    if needle.chars().count() < 3 || needle.contains('\0') {
+        return false;
+    }
+    // FTS5 trigram folds ASCII case by default; caseless Unicode (e.g. CJK, digits, symbols)
+    // matches verbatim, while cased non-ASCII letters fall back to scanning `search_items`.
+    needle
+        .chars()
+        .all(|c| c.is_ascii() || (!c.is_uppercase() && !c.is_lowercase()))
+}
+
+fn fts_phrase(needle: &str) -> String {
+    format!("\"{}\"", needle.replace('"', "\"\""))
+}
+
+fn owner_parts(owner: Owner<'_>) -> (String, Option<&str>, Option<&str>) {
+    match owner {
+        Owner::Bot(id) => (format!("bot:{id}"), Some(id), None),
+        Owner::Project(id) => (format!("project:{id}"), None, Some(id)),
+    }
 }
 
 /// Up to 40 characters either side of the first `needle` (lower case) in `text`, if there is one.
@@ -1558,13 +1663,58 @@ impl Store {
             "INSERT INTO transcript(conversation, at, entry) VALUES (?1, ?2, ?3)",
             params![conversation, at, json(entry)],
         )?;
-        Ok(self.0.last_insert_rowid())
+        let seq = self.0.last_insert_rowid();
+        match entry["type"].as_str() {
+            Some("prompt") => {
+                let text = entry["text"].as_str().unwrap_or("");
+                self.0.execute(
+                    "INSERT INTO search_items(seq, conversation, at, kind, text) VALUES (?1, ?2, ?3, 'user', ?4)",
+                    params![seq, conversation, at, text],
+                )?;
+            }
+            Some("text") => {
+                let delta = entry["delta"].as_str().unwrap_or("");
+                let prev_type: Option<String> = self
+                    .0
+                    .prepare_cached(
+                        "SELECT json_extract(entry, '$.type') FROM transcript \
+                         WHERE conversation = ?1 AND seq < ?2 \
+                           AND (json_extract(entry, '$.type') IN ('prompt', 'text', 'thinking', 'tool_start') \
+                                OR (json_extract(entry, '$.type') = 'turn_end' AND json_extract(entry, '$.reason') != 'done')) \
+                         ORDER BY seq DESC LIMIT 1",
+                    )?
+                    .query_row(params![conversation, seq], |r| r.get(0))
+                    .optional()?;
+                let open_reply: Option<i64> = if prev_type.as_deref() == Some("text") {
+                    self.0
+                        .prepare_cached(
+                            "SELECT seq FROM search_items WHERE conversation = ?1 AND kind = 'reply' ORDER BY seq DESC LIMIT 1",
+                        )?
+                        .query_row([conversation], |r| r.get(0))
+                        .optional()?
+                } else {
+                    None
+                };
+                if let Some(reply_seq) = open_reply {
+                    self.0.execute(
+                        "UPDATE search_items SET text = text || ?1 WHERE seq = ?2",
+                        params![delta, reply_seq],
+                    )?;
+                } else {
+                    self.0.execute(
+                        "INSERT INTO search_items(seq, conversation, at, kind, text) VALUES (?1, ?2, ?3, 'reply', ?4)",
+                        params![seq, conversation, at, delta],
+                    )?;
+                }
+            }
+            _ => {}
+        }
+        Ok(seq)
     }
 
     /// The newest `limit` prompts and replies holding `needle` (any case), of one conversation,
     /// of the conversations of `bot`, or of all. A reply is searched whole, as the chat shows
     /// it: a run of text pieces, found at the `seq` of its first.
-    // shortcut: reads every transcript entry per search; add an index (FTS5) when that gets slow.
     pub fn search(
         &self,
         bot: Option<&str>,
@@ -1572,79 +1722,227 @@ impl Store {
         needle: &str,
         limit: usize,
     ) -> Result<Vec<Hit>> {
-        let mut stmt = self.0.prepare_cached(
-            "SELECT t.seq, t.conversation, c.bot, t.at, t.entry FROM transcript t \
-             JOIN conversations c ON c.id = t.conversation \
-             WHERE (?1 IS NULL OR c.bot = ?1) AND (?2 IS NULL OR t.conversation = ?2) \
-             ORDER BY t.conversation, t.seq",
-        )?;
-        let mut rows = stmt.query(params![bot, conversation])?;
-        let needle = needle.to_lowercase();
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let needle_lower = needle.to_lowercase();
         let mut hits = Vec::new();
-        // The item being read, as `chat.ts` makes them: where it begins, and its words.
-        let mut item: Option<(Hit, String)> = None;
-        let done = |item: Option<(Hit, String)>, hits: &mut Vec<Hit>| {
-            if let Some((mut hit, text)) = item
-                && let Some(snippet) = snippet(&text, &needle)
-            {
-                hit.snippet = snippet;
-                hits.push(hit);
-            }
-        };
-        while let Some(row) = rows.next()? {
-            let (seq, row_conversation): (i64, String) = (row.get(0)?, row.get(1)?);
-            let entry: Value = parse(row.get(4)?)?;
-            let same = item
-                .as_ref()
-                .is_some_and(|(h, _)| h.conversation == row_conversation);
-            let text = |key: &str| entry[key].as_str().unwrap_or("").to_owned();
-            let next = match entry["type"].as_str() {
-                Some("prompt") => Some(("user", text("text"))),
-                Some("text") => {
-                    if let Some((Hit { kind: "reply", .. }, so_far)) =
-                        item.as_mut().filter(|_| same)
-                    {
-                        so_far.push_str(entry["delta"].as_str().unwrap_or(""));
-                        continue;
-                    }
-                    Some(("reply", text("delta")))
-                }
-                // Items the chat shows that are not searched; they end a reply.
-                Some("thinking" | "tool_start") => Some(("other", String::new())),
-                Some("turn_end") if entry["reason"] != "done" => Some(("other", String::new())),
-                _ => None,
+        let make_hit = |seq: i64,
+                        conv: String,
+                        bot_id: String,
+                        at_ms: u64,
+                        kind: String,
+                        text: String|
+         -> Option<Hit> {
+            let kind = match kind.as_str() {
+                "user" => "user",
+                "reply" => "reply",
+                _ => return None,
             };
-            if !same {
-                done(item.take(), &mut hits);
+            let shown = snippet(&text, &needle_lower)?;
+            Some(Hit {
+                bot: bot_id,
+                conversation: conv,
+                seq,
+                at_ms,
+                kind,
+                snippet: shown,
+            })
+        };
+        if can_use_trigram(needle) {
+            let query = fts_phrase(needle);
+            let mut stmt = self.0.prepare_cached(
+                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
+                 FROM search_fts f \
+                 JOIN search_items s ON s.seq = f.rowid \
+                 JOIN conversations c ON c.id = s.conversation \
+                 WHERE search_fts MATCH ?1 \
+                   AND (?2 IS NULL OR c.bot = ?2) \
+                   AND (?3 IS NULL OR s.conversation = ?3) \
+                 ORDER BY s.seq DESC \
+                 LIMIT ?4",
+            )?;
+            let mut rows = stmt.query(params![query, bot, conversation, limit as i64])?;
+            while let Some(row) = rows.next()? {
+                if let Some(hit) = make_hit(
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ) {
+                    hits.push(hit);
+                }
             }
-            if let Some((kind, text)) = next {
-                let hit = Hit {
-                    bot: row.get(2)?,
-                    conversation: row_conversation,
-                    seq,
-                    at_ms: row.get(3)?,
-                    kind,
-                    snippet: String::new(),
-                };
-                done(item.replace((hit, text)), &mut hits);
+        } else {
+            let mut stmt = self.0.prepare_cached(
+                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
+                 FROM search_items s \
+                 JOIN conversations c ON c.id = s.conversation \
+                 WHERE (?1 IS NULL OR c.bot = ?1) AND (?2 IS NULL OR s.conversation = ?2) \
+                 ORDER BY s.seq DESC",
+            )?;
+            let mut rows = stmt.query(params![bot, conversation])?;
+            while let Some(row) = rows.next()? {
+                if let Some(hit) = make_hit(
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ) {
+                    hits.push(hit);
+                    if hits.len() >= limit {
+                        break;
+                    }
+                }
             }
         }
-        done(item, &mut hits);
-        hits.sort_by_key(|h| std::cmp::Reverse(h.seq));
-        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    /// Indexes or updates one memory note in `memory_index` (and `memory_fts`).
+    pub fn upsert_memory(
+        &self,
+        owner: Owner<'_>,
+        name: &str,
+        text: &str,
+        modified_ms: u64,
+    ) -> Result<()> {
+        let (owner_key, bot, project) = owner_parts(owner);
+        self.0.execute(
+            "INSERT INTO memory_index(owner_key, bot, project, name, text, modified_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT(owner_key, name) DO UPDATE SET text = excluded.text, modified_ms = excluded.modified_ms",
+            params![owner_key, bot, project, name, text, modified_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Removes one memory note from `memory_index` (and `memory_fts`).
+    pub fn delete_memory_entry(&self, owner: Owner<'_>, name: &str) -> Result<()> {
+        let (owner_key, ..) = owner_parts(owner);
+        self.0.execute(
+            "DELETE FROM memory_index WHERE owner_key = ?1 AND name = ?2",
+            params![owner_key, name],
+        )?;
+        Ok(())
+    }
+
+    /// Indexed `(name, modified_ms)` pairs for one bot or project, for incremental sync.
+    pub fn indexed_memory(&self, owner: Owner<'_>) -> Result<Vec<(String, u64)>> {
+        let (owner_key, ..) = owner_parts(owner);
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT name, modified_ms FROM memory_index WHERE owner_key = ?1")?;
+        let rows = stmt.query_map([owner_key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// Searches indexed memory notes across bots and projects, newest modified first.
+    pub fn search_memory(
+        &self,
+        bot: Option<&str>,
+        project: Option<&str>,
+        needle: &str,
+        limit: usize,
+    ) -> Result<Vec<MemoryHit>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let needle_lower = needle.to_lowercase();
+        let mut hits = Vec::new();
+        let make_hit = |bot_id: Option<String>,
+                        project_id: Option<String>,
+                        name: String,
+                        text: String,
+                        modified_ms: u64|
+         -> Option<MemoryHit> {
+            let shown = snippet(&text, &needle_lower).or_else(|| snippet(&name, &needle_lower))?;
+            Some(MemoryHit {
+                bot: bot_id,
+                project: project_id,
+                name,
+                modified_ms,
+                snippet: shown,
+            })
+        };
+        if can_use_trigram(needle) {
+            let query = fts_phrase(needle);
+            let mut stmt = self.0.prepare_cached(
+                "SELECT m.bot, m.project, m.name, m.text, m.modified_ms \
+                 FROM memory_fts f \
+                 JOIN memory_index m ON m.id = f.rowid \
+                 WHERE memory_fts MATCH ?1 \
+                   AND (?2 IS NULL OR m.bot = ?2) \
+                   AND (?3 IS NULL OR m.project = ?3) \
+                 ORDER BY m.modified_ms DESC, m.id DESC \
+                 LIMIT ?4",
+            )?;
+            let mut rows = stmt.query(params![query, bot, project, limit as i64])?;
+            while let Some(row) = rows.next()? {
+                if let Some(hit) = make_hit(
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ) {
+                    hits.push(hit);
+                }
+            }
+        } else {
+            let mut stmt = self.0.prepare_cached(
+                "SELECT bot, project, name, text, modified_ms \
+                 FROM memory_index \
+                 WHERE (?1 IS NULL OR bot = ?1) AND (?2 IS NULL OR project = ?2) \
+                 ORDER BY modified_ms DESC, id DESC",
+            )?;
+            let mut rows = stmt.query(params![bot, project])?;
+            while let Some(row) = rows.next()? {
+                if let Some(hit) = make_hit(
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ) {
+                    hits.push(hit);
+                    if hits.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
         Ok(hits)
     }
 
     /// Removes the prompt entry with `nonce` and everything after it. Does nothing if there is none.
     /// The ledger keeps the removed prompts: a late retry of one must not undo the rewind.
     pub fn rewind_transcript(&self, conversation: &str, nonce: &str) -> Result<()> {
-        self.0
-            .execute(
-                "DELETE FROM transcript WHERE conversation = ?1 AND seq >= (SELECT min(seq) FROM transcript
-                 WHERE conversation = ?1 AND json_extract(entry, '$.type') = 'prompt' AND json_extract(entry, '$.nonce') = ?2)",
+        let cut: Option<i64> = self
+            .0
+            .query_row(
+                "SELECT min(seq) FROM transcript \
+                 WHERE conversation = ?1 AND json_extract(entry, '$.type') = 'prompt' AND json_extract(entry, '$.nonce') = ?2",
                 [conversation, nonce],
+                |r| r.get(0),
             )
-            .map(drop)
+            .optional()?
+            .flatten();
+        if let Some(cut) = cut {
+            self.0.execute(
+                "DELETE FROM transcript WHERE conversation = ?1 AND seq >= ?2",
+                params![conversation, cut],
+            )?;
+            self.0.execute(
+                "DELETE FROM search_items WHERE conversation = ?1 AND seq >= ?2",
+                params![conversation, cut],
+            )?;
+        }
+        Ok(())
     }
 
     /// The last `limit` entries of a conversation before `before`, oldest first, and whether
@@ -3126,16 +3424,27 @@ mod tests {
             .put_project(&project("p1", &["a", "b"], Some("a")))
             .unwrap();
         store.put_room("p1", "a", "", "hello", 1).unwrap();
+        store
+            .upsert_memory(Owner::Bot("a"), "notes.md", "bot a memory", 1)
+            .unwrap();
+        store
+            .upsert_memory(Owner::Bot("b"), "notes.md", "bot b memory", 1)
+            .unwrap();
+        store
+            .upsert_memory(Owner::Project("p1"), "shared.md", "project memory", 1)
+            .unwrap();
 
         store.delete_bot("a").unwrap();
         for &table in BOT_TABLES {
             assert_eq!(count(&store, table, "bot", "a"), 0, "{table}");
         }
         assert_eq!(count(&store, "conversations", "bot", "a"), 0);
+        assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
+        assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
         // Made after version 1, so not among the tables a version 1 database moves.
         for table in CONVERSATION_TABLES
             .into_iter()
-            .chain(["conversation_grants"])
+            .chain(["conversation_grants", "search_items"])
         {
             assert_eq!(
                 count(&store, table, "conversation", &conversation["a"]),
@@ -3163,7 +3472,23 @@ mod tests {
         store.delete_project("p1").unwrap();
         assert_eq!(count(&store, "projects", "id", "p1"), 0);
         assert_eq!(count(&store, "room", "project", "p1"), 0);
+        assert_eq!(count(&store, "memory_index", "project", "p1"), 0);
         assert_eq!(count(&store, "bots", "project", "p1"), 0);
+        // FTS5 shadow indexes stay consistent across CASCADE deletes.
+        store
+            .0
+            .execute(
+                "INSERT INTO search_fts(search_fts) VALUES('integrity-check')",
+                [],
+            )
+            .unwrap();
+        store
+            .0
+            .execute(
+                "INSERT INTO memory_fts(memory_fts) VALUES('integrity-check')",
+                [],
+            )
+            .unwrap();
         assert_eq!(store.bot("b").unwrap().unwrap().id, "b");
         assert_eq!(store.project_of("b").unwrap(), None);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3380,13 +3705,159 @@ mod tests {
             .unwrap()
             .collect::<Result<_>>()
             .unwrap();
-        // Three are handled by name where a bot is deleted; `file_copies` holds a project's rows
-        // too (its `bot` may be empty) and came after the last rebuild of the tables.
-        let apart = ["bots", "mail", "conversations", "file_copies"];
+        // Three are handled by name where a bot is deleted; `file_copies` and `memory_index` hold
+        // a project's rows too (their `bot` may be NULL) and came after the last rebuild of the tables.
+        let apart = [
+            "bots",
+            "mail",
+            "conversations",
+            "file_copies",
+            "memory_index",
+        ];
         with_bot.retain(|t| !apart.contains(&t.as_str()));
         let mut listed: Vec<String> = BOT_TABLES.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(with_bot, listed);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fts5_indexes_transcript_backfill_rewind_cjk_and_memory() {
+        let dir = std::env::temp_dir().join(format!("appd-store-fts5-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        let store = Store::open(&db_path).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        let conv = store.current_conversation("a").unwrap();
+        let p1 = store
+            .append(
+                &conv,
+                10,
+                &serde_json::json!({"type": "prompt", "nonce": "n1", "text": "Check the 日本語ログ and café"}),
+            )
+            .unwrap();
+        let r1 = store
+            .append(
+                &conv,
+                11,
+                &serde_json::json!({"type": "text", "delta": "hel"}),
+            )
+            .unwrap();
+        store
+            .append(
+                &conv,
+                12,
+                &serde_json::json!({"type": "text", "delta": "lo world"}),
+            )
+            .unwrap();
+        store
+            .append(
+                &conv,
+                13,
+                &serde_json::json!({"type": "tool_start", "call": "c1"}),
+            )
+            .unwrap();
+        let r2 = store
+            .append(
+                &conv,
+                14,
+                &serde_json::json!({"type": "text", "delta": "after tool call"}),
+            )
+            .unwrap();
+        store
+            .append(
+                &conv,
+                15,
+                &serde_json::json!({"type": "prompt", "nonce": "n2", "text": "rewindable prompt"}),
+            )
+            .unwrap();
+
+        // Coalesced reply, CJK, short query (<3 chars), and cased non-ASCII all work.
+        let hits = store.search(None, None, "HELLO", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].seq, hits[0].kind), (r1, "reply"));
+        assert_eq!(store.search(None, None, "日本語", 10).unwrap()[0].seq, p1);
+        assert_eq!(store.search(None, None, "CAFÉ", 10).unwrap()[0].seq, p1);
+        assert_eq!(store.search(None, None, "he", 10).unwrap()[0].seq, r1);
+        assert_eq!(
+            store.search(None, None, "after tool", 10).unwrap()[0].seq,
+            r2
+        );
+        assert_eq!(store.search(None, None, "rewindable", 10).unwrap().len(), 1);
+
+        // Rewind drops transcript + FTS5 rows cleanly.
+        store.rewind_transcript(&conv, "n2").unwrap();
+        assert!(
+            store
+                .search(None, None, "rewindable", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Simulate an existing DB from before FTS5 by dropping search_items/search_fts and reopening.
+        drop(store);
+        let raw = Connection::open(&db_path).unwrap();
+        raw.execute_batch("DROP TABLE search_fts; DROP TABLE search_items;")
+            .unwrap();
+        drop(raw);
+
+        let reopened = Store::open(&db_path).unwrap();
+        let hits = reopened.search(None, None, "hello world", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].seq, r1);
+        assert_eq!(
+            reopened.search(None, None, "日本語", 10).unwrap()[0].seq,
+            p1
+        );
+
+        // Memory FTS5 upsert, search, update, delete, and integrity check.
+        reopened
+            .upsert_memory(Owner::Bot("a"), "plan.md", "Ship FTS5 search quickly", 100)
+            .unwrap();
+        let mem_hits = reopened.search_memory(Some("a"), None, "FTS5", 10).unwrap();
+        assert_eq!(mem_hits.len(), 1);
+        assert_eq!(mem_hits[0].name, "plan.md");
+        reopened
+            .upsert_memory(Owner::Bot("a"), "plan.md", "Updated memory note", 200)
+            .unwrap();
+        assert!(
+            reopened
+                .search_memory(Some("a"), None, "FTS5", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            reopened
+                .search_memory(Some("a"), None, "updated", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        reopened
+            .delete_memory_entry(Owner::Bot("a"), "plan.md")
+            .unwrap();
+        assert!(
+            reopened
+                .search_memory(Some("a"), None, "updated", 10)
+                .unwrap()
+                .is_empty()
+        );
+        reopened
+            .0
+            .execute(
+                "INSERT INTO search_fts(search_fts) VALUES('integrity-check')",
+                [],
+            )
+            .unwrap();
+        reopened
+            .0
+            .execute(
+                "INSERT INTO memory_fts(memory_fts) VALUES('integrity-check')",
+                [],
+            )
+            .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

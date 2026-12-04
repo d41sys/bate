@@ -204,6 +204,9 @@ export type ConnectorListed = {
 /** An entry of the list of skills (`list_catalog` with `kind: "skills"`). */
 export type SkillListed = { name: string; description: string; author?: string; size: number; sha256: string };
 
+/** A local `SKILL.md` folder found on this Mac (`discover_skills`). */
+export type DiscoveredSkill = Skill & { path: string; from: string };
+
 /** What `preview_bot_file` says a bot file holds. `sha256` is given back to `import_bot`. */
 export type BotFilePreview = {
   name: string;

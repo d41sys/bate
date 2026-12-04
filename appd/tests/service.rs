@@ -13433,8 +13433,10 @@ fn dump(db: &rusqlite::Connection) -> Vec<String> {
         .collect();
     let mut rows = Vec::new();
     for table in tables {
+        // FTS5 `*_config` shadow tables are `WITHOUT ROWID`; fall back to scanning without rowid.
         let mut stmt = db
             .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+            .or_else(|_| db.prepare(&format!("SELECT * FROM {table}")))
             .unwrap();
         let columns = stmt.column_count();
         let mut found = stmt.query([]).unwrap();
@@ -18353,6 +18355,7 @@ const ANSWERS_LATER: &[&str] = &[
     "run_routine",
     "install_workplace",
     "list_catalog",
+    "discover_skills",
     "preview_skill_catalog",
     "install_skill_catalog",
     "preview_catalog",
@@ -19414,4 +19417,119 @@ fn a_limit_or_an_agent_is_not_changed_while_the_workers_acceptance_command_runs(
     fs::write(d.work.join("gate"), "").unwrap();
     assert!(d.waits_for_reply(0).contains("passed"));
     w.ok("set_disk_access", json!({"bot": d.bo, "wholeDisk": true}));
+}
+
+#[test]
+fn search_memory_finds_bot_and_project_notes_and_stays_in_sync_on_update_delete_and_disk_writes() {
+    let home = home("search-memory");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let folder = std::env::temp_dir().join(format!("appd-{}-search-mem-proj", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(folder.join(".bate/memory")).unwrap();
+    let project = w.ok(
+        "set_project",
+        json!({"project": {"name": "Field", "folder": folder, "bots": [bot]}}),
+    )["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Window write to bot memory and direct disk write to project memory (as a bot's tool does).
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "plan.md", "text": "Keep the quarterly roadmap concise."}),
+    );
+    fs::write(
+        folder.join(".bate/memory/shared.md"),
+        "Quarterly milestones live in this shared note.",
+    )
+    .unwrap();
+
+    let all = w.ok("search_memory", json!({"text": "quarterly"}))["hits"].clone();
+    assert_eq!(all.as_array().unwrap().len(), 2, "{all}");
+    let only_bot = w.ok("search_memory", json!({"bot": bot, "text": "quarterly"}))["hits"].clone();
+    assert_eq!(only_bot.as_array().unwrap().len(), 1, "{only_bot}");
+    assert_eq!(only_bot[0]["name"], "plan.md");
+    assert_eq!(only_bot[0]["bot"], bot);
+
+    let only_project = w.ok(
+        "search_memory",
+        json!({"projectId": project, "text": "milestones"}),
+    )["hits"]
+        .clone();
+    assert_eq!(only_project.as_array().unwrap().len(), 1, "{only_project}");
+    assert_eq!(only_project[0]["name"], "shared.md");
+    assert_eq!(only_project[0]["project"], project);
+
+    // Updating and deleting removes stale FTS5 hits.
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "plan.md", "text": "Annual targets only."}),
+    );
+    assert!(
+        w.ok("search_memory", json!({"bot": bot, "text": "quarterly"}))["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        w.ok("search_memory", json!({"bot": bot, "text": "annual"}))["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    w.ok("delete_memory", json!({"bot": bot, "name": "plan.md"}));
+    assert!(
+        w.ok("search_memory", json!({"bot": bot, "text": "annual"}))["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "search_memory",
+            json!({"bot": bot, "projectId": project, "text": "quarterly"}),
+        ),
+        "bad_request"
+    );
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn discover_skills_lists_local_skills_for_preview_and_install() {
+    let home = home("discover-skills");
+    let local_root = home.join("local-skills");
+    let skill_dir = local_root.join("local-demo");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::create_dir_all(local_root.join("not-a-skill")).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: local-demo\ndescription: Helps verify local discovery.\nauthor: Ada\n---\nSteps.\n",
+    )
+    .unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_DISCOVER_SKILLS_DIRS", &local_root);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    let found = w.ok("discover_skills", json!({}))["skills"].clone();
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found[0]["name"], "local-demo");
+    assert_eq!(found[0]["author"], "Ada");
+    let path = found[0]["path"].as_str().unwrap().to_owned();
+
+    let preview = w.ok("preview_skill", json!({"path": path}))["skill"].clone();
+    assert_eq!(preview["name"], "local-demo");
+    w.ok("install_skill", json!({"bot": bot, "path": path}));
+
+    let installed = w.ok("list_skills", json!({"bot": bot}))["skills"].clone();
+    assert_eq!(installed.as_array().unwrap().len(), 1, "{installed}");
+    assert_eq!(installed[0]["name"], "local-demo");
+    assert_eq!(installed[0]["enabled"], true);
 }

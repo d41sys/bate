@@ -194,6 +194,7 @@ pub fn bot_names(app: &App, ids: &[String]) -> String {
 pub mod made_by {
     pub const CATALOG: &str = "Bate's catalog, a list in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash.";
     pub const FOLDER: &str = "A folder you chose on this Mac. Bate cannot tell who made it.";
+    pub const FOUND: &str = "A skill folder found on this Mac. Bate cannot tell who made it.";
     pub const TYPED: &str = "You, here. Bate cannot tell who runs the server or the program.";
     pub const CONNECTOR_LIST: &str = "Bate's list of connectors, a file in Bate's own repository on GitHub (d41sys/bate). An entry is a pointer, not a recommendation: Bate has not checked the server or the program it names.";
     pub const SKILL_LIST: &str = "Bate's list of skills, a file in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash, but is not a recommendation: Bate has not checked what the skill says.";

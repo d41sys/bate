@@ -5,6 +5,7 @@ use crate::addons::{self, Flow, by_line, made_by, size_text, summary_text};
 use crate::app::App;
 use crate::catalog::{self, Action};
 use crate::forms::{self, Kind};
+use crate::resource::Resource;
 use crate::sheet::{self, Content, Item, Step, Who};
 use crate::tokens::*;
 use serde_json::{Value, json};
@@ -14,6 +15,8 @@ type V = El<App>;
 
 /// Where the outcome of what a row does is kept.
 const ACT: &str = "addons:skills:act";
+/// Where `discover_skills` results are watched.
+const DISCOVER: &str = "addons:skills:discover";
 /// What the panel that picks a folder with a skill in it is asked for (`App::file_chosen`).
 pub const FOLDER_PANEL: &str = "skills-folder";
 
@@ -106,10 +109,42 @@ pub enum Ask {
     },
 }
 
+/// A local skill folder found on this Mac (`discover_skills`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Discovered {
+    pub name: String,
+    pub description: String,
+    pub author: Option<String>,
+    pub path: String,
+    pub from: String,
+}
+
+impl Discovered {
+    fn from_value(v: &Value) -> Option<Discovered> {
+        Some(Discovered {
+            name: v["name"].as_str()?.to_owned(),
+            description: v["description"].as_str().unwrap_or_default().to_owned(),
+            author: v["author"].as_str().map(str::to_owned),
+            path: v["path"].as_str()?.to_owned(),
+            from: v["from"].as_str().unwrap_or_default().to_owned(),
+        })
+    }
+}
+
 /// The page is shown: what it needs is asked for (`State::watch`, keys start `addons:list:`).
 pub fn enter(app: &mut App) -> Vec<String> {
     addons::watch_lists(app, "skills", "list_skills", &["skills_changed"]);
-    Vec::new()
+    app.state
+        .watch(Resource::new(DISCOVER, "discover_skills", json!({}), &[]))
+}
+
+fn discovered(app: &App) -> Vec<Discovered> {
+    app.state
+        .pages
+        .get(DISCOVER)
+        .and_then(|v| v["skills"].as_array())
+        .map(|items| items.iter().filter_map(Discovered::from_value).collect())
+        .unwrap_or_default()
 }
 
 fn lists(app: &App) -> (Vec<(String, Vec<Skill>)>, addons::Lists) {
@@ -456,6 +491,38 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         ));
     }
     flow.push(SPACE_2, SPACE_2, addons::rows(tiles));
+    let found = discovered(app);
+    if !found.is_empty() {
+        addons::head(&mut flow, k, "On this Mac", Vec::new());
+        let mut local_tiles = Vec::new();
+        for d in found {
+            let mut lines = vec![addons::small(k, &d.description)];
+            if let Some(author) = &d.author {
+                lines.push(addons::small(k, &by_line(author)));
+            }
+            if !d.from.is_empty() {
+                lines.push(addons::small(k, &d.from));
+            }
+            let path = d.path.clone();
+            let key = format!("discovered-skill-{}", d.name);
+            let btn = forms::action(
+                k,
+                format!("install-discovered-{}", d.name),
+                "Install…",
+                Kind::Fill,
+                true,
+                true,
+            )
+            .on_press(move |app: &mut App| look(app, Source::Path(path.clone()), made_by::FOUND));
+            local_tiles.push(addons::tile(
+                k,
+                key,
+                addons::tile_line(addons::what(k, &d.name, lines), vec![btn]),
+                Vec::new(),
+            ));
+        }
+        flow.push(SPACE_2, SPACE_2, addons::rows(local_tiles));
+    }
     catalog::add(
         &mut flow,
         app,

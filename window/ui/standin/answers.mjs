@@ -328,6 +328,8 @@ export const answers = (now) => {
     block_tool: {},
     confirm_read_tools: {},
     list_skills: ({ bot: id }) => ({ skills: skills[id] ?? [] }),
+    discover_skills: { skills: [] },
+    search_memory: { hits: [] },
     set_skill_enabled: {},
     preview_skill: { skill: { name: "log-reading", description: "Read a log and say what failed first." }, entries: 3, bytes: 2400 },
     preview_skill_catalog: { skill: { name: "log-reading", description: "Read a log and say what failed first.", author: "Example Lab" }, entries: 3, bytes: 2400, entry: { sha256: "1".repeat(8), author: "Example Lab" } },

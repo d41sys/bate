@@ -18,6 +18,8 @@ pub struct Addons {
     pub connectors: BTreeMap<String, Vec<Value>>,
     /// Each bot's skills, as `list_skills` says them.
     pub skills: BTreeMap<String, Vec<Value>>,
+    /// Local skill folders found on this Mac (`discover_skills`).
+    pub discovered: Vec<Value>,
     /// The installed workplaces; who has each on is read from the projects.
     pub workplaces: Vec<Value>,
     /// The catalog's lists by kind: `connectors`, `skills`, `workplaces`.
@@ -301,6 +303,7 @@ pub fn answer(
             json!({})
         }
         "list_skills" => json!({"skills": a.skills.get(&bot).cloned().unwrap_or_default()}),
+        "discover_skills" => json!({"skills": a.discovered.clone()}),
         "set_skill_enabled" => {
             match named(a.skills.entry(bot.clone()).or_default(), &name) {
                 Some(s) => s["enabled"] = request["enabled"].clone(),
