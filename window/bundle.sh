@@ -59,6 +59,10 @@ sign_options="--options runtime"
 (cd window/ui && { [ -d node_modules ] || npm ci; } && npm run build)
 cargo build --release --locked -p appd -p agentcore -p "$window"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# Distinct monotonic CFBundleVersion per build (two 32-bit integers: commit count + Unix seconds),
+# so LaunchServices and backgroundtaskmanagementd can tell a replaced app from the build before (#167).
+commits=$(git rev-list --count HEAD 2>/dev/null || echo 0)
+build=${BATE_BUILD_VERSION:-"${commits}.$(date -u +%s)"}
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Library/LaunchAgents"
@@ -67,7 +71,7 @@ cp "$target/release/$program" "$app/Contents/MacOS/bate"
 for helper in appd agentcore; do
     cp "$target/release/$helper" "$app/Contents/MacOS/$helper"
 done
-sed "s/__VERSION__/$version/g" window/bundle/Info.plist > "$app/Contents/Info.plist"
+sed -e "s/__VERSION__/$version/g" -e "s/__BUILD__/$build/g" window/bundle/Info.plist > "$app/Contents/Info.plist"
 cp window/bundle/com.oursnever.bate.appd.plist "$app/Contents/Library/LaunchAgents/"
 # The page's icon is 64 px: the smallest size an app icon may have is made from it.
 iconset=$(mktemp -d)/Bate.iconset

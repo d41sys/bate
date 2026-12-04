@@ -89,6 +89,9 @@ pub fn start(app: &Path) -> io::Result<String> {
             Status::NotRegistered | Status::NotFound => {}
         }
     }
+    // Refresh LaunchServices's view of the replaced bundle (and its per-build CFBundleVersion)
+    // before re-registering the login item (#167).
+    refresh_launch_services(app);
     for _ in 0..TRIES {
         let _ = unregister();
         pause(PAUSE);
@@ -165,6 +168,22 @@ fn pause(time: Duration) {
         return;
     }
     std::thread::sleep(time);
+}
+
+const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+fn refresh_launch_services(app: &Path) {
+    #[cfg(debug_assertions)]
+    if fake().is_some() {
+        return;
+    }
+    let _ = Command::new(LSREGISTER)
+        .arg("-f")
+        .arg(app)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// The build of `app`: the SHA-256 of its service program.
@@ -296,6 +315,13 @@ mod tests {
         // `appd update` starts a program that must outlive the service's exit (see `update.rs`).
         assert!(file.contains("<key>AbandonProcessGroup</key><true/>"));
         assert_eq!(plist(), format!("{}.plist", launch::BASE_LABEL));
+    }
+
+    #[test]
+    fn the_bundles_info_plist_separates_the_short_version_from_the_per_build_version() {
+        let info = include_str!("../../window/bundle/Info.plist");
+        assert!(info.contains("<key>CFBundleShortVersionString</key><string>__VERSION__</string>"));
+        assert!(info.contains("<key>CFBundleVersion</key><string>__BUILD__</string>"));
     }
 
     #[test]
