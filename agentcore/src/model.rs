@@ -38,6 +38,20 @@ const NAMESPACE: &str = "bate";
 pub enum Api {
     Chat,
     Responses,
+    Anthropic,
+}
+
+/// Infer API style from a server URL when no explicit `api` tag was provided.
+pub fn detect_api(url: &str) -> Api {
+    let lower = url.trim_end_matches('/').to_ascii_lowercase();
+    if lower.contains("://api.anthropic.com")
+        || lower.ends_with("/anthropic")
+        || lower.ends_with("/anthropic/v1")
+    {
+        Api::Anthropic
+    } else {
+        Api::Chat
+    }
 }
 
 /// Why a model call failed.
@@ -150,6 +164,131 @@ fn responses_done(line: &str) -> bool {
             "response.completed" | "response.failed" | "response.incomplete" | "error"
         )
     })
+}
+
+/// Whether a line of an Anthropic Messages stream ends the reply.
+fn anthropic_done(line: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Kind<'a> {
+        #[serde(borrow, rename = "type")]
+        kind: std::borrow::Cow<'a, str>,
+    }
+    let kind = data(line).and_then(|d| serde_json::from_str::<Kind>(d).ok());
+    kind.is_some_and(|k| matches!(&*k.kind, "message_stop" | "error"))
+}
+
+/// Convert chat-shaped messages into Anthropic Messages format (strictly alternating user/assistant,
+/// consecutive tool outputs grouped into a single user message with `tool_result` blocks).
+fn anthropic_messages<'a>(messages: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let push_blocks = |out: &mut Vec<Value>, role: &str, mut blocks: Vec<Value>| {
+        if blocks.is_empty() {
+            return;
+        }
+        if let Some(last) = out.last_mut()
+            && last["role"].as_str() == Some(role)
+            && let Some(arr) = last["content"].as_array_mut()
+        {
+            arr.append(&mut blocks);
+            return;
+        }
+        out.push(json!({"role": role, "content": blocks}));
+    };
+
+    for m in messages {
+        let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+        match m["role"].as_str().unwrap_or("") {
+            "tool" => {
+                let block = json!({
+                    "type": "tool_result",
+                    "tool_use_id": m["tool_call_id"].as_str().unwrap_or(""),
+                    "content": text(&m["content"]),
+                });
+                push_blocks(&mut out, "user", vec![block]);
+            }
+            "assistant" => {
+                let mut blocks = Vec::new();
+                if let Some(t) = m["content"].as_str().filter(|t| !t.is_empty()) {
+                    blocks.push(json!({"type": "text", "text": t}));
+                }
+                for c in m["tool_calls"].as_array().into_iter().flatten() {
+                    let raw_args = c["function"]["arguments"].as_str().unwrap_or("{}");
+                    let parsed = serde_json::from_str::<Value>(raw_args)
+                        .ok()
+                        .filter(Value::is_object)
+                        .unwrap_or_else(|| json!({}));
+                    blocks.push(json!({
+                        "type": "tool_use",
+                        "id": c["id"].as_str().unwrap_or(""),
+                        "name": c["function"]["name"].as_str().unwrap_or(""),
+                        "input": parsed,
+                    }));
+                }
+                push_blocks(&mut out, "assistant", blocks);
+            }
+            // Mid-turn system nudges (steer / doom-loop / check) become user text blocks.
+            _ => {
+                let t = text(&m["content"]);
+                if !t.is_empty() {
+                    push_blocks(&mut out, "user", vec![json!({"type": "text", "text": t})]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Build an Anthropic `/v1/messages` streaming request body for `ask`.
+fn anthropic_body(ask: &Ask) -> Value {
+    let budget: Option<u64> = match ask.effort {
+        Some("low") => Some(2048),
+        Some("medium") => Some(4096),
+        Some("high") => Some(8192),
+        _ => None,
+    };
+    let max_tokens = budget.map_or(8192, |b| b + 8192);
+    let mut body = json!({
+        "model": ask.model,
+        "max_tokens": max_tokens,
+        "stream": true,
+        "messages": anthropic_messages(ask.messages.iter().chain(ask.last)),
+    });
+    if !ask.system.is_empty() {
+        body["system"] = json!([{
+            "type": "text",
+            "text": ask.system,
+            "cache_control": {"type": "ephemeral"},
+        }]);
+    }
+    let mut tools: Vec<Value> = ask
+        .tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| {
+            let f = &t["function"];
+            let schema = if f["parameters"].is_object() {
+                f["parameters"].clone()
+            } else {
+                json!({"type": "object", "properties": {}})
+            };
+            json!({
+                "name": f["name"],
+                "description": f["description"].as_str().unwrap_or(""),
+                "input_schema": schema,
+            })
+        })
+        .collect();
+    if let Some(last) = tools.last_mut() {
+        last["cache_control"] = json!({"type": "ephemeral"});
+    }
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+    }
+    if let Some(b) = budget {
+        body["thinking"] = json!({"type": "enabled", "budget_tokens": b});
+    }
+    body
 }
 
 /// The chat-shaped conversation as Responses input items.
@@ -483,13 +622,18 @@ impl Provider {
                 };
                 let body = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
                 let url = format!("{base}/chat/completions");
-                chat(&self.lines(url, key, body, chat_done), abort, self.idle, on)
+                chat(
+                    &self.lines(url, key, api, body, chat_done),
+                    abort,
+                    self.idle,
+                    on,
+                )
             }
             Api::Responses => {
                 let body =
                     serde_json::to_vec(&responses_body(ask, search)).map_err(|e| e.to_string())?;
                 let url = format!("{base}/responses");
-                let lines = self.lines(url, key, body, responses_done);
+                let lines = self.lines(url, key, api, body, responses_done);
                 responses(&lines, abort, self.idle, on).map_err(|mut fail| {
                     let e = &fail.why;
                     // Comes as a 429 or as `response.failed` mid-stream; it may be the plan's limit
@@ -511,6 +655,18 @@ impl Provider {
                     fail
                 })
             }
+            Api::Anthropic => {
+                let body = serde_json::to_vec(&anthropic_body(ask)).map_err(|e| e.to_string())?;
+                let url = if base.ends_with("/messages") {
+                    base.to_owned()
+                } else if base.ends_with("/v1") {
+                    format!("{base}/messages")
+                } else {
+                    format!("{base}/v1/messages")
+                };
+                let lines = self.lines(url, key, api, body, anthropic_done);
+                anthropic_stream(&lines, abort, self.idle, on)
+            }
         }
     }
 
@@ -520,6 +676,7 @@ impl Provider {
         &self,
         url: String,
         key: Option<&str>,
+        api: Api,
         body: Vec<u8>,
         done: fn(&str) -> bool,
     ) -> Lines {
@@ -531,7 +688,12 @@ impl Provider {
         std::thread::spawn(move || {
             let read = || -> Result<(), Fail> {
                 let mut request = agent.post(&url).header("Content-Type", "application/json");
-                if let Some(key) = &key {
+                if api == Api::Anthropic {
+                    request = request.header("anthropic-version", "2023-06-01");
+                    if let Some(key) = &key {
+                        request = request.header("x-api-key", key);
+                    }
+                } else if let Some(key) = &key {
                     request = request.header("Authorization", format!("Bearer {key}"));
                 }
                 let response = request.send(&body[..]).map_err(|e| {
@@ -810,6 +972,129 @@ fn chat(
     Ok(reply)
 }
 
+/// Reads an Anthropic `/v1/messages` SSE stream to its `message_stop`.
+fn anthropic_stream(
+    lines: &Lines,
+    abort: &AtomicBool,
+    idle: Duration,
+    mut on: impl FnMut(Delta),
+) -> Result<Reply, Fail> {
+    let mut reply = Reply::default();
+    let mut call_at = HashMap::<u64, usize>::new();
+    let mut in_tokens: u64 = 0;
+    let mut cached_tokens: u64 = 0;
+    let mut out_tokens: u64 = 0;
+    let mut saw_usage = false;
+    let mut max_tokens_hit = false;
+    let mut first = true;
+    loop {
+        let line = match next(lines, abort, idle, first)? {
+            Next::Line(line) => {
+                first = false;
+                line
+            }
+            Next::Aborted => {
+                reply.calls.clear();
+                reply.aborted = true;
+                return Ok(reply);
+            }
+            Next::End => return Err(cut_off()),
+        };
+        let Some(event) = data(&line).and_then(|d| serde_json::from_str::<Value>(d).ok()) else {
+            continue;
+        };
+        match event["type"].as_str().unwrap_or("") {
+            "message_start" => {
+                let u = &event["message"]["usage"];
+                if u.is_object() {
+                    let base_in = u["input_tokens"].as_u64().unwrap_or(0);
+                    let cache_create = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+                    let cache_read = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
+                    in_tokens = base_in + cache_create + cache_read;
+                    cached_tokens = cache_read;
+                    out_tokens = u["output_tokens"].as_u64().unwrap_or(0);
+                    saw_usage = true;
+                }
+            }
+            "content_block_start" => {
+                let index = event["index"].as_u64().unwrap_or(0);
+                let block = &event["content_block"];
+                if block["type"] == "tool_use" {
+                    let id = block["id"].as_str().unwrap_or("").to_owned();
+                    let name = block["name"].as_str().unwrap_or("").to_owned();
+                    reply.calls.push(Call {
+                        id,
+                        name,
+                        arguments: String::new(),
+                    });
+                    call_at.insert(index, reply.calls.len() - 1);
+                }
+            }
+            "content_block_delta" => {
+                let index = event["index"].as_u64().unwrap_or(0);
+                let delta = &event["delta"];
+                match delta["type"].as_str().unwrap_or("") {
+                    "text_delta" => {
+                        if let Some(t) = delta["text"].as_str().filter(|t| !t.is_empty()) {
+                            reply.text.push_str(t);
+                            on(Delta::Text(t));
+                        }
+                    }
+                    "thinking_delta" => {
+                        if let Some(t) = delta["thinking"].as_str().filter(|t| !t.is_empty()) {
+                            on(Delta::Thinking(t));
+                        }
+                    }
+                    "input_json_delta" => {
+                        if let Some(&i) = call_at.get(&index) {
+                            reply.calls[i]
+                                .arguments
+                                .push_str(delta["partial_json"].as_str().unwrap_or(""));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "message_delta" => {
+                if event["delta"]["stop_reason"] == "max_tokens" {
+                    max_tokens_hit = true;
+                }
+                if let Some(o) = event["usage"]["output_tokens"].as_u64() {
+                    out_tokens = o;
+                    saw_usage = true;
+                }
+            }
+            "message_stop" => {
+                // Ensure any tool_use block with zero partial_json gets valid `{}` JSON.
+                for call in &mut reply.calls {
+                    if call.arguments.is_empty() {
+                        call.arguments.push_str("{}");
+                    }
+                }
+                if saw_usage {
+                    reply.usage = Some(Tokens {
+                        input: in_tokens,
+                        cached: cached_tokens,
+                        output: out_tokens,
+                    });
+                }
+                if max_tokens_hit && reply.calls.is_empty() {
+                    return Err(cut_off());
+                }
+                return Ok(reply);
+            }
+            "error" => {
+                let msg = event["error"]["message"]
+                    .as_str()
+                    .unwrap_or("unknown error");
+                let kind = event["error"]["type"].as_str().unwrap_or("error");
+                return Err(format!("the model server failed: {kind}: {msg}").into());
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -888,6 +1173,75 @@ mod tests {
         );
         let reply = read_responses(&[r#"data: {"type":"response.completed","response":{}}"#]);
         assert_eq!(reply.usage, None);
+    }
+
+    #[test]
+    fn an_anthropic_stream_parses_thinking_text_tool_calls_and_cache_usage() {
+        let mut thinking = String::new();
+        let mut text = String::new();
+        let lines = stream(&[
+            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":100,"cache_creation_input_tokens":20,"cache_read_input_tokens":80,"output_tokens":1}}}"#,
+            r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}"#,
+            r#"data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+            r#"data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"checking"}}"#,
+            r#"data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"read","input":{}}}"#,
+            r#"data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}"#,
+            r#"data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"a.txt\"}"}}"#,
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":35}}"#,
+            r#"data: {"type":"message_stop"}"#,
+        ]);
+        let reply = anthropic_stream(
+            &lines,
+            &AtomicBool::new(false),
+            Duration::from_secs(5),
+            |d| match d {
+                Delta::Thinking(t) => thinking.push_str(t),
+                Delta::Text(t) => text.push_str(t),
+                _ => {}
+            },
+        )
+        .unwrap_or_else(|e| panic!("{}", e.why));
+        assert_eq!(thinking, "plan");
+        assert_eq!(text, "checking");
+        assert_eq!(reply.text, "checking");
+        assert_eq!(reply.calls.len(), 1);
+        assert_eq!(reply.calls[0].id, "toolu_1");
+        assert_eq!(reply.calls[0].name, "read");
+        assert_eq!(reply.calls[0].arguments, r#"{"path":"a.txt"}"#);
+        assert_eq!(
+            reply.usage,
+            Some(Tokens {
+                input: 200,
+                cached: 80,
+                output: 35,
+            })
+        );
+    }
+
+    #[test]
+    fn anthropic_messages_groups_consecutive_tool_results_and_auto_detects_url() {
+        let msgs = [
+            json!({"role": "user", "content": "check two files"}),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a\"}"}},
+                    {"id": "c2", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"b\"}"}}
+                ]
+            }),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "alpha"}),
+            json!({"role": "tool", "tool_call_id": "c2", "content": "beta"}),
+        ];
+        let out = anthropic_messages(msgs.iter());
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[2]["role"], "user");
+        assert_eq!(out[2]["content"].as_array().unwrap().len(), 2);
+        assert_eq!(out[2]["content"][0]["tool_use_id"], "c1");
+        assert_eq!(out[2]["content"][1]["tool_use_id"], "c2");
+        assert_eq!(detect_api("https://api.anthropic.com/v1"), Api::Anthropic);
+        assert_eq!(detect_api("http://127.0.0.1:4100/v1"), Api::Chat);
     }
 
     #[test]

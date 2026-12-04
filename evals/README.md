@@ -40,24 +40,52 @@ python3 evals/run.py --mock --engine target/debug/agentcore --out /tmp/bate-eval
 python3 -m unittest discover -s evals -v
 ```
 
-### 3. Live run against any OpenAI-compatible model endpoint (e.g. `omp` gateway, OpenAI, OpenRouter, Ollama)
+### 3. Discover available local CLIs, gateways & API keys
 ```bash
-python3 evals/run.py \
-  --url http://127.0.0.1:4100/v1 \
-  --model claude-sonnet-5 \
-  --k 3 \
-  --out /tmp/bate-eval-main
+python3 evals/run.py discover
 ```
 
-### 4. Compare Bate `agentcore` vs another commit OR vs an installed ACP agent (`claude-agent-acp` / `codex-acp`)
+### 4. Live run against any API endpoint (OpenAI, OpenRouter, `omp auth-gateway`, or native Anthropic)
 ```bash
-# Run an installed ACP agent on the exact same 16 tasks:
-python3 evals/run.py --acp "claude-agent-acp" --out /tmp/bate-eval-claude
+# OpenAI-compatible (e.g. omp auth-gateway / OpenRouter / Ollama)
+python3 evals/run.py --url http://127.0.0.1:4100/v1 --model claude-sonnet-5 --k 3 --out /tmp/bate-eval-main
 
-# Paired McNemar exact test + token/tool deltas:
+# Native Anthropic `/v1/messages` (direct from agentcore, with prompt caching)
+python3 evals/run.py --url https://api.anthropic.com/v1 --api anthropic --model claude-sonnet-4-5 --out /tmp/bate-eval-ant
+```
+
+### 5. Tern-style local model gateway daemon (`serve` + `ctl` Unix control socket)
+Routes OpenAI-compatible requests to `openai`, `anthropic`, `gemini`, `omp` (`omp auth-gateway stdio`), `cli`, or `mock` with live request/token/latency tracing:
+```bash
+# Standalone daemon + live control commands
+python3 evals/run.py gateway serve --bind 127.0.0.1:4100 --control /tmp/bate-gw.sock --backend omp
+python3 evals/run.py gateway ctl --control /tmp/bate-gw.sock status
+python3 evals/run.py gateway ctl --control /tmp/bate-gw.sock stats
+python3 evals/run.py gateway ctl --control /tmp/bate-gw.sock route claude- anthropic
+python3 evals/run.py gateway ctl --control /tmp/bate-gw.sock stop
+
+# Or auto-start an embedded gateway for a single eval run:
+python3 evals/run.py --gateway gemini --model gemini-2.5-pro --out /tmp/bate-eval-gem
+```
+
+### 6. Direct headless CLI engines (`agentcore cli`) & ACP agents + multi-backend matrix
+```bash
+# Drive installed CLIs directly through `agentcore cli <kind>` (no npm ACP adapter needed):
+python3 evals/run.py --cli claude --out /tmp/bate-eval-claude
+python3 evals/run.py --cli codex --out /tmp/bate-eval-codex
+python3 evals/run.py --cli pi --out /tmp/bate-eval-pi
+python3 evals/run.py --acp "opencode acp" --out /tmp/bate-eval-opencode
+
+# Run a multi-backend matrix and produce a ranked leaderboard + pairwise McNemar table:
+python3 evals/run.py matrix \
+  --spec bate=url:http://127.0.0.1:4100/v1@claude-sonnet-5 \
+  --spec claude=cli:claude \
+  --spec codex=cli:codex \
+  --spec opencode=acp:"opencode acp" \
+  --k 3 --out /tmp/bate-eval-matrix
+
+# Or compare any two runs / export into d41sys/evalkit:
 python3 evals/run.py compare /tmp/bate-eval-base /tmp/bate-eval-main
-
-# Or feed exported results.jsonl straight into d41sys/evalkit:
 # evalkit compare /tmp/bate-eval-main/results.jsonl --all-pairs
 ```
 

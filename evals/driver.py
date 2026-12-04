@@ -117,6 +117,7 @@ def run_trial(
     context: int | None = None,
     mock: bool = False,
     acp_command: list[str] | None = None,
+    cli_command: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run one isolated trial of `task` and return a structured result dict."""
     work_dir = trial_dir / "work"
@@ -132,7 +133,9 @@ def run_trial(
         effective_url = mock_server.url
         effective_model = "mock-oracle"
     else:
-        assert model_url or acp_command, "either --url or --mock or --acp is required"
+        assert model_url or acp_command or cli_command, (
+            "either --url, --gateway, --mock, --acp, or --cli is required"
+        )
         effective_url = model_url or ""
         effective_model = model_name
 
@@ -143,6 +146,8 @@ def run_trial(
     cmd = [str(engine_bin)]
     if acp_command:
         cmd.extend(["acp", *acp_command])
+    elif cli_command:
+        cmd.extend(["cli", *cli_command])
 
     env = os.environ.copy()
     env["BATE_WORK_DIR"] = str(work_dir)
@@ -219,11 +224,13 @@ def run_trial(
                         }
                     )
                 send({"type": "start", "bot": f"eval-{task.id}"})
-                if not acp_command:
+                if not acp_command and not cli_command:
                     send({"type": "set_model", "model": effective_model})
                     if fallback_model:
                         send({"type": "fallback_model", "model": fallback_model})
                     send({"type": "step_limit", "steps": steps})
+                elif cli_command and effective_model and effective_model != "default":
+                    send({"type": "set_model", "model": effective_model})
             prompt_op: dict[str, Any] = {
                 "type": "prompt",
                 "nonce": f"n{idx + 1}",

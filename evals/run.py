@@ -1,30 +1,50 @@
 #!/usr/bin/env python3
-"""Bate AgentCore Local Eval Suite CLI.
+"""Bate AgentCore Local Eval Suite & Tern-Style Model Gateway CLI.
 
 Examples:
-  # Self-test all 16 tasks against real compiled agentcore using the built-in mock LLM (0 API cost):
+  # Discover all installed CLIs, gateways, and API keys on this machine:
+  python3 evals/run.py discover
+
+  # Self-test all 16 tasks against real compiled agentcore using built-in mock LLM (0 API cost):
   python3 evals/run.py --mock --engine target/debug/agentcore --out /tmp/bate-eval-mock
 
-  # Run live against any OpenAI-compatible model endpoint:
-  python3 evals/run.py --url http://127.0.0.1:4100/v1 --model gpt-5.4 --k 1 --out evals/runs/main
+  # Run live against OpenAI / OpenRouter / omp auth-gateway / native Anthropic:
+  python3 evals/run.py --url https://api.anthropic.com/v1 --api anthropic --model claude-sonnet-4-5 --out /tmp/eval-ant
 
-  # Compare two runs (paired McNemar exact test + token/tool deltas):
-  python3 evals/run.py compare evals/runs/base evals/runs/main
+  # Run via embedded Tern-style gateway (translates Anthropic / Gemini / omp stdio / CLI):
+  python3 evals/run.py --gateway anthropic --model claude-sonnet-4-5 --out /tmp/eval-gw
+
+  # Run installed CLIs directly through `agentcore cli <kind>` or `agentcore acp <cmd>`:
+  python3 evals/run.py --cli claude --out /tmp/eval-claude
+  python3 evals/run.py --cli codex --out /tmp/eval-codex
+  python3 evals/run.py --acp "opencode acp" --out /tmp/eval-opencode
+
+  # Start / control the standalone Tern-style model gateway daemon:
+  python3 evals/run.py gateway serve --bind 127.0.0.1:4100 --control /tmp/bate-gw.sock --backend omp
+  python3 evals/run.py gateway ctl --control /tmp/bate-gw.sock status
+
+  # Multi-backend matrix + ranked leaderboard + McNemar comparisons:
+  python3 evals/run.py matrix --spec mock=mock --spec claude=cli:claude --spec codex=cli:codex --out /tmp/eval-matrix
+  python3 evals/run.py compare /tmp/eval-a /tmp/eval-b
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import shutil
+import socket
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from analyze import compare_runs, enrich_run
+from analyze import compare_runs, enrich_run, leaderboard
 from driver import run_trial
+from gateway import GatewayServer, _default_target, send_ctl
 from tasks import all_tasks
 
 
@@ -42,39 +62,313 @@ def _default_engine() -> Path:
     return repo / "target" / "debug" / "agentcore"
 
 
-def main() -> int:
-    if len(sys.argv) >= 2 and sys.argv[1] == "analyze":
-        if len(sys.argv) < 3:
-            print("Usage: run.py analyze <run_dir>", file=sys.stderr)
-            return 2
-        rep = enrich_run(Path(sys.argv[2]))
-        print(rep["summary_md"])
+def _tcp_open(host: str, port: int, timeout: float = 0.4) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _cmd_discover() -> int:
+    engine = _default_engine()
+    clis = ["claude", "codex", "opencode", "pi", "omp", "tern", "ollama", "claude-agent-acp", "codex-acp"]
+    endpoints = [
+        ("omp auth-gateway (127.0.0.1:4100)", "127.0.0.1", 4100),
+        ("LM Studio (127.0.0.1:1234)", "127.0.0.1", 1234),
+        ("Ollama (127.0.0.1:11434)", "127.0.0.1", 11434),
+    ]
+    env_keys = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "BATE_EVAL_API_KEY"]
+
+    print("# Bate AgentCore Benchmark Backend Discovery\n")
+    print(f"- **agentcore binary**: `{engine}` ({'found' if engine.exists() else 'not built yet — run `cargo build -p agentcore`'})")
+    print("\n## Installed CLIs")
+    for name in clis:
+        path = shutil.which(name)
+        status = f"`{path}`" if path else "not installed"
+        print(f"- `{name}`: {status}")
+    print("\n## Local Model Endpoints")
+    for label, host, port in endpoints:
+        print(f"- {label}: {'UP' if _tcp_open(host, port) else 'down'}")
+    print("\n## API Key Environment Variables (presence only)")
+    for k in env_keys:
+        print(f"- `{k}`: {'set' if os.environ.get(k) else 'unset'}")
+    return 0
+
+
+def _cmd_gateway(argv: list[str]) -> int:
+    gp = argparse.ArgumentParser(prog="run.py gateway", description="Tern-style local model gateway daemon.")
+    sub = gp.add_subparsers(dest="action", required=True)
+
+    sp = sub.add_parser("serve", help="Start the loopback model gateway HTTP + Unix control server.")
+    sp.add_argument("--bind", default="127.0.0.1:4100", help="Listen host:port (default 127.0.0.1:4100).")
+    sp.add_argument("--control", type=Path, default=Path("/tmp/bate-gw.sock"), help="Unix control socket path.")
+    sp.add_argument(
+        "--backend",
+        default="openai",
+        help="Default backend: openai | anthropic | gemini | omp | cli | cli:<kind> | mock.",
+    )
+    sp.add_argument("--upstream", default="", help="Upstream base URL or CLI binary path.")
+    sp.add_argument("--api-key", default="", help="Upstream API key (optional; defaults to env).")
+    sp.add_argument("--trace", type=Path, default=None, help="Optional JSONL trace output path.")
+
+    cp = sub.add_parser("ctl", help="Send a control command to a running gateway.")
+    cp.add_argument("--control", type=Path, default=Path("/tmp/bate-gw.sock"), help="Unix control socket path.")
+    cp.add_argument("cmd", choices=["status", "stats", "dump", "route", "stop"], help="Control command.")
+    cp.add_argument("rest", nargs="*", help="Arguments for `route <prefix> <backend> [upstream]` or `dump [limit]`.")
+
+    args = gp.parse_args(argv)
+    if args.action == "serve":
+        host, _, port_s = args.bind.rpartition(":")
+        host = host or "127.0.0.1"
+        port = int(port_s) if port_s else 4100
+        target = _default_target(args.backend, upstream=args.upstream, api_key=args.api_key)
+        gw = GatewayServer(
+            host=host,
+            port=port,
+            default_target=target,
+            control_path=args.control,
+            trace_path=args.trace,
+        )
+        gw.start()
+        print(
+            json.dumps({"listening": gw.base_url, "control": str(args.control), "backend": target.backend}),
+            flush=True,
+        )
+        gw.wait_forever()
         return 0
 
-    if len(sys.argv) >= 2 and sys.argv[1] == "compare":
-        if len(sys.argv) < 4:
-            print("Usage: run.py compare <run_a_dir> <run_b_dir>", file=sys.stderr)
+    payload: dict[str, Any] = {"cmd": args.cmd}
+    if args.cmd == "dump" and args.rest:
+        payload["limit"] = int(args.rest[0])
+    elif args.cmd == "route":
+        if len(args.rest) < 2:
+            print("Usage: gateway ctl route <prefix> <backend> [upstream] [model_override]", file=sys.stderr)
             return 2
-        print(compare_runs(Path(sys.argv[2]), Path(sys.argv[3])))
-        return 0
+        payload["prefix"] = "" if args.rest[0] == "*" else args.rest[0]
+        payload["backend"] = args.rest[1]
+        if len(args.rest) >= 3:
+            payload["upstream"] = args.rest[2]
+        if len(args.rest) >= 4:
+            payload["model"] = args.rest[3]
+    resp = send_ctl(args.control, payload)
+    print(json.dumps(resp, indent=2))
+    return 0 if resp.get("ok") else 1
+
+
+def _run_suite(
+    tasks: list[Any],
+    out_dir: Path,
+    *,
+    engine: Path,
+    url: str | None,
+    model: str,
+    api_key: str | None,
+    api_style: str | None,
+    fallback_model: str | None,
+    k: int,
+    steps: int,
+    timeout: int,
+    context: int | None,
+    check: bool,
+    mock: bool,
+    acp_cmd: list[str] | None,
+    cli_cmd: list[str] | None,
+    gateway_backend: str | None = None,
+    gateway_upstream: str = "",
+) -> dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    gw: GatewayServer | None = None
+    effective_url = url
+    if gateway_backend:
+        target = _default_target(gateway_backend, upstream=gateway_upstream, api_key=api_key or "")
+        gw = GatewayServer(
+            host="127.0.0.1",
+            port=0,
+            default_target=target,
+            trace_path=out_dir / "gateway_trace.jsonl",
+        )
+        gw.start()
+        effective_url = gw.base_url
+
+    try:
+        for task in tasks:
+            for trial_idx in range(1, k + 1):
+                trial_dir = out_dir / task.id / f"t{trial_idx}"
+                if trial_dir.exists():
+                    shutil.rmtree(trial_dir)
+                res = run_trial(
+                    task,
+                    trial_dir,
+                    engine_bin=engine.resolve(),
+                    model_url=effective_url,
+                    model_name=model,
+                    api_key=None if gw else api_key,
+                    api_style=None if gw else api_style,
+                    fallback_model=fallback_model,
+                    steps=steps,
+                    timeout_s=timeout,
+                    check=check,
+                    context=context,
+                    mock=mock,
+                    acp_command=acp_cmd,
+                    cli_command=cli_cmd,
+                )
+                status = "PASS" if res["passed"] else "FAIL"
+                print(
+                    f"[{status}] {task.id} (t{trial_idx}) {res['wall_ms']}ms — {res['verify_detail'][:90]}",
+                    flush=True,
+                )
+    finally:
+        if gw:
+            gw.stop()
+
+    return enrich_run(out_dir)
+
+
+def _cmd_matrix(argv: list[str]) -> int:
+    mp = argparse.ArgumentParser(prog="run.py matrix", description="Run multi-backend matrix and emit leaderboard.")
+    mp.add_argument(
+        "--spec",
+        action="append",
+        required=True,
+        help="Backend spec `<label>=<mode>` where mode is `mock`, `cli:<kind>`, `acp:<cmd>`, `url:<url>:<model>`, or `gateway:<backend>:<model>`.",
+    )
+    mp.add_argument("--engine", type=Path, default=_default_engine())
+    mp.add_argument("--tasks", default=None)
+    mp.add_argument("--k", type=int, default=1)
+    mp.add_argument("--steps", type=int, default=60)
+    mp.add_argument("--timeout", type=int, default=180)
+    mp.add_argument("--out", type=Path, default=Path("evals/runs/matrix"))
+    args = mp.parse_args(argv)
+
+    tasks = all_tasks()
+    if args.tasks:
+        wanted = {x.strip() for x in args.tasks.split(",") if x.strip()}
+        tasks = [t for t in tasks if t.id in wanted or t.category in wanted]
+    if not args.engine.exists():
+        print(f"agentcore binary not found at {args.engine}", file=sys.stderr)
+        return 2
+
+    root = args.out.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    completed: list[tuple[str, Path]] = []
+
+    for raw in args.spec:
+        if "=" not in raw:
+            print(f"invalid --spec `{raw}` (expected label=mode)", file=sys.stderr)
+            return 2
+        label, spec = raw.split("=", 1)
+        run_dir = root / label
+        print(f"\n=== Running backend `{label}` ({spec}) ===", flush=True)
+        kwargs: dict[str, Any] = dict(
+            engine=args.engine,
+            url=None,
+            model="default",
+            api_key=None,
+            api_style=None,
+            fallback_model=None,
+            k=args.k,
+            steps=args.steps,
+            timeout=args.timeout,
+            context=None,
+            check=False,
+            mock=False,
+            acp_cmd=None,
+            cli_cmd=None,
+            gateway_backend=None,
+        )
+        if spec == "mock":
+            kwargs["mock"] = True
+        elif spec.startswith("cli:"):
+            kwargs["cli_cmd"] = shlex.split(spec[4:])
+        elif spec.startswith("acp:"):
+            kwargs["acp_cmd"] = shlex.split(spec[4:])
+        elif spec.startswith("gateway:"):
+            rest = spec[8:].split(":", 1)
+            kwargs["gateway_backend"] = rest[0]
+            if len(rest) == 2 and rest[1]:
+                kwargs["model"] = rest[1]
+        elif spec.startswith("url:"):
+            rest = spec[4:].rsplit("@", 1)
+            kwargs["url"] = rest[0]
+            if len(rest) == 2:
+                kwargs["model"] = rest[1]
+        else:
+            print(f"unknown spec mode `{spec}`", file=sys.stderr)
+            return 2
+
+        _run_suite(tasks, run_dir, **kwargs)
+        completed.append((label, run_dir))
+
+    board = leaderboard(completed)
+    (root / "leaderboard.md").write_text(board, encoding="utf-8")
+    print("\n" + board)
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) >= 2:
+        cmd = sys.argv[1]
+        if cmd == "discover":
+            return _cmd_discover()
+        if cmd == "gateway":
+            return _cmd_gateway(sys.argv[2:])
+        if cmd == "matrix":
+            return _cmd_matrix(sys.argv[2:])
+        if cmd == "analyze":
+            if len(sys.argv) < 3:
+                print("Usage: run.py analyze <run_dir>", file=sys.stderr)
+                return 2
+            rep = enrich_run(Path(sys.argv[2]))
+            print(rep["summary_md"])
+            return 0
+        if cmd == "compare":
+            if len(sys.argv) < 4:
+                print("Usage: run.py compare <run_a_dir> <run_b_dir>", file=sys.stderr)
+                return 2
+            print(compare_runs(Path(sys.argv[2]), Path(sys.argv[3])))
+            return 0
+        if cmd == "leaderboard":
+            if len(sys.argv) < 3:
+                print("Usage: run.py leaderboard <run_dir> [<run_dir>...]", file=sys.stderr)
+                return 2
+            dirs = [(Path(d).name, Path(d)) for d in sys.argv[2:]]
+            print(leaderboard(dirs))
+            return 0
 
     p = argparse.ArgumentParser(description="Run Bate AgentCore deterministic eval suite.")
     p.add_argument("--list", action="store_true", help="List available tasks and exit.")
     p.add_argument("--mock", action="store_true", help="Run with built-in deterministic mock LLM (0 API cost).")
     p.add_argument("--engine", type=Path, default=_default_engine(), help="Path to compiled `agentcore` binary.")
-    p.add_argument("--url", default=os.environ.get("BATE_EVAL_URL"), help="OpenAI-compatible base URL (e.g. http://127.0.0.1:4100/v1).")
-    p.add_argument("--model", default=os.environ.get("BATE_EVAL_MODEL", "gpt-5.4"), help="Model name.")
-    p.add_argument("--api-key", default=os.environ.get("BATE_EVAL_API_KEY") or os.environ.get("OPENAI_API_KEY"), help="Bearer API key (optional).")
-    p.add_argument("--api", choices=["chat", "responses"], default=None, help="Wire API style.")
+    p.add_argument("--url", default=os.environ.get("BATE_EVAL_URL"), help="Model server base URL.")
+    p.add_argument("--model", default=os.environ.get("BATE_EVAL_MODEL", "default"), help="Model name.")
+    p.add_argument(
+        "--api-key",
+        default=os.environ.get("BATE_EVAL_API_KEY") or os.environ.get("OPENAI_API_KEY"),
+        help="API key (optional).",
+    )
+    p.add_argument("--api", choices=["chat", "responses", "anthropic"], default=None, help="Wire API style.")
     p.add_argument("--fallback-model", default=None, help="Optional fallback model.")
-    p.add_argument("--acp", default=None, help="Run an installed ACP agent via `agentcore acp <cmd>` instead of Bate's own loop.")
+    p.add_argument(
+        "--gateway",
+        default=None,
+        help="Auto-start embedded Tern-style gateway (`openai|anthropic|gemini|omp|cli|mock`).",
+    )
+    p.add_argument("--gateway-upstream", default="", help="Optional upstream URL or CLI path for --gateway.")
+    p.add_argument("--acp", default=None, help="Run an installed ACP agent via `agentcore acp <cmd>`.")
+    p.add_argument(
+        "--cli",
+        default=None,
+        help="Run an installed headless CLI via `agentcore cli <claude|codex|pi|omp|opencode [bin]>`.",
+    )
     p.add_argument("--tasks", default=None, help="Comma-separated task IDs or categories to run.")
     p.add_argument("--k", type=int, default=1, help="Trials per task (for pass@1 and pass^k).")
     p.add_argument("--steps", type=int, default=60, help="Step limit per turn.")
     p.add_argument("--timeout", type=int, default=180, help="Wall-clock timeout per trial (seconds).")
     p.add_argument("--context", type=int, default=None, help="Override context window tokens.")
     p.add_argument("--check", action="store_true", help="Enable Bate's check-before-finish pass.")
-    p.add_argument("--out", type=Path, default=Path("evals/runs/latest"), help="Output directory for traces & report.")
+    p.add_argument("--out", type=Path, default=Path("evals/runs/latest"), help="Output directory.")
     args = p.parse_args()
 
     tasks = all_tasks()
@@ -94,39 +388,32 @@ def main() -> int:
         print(f"agentcore binary not found at {args.engine} (build with `cargo build -p agentcore`)", file=sys.stderr)
         return 2
 
-    if not args.mock and not args.url and not args.acp:
-        print("Pass --mock, --url <endpoint>, or --acp '<command>'", file=sys.stderr)
+    if not any([args.mock, args.url, args.acp, args.cli, args.gateway]):
+        print("Pass --mock, --url <endpoint>, --gateway <backend>, --cli <kind>, or --acp '<command>'", file=sys.stderr)
         return 2
 
     acp_cmd = shlex.split(args.acp) if args.acp else None
-    out_dir: Path = args.out.resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    for task in tasks:
-        for trial_idx in range(1, args.k + 1):
-            trial_dir = out_dir / task.id / f"t{trial_idx}"
-            if trial_dir.exists():
-                shutil.rmtree(trial_dir)
-            res = run_trial(
-                task,
-                trial_dir,
-                engine_bin=args.engine.resolve(),
-                model_url=args.url,
-                model_name=args.model,
-                api_key=args.api_key,
-                api_style=args.api,
-                fallback_model=args.fallback_model,
-                steps=args.steps,
-                timeout_s=args.timeout,
-                check=args.check,
-                context=args.context,
-                mock=args.mock,
-                acp_command=acp_cmd,
-            )
-            status = "PASS" if res["passed"] else "FAIL"
-            print(f"[{status}] {task.id} (t{trial_idx}) {res['wall_ms']}ms — {res['verify_detail'][:90]}", flush=True)
-
-    report = enrich_run(out_dir)
+    cli_cmd = shlex.split(args.cli) if args.cli else None
+    report = _run_suite(
+        tasks,
+        args.out.resolve(),
+        engine=args.engine,
+        url=args.url,
+        model=args.model,
+        api_key=args.api_key,
+        api_style=args.api,
+        fallback_model=args.fallback_model,
+        k=args.k,
+        steps=args.steps,
+        timeout=args.timeout,
+        context=args.context,
+        check=args.check,
+        mock=args.mock,
+        acp_cmd=acp_cmd,
+        cli_cmd=cli_cmd,
+        gateway_backend=args.gateway,
+        gateway_upstream=args.gateway_upstream,
+    )
     print("\n" + report["summary_md"])
     print(f"EvalKit results written to: {report['evalkit_jsonl']}")
     return 0 if report["passed"] == report["total"] else 1
