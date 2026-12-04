@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from evals.analyze import _exact_sign_pvalue, classify_failure, compare_runs, enrich_run, parse_trace
+from evals.analyze import _exact_sign_pvalue, classify_failure, compare_runs, enrich_run, leaderboard, parse_trace
+from evals.gateway import GatewayServer, _default_target, openai_to_anthropic, openai_to_gemini, send_ctl
 from evals.tasks import all_tasks
 
 
@@ -205,6 +206,123 @@ class TestEvalKitExportAndComparison(unittest.TestCase):
             self.assertIn("6 wins / 0 losses / 0 ties", md)
             self.assertIn("p = 0.0312", md)
             self.assertIn("Δ = +100.0 pp", md)
+
+            board = leaderboard([("base", dir_a), ("candidate", dir_b)])
+            self.assertIn("| 1 | `candidate` | 6/6 (100.0%)", board)
+            self.assertIn("| 2 | `base` | 0/6 (0.0%)", board)
+
+
+class TestGatewayAndTranslators(unittest.TestCase):
+    def test_openai_to_anthropic_groups_tool_results_and_caches(self) -> None:
+        req = {
+            "model": "claude-sonnet-4-5",
+            "stream": True,
+            "messages": [
+                {"role": "system", "content": "Be concise."},
+                {"role": "user", "content": "Read a and b."},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c1", "type": "function", "function": {"name": "read", "arguments": '{"path":"a"}'}},
+                        {"id": "c2", "type": "function", "function": {"name": "read", "arguments": '{"path":"b"}'}},
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "A"},
+                {"role": "tool", "tool_call_id": "c2", "content": "B"},
+            ],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {"name": "read", "description": "Read file", "parameters": {"type": "object"}},
+                }
+            ],
+        }
+        out = openai_to_anthropic(req)
+        self.assertEqual(out["system"][0]["cache_control"], {"type": "ephemeral"})
+        self.assertEqual(out["tools"][-1]["cache_control"], {"type": "ephemeral"})
+        self.assertEqual(len(out["messages"]), 3)
+        self.assertEqual(out["messages"][2]["role"], "user")
+        self.assertEqual(len(out["messages"][2]["content"]), 2)
+        self.assertEqual(out["messages"][2]["content"][0]["tool_use_id"], "c1")
+        self.assertEqual(out["messages"][2]["content"][1]["tool_use_id"], "c2")
+
+    def test_openai_to_gemini_maps_tools_and_function_responses(self) -> None:
+        req = {
+            "model": "gemini-2.5-pro",
+            "messages": [
+                {"role": "system", "content": "Sys"},
+                {"role": "user", "content": "Check"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "t1", "type": "function", "function": {"name": "read", "arguments": '{"path":"x"}'}}
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "t1", "content": "ok"},
+            ],
+            "tools": [{"type": "function", "function": {"name": "read", "description": "Read", "parameters": {}}}],
+        }
+        out = openai_to_gemini(req)
+        self.assertEqual(out["systemInstruction"]["parts"][0]["text"], "Sys")
+        self.assertEqual(out["contents"][1]["role"], "model")
+        self.assertEqual(out["contents"][1]["parts"][0]["functionCall"]["name"], "read")
+        self.assertEqual(out["contents"][2]["parts"][0]["functionResponse"]["name"], "read")
+        self.assertEqual(out["tools"][0]["functionDeclarations"][0]["name"], "read")
+
+    def test_gateway_http_and_tern_ctl_socket_lifecycle(self) -> None:
+        import urllib.request
+
+        with tempfile.TemporaryDirectory() as td:
+            ctl = Path(td) / "gw.sock"
+            trace = Path(td) / "gw.jsonl"
+            gw = GatewayServer(
+                host="127.0.0.1",
+                port=0,
+                default_target=_default_target("mock"),
+                control_path=ctl,
+                trace_path=trace,
+            )
+            gw.start()
+            try:
+                # 1. Send a streaming OpenAI chat request through the gateway
+                req = urllib.request.Request(
+                    f"{gw.base_url}/chat/completions",
+                    data=json.dumps(
+                        {
+                            "model": "test-model",
+                            "stream": True,
+                            "messages": [{"role": "user", "content": "hello gateway"}],
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    sse = resp.read().decode("utf-8")
+                self.assertIn("mock-gateway(test-model): hello gateway", sse)
+                self.assertIn("data: [DONE]", sse)
+
+                # 2. Control socket: status, route hot-swap, stats, dump
+                st = send_ctl(ctl, {"cmd": "status"})
+                self.assertTrue(st["ok"])
+                self.assertEqual(st["requests"], 1)
+                self.assertEqual(st["tokens_in"], 64)
+                self.assertEqual(st["tokens_out"], 16)
+
+                rt = send_ctl(ctl, {"cmd": "route", "prefix": "claude-", "backend": "mock", "model": "claude-routed"})
+                self.assertTrue(rt["ok"])
+                self.assertEqual(gw.resolve_route("claude-sonnet").model_override, "claude-routed")
+
+                stats = send_ctl(ctl, {"cmd": "stats"})
+                self.assertIn("test-model", stats["models"])
+
+                dump = send_ctl(ctl, {"cmd": "dump", "limit": 5})
+                self.assertEqual(len(dump["traces"]), 1)
+                self.assertTrue(trace.exists())
+            finally:
+                gw.stop()
 
 
 if __name__ == "__main__":

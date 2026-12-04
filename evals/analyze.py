@@ -315,3 +315,36 @@ def compare_runs(dir_a: Path, dir_b: Path) -> str:
     if diffs:
         lines += ["", "## Tasks That Differed", "", "| Task | A | B | Delta |", "|---|---:|---:|---:|", *diffs]
     return "\n".join(lines) + "\n"
+
+
+def leaderboard(runs: list[tuple[str, Path]]) -> str:
+    """Render a multi-backend ranked leaderboard with pairwise McNemar tests vs the top run."""
+    if not runs:
+        return "No runs provided.\n"
+    entries: list[tuple[str, Path, dict[str, Any]]] = []
+    for label, d in runs:
+        rep = enrich_run(d)
+        entries.append((label, d, rep))
+    entries.sort(key=lambda x: (-x[2]["pass_rate"], -x[2]["pass_hat_k"], x[2]["mean_wall_s"]))
+
+    lines = [
+        "# AgentCore Multi-Backend Leaderboard",
+        "",
+        "| Rank | Backend | Pass@1 | Pass^k | Avg Tools | Avg Tokens | Avg Wall (s) | Top Failure |",
+        "|---:|---|---:|---:|---:|---:|---:|---|",
+    ]
+    for rank, (label, _, rep) in enumerate(entries, start=1):
+        modes = {k: v for k, v in rep["failure_modes"].items() if k != "pass"}
+        top_fail = max(modes.items(), key=lambda kv: kv[1])[0] if modes else "none"
+        lines.append(
+            f"| {rank} | `{label}` | {rep['passed']}/{rep['total']} ({rep['pass_rate'] * 100:.1f}%) "
+            f"| {rep['pass_hat_k'] * 100:.1f}% | {rep['mean_tools']:.1f} | {rep['mean_tokens']:,.0f} "
+            f"| {rep['mean_wall_s']:.2f} | `{top_fail}` |"
+        )
+    if len(entries) >= 2:
+        top_label, top_dir, _ = entries[0]
+        lines += ["", f"## Pairwise vs `{top_label}`", ""]
+        for label, d, _ in entries[1:]:
+            lines.append(compare_runs(d, top_dir).strip())
+            lines.append("")
+    return "\n".join(lines) + "\n"

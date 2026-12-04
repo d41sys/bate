@@ -2,6 +2,7 @@
 //! stdin/stdout in the bot's folder; one turn at a time runs on its own thread.
 
 mod acp;
+mod cli;
 mod mcp;
 mod memory;
 mod model;
@@ -133,6 +134,11 @@ fn main() {
         // Top-level dispatch to the ACP engine mode; forward its exact process exit code.
         #[allow(clippy::disallowed_methods)]
         std::process::exit(acp::run(&args[1..]));
+    }
+    if args.first().is_some_and(|arg| arg == "cli") {
+        // Top-level dispatch to the direct headless CLI engine mode.
+        #[allow(clippy::disallowed_methods)]
+        std::process::exit(cli::run(&args[1..]));
     }
     let out = Out(Arc::new(Mutex::new(io::stdout())));
     out.send(&Event::Ready {

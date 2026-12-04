@@ -433,6 +433,8 @@ fn parse_token(token: &str) -> (&str, Option<String>, Api, &str, Option<usize>) 
     let (url, key, api, named, context) = (part(), part(), part(), part(), part());
     let api = match api {
         "responses" => Api::Responses,
+        "anthropic" => Api::Anthropic,
+        "" => crate::model::detect_api(url),
         _ => Api::Chat,
     };
     let key = (!key.is_empty()).then(|| key.to_owned());
