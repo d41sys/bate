@@ -144,9 +144,9 @@ generic @0,0,1000,700
       text @288,258,51,18 t="Updates"
      button #settings-nav-report @280,284,176,30 lb="Bug report" ck=false tab
       text @288,290,64.55,18 t="Bug report"
-    generic #settings-page @480,60,512,632 sc=0,460,0,832
-     generic @480,-392,488,1432
-      generic @480,-392,488,1432
+    generic #settings-page @480,60,512,632 sc=0,460,0,938
+     generic @480,-392,488,1538
+      generic @480,-392,488,1538
        generic @480,-392,488,80
         generic #anchor-appearance @480,-400,1,700
         generic #group-appearance @480,-392,488,80
@@ -191,12 +191,12 @@ generic @0,0,1000,700
           generic @480,-2,488,46
            button #settings-save @480,6,53.79,30 lb="Save" tab
             text @492,12,29.79,18 t="Save"
-       generic @480,68,488,388
-        generic @480,68,488,300
+       generic @480,68,488,494
+        generic @480,68,488,406
          generic #anchor-devices @480,60,1,700
-         generic #group-devices @480,68,488,300
+         generic #group-devices @480,68,488,406
           heading @480,68,488,18 t="Other devices"
-          generic @480,90,488,278
+          generic @480,90,488,384
            generic @480,90,488,36
             generic @480,99,444,18
              text @480,99,444,18 t="Let devices on this network open Bate"
@@ -219,105 +219,110 @@ generic @0,0,1000,700
               text @496,234,402.09,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
              button #copy-fingerprint @922.09,230,45.91,26 lb="Copy" tab
               text @930.09,235,29.91,16 t="Copy"
-           generic @480,276,488,92
-            generic @480,280,488,18
+           generic @480,276,488,198
+            generic @480,280,488,34
              text @480,280,488,18 t="Enter this code on the other device (5:00 left)"
-            generic @480,306,488,58
-             generic @480,314,434.09,42
-              text @496,326,402.09,18 t="739204"
-             button #copy-pair-code @922.09,322,45.91,26 lb="Copy" tab
-              text @930.09,327,29.91,16 t="Copy"
-        generic #group-paired @480,392,488,64
-         heading @480,392,488,18 t="Paired devices"
-         generic @480,414,488,42
-          generic @480,414,488,42
-           generic @480,418,410.07,34
-            text @480,418,410.07,18 t="Sam's phone"
-            text @480,436,410.07,16 t="Last seen Today 21:33"
-           generic @906.07,422,61.93,26
-            button #settings-remove-device-dev1 @906.07,422,61.93,26 lb="Remove Sam's phone" tab
-             text @914.07,427,45.93,16 t="Remove"
-       generic @480,480,488,148
-        generic #anchor-helper @480,472,1,700
-        generic #group-helper @480,480,488,148
-         heading @480,480,488,18 t="Bate Helper"
-         generic @480,502,488,126
-          generic @480,502,488,42
-           generic @480,506,327.2,34
-            text @480,506,327.2,18 t="Accessibility"
-            text @480,524,327.2,16 t="Read and control other apps: Allowed"
-           generic @823.2,510,144.8,26
-            button #settings-open-accessibility @823.2,510,144.8,26 lb="Open System Settings: Accessibility" tab
-             text @831.2,515,128.8,16 t="Open System Settings"
-          generic @480,544,488,42
-           generic @480,548,327.2,34
-            text @480,548,327.2,18 t="Screen Recording"
-            text @480,566,327.2,16 t="Pictures of windows: Not allowed"
-           generic @823.2,552,144.8,26
-            button #settings-open-screen_recording @823.2,552,144.8,26 lb="Open System Settings: Screen Recording" tab
-             text @831.2,557,128.8,16 t="Open System Settings"
-          generic @480,586,488,42
-           generic @480,590,327.2,34
-            text @480,590,327.2,18 t="Full Disk Access"
-            text @480,608,327.2,16 t="Read your Messages history: Not known yet"
-           generic @823.2,594,144.8,26
-            button #settings-open-full_disk_access @823.2,594,144.8,26 lb="Open System Settings: Full Disk Access" tab
-             text @831.2,599,128.8,16 t="Open System Settings"
-       generic @480,652,488,196
-        generic #anchor-quick @480,644,1,700
-        generic #group-quick @480,652,488,196
-         heading @480,652,488,18 t="Quick Ask"
-         generic @480,674,488,174
-          generic @480,674,488,58
-           generic @480,678,343.13,50
-            text @480,678,343.13,18 t="Shortcut"
-            text @480,696,343.13,32 t="Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd."
-           generic @839.13,690,128.87,26
-            generic @839.13,690,128.87,26
-             button #settings-shortcut @839.13,690,74.36,26 lb="Shortcut" tab
-              text @847.13,695,58.36,16 t="⌃⌥Space"
-             button #settings-shortcut-clear @921.5,690,46.5,26 lb="Clear" tab
-              text @929.5,695,30.5,16 t="Clear"
-          generic @480,732,488,58
-           generic @480,736,444,50
-            text @480,736,444,18 t="Use selected text"
-            text @480,754,444,32 t="The text selected in the front app goes with your question as a quote. macOS asks for Accessibility the first time."
-           generic @940,753,28,16
-            switch #settings-selection @940,753,28,16 lb="Use selected text" ck tab
-             generic @954,755,12,12
-          generic @480,790,488,58
-           generic @480,794,444,50
-            text @480,794,444,18 t="Attach a screenshot"
-            text @480,812,444,32 t="The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
-           generic @940,811,28,16
-            switch #settings-screenshot @940,811,28,16 lb="Attach a screenshot" ck=false tab
-             generic @942,813,12,12
-       generic @480,872,488,80
-        generic #anchor-updates @480,864,1,700
-        generic #group-updates @480,872,488,80
-         heading @480,872,488,18 t="Updates"
-         generic @480,894,488,58
-          generic @480,894,488,58
-           generic @480,898,260.46,50
-            text @480,898,260.46,18 t="Bate 0.9.0"
-            text @480,916,260.46,32 t="Version 0.9.1 is ready. Installs when no reply is running."
-           generic @756.46,910,211.54,26
-            generic @756.46,910,211.54,26
-             button #settings-check-update @756.46,910,122.38,26 lb="Check for updates" tab
-              text @764.46,915,106.38,16 t="Check for updates"
-             button #settings-install-update @886.84,910,81.16,26 lb="Install 0.9.1" tab
-              text @894.84,915,65.16,16 t="Install 0.9.1"
-       generic @480,976,488,64
-        generic #anchor-report @480,968,1,700
-        generic #anchor-end @480,70976,1,700
-        generic #group-report @480,976,488,64
-         heading @480,976,488,18 t="Bug report"
-         generic @480,998,488,42
-          generic @480,998,488,42
-           generic @480,1002,343.33,34
-            text @480,1002,343.33,18 t="Logs and a summary of the settings"
-            text @480,1020,343.33,16 t="Conversations are not included."
-           generic @839.33,1006,128.67,26
-            button #settings-report @839.33,1006,128.67,26 lb="Export a bug report" tab
-             text @847.33,1011,112.67,16 t="Export a bug report"
+             text @480,298,488,16 t="Or scan the QR code with your phone to open Bate and fill in the code."
+            generic @480,322,488,148
+             generic @480,322,328,58
+              generic @480,322,328,58
+               generic @480,330,274.09,42
+                text @496,342,242.09,18 t="739204"
+               button #copy-pair-code @762.09,338,45.91,26 lb="Copy" tab
+                text @770.09,343,29.91,16 t="Copy"
+             generic #pair-qr @820,322,148,148
+              image @821,323,146,146 deco
+        generic #group-paired @480,498,488,64
+         heading @480,498,488,18 t="Paired devices"
+         generic @480,520,488,42
+          generic @480,520,488,42
+           generic @480,524,410.07,34
+            text @480,524,410.07,18 t="Sam's phone"
+            text @480,542,410.07,16 t="Last seen Today 21:33"
+           generic @906.07,528,61.93,26
+            button #settings-remove-device-dev1 @906.07,528,61.93,26 lb="Remove Sam's phone" tab
+             text @914.07,533,45.93,16 t="Remove"
+       generic @480,586,488,148
+        generic #anchor-helper @480,578,1,700
+        generic #group-helper @480,586,488,148
+         heading @480,586,488,18 t="Bate Helper"
+         generic @480,608,488,126
+          generic @480,608,488,42
+           generic @480,612,327.2,34
+            text @480,612,327.2,18 t="Accessibility"
+            text @480,630,327.2,16 t="Read and control other apps: Allowed"
+           generic @823.2,616,144.8,26
+            button #settings-open-accessibility @823.2,616,144.8,26 lb="Open System Settings: Accessibility" tab
+             text @831.2,621,128.8,16 t="Open System Settings"
+          generic @480,650,488,42
+           generic @480,654,327.2,34
+            text @480,654,327.2,18 t="Screen Recording"
+            text @480,672,327.2,16 t="Pictures of windows: Not allowed"
+           generic @823.2,658,144.8,26
+            button #settings-open-screen_recording @823.2,658,144.8,26 lb="Open System Settings: Screen Recording" tab
+             text @831.2,663,128.8,16 t="Open System Settings"
+          generic @480,692,488,42
+           generic @480,696,327.2,34
+            text @480,696,327.2,18 t="Full Disk Access"
+            text @480,714,327.2,16 t="Read your Messages history: Not known yet"
+           generic @823.2,700,144.8,26
+            button #settings-open-full_disk_access @823.2,700,144.8,26 lb="Open System Settings: Full Disk Access" tab
+             text @831.2,705,128.8,16 t="Open System Settings"
+       generic @480,758,488,196
+        generic #anchor-quick @480,750,1,700
+        generic #group-quick @480,758,488,196
+         heading @480,758,488,18 t="Quick Ask"
+         generic @480,780,488,174
+          generic @480,780,488,58
+           generic @480,784,343.13,50
+            text @480,784,343.13,18 t="Shortcut"
+            text @480,802,343.13,32 t="Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd."
+           generic @839.13,796,128.87,26
+            generic @839.13,796,128.87,26
+             button #settings-shortcut @839.13,796,74.36,26 lb="Shortcut" tab
+              text @847.13,801,58.36,16 t="⌃⌥Space"
+             button #settings-shortcut-clear @921.5,796,46.5,26 lb="Clear" tab
+              text @929.5,801,30.5,16 t="Clear"
+          generic @480,838,488,58
+           generic @480,842,444,50
+            text @480,842,444,18 t="Use selected text"
+            text @480,860,444,32 t="The text selected in the front app goes with your question as a quote. macOS asks for Accessibility the first time."
+           generic @940,859,28,16
+            switch #settings-selection @940,859,28,16 lb="Use selected text" ck tab
+             generic @954,861,12,12
+          generic @480,896,488,58
+           generic @480,900,444,50
+            text @480,900,444,18 t="Attach a screenshot"
+            text @480,918,444,32 t="The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
+           generic @940,917,28,16
+            switch #settings-screenshot @940,917,28,16 lb="Attach a screenshot" ck=false tab
+             generic @942,919,12,12
+       generic @480,978,488,80
+        generic #anchor-updates @480,970,1,700
+        generic #group-updates @480,978,488,80
+         heading @480,978,488,18 t="Updates"
+         generic @480,1000,488,58
+          generic @480,1000,488,58
+           generic @480,1004,260.46,50
+            text @480,1004,260.46,18 t="Bate 0.9.0"
+            text @480,1022,260.46,32 t="Version 0.9.1 is ready. Installs when no reply is running."
+           generic @756.46,1016,211.54,26
+            generic @756.46,1016,211.54,26
+             button #settings-check-update @756.46,1016,122.38,26 lb="Check for updates" tab
+              text @764.46,1021,106.38,16 t="Check for updates"
+             button #settings-install-update @886.84,1016,81.16,26 lb="Install 0.9.1" tab
+              text @894.84,1021,65.16,16 t="Install 0.9.1"
+       generic @480,1082,488,64
+        generic #anchor-report @480,1074,1,700
+        generic #anchor-end @480,71082,1,700
+        generic #group-report @480,1082,488,64
+         heading @480,1082,488,18 t="Bug report"
+         generic @480,1104,488,42
+          generic @480,1104,488,42
+           generic @480,1108,343.33,34
+            text @480,1108,343.33,18 t="Logs and a summary of the settings"
+            text @480,1126,343.33,16 t="Conversations are not included."
+           generic @839.33,1112,128.67,26
+            button #settings-report @839.33,1112,128.67,26 lb="Export a bug report" tab
+             text @847.33,1117,112.67,16 t="Export a bug report"
   generic @992,8,8,684

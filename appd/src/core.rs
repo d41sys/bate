@@ -7158,6 +7158,19 @@ impl Core {
                     if let Some(used) = used {
                         self.routine_tokens(bot, id, used);
                     }
+                    if matches!(
+                        ev,
+                        Event::TurnEnd {
+                            reason: proto::TurnEnd::Done,
+                            ..
+                        }
+                    ) {
+                        let summary = ended.as_ref().map(|(s, _)| s.as_str()).unwrap_or("");
+                        self.lan.notify_push(crate::push::payload_for_done(
+                            &self.name_of(bot),
+                            summary,
+                        ));
+                    }
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
             }
@@ -7200,8 +7213,13 @@ impl Core {
             return;
         };
         self.record(bot, &conversation, with_context(&ev));
-        if matches!(ev, Event::Question { .. }) {
+        if let Event::Question { title, secret, .. } = &ev {
             self.broadcast(&json!({"type": "bots_changed"}));
+            self.lan.notify_push(crate::push::payload_for_question(
+                &self.name_of(bot),
+                title,
+                secret.is_some(),
+            ));
         }
         // The bot has replied: the conversation is titled, if it has no title yet.
         if let Event::TurnEnd {

@@ -745,3 +745,10 @@ svg.pin { width: var(--size-small); height: var(--size-small); margin-right: var
 .quick .answer > p { margin: var(--space-2) 0 0; }
 .quick .question { margin: 0; }
 .quick > .error, .quick form > .error, .quick form > .note { margin: 0; }
+
+/* Pairing QR code in Settings -> Devices and mobile PWA safe-area insets. */
+.pair-qr-box { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-3); }
+.pair-qr { width: 152px; height: 152px; flex: 0 0 auto; border-radius: var(--radius); background: #fff; color: #000; border: 1px solid var(--border); shape-rendering: crispEdges; }
+@media (display-mode: standalone) {
+  body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); box-sizing: border-box; }
+}

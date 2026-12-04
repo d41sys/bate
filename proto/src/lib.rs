@@ -17,6 +17,7 @@ pub mod memory;
 pub mod paths;
 pub mod permissions;
 pub mod projects;
+pub mod qr;
 pub mod quick;
 pub mod routines;
 pub mod secrets;

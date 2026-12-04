@@ -11,7 +11,7 @@ use crate::times;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::El;
+use weft::{Align, Color, El, Icon, col, el, icon, row};
 
 type V = El<App>;
 
@@ -41,6 +41,8 @@ struct Code {
     code: String,
     #[serde(rename = "expiresAt")]
     expires_at: i64,
+    #[serde(default)]
+    url: Option<String>,
 }
 
 const SWITCH: &str = "settings-lan";
@@ -138,16 +140,53 @@ pub fn groups(app: &App, k: &Tokens) -> Vec<V> {
             .output(&key)
             .and_then(|out| serde_json::from_value::<Code>(out.clone()).ok());
         match code.map(|c| (seconds_left(&c, app.now), c)) {
-            Some((left, code)) if left > 0 => rows.push(forms::setting_wide(
-                k,
-                &format!(
-                    "Enter this code on the other device ({}:{:02} left)",
-                    left / 60,
-                    left % 60
-                ),
-                None,
-                forms::code(k, "pair-code", &code.code),
-            )),
+            Some((left, code)) if left > 0 => {
+                let pair_url = code.url.clone().or_else(|| {
+                    lan.tailscale_urls
+                        .first()
+                        .or_else(|| lan.urls.first())
+                        .map(|base| format!("{base}?pair={}", code.code))
+                });
+                let qr = pair_url
+                    .as_deref()
+                    .and_then(proto::qr::encode)
+                    .and_then(|q| {
+                        Icon::from_svg(&format!("pair-qr-{}", code.code), &q.to_svg()).ok()
+                    });
+                let body = match qr {
+                    Some(qr_icon) => row()
+                        .gap(SPACE_3)
+                        .align(Align::Start)
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .child(forms::code(k, "pair-code", &code.code)),
+                        )
+                        .child(
+                            el().key("pair-qr")
+                                .w(148.0)
+                                .h(148.0)
+                                .shrink(0.0)
+                                .radius(RADIUS_L)
+                                .fill(Color::WHITE)
+                                .border(1.0, k.border)
+                                .child(icon(qr_icon).size(146.0).color(Color::BLACK).el()),
+                        ),
+                    None => forms::code(k, "pair-code", &code.code),
+                };
+                rows.push(forms::setting_wide(
+                    k,
+                    &format!(
+                        "Enter this code on the other device ({}:{:02} left)",
+                        left / 60,
+                        left % 60
+                    ),
+                    pair_url
+                        .as_ref()
+                        .map(|_| "Or scan the QR code with your phone to open Bate and fill in the code."),
+                    body,
+                ));
+            }
             _ => rows.push(forms::setting(
                 k,
                 "Pairing",
