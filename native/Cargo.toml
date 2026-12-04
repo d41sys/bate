@@ -35,3 +35,6 @@ objc2-user-notifications = { version = "0.3", optional = true }
 name = "native"
 path = "src/main.rs"
 required-features = ["gui"]
+
+[lints]
+workspace = true

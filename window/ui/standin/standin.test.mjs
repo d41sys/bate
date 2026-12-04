@@ -56,3 +56,29 @@ test("every selector the screen list names is in the page's code", () => {
     }
   }
 });
+
+test("window/ui/src has no unsafe type escapes or focused tests", () => {
+  const all = readdirSync(src)
+    .filter((f) => /\.tsx?$/.test(f))
+    .map((f) => ({ name: f, text: readFileSync(new URL(f, src), "utf8") }));
+  const patterns = [
+    { name: "`as any`", re: /\bas\s+any\b/ },
+    { name: "`@ts-ignore`", re: /@ts-ignore\b/ },
+    { name: "`@ts-nocheck`", re: /@ts-nocheck\b/ },
+    { name: "focused `.only(` test", re: /\b(?:test|it|describe)\.only\s*\(/ },
+  ];
+  const findings = [];
+  for (const { name, text } of all) {
+    const lines = text.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      for (const p of patterns) {
+        if (p.re.test(lines[i])) findings.push(`${name}:${i + 1}: ${p.name}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    findings,
+    [],
+    "remove type-check escapes and focused tests from window/ui/src",
+  );
+});

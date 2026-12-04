@@ -333,6 +333,9 @@ fn open_outside(url: &Url) {
 }
 
 fn main() {
+    // `tauri::generate_context!()` expands to `std::process::exit` on internal asset errors.
+    #[allow(clippy::disallowed_methods)]
+    let context = tauri::generate_context!();
     let app = tauri::Builder::default()
         .manage(Bridges::default())
         .manage(Note::default())
@@ -381,7 +384,7 @@ fn main() {
             open_window(handle)?;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("the window could not start");
     app.run(|app, event| match event {
         // The last window closed: Bate stays in the menu bar. Quit ends it.

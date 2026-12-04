@@ -21,6 +21,8 @@ fn the_service_runs_the_engine_named_by_appd_engine_over_stdio() {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(10));
         eprintln!("engine test timed out");
+        // Watchdog thread: force-exit a wedged test binary so `cargo test` cannot hang.
+        #[allow(clippy::disallowed_methods)]
         std::process::exit(1);
     });
     // The script sits under the workspace target folder and is named by a path

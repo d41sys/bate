@@ -1,0 +1,6 @@
+# Workspace-wide banned APIs enforced by `cargo clippy` (`[workspace.lints.clippy]`).
+# See `docs/agents/contract.md` ("When a review finds the same thing twice").
+disallowed-methods = [
+    { path = "std::env::set_current_dir", reason = "process-global working directory breaks parallel threads and tests; pass explicit paths or Command::current_dir instead" },
+    { path = "std::process::exit", reason = "exiting skips destructors and locks; return ExitCode/Result from main, or explicitly #[allow(clippy::disallowed_methods)] at documented top-level exit points" },
+]

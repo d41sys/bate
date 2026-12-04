@@ -1079,6 +1079,8 @@ impl Core {
                 for id in self.servers.keys().cloned().collect::<Vec<_>>() {
                     self.stop_server(&id);
                 }
+                // Top-level service shutdown after stopping child servers.
+                #[allow(clippy::disallowed_methods)]
                 std::process::exit(0);
             }
             Msg::Browsed {
@@ -5095,6 +5097,8 @@ impl Core {
                 for id in self.servers.keys().cloned().collect::<Vec<_>>() {
                     self.stop_server(&id);
                 }
+                // Exit with the update-install status code (0 for bundle relaunch, 75 for launchd).
+                #[allow(clippy::disallowed_methods)]
                 std::process::exit(code);
             }
             Err(e) => {

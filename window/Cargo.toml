@@ -27,3 +27,6 @@ objc2-user-notifications = "0.3"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+[lints]
+workspace = true
