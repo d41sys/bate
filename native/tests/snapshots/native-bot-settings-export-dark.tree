@@ -135,128 +135,141 @@ generic @0,0,900,760
       text @393.44,24,42.68,20 t="Maple"
       text @444.11,24,55.4,20 t="Settings"
       image @507.52,28,12,12 deco
-   generic #bot-settings @264,60,628,692 sc=0,1948,0,1948 end
-    generic @288,-1880,580,2624
-     generic @288,-1880,580,2624
-      generic @288,-1880,580,16
-      generic @288,-1864,580,2592
-       generic #group-pause @288,-1864,580,80
-        heading @288,-1864,580,18 t="Pause"
-        generic @288,-1842,580,58
-         generic @288,-1842,580,58
-          generic @288,-1838,580,50
-           generic @288,-1838,505.01,50
-            text @288,-1838,505.01,18 t="Pause this bot"
-            text @288,-1820,505.01,32 t="Stops its turn, skips its routines and holds the messages other bots send it. It takes no message from you until you resume."
-           generic @809.01,-1826,58.99,26
-            generic @809.01,-1813,0,0
-            button #bot:b1:paused @817.01,-1826,50.99,26 lb="Pause" tab
-             text @825.01,-1821,34.99,16 t="Pause"
-       generic #group-bot @288,-1760,580,442
-        heading @288,-1760,580,18 t="The bot"
-        generic @288,-1738,580,420
-         generic @288,-1738,580,38
-          generic @288,-1734,580,30
-           generic @288,-1728,35.25,18
-            text @288,-1728,35.25,18 t="Name"
-           generic @339.25,-1734,528.75,30
-            textbox #bot:b1:name @339.25,-1734,528.75,30 lb="Name" v="Maple" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-         generic @288,-1700,580,158
-          generic @288,-1696,580,18
-           text @288,-1696,580,18 t="Instructions"
-          generic @288,-1670,580,124
-           textbox #bot:b1:instructions @288,-1670,580,124 lb="Instructions" v="You look after the notes about the orchard. Keep them short, and group them by tree." ph="What this bot is for and how it should answer" sel=[84,84] caret=84 multi tab sc=0,0,0,0 end
-         generic @288,-1542,580,98
-          generic @288,-1538,580,18
-           text @288,-1538,580,18 t="Icon"
-          generic @288,-1512,580,64
-           group #bot:b1:icons @288,-1512,580,64 lb="Icon"
-            button #bot:b1:icon-letter @288,-1512,30,30 lb="First letter" ck=false tab
-             text @297.22,-1506,11.55,18 t="M"
-            button #bot:b1:icon-bot @322,-1512,30,30 lb="bot" ck=false tab
-             image @329,-1505,16,16 deco
-            button #bot:b1:icon-search @356,-1512,30,30 lb="search" ck=false tab
-             image @363,-1505,16,16 deco
-            button #bot:b1:icon-pen @390,-1512,30,30 lb="pen" ck=false tab
-             image @397,-1505,16,16 deco
-            button #bot:b1:icon-code @424,-1512,30,30 lb="code" ck=false tab
-             image @431,-1505,16,16 deco
-            button #bot:b1:icon-terminal @458,-1512,30,30 lb="terminal" ck=false tab
-             image @465,-1505,16,16 deco
-            button #bot:b1:icon-folder @492,-1512,30,30 lb="folder" ck=false tab
-             image @499,-1505,16,16 deco
-            button #bot:b1:icon-compass @526,-1512,30,30 lb="compass" ck=false tab
-             image @533,-1505,16,16 deco
-            button #bot:b1:icon-brain @560,-1512,30,30 lb="brain" ck=false tab
-             image @567,-1505,16,16 deco
-            button #bot:b1:icon-book @594,-1512,30,30 lb="book" ck=false tab
-             image @601,-1505,16,16 deco
-            button #bot:b1:icon-bug @628,-1512,30,30 lb="bug" ck=false tab
-             image @635,-1505,16,16 deco
-            button #bot:b1:icon-chart @662,-1512,30,30 lb="chart" ck=false tab
-             image @669,-1505,16,16 deco
-            button #bot:b1:icon-data @696,-1512,30,30 lb="data" ck=false tab
-             image @703,-1505,16,16 deco
-            button #bot:b1:icon-globe @730,-1512,30,30 lb="globe" ck=false tab
-             image @737,-1505,16,16 deco
-            button #bot:b1:icon-shield @764,-1512,30,30 lb="shield" ck=false tab
-             image @771,-1505,16,16 deco
-            button #bot:b1:icon-wrench @798,-1512,30,30 lb="wrench" ck=false tab
-             image @805,-1505,16,16 deco
-            button #bot:b1:icon-rocket @832,-1512,30,30 lb="rocket" ck=false tab
-             image @839,-1505,16,16 deco
-            button #bot:b1:icon-flask @288,-1478,30,30 lb="flask" ck=false tab
-             image @295,-1471,16,16 deco
-            button #bot:b1:icon-mail @322,-1478,30,30 lb="mail" ck=false tab
-             image @329,-1471,16,16 deco
-            button #bot:b1:icon-calendar @356,-1478,30,30 lb="calendar" ck=false tab
-             image @363,-1471,16,16 deco
-            button #bot:b1:icon-camera @390,-1478,30,30 lb="camera" ck=false tab
-             image @397,-1471,16,16 deco
-            button #bot:b1:icon-music @424,-1478,30,30 lb="music" ck=false tab
-             image @431,-1471,16,16 deco
-            button #bot:b1:icon-sprout @458,-1478,30,30 lb="sprout" ck tab
-             image @465,-1471,16,16 deco
-            button #bot:b1:icon-leaf @492,-1478,30,30 lb="leaf" ck=false tab
-             image @499,-1471,16,16 deco
-            button #bot:b1:icon-zap @526,-1478,30,30 lb="zap" ck=false tab
-             image @533,-1471,16,16 deco
-            button #bot:b1:icon-key @560,-1478,30,30 lb="key" ck=false tab
-             image @567,-1471,16,16 deco
-         generic @288,-1444,580,42
-          generic @288,-1440,580,34
-           generic @288,-1440,452,34
-            text @288,-1440,452,18 t="Tool rounds per turn"
-            text @288,-1422,452,16 t="A turn stops after this many; the chat then offers Continue."
-           generic @756,-1438,112,30
-            textbox #bot:b1:rounds @756,-1438,112,30 lb="Tool rounds per turn" v="30" sel=[2,2] caret=2 tab sc=0,0,0,0 end
-         generic @288,-1402,580,38
-          generic @288,-1398,580,30
-           generic @288,-1392,304,18
-            text @288,-1392,304,18 t="Colour"
-           generic @608,-1398,260,30
-            generic @608,-1398,260,30
-             generic #bot:b1:swatch @608,-1398,60,30
-              generic @612,-1394,52,22
-             textbox #bot:b1:color @676,-1398,112,30 lb="Colour as #rrggbb" v="#7c5cd6" ph="#rrggbb" sel=[7,7] caret=7 tab sc=0,0,0,0 end
-             button #bot:b1:no-colour @796,-1396,72,26 lb="No colour" tab
-              text @804,-1391,56,16 t="No colour"
-         generic @288,-1364,580,46
-          button #bot:b1:save @288,-1356,53.79,30 lb="Save" tab
-           text @300,-1350,29.79,18 t="Save"
-       generic #group-check @288,-1294,580,128
-        heading @288,-1294,580,18 t="Check"
-        generic @288,-1272,580,106
-         generic @288,-1272,580,106
-          generic @288,-1268,580,98
-           generic @288,-1268,336,98
-            text @288,-1268,336,18 t="Check answers before the turn ends"
-            text @288,-1250,336,80 t="After a reply that used tools or is long, a model reads it once more, with no tools. If it finds something wrong, the bot works on it again (checked twice at most). It uses this bot's tokens; routines and other bots' messages are not checked."
-           generic @640,-1234,228,30
-            generic @640,-1219,0,0
-            combobox #bot:b1:check @648,-1234,220,30 lb="Bot Quill" tab
-             text @788.68,-1228,51.32,18 t="Bot Quill"
-             image @844,-1225,12,12 deco
+   generic #bot-settings @264,60,628,692 sc=0,2052,0,2052 end
+    generic @288,-1984,580,2728
+     generic @288,-1984,580,2728
+      generic @288,-1984,580,16
+      generic @288,-1968,580,2696
+       generic #group-pause @288,-1968,580,80
+        heading @288,-1968,580,18 t="Pause"
+        generic @288,-1946,580,58
+         generic @288,-1946,580,58
+          generic @288,-1942,580,50
+           generic @288,-1942,505.01,50
+            text @288,-1942,505.01,18 t="Pause this bot"
+            text @288,-1924,505.01,32 t="Stops its turn, skips its routines and holds the messages other bots send it. It takes no message from you until you resume."
+           generic @809.01,-1930,58.99,26
+            generic @809.01,-1917,0,0
+            button #bot:b1:paused @817.01,-1930,50.99,26 lb="Pause" tab
+             text @825.01,-1925,34.99,16 t="Pause"
+       generic #group-bot @288,-1864,580,442
+        heading @288,-1864,580,18 t="The bot"
+        generic @288,-1842,580,420
+         generic @288,-1842,580,38
+          generic @288,-1838,580,30
+           generic @288,-1832,35.25,18
+            text @288,-1832,35.25,18 t="Name"
+           generic @339.25,-1838,528.75,30
+            textbox #bot:b1:name @339.25,-1838,528.75,30 lb="Name" v="Maple" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+         generic @288,-1804,580,158
+          generic @288,-1800,580,18
+           text @288,-1800,580,18 t="Instructions"
+          generic @288,-1774,580,124
+           textbox #bot:b1:instructions @288,-1774,580,124 lb="Instructions" v="You look after the notes about the orchard. Keep them short, and group them by tree." ph="What this bot is for and how it should answer" sel=[84,84] caret=84 multi tab sc=0,0,0,0 end
+         generic @288,-1646,580,98
+          generic @288,-1642,580,18
+           text @288,-1642,580,18 t="Icon"
+          generic @288,-1616,580,64
+           group #bot:b1:icons @288,-1616,580,64 lb="Icon"
+            button #bot:b1:icon-letter @288,-1616,30,30 lb="First letter" ck=false tab
+             text @297.22,-1610,11.55,18 t="M"
+            button #bot:b1:icon-bot @322,-1616,30,30 lb="bot" ck=false tab
+             image @329,-1609,16,16 deco
+            button #bot:b1:icon-search @356,-1616,30,30 lb="search" ck=false tab
+             image @363,-1609,16,16 deco
+            button #bot:b1:icon-pen @390,-1616,30,30 lb="pen" ck=false tab
+             image @397,-1609,16,16 deco
+            button #bot:b1:icon-code @424,-1616,30,30 lb="code" ck=false tab
+             image @431,-1609,16,16 deco
+            button #bot:b1:icon-terminal @458,-1616,30,30 lb="terminal" ck=false tab
+             image @465,-1609,16,16 deco
+            button #bot:b1:icon-folder @492,-1616,30,30 lb="folder" ck=false tab
+             image @499,-1609,16,16 deco
+            button #bot:b1:icon-compass @526,-1616,30,30 lb="compass" ck=false tab
+             image @533,-1609,16,16 deco
+            button #bot:b1:icon-brain @560,-1616,30,30 lb="brain" ck=false tab
+             image @567,-1609,16,16 deco
+            button #bot:b1:icon-book @594,-1616,30,30 lb="book" ck=false tab
+             image @601,-1609,16,16 deco
+            button #bot:b1:icon-bug @628,-1616,30,30 lb="bug" ck=false tab
+             image @635,-1609,16,16 deco
+            button #bot:b1:icon-chart @662,-1616,30,30 lb="chart" ck=false tab
+             image @669,-1609,16,16 deco
+            button #bot:b1:icon-data @696,-1616,30,30 lb="data" ck=false tab
+             image @703,-1609,16,16 deco
+            button #bot:b1:icon-globe @730,-1616,30,30 lb="globe" ck=false tab
+             image @737,-1609,16,16 deco
+            button #bot:b1:icon-shield @764,-1616,30,30 lb="shield" ck=false tab
+             image @771,-1609,16,16 deco
+            button #bot:b1:icon-wrench @798,-1616,30,30 lb="wrench" ck=false tab
+             image @805,-1609,16,16 deco
+            button #bot:b1:icon-rocket @832,-1616,30,30 lb="rocket" ck=false tab
+             image @839,-1609,16,16 deco
+            button #bot:b1:icon-flask @288,-1582,30,30 lb="flask" ck=false tab
+             image @295,-1575,16,16 deco
+            button #bot:b1:icon-mail @322,-1582,30,30 lb="mail" ck=false tab
+             image @329,-1575,16,16 deco
+            button #bot:b1:icon-calendar @356,-1582,30,30 lb="calendar" ck=false tab
+             image @363,-1575,16,16 deco
+            button #bot:b1:icon-camera @390,-1582,30,30 lb="camera" ck=false tab
+             image @397,-1575,16,16 deco
+            button #bot:b1:icon-music @424,-1582,30,30 lb="music" ck=false tab
+             image @431,-1575,16,16 deco
+            button #bot:b1:icon-sprout @458,-1582,30,30 lb="sprout" ck tab
+             image @465,-1575,16,16 deco
+            button #bot:b1:icon-leaf @492,-1582,30,30 lb="leaf" ck=false tab
+             image @499,-1575,16,16 deco
+            button #bot:b1:icon-zap @526,-1582,30,30 lb="zap" ck=false tab
+             image @533,-1575,16,16 deco
+            button #bot:b1:icon-key @560,-1582,30,30 lb="key" ck=false tab
+             image @567,-1575,16,16 deco
+         generic @288,-1548,580,42
+          generic @288,-1544,580,34
+           generic @288,-1544,452,34
+            text @288,-1544,452,18 t="Tool rounds per turn"
+            text @288,-1526,452,16 t="A turn stops after this many; the chat then offers Continue."
+           generic @756,-1542,112,30
+            textbox #bot:b1:rounds @756,-1542,112,30 lb="Tool rounds per turn" v="30" sel=[2,2] caret=2 tab sc=0,0,0,0 end
+         generic @288,-1506,580,38
+          generic @288,-1502,580,30
+           generic @288,-1496,304,18
+            text @288,-1496,304,18 t="Colour"
+           generic @608,-1502,260,30
+            generic @608,-1502,260,30
+             generic #bot:b1:swatch @608,-1502,60,30
+              generic @612,-1498,52,22
+             textbox #bot:b1:color @676,-1502,112,30 lb="Colour as #rrggbb" v="#7c5cd6" ph="#rrggbb" sel=[7,7] caret=7 tab sc=0,0,0,0 end
+             button #bot:b1:no-colour @796,-1500,72,26 lb="No colour" tab
+              text @804,-1495,56,16 t="No colour"
+         generic @288,-1468,580,46
+          button #bot:b1:save @288,-1460,53.79,30 lb="Save" tab
+           text @300,-1454,29.79,18 t="Save"
+       generic #group-check @288,-1398,580,128
+        heading @288,-1398,580,18 t="Check"
+        generic @288,-1376,580,106
+         generic @288,-1376,580,106
+          generic @288,-1372,580,98
+           generic @288,-1372,336,98
+            text @288,-1372,336,18 t="Check answers before the turn ends"
+            text @288,-1354,336,80 t="After a reply that used tools or is long, a model reads it once more, with no tools. If it finds something wrong, the bot works on it again (checked twice at most). It uses this bot's tokens; routines and other bots' messages are not checked."
+           generic @640,-1338,228,30
+            generic @640,-1323,0,0
+            combobox #bot:b1:check @648,-1338,220,30 lb="Bot Quill" tab
+             text @788.68,-1332,51.32,18 t="Bot Quill"
+             image @844,-1329,12,12 deco
+       generic #group-fallback @288,-1246,580,80
+        heading @288,-1246,580,18 t="Fallback"
+        generic @288,-1224,580,58
+         generic @288,-1224,580,58
+          generic @288,-1220,580,50
+           generic @288,-1220,336,50
+            text @288,-1220,336,18 t="Fallback model"
+            text @288,-1202,336,32 t="Used for the rest of a turn when the bot's model hits a rate limit, quota, or server error."
+           generic @640,-1210,228,30
+            generic @640,-1195,0,0
+            combobox #bot:b1:fallback @648,-1210,220,30 lb="None" tab
+             text @807.96,-1204,32.04,18 t="None"
+             image @844,-1201,12,12 deco
        generic #group-tokens @288,-1142,580,326
         heading @288,-1142,580,18 t="Tokens"
         generic @288,-1120,580,304

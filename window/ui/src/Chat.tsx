@@ -765,6 +765,12 @@ function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, r
           The model did not answer ({item.error}). Trying again in {Math.max(1, Math.round(item.waitMs / 1000))} s (retry {item.attempt} of {item.of}).
         </p>
       );
+    case "fallback":
+      return (
+        <p>
+          Switched to fallback model {item.to} ({item.from} failed: {item.error}).
+        </p>
+      );
     case "ended": {
       // The newest line only: an older turn's end is past mending from here.
       const retryIt = latest && again && <button className="small" disabled={busy} onClick={again}>Retry</button>;

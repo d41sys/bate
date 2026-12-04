@@ -172,6 +172,27 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
           </Setting>
         )}
       </Group>
+      {!bot.agent && (
+        <Group title="Fallback">
+          <Setting
+            id="bot-fallback"
+            title="Fallback model"
+            hint="Used for the rest of a turn when the bot's model hits a rate limit, quota, or server error."
+            saved={saved("fallback")}
+            error={error("fallback")}
+          >
+            <select
+              value={bot.fallbackModel ?? ""}
+              onChange={(e) => run("fallback", request("set_bot", { bot: bot.id, fallbackModel: e.target.value }))}
+            >
+              <option value="">None</option>
+              {[...new Set([...models, ...(bot.fallbackModel ? [bot.fallbackModel] : [])])].map((m) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
+          </Setting>
+        </Group>
+      )}
       <Group title="Tokens">
         {usage && (
           <>

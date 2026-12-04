@@ -33,6 +33,8 @@ export type Bot = {
   /** Chosen with `set_model`; absent: the engine's default. */
   model?: string;
   effort?: string;
+  /** Backup model used when the primary model fails due to rate limits, quota, or server errors. */
+  fallbackModel?: string;
   /** The project the bot is in, if any. */
   project?: { id: string; name: string };
 };

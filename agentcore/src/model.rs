@@ -45,6 +45,11 @@ pub struct Fail {
     pub why: String,
     /// A network error, a rate limit or a server error: asking again may work.
     transient: bool,
+    /// Rate limit, quota exhaustion, server error, or network error: switching to a fallback model
+    /// may succeed.
+    pub fallback_eligible: bool,
+    /// True if any output delta had already been streamed to the caller before failing.
+    pub streamed: bool,
     /// How long the server asked us to wait (`Retry-After`).
     wait: Option<Duration>,
     /// The long wait for a first line ran out: one more request, then no more.
@@ -57,6 +62,8 @@ impl From<String> for Fail {
         Fail {
             why,
             transient: false,
+            fallback_eligible: false,
+            streamed: false,
             wait: None,
             once: false,
         }
@@ -66,6 +73,7 @@ impl From<String> for Fail {
 fn transient(why: String) -> Fail {
     Fail {
         transient: true,
+        fallback_eligible: true,
         ..Fail::from(why)
     }
 }
@@ -373,7 +381,7 @@ impl Provider {
         ask: &Ask,
         abort: &AtomicBool,
         mut on: impl FnMut(Delta),
-    ) -> Result<Reply, String> {
+    ) -> Result<Reply, Fail> {
         let mut retries = 0;
         // The reason of a 400 that may have been the web search tool, until the request
         // without it shows which it was.
@@ -417,7 +425,11 @@ impl Provider {
                     continue;
                 }
                 Err(fail) if fail.transient && !streamed && retries < RETRIES && !last => fail,
-                done => return done.map_err(|fail| fail.why),
+                Err(mut fail) => {
+                    fail.streamed = streamed;
+                    return Err(fail);
+                }
+                Ok(reply) => return Ok(reply),
             };
             let wait = fail.wait.map_or_else(
                 || jitter(self.wait * 2u32.pow(retries)),
@@ -547,9 +559,12 @@ impl Provider {
                     let quota = ["usage_limit_exceeded", "insufficient_quota"]
                         .iter()
                         .any(|q| text.contains(q));
+                    let retryable = (status.as_u16() == 429 && !quota) || status.is_server_error();
                     return Err(Fail {
                         why: format!("the model server answered {status}: {}", text.trim()),
-                        transient: (status.as_u16() == 429 && !quota) || status.is_server_error(),
+                        transient: retryable,
+                        fallback_eligible: status.as_u16() == 429 || status.is_server_error(),
+                        streamed: false,
                         wait: asked,
                         once: false,
                     });

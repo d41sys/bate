@@ -132,13 +132,10 @@ pub fn sync(app: &mut App) {
 /// What is under the header of the open bot (`bot`).
 pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     let cx = Ctx { app, ui, k, bot };
-    let mut groups = vec![
-        look::pause(cx),
-        look::the_bot(cx),
-        look::check(cx),
-        usage::tokens(cx),
-        perms::may(cx),
-    ];
+    let mut groups = vec![look::pause(cx), look::the_bot(cx), look::check(cx)];
+    groups.extend(look::fallback(cx));
+    groups.push(usage::tokens(cx));
+    groups.push(perms::may(cx));
     groups.extend(perms::always(cx));
     groups.extend(perms::in_conversation(cx));
     groups.extend(perms::blocked(cx));

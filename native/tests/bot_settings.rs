@@ -31,6 +31,7 @@ fn the_groups_come_in_the_pages_order_with_its_words() {
         "pause",
         "bot",
         "check",
+        "fallback",
         "tokens",
         "may",
         "always",
@@ -58,6 +59,7 @@ fn the_groups_come_in_the_pages_order_with_its_words() {
         "Pause",
         "The bot",
         "Check",
+        "Fallback",
         "Tokens",
         "What the bot may do",
         "Always allowed",
@@ -75,6 +77,7 @@ fn the_groups_come_in_the_pages_order_with_its_words() {
         "Tool rounds per turn",
         "Colour",
         "Check answers before the turn ends",
+        "Fallback model",
         "Used today",
         "Used this month",
         "Limit per day",
@@ -327,6 +330,27 @@ fn the_check_is_chosen_among_off_its_own_model_a_model_and_a_bot_of_its_project(
         json!({"bot": "b1", "check": "bot", "checkBot": "b2"})
     );
     assert_eq!(all[3], json!({"bot": "b1", "check": "off"}));
+}
+
+#[test]
+fn fallback_model_is_chosen_and_cleared_with_set_bot() {
+    let mut w = settings("b1");
+    assert!(shows(&mut w.rt, "Fallback model"));
+    let fb = k("b1", "fallback");
+    assert_eq!(chosen(&mut w.rt, &fb), "None");
+    choose(&mut w, &fb, "model-two");
+    assert_eq!(
+        the_request(&w, "set_bot"),
+        json!({"bot": "b1", "fallbackModel": "model-two"})
+    );
+    bot_is(&mut w, |b| b.fallback_model.as_deref() == Some("model-two"));
+    saved(&mut w, &fb);
+    assert_eq!(chosen(&mut w.rt, &fb), "model-two");
+    choose(&mut w, &fb, "None");
+    let all = requests_waiting(&w, "set_bot", 2);
+    assert_eq!(all[1], json!({"bot": "b1", "fallbackModel": ""}));
+    bot_is(&mut w, |b| b.fallback_model.as_deref() == Some(""));
+    assert_eq!(chosen(&mut w.rt, &fb), "None");
 }
 
 #[test]

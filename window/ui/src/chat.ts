@@ -12,6 +12,7 @@ export type Entry =
   | { type: "undone"; undo: string }
   | ({ type: "question" } & Question)
   | { type: "retry"; attempt: number; of: number; waitMs: number; error: string }
+  | { type: "fallback"; from: string; to: string; error: string }
   | { type: "turn_end"; reason: string; error?: string }
   | { type: "steered"; text: string }
   // What the check of the bot's answer said; `note` is the check's own words.
@@ -40,6 +41,7 @@ export type Item = { id: number } & (
   | { kind: "steered"; text: string }
   | { kind: "checked"; result: CheckResult; note: string; by?: string }
   | { kind: "retrying"; attempt: number; of: number; waitMs: number; error: string }
+  | { kind: "fallback"; from: string; to: string; error: string }
   | { kind: "forked" }
 );
 
@@ -159,6 +161,9 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
     }
     case "retry":
       items.push({ id, kind: "retrying", attempt: entry.attempt, of: entry.of, waitMs: entry.waitMs, error: entry.error });
+      break;
+    case "fallback":
+      items.push({ id, kind: "fallback", from: entry.from, to: entry.to, error: entry.error });
       break;
     case "turn_end":
       // The turn that ends is the newest one that began and has not ended.

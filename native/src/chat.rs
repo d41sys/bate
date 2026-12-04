@@ -223,6 +223,11 @@ pub enum Entry {
         wait_ms: u64,
         error: String,
     },
+    Fallback {
+        from: String,
+        to: String,
+        error: String,
+    },
     TurnEnd {
         reason: String,
         error: Option<String>,
@@ -318,6 +323,12 @@ pub enum Item {
         wait_ms: u64,
         error: String,
     },
+    Fallback {
+        id: i64,
+        from: String,
+        to: String,
+        error: String,
+    },
     Forked {
         id: i64,
     },
@@ -334,6 +345,7 @@ impl Item {
             | Item::Steered { id, .. }
             | Item::Checked { id, .. }
             | Item::Retrying { id, .. }
+            | Item::Fallback { id, .. }
             | Item::Forked { id } => *id,
         }
     }
@@ -348,6 +360,7 @@ impl Item {
             Item::Steered { .. } => "steered",
             Item::Checked { .. } => "checked",
             Item::Retrying { .. } => "retrying",
+            Item::Fallback { .. } => "fallback",
             Item::Forked { .. } => "forked",
         }
     }
@@ -589,6 +602,12 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
             attempt: *attempt,
             of: *of,
             wait_ms: *wait_ms,
+            error: error.clone(),
+        }),
+        Entry::Fallback { from, to, error } => items.push(Item::Fallback {
+            id,
+            from: from.clone(),
+            to: to.clone(),
             error: error.clone(),
         }),
         Entry::TurnEnd { reason, error } => {

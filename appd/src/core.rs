@@ -3006,6 +3006,19 @@ impl Core {
                             .ok_or_else(|| bad("`webSearch` must be true or false"))?,
                     ),
                 };
+                let fallback_model = match f.get("fallbackModel") {
+                    None => None,
+                    Some(Value::Null) => Some(""),
+                    Some(v) => {
+                        let m = v
+                            .as_str()
+                            .ok_or_else(|| bad("`fallbackModel` must be a string"))?;
+                        if !m.is_empty() {
+                            check_model(m, None).map_err(bad)?;
+                        }
+                        Some(m)
+                    }
+                };
                 let check = match f.get("check").filter(|v| !v.is_null()) {
                     None => None,
                     Some(v) => Some(match v.as_str() {
@@ -3084,6 +3097,18 @@ impl Core {
                 }
                 if let Some(with) = check {
                     self.store.set_check(&bot, &with).map_err(internal)?;
+                }
+                if let Some(fb) = fallback_model {
+                    self.store.set_fallback_model(&bot, fb).map_err(internal)?;
+                    if self.engines.contains_key(&bot) {
+                        self.send_op(
+                            &bot,
+                            Op::FallbackModel {
+                                model: fb.to_owned(),
+                            },
+                            Waiter::Quiet,
+                        )?;
+                    }
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
@@ -3716,6 +3741,9 @@ impl Core {
             row["model"] = json!(model);
             row["effort"] = json!(effort);
         }
+        if let Ok(Some(fallback)) = self.store.fallback_model(bot) {
+            row["fallbackModel"] = json!(fallback);
+        }
         if let Ok(Some(project)) = self.project_of(bot) {
             row["project"] = json!({"id": project.id, "name": project.name});
         }
@@ -3956,6 +3984,7 @@ impl Core {
         let steps = self.store.step_limit(bot).map_err(internal)?;
         let web_search = self.web_search_on(bot).map_err(internal)?;
         let model = self.store.model(bot).map_err(internal)?;
+        let fallback_model = self.store.fallback_model(bot).map_err(internal)?;
         let whole_disk = self.store.whole_disk(bot).map_err(internal)?;
         let agent = self.store.agent(bot).map_err(internal)?;
         if agent.is_some() && !whole_disk {
@@ -4115,6 +4144,9 @@ impl Core {
         self.send_op(bot, Op::WebSearch { on: web_search }, Waiter::Quiet)?;
         if let Some((model, effort)) = model {
             self.send_op(bot, Op::SetModel { model, effort }, Waiter::Quiet)?;
+        }
+        if let Some(model) = fallback_model {
+            self.send_op(bot, Op::FallbackModel { model }, Waiter::Quiet)?;
         }
         if !skill_folders.is_empty() {
             self.send_op(

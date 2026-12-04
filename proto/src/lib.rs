@@ -88,6 +88,9 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
     },
+    /// Backup model used for the rest of a turn when the primary model fails due to rate limits,
+    /// quota, or server/network errors; empty clears it.
+    FallbackModel { model: String },
     /// Go back to `entry`: in place, or as a new conversation when `fork`.
     Rewind { entry: String, fork: bool },
     /// Summarise the working context now.
@@ -348,6 +351,12 @@ pub enum Event {
         attempt: u32,
         of: u32,
         wait_ms: u64,
+        error: String,
+    },
+    /// Primary model failed after retries (or hit quota); engine switched to `to` for this turn.
+    Fallback {
+        from: String,
+        to: String,
         error: String,
     },
     /// What the check of the bot's answer said, with the check's own words in `note`, and the
