@@ -20239,3 +20239,276 @@ while True:
         assert_eq!(ans["code"], "forbidden", "case {idx}: {ans}");
     }
 }
+
+#[test]
+fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
+    use std::net::TcpStream;
+
+    fn post_mcp(port: u16, auth: Option<&str>, body: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if let Some(a) = auth {
+            req.push_str(&format!("Authorization: {a}\r\n"));
+        }
+        req.push_str("\r\n");
+        req.push_str(body);
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        let status: u16 = resp
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let body = resp.split_once("\r\n\r\n").unwrap().1.to_owned();
+        (status, body)
+    }
+
+    let home = home("mcp-bridge");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok("set_agent", json!({"bot": bot, "command": ["mock-acp"]}));
+
+    // Starting the installed-agent bot injects the loopback `bate` MCP bridge into Op::Connectors.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    let log_path = home.join("bots").join(&bot).join("connectors.log");
+    eventually("connectors logged", || log_path.exists());
+    let line = fs::read_to_string(&log_path)
+        .unwrap()
+        .lines()
+        .last()
+        .unwrap()
+        .to_owned();
+    let op: Value = serde_json::from_str(&line).unwrap();
+    let bate = op["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "bate")
+        .expect("bate loopback MCP connector injected");
+    assert_eq!(bate["enabled"], true);
+    let url = bate["transport"]["url"].as_str().unwrap();
+    assert!(
+        url.starts_with("http://127.0.0.1:") && url.ends_with("/mcp"),
+        "{url}"
+    );
+    let port: u16 = url
+        .strip_prefix("http://127.0.0.1:")
+        .unwrap()
+        .strip_suffix("/mcp")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let auth = bate["transport"]["headers"]["Authorization"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let raw_token = auth.strip_prefix("Bearer ").unwrap().to_owned();
+    assert_eq!(raw_token.len(), 64);
+
+    // The bearer token is never written to the service log or saved in list_connectors.
+    assert!(
+        !service_log(&home).contains(&raw_token),
+        "bearer token leaked into appd.log"
+    );
+    assert!(
+        !w.ok("list_connectors", json!({"bot": bot}))
+            .to_string()
+            .contains(&raw_token)
+    );
+
+    // Missing or wrong bearer tokens are rejected with 401.
+    assert_eq!(post_mcp(port, None, "{}").0, 401);
+    assert_eq!(post_mcp(port, Some("Bearer wrong"), "{}").0, 401);
+
+    // Authenticated initialize and tools/list succeed.
+    let (status, body) = post_mcp(
+        port,
+        Some(&auth),
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).to_string(),
+    );
+    assert_eq!(status, 200);
+    let list: Value = serde_json::from_str(&body).unwrap();
+    assert!(list["result"]["tools"].to_string().contains("memory_write"));
+
+    // Write permission set to `ask`: calling memory_write opens a real Needs you approval card.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    let auth_clone = auth.clone();
+    let write_call = std::thread::spawn(move || {
+        post_mcp(
+            port,
+            Some(&auth_clone),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_write",
+                    "arguments": {"name": "plan.md", "text": "ship loopback bridge"}
+                }
+            })
+            .to_string(),
+        )
+    });
+    eventually("mcp approval card opened", || {
+        !w.ok("open_bot", json!({"bot": bot}))["questions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    let opened = w.ok("open_bot", json!({"bot": bot}));
+    let q = &opened["questions"][0];
+    assert_eq!(q["mcpBridge"], true, "{q}");
+    assert_eq!(q["kind"], "write");
+    assert_eq!(q["target"], "memory/plan.md");
+    let qid = q["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": qid, "choice": "Approve"}),
+    );
+    let (status, body) = write_call.join().unwrap();
+    assert_eq!(status, 200, "{body}");
+    let res: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(res["result"]["isError"], false, "{res}");
+
+    // Read permission set to `always`: memory_read succeeds immediately and returns the note.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "read", "level": "always"}),
+    );
+    let (status, body) = post_mcp(
+        port,
+        Some(&auth),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "memory_read", "arguments": {"name": "plan.md"}}
+        })
+        .to_string(),
+    );
+    assert_eq!(status, 200);
+    let res: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(res["result"]["isError"], false, "{res}");
+    assert_eq!(res["result"]["content"][0]["text"], "ship loopback bridge");
+
+    // Audit trail contains tool_start and tool_end entries for bridged calls.
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+    assert!(history.contains("bate__memory_write"), "{history}");
+    assert!(history.contains("bate__memory_read"), "{history}");
+
+    // Denying an approval card rejects the MCP tool call cleanly.
+    let auth_clone = auth.clone();
+    let denied_call = std::thread::spawn(move || {
+        post_mcp(
+            port,
+            Some(&auth_clone),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_write",
+                    "arguments": {"name": "blocked.md", "text": "nope"}
+                }
+            })
+            .to_string(),
+        )
+    });
+    eventually("second mcp approval card opened", || {
+        !w.ok("open_bot", json!({"bot": bot}))["questions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    let qid2 = w.ok("open_bot", json!({"bot": bot}))["questions"][0]["question"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": qid2, "choice": "Deny"}),
+    );
+    let (_, body) = denied_call.join().unwrap();
+    let res: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(res["result"]["isError"], true, "{res}");
+    assert!(
+        res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("denied"),
+        "{res}"
+    );
+
+    // Permission level `never` refuses immediately without asking.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "never"}),
+    );
+    let (_, body) = post_mcp(
+        port,
+        Some(&auth),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_write",
+                "arguments": {"name": "never.md", "text": "nope"}
+            }
+        })
+        .to_string(),
+    );
+    let res: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(res["result"]["isError"], true, "{res}");
+    assert!(
+        res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("not allowed"),
+        "{res}"
+    );
+
+    // Paused bot refuses bridge calls.
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    let (_, body) = post_mcp(
+        port,
+        Some(&auth),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "memory_list", "arguments": {}}
+        })
+        .to_string(),
+    );
+    let res: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(res["result"]["isError"], true, "{res}");
+    assert!(
+        res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("paused"),
+        "{res}"
+    );
+
+    // Deleting the bot shuts down the loopback MCP listener cleanly.
+    w.ok("delete_bot", json!({"bot": bot}));
+    eventually("loopback bridge port closed", || {
+        TcpStream::connect(("127.0.0.1", port)).is_err()
+    });
+}

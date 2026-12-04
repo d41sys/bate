@@ -81,6 +81,7 @@ const NETWORK: &str = r#"
 (allow network-outbound (remote unix-socket (subpath (param "FOLDER"))))
 (allow network-outbound (remote ip (string-append "localhost:" (param "PROXY"))))
 (allow network-outbound (remote ip (string-append "localhost:" (param "SERVICE"))))
+(allow network-outbound (remote ip (string-append "localhost:" (param "BRIDGE"))))
 (deny network-inbound (local ip))
 (deny network-bind (local ip))
 "#;
@@ -91,6 +92,8 @@ pub struct Egress<'a> {
     pub proxy: u16,
     /// The service's own port, for an engine's tools; a program has no use for it.
     pub service: Option<u16>,
+    /// The bot's per-session loopback MCP bridge port, for installed ACP agents.
+    pub bridge: Option<u16>,
     /// The proxy's user name for this process: the service says which hosts it may reach.
     pub key: &'a str,
 }
@@ -179,6 +182,7 @@ pub fn command(
         let ports = [
             ("PROXY", e.proxy),
             ("SERVICE", e.service.unwrap_or(e.proxy)),
+            ("BRIDGE", e.bridge.unwrap_or(e.proxy)),
         ];
         for (name, port) in ports {
             command.arg("-D").arg(format!("{name}={port}"));
