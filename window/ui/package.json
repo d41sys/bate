@@ -5,13 +5,13 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "build:brand-icons": "node ./scripts/build-brand-icons.mjs",
+    "build:solar-icons": "node ./scripts/build-solar-icons.mjs",
     "test": "node --test 'src/**/*.test.ts' 'standin/*.test.mjs'",
     "standin": "node standin/serve.mjs",
     "shots": "node standin/shots.mjs"
   },
   "dependencies": {
     "@tanstack/react-virtual": "3.14.26",
-    "lucide-react": "1.82.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "10.1.0",
@@ -19,6 +19,7 @@
     "remark-gfm": "4.0.1"
   },
   "devDependencies": {
+    "@iconify-json/solar": "1.2.18",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",

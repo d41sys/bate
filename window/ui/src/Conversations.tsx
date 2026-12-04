@@ -4,7 +4,7 @@ import { listen, request } from "./service.ts";
 import { ago } from "./attention.ts";
 import { label, listed, recent, when } from "./conversations.ts";
 import type { Conversation } from "./types.ts";
-import { ChevronDown, Ellipsis, Pin } from "lucide-react";
+import { ChevronDown, Ellipsis, Pin } from "./icons.ts";
 
 /**
  * A bot's conversations: the one shown, a list to switch, rename, pin and archive them, a new one,

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { inShell, listen, request } from "./service.ts";
 import { modelChoices } from "./models.ts";
 import type { Bot } from "./types.ts";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown } from "./icons.ts";
 
 const EFFORTS = ["minimal", "low", "medium", "high"];
 

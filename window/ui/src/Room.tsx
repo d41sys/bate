@@ -4,7 +4,7 @@ import { Avatar } from "./Avatar.tsx";
 import { Markdown } from "./Markdown.ts";
 import { leadOf, mentionAt, withoutMention } from "./room.ts";
 import type { Bot, Project } from "./types.ts";
-import { ArrowUp, X } from "lucide-react";
+import { ArrowUp, X } from "./icons.ts";
 
 type Line = { seq: number; from: string; to: string; text: string; atMs: number };
 

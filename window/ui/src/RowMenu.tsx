@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { ChevronDown, Ellipsis } from "lucide-react";
+import { ChevronDown, Ellipsis } from "./icons.ts";
 
 /** `current`: the item stands for what is shown now (a menu of pages); it is then a radio item, checked or not. */
 export type MenuItem = { label: string; run: () => void; danger?: boolean; current?: boolean };

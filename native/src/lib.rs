@@ -74,6 +74,8 @@ pub mod sheet;
 #[cfg(feature = "gui")]
 pub mod skills;
 #[cfg(feature = "gui")]
+mod solar_icons_data;
+#[cfg(feature = "gui")]
 pub mod starters;
 #[cfg(feature = "gui")]
 pub mod talk;

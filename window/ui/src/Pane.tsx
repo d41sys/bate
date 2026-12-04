@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { SANDBOX, fileUrl } from "./frame.ts";
 import { cutMiddle, placePane } from "./pane.ts";
-import { X } from "lucide-react";
+import { X } from "./icons.ts";
 
 /** A bot's file, in the pane. */
 export function FilePane({ bot, path, close }: { bot: string; path: string; close: () => void }) {

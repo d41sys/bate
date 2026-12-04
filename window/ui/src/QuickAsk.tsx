@@ -7,7 +7,7 @@ import { answerCommand } from "./secret.ts";
 import { answerOf, loadUsed, message, type QuickContext, saveUsed, used, usedFirst } from "./quick.ts";
 import { hideQuick, listen, openInBate, request } from "./service.ts";
 import type { Bot } from "./types.ts";
-import { X } from "lucide-react";
+import { X } from "./icons.ts";
 
 /** The conversation the question started: the frames of no other one are the panel's. */
 type Asked = { bot: string; conversation: string };
