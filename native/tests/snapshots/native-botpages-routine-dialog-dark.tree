@@ -253,67 +253,73 @@ generic @0,0,900,760
        generic @288,660,580,8
   generic @892,8,8,744
  generic #routines-dialog-scrim @0,0,900,760 ovl
-  dialog #routines-dialog @90,40.5,720,679 lb="New routine"
-   generic #routines-dialog-body @90,40.5,720,625 sc=0,0,0,0 end
-    generic @114,40.5,672,625
-     generic @114,40.5,672,24
-     heading @114,64.5,672,18 t="New routine"
-     generic @114,82.5,672,12
-     generic @114,94.5,672,52
-      text @114,94.5,672,18 t="Name"
-      textbox #routines:dialog:name @114,116.5,672,30 lb="Name" v="Weekly tidy" sel=[11,11] caret=11 tab sc=0,0,0,0 end
-     generic @114,146.5,672,12
-     generic @114,158.5,672,110
-      text @114,158.5,672,18 t="Prompt"
-      textbox #routines:dialog:prompt @114,180.5,672,88 lb="Prompt" v="Tidy the notes and say what changed." sel=[36,36] caret=36 multi foc tab sc=0,0,0,0 end
-     generic @114,268.5,672,12
-     heading @114,280.5,672,18 t="What starts it"
-     generic @114,298.5,672,12
-     checkbox #routines-scheduled @114,310.5,672,19 lb="A schedule" ck tab
-      generic @114,310.5,20,19
-       generic @118,313.5,13,13
-        image @119,314.5,11,11 deco
-      text @142,311,67.09,18 t="A schedule"
-     generic @114,329.5,672,12
-     generic @114,341.5,672,60
-      text @114,341.5,672,18 t="Every"
-      generic @114,363.5,672,38
-       textbox #routines:dialog:interval @114,367.5,552,30 lb="Every" v="1" sel=[1,1] caret=1 tab sc=0,0,0,0 end
-       combobox #routines:dialog:unit @674,367.5,112,30 lb="days" tab
-        text @686,373.5,72,18 t="days"
-        image @762,376.5,12,12 deco
-     generic @114,401.5,672,12
-     generic @114,413.5,672,52
-      text @114,413.5,672,18 t="From"
-      textbox #routines:dialog:time @114,435.5,672,30 lb="From" v="09:00" ph="09:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-     generic @114,465.5,672,12
-     checkbox #routines-after @114,477.5,672,19 lb="After another bot" ck=false tab
-      generic @114,477.5,20,19
-       generic @118,480.5,13,13
-      text @142,478,103.87,18 t="After another bot"
-     generic @114,496.5,672,12
-     checkbox #routines-webhook @114,508.5,672,19 lb="A web address" ck=false tab
-      generic @114,508.5,20,19
-       generic @118,511.5,13,13
-      text @142,509,89.12,18 t="A web address"
-     generic @114,527.5,672,12
-     checkbox #routines-chat @114,539.5,672,19 lb="A paired chat (Telegram, Discord), by writing /run and its name" ck=false tab
-      generic @114,539.5,20,19
-       generic @118,542.5,13,13
-      text @142,540,378.51,18 t="A paired chat (Telegram, Discord), by writing /run and its name"
-     generic @114,558.5,672,12
-     checkbox #routines-watching @114,570.5,672,19 lb="A change in a connected app" ck=false tab
-      generic @114,570.5,20,19
-       generic @118,573.5,13,13
-      text @142,571,176.02,18 t="A change in a connected app"
-     generic @114,589.5,672,12
-     generic @114,601.5,672,52
-      text @114,601.5,672,18 t="Check first, with a command"
-      textbox #routines:dialog:precheck @114,623.5,672,30 lb="Check first, with a command" v="" tab sc=0,0,0,0 end
-     generic @114,653.5,672,12
-   generic @90,665.5,720,54
-    generic @114,673.5,123.33,30
-     button #routines-go @114,673.5,48.75,30 lb="Add" tab
-      text @126,679.5,24.75,18 t="Add"
-     button #routines-cancel @170.75,673.5,66.58,30 lb="Cancel" tab
-      text @182.75,679.5,42.58,18 t="Cancel"
+  dialog #routines-dialog @90,16,720,728 lb="New routine"
+   generic #routines-dialog-body @90,16,720,674 sc=0,0,0,15
+    generic @114,16,672,689
+     generic @114,16,672,24
+     heading @114,40,672,18 t="New routine"
+     generic @114,58,672,12
+     generic @114,70,672,52
+      text @114,70,672,18 t="Name"
+      textbox #routines:dialog:name @114,92,672,30 lb="Name" v="Weekly tidy" sel=[11,11] caret=11 tab sc=0,0,0,0 end
+     generic @114,122,672,12
+     generic @114,134,672,110
+      text @114,134,672,18 t="Prompt"
+      textbox #routines:dialog:prompt @114,156,672,88 lb="Prompt" v="Tidy the notes and say what changed." sel=[36,36] caret=36 multi foc tab sc=0,0,0,0 end
+     generic @114,244,672,12
+     heading @114,256,672,18 t="What starts it"
+     generic @114,274,672,12
+     checkbox #routines-scheduled @114,286,672,19 lb="A schedule" ck tab
+      generic @114,286,20,19
+       generic @118,289,13,13
+        image @119,290,11,11 deco
+      text @142,286.5,67.09,18 t="A schedule"
+     generic @114,305,672,12
+     generic @114,317,672,60
+      text @114,317,672,18 t="Every"
+      generic @114,339,672,38
+       textbox #routines:dialog:interval @114,343,552,30 lb="Every" v="1" sel=[1,1] caret=1 tab sc=0,0,0,0 end
+       combobox #routines:dialog:unit @674,343,112,30 lb="days" tab
+        text @686,349,72,18 t="days"
+        image @762,352,12,12 deco
+     generic @114,377,672,12
+     generic @114,389,672,52
+      text @114,389,672,18 t="From"
+      textbox #routines:dialog:time @114,411,672,30 lb="From" v="09:00" ph="09:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+     generic @114,441,672,12
+     checkbox #routines-after @114,453,672,19 lb="After another bot" ck=false tab
+      generic @114,453,20,19
+       generic @118,456,13,13
+      text @142,453.5,103.87,18 t="After another bot"
+     generic @114,472,672,12
+     checkbox #routines-webhook @114,484,672,19 lb="A web address" ck=false tab
+      generic @114,484,20,19
+       generic @118,487,13,13
+      text @142,484.5,89.12,18 t="A web address"
+     generic @114,503,672,12
+     checkbox #routines-chat @114,515,672,19 lb="A paired chat (Telegram, Discord), by writing /run and its name" ck=false tab
+      generic @114,515,20,19
+       generic @118,518,13,13
+      text @142,515.5,378.51,18 t="A paired chat (Telegram, Discord), by writing /run and its name"
+     generic @114,534,672,12
+     checkbox #routines-watching @114,546,672,19 lb="A change in a connected app" ck=false tab
+      generic @114,546,20,19
+       generic @118,549,13,13
+      text @142,546.5,176.02,18 t="A change in a connected app"
+     generic @114,565,672,12
+     generic @114,577,672,52
+      text @114,577,672,18 t="Check first, with a command"
+      textbox #routines:dialog:precheck @114,599,672,30 lb="Check first, with a command" v="" tab sc=0,0,0,0 end
+     generic @114,629,672,12
+     generic @114,641,672,52
+      text @114,641,672,18 t="Send final reply to"
+      combobox #routines:dialog:deliver @114,663,672,30 lb="Nowhere (Bate only)" tab
+       text @126,669,632,18 t="Nowhere (Bate only)"
+       image @762,672,12,12 deco
+     generic @114,693,672,12
+   generic @90,690,720,54
+    generic @114,698,123.33,30
+     button #routines-go @114,698,48.75,30 lb="Add" tab
+      text @126,704,24.75,18 t="Add"
+     button #routines-cancel @170.75,698,66.58,30 lb="Cancel" tab
+      text @182.75,704,42.58,18 t="Cancel"

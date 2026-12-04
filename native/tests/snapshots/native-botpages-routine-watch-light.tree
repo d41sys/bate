@@ -254,8 +254,8 @@ generic @0,0,900,760
   generic @892,8,8,744
  generic #routines-dialog-scrim @0,0,900,760 ovl
   dialog #routines-dialog @90,16,720,728 lb="Edit routine"
-   generic #routines-dialog-body @90,16,720,674 sc=0,0,0,177
-    generic @114,16,672,851
+   generic #routines-dialog-body @90,16,720,674 sc=0,0,0,241
+    generic @114,16,672,915
      generic @114,16,672,24
      heading @114,40,672,18 t="Edit routine"
      generic @114,58,672,12
@@ -321,6 +321,12 @@ generic @0,0,900,760
       text @114,803,672,18 t="Check first, with a command"
       textbox #routines:dialog:precheck @114,825,672,30 lb="Check first, with a command" v="" tab sc=0,0,0,0 end
      generic @114,855,672,12
+     generic @114,867,672,52
+      text @114,867,672,18 t="Send final reply to"
+      combobox #routines:dialog:deliver @114,889,672,30 lb="Nowhere (Bate only)" tab
+       text @126,895,632,18 t="Nowhere (Bate only)"
+       image @762,898,12,12 deco
+     generic @114,919,672,12
    generic @90,690,720,54
     generic @114,698,128.37,30
      button #routines-go @114,698,53.79,30 lb="Save" tab

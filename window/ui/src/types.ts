@@ -76,6 +76,8 @@ export type Routine = {
   chat: boolean;
   precheck?: string;
   watch?: Watch;
+  deliverChannel?: string;
+  deliverChat?: string;
   hookUrl?: string;
   nextRunMs?: number;
   lastRun?: RoutineRun;
