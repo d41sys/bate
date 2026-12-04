@@ -314,10 +314,15 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
     close(between(last, rule_line), hr, "the room above a rule");
     close(between(rule_line, next), hr, "the room below a rule");
 
-    // A block of code: the stylesheet's padding is the room round its text.
+    // A block of code: the stylesheet's padding is the room round its text. Lines do not wrap
+    // (long ones scroll horizontally inside `body`), so a short block's text keeps its own width
+    // inside the padded box rather than stretching to the right edge.
     let pre = words(&rule("pre", "padding"));
     let code = by_key(rt, "m14/b6");
+    let body = by_key(rt, "m14/b6/body");
     let text = by_key(rt, "m14/b6/code");
+    close(body.x, code.x, "the code body's left edge");
+    close(body.w, code.w, "the code body's width");
     close(text.y - code.y, px(&pre[0]), "the room above code");
     close(
         code.y + code.h - (text.y + text.h),
@@ -325,10 +330,9 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
         "the room below code",
     );
     close(text.x - code.x, px(&pre[1]), "the room at the left of code");
-    close(
-        code.x + code.w - (text.x + text.w),
-        px(&pre[1]),
-        "the room at the right of code",
+    assert!(
+        text.x + text.w + px(&pre[1]) <= code.x + code.w + 0.5,
+        "the code text fits within the right padding: {text:?} inside {code:?}"
     );
 
     // A quote: its text is at the padding of the page, in the muted colour.

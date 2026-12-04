@@ -165,7 +165,7 @@ generic @0,0,900,720
         text @366.27,193,24.46,18 t="19 s"
        generic @288,218,580,229
         disclosure #run-3 @288,218,580,229
-         summary #run-3/summary @288,218,580,26 lb="Read 2 files, ran 2 commands" tab
+         summary #run-3/summary @288,218,269.9,26 lb="Read 2 files, ran 2 commands" tab
           generic @288,228.5,13,5
            generic @292,228.5,5,5
           text @309,222,228.9,18 t="Read 2 files, ran 2 commands, 1 failed"
@@ -255,7 +255,7 @@ generic @0,0,900,720
         text #m14/b5 @288,746,580,28 t="The index is small:"
         generic #m14/b6 @288,782,580,136
          generic #m14/b6/body @288,782,580,136 sc=0,0,0,0 end
-          text #m14/b6/code @304,794,548,112 t="fn ripe(kind: &str) -> bool {\n    // Two of the three kinds are ready.\n    matches!(kind, \"pear\" | \"apple\")\n}"
+          text #m14/b6/code @304,794,363.98,112 t="fn ripe(kind: &str) -> bool {\n    // Two of the three kinds are ready.\n    matches!(kind, \"pear\" | \"apple\")\n}"
          generic #m14/b6/strip @746.09,790,113.91,28
           text #m14/b6/label @754.09,796.5,23,15 t="rust"
           button #m14/b6/copy @789.09,792,62.91,24 lb="Copy code" tab

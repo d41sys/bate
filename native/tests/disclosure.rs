@@ -50,6 +50,13 @@ fn a_run_of_calls_is_a_disclosure_that_the_summary_opens_with_the_keys_and_the_p
         "{summary}"
     );
     assert_eq!(summary["name"], "Read 2 files, ran 2 commands");
+    // Like `details.run > summary { display: inline-flex }`: shrink-wrapped, not the whole row.
+    let run_box = by_key(&mut w.rt, "run-3");
+    let summary_box = by_key(&mut w.rt, "run-3/summary");
+    assert!(
+        summary_box.w < run_box.w,
+        "summary should shrink-wrap: {summary_box:?} inside {run_box:?}"
+    );
     assert!(!has_key(&mut w.rt, "run-3/body"), "nothing is built shut");
     assert!(!shows(&mut w.rt, "ls notes | wc -l"));
 
