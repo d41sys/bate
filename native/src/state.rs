@@ -41,6 +41,7 @@ pub struct Bot {
     pub network: Option<Vec<String>>,
     pub agent: Option<Vec<String>>,
     pub browser_taken: bool,
+    pub recording: bool,
     pub instructions: String,
     pub step_limit: u32,
     pub web_search: bool,

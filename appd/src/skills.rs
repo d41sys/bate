@@ -244,6 +244,16 @@ pub fn install_texts(bot: &str, name: &str, files: &[(&str, &str, bool)]) -> Res
     installed.map_err(failed)
 }
 
+/// Validates a `SKILL.md` document and installs it into `bot`'s skills folder via the staging area.
+pub fn install_markdown(bot: &str, markdown: &str) -> Result<Skill, String> {
+    if markdown.len() > MAX_FILE as usize {
+        return Err(format!("{FILE} must be at most {} bytes", MAX_FILE));
+    }
+    let skill = skills::parse(markdown)?;
+    install_texts(bot, &skill.name, &[(FILE, markdown, false)])?;
+    Ok(skill)
+}
+
 /// Copies a folder of plain files and folders to the new folder `to`. `seen` counts entries
 /// and bytes so far.
 pub fn copy(

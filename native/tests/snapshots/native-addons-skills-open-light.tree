@@ -135,8 +135,10 @@ generic @0,0,1000,760
       generic @288,60,680,502
        generic @288,60,680,24
        generic @288,84,680,26
-        heading @288,88,561.37,18 t="Installed"
-        generic @861.37,84,106.63,26
+        heading @288,88,406.35,18 t="Installed"
+        generic @706.35,84,261.65,26
+         button #skills-record @706.35,84,147.02,26 lb="Record from browser…" tab
+          text @714.35,89,131.02,16 t="Record from browser…"
          button #skills-choose @861.37,84,106.63,26 lb="Choose folder…" tab
           text @869.37,89,90.63,16 t="Choose folder…"
        generic @288,110,680,8

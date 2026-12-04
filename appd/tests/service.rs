@@ -18470,6 +18470,7 @@ const ANSWERS_LATER: &[&str] = &[
     "install_workplace",
     "list_catalog",
     "discover_skills",
+    "start_recording",
     "preview_skill_catalog",
     "install_skill_catalog",
     "preview_catalog",
@@ -19119,6 +19120,7 @@ fn no_command_stops_the_service_whatever_its_frames_hold() {
                 "APPD_HELPER",
                 home.join("no-helper/Bate Helper.app/Contents/MacOS/bate-helper"),
             )
+            .env("APPD_CHROME", home.join("no-chrome"))
             .env("APPD_OPEN", &opener)
             .env("APPD_TRASH", home.join("trash"))
             .env("HOME", &*home)
@@ -20059,4 +20061,181 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
     );
     let skipped = telegram.heard(7, 11);
     assert!(skipped.contains("over 10 MB"), "{skipped}");
+}
+
+#[test]
+fn record_skill_from_browser_redacts_passwords_and_secrets_and_refuses_devices() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = home("record-skill");
+    // Minimal fake Chrome speaking NUL-delimited CDP over fd 3 (in) and fd 4 (out).
+    // When Page.navigate arrives, it emits recorded bateUser events (open, secret-valued field,
+    // password field, click) BEFORE replying to Page.navigate so the steps are guaranteed to be
+    // ingested before start_recording finishes.
+    let fake_chrome = home.join("fake-cdp-chrome");
+    let script = r#"#!/usr/bin/env python3
+import json, os, sys
+
+r = os.fdopen(3, 'rb', buffering=0)
+w = os.fdopen(4, 'wb', buffering=0)
+
+def send(obj):
+    w.write(json.dumps(obj).encode('utf-8') + b'\x00')
+    w.flush()
+
+buf = bytearray()
+while True:
+    ch = r.read(1)
+    if not ch:
+        break
+    if ch != b'\x00':
+        buf.extend(ch)
+        continue
+    msg = json.loads(buf.decode('utf-8'))
+    buf.clear()
+    mid = msg.get('id')
+    method = msg.get('method')
+    if method == 'Target.getTargets':
+        send({'id': mid, 'result': {'targetInfos': [{'targetId': 't1', 'type': 'page'}]}})
+    elif method == 'Target.attachToTarget':
+        send({'id': mid, 'result': {'sessionId': 's1'}})
+    elif method == 'Page.getFrameTree':
+        send({'id': mid, 'result': {'frameTree': {'frame': {'id': 'f1'}}}})
+    elif method == 'Page.createIsolatedWorld':
+        send({'id': mid, 'result': {'executionContextId': 1}})
+    elif method == 'Page.navigate':
+        events = [
+            {'kind': 'open', 'url': 'https://shop.example.com/login', 'title': 'Sign in'},
+            {'kind': 'type', 'url': 'https://shop.example.com/login', 'label': 'API Token', 'selector': '#tok', 'value': 'top-secret-api-999', 'password': False},
+            {'kind': 'type', 'url': 'https://shop.example.com/login', 'label': 'Password', 'selector': '#pw', 'value': 'raw-pw-must-not-appear', 'password': True},
+            {'kind': 'click', 'url': 'https://shop.example.com/login', 'role': 'button', 'label': 'Sign in', 'selector': '#go'},
+        ]
+        for ev in events:
+            send({
+                'method': 'Runtime.bindingCalled',
+                'params': {'name': 'bateUser', 'payload': json.dumps(ev)},
+            })
+        send({'id': mid, 'result': {}})
+    else:
+        send({'id': mid, 'result': {}})
+"#;
+    fs::write(&fake_chrome, script).unwrap();
+    fs::set_permissions(&fake_chrome, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &fake_chrome)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // Save two Secrets for the bot via the normal secret-answer flow.
+    for (nonce, name, site, value) in [
+        ("sec1", "shop_pass", "shop.example.com", "my-real-password"),
+        ("sec2", "api_token", "api.example.com", "top-secret-api-999"),
+    ] {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": format!("secret {name} {site}")}),
+        );
+        let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+        let qid = q["entry"]["question"].as_str().unwrap().to_owned();
+        w.ok(
+            "answer_secret",
+            json!({"bot": bot, "question": qid, "value": value}),
+        );
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    }
+
+    // Start recording on the bot's browser.
+    let started = w.ok(
+        "start_recording",
+        json!({"bot": bot, "url": "https://shop.example.com/login"}),
+    );
+    assert_eq!(started["recording"], true);
+    let listed = w.ok("list_bots", json!({}));
+    assert_eq!(listed["bots"][0]["recording"], true);
+
+    // Stop recording and inspect the drafted SKILL.md.
+    let stopped = w.ok(
+        "stop_recording",
+        json!({"bot": bot, "name": "shop-signin", "description": "Sign in to shop."}),
+    );
+    assert_eq!(stopped["steps"], 4, "{stopped}");
+    let md = stopped["markdown"].as_str().unwrap();
+    assert!(md.contains("name: shop-signin"), "{md}");
+    assert!(
+        md.contains("1. Open `https://shop.example.com/login`."),
+        "{md}"
+    );
+    assert!(
+        md.contains("2. Type `Secret: api_token` into \"API Token\" (`#tok`)."),
+        "{md}"
+    );
+    assert!(
+        md.contains("3. Type `Secret: shop_pass` into password field \"Password\" (`#pw`)."),
+        "{md}"
+    );
+    assert!(md.contains("4. Click button \"Sign in\" (`#go`)."), "{md}");
+    assert!(!md.contains("top-secret-api-999"), "{md}");
+    assert!(!md.contains("my-real-password"), "{md}");
+    assert!(!md.contains("raw-pw-must-not-appear"), "{md}");
+
+    // Save the reviewed SKILL.md and confirm it is installed and enabled.
+    let saved = w.ok("save_recorded_skill", json!({"bot": bot, "markdown": md}));
+    assert_eq!(saved["skill"]["name"], "shop-signin");
+    let skills = w.ok("list_skills", json!({"bot": bot}));
+    assert_eq!(skills["skills"][0]["name"], "shop-signin");
+    assert_eq!(skills["skills"][0]["enabled"], true);
+
+    // Paired LAN devices are refused all three recording commands.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let lan_code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": lan_code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body, _) = device.call("POST", "/api/session", "", true);
+    assert_eq!(status, 200);
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let send_lan = |dev: &Device, frame: Value| -> Value {
+        assert_eq!(
+            dev.call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &frame.to_string(),
+                true
+            )
+            .0,
+            200
+        );
+        let (_, recv, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        let batch: Value = serde_json::from_str(&recv).unwrap();
+        batch[0].clone()
+    };
+    let _ = send_lan(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    for (idx, frame) in [
+        json!({"id": "rec1", "type": "start_recording", "bot": bot}),
+        json!({"id": "rec2", "type": "stop_recording", "bot": bot}),
+        json!({"id": "rec3", "type": "save_recorded_skill", "bot": bot, "markdown": md}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ans = send_lan(&device, frame);
+        assert_eq!(ans["code"], "forbidden", "case {idx}: {ans}");
+    }
 }
