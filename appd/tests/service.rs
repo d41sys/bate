@@ -20278,9 +20278,28 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
     w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
     w.ok("set_agent", json!({"bot": bot, "command": ["mock-acp"]}));
 
-    // Starting the installed-agent bot injects the loopback `bate` MCP bridge into Op::Connectors.
+    // Starting the installed-agent bot injects the loopback `bate` MCP bridge into Op::Connectors,
+    // and sends `connectors` before `start` so ACP `session/new` receives `mcpServers` immediately.
     w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    let ops: Vec<String> = fs::read_to_string(home.join("bots").join(&bot).join("ops.log"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let conn_pos = ops
+        .iter()
+        .position(|o| o == "connectors")
+        .expect("connectors op sent");
+    let start_pos = ops
+        .iter()
+        .position(|o| o == "start")
+        .expect("start op sent");
+    assert!(
+        conn_pos < start_pos,
+        "expected connectors before start, got {ops:?}"
+    );
 
     let log_path = home.join("bots").join(&bot).join("connectors.log");
     eventually("connectors logged", || log_path.exists());

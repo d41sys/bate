@@ -4360,8 +4360,11 @@ impl Core {
                 mcp_bridge,
             },
         );
-        self.send_op(bot, open, Waiter::Open(conversation))?;
+        // Send connectors before start/open so installed ACP agents receive `mcpServers`
+        // (including the per-bot `bate` loopback bridge) in their very first `session/new` or
+        // `session/load` request.
         self.send_op(bot, Op::Connectors { connectors }, Waiter::Connectors)?;
+        self.send_op(bot, open, Waiter::Open(conversation))?;
         if !instructions.is_empty() {
             let text = instructions;
             self.send_op(bot, Op::Instructions { text }, Waiter::Quiet)?;
