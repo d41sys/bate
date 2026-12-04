@@ -13,10 +13,15 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 app="${1:-$HOME/Applications}/Bate Helper.app"
 
+target=${CARGO_TARGET_DIR:-"$root/target"}
+case "$target" in
+    /*) ;;
+    *) target="$root/$target" ;;
+esac
 bin=${BATE_HELPER_BIN:-}
 if [ -z "$bin" ]; then
     (cd "$root" && cargo build --release --locked -p bate-helper)
-    bin="$root/target/release/bate-helper"
+    bin="$target/release/bate-helper"
 fi
 
 rm -rf "$app"
