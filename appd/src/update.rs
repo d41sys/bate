@@ -217,11 +217,14 @@ fn stage(agent: &ureq::Agent, feed: &Feed, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Puts the staged release in place. From a `Bate.app`, the whole app is replaced: a program
-/// swapped inside a signed app would break its seal. Otherwise (a build folder) the two
-/// programs are, each copied next to its target first and then renamed over it, so a program
-/// is never half written.
-pub fn install(staged: &Staged) -> io::Result<()> {
+/// Puts the staged release in place and returns the exit status the service should exit with.
+/// From a `Bate.app`, the whole app is replaced: a program swapped inside a signed app would
+/// break its seal. The new app's `appd launch` is spawned to re-register the login item; when
+/// that spawn succeeds, the old service exits `0` so launchd (`SuccessfulExit: false`) does not
+/// race it by respawning the new binary under the old registration's launch constraint (#167).
+/// Otherwise (a build folder, or if spawning `appd launch` fails) the service exits
+/// [`RESTART_CODE`] so launchd restarts it.
+pub fn install(staged: &Staged) -> io::Result<i32> {
     let new = staged.dir.join(APP);
     if let Some(app) = paths::bundle() {
         replace_app(&new, &app)?;
@@ -238,8 +241,13 @@ pub fn install(staged: &Staged) -> io::Result<()> {
         if let Ok(log) = log {
             relaunch.stdout(log.try_clone()?).stderr(log);
         }
-        let _ = relaunch.spawn();
-        return Ok(());
+        return match relaunch.spawn() {
+            Ok(_) => Ok(0),
+            Err(e) => {
+                crate::sys::log!("cannot start new appd launch: {e}");
+                Ok(RESTART_CODE)
+            }
+        };
     }
     let (from, target) = (new.join(MACOS), install_dir()?);
     for name in PROGRAMS {
@@ -250,7 +258,7 @@ pub fn install(staged: &Staged) -> io::Result<()> {
     for name in PROGRAMS {
         fs::rename(target.join(format!(".{name}.update")), target.join(name))?;
     }
-    Ok(())
+    Ok(RESTART_CODE)
 }
 
 /// Puts a copy of `new` where `app` is, in one step: the copy is made next to `app` and then

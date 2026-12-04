@@ -10255,6 +10255,64 @@ fn from_an_app_the_install_replaces_the_whole_app_and_the_programs_beside_it_sta
     assert!(u.untouched());
 }
 
+#[test]
+fn a_bundle_update_that_spawns_relaunch_exits_cleanly_so_launchd_does_not_race_it() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let (key, pubkey) = new_key();
+    let scratch = home("update-app-relaunch-files");
+    let marker = scratch.join("relaunch.txt");
+    let src = scratch.join("src-9.9.9");
+    let macos = src.join("Bate.app/Contents/MacOS");
+    fs::create_dir_all(&macos).unwrap();
+    let script = format!("#!/bin/sh\necho \"$*\" > \"{}\"\n", marker.display());
+    fs::write(macos.join("appd"), script).unwrap();
+    fs::set_permissions(macos.join("appd"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(macos.join("agentcore"), "new agentcore 9.9.9").unwrap();
+    fs::write(src.join("Bate.app/Contents/Info.plist"), "new plist 9.9.9").unwrap();
+    let archive = scratch.join("9.9.9.tar.gz");
+    let status = Command::new("/usr/bin/tar")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&src)
+        .arg("Bate.app")
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let releases = Releases::start();
+    let url = format!("{}/release.tar.gz", releases.base);
+    releases.put(
+        "/feed.json",
+        signed_feed(&key, &archive, "9.9.9", &url).to_string(),
+    );
+    releases.put("/release.tar.gz", fs::read(&archive).unwrap());
+
+    let apps = scratch.join("Applications");
+    let app = apps.join("Bate.app");
+    fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    fs::write(app.join("Contents/MacOS/appd"), "old appd").unwrap();
+    let mut u = Updating::start_in("update-app-relaunch", releases, Some(&pubkey), Some(&app));
+    assert_eq!(u.window.ok("check_update", json!({}))["state"], "ready");
+    u.window.ok("install_update", json!({}));
+
+    let service = &mut u.service;
+    let mut code = None;
+    eventually("the service to exit", || {
+        code = service.0.try_wait().unwrap().map(|s| s.code());
+        code.is_some()
+    });
+    // Exit 0 (not 75): the new app's `appd launch` takes over re-registering the login item,
+    // so launchd (`SuccessfulExit: false`) must not respawn the new binary under the old LWCR.
+    assert_eq!(code, Some(Some(0)));
+    eventually("the new app's `appd launch` to run", || {
+        fs::read_to_string(&marker).is_ok_and(|s| s.ends_with('\n'))
+    });
+    assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "launch");
+}
+
 fn prompts_log(home: &Path, bot: &str) -> String {
     fs::read_to_string(home.join("bots").join(bot).join("prompts.log")).unwrap_or_default()
 }
