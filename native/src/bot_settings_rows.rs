@@ -129,6 +129,7 @@ pub enum Place {
 pub struct Row<'a> {
     cx: Ctx<'a>,
     what: String,
+    icon: Option<V>,
     hint: Hint,
     place: Place,
     saved: Option<bool>,
@@ -140,6 +141,7 @@ pub fn row_of<'a>(cx: Ctx<'a>, what: &str) -> Row<'a> {
     Row {
         cx,
         what: what.to_owned(),
+        icon: None,
         hint: Hint::None,
         place: Place::End,
         saved: None,
@@ -148,6 +150,12 @@ pub fn row_of<'a>(cx: Ctx<'a>, what: &str) -> Row<'a> {
 }
 
 impl Row<'_> {
+    /// An optional leading icon rendered beside the row's title.
+    pub fn icon(mut self, icon: Option<V>) -> Self {
+        self.icon = icon;
+        self
+    }
+
     pub fn hint(mut self, hint: impl Into<Hint>) -> Self {
         self.hint = hint.into();
         self
@@ -185,7 +193,15 @@ impl Row<'_> {
     /// The row, with `control`.
     pub fn control(self, control: V) -> V {
         let k = self.cx.k;
-        let mut name = col().child(words(&self.what, SIZE_UI, LEADING, k.fg));
+        let title = match self.icon {
+            Some(mark) => row()
+                .gap(SPACE_2)
+                .align(Align::Center)
+                .child(mark)
+                .child(words(&self.what, SIZE_UI, LEADING, k.fg)),
+            None => words(&self.what, SIZE_UI, LEADING, k.fg),
+        };
+        let mut name = col().child(title);
         match self.hint {
             Hint::None => {}
             Hint::Plain(s) => name = name.child(words(&s, SIZE_SMALL, LEADING_SMALL, k.fg_muted)),

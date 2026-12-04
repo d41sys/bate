@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { AdapterRow } from "./AdapterRow.tsx";
 import { agentChoice, OTHER, OWN, type Agent, type Found } from "./agents.ts";
+import { BrandGlyph } from "./BrandIcon.tsx";
 import { checkFields, checkValue } from "./check.ts";
 import { Confirm } from "./Confirm.tsx";
 import { CodeBlock, Group, Problem, Saved, Setting, useSaves } from "./Form.tsx";
@@ -352,6 +353,7 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
         <Group title="Engine">
           <Setting
             id="bot-engine"
+            icon={chosen ? <BrandGlyph namespace="agent" id={chosen.label} /> : undefined}
             title="Engine"
             hint={chosen ? <code>{chosen.path}</code> : undefined}
             error={choice === OTHER ? undefined : error("agent")}
@@ -381,7 +383,7 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
           {found.agents.map((a) => a.adapter?.version != null && <AdapterRow key={a.label} label={a.label} adapter={a.adapter} reload={lookForAgents} />)}
           {found.missing.map((m) => (
             <Fragment key={m.label}>
-              <Setting title={`${m.label} (not installed)`} wide={!!m.install}>
+              <Setting icon={<BrandGlyph namespace="agent" id={m.label} />} title={`${m.label} (not installed)`} wide={!!m.install}>
                 {m.install && <CodeBlock key={m.install} text={m.install} label={`the install command for ${m.label}`} />}
               </Setting>
               {m.adapter && <AdapterRow label={m.label} adapter={m.adapter} reload={lookForAgents} />}

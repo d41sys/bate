@@ -60,6 +60,21 @@ button.small, .setting .control:not(:has(> input:not([type=color], [type=checkbo
 button.round { width: var(--control-h); padding: 0; flex: none; border-radius: 50%; }
 /* A drawn icon (the icon package marks each with this class): it takes the colour of the words beside it. */
 svg.lucide { width: var(--icon); height: var(--icon); flex: none; stroke-width: 1.75; }
+/* Two-tone navigation & starter marks (matching `ours`): selected shelf fills 16% of currentColor. */
+.bate-shelf-fill { fill: transparent; transition: fill var(--slow) var(--ease); }
+.row.current .bate-shelf-fill { fill: color-mix(in srgb, currentColor 16%, transparent); }
+.bate-duo { fill: currentColor; fill-opacity: 0.16; }
+.bate-duo-solid { fill: currentColor; }
+svg.starter-mark { width: var(--icon); height: var(--icon); flex: none; }
+/* Bundled monochrome brand marks (connectors, channels, installed agents): zero network requests. */
+.brand-mark { display: inline-grid; place-items: center; width: var(--avatar-chat); height: var(--avatar-chat); flex: none; border-radius: var(--radius-m); background: var(--fill); color: var(--fg-muted); font-size: var(--size-small); font-weight: var(--weight-strong); }
+.brand-svg { width: calc(var(--icon) - var(--space-0)); height: calc(var(--icon) - var(--space-0)); flex: none; }
+.brand-glyph { width: var(--icon); height: var(--icon); flex: none; color: var(--fg-muted); }
+.what.branded { display: flex; flex-direction: row; align-items: flex-start; gap: var(--space-3); }
+.what-lines { display: grid; flex: 1; min-width: 0; }
+.field-title, .setting-title { display: inline-flex; align-items: center; gap: var(--space-2); }
+.trademark { font-size: var(--size-small); line-height: var(--leading-small); margin-top: var(--space-2); }
+@media (prefers-reduced-motion: reduce) { .bate-shelf-fill { transition: none; } }
 button.file { display: inline; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; font-weight: inherit; text-decoration: underline; white-space: normal; }
 /* On a tinted or raised surface a control's fill steps up with it, so a button never has the fill it sits on. */
 .rows li, .banner, .card, .question, .first-run, .sheet > form, .popover, .composer, .quick, .surface .body, .changes summary { --fill: var(--bg-soft-2); --fill-hover: var(--bg-soft-3); }
@@ -331,6 +346,7 @@ body:has(> #root > .app.shell) { background: transparent; }
 /* A row with an icon and no avatar: a project, or a page of the app. */
 .row.plain { min-height: var(--control-h); }
 .row.plain > svg.lucide { color: var(--fg-muted); }
+.row.plain.current > svg.lucide { color: var(--fg); }
 /* In the sidebar every row is one line of one height: the name, cut when it is long, and the state at the row's end. Chosen, a row keeps its weight so that its words do not move. */
 .sidebar .row { min-height: var(--control-h); }
 .sidebar .row .label { flex: 1; display: flex; align-items: center; gap: var(--space-2); }

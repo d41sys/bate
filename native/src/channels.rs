@@ -8,6 +8,7 @@
 
 use crate::addons::{self, Flow};
 use crate::app::App;
+use crate::brand_icons::{BrandNamespace, brand_glyph};
 use crate::controls::words;
 use crate::forms::{self, Kind};
 use crate::resource::Resource;
@@ -16,7 +17,7 @@ use crate::state::Bot;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Align, Cx, El, Role, col};
+use weft::{Align, Cx, El, Role, col, row};
 
 type V = El<App>;
 
@@ -230,20 +231,25 @@ fn one(flow: &mut Flow, app: &App, k: &Tokens, bot: &Bot, c: &Channel) {
     let typed = app.forms.value(&token, "").to_owned();
     let can = !typed.trim().is_empty();
     let (b, kd, tk) = (bot_id.clone(), kind.clone(), token.clone());
-    let mut field_col = col()
-        .gap(SPACE_1)
-        .child(words(format!("{name} bot token"), SIZE_UI, LEADING, k.fg))
-        .child(
-            forms::field(app, k, &token, &format!("{name} bot token"), "")
-                .masked(true)
-                .placeholder(if c.has_token { "saved" } else { "" })
-                .on_submit(move |app: &mut App, _| {
-                    let text = app.forms.value(&tk, "").to_owned();
-                    if !text.trim().is_empty() {
-                        set_token(app, &b, &kd, &text);
-                    }
-                }),
-        );
+    let heading = match brand_glyph(BrandNamespace::Channel, &c.kind, ICON, k.fg_muted) {
+        Some(mark) => row()
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .child(mark)
+            .child(words(format!("{name} bot token"), SIZE_UI, LEADING, k.fg)),
+        None => words(format!("{name} bot token"), SIZE_UI, LEADING, k.fg),
+    };
+    let mut field_col = col().gap(SPACE_1).child(heading).child(
+        forms::field(app, k, &token, &format!("{name} bot token"), "")
+            .masked(true)
+            .placeholder(if c.has_token { "saved" } else { "" })
+            .on_submit(move |app: &mut App, _| {
+                let text = app.forms.value(&tk, "").to_owned();
+                if !text.trim().is_empty() {
+                    set_token(app, &b, &kd, &text);
+                }
+            }),
+    );
     if c.has_token {
         field_col = field_col.child(addons::inline(
             k,

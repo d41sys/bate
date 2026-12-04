@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BrandGlyph } from "./BrandIcon.tsx";
 import { CodeBlock, Field, Problem, Saved, useSaves } from "./Form.tsx";
 import { listen, request } from "./service.ts";
 
@@ -45,7 +46,7 @@ export function Channels({ bot }: { bot: string }) {
             act(`token-${c.kind}`, request("set_channel", { bot, kind: c.kind, token: tokens[c.kind] ?? "" }).then(() => setTokens({ ...tokens, [c.kind]: "" })));
           }}
         >
-          <Field id={`token-${c.kind}`} label={`${NAMES[c.kind] ?? c.kind} bot token`} hint={c.hasToken ? "A saved token is never shown again; enter a new one to change it." : undefined} error={error(`token-${c.kind}`)}>
+          <Field id={`token-${c.kind}`} icon={<BrandGlyph namespace="channel" id={c.kind} />} label={`${NAMES[c.kind] ?? c.kind} bot token`} hint={c.hasToken ? "A saved token is never shown again; enter a new one to change it." : undefined} error={error(`token-${c.kind}`)}>
             <input type="password" autoComplete="off" value={tokens[c.kind] ?? ""} placeholder={c.hasToken ? "saved" : ""} onChange={(e) => (edit(`token-${c.kind}`), setTokens({ ...tokens, [c.kind]: e.target.value }))} />
           </Field>
           <div className="actions">

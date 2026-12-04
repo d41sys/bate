@@ -30,6 +30,10 @@ pub mod ask;
 #[cfg(feature = "gui")]
 pub mod bot_settings;
 #[cfg(feature = "gui")]
+pub mod brand_icons;
+#[cfg(feature = "gui")]
+mod brand_icons_data;
+#[cfg(feature = "gui")]
 pub mod catalog;
 #[cfg(feature = "gui")]
 pub mod changes;

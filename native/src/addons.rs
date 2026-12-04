@@ -399,6 +399,17 @@ pub fn what(k: &Tokens, name: &str, lines: Vec<V>) -> V {
     what_of(all)
 }
 
+/// `.what` with a leading brand mark to the left of the bold name and its lines (matching `ours`).
+pub fn what_with_icon(k: &Tokens, icon: V, name: &str, lines: Vec<V>) -> V {
+    row()
+        .w(0.0)
+        .grow(1.0)
+        .gap(SPACE_3)
+        .align(Align::Start)
+        .child(icon)
+        .child(what(k, name, lines))
+}
+
 /// `.what` of lines that are all given.
 pub fn what_of(lines: Vec<V>) -> V {
     col().w(0.0).grow(1.0).children(lines)

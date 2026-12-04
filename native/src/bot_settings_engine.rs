@@ -8,6 +8,7 @@ use crate::bot_settings_rows::{
     Ctx, Hint, Place, code_span, key, row_of, run, sheet, sheet_danger, sheet_heading, sheet_list,
     sheet_title,
 };
+use crate::brand_icons::{BrandNamespace, brand_glyph};
 use crate::controls::{self, words};
 use crate::forms::{self, Kind};
 use crate::state::Bot;
@@ -258,10 +259,12 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
         )
         .on_press(move |app: &mut App| ask(app, &name, &label, mode))
     };
+    let mark = || brand_glyph(BrandNamespace::Agent, &adapter.name, ICON, k.fg_muted);
     let mut out = Vec::new();
     match &adapter.version {
         None => out.push(
             row_of(cx, &format!("{label} adapter"))
+                .icon(mark())
                 .hint("Bate can fetch the program that connects it, into its own folder.")
                 .error(preview_failure.clone())
                 .control(button("install", "Install…", Mode::Install)),
@@ -280,6 +283,7 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter) -> Vec<V> {
             }
             out.push(
                 row_of(cx, &format!("{label} adapter, installed by Bate"))
+                    .icon(mark())
                     .hint(Hint::Rich(hint))
                     .error(preview_failure.clone())
                     .control(
@@ -460,7 +464,11 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
         );
     });
     let hint = chosen.map(|a| Hint::Rich(vec![code_span(k, &a.path)]));
-    let mut row = row_of(cx, "Engine").saved_if("agent", choice != OTHER);
+    let chosen_mark =
+        chosen.and_then(|a| brand_glyph(BrandNamespace::Agent, &a.label, ICON, k.fg_muted));
+    let mut row = row_of(cx, "Engine")
+        .icon(chosen_mark)
+        .saved_if("agent", choice != OTHER);
     if choice != OTHER {
         row = row.failing("agent");
     }
@@ -505,15 +513,15 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
     }
     for (n, missing) in found.missing.iter().enumerate() {
         let title = format!("{} (not installed)", missing.label);
+        let mark = brand_glyph(BrandNamespace::Agent, &missing.label, ICON, k.fg_muted);
         match &missing.install {
-            Some(install) => {
-                rows.push(row_of(cx, &title).place(Place::Under).control(forms::code(
-                    k,
-                    &cx.key(&format!("install-{n}")),
-                    install,
-                )))
-            }
-            None => rows.push(row_of(cx, &title).control(col())),
+            Some(install) => rows.push(
+                row_of(cx, &title)
+                    .icon(mark)
+                    .place(Place::Under)
+                    .control(forms::code(k, &cx.key(&format!("install-{n}")), install)),
+            ),
+            None => rows.push(row_of(cx, &title).icon(mark).control(col())),
         }
         if let Some(adapter) = &missing.adapter {
             rows.extend(adapter_rows(cx, &missing.label, adapter));

@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { byLine, matches } from "./addons.ts";
+import { BrandIcon, TrademarkNote } from "./BrandIcon.tsx";
 import { request } from "./service.ts";
 
 /** The catalog of an Add-ons tab: a list in Bate's repository on GitHub, read only when asked (reading it contacts GitHub), with a search and one button on each row. */
@@ -48,12 +49,24 @@ export function Catalog<T extends { name: string; description: string; author?: 
           const action = p.action(e);
           return (
             <li key={e.name}>
-              <div className="what">
-                <strong>{e.name}</strong>
-                {p.lines(e)}
-                <small>{e.description}</small>
-                {e.author && <small>{byLine(e.author)}</small>}
-              </div>
+              {p.kind === "connectors" ? (
+                <div className="what branded">
+                  <BrandIcon namespace="connector" id={e.name} name={e.name} />
+                  <div className="what-lines">
+                    <strong>{e.name}</strong>
+                    {p.lines(e)}
+                    <small>{e.description}</small>
+                    {e.author && <small>{byLine(e.author)}</small>}
+                  </div>
+                </div>
+              ) : (
+                <div className="what">
+                  <strong>{e.name}</strong>
+                  {p.lines(e)}
+                  <small>{e.description}</small>
+                  {e.author && <small>{byLine(e.author)}</small>}
+                </div>
+              )}
               {action && (
                 <div className="actions">
                   <button className="small" onClick={action.run}>{action.label}</button>
@@ -64,6 +77,7 @@ export function Catalog<T extends { name: string; description: string; author?: 
         })}
       </ul>
       {entries && entries.length > 0 && query && shown?.length === 0 && <p className="note">Nothing in the catalog matches.</p>}
+      {p.kind === "connectors" && shown && shown.length > 0 && <TrademarkNote />}
     </>
   );
 }

@@ -34,7 +34,8 @@ import { LATER } from "./firstRun.ts";
 import { Palette, type Choice } from "./Palette.tsx";
 import { RowMenu } from "./RowMenu.tsx";
 import "./highlight.css";
-import { Blocks, Folder, Inbox, type LucideIcon, Plus, Settings as Gear, SquarePen } from "lucide-react";
+import { type LucideIcon, Plus } from "lucide-react";
+import { ActivityShelfIcon, AddonsShelfIcon, NewTalkIcon, ProjectShelfIcon, SettingsShelfIcon } from "./ShelfIcons.ts";
 import "./style.css";
 
 // Only in the build `window/check-frames.sh` makes.
@@ -352,7 +353,7 @@ function App() {
     <div className={inShell ? "app shell" : "app"} data-tauri-drag-region="">
       <nav className="sidebar" aria-label="Projects and bots">
         <ul>
-          <li>{plain("Activity", Inbox, view?.page === "attention", () => setView({ page: "attention" }), waiting > 0 && <span className="badge">{waiting} {waiting === 1 ? "needs" : "need"} you</span>)}</li>
+          <li>{plain("Activity", ActivityShelfIcon, view?.page === "attention", () => setView({ page: "attention" }), waiting > 0 && <span className="badge">{waiting} {waiting === 1 ? "needs" : "need"} you</span>)}</li>
         </ul>
         <div className="heading">
           <h2>Projects</h2>
@@ -361,7 +362,7 @@ function App() {
         <ul>
           {lists.projects.map(({ project: p, bots: members }) => (
             <li key={p.id}>
-              {plain(p.name, Folder, view?.page === "project" && view.id === p.id, () => openProject(p.id!, view?.page === "project" ? view.tab : "room"))}
+              {plain(p.name, ProjectShelfIcon, view?.page === "project" && view.id === p.id, () => openProject(p.id!, view?.page === "project" ? view.tab : "room"))}
               {members.length > 0 && <ul>{members.map(botRow)}</ul>}
             </li>
           ))}
@@ -373,9 +374,9 @@ function App() {
         <ul>{lists.loose.map(botRow)}</ul>
         {bot && view?.page === "bot" && <Talks key={`${bot.id}-${connection}`} bot={bot.id} shown={view.conversation} open={(c) => openBot(bot.id, "chat", c)} />}
         <ul className="foot">
-          {bot && view?.page === "bot" && <li><button className="row new" onClick={() => void newTalk(bot.id)}><SquarePen />New conversation</button></li>}
-          <li>{plain("Add-ons", Blocks, view?.page === "addons", () => setView({ page: "addons", tab: view?.page === "addons" ? view.tab : "connectors" }))}</li>
-          <li>{plain("Settings", Gear, view?.page === "settings", () => setView({ page: "settings" }))}</li>
+          {bot && view?.page === "bot" && <li><button className="row new" onClick={() => void newTalk(bot.id)}><NewTalkIcon />New conversation</button></li>}
+          <li>{plain("Add-ons", AddonsShelfIcon, view?.page === "addons", () => setView({ page: "addons", tab: view?.page === "addons" ? view.tab : "connectors" }))}</li>
+          <li>{plain("Settings", SettingsShelfIcon, view?.page === "settings", () => setView({ page: "settings" }))}</li>
         </ul>
       </nav>
       <main>
