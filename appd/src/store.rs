@@ -320,6 +320,7 @@ CREATE TABLE IF NOT EXISTS connectors(bot TEXT NOT NULL REFERENCES bots(id) ON D
 CREATE TABLE IF NOT EXISTS skills_off(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER);
 CREATE TABLE IF NOT EXISTS models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
+CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
@@ -376,6 +377,7 @@ const BOT_TABLES: &[&str] = &[
     "skills_off",
     "profiles",
     "models",
+    "fallback_models",
     "step_limits",
     "web_search",
     "checks",
@@ -1101,6 +1103,34 @@ impl Store {
                 "INSERT INTO models(bot, model, effort) VALUES (?1, ?2, ?3) \
                  ON CONFLICT(bot) DO UPDATE SET model = ?2, effort = ?3",
                 params![bot, model, effort],
+            )
+            .map(drop)
+    }
+
+    /// The fallback model chosen for `bot`; `None`: no fallback.
+    pub fn fallback_model(&self, bot: &str) -> Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT model FROM fallback_models WHERE bot = ?1",
+                [bot],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    /// An empty `model` clears the bot's fallback model.
+    pub fn set_fallback_model(&self, bot: &str, model: &str) -> Result<()> {
+        if model.is_empty() {
+            return self
+                .0
+                .execute("DELETE FROM fallback_models WHERE bot = ?1", [bot])
+                .map(drop);
+        }
+        self.0
+            .execute(
+                "INSERT INTO fallback_models(bot, model) VALUES (?1, ?2) \
+                 ON CONFLICT(bot) DO UPDATE SET model = ?2",
+                params![bot, model],
             )
             .map(drop)
     }
@@ -3365,6 +3395,7 @@ mod tests {
             conversation.insert(id, c);
             store.set_ledger(id, "n", Ledger::Sent, 1).unwrap();
             store.set_model(id, "m", None).unwrap();
+            store.set_fallback_model(id, "fallback-m").unwrap();
             store.set_blocked(id, "web__x", true).unwrap();
             let used = proto::Tokens {
                 input: 1,

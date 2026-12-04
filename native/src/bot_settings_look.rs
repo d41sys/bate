@@ -367,3 +367,56 @@ pub fn check(cx: Ctx<'_>) -> V {
         ],
     )
 }
+
+/// `Fallback`: optional backup model used when the primary model hits rate limits, quota, or
+/// server errors.
+pub fn fallback(cx: Ctx<'_>) -> Option<V> {
+    let k = cx.k;
+    let bot = cx.bot;
+    if bot.agent.is_some() {
+        return None;
+    }
+    let current = bot.fallback_model.as_deref().unwrap_or("");
+    let mut options: Vec<(String, String)> = vec![(String::new(), "None".into())];
+    let mut models: Vec<&str> = cx.app.state.models.iter().map(String::as_str).collect();
+    if !current.is_empty() && !models.contains(&current) {
+        models.push(current);
+    }
+    for model in models {
+        options.push((model.to_owned(), model.to_owned()));
+    }
+    let shown: Vec<(&str, &str)> = options
+        .iter()
+        .map(|(v, l)| (v.as_str(), l.as_str()))
+        .collect();
+    let id = bot.id.clone();
+    let choice = cx.select(
+        "fallback",
+        "Fallback model",
+        &shown,
+        current,
+        move |app, value| {
+            run(
+                app,
+                &id,
+                "fallback",
+                "set_bot",
+                json!({"bot": id, "fallbackModel": value}),
+            );
+        },
+    );
+    Some(forms::group(
+        k,
+        "fallback",
+        "Fallback",
+        vec![
+            row_of(cx, "Fallback model")
+                .hint(Hint::Plain(
+                    "Used for the rest of a turn when the bot's model hits a rate limit, quota, or server error.".into(),
+                ))
+                .saved("fallback")
+                .error(cx.failure("fallback"))
+                .control(choice),
+        ],
+    ))
+}

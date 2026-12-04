@@ -1516,6 +1516,11 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
             "The model did not answer ({error}). Trying again in {} s (retry {attempt} of {of}).",
             (wait_ms / 1000).max(1)
         )),
+        Item::Fallback {
+            from, to, error, ..
+        } => quiet(format!(
+            "Switched to fallback model {to} ({from} failed: {error})."
+        )),
         // Replies, calls, thinking and the person's own are drawn by their own parts.
         Item::User(_) | Item::Reply { .. } | Item::Thinking { .. } | Item::Tool(_) => quiet(String::new()),
     }

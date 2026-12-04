@@ -300,6 +300,7 @@ impl Bridge {
             // The agent has its own model, chosen in the agent; and no other bots to reach.
             // shortcut: an installed agent keeps its own instructions; Bate's are not passed on until ACP has a place for them.
             Op::SetModel { .. }
+            | Op::FallbackModel { .. }
             | Op::Peers { .. }
             | Op::SkillFolders { .. }
             | Op::SkillsOff { .. }

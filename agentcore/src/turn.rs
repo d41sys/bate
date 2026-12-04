@@ -27,6 +27,11 @@ pub struct Turn {
     /// The model chosen for the bot; without one, the service names it with the token.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Backup model used for the rest of this turn if the primary model fails due to rate limits,
+    /// quota, or server/network errors.
+    pub fallback_model: Option<String>,
+    /// Latched once this turn switches to `fallback_model` so later rounds do not re-hit a dead primary.
+    pub used_fallback: AtomicBool,
     /// `BATE_MODEL_CONTEXT`: the model's context size in tokens. It goes before the size that
     /// comes with the `token` answer; with neither, `CONTEXT`. Compaction starts at four
     /// fifths of it.
@@ -899,7 +904,8 @@ impl Turn {
         self.stream_until(self.control.aborted_flag(), url, key, api, ask, on)
     }
 
-    /// `stream` that gives up when `abort` is set.
+    /// `stream` that gives up when `abort` is set. On an eligible primary failure before any
+    /// output was streamed, switches to `fallback_model` for the rest of this turn.
     fn stream_until(
         &self,
         abort: &AtomicBool,
@@ -909,28 +915,67 @@ impl Turn {
         ask: &Ask,
         mut on: impl FnMut(Delta),
     ) -> Result<Reply, String> {
-        let mut reply = self
-            .provider
-            .stream(url, key, api, ask, abort, |d| match d {
-                Delta::Retry { .. } => self.out.send(&event(d)),
-                // The provider ran it: shown like a tool call of ours, done at once.
-                Delta::Search { id, query, failed } => {
-                    let mut args = Map::new();
-                    args.insert("query".into(), query.into());
-                    self.out.send(&Event::ToolStart {
-                        call: id.into(),
-                        tool: "web_search".into(),
-                        args,
+        let mut call_stream = |ask: &Ask| -> Result<Reply, crate::model::Fail> {
+            self.provider
+                .stream(url, key, api, ask, abort, |d| match d {
+                    Delta::Retry { .. } => self.out.send(&event(d)),
+                    // The provider ran it: shown like a tool call of ours, done at once.
+                    Delta::Search { id, query, failed } => {
+                        let mut args = Map::new();
+                        args.insert("query".into(), query.into());
+                        self.out.send(&Event::ToolStart {
+                            call: id.into(),
+                            tool: "web_search".into(),
+                            args,
+                        });
+                        self.out.send(&Event::ToolEnd {
+                            call: id.into(),
+                            output: String::new(),
+                            is_error: failed,
+                            undo: None,
+                        });
+                    }
+                    d => on(d),
+                })
+        };
+        let fallback = self.fallback_model.as_deref().filter(|m| !m.is_empty());
+        let using_fallback = self.used_fallback.load(Ordering::Relaxed);
+        let effective = if using_fallback && let Some(fb) = fallback {
+            Ask {
+                model: fb,
+                effort: None,
+                ..*ask
+            }
+        } else {
+            Ask { ..*ask }
+        };
+        let mut reply = match call_stream(&effective) {
+            Ok(reply) => reply,
+            Err(fail)
+                if fail.fallback_eligible
+                    && !fail.streamed
+                    && !abort.load(Ordering::SeqCst)
+                    && !using_fallback =>
+            {
+                if let Some(fb) = fallback.filter(|fb| *fb != ask.model) {
+                    self.used_fallback.store(true, Ordering::Relaxed);
+                    self.out.send(&Event::Fallback {
+                        from: ask.model.to_owned(),
+                        to: fb.to_owned(),
+                        error: fail.why,
                     });
-                    self.out.send(&Event::ToolEnd {
-                        call: id.into(),
-                        output: String::new(),
-                        is_error: failed,
-                        undo: None,
-                    });
+                    let backup = Ask {
+                        model: fb,
+                        effort: None,
+                        ..*ask
+                    };
+                    call_stream(&backup).map_err(|f| f.why)?
+                } else {
+                    return Err(fail.why);
                 }
-                d => on(d),
-            })?;
+            }
+            Err(fail) => return Err(fail.why),
+        };
         // A call given up on has no `usage` to wait for.
         if !reply.aborted {
             self.out.send(&Event::Usage {

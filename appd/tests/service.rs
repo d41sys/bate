@@ -19533,3 +19533,59 @@ fn discover_skills_lists_local_skills_for_preview_and_install() {
     assert_eq!(installed[0]["name"], "local-demo");
     assert_eq!(installed[0]["enabled"], true);
 }
+
+#[test]
+fn fallback_model_persists_across_restarts_and_can_be_cleared() {
+    let home = home("fallback-model");
+    let service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    w.ok(
+        "set_bot",
+        json!({"bot": bot, "fallbackModel": "backup-model"}),
+    );
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    let row = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot)
+        .unwrap();
+    assert_eq!(row["fallbackModel"], "backup-model");
+
+    // Invalid model name is refused.
+    assert_eq!(
+        refusal(
+            &mut w,
+            "set_bot",
+            json!({"bot": bot, "fallbackModel": "bad model\n"})
+        ),
+        "bad_request"
+    );
+
+    // Persists across restart.
+    drop(w);
+    drop(service);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    let row = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot)
+        .unwrap();
+    assert_eq!(row["fallbackModel"], "backup-model");
+
+    // Empty string clears it.
+    w.ok("set_bot", json!({"bot": bot, "fallbackModel": ""}));
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    let row = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot)
+        .unwrap();
+    assert!(row.get("fallbackModel").is_none(), "{row}");
+}

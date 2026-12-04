@@ -178,6 +178,20 @@ test("a retry and a turn that hit its step limit each get a line", () => {
   ]);
 });
 
+test("a fallback switch gets its own line in the conversation", () => {
+  const entries: Entry[] = [
+    { type: "prompt", nonce: "n1", text: "go" },
+    { type: "fallback", from: "primary", to: "backup", error: "the model server answered 503" },
+    { type: "text", delta: "ok" },
+    { type: "turn_end", reason: "done" },
+  ];
+  const chat = build(entries.map((entry, i) => ({ seq: i + 1, entry })));
+  assert.deepEqual(chat.slice(1), [
+    { id: 2, kind: "fallback", from: "primary", to: "backup", error: "the model server answered 503" },
+    { id: 3, kind: "reply", text: "ok" },
+  ]);
+});
+
 const call = (n: number, tool: string, args: unknown, output?: string, isError = false): Entry[] => [
   { type: "tool_start", call: `c${n}`, tool, args },
   ...(output === undefined ? [] : [{ type: "tool_end", call: `c${n}`, output, isError } as Entry]),

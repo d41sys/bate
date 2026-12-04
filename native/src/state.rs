@@ -54,6 +54,7 @@ pub struct Bot {
     pub color: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub fallback_model: Option<String>,
     pub project: Option<BotProject>,
 }
 

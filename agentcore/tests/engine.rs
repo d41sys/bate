@@ -3575,6 +3575,83 @@ fn a_server_error_is_asked_again_and_the_conversation_shows_it() {
 }
 
 #[test]
+fn falls_back_to_backup_model_after_primary_503_retries_exhaust_and_on_quota_429() {
+    let dir = workdir("fallback-503");
+    let quota_429 = b"HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"usage_limit_exceeded\"}}".to_vec();
+    let model = Model::replay(vec![
+        refusal("503 Service Unavailable", ""),
+        refusal("503 Service Unavailable", ""),
+        refusal("503 Service Unavailable", ""),
+        refusal("503 Service Unavailable", ""),
+        refusal("503 Service Unavailable", ""),
+        refusal("503 Service Unavailable", ""),
+        whole("From backup after 503."),
+        // Turn 2: tries primary again, gets quota 429 -> switches immediately without 5 retries.
+        quota_429,
+        whole("From backup after quota."),
+    ]);
+    let mut engine = Engine::start_with(&dir, &model, &[("BATE_MODEL_RETRY_MS", "1")]);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::SetModel {
+            model: "primary-m".into(),
+            effort: None,
+        }),
+        None
+    );
+    assert_eq!(
+        engine.request(Op::FallbackModel {
+            model: "backup-m".into(),
+        }),
+        None
+    );
+
+    engine.prompt("first");
+    let events = engine.until(is_turn_end);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::Fallback { from, to, error }
+                if from == "primary-m" && to == "backup-m" && error.contains("503")
+        )),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&Event::Text {
+            delta: "From backup after 503.".into(),
+        }),
+        "{events:?}"
+    );
+
+    engine.prompt("second");
+    let events = engine.until(is_turn_end);
+    assert_eq!(retries(&events).len(), 0, "quota 429 skips primary retries");
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::Fallback { from, to, error }
+                if from == "primary-m" && to == "backup-m" && error.contains("429")
+        )),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&Event::Text {
+            delta: "From backup after quota.".into(),
+        }),
+        "{events:?}"
+    );
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 9);
+    for req in &reqs[0..6] {
+        assert_eq!(req["model"], "primary-m");
+    }
+    assert_eq!(reqs[6]["model"], "backup-m");
+    assert_eq!(reqs[7]["model"], "primary-m");
+    assert_eq!(reqs[8]["model"], "backup-m");
+}
+
+#[test]
 fn a_wait_the_server_asks_for_is_honoured() {
     let dir = workdir("retry-after");
     let model = Model::replay(vec![

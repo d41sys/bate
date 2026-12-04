@@ -106,6 +106,7 @@ struct Engine {
     running: Option<Running>,
     model: Option<String>,
     effort: Option<String>,
+    fallback_model: Option<String>,
 }
 
 /// The model from the environment (`BATE_MODEL`), if any.
@@ -183,6 +184,7 @@ fn main() {
         running: None,
         model: default_model(),
         effort: None,
+        fallback_model: None,
     };
     while let Ok(input) = rx.recv() {
         match input {
@@ -349,6 +351,10 @@ impl Engine {
                 // Empty: back to the default.
                 self.model = Some(model).filter(|m| !m.is_empty()).or_else(default_model);
                 self.effort = effort;
+                self.respond(id, Ok(()));
+            }
+            Op::FallbackModel { model } => {
+                self.fallback_model = Some(model).filter(|m| !m.is_empty());
                 self.respond(id, Ok(()));
             }
             Op::Rewind { entry, fork } => {
@@ -596,6 +602,8 @@ impl Engine {
             provider,
             model,
             effort: self.effort.clone(),
+            fallback_model: self.fallback_model.clone(),
+            used_fallback: AtomicBool::new(false),
             context,
             check_back: false,
             connectors: self.connectors.clone(),
