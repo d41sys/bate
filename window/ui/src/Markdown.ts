@@ -1,7 +1,7 @@
 // A reply's Markdown, with raw HTML left out: what a model writes is shown, never run.
 // Plain `createElement` rather than JSX, so the test can load this file in Node as it is.
 import { createElement as h, Fragment, isValidElement, useRef, useState, type ReactNode } from "react";
-import { Copy } from "lucide-react";
+import { Copy } from "./icons.ts";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";

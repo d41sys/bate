@@ -128,7 +128,7 @@ fn a_later_turns_chip_has_the_padding_the_gap_and_the_height_of_the_stylesheet()
     // The sign: the small size, after the left padding.
     let sign = icon_in(&mut w, "later-1");
     let small = px(&rule(
-        ".title .chevron, .chip > svg.lucide, .attached li > svg.lucide, .queue li > svg.lucide",
+        ".title .chevron, .chip > svg.solar, .attached li > svg.solar, .queue li > svg.solar",
         "width",
     ));
     close(sign.w, small, ".queue li > svg width");
@@ -165,7 +165,7 @@ fn a_later_turns_chip_has_the_padding_the_gap_and_the_height_of_the_stylesheet()
     );
     close(
         cross.w,
-        px(&rule("svg.lucide", "width")),
+        px(&rule("svg.solar", "width")),
         "the cross is an icon",
     );
 }
@@ -366,7 +366,7 @@ fn the_starters_have_the_margin_the_gap_and_the_buttons_of_the_stylesheet() {
     close(sign.x - first.x, pad_x, ".prompts button padding-inline");
     close(
         sign.w,
-        px(&rule("svg.lucide", "width")),
+        px(&rule("svg.solar", "width")),
         "a starter's sign is an icon",
     );
     let said = by_text_under(&mut w.rt, &keys[0], "Plan a task");
