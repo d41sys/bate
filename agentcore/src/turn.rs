@@ -313,18 +313,33 @@ fn fit(mut result: Value, most: usize) -> Value {
 /// again is stuck, and the result says so from the `REPEATS`th time on.
 #[derive(Default)]
 struct Repeats {
+    prev: u64,
     last: u64,
     times: u32,
+    cycle_times: u32,
 }
 
 impl Repeats {
-    /// Gives the model's copy of `call`'s `result`, with the note when it is a repeat.
+    /// Gives the model's copy of `call`'s `result`, with a nudge when the model is stuck in a
+    /// consecutive repeat (`A, A, A`) or an oscillating 2-call cycle (`A, B, A, B, A, B`).
     fn note(&mut self, call: &Call, mut result: Value) -> Value {
         let mut hash = DefaultHasher::new();
         (&call.name, &call.arguments, result["content"].as_str()).hash(&mut hash);
         let hash = hash.finish();
-        self.times = if hash == self.last { self.times + 1 } else { 1 };
-        self.last = hash;
+        if hash == self.last {
+            self.times += 1;
+            self.cycle_times = 0;
+        } else if hash == self.prev && self.last != 0 {
+            self.times = 1;
+            self.cycle_times += 1;
+            self.prev = self.last;
+            self.last = hash;
+        } else {
+            self.times = 1;
+            self.cycle_times = 0;
+            self.prev = self.last;
+            self.last = hash;
+        }
         if self.times >= REPEATS
             && let Some(content) = result["content"].as_str()
         {
@@ -332,6 +347,16 @@ impl Repeats {
                 "{content}\n[This is the same call with the same result {} times in a row. \
                  Making it again will not change it: try another way, or answer with what you have.]",
                 self.times
+            )
+            .into();
+        } else if self.cycle_times >= REPEATS
+            && let Some(content) = result["content"].as_str()
+        {
+            result["content"] = format!(
+                "{content}\n[You have alternated between the same two calls with the same results \
+                 {} times. Repeating this cycle will not change it: try another approach, or \
+                 answer with what you have.]",
+                self.cycle_times
             )
             .into();
         }
