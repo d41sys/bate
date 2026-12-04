@@ -19589,3 +19589,92 @@ fn fallback_model_persists_across_restarts_and_can_be_cleared() {
         .unwrap();
     assert!(row.get("fallbackModel").is_none(), "{row}");
 }
+
+#[test]
+fn pwa_manifest_qr_pairing_and_web_push_subscription_lifecycle() {
+    let home = home("pwa-qr-push");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let pair = w.ok("pair_device", json!({}));
+    let code = pair["code"].as_str().unwrap().to_owned();
+    if let Some(url) = pair["url"].as_str() {
+        assert!(url.ends_with(&format!("/?pair={code}")), "{pair}");
+        let qr = &pair["qr"];
+        let size = qr["size"].as_u64().unwrap() as usize;
+        let rows = qr["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), size);
+    }
+
+    let mut device = Device::new(port);
+    // Static PWA assets are served over HTTPS.
+    let (status, manifest, _) = device.call("GET", "/manifest.webmanifest", "", false);
+    assert_eq!(status, 200, "{manifest}");
+    let parsed: Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(parsed["name"], "Bate");
+    assert_eq!(parsed["display"], "standalone");
+    let (status, sw, _) = device.call("GET", "/sw.js", "", false);
+    assert_eq!(status, 200);
+    assert!(sw.contains("showNotification"), "{sw}");
+    let (status, icon, _) = device.call("GET", "/icon.svg", "", false);
+    assert_eq!(status, 200);
+    assert!(icon.contains("<svg"), "{icon}");
+
+    // Push endpoints require a paired device cookie.
+    let (status, _, _) = device.call("GET", "/api/push/key", "", true);
+    assert_eq!(status, 401);
+
+    // Pair the device.
+    let body = json!({"code": code, "name": "Phone"}).to_string();
+    let (status, _, cookie) = device.call("POST", "/api/pair", &body, true);
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+
+    // Read VAPID public key (65-byte uncompressed P-256 point encoded as 87-char base64url).
+    let (status, key_body, _) = device.call("GET", "/api/push/key", "", true);
+    assert_eq!(status, 200, "{key_body}");
+    let key_json: Value = serde_json::from_str(&key_body).unwrap();
+    let pub_key = key_json["publicKey"].as_str().unwrap();
+    assert_eq!(pub_key.len(), 87, "{pub_key}");
+
+    // Subscribe with a valid 65-byte uncompressed P-256 key (use the returned public key) and 16-byte auth.
+    let auth = "AAAAAAAAAAAAAAAAAAAAAA"; // 16 zero bytes in base64url
+    let sub = json!({
+        "endpoint": "https://push.example.net/sub/abc",
+        "keys": { "p256dh": pub_key, "auth": auth }
+    })
+    .to_string();
+    assert_eq!(device.post("/api/push/subscribe", &sub).0, 200);
+
+    // Reject non-HTTPS endpoints.
+    let bad = json!({
+        "endpoint": "http://evil.example.net/sub/abc",
+        "keys": { "p256dh": pub_key, "auth": auth }
+    })
+    .to_string();
+    assert_eq!(device.post("/api/push/subscribe", &bad).0, 400);
+
+    // Unsubscribe and re-subscribe, then confirm remove_device cleans up subscriptions.
+    assert_eq!(
+        device
+            .post(
+                "/api/push/unsubscribe",
+                &json!({"endpoint": "https://push.example.net/sub/abc"}).to_string()
+            )
+            .0,
+        200
+    );
+    assert_eq!(device.post("/api/push/subscribe", &sub).0, 200);
+    let status = w.ok("lan_status", json!({}));
+    let dev_id = status["devices"][0]["id"].as_str().unwrap().to_owned();
+    w.ok("remove_device", json!({"device": dev_id}));
+    let saved: Vec<Value> =
+        serde_json::from_slice(&fs::read(home.join("lan/push.json")).unwrap()).unwrap();
+    assert!(
+        saved.is_empty(),
+        "removing device clears push subs: {saved:?}"
+    );
+}

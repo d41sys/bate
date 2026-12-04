@@ -57,6 +57,39 @@ export async function pair(code: string, name: string) {
   const r = await api("/api/pair", JSON.stringify({ code, name }));
   if (!r.ok) throw new Error(((await r.json()) as { error: string }).error);
   paired();
+  void registerWebPush();
+}
+
+function decodeBase64Url(s: string): Uint8Array<ArrayBuffer> {
+  const pad = "=".repeat((4 - (s.length % 4)) % 4);
+  const raw = atob((s + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  const out = new Uint8Array(new ArrayBuffer(raw.length));
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+/** Registers `/sw.js` and subscribes this paired device to Web Push when the browser already grants Notification permission. */
+export async function registerWebPush(): Promise<boolean> {
+  if (inShell || !("serviceWorker" in navigator) || !("PushManager" in window)) return false;
+  try {
+    const reg = await navigator.serviceWorker.register("/sw.js");
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return false;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const r = await api("/api/push/key");
+      if (!r.ok) return false;
+      const { publicKey } = (await r.json()) as { publicKey: string };
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decodeBase64Url(publicKey) });
+    }
+    const resp = await api("/api/push/subscribe", JSON.stringify(sub.toJSON()));
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+if (!inShell && typeof window !== "undefined") {
+  void registerWebPush();
 }
 
 /** Opens one more window, a page of its own with its own connection. */

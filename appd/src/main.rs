@@ -31,6 +31,7 @@ mod paths;
 mod precheck;
 mod project_server;
 mod proxy;
+mod push;
 mod report;
 mod roles;
 mod schedule;

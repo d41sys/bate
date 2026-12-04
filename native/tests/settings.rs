@@ -590,6 +590,10 @@ fn pairing_shows_the_code_with_its_time_and_a_copy_and_closing_the_network_forge
     idle(&mut w);
     assert_eq!(fields_of(&only(&w, "pair_device")), json!({}));
     assert!(shows(&mut w.rt, "739204"));
+    assert!(
+        has_key(&mut w.rt, "pair-qr"),
+        "QR code renders beside pairing code"
+    );
     assert!(shows(
         &mut w.rt,
         "Enter this code on the other device (5:00 left)"

@@ -5,6 +5,7 @@
 
 use crate::keychain;
 use crate::paths;
+use crate::push::Push;
 use crate::sys::{self, log, now_ms};
 use proto::MAX_WINDOW_FRAME;
 use rustls::pki_types::pem::PemObject;
@@ -99,10 +100,12 @@ struct State {
     asked: u64,
 }
 
-/// The state, and the switch: held while serving is turned on or off, which can take seconds,
-/// so that such requests run one after another. It holds the thread that accepts connections,
-/// if one runs. The state's own lock is never held that long.
-pub struct Lan(Mutex<State>, Mutex<Option<thread::JoinHandle<()>>>);
+/// The state, the switch (held while serving is turned on or off), and the Web Push store.
+pub struct Lan(
+    Mutex<State>,
+    Mutex<Option<thread::JoinHandle<()>>>,
+    Arc<Push>,
+);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -133,9 +136,14 @@ impl Lan {
             devices,
             ..State::default()
         };
-        let lan = Arc::new(Lan(Mutex::new(state), Mutex::new(None)));
+        let lan = Arc::new(Lan(Mutex::new(state), Mutex::new(None), Push::load()));
         lan.resume();
         lan
+    }
+
+    /// Sends a Web Push notification to all subscribed paired devices on a background thread.
+    pub fn notify_push(&self, payload: Value) {
+        self.2.notify(payload);
     }
 
     /// Serves if the user left it on and it is not serving: at start, and again when the
@@ -255,12 +263,29 @@ impl Lan {
             return Err("turn on the page for other devices first".into());
         }
         let code = sys::pair_code();
+        let port = state.port;
+        let magic_dns = state.magic_dns.clone();
         state.code = Some(Code {
             code: code.clone(),
             until: Instant::now() + CODE_LIFE,
             tries: 0,
         });
-        Ok(json!({"code": code, "expiresAt": now_ms() + CODE_LIFE.as_millis() as u64}))
+        let (lan, tailnet) = split(addresses());
+        let first_host = magic_dns
+            .or_else(|| tailnet.first().map(Ipv4Addr::to_string))
+            .or_else(|| lan.first().map(Ipv4Addr::to_string));
+        let mut out = json!({
+            "code": code,
+            "expiresAt": now_ms() + CODE_LIFE.as_millis() as u64,
+        });
+        if let Some(host) = first_host {
+            let url = format!("https://{host}:{port}/?pair={code}");
+            if let Some(qr) = proto::qr::encode(&url) {
+                out["qr"] = json!({"size": qr.size, "rows": qr.rows()});
+            }
+            out["url"] = json!(url);
+        }
+        Ok(out)
     }
 
     /// Forgets a device; its open pages lose their connection at once.
@@ -272,6 +297,7 @@ impl Lan {
             return Err(format!("no device `{device}`"));
         }
         state.sessions.retain(|_, s| s.device != device);
+        self.2.remove_device(device);
         save(&state.devices)
     }
 
@@ -366,7 +392,9 @@ impl Lan {
             };
         }
         // Only the page itself sends this; a page of another site cannot without asking.
-        if r.method != "POST" && r.path != "/api/recv" || r.header("x-bate") != Some("1") {
+        let is_get_ok =
+            r.method == "GET" && matches!(r.path.as_str(), "/api/recv" | "/api/push/key");
+        if (r.method != "POST" && !is_get_ok) || r.header("x-bate") != Some("1") {
             return Answer::error(403, "not from Bate's page");
         }
         if r.path == "/api/pair" {
@@ -378,6 +406,37 @@ impl Lan {
         let session = query(&r.query, "session");
         match r.path.as_str() {
             "/api/session" => self.open_session(&device),
+            "/api/push/key" => match self.2.public_key() {
+                Ok(public_key) => Answer::json(200, &json!({"publicKey": public_key})),
+                Err(e) => Answer::error(500, &e),
+            },
+            "/api/push/subscribe" => {
+                let Ok(v) = serde_json::from_slice::<Value>(&r.body) else {
+                    return Answer::error(400, "send {endpoint, keys: {p256dh, auth}}");
+                };
+                let endpoint = v["endpoint"].as_str().unwrap_or("");
+                let p256dh = v["keys"]["p256dh"]
+                    .as_str()
+                    .or_else(|| v["p256dh"].as_str())
+                    .unwrap_or("");
+                let auth = v["keys"]["auth"]
+                    .as_str()
+                    .or_else(|| v["auth"].as_str())
+                    .unwrap_or("");
+                match self.2.subscribe(&device, endpoint, p256dh, auth) {
+                    Ok(()) => Answer::json(200, &json!({})),
+                    Err(e) => Answer::error(400, &e),
+                }
+            }
+            "/api/push/unsubscribe" => {
+                let endpoint = serde_json::from_slice::<Value>(&r.body)
+                    .ok()
+                    .and_then(|v| v["endpoint"].as_str().map(str::to_owned));
+                match self.2.unsubscribe(&device, endpoint.as_deref()) {
+                    Ok(()) => Answer::json(200, &json!({})),
+                    Err(e) => Answer::error(500, &e),
+                }
+            }
             "/api/send" | "/api/recv" => {
                 let found = lock(&self.0).sessions.get(session).cloned();
                 let Some(s) = found.filter(|s| s.device == device) else {
@@ -870,14 +929,20 @@ fn static_file(path: &str) -> Answer {
         "png" => "image/png",
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
+        "webmanifest" => "application/manifest+json; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
         _ => "application/octet-stream",
     };
+    let mut headers = vec![
+        ("content-type", kind.into()),
+        ("content-security-policy", PAGE_POLICY.into()),
+    ];
+    if path == "/sw.js" {
+        headers.push(("service-worker-allowed", "/".into()));
+    }
     Answer {
         status: 200,
-        headers: vec![
-            ("content-type", kind.into()),
-            ("content-security-policy", PAGE_POLICY.into()),
-        ],
+        headers,
         body: body.to_vec(),
     }
 }

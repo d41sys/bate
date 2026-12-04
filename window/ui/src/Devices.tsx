@@ -12,10 +12,12 @@ type Lan = {
   devices: { id: string; name: string; createdAt: number; lastSeen: number }[];
 };
 
+type PairCode = { code: string; expiresAt: number; url?: string; qr?: { size: number; rows: string[] } };
+
 /** Other devices on this network: the switch, where to go, the certificate, pairing, and who is paired. */
 export function Devices() {
   const [lan, setLan] = useState<Lan>();
-  const [code, setCode] = useState<{ code: string; expiresAt: number }>();
+  const [code, setCode] = useState<PairCode>();
   const [now, setNow] = useState(Date.now());
   const { run, fail, saved, error } = useSaves();
   const load = () => request<Lan>("lan_status").then(setLan, (e: Error) => fail("load", e.message));
@@ -60,12 +62,19 @@ export function Devices() {
               </Setting>
             )}
             {code && left > 0 ? (
-              <Setting title={`Enter this code on the other device (${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left)`} wide>
-                <CodeBlock key={code.code} text={code.code} label="the pairing code" />
+              <Setting
+                title={`Enter this code on the other device (${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left)`}
+                hint={code.url ? "Or scan the QR code with your phone to open Bate and fill in the code." : undefined}
+                wide
+              >
+                <div className="pair-qr-box">
+                  <CodeBlock key={code.code} text={code.code} label="the pairing code" />
+                  {code.qr && <QrCode size={code.qr.size} rows={code.qr.rows} />}
+                </div>
               </Setting>
             ) : (
               <Setting title="Pairing" hint="Shows a code to enter on the other device.">
-                <button onClick={() => run("pair", request<{ code: string; expiresAt: number }>("pair_device").then(setCode))}>Pair a device</button>
+                <button onClick={() => run("pair", request<PairCode>("pair_device").then(setCode))}>Pair a device</button>
               </Setting>
             )}
             <Problem text={error("pair")} />
@@ -86,9 +95,51 @@ export function Devices() {
   );
 }
 
+/** Monochrome vector QR code with a 4-module quiet zone. */
+function QrCode({ size, rows }: { size: number; rows: string[] }) {
+  const quiet = 4;
+  const dim = size + quiet * 2;
+  const parts: string[] = [];
+  for (let y = 0; y < rows.length; y++) {
+    const row = rows[y];
+    let x = 0;
+    while (x < row.length) {
+      if (row[x] !== "1") {
+        x++;
+        continue;
+      }
+      const start = x;
+      while (x < row.length && row[x] === "1") x++;
+      const w = x - start;
+      parts.push(`M${start + quiet},${y + quiet}h${w}v1h-${w}z`);
+    }
+  }
+  return (
+    <svg className="pair-qr" viewBox={`0 0 ${dim} ${dim}`} role="img" aria-label="QR code to open and pair Bate on another device">
+      <path fill="currentColor" d={parts.join("")} />
+    </svg>
+  );
+}
+
+/** Reads and clears `?pair=<code>` from the URL when opened via QR code. */
+function initialPairCode(): string {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const pair = params.get("pair")?.trim() ?? "";
+    if (pair) {
+      params.delete("pair");
+      const next = params.toString();
+      window.history.replaceState(null, "", `${window.location.pathname}${next ? `?${next}` : ""}${window.location.hash}`);
+    }
+    return pair;
+  } catch {
+    return "";
+  }
+}
+
 /** Asks for the code shown in Bate's window, on a device not yet paired. */
 export function Pair({ onPair }: { onPair: (code: string, name: string) => Promise<void> }) {
-  const [code, setCode] = useState("");
+  const [code, setCode] = useState(initialPairCode);
   const [name, setName] = useState(navigator.platform || "This device");
   const [error, setError] = useState("");
   const [state, setState] = useState<"" | "busy" | "paired">("");
