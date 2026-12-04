@@ -19,6 +19,7 @@ pub mod permissions;
 pub mod projects;
 pub mod qr;
 pub mod quick;
+pub mod reveal;
 pub mod routines;
 pub mod secrets;
 #[cfg(target_os = "macos")]

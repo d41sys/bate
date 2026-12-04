@@ -196,6 +196,13 @@ pub struct Routine {
     /// sets it, as it does a precheck.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
+    /// Paired channel (`"telegram"` or `"discord"`) to post the routine's final reply to.
+    /// Only Bate's own window sets it, as it does a precheck or watch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver_channel: Option<String>,
+    /// Paired chat id on `deliver_channel` to post the routine's final reply to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver_chat: Option<String>,
     /// Daemon-made secret, kept while `webhook` stays on; turn it off and on for a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_token: Option<String>,

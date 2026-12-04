@@ -9,13 +9,20 @@ import type { After, Bot, Connector, Frequency, Permissions, Routine, RoutineRun
 import { useLater } from "./useLater.ts";
 
 const OUTCOME: Record<RoutineRun["outcome"], string> = { sent: "Sent", failed: "Failed", missed: "Missed", limit: "Stopped", skipped: "Skipped" };
+const CHANNEL_NAME: Record<string, string> = { telegram: "Telegram", discord: "Discord" };
+type PairedChat = { kind: string; chat: string; name: string };
+const deliverKey = (channel?: string, chat?: string) => (channel && chat ? `${channel}:${chat}` : "");
+const splitDeliver = (value: string): { deliverChannel?: string; deliverChat?: string } => {
+  const i = value.indexOf(":");
+  return i > 0 ? { deliverChannel: value.slice(0, i), deliverChat: value.slice(i + 1) } : { deliverChannel: undefined, deliverChat: undefined };
+};
 
 /** The fields of the dialog; a routine with no schedule starts only from its web address or a chat. */
-const blank = { name: "", prompt: "", scheduled: true, frequency: "daily" as Frequency, interval: 1, time: "09:00", after: false, afterBot: "", afterOutcome: "done" as After["outcome"], webhook: false, chat: false, precheck: "", watching: false, connector: "", tool: "", args: "{}", every: 5 };
-const formOf = (r: Routine): typeof blank => ({ name: r.name, prompt: r.prompt, scheduled: !!r.schedule, frequency: r.schedule?.frequency ?? blank.frequency, interval: r.schedule?.interval ?? 1, time: r.schedule?.time ?? blank.time, after: !!r.after, afterBot: r.after?.bot ?? "", afterOutcome: r.after?.outcome ?? blank.afterOutcome, webhook: r.webhook, chat: r.chat, precheck: r.precheck ?? "", watching: !!r.watch, connector: r.watch?.connector ?? "", tool: r.watch?.tool ?? "", args: JSON.stringify(r.watch?.arguments ?? {}), every: r.watch?.every ?? blank.every });
+const blank = { name: "", prompt: "", scheduled: true, frequency: "daily" as Frequency, interval: 1, time: "09:00", after: false, afterBot: "", afterOutcome: "done" as After["outcome"], webhook: false, chat: false, precheck: "", watching: false, connector: "", tool: "", args: "{}", every: 5, deliver: "" };
+const formOf = (r: Routine): typeof blank => ({ name: r.name, prompt: r.prompt, scheduled: !!r.schedule, frequency: r.schedule?.frequency ?? blank.frequency, interval: r.schedule?.interval ?? 1, time: r.schedule?.time ?? blank.time, after: !!r.after, afterBot: r.after?.bot ?? "", afterOutcome: r.after?.outcome ?? blank.afterOutcome, webhook: r.webhook, chat: r.chat, precheck: r.precheck ?? "", watching: !!r.watch, connector: r.watch?.connector ?? "", tool: r.watch?.tool ?? "", args: JSON.stringify(r.watch?.arguments ?? {}), every: r.watch?.every ?? blank.every, deliver: deliverKey(r.deliverChannel, r.deliverChat) });
 
-/** A device on the network may not set a precheck or a watch: its frames leave them out and the service keeps the ones there are. */
-const frame = (r: Routine): Routine => (inShell ? r : { ...r, precheck: undefined, watch: undefined });
+/** A device on the network may not set a precheck, a watch, or a delivery chat: its frames leave them out and the service keeps the ones there are. */
+const frame = (r: Routine): Routine => (inShell ? r : { ...r, precheck: undefined, watch: undefined, deliverChannel: undefined, deliverChat: undefined });
 
 /** How a run ended: a quiet badge when it went well, a plain one when the person should look. */
 const Outcome = ({ run }: { run: RoutineRun }) => <span className={run.outcome === "sent" || run.outcome === "skipped" ? "badge quiet" : "badge"}>{OUTCOME[run.outcome]}</span>;
@@ -72,6 +79,7 @@ export function Routines({ bot }: { bot: string }) {
   const { later } = useLater(bot);
   const [connectors, setConnectors] = useState<Connector[]>([]);
   const [permissions, setPermissions] = useState<Permissions>();
+  const [pairedChats, setPairedChats] = useState<PairedChat[]>([]);
   const tools = watchTools(connectors.find((c) => c.name === form.connector), form.tool, permissions);
 
   useEffect(() => {
@@ -87,11 +95,15 @@ export function Routines({ bot }: { bot: string }) {
     request<{ bots: Bot[] }>("list_bots").then((d) => setBots(d.bots), () => {});
   }, []);
 
-  /** The bot's connectors, for the dialog's choice of what to watch. */
+  /** The bot's connectors and paired channel chats, for the dialog's choices. */
   useEffect(() => {
     if (ask && inShell) {
       void request<{ connectors: Connector[] }>("list_connectors", { bot }).then((d) => setConnectors(d.connectors), () => setConnectors([]));
       void request<Permissions>("get_permissions", { bot }).then(setPermissions, () => setPermissions(undefined));
+      void request<{ channels: { kind: string; chats: { chat: string; name: string }[] }[] }>("get_channels", { bot }).then(
+        (d) => setPairedChats(d.channels.flatMap((c) => c.chats.map((ch) => ({ kind: c.kind, chat: ch.chat, name: ch.name })))),
+        () => setPairedChats([]),
+      );
     }
   }, [ask, bot]);
 
@@ -101,12 +113,13 @@ export function Routines({ bot }: { bot: string }) {
   const open = (edit?: Routine) => (setForm(edit ? formOf(edit) : blank), setAsk({ edit }));
   const save = async () => {
     const { edit } = ask!;
-    const { name, prompt, scheduled, frequency, interval, time, after, afterBot, afterOutcome, webhook, chat, precheck, watching, connector, tool, args, every } = form;
+    const { name, prompt, scheduled, frequency, interval, time, after, afterBot, afterOutcome, webhook, chat, precheck, watching, connector, tool, args, every, deliver } = form;
     if (!scheduled && !after && !watching && !webhook && !chat) throw new Error("Choose what starts it: a schedule, another bot, a change in a connected app, a web address or a chat.");
     if (after && !afterBot) throw new Error("Choose the bot it follows.");
+    const { deliverChannel, deliverChat } = splitDeliver(deliver);
     await request("set_routine", {
       bot,
-      routine: frame({ ...edit, name, prompt, enabled: edit?.enabled ?? true, webhook, chat, precheck: precheck.trim() || undefined, schedule: scheduled ? { ...edit?.schedule, frequency, interval, time } : undefined, after: after ? { bot: afterBot, outcome: afterOutcome } : undefined, watch: watching ? { connector, tool: tool.trim(), arguments: watchArguments(args), every } : undefined }),
+      routine: frame({ ...edit, name, prompt, enabled: edit?.enabled ?? true, webhook, chat, precheck: precheck.trim() || undefined, deliverChannel, deliverChat, schedule: scheduled ? { ...edit?.schedule, frequency, interval, time } : undefined, after: after ? { bot: afterBot, outcome: afterOutcome } : undefined, watch: watching ? { connector, tool: tool.trim(), arguments: watchArguments(args), every } : undefined }),
     });
     setError("");
     setSaved(true);
@@ -142,6 +155,7 @@ export function Routines({ bot }: { bot: string }) {
                   {r.lastRun?.reason === "signed_out" && r.lastRun.detail && <button className="small" onClick={() => void run(request<{ url: string }>("sign_in_connector", { bot, name: r.lastRun!.detail }).then((d) => openInBrowser(d.url)))}>Sign in to {r.lastRun.detail}</button>}
                   {r.precheck && <small>Checks first: <code>{r.precheck}</code></small>}
                   {r.chat && <small>From a paired chat: write /run {r.name}</small>}
+                  {r.deliverChannel && r.deliverChat && <small>Sends reply to {CHANNEL_NAME[r.deliverChannel] ?? r.deliverChannel} ({r.deliverChat})</small>}
                   {r.hookUrl && <small>Web address: <code>{r.hookUrl}</code></small>}
                 </div>
                 <div className="actions">
@@ -267,9 +281,27 @@ export function Routines({ bot }: { bot: string }) {
               <>
                 <label>Check first, with a command <input maxLength={500} value={form.precheck} onChange={(e) => setForm({ ...form, precheck: e.target.value })} /></label>
                 {form.precheck.trim() && <p className="note">Runs before each run, without a model, in the bot's folder and under its limits. If it ends with 0, the bot runs and gets what it printed; any other end skips the run. Saving allows exactly this command for this routine, without asking again.</p>}
+                {(pairedChats.length > 0 || form.deliver) && (
+                  <div className="field">
+                    <label htmlFor="routine-deliver">Send final reply to</label>
+                    <select id="routine-deliver" value={form.deliver} onChange={(e) => setForm({ ...form, deliver: e.target.value })}>
+                      <option value="">Nowhere (Bate only)</option>
+                      {pairedChats.map((c) => {
+                        const v = deliverKey(c.kind, c.chat);
+                        return <option key={v} value={v}>{CHANNEL_NAME[c.kind] ?? c.kind}: {c.name || c.chat}</option>;
+                      })}
+                      {form.deliver && !pairedChats.some((c) => deliverKey(c.kind, c.chat) === form.deliver) && (
+                        <option value={form.deliver}>{form.deliver}</option>
+                      )}
+                    </select>
+                  </div>
+                )}
               </>
             ) : (
-              form.precheck && <p className="note">Checks first: <code>{form.precheck}</code>. Only Bate's own window can change it.</p>
+              <>
+                {form.precheck && <p className="note">Checks first: <code>{form.precheck}</code>. Only Bate's own window can change it.</p>}
+                {form.deliver && <p className="note">Sends reply to a paired channel chat. Only Bate's own window can change it.</p>}
+              </>
             )}
           </>
         </Sheet>

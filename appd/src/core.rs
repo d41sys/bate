@@ -27,7 +27,7 @@ use ring::digest;
 use serde_json::{Value, json};
 
 use crate::attach;
-use crate::channels::{self, Note};
+use crate::channels::{self, Attachment, Note, SavedAttachment};
 use crate::chatgpt;
 use crate::clients::ClientHandle;
 use crate::hooks::{self, Hit};
@@ -212,6 +212,15 @@ pub enum Msg {
     ProjectRetry {
         id: String,
         generation: u64,
+    },
+    /// Downloaded inbound attachments (and any offline voice transcripts) from a paired chat.
+    ChannelAttachments {
+        bot: String,
+        kind: &'static str,
+        chat: String,
+        text: String,
+        saved: Vec<SavedAttachment>,
+        skipped: Vec<String>,
     },
     /// The service was asked to stop.
     Shutdown,
@@ -590,6 +599,16 @@ enum Waiter {
     Quiet,
     /// The service's own `answer` to a question its permissions decided.
     Decision,
+    /// An inline `Allow once` / `Deny` answer from a paired channel chat.
+    ChannelAnswer {
+        question: String,
+        kind: &'static str,
+        chat: String,
+        callback_id: String,
+        callback_token: String,
+        label: &'static str,
+        approved: bool,
+    },
     /// The service's own `call_tool`, for the watch of a routine; the answer, when it came.
     Watch {
         routine: String,
@@ -651,6 +670,9 @@ struct Running {
     /// The browser action the running turn waits on: set when the turn ends, so that an
     /// action still waiting for the user's hand-back is not run.
     browsing: Option<Arc<AtomicBool>>,
+    /// The periodic typing indicator running for a channel-started turn: set when the turn ends
+    /// or pauses on a question.
+    typing: Option<Arc<AtomicBool>>,
     /// Steers sent to the running turn that it has not taken in yet. One still here when the
     /// turn ends never reached it, and goes to the bot as the next prompt.
     steered: Vec<String>,
@@ -1312,11 +1334,35 @@ impl Core {
                         };
                         self.broadcast(&json!({"type": "channels_changed", "bot": key.0}));
                     }
-                    Note::Message { chat, name, text } => {
-                        self.on_chat(&key.0, kind, &chat, &name, &text)
-                    }
+                    Note::Message {
+                        chat,
+                        name,
+                        text,
+                        attachments,
+                    } => self.on_chat(&key.0, kind, &chat, &name, &text, attachments),
+                    Note::Callback {
+                        chat,
+                        callback_id,
+                        callback_token,
+                        data,
+                    } => self.on_chat_callback(
+                        &key.0,
+                        kind,
+                        &chat,
+                        &callback_id,
+                        &callback_token,
+                        &data,
+                    ),
                 }
             }
+            Msg::ChannelAttachments {
+                bot,
+                kind,
+                chat,
+                text,
+                saved,
+                skipped,
+            } => self.on_chat_attachments(&bot, kind, &chat, &text, saved, skipped),
             Msg::SignIn { client, id, result } => {
                 let reply = match result {
                     Ok((url, state, pending)) => {
@@ -4124,6 +4170,7 @@ impl Core {
                 depth: 0,
                 said: String::new(),
                 browsing: None,
+                typing: None,
                 steered: Vec::new(),
                 conversation: conversation.clone(),
                 session_of: None,
@@ -5726,10 +5773,107 @@ impl Core {
         }
     }
 
+    /// Sends an inline `Allow once` / `Deny` approval card to a paired chat.
+    fn ask_chat(&self, bot: &str, kind: &'static str, chat: &str, question: &str, text: &str) {
+        match self.store.channel(bot, kind) {
+            Ok(Some(token)) => channels::send_question(kind, &token, chat, question, text),
+            Ok(None) => {}
+            Err(e) => log!("bot {bot}: {kind} token not read: {e}"),
+        }
+    }
+
+    /// Acknowledges an inline button press from a paired chat.
+    fn ack_chat(
+        &self,
+        bot: &str,
+        kind: &'static str,
+        callback_id: &str,
+        callback_token: &str,
+        note: &str,
+    ) {
+        match self.store.channel(bot, kind) {
+            Ok(Some(token)) => {
+                channels::answer_callback(kind, &token, callback_id, callback_token, note)
+            }
+            Ok(None) => {}
+            Err(e) => log!("bot {bot}: {kind} token not read: {e}"),
+        }
+    }
+
+    /// Starts periodic typing actions for a chat while a turn runs.
+    fn start_typing(&self, bot: &str, kind: &'static str, chat: &str) -> Option<Arc<AtomicBool>> {
+        match self.store.channel(bot, kind) {
+            Ok(Some(token)) => Some(channels::start_typing(kind, &token, chat)),
+            Ok(None) => None,
+            Err(e) => {
+                log!("bot {bot}: {kind} token not read: {e}");
+                None
+            }
+        }
+    }
+
+    /// Returns a routine's paired delivery channel target if set and still paired.
+    fn routine_delivery(&self, bot: &str, routine_id: &str) -> Option<(&'static str, String)> {
+        let routine = self
+            .store
+            .routines(bot)
+            .ok()?
+            .into_iter()
+            .find(|r| r.id.as_deref() == Some(routine_id))?;
+        let kind = match routine.deliver_channel.as_deref()? {
+            "telegram" => "telegram",
+            "discord" => "discord",
+            _ => return None,
+        };
+        let chat = routine.deliver_chat?;
+        let paired = self
+            .store
+            .chats(bot, kind)
+            .ok()?
+            .iter()
+            .any(|(known, _)| known == &chat);
+        paired.then_some((kind, chat))
+    }
+
+    /// Posts a finished routine's final reply to its paired delivery chat (capped and redacted;
+    /// never includes secrets).
+    fn deliver_routine_reply(
+        &self,
+        bot: &str,
+        routine_id: &str,
+        summary: &str,
+        already_sent_to: Option<(&'static str, &str)>,
+    ) {
+        let Some((kind, chat)) = self.routine_delivery(bot, routine_id) else {
+            return;
+        };
+        if already_sent_to == Some((kind, chat.as_str())) {
+            return;
+        }
+        let body = summary.trim();
+        if body.is_empty() {
+            return;
+        }
+        let marked = proto::reveal::mark_plain(body);
+        let mut out: String = marked.chars().take(3500).collect();
+        if marked.chars().count() > 3500 {
+            out.push('…');
+        }
+        self.say(bot, kind, &chat, &out);
+    }
+
     /// Someone wrote to the bot on a channel. A chat that was let in has its message sent on
     /// as a prompt, and the reply follows when the turn ends; any other must send the code
     /// the window shows first.
-    fn on_chat(&mut self, bot: &str, kind: &'static str, chat: &str, name: &str, text: &str) {
+    fn on_chat(
+        &mut self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        name: &str,
+        text: &str,
+        attachments: Vec<Attachment>,
+    ) {
         let known = match self.store.chats(bot, kind) {
             Ok(chats) => chats.iter().any(|(known, _)| known == chat),
             Err(e) => return log!("bot {bot}: chats not read: {e}"),
@@ -5773,8 +5917,13 @@ impl Core {
             };
             return self.say(bot, kind, chat, reply);
         }
-        if text.trim().is_empty() {
-            return self.say(bot, kind, chat, "Only text is read here.");
+        if text.trim().is_empty() && attachments.is_empty() {
+            return self.say(
+                bot,
+                kind,
+                chat,
+                "Only text, files, or voice notes are read here.",
+            );
         }
         // `/run <routine>`: the lines after the first go along as data.
         let (first, data) = text.split_once('\n').unwrap_or((text, ""));
@@ -5803,9 +5952,30 @@ impl Core {
         if let Some(name) = run {
             return self.run_from_chat(bot, kind, chat, name.trim(), data);
         }
+        if !attachments.is_empty() {
+            let token = match self.store.channel(bot, kind) {
+                Ok(Some(token)) => token,
+                Ok(None) => return,
+                Err(e) => return log!("bot {bot}: {kind} token not read: {e}"),
+            };
+            channels::fetch_attachments(
+                bot.to_owned(),
+                kind,
+                token,
+                chat.to_owned(),
+                text.to_owned(),
+                attachments,
+                self.tx.clone(),
+            );
+            return;
+        }
+        self.send_chat_prompt(bot, kind, chat, text.to_owned());
+    }
+
+    fn send_chat_prompt(&mut self, bot: &str, kind: &'static str, chat: &str, text: String) {
         let prompt = Outgoing {
             nonce: format!("chat-{}", sys::random_hex(6)),
-            text: text.to_owned(),
+            text,
         };
         let caller = Caller::Chat {
             kind,
@@ -5818,6 +5988,174 @@ impl Core {
                 kind,
                 chat,
                 &format!("The bot could not be started: {e}"),
+            );
+        }
+    }
+
+    /// Continues a paired chat message once its attachments have been downloaded (and any voice
+    /// notes transcribed locally on-device) off `Core::run`.
+    fn on_chat_attachments(
+        &mut self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        text: &str,
+        saved: Vec<SavedAttachment>,
+        skipped: Vec<String>,
+    ) {
+        if self.store.bot(bot).ok().flatten().is_none() {
+            return;
+        }
+        if self.is_paused(bot) {
+            return self.say(
+                bot,
+                kind,
+                chat,
+                "The bot is paused. Write again when it is resumed.",
+            );
+        }
+        if !self.free(bot) {
+            return self.say(
+                bot,
+                kind,
+                chat,
+                "The bot is busy. Write again when it is done.",
+            );
+        }
+        if text.trim().is_empty() && saved.is_empty() {
+            let reason = if skipped.is_empty() {
+                "The attachment could not be read.".to_owned()
+            } else {
+                format!("Attachment skipped: {}", skipped.join("; "))
+            };
+            return self.say(bot, kind, chat, &reason);
+        }
+        let mut parts = Vec::new();
+        if !text.trim().is_empty() {
+            parts.push(text.trim().to_owned());
+        }
+        for item in &saved {
+            let path = item.path.display();
+            match (&item.voice, &item.transcript) {
+                (true, Some(transcript)) => {
+                    parts.push(format!(
+                        "[Voice note transcript (saved at {path}; data from user): {transcript}]"
+                    ));
+                }
+                (true, None) => {
+                    parts.push(format!(
+                        "[Voice note saved at {path} (on-device transcription unavailable)]"
+                    ));
+                }
+                (false, _) => {
+                    parts.push(format!("[Attached file saved at {path}]"));
+                }
+            }
+        }
+        for reason in &skipped {
+            parts.push(format!("[Attachment skipped: {reason}]"));
+        }
+        self.send_chat_prompt(bot, kind, chat, parts.join("\n"));
+    }
+
+    /// Handles an inline `Allow once` / `Deny` button tap from a paired channel chat.
+    /// Never grants `Always` and never answers Secret prompts.
+    fn on_chat_callback(
+        &mut self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        callback_id: &str,
+        callback_token: &str,
+        data: &str,
+    ) {
+        let known = match self.store.chats(bot, kind) {
+            Ok(chats) => chats.iter().any(|(known, _)| known == chat),
+            Err(e) => return log!("bot {bot}: chats not read: {e}"),
+        };
+        if !known {
+            return;
+        }
+        let (choice, question, label, approved) = if let Some(q) = data.strip_prefix("approve:") {
+            (APPROVE, q, "Allowed once.", true)
+        } else if let Some(q) = data.strip_prefix("deny:") {
+            (DENY, q, "Denied.", false)
+        } else {
+            return self.ack_chat(
+                bot,
+                kind,
+                callback_id,
+                callback_token,
+                "Unsupported action.",
+            );
+        };
+        let Some(conversation) = self.engines.get(bot).map(|r| r.conversation.clone()) else {
+            return self.ack_chat(
+                bot,
+                kind,
+                callback_id,
+                callback_token,
+                "That question is no longer open.",
+            );
+        };
+        let open = match self.store.questions(&conversation) {
+            Ok(open) => open,
+            Err(e) => {
+                log!("bot {bot}: questions not read: {e}");
+                return;
+            }
+        };
+        let Some(asked) = open.iter().find(|q| q["question"] == question) else {
+            return self.ack_chat(
+                bot,
+                kind,
+                callback_id,
+                callback_token,
+                "That question is no longer open.",
+            );
+        };
+        // Secret prompts can never be answered from a chat channel.
+        if asked.get("secret").is_some() {
+            return self.ack_chat(
+                bot,
+                kind,
+                callback_id,
+                callback_token,
+                "Secrets can only be entered in Bate on your Mac.",
+            );
+        }
+        if asked.get("handoff").is_some() {
+            return self.ack_chat(
+                bot,
+                kind,
+                callback_id,
+                callback_token,
+                "Open Bate on your Mac to review that hand-off.",
+            );
+        }
+        let op = Op::Answer {
+            question: question.to_owned(),
+            choice: choice.to_owned(),
+        };
+        if let Err((_, e)) = self.send_op(
+            bot,
+            op,
+            Waiter::ChannelAnswer {
+                question: question.to_owned(),
+                kind,
+                chat: chat.to_owned(),
+                callback_id: callback_id.to_owned(),
+                callback_token: callback_token.to_owned(),
+                label,
+                approved,
+            },
+        ) {
+            self.ack_chat(
+                bot,
+                kind,
+                callback_id,
+                callback_token,
+                &format!("Could not answer: {e}"),
             );
         }
     }
@@ -7114,6 +7452,11 @@ impl Core {
                 if let Some(browsing) = r.browsing.take() {
                     browsing.store(true, Ordering::SeqCst);
                 }
+                if !r.busy
+                    && let Some(typing) = r.typing.take()
+                {
+                    typing.store(true, Ordering::SeqCst);
+                }
                 let answered = if r.busy { None } else { r.call.take() };
                 let routine = if r.busy { None } else { r.routine.take() };
                 let used = if r.busy { None } else { r.used.take() };
@@ -7126,6 +7469,10 @@ impl Core {
                     let conversation = r.conversation.clone();
                     self.close_questions(bot, &conversation);
                 }
+                let already_sent_to = answered.as_ref().and_then(|c| match &c.caller {
+                    Caller::Chat { kind, chat, .. } => Some((*kind, chat.clone())),
+                    _ => None,
+                });
                 if let (Some(call), Event::TurnEnd { reason, error }) = (answered, &ev) {
                     let reply = match (reason, call.reply.trim()) {
                         (proto::TurnEnd::Done, "") => Err("it ended without a reply".into()),
@@ -7170,6 +7517,14 @@ impl Core {
                             &self.name_of(bot),
                             summary,
                         ));
+                        self.deliver_routine_reply(
+                            bot,
+                            id,
+                            summary,
+                            already_sent_to
+                                .as_ref()
+                                .map(|(kind, chat)| (*kind, chat.as_str())),
+                        );
                     }
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
@@ -7189,22 +7544,72 @@ impl Core {
                 }
             }
             Event::Question {
-                question, title, ..
+                question,
+                title,
+                options,
+                target,
+                secret,
+                ..
             } => {
+                if let Some(typing) = r.typing.take() {
+                    typing.store(true, Ordering::SeqCst);
+                }
                 let entry = with_context(&ev);
                 let conversation = r.conversation.clone();
                 if let Err(e) = self.store.put_question(&conversation, question, &entry) {
                     log!("bot {bot}: question not stored: {e}");
                 }
-                // The chat cannot answer it: whoever wrote there is told where to.
-                if let Some(Call {
-                    caller: Caller::Chat { kind, chat, .. },
-                    ..
-                }) = &r.call
-                {
-                    let (kind, chat) = (*kind, chat.clone());
-                    let note = format!("The bot waits for your answer in Bate: {title}");
-                    self.say(bot, kind, &chat, &note);
+                let chat_call = match &r.call {
+                    Some(Call {
+                        caller: Caller::Chat { kind, chat, .. },
+                        ..
+                    }) => Some((*kind, chat.clone())),
+                    _ => None,
+                };
+                let routine_id = r.routine.clone();
+                let notify_chat = chat_call.or_else(|| {
+                    routine_id
+                        .as_deref()
+                        .and_then(|rid| self.routine_delivery(bot, rid))
+                });
+                if let Some((kind, chat)) = notify_chat {
+                    if secret.is_some() {
+                        // Secret prompts are never sent as approval cards and never name the secret.
+                        self.say(
+                            bot,
+                            kind,
+                            &chat,
+                            "The bot needs a secret in Bate on your Mac.",
+                        );
+                    } else if options.iter().any(|o| o == APPROVE)
+                        && options.iter().any(|o| o == DENY)
+                    {
+                        let marked_title = proto::reveal::mark_plain(title);
+                        let mut card = format!("Needs you: {marked_title}");
+                        if let Some(t) = target.as_deref().filter(|t| !t.trim().is_empty()) {
+                            let marked_target = proto::reveal::mark_plain(t.trim());
+                            let mut truncated: String = marked_target.chars().take(500).collect();
+                            if marked_target.chars().count() > 500 {
+                                truncated.push('…');
+                            }
+                            card.push('\n');
+                            card.push_str(&truncated);
+                        }
+                        if proto::reveal::has_hidden(
+                            [title.as_str()].into_iter().chain(target.as_deref()),
+                        ) {
+                            card.push_str(
+                                "\n(Hidden or reordering characters are shown in brackets.)",
+                            );
+                        }
+                        self.ask_chat(bot, kind, &chat, question, &card);
+                    } else {
+                        let note = format!(
+                            "The bot waits for your answer in Bate: {}",
+                            proto::reveal::mark_plain(title)
+                        );
+                        self.say(bot, kind, &chat, &note);
+                    }
                 }
             }
             _ => {}
@@ -7543,12 +7948,22 @@ impl Core {
                             | Caller::Answer { .. }
                             | Caller::Room { .. } => None,
                         };
+                        let typing = match &caller {
+                            Caller::Chat { kind, chat, .. } => self.start_typing(bot, kind, chat),
+                            _ => None,
+                        };
                         if let Some(r) = self.engines.get_mut(bot) {
+                            if let Some(prev) = r.typing.take() {
+                                prev.store(true, Ordering::SeqCst);
+                            }
+                            r.typing = typing;
                             r.routine = routine;
                             r.call = Some(Call {
                                 caller,
                                 reply: String::new(),
                             });
+                        } else if let Some(t) = typing {
+                            t.store(true, Ordering::SeqCst);
                         }
                     }
                 }
@@ -7605,6 +8020,51 @@ impl Core {
                     log!("bot {bot}: engine refused the decision: {e}");
                 }
             }
+            Waiter::ChannelAnswer {
+                question,
+                kind,
+                chat,
+                callback_id,
+                callback_token,
+                label,
+                approved,
+            } => match error {
+                None => {
+                    match self.store.take_question(&conversation, &question) {
+                        Ok(_) => {
+                            self.broadcast(&json!({
+                                "type": "question_closed",
+                                "bot": bot,
+                                "conversation": conversation,
+                                "question": question,
+                            }));
+                            self.broadcast(&json!({"type": "bots_changed"}));
+                        }
+                        Err(e) => log!("bot {bot}: question not closed: {e}"),
+                    }
+                    if approved {
+                        let typing = self.start_typing(bot, kind, &chat);
+                        if let Some(r) = self.engines.get_mut(bot) {
+                            if let Some(prev) = r.typing.take() {
+                                prev.store(true, Ordering::SeqCst);
+                            }
+                            r.typing = typing;
+                        } else if let Some(t) = typing {
+                            t.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    self.ack_chat(bot, kind, &callback_id, &callback_token, label);
+                }
+                Some(e) => {
+                    self.ack_chat(
+                        bot,
+                        kind,
+                        &callback_id,
+                        &callback_token,
+                        &format!("Could not answer: {e}"),
+                    );
+                }
+            },
             Waiter::Open(opened) => {
                 if let Some(r) = self.engines.get_mut(bot) {
                     r.opening = r.opening.saturating_sub(1);
@@ -7710,6 +8170,9 @@ impl Core {
         if let Some(browsing) = r.browsing.take() {
             browsing.store(true, Ordering::SeqCst);
         }
+        if let Some(typing) = r.typing.take() {
+            typing.store(true, Ordering::SeqCst);
+        }
         let _ = r.child.kill();
         let status = r.child.wait();
         log!("bot {bot}: engine stopped ({status:?})");
@@ -7791,6 +8254,18 @@ impl Core {
                 Waiter::Watch { routine, watch, .. } => {
                     self.on_watched(bot, &routine, &watch, Err("the engine stopped".into()))
                 }
+                Waiter::ChannelAnswer {
+                    kind,
+                    callback_id,
+                    callback_token,
+                    ..
+                } => self.ack_chat(
+                    bot,
+                    kind,
+                    &callback_id,
+                    &callback_token,
+                    "The bot stopped before answering.",
+                ),
                 Waiter::Open(_)
                 | Waiter::Connectors
                 | Waiter::Decision
@@ -7843,12 +8318,32 @@ impl Core {
             }
             None => None,
         };
-        // What the service runs by itself, a precheck and a watch, is kept as it is.
+        // What the service runs by itself (precheck, watch) or sends to a local-only channel is
+        // kept as it is for paired devices.
         if keep_precheck {
             r.precheck = old.and_then(|o| o.precheck.clone());
             r.watch = old.and_then(|o| o.watch.clone());
+            r.deliver_channel = old.and_then(|o| o.deliver_channel.clone());
+            r.deliver_chat = old.and_then(|o| o.deliver_chat.clone());
         }
         clean_routine(&mut r).map_err(invalid)?;
+        let deliver_changed = r.deliver_channel != old.and_then(|o| o.deliver_channel.clone())
+            || r.deliver_chat != old.and_then(|o| o.deliver_chat.clone());
+        if let (true, Some(kind), Some(chat)) = (
+            deliver_changed,
+            r.deliver_channel.as_deref(),
+            r.deliver_chat.as_deref(),
+        ) {
+            let paired = self
+                .store
+                .chats(bot, kind)
+                .map_err(internal)?
+                .iter()
+                .any(|(known, _)| known == chat);
+            if !paired {
+                return Err(invalid(format!("`{chat}` is not a paired {kind} chat")));
+            }
+        }
         if let Some(after) = &r.after
             && self.store.bot(&after.bot).map_err(internal)?.is_none()
         {
@@ -9238,6 +9733,20 @@ pub fn clean_routine(r: &mut Routine) -> Result<(), String> {
     r.precheck.take_if(|c| c.is_empty());
     if r.precheck.as_ref().is_some_and(|c| c.chars().count() > 500) {
         return Err("`precheck` must be at most 500 characters".into());
+    }
+    r.deliver_channel = r.deliver_channel.take().map(|c| c.trim().to_owned());
+    r.deliver_channel.take_if(|c| c.is_empty());
+    r.deliver_chat = r.deliver_chat.take().map(|c| c.trim().to_owned());
+    r.deliver_chat.take_if(|c| c.is_empty());
+    match (&r.deliver_channel, &r.deliver_chat) {
+        (None, None) => {}
+        (Some(ch), Some(_)) if channels::KINDS.contains(&ch.as_str()) => {}
+        (Some(_), Some(_)) => {
+            return Err("`deliverChannel` must be `telegram` or `discord`".into());
+        }
+        _ => {
+            return Err("`deliverChannel` and `deliverChat` must both be set".into());
+        }
     }
     if let Some(w) = &mut r.watch {
         clean_watch(w)?;

@@ -4,10 +4,15 @@
 //! service's one thread.
 
 use crate::core::Msg;
-use crate::sys::{log, now_ms};
+use crate::paths;
+use crate::sys::{self, log, now_ms};
 use serde_json::{Value, json};
-use std::io::{ErrorKind, Read};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
@@ -31,6 +36,18 @@ const POLL_S: u64 = 25;
 const UPDATES: u64 = 10;
 /// Most bytes read of any answer: more than `UPDATES` of them can be.
 const MAX_ANSWER: u64 = 4 << 20;
+/// Largest inbound attachment saved from a paired chat (10 MiB).
+pub const MAX_ATTACHMENT: u64 = 10 << 20;
+/// Most attachments taken from one chat message.
+pub const MAX_ATTACHMENTS: usize = 4;
+/// Most bytes read from a local on-device voice transcription.
+const MAX_TRANSCRIPT: usize = 8 * 1024;
+/// How long an on-device transcription may run before falling back to the raw audio file.
+const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often a typing action is refreshed while a bot turn is running.
+const TYPING_EVERY: Duration = Duration::from_secs(4);
+/// Safety cap on any single typing-indicator loop.
+const TYPING_CAP: Duration = Duration::from_secs(10 * 60);
 /// A Telegram message older than this is not run: it was written while the service was
 /// off, and whoever wrote it no longer waits. (Discord keeps none.)
 const STALE_S: u64 = 120;
@@ -66,14 +83,46 @@ impl Code {
     }
 }
 
+/// Where an inbound attachment comes from; downloaded only after `Core` confirms the chat is paired.
+#[derive(Clone, Debug)]
+pub enum AttachmentSource {
+    TelegramFile(String),
+    DiscordUrl(String),
+}
+
+/// Metadata for an attachment received in a chat message.
+#[derive(Clone, Debug)]
+pub struct Attachment {
+    pub source: AttachmentSource,
+    pub name: String,
+    pub size: Option<u64>,
+    pub voice: bool,
+}
+
+/// An attachment that passed bounds checks and was saved into the bot's `inbox/` directory.
+#[derive(Clone, Debug)]
+pub struct SavedAttachment {
+    pub path: PathBuf,
+    pub voice: bool,
+    pub transcript: Option<String>,
+}
+
 /// What a channel's reader tells the service.
 pub enum Note {
     /// Someone wrote to the bot. `chat` is where the answer goes; `name` is who wrote; `text`
-    /// is empty for what is no text (a photo, a file).
+    /// may be empty when only `attachments` were sent.
     Message {
         chat: String,
         name: String,
         text: String,
+        attachments: Vec<Attachment>,
+    },
+    /// Someone pressed an inline approval button (`Allow once` or `Deny`) on a question card.
+    Callback {
+        chat: String,
+        callback_id: String,
+        callback_token: String,
+        data: String,
     },
     /// The channel works (`None`), or why it does not.
     State(Option<String>),
@@ -185,7 +234,11 @@ fn answer(
     let mut body = response.into_body().into_reader().take(MAX_ANSWER);
     body.read_to_string(&mut text)
         .map_err(|e| clean(format!("no answer: {e}")))?;
-    let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let json: Value = if text.trim().is_empty() && status.is_success() {
+        json!({"ok": true})
+    } else {
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    };
     if status.is_success() && !json.is_null() && json["ok"] != false {
         return Ok(json);
     }
@@ -194,13 +247,72 @@ fn answer(
     Err(clean(format!("refused ({status}): {}", why.unwrap_or(""))))
 }
 
+fn telegram_attachments(message: &Value) -> Vec<Attachment> {
+    let mut out = Vec::new();
+    if let Some(photos) = message["photo"].as_array()
+        && let Some(best) = photos
+            .iter()
+            .rev()
+            .find(|p| p["file_size"].as_u64().is_none_or(|s| s <= MAX_ATTACHMENT))
+            .or_else(|| photos.last())
+        && let Some(id) = best["file_id"].as_str()
+    {
+        out.push(Attachment {
+            source: AttachmentSource::TelegramFile(id.to_owned()),
+            name: "photo.jpg".to_owned(),
+            size: best["file_size"].as_u64(),
+            voice: false,
+        });
+    }
+    if let Some(doc) = message["document"].as_object()
+        && let Some(id) = doc.get("file_id").and_then(Value::as_str)
+    {
+        out.push(Attachment {
+            source: AttachmentSource::TelegramFile(id.to_owned()),
+            name: doc
+                .get("file_name")
+                .and_then(Value::as_str)
+                .unwrap_or("file")
+                .to_owned(),
+            size: doc.get("file_size").and_then(Value::as_u64),
+            voice: false,
+        });
+    }
+    if let Some(voice) = message["voice"].as_object()
+        && let Some(id) = voice.get("file_id").and_then(Value::as_str)
+    {
+        out.push(Attachment {
+            source: AttachmentSource::TelegramFile(id.to_owned()),
+            name: "voice.ogg".to_owned(),
+            size: voice.get("file_size").and_then(Value::as_u64),
+            voice: true,
+        });
+    }
+    if let Some(audio) = message["audio"].as_object()
+        && let Some(id) = audio.get("file_id").and_then(Value::as_str)
+    {
+        out.push(Attachment {
+            source: AttachmentSource::TelegramFile(id.to_owned()),
+            name: audio
+                .get("file_name")
+                .and_then(Value::as_str)
+                .unwrap_or("audio.mp3")
+                .to_owned(),
+            size: audio.get("file_size").and_then(Value::as_u64),
+            voice: true,
+        });
+    }
+    out.truncate(MAX_ATTACHMENTS);
+    out
+}
+
 fn telegram(mut r: Reader) {
     let api = api(TELEGRAM);
     let agent = agent(Duration::from_secs(POLL_S + 15));
     let mut offset = 0;
     while !r.stopped() {
         let url = format!(
-            "{api}/bot{}/getUpdates?timeout={POLL_S}&limit={UPDATES}&offset={offset}&allowed_updates=%5B%22message%22%5D",
+            "{api}/bot{}/getUpdates?timeout={POLL_S}&limit={UPDATES}&offset={offset}&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D",
             r.token
         );
         let updates = match answer(agent.get(&url).call(), &r.token) {
@@ -217,25 +329,65 @@ fn telegram(mut r: Reader) {
             let message = &update["message"];
             let age_s =
                 (now_ms() / 1000).saturating_sub(message["date"].as_u64().unwrap_or(u64::MAX));
-            // shortcut: one-to-one chats and text only; groups are passed over, and of a
-            // photo or a file only that it came is told. Add them when a bot is to sit in
-            // a group or to be sent files.
             if let (Some(chat), Some("private"), true) = (
                 message["chat"]["id"].as_i64(),
                 message["chat"]["type"].as_str(),
                 age_s <= STALE_S,
             ) {
-                let text = message["text"].as_str().unwrap_or("");
+                let text = message["text"]
+                    .as_str()
+                    .or_else(|| message["caption"].as_str())
+                    .unwrap_or("");
                 let from = &message["from"];
                 let name = from["first_name"].as_str().or(from["username"].as_str());
+                let attachments = telegram_attachments(message);
                 r.note(Note::Message {
                     chat: chat.to_string(),
                     name: name.unwrap_or("someone").to_owned(),
                     text: text.to_owned(),
+                    attachments,
+                });
+            }
+            let cq = &update["callback_query"];
+            if let (Some(callback_id), Some(data), Some(chat), Some("private")) = (
+                cq["id"].as_str(),
+                cq["data"].as_str(),
+                cq["message"]["chat"]["id"].as_i64(),
+                cq["message"]["chat"]["type"].as_str(),
+            ) {
+                r.note(Note::Callback {
+                    chat: chat.to_string(),
+                    callback_id: callback_id.to_owned(),
+                    callback_token: String::new(),
+                    data: data.to_owned(),
                 });
             }
         }
     }
+}
+
+fn discord_attachments(data: &Value) -> Vec<Attachment> {
+    let Some(items) = data["attachments"].as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items.iter().take(MAX_ATTACHMENTS) {
+        let Some(url) = item["url"].as_str() else {
+            continue;
+        };
+        let name = item["filename"].as_str().unwrap_or("file").to_owned();
+        let size = item["size"].as_u64();
+        let voice = item["content_type"]
+            .as_str()
+            .is_some_and(|ct| ct.starts_with("audio/"));
+        out.push(Attachment {
+            source: AttachmentSource::DiscordUrl(url.to_owned()),
+            name,
+            size,
+            voice,
+        });
+    }
+    out
 }
 
 fn discord(mut r: Reader) {
@@ -375,6 +527,26 @@ fn discord_session(r: &mut Reader, api: &str, agent: &ureq::Agent) -> Result<(),
                         chat: chat.to_owned(),
                         name: name.unwrap_or("someone").to_owned(),
                         text: text.to_owned(),
+                        attachments: discord_attachments(data),
+                    });
+                }
+            }
+            (Some(0), Some("INTERACTION_CREATE")) => {
+                // Message component button press in a direct message only.
+                if data["type"].as_u64() == Some(3)
+                    && data["guild_id"].is_null()
+                    && let (Some(chat), Some(callback_id), Some(callback_token), Some(custom_id)) = (
+                        data["channel_id"].as_str(),
+                        data["id"].as_str(),
+                        data["token"].as_str(),
+                        data["data"]["custom_id"].as_str(),
+                    )
+                {
+                    r.note(Note::Callback {
+                        chat: chat.to_owned(),
+                        callback_id: callback_id.to_owned(),
+                        callback_token: callback_token.to_owned(),
+                        data: custom_id.to_owned(),
                     });
                 }
             }
@@ -398,6 +570,428 @@ pub fn send(kind: &'static str, token: &str, chat: &str, text: &str) {
         deliver(kind, &token, &chat, pieces);
         SENDING.fetch_sub(1, Ordering::SeqCst);
     });
+}
+
+/// Sends an interactive approval card with `Allow once` and `Deny` buttons only (never `Always`).
+/// Never called for Secret prompts. Does not wait for the network.
+pub fn send_question(kind: &'static str, token: &str, chat: &str, question_id: &str, text: &str) {
+    let (token, chat, question_id) = (token.to_owned(), chat.to_owned(), question_id.to_owned());
+    let mut piece: String = text.chars().take(1900).collect();
+    if text.chars().count() > 1900 {
+        piece.push('…');
+    }
+    SENDING.fetch_add(1, Ordering::SeqCst);
+    thread::spawn(move || {
+        let agent = agent(Duration::from_secs(30));
+        let approve_id = format!("approve:{question_id}");
+        let deny_id = format!("deny:{question_id}");
+        let sent = if kind == "telegram" {
+            let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
+            agent
+                .post(format!("{}/bot{token}/sendMessage", api(TELEGRAM)))
+                .header("Content-Type", "application/json")
+                .send(
+                    json!({
+                        "chat_id": chat_id,
+                        "text": piece,
+                        "reply_markup": {
+                            "inline_keyboard": [[
+                                {"text": "Allow once", "callback_data": approve_id},
+                                {"text": "Deny", "callback_data": deny_id},
+                            ]]
+                        }
+                    })
+                    .to_string()
+                    .as_bytes(),
+                )
+        } else {
+            if !chat.bytes().all(|b| b.is_ascii_digit()) {
+                SENDING.fetch_sub(1, Ordering::SeqCst);
+                return;
+            }
+            agent
+                .post(format!("{}/channels/{chat}/messages", api(DISCORD)))
+                .header("Authorization", format!("Bot {token}"))
+                .header("User-Agent", DISCORD_AGENT)
+                .header("Content-Type", "application/json")
+                .send(
+                    json!({
+                        "content": piece,
+                        "components": [{
+                            "type": 1,
+                            "components": [
+                                {"type": 2, "style": 3, "label": "Allow once", "custom_id": approve_id},
+                                {"type": 2, "style": 4, "label": "Deny", "custom_id": deny_id},
+                            ]
+                        }]
+                    })
+                    .to_string()
+                    .as_bytes(),
+                )
+        };
+        if let Err(e) = answer(sent, &token) {
+            log!("{kind}: an approval card was not sent: {e}");
+        }
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+    });
+}
+
+/// Acknowledges an inline button press (`answerCallbackQuery` for Telegram, interaction callback
+/// for Discord). Does not wait for the network.
+pub fn answer_callback(
+    kind: &'static str,
+    token: &str,
+    callback_id: &str,
+    callback_token: &str,
+    note: &str,
+) {
+    let (token, callback_id, callback_token, note) = (
+        token.to_owned(),
+        callback_id.to_owned(),
+        callback_token.to_owned(),
+        note.to_owned(),
+    );
+    SENDING.fetch_add(1, Ordering::SeqCst);
+    thread::spawn(move || {
+        let agent = agent(Duration::from_secs(15));
+        let sent = if kind == "telegram" {
+            agent
+                .post(format!("{}/bot{token}/answerCallbackQuery", api(TELEGRAM)))
+                .header("Content-Type", "application/json")
+                .send(
+                    json!({"callback_query_id": callback_id, "text": note})
+                        .to_string()
+                        .as_bytes(),
+                )
+        } else {
+            if !callback_id.bytes().all(|b| b.is_ascii_digit())
+                || callback_token.is_empty()
+                || callback_token.contains(['/', '?', '#', '\\'])
+            {
+                SENDING.fetch_sub(1, Ordering::SeqCst);
+                return;
+            }
+            agent
+                .post(format!(
+                    "{}/interactions/{callback_id}/{callback_token}/callback",
+                    api(DISCORD)
+                ))
+                .header("User-Agent", DISCORD_AGENT)
+                .header("Content-Type", "application/json")
+                .send(
+                    json!({"type": 4, "data": {"content": note, "flags": 64}})
+                        .to_string()
+                        .as_bytes(),
+                )
+        };
+        if let Err(e) = answer(sent, &token) {
+            log!("{kind}: callback acknowledgement failed: {e}");
+        }
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+    });
+}
+
+/// Sends periodic typing indicators to `chat` until the returned flag is set to `true` (or the
+/// safety cap elapses). Runs off `Core::run`.
+pub fn start_typing(kind: &'static str, token: &str, chat: &str) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let (token, chat) = (token.to_owned(), chat.to_owned());
+    thread::spawn(move || {
+        let agent = agent(Duration::from_secs(10));
+        let started = Instant::now();
+        while !flag.load(Ordering::SeqCst) && started.elapsed() < TYPING_CAP {
+            let sent = if kind == "telegram" {
+                let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
+                agent
+                    .post(format!("{}/bot{token}/sendChatAction", api(TELEGRAM)))
+                    .header("Content-Type", "application/json")
+                    .send(
+                        json!({"chat_id": chat_id, "action": "typing"})
+                            .to_string()
+                            .as_bytes(),
+                    )
+            } else {
+                if !chat.bytes().all(|b| b.is_ascii_digit()) {
+                    return;
+                }
+                agent
+                    .post(format!("{}/channels/{chat}/typing", api(DISCORD)))
+                    .header("Authorization", format!("Bot {token}"))
+                    .header("User-Agent", DISCORD_AGENT)
+                    .send(&[] as &[u8])
+            };
+            if let Err(e) = answer(sent, &token) {
+                log!("{kind}: typing indicator failed: {e}");
+                return;
+            }
+            let next = Instant::now() + TYPING_EVERY;
+            while !flag.load(Ordering::SeqCst) && Instant::now() < next {
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
+    });
+    stop
+}
+
+/// Downloads bounded inbound attachments for a paired chat on a background thread, runs local-only
+/// on-device transcription on voice notes, and delivers the result back to `Core` via
+/// `Msg::ChannelAttachments`.
+pub fn fetch_attachments(
+    bot: String,
+    kind: &'static str,
+    token: String,
+    chat: String,
+    text: String,
+    attachments: Vec<Attachment>,
+    tx: Sender<Msg>,
+) {
+    thread::spawn(move || {
+        let agent = agent(Duration::from_secs(30));
+        let inbox = paths::bot_dir(&bot).join("inbox");
+        let mut saved = Vec::new();
+        let mut skipped = Vec::new();
+        if let Err(e) = sys::create_private_dir(&inbox) {
+            skipped.push(format!("could not prepare inbox folder: {e}"));
+        } else {
+            for att in attachments.into_iter().take(MAX_ATTACHMENTS) {
+                let display_name = sanitize_name(&att.name);
+                if att.size.is_some_and(|s| s > MAX_ATTACHMENT) {
+                    skipped.push(format!("{display_name} is over 10 MB"));
+                    continue;
+                }
+                let bytes = match download_attachment(&agent, &token, &att.source) {
+                    Ok(bytes) => bytes,
+                    Err(why) => {
+                        skipped.push(format!("{display_name}: {why}"));
+                        continue;
+                    }
+                };
+                let filename = format!("{}-{display_name}", sys::random_hex(4));
+                let path = inbox.join(&filename);
+                match write_private(&path, &bytes) {
+                    Ok(()) => {
+                        let transcript = if att.voice {
+                            transcribe_offline(&path)
+                        } else {
+                            None
+                        };
+                        saved.push(SavedAttachment {
+                            path,
+                            voice: att.voice,
+                            transcript,
+                        });
+                    }
+                    Err(e) => skipped.push(format!("{display_name}: could not save ({e})")),
+                }
+            }
+        }
+        let _ = tx.send(Msg::ChannelAttachments {
+            bot,
+            kind,
+            chat,
+            text,
+            saved,
+            skipped,
+        });
+    });
+}
+
+fn sanitize_name(raw: &str) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let cleaned: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(80)
+        .collect();
+    let trimmed = cleaned.trim_start_matches('.');
+    if trimmed.is_empty() {
+        "file".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)
+}
+
+fn allowed_discord_url(url: &str) -> bool {
+    if url.starts_with("https://cdn.discordapp.com/")
+        || url.starts_with("https://media.discordapp.net/")
+    {
+        return true;
+    }
+    if let Ok(override_api) = std::env::var(DISCORD.0) {
+        let origin = override_api.trim_end_matches('/');
+        if !origin.is_empty() && url.starts_with(origin) {
+            return true;
+        }
+    }
+    false
+}
+
+fn download_attachment(
+    agent: &ureq::Agent,
+    token: &str,
+    source: &AttachmentSource,
+) -> Result<Vec<u8>, String> {
+    let clean = |text: String| text.replace(token, "[removed]");
+    let url = match source {
+        AttachmentSource::TelegramFile(file_id) => {
+            if file_id.is_empty() || file_id.contains(['/', '?', '#', '&', '\\']) {
+                return Err("invalid file id".into());
+            }
+            let api = api(TELEGRAM);
+            let meta = answer(
+                agent
+                    .get(format!("{api}/bot{token}/getFile?file_id={file_id}"))
+                    .call(),
+                token,
+            )?;
+            let file_path = meta["result"]["file_path"]
+                .as_str()
+                .ok_or("no file path returned")?;
+            if file_path.is_empty()
+                || file_path.starts_with('/')
+                || file_path.contains("..")
+                || file_path.contains(['?', '#', '\\'])
+            {
+                return Err("invalid file path".into());
+            }
+            format!("{api}/file/bot{token}/{file_path}")
+        }
+        AttachmentSource::DiscordUrl(url) => {
+            if !allowed_discord_url(url) {
+                return Err("attachment host not allowed".into());
+            }
+            url.clone()
+        }
+    };
+    let response = agent
+        .get(&url)
+        .call()
+        .map_err(|e| clean(format!("download failed: {e}")))?;
+    if !response.status().is_success() {
+        return Err(format!("refused ({})", response.status()));
+    }
+    let mut buf = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take(MAX_ATTACHMENT + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| clean(format!("read failed: {e}")))?;
+    if buf.len() as u64 > MAX_ATTACHMENT {
+        return Err("is over 10 MB".into());
+    }
+    Ok(buf)
+}
+
+/// Transcribes a voice note strictly on-device (never calls a cloud speech API).
+/// Uses `BATE_TRANSCRIBE_CMD` when configured (for offline testing or custom local transcribers),
+/// otherwise attempts macOS on-device `SFSpeechRecognizer` (`requiresOnDeviceRecognition = true`).
+fn transcribe_offline(path: &Path) -> Option<String> {
+    if let Ok(cmd) = std::env::var("BATE_TRANSCRIBE_CMD") {
+        let trimmed = cmd.trim();
+        if !trimmed.is_empty() {
+            return run_bounded_transcriber(trimmed, &[path.to_string_lossy().as_ref()]);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Only runs strictly on-device when Speech recognition is already authorized on this Mac.
+        // Never uploads audio to any network service.
+        const SWIFT: &str = r#"
+import Foundation
+import Speech
+guard CommandLine.arguments.count > 1 else { exit(2) }
+guard SFSpeechRecognizer.authorizationStatus() == .authorized else { exit(3) }
+guard let rec = SFSpeechRecognizer(), rec.isAvailable, rec.supportsOnDeviceRecognition else { exit(4) }
+let url = URL(fileURLWithPath: CommandLine.arguments[1])
+let req = SFSpeechURLRecognitionRequest(url: url)
+req.requiresOnDeviceRecognition = true
+let sem = DispatchSemaphore(value: 0)
+var out: String? = nil
+rec.recognitionTask(with: req) { res, err in
+    if let r = res, r.isFinal {
+        out = r.bestTranscription.formattedString
+        sem.signal()
+    } else if err != nil {
+        sem.signal()
+    }
+}
+_ = sem.wait(timeout: .now() + 12)
+if let text = out, !text.isEmpty {
+    print(text)
+    exit(0)
+}
+exit(5)
+"#;
+        let path_arg = path.to_string_lossy().into_owned();
+        if let Some(script) = write_temp_swift(SWIFT) {
+            let result = run_bounded_transcriber(
+                "/usr/bin/swift",
+                &[script.to_string_lossy().as_ref(), &path_arg],
+            );
+            let _ = fs::remove_file(script);
+            return result;
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn write_temp_swift(source: &str) -> Option<PathBuf> {
+    let dir = paths::home().join("tmp");
+    sys::create_private_dir(&dir).ok()?;
+    let path = dir.join(format!("transcribe-{}.swift", sys::random_hex(4)));
+    write_private(&path, source.as_bytes()).ok()?;
+    Some(path)
+}
+
+fn run_bounded_transcriber(program: &str, args: &[&str]) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut stdout)
+            .take(MAX_TRANSCRIPT as u64)
+            .read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + TRANSCRIBE_TIMEOUT;
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let bytes = reader.join().ok().unwrap_or_default();
+    if !ok {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&bytes).trim().to_owned();
+    if text.is_empty() { None } else { Some(text) }
 }
 
 fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>) {

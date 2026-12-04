@@ -636,12 +636,12 @@ fn send(s: &Session, body: &[u8]) -> Answer {
     let mut frame = serde_json::from_slice::<Value>(body).ok();
     if let Some(f) = &frame
         && let Some(cmd) = f.get("type").and_then(Value::as_str)
-        // A routine's precheck is a command that runs on this computer, and its watch calls a
-        // connector by itself: only the person at its own window sets them, so a device may not
-        // add, change or clear one.
+        // A routine's precheck is a command that runs on this computer, its watch calls a
+        // connector by itself, and its delivery chat sends replies to a local-only channel: only
+        // the person at its own window sets them, so a device may not add, change or clear one.
         && (!ALLOWED_OVER_LAN.contains(&cmd)
             || cmd == "set_routine"
-                && ["precheck", "watch"]
+                && ["precheck", "watch", "deliverChannel", "deliverChat"]
                     .iter()
                     .any(|k| f.pointer(&format!("/routine/{k}")).is_some())
             // The person at the window decides whether answers are checked: a device cannot turn it off.

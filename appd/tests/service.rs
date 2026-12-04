@@ -188,6 +188,9 @@ while IFS= read -r line; do
           set -- $(printf '%s' "$line" | sed 's/.*"text":"secret \([^"]*\)".*/\1/')
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"question\",\"question\":\"s-$nonce\",\"title\":\"Sign in\",\"options\":[\"Deny\"],\"secret\":{\"name\":\"$1\",\"site\":\"$2\"}}" ;;
+        *'"text":"ask_hidden"'*)
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          printf '{"type":"question","question":"q-hid","title":"Run rm\u200b -rf\u202ex","options":["Approve","Deny"]}\n' ;;
         *'"text":"ask"'*)
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo '{"type":"question","question":"q1","title":"Write file?","options":["Approve","Deny"]}' ;;
@@ -8302,10 +8305,17 @@ fn provider_configuration_and_models_listing() {
 
 /// Telegram's part: the Bot API for the bot with `TOKEN`. `say` is a person writing to the
 /// bot; `sent` is what the bot was made to send, as `(chat, text)`.
+type TelegramFiles =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (String, Vec<u8>)>>>;
+
 struct Telegram {
     base: String,
     updates: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
     sent: std::sync::Arc<std::sync::Mutex<Vec<(i64, String)>>>,
+    sent_raw: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    typing: std::sync::Arc<std::sync::Mutex<Vec<i64>>>,
+    callbacks_answered: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    files: TelegramFiles,
     /// The id of the next update.
     next: std::sync::atomic::AtomicI64,
 }
@@ -8317,11 +8327,25 @@ impl Telegram {
         use std::sync::{Arc, Mutex};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let (updates, sent) = (
+        let (updates, sent, sent_raw, typing, callbacks_answered, files) = (
             Arc::new(Mutex::new(Vec::<Value>::new())),
             Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(std::collections::HashMap::<
+                String,
+                (String, Vec<u8>),
+            >::new())),
         );
-        let (queue, log) = (updates.clone(), sent.clone());
+        let (queue, log, log_raw, typing_log, cb_log, file_map) = (
+            updates.clone(),
+            sent.clone(),
+            sent_raw.clone(),
+            typing.clone(),
+            callbacks_answered.clone(),
+            files.clone(),
+        );
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -8341,6 +8365,28 @@ impl Telegram {
                 reader.read_exact(&mut body).unwrap();
                 let target = first.split(' ').nth(1).unwrap_or("");
                 let (path, query) = target.split_once('?').unwrap_or((target, ""));
+                if let Some(rel) = path.strip_prefix(&format!("/file/bot{}/", Telegram::TOKEN)) {
+                    let found = file_map
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .find(|(p, _)| p == rel)
+                        .map(|(_, bytes)| bytes.clone());
+                    if let Some(bytes) = found {
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&bytes);
+                    } else {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 404 -\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        );
+                    }
+                    continue;
+                }
                 let method = path.strip_prefix(&format!("/bot{}/", Telegram::TOKEN));
                 if path == "/bot9:garbled/getUpdates" {
                     let _ = write!(
@@ -8380,7 +8426,41 @@ impl Telegram {
                         log.lock()
                             .unwrap()
                             .push((message["chat_id"].as_i64().unwrap(), text));
+                        log_raw.lock().unwrap().push(message);
                         (200, json!({"ok": true, "result": {}}))
+                    }
+                    Some("sendChatAction") => {
+                        let payload: Value = serde_json::from_slice(&body).unwrap();
+                        if payload["action"] == "typing"
+                            && let Some(chat) = payload["chat_id"].as_i64()
+                        {
+                            typing_log.lock().unwrap().push(chat);
+                        }
+                        (200, json!({"ok": true, "result": true}))
+                    }
+                    Some("answerCallbackQuery") => {
+                        let payload: Value = serde_json::from_slice(&body).unwrap();
+                        cb_log.lock().unwrap().push((
+                            payload["callback_query_id"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_owned(),
+                            payload["text"].as_str().unwrap_or("").to_owned(),
+                        ));
+                        (200, json!({"ok": true, "result": true}))
+                    }
+                    Some("getFile") => {
+                        let file_id = query
+                            .split('&')
+                            .find_map(|pair| pair.strip_prefix("file_id="))
+                            .unwrap_or("");
+                        match file_map.lock().unwrap().get(file_id) {
+                            Some((file_path, _)) => (
+                                200,
+                                json!({"ok": true, "result": {"file_id": file_id, "file_path": file_path}}),
+                            ),
+                            None => (404, json!({"ok": false, "description": "file not found"})),
+                        }
                     }
                     _ => (401, json!({"ok": false, "description": "Unauthorized"})),
                 };
@@ -8396,8 +8476,36 @@ impl Telegram {
             base,
             updates,
             sent,
+            sent_raw,
+            typing,
+            callbacks_answered,
+            files,
             next: std::sync::atomic::AtomicI64::new(1000),
         }
+    }
+
+    fn callback(&self, chat: i64, callback_id: &str, data: &str) {
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let update = json!({
+            "update_id": id,
+            "callback_query": {
+                "id": callback_id,
+                "from": {"id": chat, "is_bot": false, "first_name": format!("Person {chat}")},
+                "message": {
+                    "message_id": id,
+                    "chat": {"id": chat, "type": "private"},
+                },
+                "data": data,
+            }
+        });
+        self.updates.lock().unwrap().push(update);
+    }
+
+    fn add_file(&self, file_id: &str, file_path: &str, bytes: Vec<u8>) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(file_id.to_owned(), (file_path.to_owned(), bytes));
     }
 
     fn say(&self, chat: i64, text: &str) {
@@ -8522,12 +8630,12 @@ fn a_bot_is_messaged_from_telegram_once_the_sender_has_paired_with_a_code() {
         !history.contains("hello?") && !history.contains(&code),
         "{history}"
     );
-    // Only text is read, and the chat is told so.
-    telegram.message(7, json!({"photo": [{"file_id": "p1"}]}), 0);
+    // Messages with neither text nor supported attachments are answered plainly.
+    telegram.message(7, json!({"sticker": {"file_id": "s1"}}), 0);
     assert!(telegram.heard(7, 4).contains("text"));
-    // A turn that waits for the user says so in the chat.
+    // A turn that waits for the user sends an inline approval card in the chat.
     telegram.say(7, "ask");
-    assert!(telegram.heard(7, 5).contains("Bate"));
+    assert!(telegram.heard(7, 5).contains("Needs you"));
     // The bot is busy with that turn: a second message is not queued behind it.
     telegram.say(7, "and another");
     assert!(telegram.heard(7, 6).contains("busy"));
@@ -8656,15 +8764,21 @@ impl Discord {
                 let message = target
                     .strip_prefix("POST /channels/")
                     .and_then(|rest| rest.strip_suffix("/messages"));
-                let (status, answer) = match (allowed && named, target.as_str(), message) {
-                    (false, _, _) => (401, json!({"message": "401: Unauthorized", "code": 0})),
-                    (_, "GET /gateway/bot", _) => (200, json!({"url": gateway_url, "shards": 1})),
-                    (_, _, Some(channel)) => {
+                let typing = target
+                    .strip_prefix("POST /channels/")
+                    .and_then(|rest| rest.strip_suffix("/typing"));
+                let (status, answer) = match (allowed && named, target.as_str(), message, typing) {
+                    (false, _, _, _) => (401, json!({"message": "401: Unauthorized", "code": 0})),
+                    (_, "GET /gateway/bot", _, _) => {
+                        (200, json!({"url": gateway_url, "shards": 1}))
+                    }
+                    (_, _, Some(channel), _) => {
                         let message: Value = serde_json::from_slice(&body).unwrap();
                         let text = message["content"].as_str().unwrap().to_owned();
                         log.lock().unwrap().push((channel.to_owned(), text));
                         (200, json!({"id": "1"}))
                     }
+                    (_, _, _, Some(_)) => (200, json!({})),
                     _ => (404, json!({"message": "404: Not Found", "code": 0})),
                 };
                 let answer = answer.to_string();
@@ -19677,4 +19791,272 @@ fn pwa_manifest_qr_pairing_and_web_push_subscription_lifecycle() {
         saved.is_empty(),
         "removing device clears push subs: {saved:?}"
     );
+}
+
+#[test]
+fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (home, telegram) = (home("channel-upgrades"), Telegram::start());
+    // Offline mock speech transcriber script (local-only, zero network).
+    let transcriber = home.join("fake-transcribe.sh");
+    fs::write(&transcriber, "#!/bin/sh\necho \"remind me at noon\"\n").unwrap();
+    fs::set_permissions(&transcriber, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base)
+            .env("BATE_TRANSCRIBE_CMD", &transcriber)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // Configure Telegram token and pair chat 7.
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+
+    // 1. Routine -> Channel delivery: rejects unpaired chat, accepts paired chat, posts final reply.
+    let bad_req = w.send(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Digest",
+                "prompt": "summarize",
+                "enabled": true,
+                "webhook": true,
+                "chat": false,
+                "deliverChannel": "telegram",
+                "deliverChat": "999",
+            }
+        }),
+    );
+    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == bad_req);
+    assert_eq!(refused["code"], "invalid_routine", "{refused}");
+
+    let created = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Digest",
+                "prompt": "summarize",
+                "enabled": true,
+                "webhook": true,
+                "chat": false,
+                "deliverChannel": "telegram",
+                "deliverChat": "7",
+            }
+        }),
+    );
+    let routine_id = created["routine"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["routine"]["deliverChannel"], "telegram");
+    assert_eq!(created["routine"]["deliverChat"], "7");
+
+    // A paired LAN device cannot add, change, or clear deliverChannel/deliverChat.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let lan_code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": lan_code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body, _) = device.call("POST", "/api/session", "", true);
+    assert_eq!(status, 200);
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let send_lan = |dev: &Device, frame: Value| -> Value {
+        assert_eq!(
+            dev.call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &frame.to_string(),
+                true
+            )
+            .0,
+            200
+        );
+        let (_, recv, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        let batch: Value = serde_json::from_str(&recv).unwrap();
+        batch[0].clone()
+    };
+    let _ = send_lan(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    let lan_refused = send_lan(
+        &device,
+        json!({
+            "id": "r-lan",
+            "type": "set_routine",
+            "bot": bot,
+            "routine": {
+                "id": routine_id,
+                "name": "Digest",
+                "prompt": "summarize",
+                "enabled": true,
+                "webhook": true,
+                "chat": false,
+                "deliverChannel": null,
+                "deliverChat": null,
+            }
+        }),
+    );
+    assert_eq!(lan_refused["code"], "forbidden", "{lan_refused}");
+
+    // Running the routine posts its final reply ("hello") to Telegram chat 7.
+    w.ok("run_routine", json!({"bot": bot, "routineId": routine_id}));
+    assert_eq!(telegram.heard(7, 2), "hello");
+
+    // 2. Inline approval card (Allow once / Deny only, hidden chars marked) + typing indicator.
+    telegram.say(7, "ask_hidden");
+    let card_text = telegram.heard(7, 3);
+    assert!(card_text.contains("[U+200B]"), "{card_text}");
+    assert!(card_text.contains("[U+202E]"), "{card_text}");
+    assert!(card_text.contains("brackets"), "{card_text}");
+    let card_raw = telegram.sent_raw.lock().unwrap().last().unwrap().clone();
+    let buttons = card_raw["reply_markup"]["inline_keyboard"][0]
+        .as_array()
+        .unwrap();
+    assert_eq!(buttons.len(), 2, "{card_raw}");
+    assert_eq!(buttons[0]["text"], "Allow once");
+    assert_eq!(buttons[0]["callback_data"], "approve:q-hid");
+    assert_eq!(buttons[1]["text"], "Deny");
+    assert_eq!(buttons[1]["callback_data"], "deny:q-hid");
+    assert!(!card_raw.to_string().contains("Always"), "{card_raw}");
+    eventually("typing indicator sent", || {
+        telegram.typing.lock().unwrap().contains(&7)
+    });
+
+    // Tapping Allow once answers the question via callback query and completes the turn.
+    telegram.callback(7, "cb-1", "approve:q-hid");
+    assert_eq!(telegram.heard(7, 4), "chose Approve");
+    eventually("callback acknowledged", || {
+        telegram
+            .callbacks_answered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, text)| id == "cb-1" && text.contains("Allowed"))
+    });
+
+    // Tapping Deny rejects the action cleanly.
+    telegram.say(7, "ask");
+    let _ = telegram.heard(7, 5);
+    telegram.callback(7, "cb-2", "deny:q1");
+    assert_eq!(telegram.heard(7, 6), "chose Deny");
+    eventually("deny callback acknowledged", || {
+        telegram
+            .callbacks_answered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, text)| id == "cb-2" && text.contains("Denied"))
+    });
+
+    // 3. Secret prompt is NEVER sent as an approval card and NEVER includes secret details.
+    telegram.say(7, "secret github github.com");
+    let secret_notice = telegram.heard(7, 7);
+    assert!(
+        secret_notice.contains("secret in Bate on your Mac"),
+        "{secret_notice}"
+    );
+    assert!(!secret_notice.contains("github"), "{secret_notice}");
+    let secret_raw = telegram.sent_raw.lock().unwrap().last().unwrap().clone();
+    assert!(
+        secret_raw.get("reply_markup").is_none(),
+        "secret prompt must never have inline buttons: {secret_raw}"
+    );
+    // Forged callback against the open secret question is refused and leaves the question open.
+    let open_secret_q = w.ok("open_bot", json!({"bot": bot}))["questions"][0]["question"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.callback(7, "cb-secret", &format!("approve:{open_secret_q}"));
+    eventually("forged secret callback refused", || {
+        telegram
+            .callbacks_answered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, text)| id == "cb-secret" && text.contains("Secrets can only"))
+    });
+    // Deny the open secret question in the window so the bot is free for attachments.
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": open_secret_q, "choice": "Deny"}),
+    );
+    assert_eq!(telegram.heard(7, 8), "chose Deny");
+
+    // 4. Bounded inbound attachments & local offline voice note transcription.
+    telegram.add_file("doc-1", "docs/report.txt", b"quarterly numbers".to_vec());
+    telegram.message(
+        7,
+        json!({
+            "caption": "read this",
+            "document": {"file_id": "doc-1", "file_name": "../report.txt", "file_size": 17}
+        }),
+        0,
+    );
+    assert_eq!(telegram.heard(7, 9), "hello");
+    let inbox = home.join("bots").join(&bot).join("inbox");
+    let entries: Vec<_> = fs::read_dir(&inbox)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(entries.len(), 1, "saved sanitized document in inbox");
+    assert!(
+        entries[0]
+            .file_name()
+            .to_string_lossy()
+            .ends_with("-report.txt"),
+        "{:?}",
+        entries[0].file_name()
+    );
+    assert_eq!(fs::read(entries[0].path()).unwrap(), b"quarterly numbers");
+
+    // Voice note is transcribed locally via BATE_TRANSCRIBE_CMD.
+    telegram.add_file("voice-1", "voice/v1.ogg", b"OggS-fake".to_vec());
+    telegram.message(
+        7,
+        json!({"voice": {"file_id": "voice-1", "file_size": 9}}),
+        0,
+    );
+    assert_eq!(telegram.heard(7, 10), "hello");
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+    assert!(
+        history.contains("remind me at noon"),
+        "offline transcript missing from history: {history}"
+    );
+
+    // Oversized attachment (> 10 MiB) is rejected without downloading.
+    telegram.message(
+        7,
+        json!({
+            "document": {
+                "file_id": "too-big",
+                "file_name": "huge.bin",
+                "file_size": 11 * 1024 * 1024
+            }
+        }),
+        0,
+    );
+    let skipped = telegram.heard(7, 11);
+    assert!(skipped.contains("over 10 MB"), "{skipped}");
 }

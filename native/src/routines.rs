@@ -66,6 +66,8 @@ pub struct Dialog {
     after_bot: String,
     after_outcome: String,
     connector: String,
+    /// `""` or `"<channel>:<chat>"` for optional Routine → Channel delivery.
+    deliver: String,
     /// Why the last try was not sent: the person's own mistake, said before the service is asked.
     error: String,
     /// The save is on its way: the dialog closes when it went.
@@ -345,6 +347,8 @@ pub struct Routine {
     pub chat: bool,
     pub precheck: Option<String>,
     pub watch: Option<Watch>,
+    pub deliver_channel: Option<String>,
+    pub deliver_chat: Option<String>,
     pub hook_url: Option<String>,
     pub next_run_ms: Option<i64>,
     pub last_run: Option<Run>,
@@ -380,6 +384,43 @@ fn connectors_of(app: &App, bot: &str) -> Vec<Connector> {
         .and_then(|v| v["connectors"].as_array())
         .map(|all| all.iter().filter_map(Connector::from_value).collect())
         .unwrap_or_default()
+}
+
+fn channel_label(kind: &str) -> &str {
+    match kind {
+        "telegram" => "Telegram",
+        "discord" => "Discord",
+        other => other,
+    }
+}
+
+fn paired_chats_of(app: &App, bot: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Some(channels) = app
+        .state
+        .pages
+        .get(&key(bot, "channels"))
+        .and_then(|v| v["channels"].as_array())
+    else {
+        return out;
+    };
+    for ch in channels {
+        let Some(kind) = ch["kind"].as_str() else {
+            continue;
+        };
+        let label = channel_label(kind);
+        for item in ch["chats"].as_array().into_iter().flatten() {
+            let Some(chat) = item["chat"].as_str() else {
+                continue;
+            };
+            let name = item["name"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or(chat);
+            out.push((format!("{kind}:{chat}"), format!("{label}: {name}")));
+        }
+    }
+    out
 }
 
 // ---- Changes ----
@@ -458,6 +499,10 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
             .watch
             .as_ref()
             .map_or(String::new(), |w| w.connector.clone()),
+        deliver: match (&r.deliver_channel, &r.deliver_chat) {
+            (Some(ch), Some(chat)) => format!("{ch}:{chat}"),
+            _ => String::new(),
+        },
         edit,
         error: String::new(),
         saving: false,
@@ -474,6 +519,12 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         "get_permissions",
         json!({"bot": bot}),
         &["permissions_changed"],
+    ));
+    app.watch(Resource::new(
+        key(&bot, "channels"),
+        "get_channels",
+        json!({"bot": bot}),
+        &["channels_changed"],
     ));
 }
 
@@ -541,6 +592,16 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
         r.remove("precheck");
     } else {
         r.insert("precheck".into(), json!(precheck));
+    }
+    if let Some((ch, chat)) = d.deliver.split_once(':')
+        && !ch.is_empty()
+        && !chat.is_empty()
+    {
+        r.insert("deliverChannel".into(), json!(ch));
+        r.insert("deliverChat".into(), json!(chat));
+    } else {
+        r.remove("deliverChannel");
+        r.remove("deliverChat");
     }
     if d.scheduled {
         let mut schedule = r
@@ -880,6 +941,12 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
         lines.push(addons::small(
             k,
             &format!("From a paired chat: write /run {}", r.name),
+        ));
+    }
+    if let (Some(ch), Some(chat)) = (&r.deliver_channel, &r.deliver_chat) {
+        lines.push(addons::small(
+            k,
+            &format!("Sends reply to {} ({chat})", channel_label(ch)),
         ));
     }
     if let Some(url) = &r.hook_url {
@@ -1464,6 +1531,39 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
             k,
             "Runs before each run, without a model, in the bot's folder and under its limits. If it ends with 0, the bot runs and gets what it printed; any other end skips the run. Saving allows exactly this command for this routine, without asking again.",
         ));
+    }
+    let paired = paired_chats_of(app, &bot.id);
+    if !paired.is_empty() || !d.deliver.is_empty() {
+        let mut owned: Vec<(String, String)> =
+            vec![(String::new(), "Nowhere (Bate only)".to_owned())];
+        owned.extend(paired);
+        if !d.deliver.is_empty() && !owned.iter().any(|(v, _)| v == &d.deliver) {
+            owned.push((d.deliver.clone(), d.deliver.clone()));
+        }
+        let choices: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(v, l)| (v.as_str(), l.as_str()))
+            .collect();
+        flow.push(
+            SPACE_3,
+            SPACE_3,
+            labelled(
+                k,
+                "Send final reply to",
+                forms::select(
+                    app,
+                    cx,
+                    &field_key("deliver"),
+                    "Nowhere (Bate only)",
+                    &choices,
+                    &d.deliver,
+                    |app, v| {
+                        let v = v.to_owned();
+                        edit(app, |d| d.deliver = v)
+                    },
+                ),
+            ),
+        );
     }
     let error = if d.error.is_empty() {
         app.state

@@ -501,6 +501,26 @@ fn a_new_routine_needs_a_name_and_a_prompt_and_add_sends_it_without_an_id() {
 }
 
 #[test]
+fn routine_delivery_selects_a_paired_channel_chat_and_sends_it() {
+    let mut w = routines();
+    press(&mut w, "routines-new");
+    quiet(&mut w);
+    type_into(&mut w, "routines:dialog:name", "Phone brief");
+    type_into(&mut w, "routines:dialog:prompt", "Send a summary.");
+    assert_eq!(
+        chosen(&mut w.rt, "routines:dialog:deliver"),
+        "Nowhere (Bate only)"
+    );
+    choose(&mut w, "routines:dialog:deliver", "Telegram: Sam's phone");
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+    let sent = last(&w, "set_routine");
+    assert_eq!(sent["routine"]["deliverChannel"], "telegram");
+    assert_eq!(sent["routine"]["deliverChat"], "1001");
+    assert!(said(&mut w, "Sends reply to Telegram (1001)"));
+}
+
+#[test]
 fn cancel_and_escape_close_the_dialog_and_send_nothing() {
     let mut w = routines();
     press(&mut w, "routines-new");
