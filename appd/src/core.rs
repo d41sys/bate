@@ -78,6 +78,8 @@ pub enum Msg {
         models: Result<Vec<String>, String>,
         /// The ChatGPT plan's list, when that is what was read.
         plan: Option<Vec<(String, Option<usize>)>>,
+        /// The custom model server's list and context sizes, when that is what was read.
+        server: Option<Vec<(String, Option<usize>)>>,
     },
     /// The ChatGPT plan's model list, read for a bot's `token` request: a bot with no model
     /// gets the first one, and the context sizes are kept.
@@ -502,8 +504,8 @@ fn trash(from: &std::path::Path, name: &str) -> io::Result<()> {
     moved
 }
 
-/// Thinking efforts a model server takes (`reasoning_effort`).
-const EFFORTS: [&str; 4] = ["minimal", "low", "medium", "high"];
+/// Thinking efforts a model server takes (`reasoning_effort` / `reasoning.effort` / Anthropic budget).
+const EFFORTS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// An installed agent the window offers for `set_agent`. `commands`: how it is started; the
 /// first whose program is on the agent `PATH` is the one listed (the program is the first word).
@@ -837,6 +839,8 @@ pub struct Core {
     /// The ChatGPT plan's models and their context sizes, as last listed; `None` until the
     /// list was asked for.
     plan_models: Option<Vec<(String, Option<usize>)>>,
+    /// The custom model server's models and context sizes, as last listed; cleared on `set_provider`.
+    server_models: Option<Vec<(String, Option<usize>)>>,
     /// The flag that ends the ChatGPT sign-in begun last, should the user begin another.
     chatgpt_signing: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Where webhooks are served; `None` if the port could not be opened.
@@ -968,6 +972,7 @@ impl Core {
             sign_ins: HashMap::new(),
             chatgpt_waiting: None,
             plan_models: None,
+            server_models: None,
             chatgpt_signing: None,
             browsers: HashMap::new(),
             desktop: desktop::Link::start(tx.clone()),
@@ -1268,9 +1273,13 @@ impl Core {
                 id,
                 models,
                 plan,
+                server,
             } => {
                 if let Some(plan) = plan {
                     self.keep_plan_models(plan);
+                }
+                if let Some(server) = server {
+                    self.server_models = Some(server);
                 }
                 let models = models
                     .map(|models| json!({"models": models}))
@@ -3524,6 +3533,7 @@ impl Core {
                         .set_provider(url, key.as_deref())
                         .map_err(internal)?;
                 }
+                self.server_models = None;
                 Ok(Some(json!({})))
             }
             "get_update" => Ok(Some(self.update_info())),
@@ -3618,12 +3628,17 @@ impl Core {
                         let (tx, id) = (self.tx.clone(), id.clone());
                         std::thread::spawn(move || {
                             // A model server need not list its models: none is no error.
-                            let models = url.map(|u| fetch_models(&u, key.as_deref()));
+                            let listed = url
+                                .map(|u| fetch_models(&u, key.as_deref()))
+                                .unwrap_or_default();
+                            let names: Vec<String> =
+                                listed.iter().map(|(m, _)| m.clone()).collect();
                             let _ = tx.send(Msg::Models {
                                 client,
                                 id,
-                                models: Ok(models.unwrap_or_default()),
+                                models: Ok(names),
                                 plan: None,
+                                server: Some(listed),
                             });
                         });
                     }
@@ -7688,6 +7703,7 @@ impl Core {
                         id,
                         models: plan.as_ref().map(names).map_err(String::clone),
                         plan: plan.ok(),
+                        server: None,
                     });
                 });
             }
@@ -8041,15 +8057,17 @@ impl Core {
                 Ok((url, key, _)) => (url, key, None),
                 Err(e) => (None, None, Some(internal(e).1)),
             };
+            let active_model = checking.model.clone().or_else(|| self.model_of(bot));
+            let context = (self.server_models.iter().flatten())
+                .find(|(listed, _)| Some(listed) == active_model.as_ref())
+                .and_then(|(_, ctx)| *ctx);
             let op = Op::Token {
                 request: request.clone(),
                 url,
                 key,
                 api: None,
                 model: checking.model,
-                // shortcut: a model server is not asked how much its model holds, so the
-                // engine's default stands; read its `/models` when one is compacted too early.
-                context: None,
+                context,
                 checker: checking.checker,
                 error,
             };
@@ -10676,15 +10694,63 @@ fn host_of(url: &str) -> Option<String> {
     .then(|| format!("{scheme}://{host}").to_ascii_lowercase())
 }
 
-fn fetch_models(base_url: &str, key: Option<&str>) -> Vec<String> {
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
+fn is_anthropic_url(base_url: &str) -> bool {
+    let low = base_url.trim_end_matches('/').to_ascii_lowercase();
+    let after = low
+        .strip_prefix("https://")
+        .or_else(|| low.strip_prefix("http://"))
+        .unwrap_or(&low);
+    let (host_port, path) = after.split_once('/').unwrap_or((after, ""));
+    let host = host_port.split(':').next().unwrap_or(host_port);
+    host == "api.anthropic.com"
+        || host.ends_with(".anthropic.com")
+        || path.split('/').any(|seg| seg == "anthropic")
+}
+
+fn parse_server_models(val: &Value) -> Vec<(String, Option<usize>)> {
+    val.get("data")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let id = m.get("id").and_then(Value::as_str)?.to_owned();
+                    let ctx = [
+                        "context_window",
+                        "context_length",
+                        "max_model_len",
+                        "input_token_limit",
+                    ]
+                    .into_iter()
+                    .find_map(|k| m.get(k).and_then(Value::as_u64))
+                    .filter(|&n| n > 0)
+                    .and_then(|n| usize::try_from(n).ok());
+                    Some((id, ctx))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn fetch_models(base_url: &str, key: Option<&str>) -> Vec<(String, Option<usize>)> {
+    let base = base_url.trim_end_matches('/');
+    let anthropic = is_anthropic_url(base);
+    let url = if anthropic && !base.ends_with("/v1") {
+        format!("{base}/v1/models")
+    } else {
+        format!("{base}/models")
+    };
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(2)))
         .http_status_as_error(false)
         .build();
     let agent: ureq::Agent = config.into();
     let mut req = ureq::http::Request::builder().method("GET").uri(&url);
-    if let Some(key) = key {
+    if anthropic {
+        req = req.header("anthropic-version", "2023-06-01");
+        if let Some(key) = key {
+            req = req.header("x-api-key", key);
+        }
+    } else if let Some(key) = key {
         req = req.header("Authorization", format!("Bearer {key}"));
     }
     let Ok(req) = req.body(Vec::<u8>::new()) else {
@@ -10702,15 +10768,7 @@ fn fetch_models(base_url: &str, key: Option<&str>) -> Vec<String> {
     let Ok(val) = serde_json::from_str::<Value>(&text) else {
         return Vec::new();
     };
-    val.get("data")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|m| m.get("id").and_then(Value::as_str))
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default()
+    parse_server_models(&val)
 }
 
 /// The core thread never waits (`docs/agents/contract.md`). This reads the service's source and
@@ -10925,6 +10983,39 @@ mod waits {
             used.len(),
             ALLOWED.len(),
             "an entry of ALLOWED matches nothing any more: remove it"
+        );
+    }
+
+    #[test]
+    fn effort_ladder_and_server_model_context_parsing() {
+        for e in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
+            assert!(super::check_model("gpt-5", Some(e)).is_ok(), "{e}");
+        }
+        assert!(super::check_model("gpt-5", Some("ultra")).is_err());
+
+        assert!(super::is_anthropic_url("https://api.anthropic.com"));
+        assert!(super::is_anthropic_url("https://api.anthropic.com/v1"));
+        assert!(super::is_anthropic_url(
+            "https://proxy.example/anthropic/v1"
+        ));
+        assert!(!super::is_anthropic_url("https://api.openai.com/v1"));
+
+        let parsed = super::parse_server_models(&serde_json::json!({
+            "data": [
+                {"id": "claude-sonnet-4-5", "context_window": 200000},
+                {"id": "openrouter/qwen", "context_length": 131072},
+                {"id": "vllm/llama", "max_model_len": 65536},
+                {"id": "plain-model"}
+            ]
+        }));
+        assert_eq!(
+            parsed,
+            vec![
+                ("claude-sonnet-4-5".into(), Some(200_000)),
+                ("openrouter/qwen".into(), Some(131_072)),
+                ("vllm/llama".into(), Some(65_536)),
+                ("plain-model".into(), None),
+            ]
         );
     }
 }

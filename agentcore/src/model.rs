@@ -249,12 +249,26 @@ fn anthropic_messages<'a>(messages: impl Iterator<Item = &'a Value>) -> Vec<Valu
                 }
                 push_blocks(&mut out, "assistant", blocks);
             }
-            // Mid-turn system nudges (steer / doom-loop / check) become user text blocks.
+            // Mid-turn system nudges (steer / doom-loop / check) and user prompts become user blocks.
             _ => {
+                let mut blocks = Vec::new();
                 let t = text(&m["content"]);
                 if !t.is_empty() {
-                    push_blocks(&mut out, "user", vec![json!({"type": "text", "text": t})]);
+                    blocks.push(json!({"type": "text", "text": t}));
                 }
+                for img in m["images"].as_array().into_iter().flatten() {
+                    if let (Some(mime), Some(data)) = (img["mime"].as_str(), img["data"].as_str()) {
+                        blocks.push(json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": mime,
+                                "data": data,
+                            },
+                        }));
+                    }
+                }
+                push_blocks(&mut out, "user", blocks);
             }
         }
     }
@@ -264,9 +278,12 @@ fn anthropic_messages<'a>(messages: impl Iterator<Item = &'a Value>) -> Vec<Valu
 /// Build an Anthropic `/v1/messages` streaming request body for `ask`.
 fn anthropic_body(ask: &Ask) -> Value {
     let budget: Option<u64> = match ask.effort {
+        Some("minimal") => Some(1024),
         Some("low") => Some(2048),
         Some("medium") => Some(4096),
         Some("high") => Some(8192),
+        Some("xhigh") => Some(16384),
+        Some("max") => Some(32768),
         _ => None,
     };
     let max_tokens = budget.map_or(8192, |b| b + 8192);
@@ -347,6 +364,25 @@ fn chat_messages<'a>(system: &Value, messages: impl Iterator<Item = &'a Value>) 
         if !is_tool {
             flush_images(&mut out, &mut pending_images);
         }
+        if !is_tool
+            && m["role"].as_str() == Some("user")
+            && let Some(imgs) = m["images"].as_array().filter(|a| !a.is_empty())
+        {
+            let txt = m["content"]
+                .as_str()
+                .map_or_else(|| m["content"].to_string(), str::to_owned);
+            let mut parts = vec![json!({"type": "text", "text": txt})];
+            for img in imgs {
+                if let (Some(mime), Some(data)) = (img["mime"].as_str(), img["data"].as_str()) {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {"url": format!("data:{mime};base64,{data}")},
+                    }));
+                }
+            }
+            out.push(json!({"role": "user", "content": parts}));
+            continue;
+        }
         if is_tool && let Some(imgs) = m["images"].as_array() {
             for img in imgs {
                 if let (Some(mime), Some(data)) = (img["mime"].as_str(), img["data"].as_str()) {
@@ -424,6 +460,18 @@ fn input<'a>(messages: impl Iterator<Item = &'a Value>) -> Vec<Value> {
             }
             // A system message as an item is refused; a developer one says the same.
             "system" => items.push(json!({"role": "developer", "content": m["content"]})),
+            "user" if m["images"].as_array().is_some_and(|a| !a.is_empty()) => {
+                let mut parts = vec![json!({"type": "input_text", "text": text(&m["content"])})];
+                for img in m["images"].as_array().into_iter().flatten() {
+                    if let (Some(mime), Some(data)) = (img["mime"].as_str(), img["data"].as_str()) {
+                        parts.push(json!({
+                            "type": "input_image",
+                            "image_url": format!("data:{mime};base64,{data}"),
+                        }));
+                    }
+                }
+                items.push(json!({"role": "user", "content": parts}));
+            }
             role => items.push(json!({"role": role, "content": m["content"]})),
         }
     }
