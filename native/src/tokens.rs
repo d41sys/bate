@@ -91,12 +91,12 @@ const fn t(l: f32, c: f32, h: f32) -> Tone {
 }
 
 pub const BG: Pair = Pair::new(t(99.4, 0.001, 286.0), t(14.1, 0.005, 286.0));
-pub const BG_SIDE: Pair = Pair::new(t(96.7, 0.002, 286.0), t(18.7, 0.006, 286.0));
+pub const BG_SIDE: Pair = Pair::new(t(97.8, 0.002, 286.0), t(18.7, 0.006, 286.0));
 pub const BG_RAISED: Pair = Pair::new(t(100.0, 0.0, 0.0), t(18.7, 0.006, 286.0));
-pub const BG_SOFT: Pair = Pair::new(t(96.7, 0.002, 286.0), t(22.8, 0.007, 286.0));
+pub const BG_SOFT: Pair = Pair::new(t(95.2, 0.003, 286.0), t(22.8, 0.007, 286.0));
 pub const BG_SOFT_2: Pair = Pair::new(t(93.8, 0.004, 286.0), t(27.4, 0.006, 286.0));
 pub const BG_SOFT_3: Pair = Pair::new(t(91.5, 0.005, 286.0), t(32.5, 0.007, 286.0));
-pub const BG_FIELD: Pair = Pair::new(t(95.5, 0.003, 286.0), t(22.8, 0.007, 286.0));
+pub const BG_FIELD: Pair = Pair::new(t(96.5, 0.002, 286.0), t(22.8, 0.007, 286.0));
 pub const BG_HOVER: Pair = Pair::new(
     t(14.1, 0.005, 286.0).alpha(0.05),
     t(100.0, 0.0, 0.0).alpha(0.06),
@@ -114,11 +114,12 @@ pub const ACCENT: Pair = Pair::new(t(21.0, 0.006, 286.0), t(98.5, 0.0, 0.0));
 pub const DANGER: Pair = Pair::new(t(51.0, 0.21, 27.0), t(72.0, 0.17, 22.0));
 pub const ON_DANGER: Pair = Pair::new(t(100.0, 0.0, 0.0), t(14.1, 0.005, 286.0));
 pub const WARN: Pair = Pair::new(t(45.0, 0.14, 65.0), t(85.0, 0.14, 85.0));
-pub const WARN_SOFT: Pair = Pair::new(t(94.0, 0.045, 85.0), t(30.0, 0.055, 65.0));
+pub const WARN_SOFT: Pair = Pair::new(t(94.0, 0.045, 85.0), t(24.0, 0.035, 75.0));
 pub const MARK: Pair = Pair::new(t(68.0, 0.17, 70.0), t(82.0, 0.16, 80.0));
-pub const DIFF_ADD: Pair = Pair::new(t(94.0, 0.05, 155.0), t(28.0, 0.06, 155.0));
-pub const DIFF_DEL: Pair = Pair::new(t(94.0, 0.04, 25.0), t(28.0, 0.07, 25.0));
+pub const DIFF_ADD: Pair = Pair::new(t(94.0, 0.05, 155.0), t(23.0, 0.042, 155.0));
+pub const DIFF_DEL: Pair = Pair::new(t(94.0, 0.04, 25.0), t(23.0, 0.048, 25.0));
 pub const PAGE: Pair = Pair::same(t(100.0, 0.0, 0.0));
+pub const QR_FG: Pair = Pair::same(t(14.1, 0.005, 286.0));
 pub const SCRIM: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.35), t(0.0, 0.0, 0.0).alpha(0.65));
 
 /// Every colour token, under the name `tokens.css` gives it (without the dashes in front).
@@ -149,6 +150,7 @@ pub const COLOR_TOKENS: &[(&str, Pair)] = &[
     ("diff-add", DIFF_ADD),
     ("diff-del", DIFF_DEL),
     ("page", PAGE),
+    ("qr-fg", QR_FG),
     ("scrim", SCRIM),
 ];
 

@@ -307,89 +307,90 @@ generic @0,0,1000,760
        generic @288,720,680,8
   generic @992,8,8,744
  generic #sheet-scrim @0,0,1000,760 ovl
-  dialog #sheet-panel @140,62,720,636 lb="Add docs to more bots"
-   generic #sheet-body @140,62,720,582 sc=0,0,0,0 end
-    generic @164,62,672,582
-     generic @164,62,672,24
-     heading #sheet-title @164,86,672,18 t="Add docs to more bots"
-     generic @164,104,672,8
-     text @164,112,672,18 t="https://docs.example.net/mcp"
-     generic @164,130,672,12
-     heading @164,142,672,18 t="Made by"
-     generic @164,160,672,8
-     text @164,168,672,18 t="Maple's copy. Bate cannot tell who made it."
-     generic @164,186,672,12
-     heading @164,198,672,18 t="What it is"
-     generic @164,216,672,4
-     generic @164,220,672,18
-      generic @164,220,672,18
-       text @164,220,16,18 t="•"
-       text @180,220,656,18 t="It signs in on its own for each bot: you sign in once per bot."
-     generic @164,238,672,12
-     heading @164,250,672,18 t="What it may do"
-     generic @164,268,672,4
-     generic @164,272,672,54
-      generic @164,272,672,36
-       text @164,272,16,36 t="•"
-       text @180,272,656,36 t="The bot calls the server at https://docs.example.net/mcp: what it sends a tool goes there. The server signs you in."
-      generic @164,308,672,18
-       text @164,308,16,18 t="•"
-       text @180,308,656,18 t="Every tool it offers asks you first, until you answer Always for that tool."
-     generic @164,326,672,12
-     group @164,338,672,294 lb="Add for"
-      heading @164,338,672,16 t="Add for"
-      generic @164,354,672,252
-       checkbox #sheet-who-b1 @164,362,672,36 lb="Maple" ck=false dis
-        generic @172,370.5,20,19 dis
-         generic @176,373.5,13,13 dis
-        generic @200,370,20,20 dis
-         text @204.63,372.5,10.74,15 t="M" dis
-        generic @228,363,600,34 dis
-         text @228,363,600,18 t="Maple" dis
-         text @228,381,600,16 t="Has it already" dis
-       checkbox #sheet-who-b2 @164,402,672,36 lb="Quill" ck=false dis
-        generic @172,410.5,20,19 dis
-         generic @176,413.5,13,13 dis
-        generic @200,410,20,20 dis
-         text @205.31,412.5,9.37,15 t="Q" dis
-        generic @228,403,600,34 dis
-         text @228,403,600,18 t="Quill" dis
-         text @228,421,600,16 t="Has it already" dis
-       checkbox #sheet-who-b3 @164,442,672,36 lb="Bram" ck=false dis
-        generic @172,450.5,20,19 dis
-         generic @176,453.5,13,13 dis
-        generic @200,450,20,20 dis
-         text @205.92,452.5,8.16,15 t="B" dis
-        generic @228,443,600,34 dis
-         text @228,443,600,18 t="Bram" dis
-         text @228,461,600,16 t="Has it already" dis
-       checkbox #sheet-who-b4 @164,482,672,36 lb="Moss" ck=false foc tab
-        generic @172,490.5,20,19
-         generic @176,493.5,13,13
-        generic @200,490,20,20
-         text @204.63,492.5,10.74,15 t="M"
-        generic @228,491,600,18
-         text @228,491,600,18 t="Moss"
-       checkbox #sheet-who-b5 @164,522,672,36 lb="Wren" ck=false tab
-        generic @172,530.5,20,19
-         generic @176,533.5,13,13
-        generic @200,530,20,20
-         text @204.04,532.5,11.93,15 t="W"
-        generic @228,531,600,18
-         text @228,531,600,18 t="Wren"
-       checkbox #sheet-who-b6 @164,562,672,36 lb="Sedge" ck=false tab
-        generic @172,570.5,20,19
-         generic @176,573.5,13,13
-        generic @200,570,20,20
-         text @206.03,572.5,7.93,15 t="S"
-        generic @228,571,600,18
-         text @228,571,600,18 t="Sedge"
-      generic @164,606,672,26
-       button #sheet-all @164,606,69.01,26 lb="Select all" tab
-        text @172,611.5,53.01,15 t="Select all"
-     generic @164,632,672,12
-   generic #sheet-actions @140,644,720,54
-    button #sheet-go @164,652,48.75,30 lb="Add" dis
-     text @176,659,24.75,16 t="Add" dis
-    button #sheet-cancel @220.75,652,66.58,30 lb="Cancel" tab
-     text @232.75,658,42.58,18 t="Cancel"
+  dialog #sheet-panel @140,55.5,720,649 lb="Add docs to more bots"
+   generic #sheet-body @140,55.5,720,594 sc=0,0,0,0 end
+    generic @164,55.5,672,582
+     generic @164,55.5,672,24
+     heading #sheet-title @164,79.5,672,18 t="Add docs to more bots"
+     generic @164,97.5,672,8
+     text @164,105.5,672,18 t="https://docs.example.net/mcp"
+     generic @164,123.5,672,12
+     heading @164,135.5,672,18 t="Made by"
+     generic @164,153.5,672,8
+     text @164,161.5,672,18 t="Maple's copy. Bate cannot tell who made it."
+     generic @164,179.5,672,12
+     heading @164,191.5,672,18 t="What it is"
+     generic @164,209.5,672,4
+     generic @164,213.5,672,18
+      generic @164,213.5,672,18
+       text @164,213.5,16,18 t="•"
+       text @180,213.5,656,18 t="It signs in on its own for each bot: you sign in once per bot."
+     generic @164,231.5,672,12
+     heading @164,243.5,672,18 t="What it may do"
+     generic @164,261.5,672,4
+     generic @164,265.5,672,54
+      generic @164,265.5,672,36
+       text @164,265.5,16,36 t="•"
+       text @180,265.5,656,36 t="The bot calls the server at https://docs.example.net/mcp: what it sends a tool goes there. The server signs you in."
+      generic @164,301.5,672,18
+       text @164,301.5,16,18 t="•"
+       text @180,301.5,656,18 t="Every tool it offers asks you first, until you answer Always for that tool."
+     generic @164,319.5,672,12
+     group @164,331.5,672,294 lb="Add for"
+      heading @164,331.5,672,16 t="Add for"
+      generic @164,347.5,672,252
+       checkbox #sheet-who-b1 @164,355.5,672,36 lb="Maple" ck=false dis
+        generic @172,364,20,19 dis
+         generic @176,367,13,13 dis
+        generic @200,363.5,20,20 dis
+         text @204.63,366,10.74,15 t="M" dis
+        generic @228,356.5,600,34 dis
+         text @228,356.5,600,18 t="Maple" dis
+         text @228,374.5,600,16 t="Has it already" dis
+       checkbox #sheet-who-b2 @164,395.5,672,36 lb="Quill" ck=false dis
+        generic @172,404,20,19 dis
+         generic @176,407,13,13 dis
+        generic @200,403.5,20,20 dis
+         text @205.31,406,9.37,15 t="Q" dis
+        generic @228,396.5,600,34 dis
+         text @228,396.5,600,18 t="Quill" dis
+         text @228,414.5,600,16 t="Has it already" dis
+       checkbox #sheet-who-b3 @164,435.5,672,36 lb="Bram" ck=false dis
+        generic @172,444,20,19 dis
+         generic @176,447,13,13 dis
+        generic @200,443.5,20,20 dis
+         text @205.92,446,8.16,15 t="B" dis
+        generic @228,436.5,600,34 dis
+         text @228,436.5,600,18 t="Bram" dis
+         text @228,454.5,600,16 t="Has it already" dis
+       checkbox #sheet-who-b4 @164,475.5,672,36 lb="Moss" ck=false foc tab
+        generic @172,484,20,19
+         generic @176,487,13,13
+        generic @200,483.5,20,20
+         text @204.63,486,10.74,15 t="M"
+        generic @228,484.5,600,18
+         text @228,484.5,600,18 t="Moss"
+       checkbox #sheet-who-b5 @164,515.5,672,36 lb="Wren" ck=false tab
+        generic @172,524,20,19
+         generic @176,527,13,13
+        generic @200,523.5,20,20
+         text @204.04,526,11.93,15 t="W"
+        generic @228,524.5,600,18
+         text @228,524.5,600,18 t="Wren"
+       checkbox #sheet-who-b6 @164,555.5,672,36 lb="Sedge" ck=false tab
+        generic @172,564,20,19
+         generic @176,567,13,13
+        generic @200,563.5,20,20
+         text @206.03,566,7.93,15 t="S"
+        generic @228,564.5,600,18
+         text @228,564.5,600,18 t="Sedge"
+      generic @164,599.5,672,26
+       button #sheet-all @164,599.5,69.01,26 lb="Select all" tab
+        text @172,605,53.01,15 t="Select all"
+     generic @164,625.5,672,12
+   generic @140,649.5,720,1
+   generic #sheet-actions @140,650.5,720,54
+    button #sheet-go @164,658.5,48.75,30 lb="Add" dis
+     text @176,664.5,24.75,18 t="Add" dis
+    button #sheet-cancel @220.75,658.5,66.58,30 lb="Cancel" tab
+     text @232.75,664.5,42.58,18 t="Cancel"

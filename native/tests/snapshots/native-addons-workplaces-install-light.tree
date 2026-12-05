@@ -239,59 +239,60 @@ generic @0,0,1000,760
        generic @288,720,680,8
   generic @992,8,8,744
  generic #sheet-scrim @0,0,1000,760 ovl
-  dialog #sheet-panel @140,111,720,538 lb="Install weather-station 0.4.0"
-   generic #sheet-body @140,111,720,484 sc=0,0,0,0 end
-    generic @164,111,672,484
-     generic @164,111,672,24
-     heading #sheet-title @164,135,672,18 t="Install weather-station 0.4.0"
-     generic @164,153,672,8
-     text @164,161,672,18 t="Reads a weather station and keeps its readings."
-     generic @164,179,672,12
-     heading @164,191,672,18 t="Made by"
-     generic @164,209,672,8
-     text @164,217,672,36 t="Bate's catalog, a list in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash."
-     generic @164,253,672,8
-     text @164,261,672,18 t="By Orchard Society (not checked)"
-     generic @164,279,672,12
-     heading @164,291,672,18 t="What it is"
-     generic @164,309,672,4
-     generic @164,313,672,18
-      generic @164,313,672,18
-       text @164,313,16,18 t="•"
-       text @180,313,656,18 t="Archive of 117.2 KiB, pinned by its hash"
-     generic @164,331,672,12
-     heading @164,343,672,18 t="What it may do"
-     generic @164,361,672,4
-     generic @164,365,672,54
-      generic @164,365,672,18
-       text @164,365,16,18 t="•"
-       text @180,365,656,18 t="Folders: readings"
-      generic @164,383,672,18
-       text @164,383,16,18 t="•"
-       text @180,383,656,18 t="Network hosts: downloads.example.net"
-      generic @164,401,672,18
-       text @164,401,16,18 t="•"
-       text @180,401,656,18 t="Downloads: data (17.2 MiB)"
-     generic @164,419,672,8
-     text @164,427,672,36 t="Installing weather-station downloads 1 file, 17.2 MiB in all, from downloads.example.net. Nothing is downloaded until you agree."
-     generic @164,463,672,12
-     group @164,475,672,108 lb="Switch it on in"
-      heading @164,475,672,16 t="Switch it on in"
-      generic @164,491,672,92
-       checkbox #sheet-who-p1 @164,499,672,36 lb="Orchard" ck=false foc tab
-        generic @172,507.5,20,19
-         generic @176,510.5,13,13
-        generic @200,508,628,18
-         text @200,508,628,18 t="Orchard"
-       checkbox #sheet-who-p2 @164,539,672,36 lb="Harbor" ck=false dis
-        generic @172,547.5,20,19 dis
-         generic @176,550.5,13,13 dis
-        generic @200,540,628,34 dis
-         text @200,540,628,18 t="Harbor" dis
-         text @200,558,628,16 t="Has a connector of its own: a project has a workplace or a connector, not both" dis
-     generic @164,583,672,12
-   generic #sheet-actions @140,595,720,54
-    button #sheet-go @164,603,61.23,30 lb="Install" tab
-     text @176,610,37.23,16 t="Install"
-    button #sheet-cancel @233.23,603,66.58,30 lb="Cancel" tab
-     text @245.23,609,42.58,18 t="Cancel"
+  dialog #sheet-panel @140,104.5,720,551 lb="Install weather-station 0.4.0"
+   generic #sheet-body @140,104.5,720,496 sc=0,0,0,0 end
+    generic @164,104.5,672,484
+     generic @164,104.5,672,24
+     heading #sheet-title @164,128.5,672,18 t="Install weather-station 0.4.0"
+     generic @164,146.5,672,8
+     text @164,154.5,672,18 t="Reads a weather station and keeps its readings."
+     generic @164,172.5,672,12
+     heading @164,184.5,672,18 t="Made by"
+     generic @164,202.5,672,8
+     text @164,210.5,672,36 t="Bate's catalog, a list in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash."
+     generic @164,246.5,672,8
+     text @164,254.5,672,18 t="By Orchard Society (not checked)"
+     generic @164,272.5,672,12
+     heading @164,284.5,672,18 t="What it is"
+     generic @164,302.5,672,4
+     generic @164,306.5,672,18
+      generic @164,306.5,672,18
+       text @164,306.5,16,18 t="•"
+       text @180,306.5,656,18 t="Archive of 117.2 KiB, pinned by its hash"
+     generic @164,324.5,672,12
+     heading @164,336.5,672,18 t="What it may do"
+     generic @164,354.5,672,4
+     generic @164,358.5,672,54
+      generic @164,358.5,672,18
+       text @164,358.5,16,18 t="•"
+       text @180,358.5,656,18 t="Folders: readings"
+      generic @164,376.5,672,18
+       text @164,376.5,16,18 t="•"
+       text @180,376.5,656,18 t="Network hosts: downloads.example.net"
+      generic @164,394.5,672,18
+       text @164,394.5,16,18 t="•"
+       text @180,394.5,656,18 t="Downloads: data (17.2 MiB)"
+     generic @164,412.5,672,8
+     text @164,420.5,672,36 t="Installing weather-station downloads 1 file, 17.2 MiB in all, from downloads.example.net. Nothing is downloaded until you agree."
+     generic @164,456.5,672,12
+     group @164,468.5,672,108 lb="Switch it on in"
+      heading @164,468.5,672,16 t="Switch it on in"
+      generic @164,484.5,672,92
+       checkbox #sheet-who-p1 @164,492.5,672,36 lb="Orchard" ck=false foc tab
+        generic @172,501,20,19
+         generic @176,504,13,13
+        generic @200,501.5,628,18
+         text @200,501.5,628,18 t="Orchard"
+       checkbox #sheet-who-p2 @164,532.5,672,36 lb="Harbor" ck=false dis
+        generic @172,541,20,19 dis
+         generic @176,544,13,13 dis
+        generic @200,533.5,628,34 dis
+         text @200,533.5,628,18 t="Harbor" dis
+         text @200,551.5,628,16 t="Has a connector of its own: a project has a workplace or a connector, not both" dis
+     generic @164,576.5,672,12
+   generic @140,600.5,720,1
+   generic #sheet-actions @140,601.5,720,54
+    button #sheet-go @164,609.5,61.23,30 lb="Install" tab
+     text @176,616.5,37.23,16 t="Install"
+    button #sheet-cancel @233.23,609.5,66.58,30 lb="Cancel" tab
+     text @245.23,615.5,42.58,18 t="Cancel"

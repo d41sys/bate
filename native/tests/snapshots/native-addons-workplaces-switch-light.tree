@@ -254,23 +254,24 @@ generic @0,0,1000,760
        generic @288,848,680,8
   generic @992,8,8,744
  generic #sheet-scrim @0,0,1000,760 ovl
-  dialog #sheet-panel @140,282,720,196 lb="Switch tide-tables on in Orchard"
-   generic #sheet-body @140,282,720,142 sc=0,0,0,0 end
-    generic @164,282,672,142
-     generic @164,282,672,24
-     heading #sheet-title @164,306,672,18 t="Switch tide-tables on in Orchard"
-     generic @164,324,672,8
-     text @164,332,672,36 t="Its program runs as this project's connector and reaches only the network hosts it lists; its skills go to every bot of the project."
-     generic @164,368,672,12
-     heading @164,380,672,18 t="What it may do"
-     generic @164,398,672,4
-     generic @164,402,672,18
-      generic @164,402,672,18
-       text @164,402,16,18 t="•"
-       text @180,402,656,18 t="Nothing beyond its own folder."
-     generic @164,420,672,4
-   generic #sheet-actions @140,424,720,54
-    button #sheet-go @164,432,84.9,30 lb="Switch on" foc tab
-     text @176,439,60.9,16 t="Switch on"
-    button #sheet-cancel @256.9,432,66.58,30 lb="Cancel" tab
-     text @268.9,438,42.58,18 t="Cancel"
+  dialog #sheet-panel @140,275.5,720,209 lb="Switch tide-tables on in Orchard"
+   generic #sheet-body @140,275.5,720,154 sc=0,0,0,0 end
+    generic @164,275.5,672,142
+     generic @164,275.5,672,24
+     heading #sheet-title @164,299.5,672,18 t="Switch tide-tables on in Orchard"
+     generic @164,317.5,672,8
+     text @164,325.5,672,36 t="Its program runs as this project's connector and reaches only the network hosts it lists; its skills go to every bot of the project."
+     generic @164,361.5,672,12
+     heading @164,373.5,672,18 t="What it may do"
+     generic @164,391.5,672,4
+     generic @164,395.5,672,18
+      generic @164,395.5,672,18
+       text @164,395.5,16,18 t="•"
+       text @180,395.5,656,18 t="Nothing beyond its own folder."
+     generic @164,413.5,672,4
+   generic @140,429.5,720,1
+   generic #sheet-actions @140,430.5,720,54
+    button #sheet-go @164,438.5,84.9,30 lb="Switch on" foc tab
+     text @176,445.5,60.9,16 t="Switch on"
+    button #sheet-cancel @256.9,438.5,66.58,30 lb="Cancel" tab
+     text @268.9,444.5,42.58,18 t="Cancel"

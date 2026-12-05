@@ -10,8 +10,8 @@ use crate::state::Queued;
 use crate::tokens::*;
 use weft::motion::Motion;
 use weft::{
-    Align, Color, ColorExt, Cursor, Edges, El, Justify, Role, Span, col, el, rich, row, span, text,
-    text_field, wrap_row,
+    Align, Color, ColorExt, Cursor, Edges, El, Justify, Role, Shadow, Span, col, el, rich, row,
+    span, text, text_field, wrap_row,
 };
 
 type V = El<App>;
@@ -135,6 +135,7 @@ fn choice_button(
         .radius(RADIUS_M)
         .fill(fill)
         .hover_fill(hover)
+        .pressed_scale(0.98)
         .animate(Motion::ease(FAST))
         .cursor(Cursor::Pointer)
         .focusable()
@@ -146,6 +147,9 @@ fn choice_button(
             None => app.answer(&id, &picked),
         })
         .child(words.min_w(0.0).shrink(1.0));
+    if danger {
+        b = b.shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.danger.with_alpha(0.35)));
+    }
     if let Some(tip) = tip(q, choice, keys) {
         b = b.tip(tip);
     }
@@ -178,11 +182,13 @@ pub fn card(
         .shrink(0.0)
         .gap(SPACE_2);
     if framed {
+        let mut shadows = shadow_1(k.scheme);
+        shadows.push(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.warn.with_alpha(0.32)));
         c = c
             .pad(SPACE_4)
             .radius(RADIUS_L)
-            .fill(k.bg_raised.mix(k.warn_soft, 0.55))
-            .shadows(shadow_1(k.scheme));
+            .fill(k.bg_raised.mix(k.warn_soft, 0.35))
+            .shadows(shadows);
     } else {
         c = c.pad_edges(Edges {
             top: SPACE_1,
