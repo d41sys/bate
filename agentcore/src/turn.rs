@@ -309,6 +309,60 @@ fn fit(mut result: Value, most: usize) -> Value {
     result
 }
 
+/// Today's UTC calendar date (`YYYY-MM-DD`) without sub-day fields so prompt caching stays stable.
+fn utc_date_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    // Howard Hinnant's civil-from-days algorithm.
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Load workspace instruction files (`AGENTS.md`, `CLAUDE.md`) from `work` up to 16 KiB total.
+fn workspace_context_files(work: &Path) -> String {
+    const CAP: usize = 16 << 10;
+    let mut out = String::new();
+    let mut used = 0usize;
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let p = work.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let room = CAP.saturating_sub(used);
+        if room < 64 {
+            break;
+        }
+        let cut = trimmed.floor_char_boundary(room);
+        let body = &trimmed[..cut];
+        out.push_str(&format!("\n\n## Workspace instructions ({name})\n{body}"));
+        if cut < trimmed.len() {
+            out.push_str("\n[truncated]");
+        }
+        used += body.len();
+    }
+    out
+}
+
 /// Calls in a row with the same tool, arguments and result: a model that makes one again and
 /// again is stuck, and the result says so from the `REPEATS`th time on.
 #[derive(Default)]
@@ -1051,8 +1105,12 @@ impl Turn {
                 crate::memory::project_prompt(&self.work),
             )
         };
+        let today = utc_date_iso();
+        let workspace_docs = workspace_context_files(&self.work);
         format!(
-            "You are a capable, concise assistant. Your working folder is {}. Use the tools to read, change and search files and to run commands there. Work efficiently: batch independent read/search/edit calls in the same turn, prefer `read`/`search`/`edit` over shell `cat`/`grep`/`sed`, inspect files before editing them, and verify code or file changes (run tests or check output) before giving your final answer. Do not spend a turn calling `plan` alone. To show the user a file you made there (a web page, a diagram, a picture), link it by its path in that folder, such as [chart](chart.html): the window opens it in a frame with no network.{own}{instructions}{}{}{}{project}",
+            "You are a capable, concise assistant. Date: {today} (UTC), OS: {}/{}. Your working folder is {}. Use the tools to read, change and search files and to run commands there. Work efficiently: batch independent read/search/edit calls in the same turn, use `edit` with `edits[]` for multiple changes to one file, prefer `read`/`search`/`edit` over shell `cat`/`grep`/`sed`, inspect files before editing them, and verify code or file changes (run tests or check output) before giving your final answer. Do not spend a turn calling `plan` alone. To show the user a file you made there (a web page, a diagram, a picture), link it by its path in that folder, such as [chart](chart.html): the window opens it in a frame with no network.{own}{instructions}{workspace_docs}{}{}{}{project}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
             self.work.display(),
             self.peers_prompt(),
             crate::skills::prompt(&self.dir, named, &self.skill_folders, &self.skills_off),

@@ -811,9 +811,112 @@ fn eval_step_limit_and_check_guard() {
     assert_eq!(verdicts, vec![CheckResult::Failed, CheckResult::Passed]);
 }
 
+/// 13. Atomic multi-edit (`edits[]`) + full output spill file recovery on >64 KiB `run`.
+fn eval_multi_edit_and_spill_file() {
+    let dir = temp_dir("multi-edit-spill");
+    fs::write(dir.join("mod.py"), "A = 1\nB = 2\nC = 3\n").unwrap();
+
+    let model = MockModel::serve(vec![
+        // Round 1: failing atomic batch (edit #2 misses) must leave file untouched
+        vec![call_chunk(
+            0,
+            "c1",
+            "edit",
+            json!({
+                "path": "mod.py",
+                "edits": [
+                    {"old": "A = 1", "new": "A = 10"},
+                    {"old": "Z = 99", "new": "Z = 0"}
+                ]
+            }),
+        )],
+        // Round 2: valid atomic batch updates A and C together
+        vec![call_chunk(
+            0,
+            "c2",
+            "edit",
+            json!({
+                "path": "mod.py",
+                "edits": [
+                    {"old": "A = 1", "new": "A = 10"},
+                    {"old": "C = 3", "new": "C = 30"}
+                ]
+            }),
+        )],
+        // Round 3: giant `run` output (>100 KiB) with hidden needle in the dropped middle
+        vec![call_chunk(
+            0,
+            "c3",
+            "run",
+            json!({"command": "python3 -c 'print(\"H\"*60000); print(\"MIDDLE_SPILL_NEEDLE_881\"); print(\"T\"*60000)'"}),
+        )],
+        vec![text_chunk("Multi-edit applied and spill file recorded.")],
+    ]);
+
+    let mut h = Harness::start(&dir, &model, None, &[]);
+    h.init("primary");
+    let (end, events) = h.run_prompt("n1", "batch edit and big run", false, |_, _| APPROVE);
+    assert_eq!(end, TurnEnd::Done);
+    assert_eq!(
+        fs::read_to_string(dir.join("mod.py")).unwrap(),
+        "A = 10\nB = 2\nC = 30\n"
+    );
+    // Find spill path in ToolEnd of c3 and verify the needle is intact on disk.
+    let c3_out = events
+        .iter()
+        .find_map(|e| match e {
+            Event::ToolEnd { call, output, .. } if call == "c3" => Some(output.clone()),
+            _ => None,
+        })
+        .expect("missing c3 ToolEnd");
+    assert!(c3_out.contains("full output saved to "), "got: {c3_out}");
+    let after = c3_out.split("full output saved to ").nth(1).unwrap();
+    let spill_path = after.split(" — ").next().unwrap().trim();
+    let spilled = fs::read_to_string(spill_path).expect("spill file readable");
+    assert!(spilled.contains("MIDDLE_SPILL_NEEDLE_881"));
+    let _ = fs::remove_file(spill_path);
+}
+
+/// 14. `AGENTS.md` + `Date:` injected in system prompt, and HTTP 400 to `reasoning_effort` auto-recovers.
+fn eval_effort_fallback_and_agents_md() {
+    let dir = temp_dir("effort-agents");
+    fs::write(
+        dir.join("AGENTS.md"),
+        "RULE_FROM_AGENTS_MD: always run tests before reporting done.\n",
+    )
+    .unwrap();
+
+    // First request includes `reasoning_effort` -> 400; retry drops `reasoning_effort` -> 200.
+    let model = MockModel::raw(vec![
+        http_err("400 Bad Request", "unsupported parameter: reasoning_effort"),
+        sse_body(vec![text_chunk("Recovered without reasoning_effort.")]),
+    ]);
+    let mut h = Harness::start(&dir, &model, None, &[]);
+    h.send(Op::Start {
+        bot: "eval-effort".into(),
+    });
+    h.send(Op::SetModel {
+        model: "local-llm".into(),
+        effort: Some("high".into()),
+    });
+    let (end, _) = h.run_prompt("n1", "hello", false, |_, _| APPROVE);
+    assert_eq!(end, TurnEnd::Done);
+
+    let reqs = model.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 2, "expected 1 failed effort call + 1 retry");
+    assert_eq!(reqs[0]["reasoning_effort"], "high");
+    assert!(reqs[1].get("reasoning_effort").is_none());
+    let sys = reqs[1]["messages"][0]["content"].as_str().unwrap();
+    assert!(sys.contains("Date: "), "missing Date header: {sys}");
+    assert!(
+        sys.contains("RULE_FROM_AGENTS_MD"),
+        "missing AGENTS.md content: {sys}"
+    );
+}
+
 #[test]
 fn agentcore_harness_scorecard() {
-    let cases: [(&str, fn()); 12] = [
+    let cases: [(&str, fn()); 14] = [
         ("01_consecutive_doom_loop", eval_consecutive_doom_loop),
         ("02_oscillating_doom_loop", eval_oscillating_doom_loop),
         ("03_multi_cycle_compaction", eval_multi_cycle_compaction),
@@ -837,6 +940,14 @@ fn agentcore_harness_scorecard() {
         (
             "12_step_limit_and_check_guard",
             eval_step_limit_and_check_guard,
+        ),
+        (
+            "13_multi_edit_atomic_and_spill",
+            eval_multi_edit_and_spill_file,
+        ),
+        (
+            "14_effort_fallback_and_agents_md",
+            eval_effort_fallback_and_agents_md,
         ),
     ];
     let started = Instant::now();

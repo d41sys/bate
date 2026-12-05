@@ -379,6 +379,8 @@ pub struct Provider {
     search_refused: Arc<AtomicBool>,
     /// A chat server answered 400 to `stream_options` and took the request without it.
     usage_refused: Arc<AtomicBool>,
+    /// A server answered 400 to `reasoning_effort` / `reasoning` and took the request without it.
+    effort_refused: Arc<AtomicBool>,
     /// How long a call may send nothing; `BATE_MODEL_IDLE_MS`.
     idle: Duration,
     /// The first wait before a retry; `BATE_MODEL_RETRY_MS`.
@@ -495,7 +497,11 @@ fn pause(wait: Duration, abort: &AtomicBool) -> bool {
 }
 
 impl Provider {
-    pub fn new(search_refused: Arc<AtomicBool>, usage_refused: Arc<AtomicBool>) -> Provider {
+    pub fn new(
+        search_refused: Arc<AtomicBool>,
+        usage_refused: Arc<AtomicBool>,
+        effort_refused: Arc<AtomicBool>,
+    ) -> Provider {
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .build();
@@ -503,6 +509,7 @@ impl Provider {
             agent: ureq::Agent::new_with_config(config),
             search_refused,
             usage_refused,
+            effort_refused,
             idle: millis("BATE_MODEL_IDLE_MS", IDLE),
             wait: millis("BATE_MODEL_RETRY_MS", RETRY_WAIT),
         }
@@ -530,14 +537,33 @@ impl Provider {
         // The same for a chat server and the option that asks it for `usage`.
         let mut tried_usage = None;
         let mut usage = api == Api::Chat && !self.usage_refused.load(Ordering::Relaxed);
+        // The same for servers that refuse `reasoning_effort` / `reasoning` (issue #18).
+        let mut tried_effort = None;
+        let mut use_effort = ask.effort.is_some() && !self.effort_refused.load(Ordering::Relaxed);
         let mut last = false;
         loop {
             let mut streamed = false;
-            let once = self.once(base_url, key, api, (search, usage), ask, abort, |d| {
-                streamed = true;
-                on(d)
-            });
-            // The request without the tool was not refused as a bad request: the tool was why.
+            let effective_ask = if use_effort {
+                Ask { ..*ask }
+            } else {
+                Ask {
+                    effort: None,
+                    ..*ask
+                }
+            };
+            let once = self.once(
+                base_url,
+                key,
+                api,
+                (search, usage),
+                &effective_ask,
+                abort,
+                |d| {
+                    streamed = true;
+                    on(d)
+                },
+            );
+            // The request without the option was not refused as a bad request: the option was why.
             if let Some(first) = tried_search.take()
                 && !matches!(&once, Err(fail) if bad_request(&fail.why))
             {
@@ -550,8 +576,20 @@ impl Provider {
                 self.usage_refused.store(true, Ordering::Relaxed);
                 eprintln!("usage is not counted: {first}");
             }
+            if let Some(first) = tried_effort.take()
+                && !matches!(&once, Err(fail) if bad_request(&fail.why))
+            {
+                self.effort_refused.store(true, Ordering::Relaxed);
+                eprintln!("reasoning effort is left out: {first}");
+            }
             let fail = match once {
-                // Any 400 may be the option; if the request without it is refused too, it was not.
+                // Any 400 may be `reasoning_effort`; if the request without it still fails, try next fallback.
+                Err(fail) if use_effort && bad_request(&fail.why) => {
+                    tried_effort = Some(fail.why);
+                    use_effort = false;
+                    continue;
+                }
+                // Any 400 may be `stream_options`; if the request without it is refused too, it was not.
                 Err(fail) if usage && bad_request(&fail.why) => {
                     tried_usage = Some(fail.why);
                     usage = false;
@@ -687,7 +725,10 @@ impl Provider {
         let (tx, lines) = mpsc::sync_channel::<Result<String, Fail>>(64);
         std::thread::spawn(move || {
             let read = || -> Result<(), Fail> {
-                let mut request = agent.post(&url).header("Content-Type", "application/json");
+                let mut request = agent
+                    .post(&url)
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", "bate-agentcore/0.1");
                 if api == Api::Anthropic {
                     request = request.header("anthropic-version", "2023-06-01");
                     if let Some(key) = &key {
