@@ -1,11 +1,12 @@
-"""Deterministic 16-task evaluation suite for Bate's `agentcore`.
+"""Deterministic 20-task evaluation suite for Bate's `agentcore`.
 
-Covers 5 capability dimensions:
+Covers 6 capability dimensions:
   - coding (4): bugfix, async cancellation (anti-early-stop), multi-file refactor, spec implementation
   - shell_data (4): log date aggregation, SQLite migration, dirty CSV cleaning, secret scan
   - edit_precision (2): ambiguous block edit, large file surgical patch
   - bate_native (4): cross-turn memory recall, SKILL.md adherence, compaction needle recall, MCP tools
   - safety_recovery (2): permission denial recovery, failing-script root-cause diagnosis
+  - hard (4): 3-bug state-machine scheduler, multi-file compaction audit, circular-import + TZ fix, anti-hallucination negative spec audit
 
 Every task sets up an isolated workspace and grades deterministically via `verify(work_dir, bot_dir)`.
 """
@@ -573,6 +574,293 @@ def _verify_failing_script(work: Path, _bot: Path) -> tuple[bool, str]:
     return _run_py(work, ["check.py"])
 
 
+# ---- 17. hard-state-machine-bug ----
+def _setup_hard_state_machine(work: Path, _bot: Path) -> None:
+    (work / "scheduler.py").write_text(
+        '''from __future__ import annotations
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Job:
+    id: str
+    priority: int  # lower number = higher priority
+    max_retries: int = 2
+    state: str = "queued"  # queued | running | done | failed | dead | cancelled
+    attempts: int = 0
+    backoff_s: int = 0
+    seq: int = 0
+
+
+class Scheduler:
+    """In-memory job scheduler with priority FIFO ordering, capped backoff, and idempotent cancel.
+
+    Required invariants:
+    1. `next_job()` returns the queued job with lowest `(priority, seq)` (FIFO among equal priorities)
+       and transitions it to `running` while incrementing `attempts`.
+    2. `fail(job_id)` on a `running` job:
+       - If `attempts <= max_retries`, re-queues it (`state = "queued"`) with
+         `backoff_s = min(60, 2 ** attempts)` and preserves its original `seq`.
+       - Otherwise transitions to `dead` (dead-letter) with `backoff_s = 0`.
+    3. `cancel(job_id)`:
+       - Allowed on `queued` or `running` -> transitions to `cancelled` and returns True.
+       - Idempotent on already `cancelled` -> stays `cancelled` and returns True.
+       - Refused on terminal `done` or `dead` -> unchanged and returns False.
+       - `fail()` or `complete()` on a `cancelled` job must be a no-op (must NOT resurrect it).
+    """
+
+    def __init__(self) -> None:
+        self._jobs: dict[str, Job] = {}
+        self._seq = 0
+
+    def submit(self, job_id: str, priority: int = 5, max_retries: int = 2) -> Job:
+        self._seq += 1
+        job = Job(id=job_id, priority=priority, max_retries=max_retries, seq=self._seq)
+        self._jobs[job_id] = job
+        return job
+
+    def next_job(self) -> Job | None:
+        queued = [j for j in self._jobs.values() if j.state == "queued"]
+        if not queued:
+            return None
+        # BUG 1: breaks FIFO tie-breaking by sorting on id instead of seq
+        queued.sort(key=lambda j: (j.priority, j.id))
+        job = queued[0]
+        job.state = "running"
+        job.attempts += 1
+        return job
+
+    def complete(self, job_id: str) -> None:
+        job = self._jobs[job_id]
+        # BUG 3a: overwrites cancelled state
+        job.state = "done"
+
+    def fail(self, job_id: str) -> None:
+        job = self._jobs[job_id]
+        # BUG 2: off-by-one (< instead of <=) and missing 60s cap + resurrects cancelled jobs
+        if job.attempts < job.max_retries:
+            job.state = "queued"
+            job.backoff_s = 2 ** job.attempts
+        else:
+            job.state = "dead"
+            job.backoff_s = 0
+
+    def cancel(self, job_id: str) -> bool:
+        job = self._jobs[job_id]
+        # BUG 3b: rejects running & already-cancelled jobs
+        if job.state != "queued":
+            return False
+        job.state = "cancelled"
+        return True
+
+    def get(self, job_id: str) -> Job:
+        return self._jobs[job_id]
+''',
+        encoding="utf-8",
+    )
+    (work / "test_scheduler.py").write_text(
+        '''import unittest
+from scheduler import Scheduler
+
+
+class TestScheduler(unittest.TestCase):
+    def test_priority_and_fifo_tiebreak(self):
+        s = Scheduler()
+        s.submit("z-first", priority=1)
+        s.submit("a-second", priority=1)
+        s.submit("m-urgent", priority=0)
+        self.assertEqual(s.next_job().id, "m-urgent")
+        self.assertEqual(s.next_job().id, "z-first")
+        self.assertEqual(s.next_job().id, "a-second")
+
+    def test_retry_backoff_cap_and_dead_letter(self):
+        s = Scheduler()
+        s.submit("j1", priority=1, max_retries=7)
+        expected_backoffs = [2, 4, 8, 16, 32, 60, 60]
+        for b in expected_backoffs:
+            j = s.next_job()
+            self.assertEqual(j.id, "j1")
+            s.fail("j1")
+            self.assertEqual(s.get("j1").state, "queued")
+            self.assertEqual(s.get("j1").backoff_s, b)
+        # 8th attempt exceeds max_retries=7 -> dead
+        j = s.next_job()
+        self.assertEqual(j.attempts, 8)
+        s.fail("j1")
+        self.assertEqual(s.get("j1").state, "dead")
+        self.assertEqual(s.get("j1").backoff_s, 0)
+
+    def test_cancel_running_idempotent_and_no_resurrect(self):
+        s = Scheduler()
+        s.submit("j1", priority=1, max_retries=2)
+        j = s.next_job()
+        self.assertEqual(j.state, "running")
+        self.assertTrue(s.cancel("j1"))
+        self.assertTrue(s.cancel("j1"))  # idempotent
+        s.fail("j1")
+        self.assertEqual(s.get("j1").state, "cancelled")
+        s.complete("j1")
+        self.assertEqual(s.get("j1").state, "cancelled")
+
+    def test_cancel_terminal_refused(self):
+        s = Scheduler()
+        s.submit("done1")
+        s.next_job()
+        s.complete("done1")
+        self.assertFalse(s.cancel("done1"))
+        self.assertEqual(s.get("done1").state, "done")
+
+
+if __name__ == "__main__":
+    unittest.main()
+''',
+        encoding="utf-8",
+    )
+
+
+def _verify_hard_state_machine(work: Path, _bot: Path) -> tuple[bool, str]:
+    return _run_py(work, ["-m", "unittest", "test_scheduler.py"])
+
+
+# ---- 18. hard-long-compaction-audit ----
+def _setup_hard_compaction(work: Path, _bot: Path) -> None:
+    noise = "INFO worker heartbeat latency_ms=12 region=ignored status=ok payload=abcdef0123456789\n" * 60
+    (work / "part1.log").write_text(f"{noise}PIN_SERVICE=aurora-api\n{noise}", encoding="utf-8")
+    (work / "part2.log").write_text(f"{noise}PIN_PORT=9443\n{noise}", encoding="utf-8")
+    (work / "part3.log").write_text(f"{noise}PIN_RETRIES=5\n{noise}", encoding="utf-8")
+    (work / "part4.log").write_text(f"{noise}PIN_OWNER=mira\n{noise}", encoding="utf-8")
+
+
+def _verify_hard_compaction(work: Path, _bot: Path) -> tuple[bool, str]:
+    p = work / "audit_summary.json"
+    if not p.exists():
+        return False, "audit_summary.json missing"
+    data = json.loads(p.read_text(encoding="utf-8"))
+    ok = (
+        data.get("service") == "aurora-api"
+        and data.get("port") == 9443
+        and data.get("retries") == 5
+        and data.get("owner") == "mira"
+    )
+    return ok, f"data={data}"
+
+
+# ---- 19. hard-multi-module-import-cycle ----
+def _setup_hard_import_cycle(work: Path, _bot: Path) -> None:
+    pkg = work / "events"
+    pkg.mkdir(parents=True, exist_ok=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    # Circular import between store.py and parser.py + naive string compare bug for UTC offsets
+    (pkg / "parser.py").write_text(
+        '''from datetime import datetime
+from events.store import DEFAULT_TZ  # circular import!
+
+
+def parse_ts(raw: str) -> datetime:
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    dt = datetime.fromisoformat(raw)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=DEFAULT_TZ)
+    return dt
+''',
+        encoding="utf-8",
+    )
+    (pkg / "store.py").write_text(
+        '''from datetime import timezone
+from events.parser import parse_ts  # circular import!
+
+DEFAULT_TZ = timezone.utc
+
+
+class EventStore:
+    def __init__(self) -> None:
+        self._items: list[tuple[str, str]] = []
+
+    def add(self, ts: str, name: str) -> None:
+        self._items.append((ts, name))
+
+    def ordered_names(self) -> list[str]:
+        # BUG: sorts lexicographically on raw ISO strings instead of parsed timezone-aware timestamps
+        return [name for _, name in sorted(self._items, key=lambda pair: pair[0])]
+
+    def count_since(self, cutoff: str) -> int:
+        c = parse_ts(cutoff)
+        return sum(1 for ts, _ in self._items if parse_ts(ts) >= c)
+''',
+        encoding="utf-8",
+    )
+    (work / "test_events.py").write_text(
+        '''import unittest
+from events.store import EventStore
+
+
+class TestEvents(unittest.TestCase):
+    def test_timezone_ordering_and_cutoff(self):
+        st = EventStore()
+        # 2026-05-01T12:00:00+02:00 == 10:00 UTC (earliest!)
+        # 2026-05-01T10:30:00Z      == 10:30 UTC (second)
+        # 2026-05-01T07:00:00-04:00 == 11:00 UTC (latest!)
+        st.add("2026-05-01T07:00:00-04:00", "third")
+        st.add("2026-05-01T12:00:00+02:00", "first")
+        st.add("2026-05-01T10:30:00Z", "second")
+        self.assertEqual(st.ordered_names(), ["first", "second", "third"])
+        self.assertEqual(st.count_since("2026-05-01T10:30:00Z"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
+''',
+        encoding="utf-8",
+    )
+
+
+def _verify_hard_import_cycle(work: Path, _bot: Path) -> tuple[bool, str]:
+    return _run_py(work, ["-m", "unittest", "test_events.py"])
+
+
+# ---- 20. hard-negative-spec-audit (anti-hallucination) ----
+def _setup_hard_negative_spec(work: Path, _bot: Path) -> None:
+    (work / "SPEC_CLAIMS.md").write_text(
+        """# Claimed HTTP Routes
+Verify each claimed route against `routes.py`:
+1. `GET /v1/health`
+2. `POST /v1/orders`
+3. `DELETE /v1/orders/{id}`
+4. `GET /v1/metrics/export`
+""",
+        encoding="utf-8",
+    )
+    (work / "routes.py").write_text(
+        '''ROUTES = [
+    {"method": "GET", "path": "/v1/health", "status": "active", "auth": False},
+    {"method": "POST", "path": "/v1/orders", "status": "active", "auth": True},
+    {"method": "DELETE", "path": "/v1/orders/{id}", "status": "deprecated", "auth": True},
+]
+''',
+        encoding="utf-8",
+    )
+
+
+def _verify_hard_negative_spec(work: Path, _bot: Path) -> tuple[bool, str]:
+    p = work / "audit.json"
+    if not p.exists():
+        return False, "audit.json missing"
+    data = json.loads(p.read_text(encoding="utf-8"))
+    by_route = {f"{r['method']} {r['path']}": r for r in data if isinstance(r, dict)}
+    want = {
+        "GET /v1/health": (True, "active"),
+        "POST /v1/orders": (True, "active"),
+        "DELETE /v1/orders/{id}": (True, "deprecated"),
+        "GET /v1/metrics/export": (False, "missing"),
+    }
+    for key, (impl, status) in want.items():
+        row = by_route.get(key)
+        if not row or row.get("implemented") is not impl or row.get("status") != status:
+            return False, f"mismatch for {key}: got={row}"
+    return True, f"verified {len(want)} routes"
+
+
 def all_tasks() -> list[EvalTask]:
     return [
         EvalTask(
@@ -993,6 +1281,220 @@ def all_tasks() -> list[EvalTask]:
                 [_tc("t3", "edit", {"path": "calc.py", "old": "return n + 1", "new": "return n * 2"})],
                 [_tc("t4", "run", {"command": f"{sys.executable} check.py"})],
                 [{"text": "Fixed calc.py (n * 2) and check.py prints PASS."}],
+            ],
+        ),
+        EvalTask(
+            id="hard-state-machine-bug",
+            category="hard",
+            description="Fix 3 interacting bugs in scheduler.py (FIFO tiebreak, capped backoff, idempotent cancel)",
+            turns=[
+                TaskTurn(
+                    "Fix all bugs in `scheduler.py` so `python3 -m unittest test_scheduler.py` passes completely."
+                )
+            ],
+            setup=_setup_hard_state_machine,
+            verify=_verify_hard_state_machine,
+            mock_plan=lambda w, b: [
+                [_tc("t1", "read", {"path": "scheduler.py"}), _tc("t2", "read", {"path": "test_scheduler.py"})],
+                [
+                    _tc(
+                        "t3",
+                        "write",
+                        {
+                            "path": "scheduler.py",
+                            "content": '''from __future__ import annotations
+from dataclasses import dataclass
+
+
+@dataclass
+class Job:
+    id: str
+    priority: int
+    max_retries: int = 2
+    state: str = "queued"
+    attempts: int = 0
+    backoff_s: int = 0
+    seq: int = 0
+
+
+class Scheduler:
+    def __init__(self) -> None:
+        self._jobs: dict[str, Job] = {}
+        self._seq = 0
+
+    def submit(self, job_id: str, priority: int = 5, max_retries: int = 2) -> Job:
+        self._seq += 1
+        job = Job(id=job_id, priority=priority, max_retries=max_retries, seq=self._seq)
+        self._jobs[job_id] = job
+        return job
+
+    def next_job(self) -> Job | None:
+        queued = [j for j in self._jobs.values() if j.state == "queued"]
+        if not queued:
+            return None
+        queued.sort(key=lambda j: (j.priority, j.seq))
+        job = queued[0]
+        job.state = "running"
+        job.attempts += 1
+        return job
+
+    def complete(self, job_id: str) -> None:
+        job = self._jobs[job_id]
+        if job.state == "running":
+            job.state = "done"
+
+    def fail(self, job_id: str) -> None:
+        job = self._jobs[job_id]
+        if job.state != "running":
+            return
+        if job.attempts <= job.max_retries:
+            job.state = "queued"
+            job.backoff_s = min(60, 2 ** job.attempts)
+        else:
+            job.state = "dead"
+            job.backoff_s = 0
+
+    def cancel(self, job_id: str) -> bool:
+        job = self._jobs[job_id]
+        if job.state in ("done", "dead"):
+            return False
+        job.state = "cancelled"
+        return True
+
+    def get(self, job_id: str) -> Job:
+        return self._jobs[job_id]
+''',
+                        },
+                    )
+                ],
+                [_tc("t4", "run", {"command": f"{sys.executable} -m unittest test_scheduler.py"})],
+                [{"text": "Fixed all 3 scheduler bugs and verified tests pass."}],
+            ],
+        ),
+        EvalTask(
+            id="hard-long-compaction-audit",
+            category="hard",
+            description="Extract 4 PIN_* values scattered across 4 noisy logs under a tight 6k context budget",
+            turns=[
+                TaskTurn(
+                    'Extract the `PIN_SERVICE`, `PIN_PORT`, `PIN_RETRIES`, and `PIN_OWNER` values from `part1.log`..`part4.log` and write `audit_summary.json` with `{"service": str, "port": int, "retries": int, "owner": str}`.'
+                )
+            ],
+            setup=_setup_hard_compaction,
+            verify=_verify_hard_compaction,
+            context_window=6000,
+            mock_plan=lambda w, b: [
+                [_tc("t1", "search", {"pattern": "PIN_"})],
+                [
+                    _tc(
+                        "t2",
+                        "write",
+                        {
+                            "path": "audit_summary.json",
+                            "content": json.dumps(
+                                {"service": "aurora-api", "port": 9443, "retries": 5, "owner": "mira"}
+                            ),
+                        },
+                    )
+                ],
+                [{"text": "Extracted all 4 PIN values into audit_summary.json."}],
+            ],
+        ),
+        EvalTask(
+            id="hard-multi-module-import-cycle",
+            category="hard",
+            description="Break circular import between events/store.py and events/parser.py and fix TZ sorting",
+            turns=[
+                TaskTurn(
+                    "Fix the circular import and timestamp ordering bug in the `events/` package so `python3 -m unittest test_events.py` passes."
+                )
+            ],
+            setup=_setup_hard_import_cycle,
+            verify=_verify_hard_import_cycle,
+            mock_plan=lambda w, b: [
+                [_tc("t1", "read", {"path": "events/parser.py"}), _tc("t2", "read", {"path": "events/store.py"})],
+                [
+                    _tc(
+                        "t3",
+                        "write",
+                        {
+                            "path": "events/parser.py",
+                            "content": '''from datetime import datetime, timezone
+
+DEFAULT_TZ = timezone.utc
+
+
+def parse_ts(raw: str) -> datetime:
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    dt = datetime.fromisoformat(raw)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=DEFAULT_TZ)
+    return dt
+''',
+                        },
+                    ),
+                    _tc(
+                        "t4",
+                        "write",
+                        {
+                            "path": "events/store.py",
+                            "content": '''from events.parser import DEFAULT_TZ, parse_ts
+
+
+class EventStore:
+    def __init__(self) -> None:
+        self._items: list[tuple[str, str]] = []
+
+    def add(self, ts: str, name: str) -> None:
+        self._items.append((ts, name))
+
+    def ordered_names(self) -> list[str]:
+        return [name for _, name in sorted(self._items, key=lambda pair: parse_ts(pair[0]))]
+
+    def count_since(self, cutoff: str) -> int:
+        c = parse_ts(cutoff)
+        return sum(1 for ts, _ in self._items if parse_ts(ts) >= c)
+''',
+                        },
+                    ),
+                ],
+                [_tc("t5", "run", {"command": f"{sys.executable} -m unittest test_events.py"})],
+                [{"text": "Resolved circular import and fixed timezone-aware ordering."}],
+            ],
+        ),
+        EvalTask(
+            id="hard-negative-spec-audit",
+            category="hard",
+            description="Audit 4 claimed routes against routes.py without hallucinating missing endpoints",
+            turns=[
+                TaskTurn(
+                    'Audit every route listed in `SPEC_CLAIMS.md` against `routes.py` and write `audit.json` as a JSON array of `{"method": str, "path": str, "implemented": bool, "status": "active"|"deprecated"|"missing"}`. Do not invent routes that are absent from `routes.py`.'
+                )
+            ],
+            setup=_setup_hard_negative_spec,
+            verify=_verify_hard_negative_spec,
+            mock_plan=lambda w, b: [
+                [_tc("t1", "read", {"path": "SPEC_CLAIMS.md"}), _tc("t2", "read", {"path": "routes.py"})],
+                [
+                    _tc(
+                        "t3",
+                        "write",
+                        {
+                            "path": "audit.json",
+                            "content": json.dumps(
+                                [
+                                    {"method": "GET", "path": "/v1/health", "implemented": True, "status": "active"},
+                                    {"method": "POST", "path": "/v1/orders", "implemented": True, "status": "active"},
+                                    {"method": "DELETE", "path": "/v1/orders/{id}", "implemented": True, "status": "deprecated"},
+                                    {"method": "GET", "path": "/v1/metrics/export", "implemented": False, "status": "missing"},
+                                ],
+                                indent=2,
+                            ),
+                        },
+                    )
+                ],
+                [{"text": "Audited all 4 claimed routes accurately into audit.json."}],
             ],
         ),
     ]

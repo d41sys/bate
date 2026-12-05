@@ -216,7 +216,7 @@ fn tool_list(
                     "required": ["bot", "text"]}}}));
         }
         list.push(json!({"type": "function", "function": {"name": PLAN,
-            "description": "Show the user the steps of a task that takes three or more, and keep the list current while you work: mark a step `done` as soon as it is, before you start the next. Send the whole list every time.",
+            "description": "Track steps on large multi-phase tasks (5+ distinct steps). Skip for quick or simple tasks. Always call `plan` in the SAME turn alongside your next tool call—never spend a turn calling `plan` alone. Send the full list each time.",
             "parameters": {"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "object",
                 "properties": {
                     "step": {"type": "string", "description": "A few words"},
@@ -1052,7 +1052,7 @@ impl Turn {
             )
         };
         format!(
-            "You are a helpful assistant. Your working folder is {}. Use the tools to read, change and search files and to run commands there. To show the user a file you made there (a web page, a diagram, a picture), link it by its path in that folder, such as [chart](chart.html): the window opens it in a frame with no network.{own}{instructions}{}{}{}{project}",
+            "You are a capable, concise assistant. Your working folder is {}. Use the tools to read, change and search files and to run commands there. Work efficiently: batch independent read/search/edit calls in the same turn, prefer `read`/`search`/`edit` over shell `cat`/`grep`/`sed`, inspect files before editing them, and verify code or file changes (run tests or check output) before giving your final answer. Do not spend a turn calling `plan` alone. To show the user a file you made there (a web page, a diagram, a picture), link it by its path in that folder, such as [chart](chart.html): the window opens it in a frame with no network.{own}{instructions}{}{}{}{project}",
             self.work.display(),
             self.peers_prompt(),
             crate::skills::prompt(&self.dir, named, &self.skill_folders, &self.skills_off),

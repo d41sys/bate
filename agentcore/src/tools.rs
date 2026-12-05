@@ -244,11 +244,18 @@ pub fn run(
                         ));
                     }
                     Err(0) => {
-                        return Err(format!("the text to replace is not in {}", p.display()));
+                        let hint = closest_match_hint(&content, old);
+                        return Err(format!(
+                            "the text to replace is not in {}{hint}",
+                            p.display()
+                        ));
                     }
-                    Err(n) => return Err(repeated(n, &p)),
+                    Err(n) => return Err(repeated(n, &p, &[])),
                 },
-                n => return Err(repeated(n, &p)),
+                n => {
+                    let lines = occurrence_lines(&content, old);
+                    return Err(repeated(n, &p, &lines));
+                }
             };
             fs::write(&p, &changed).map_err(at(&p))?;
             keep(control, &p, before, &changed);
@@ -269,9 +276,20 @@ pub fn run(
         }
         "search" => {
             let mut cmd = Command::new("grep");
-            cmd.args(["-rnEI", "--exclude-dir=.git", "-e", text("pattern")?, "--"])
-                .arg(args.get("path").and_then(Value::as_str).unwrap_or("."))
-                .current_dir(dir);
+            cmd.args([
+                "-rnEI",
+                "--exclude-dir=.git",
+                "--exclude-dir=node_modules",
+                "--exclude-dir=target",
+                "--exclude-dir=.venv",
+                "--exclude-dir=__pycache__",
+                "--exclude-dir=dist",
+                "-e",
+                text("pattern")?,
+                "--",
+            ])
+            .arg(args.get("path").and_then(Value::as_str).unwrap_or("."))
+            .current_dir(dir);
             match capture(cmd, Duration::from_secs(30), control)? {
                 (out, Some(0)) => Ok(matches(&out)),
                 (out, Some(1)) if out.is_empty() => Ok("no matches".into()),
@@ -282,11 +300,81 @@ pub fn run(
     }
 }
 
-fn repeated(n: usize, p: &Path) -> String {
+fn occurrence_lines(content: &str, needle: &str) -> Vec<usize> {
+    content
+        .match_indices(needle)
+        .take(8)
+        .map(|(byte_idx, _)| content[..byte_idx].bytes().filter(|&b| b == b'\n').count() + 1)
+        .collect()
+}
+
+fn repeated(n: usize, p: &Path, lines: &[usize]) -> String {
+    let where_at = if lines.is_empty() {
+        String::new()
+    } else {
+        let joined: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        format!(" (lines {})", joined.join(", "))
+    };
     format!(
-        "the text to replace appears {n} times in {}; include more of the text around it, or set `all`",
+        "the text to replace appears {n} times in {}{where_at}; include more of the text around it, or set `all`",
         p.display()
     )
+}
+
+/// Find the closest-matching line window in `content` to help the model fix a missed `edit` in one round.
+fn closest_match_hint(content: &str, old: &str) -> String {
+    let want: Vec<String> = old
+        .lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if want.is_empty() {
+        return String::new();
+    }
+    let file_lines: Vec<&str> = content.lines().collect();
+    if file_lines.is_empty() {
+        return String::new();
+    }
+    let first_anchor = &want[0];
+    let anchor_tokens: Vec<&str> = first_anchor
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|t| t.len() >= 2)
+        .collect();
+    if anchor_tokens.is_empty() {
+        return String::new();
+    }
+    let mut best_idx = None;
+    let mut best_score = 0usize;
+    for (i, line) in file_lines.iter().enumerate() {
+        let low = line.trim().to_ascii_lowercase();
+        let mut score = 0usize;
+        if low.contains(first_anchor.as_str())
+            || first_anchor.contains(low.as_str()) && !low.is_empty()
+        {
+            score += anchor_tokens.len() * 2;
+        }
+        for tok in &anchor_tokens {
+            if low.contains(tok) {
+                score += 1;
+            }
+        }
+        if score > best_score {
+            best_score = score;
+            best_idx = Some(i);
+        }
+    }
+    let Some(idx) = best_idx.filter(|_| best_score >= 1) else {
+        return String::new();
+    };
+    let start = idx.saturating_sub(1);
+    let end = (idx + want.len().clamp(2, 5)).min(file_lines.len());
+    let mut snippet = format!("\nClosest match around line {}:\n", idx + 1);
+    for (offset, line) in file_lines[start..end].iter().enumerate() {
+        let ln = start + offset + 1;
+        let cut = line.floor_char_boundary(160);
+        snippet.push_str(&format!("{ln:>6}\t{}\n", &line[..cut]));
+    }
+    snippet
 }
 
 /// `old` matched as whole lines, not minding what models get wrong when they copy text: the
@@ -529,7 +617,29 @@ mod tests {
             json!({"path": "f.txt", "old": "two", "new": "x"}),
             &d,
         );
-        assert!(repeated.unwrap_err().contains("2 times"));
+        let rep_err = repeated.unwrap_err();
+        assert!(rep_err.contains("2 times") && rep_err.contains("lines 1, 1"));
+        // Nearest-match hint reports line number and nearby text on miss.
+        fs::write(
+            d.join("hint.py"),
+            "alpha = 1\ndef compute_total(x):\n    return x + 1\n",
+        )
+        .unwrap();
+        let miss_hint = call(
+            "edit",
+            json!({"path": "hint.py", "old": "def compute_total(x, y):\n    return x + y", "new": "pass"}),
+            &d,
+        )
+        .unwrap_err();
+        assert!(miss_hint.contains("not in"));
+        assert!(miss_hint.contains("Closest match around line 2"));
+        assert!(miss_hint.contains("compute_total"));
+        // Search skips generated/vendor directories like node_modules and __pycache__.
+        fs::create_dir_all(d.join("node_modules/pkg")).unwrap();
+        fs::write(d.join("node_modules/pkg/index.js"), "UNIQUE_NEEDLE_777").unwrap();
+        fs::write(d.join("real.py"), "UNIQUE_NEEDLE_777\n").unwrap();
+        let found = call("search", json!({"pattern": "UNIQUE_NEEDLE_777"}), &d).unwrap();
+        assert!(found.contains("real.py") && !found.contains("node_modules"));
         call(
             "edit",
             json!({"path": "f.txt", "old": "one", "new": "1"}),
