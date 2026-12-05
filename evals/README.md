@@ -76,13 +76,16 @@ python3 evals/run.py --cli codex --out /tmp/bate-eval-codex
 python3 evals/run.py --cli pi --out /tmp/bate-eval-pi
 python3 evals/run.py --acp "opencode acp" --out /tmp/bate-eval-opencode
 
-# Run a multi-backend matrix and produce a ranked leaderboard + pairwise McNemar table:
+# Run a multi-backend matrix (including routing CLIs/ACP through the local Tern-style gateway
+# so every harness runs on the exact same model without per-CLI auth drift):
 python3 evals/run.py matrix \
-  --spec bate=url:http://127.0.0.1:4100/v1@claude-sonnet-5 \
-  --spec claude=cli:claude \
+  --spec bate=gateway:omp:anthropic/claude-haiku-4-5 \
+  --spec claude=cli+gw:claude@omp@claude-haiku-4-5 \
+  --spec pi=cli+gw:pi@omp@openai-codex/gpt-5.6-luna \
+  --spec opencode=acp+gw:"opencode acp"@omp@openai-codex/gpt-5.6-luna \
+  --spec omp=acp:"omp acp" \
   --spec codex=cli:codex \
-  --spec opencode=acp:"opencode acp" \
-  --k 3 --out /tmp/bate-eval-matrix
+  --k 1 --out /tmp/bate-eval-matrix
 
 # Or compare any two runs / export into d41sys/evalkit:
 python3 evals/run.py compare /tmp/bate-eval-base /tmp/bate-eval-main

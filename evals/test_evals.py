@@ -321,6 +321,36 @@ class TestGatewayAndTranslators(unittest.TestCase):
                 dump = send_ctl(ctl, {"cmd": "dump", "limit": 5})
                 self.assertEqual(len(dump["traces"]), 1)
                 self.assertTrue(trace.exists())
+
+                # 3. Anthropic `/v1/messages?beta=true` SSE + `/v1/messages/count_tokens`
+                ant_req = urllib.request.Request(
+                    f"{gw.base_url}/messages?beta=true",
+                    data=json.dumps(
+                        {
+                            "model": "claude-haiku-4-5",
+                            "stream": True,
+                            "max_tokens": 64,
+                            "messages": [{"role": "user", "content": "hi"}],
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(ant_req, timeout=5) as resp:
+                    ant_sse = resp.read().decode("utf-8")
+                self.assertIn("event: message_start", ant_sse)
+                self.assertIn("mock-anthropic(claude-routed)", ant_sse)
+                self.assertIn("event: message_stop", ant_sse)
+
+                cnt_req = urllib.request.Request(
+                    f"{gw.base_url}/messages/count_tokens",
+                    data=json.dumps({"model": "claude-haiku-4-5", "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(cnt_req, timeout=5) as resp:
+                    cnt = json.loads(resp.read().decode("utf-8"))
+                self.assertGreater(cnt["input_tokens"], 0)
             finally:
                 gw.stop()
 

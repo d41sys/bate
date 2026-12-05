@@ -220,6 +220,84 @@ def openai_to_gemini(req: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
+def _normalize_omp_model(model: str) -> str:
+    if "/" in model or model.startswith("@"):
+        return model
+    if model.startswith("claude-"):
+        return f"anthropic/{model}"
+    return model
+
+
+def _anthropic_sse_from_message(msg: dict[str, Any]) -> bytes:
+    """Convert an Anthropic Messages JSON object into Anthropic Messages SSE frames."""
+    usage = msg.get("usage") or {}
+    in_tok = int(usage.get("input_tokens", 0))
+    out_tok = int(usage.get("output_tokens", 0))
+    cache_read = int(usage.get("cache_read_input_tokens", 0))
+    cache_create = int(usage.get("cache_creation_input_tokens", 0))
+    start_msg = {
+        "id": msg.get("id", "msg_gw_1"),
+        "type": "message",
+        "role": "assistant",
+        "content": [],
+        "model": msg.get("model", "claude"),
+        "stop_reason": None,
+        "stop_sequence": None,
+        "usage": {
+            "input_tokens": in_tok,
+            "cache_creation_input_tokens": cache_create,
+            "cache_read_input_tokens": cache_read,
+            "output_tokens": 1,
+        },
+    }
+    frames: list[str] = [
+        f"event: message_start\ndata: {json.dumps({'type': 'message_start', 'message': start_msg})}\n\n"
+    ]
+    for idx, blk in enumerate(msg.get("content") or []):
+        btype = blk.get("type", "text")
+        if btype == "text":
+            frames.append(
+                f"event: content_block_start\ndata: {json.dumps({'type': 'content_block_start', 'index': idx, 'content_block': {'type': 'text', 'text': ''}})}\n\n"
+            )
+            txt = blk.get("text", "")
+            if txt:
+                frames.append(
+                    f"event: content_block_delta\ndata: {json.dumps({'type': 'content_block_delta', 'index': idx, 'delta': {'type': 'text_delta', 'text': txt}})}\n\n"
+                )
+            frames.append(
+                f"event: content_block_stop\ndata: {json.dumps({'type': 'content_block_stop', 'index': idx})}\n\n"
+            )
+        elif btype == "thinking":
+            frames.append(
+                f"event: content_block_start\ndata: {json.dumps({'type': 'content_block_start', 'index': idx, 'content_block': {'type': 'thinking', 'thinking': ''}})}\n\n"
+            )
+            th = blk.get("thinking", "")
+            if th:
+                frames.append(
+                    f"event: content_block_delta\ndata: {json.dumps({'type': 'content_block_delta', 'index': idx, 'delta': {'type': 'thinking_delta', 'thinking': th}})}\n\n"
+                )
+            frames.append(
+                f"event: content_block_stop\ndata: {json.dumps({'type': 'content_block_stop', 'index': idx})}\n\n"
+            )
+        elif btype == "tool_use":
+            cb = {"type": "tool_use", "id": blk.get("id", f"toolu_{idx}"), "name": blk.get("name", ""), "input": {}}
+            frames.append(
+                f"event: content_block_start\ndata: {json.dumps({'type': 'content_block_start', 'index': idx, 'content_block': cb})}\n\n"
+            )
+            partial = json.dumps(blk.get("input") or {})
+            frames.append(
+                f"event: content_block_delta\ndata: {json.dumps({'type': 'content_block_delta', 'index': idx, 'delta': {'type': 'input_json_delta', 'partial_json': partial}})}\n\n"
+            )
+            frames.append(
+                f"event: content_block_stop\ndata: {json.dumps({'type': 'content_block_stop', 'index': idx})}\n\n"
+            )
+    frames.append(
+        f"event: message_delta\ndata: {json.dumps({'type': 'message_delta', 'delta': {'stop_reason': msg.get('stop_reason', 'end_turn'), 'stop_sequence': None}, 'usage': {'output_tokens': out_tok}})}\n\n"
+    )
+    frames.append(f"event: message_stop\ndata: {json.dumps({'type': 'message_stop'})}\n\n")
+    return "".join(frames).encode("utf-8")
+
+
 def _openai_sse_from_result(
     model: str,
     text: str,
@@ -585,7 +663,8 @@ class GatewayServer:
             return 200, "application/json", json.dumps(payload).encode("utf-8"), tin, tout
 
         if target.backend == "omp":
-            status, payload = self._call_omp_stdio("/v1/chat/completions", forwarded)
+            omp_model = _normalize_omp_model(model)
+            status, payload = self._call_omp_stdio("/v1/chat/completions", {**forwarded, "model": omp_model})
             if status >= 400:
                 return status, "application/json", json.dumps(payload).encode("utf-8"), 0, 0
             u = payload.get("usage") or {}
@@ -640,6 +719,65 @@ class GatewayServer:
 
         return 400, "application/json", json.dumps({"error": {"message": f"unknown backend {target.backend}"}}).encode(), 0, 0
 
+    def _dispatch_anthropic_messages(
+        self, req_body: dict[str, Any], target: RouteTarget
+    ) -> tuple[int, str, bytes, int, int]:
+        """Handle Anthropic `/v1/messages` requests (for Claude CLI & native `agentcore --api anthropic`)."""
+        model = target.model_override or str(req_body.get("model", "anthropic/claude-haiku-4-5"))
+        stream = bool(req_body.get("stream", False))
+
+        if target.backend == "mock":
+            msg = {
+                "id": "msg_mock_1",
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [{"type": "text", "text": f"mock-anthropic({model})"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 40, "output_tokens": 12},
+            }
+            if stream:
+                return 200, "text/event-stream", _anthropic_sse_from_message(msg), 40, 12
+            return 200, "application/json", json.dumps(msg).encode("utf-8"), 40, 12
+
+        if target.backend == "omp":
+            omp_model = _normalize_omp_model(model)
+            # Strip client-only fields that some Anthropic proxies reject when forwarding non-stream.
+            forwarded = {**req_body, "model": omp_model, "stream": False}
+            status, payload = self._call_omp_stdio("/v1/messages", forwarded)
+            if status >= 400:
+                return status, "application/json", json.dumps(payload).encode("utf-8"), 0, 0
+            u = payload.get("usage") or {}
+            tin = (
+                int(u.get("input_tokens", 0))
+                + int(u.get("cache_read_input_tokens", 0))
+                + int(u.get("cache_creation_input_tokens", 0))
+            )
+            tout = int(u.get("output_tokens", 0))
+            if stream:
+                return 200, "text/event-stream", _anthropic_sse_from_message(payload), tin, tout
+            return 200, "application/json", json.dumps(payload).encode("utf-8"), tin, tout
+
+        if target.backend == "anthropic":
+            base = target.upstream.rstrip("/")
+            url = base if base.endswith("/messages") else (f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages")
+            headers = {"Content-Type": "application/json", "anthropic-version": "2023-06-01"}
+            if target.api_key:
+                headers["x-api-key"] = target.api_key
+            http_req = urllib.request.Request(
+                url, data=json.dumps({**req_body, "model": model}).encode("utf-8"), headers=headers, method="POST"
+            )
+            try:
+                with urllib.request.urlopen(http_req, timeout=180) as resp:
+                    raw = resp.read()
+                    ct = resp.headers.get("Content-Type", "application/json")
+                    tin, tout = _extract_usage_from_openai_bytes(raw)
+                    return resp.status, ct, raw, tin, tout
+            except urllib.error.HTTPError as e:
+                return e.code, "application/json", e.read(), 0, 0
+
+        return 400, "application/json", json.dumps({"error": {"message": f"/v1/messages unsupported on backend {target.backend}"}}).encode(), 0, 0
+
     def start(self) -> None:
         gw = self
 
@@ -679,11 +817,18 @@ class GatewayServer:
                 except Exception as e:
                     self._send(400, "application/json", json.dumps({"error": {"message": str(e)}}).encode("utf-8"))
                     return
+                clean_path = self.path.split("?", 1)[0].rstrip("/")
+                if clean_path.endswith("/messages/count_tokens"):
+                    est = max(1, len(raw) // 4)
+                    self._send(200, "application/json", json.dumps({"input_tokens": est}).encode("utf-8"))
+                    return
                 model = str(body.get("model", "default"))
                 target = gw.resolve_route(model)
                 t0 = time.monotonic()
 
-                if self.path.rstrip("/").endswith("/responses") and target.backend == "openai":
+                if clean_path.endswith("/messages"):
+                    code, ct, out_raw, tin, tout = gw._dispatch_anthropic_messages(body, target)
+                elif clean_path.endswith("/responses") and target.backend == "openai":
                     url = f"{target.upstream.rstrip('/')}/responses"
                     headers = {"Content-Type": "application/json"}
                     if target.api_key:
