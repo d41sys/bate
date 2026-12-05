@@ -3,17 +3,19 @@
 use proto::permissions::Kind;
 use serde_json::{Map, Value, json};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// Most output a `run` or `search` returns; the rest is drained and dropped.
 pub const OUTPUT_CAP: usize = 64 << 10;
+/// Most bytes written to a spill file when `run` output exceeds `OUTPUT_CAP`.
+const SPILL_CAP: usize = 16 << 20;
 /// Most text one `read` returns.
 const READ_CAP: usize = 256 << 10;
 const READ_LINES: usize = 2000;
@@ -81,7 +83,7 @@ pub fn definitions() -> Value {
     json!([
         tool(
             "read",
-            "Read a text file. Lines come numbered.",
+            "Read a text file (lines come numbered) or list a folder's entries.",
             json!({"path": path,
             "offset": {"type": "integer", "description": "First line, from 1"},
             "limit": {"type": "integer", "description": "Most lines to return (default 2000)"}}),
@@ -95,10 +97,15 @@ pub fn definitions() -> Value {
         ),
         tool(
             "edit",
-            "Replace a piece of text in a file. `old` must appear exactly once, unless `all` is true.",
-            json!({"path": path, "old": {"type": "string"}, "new": {"type": "string"},
-            "all": {"type": "boolean", "description": "Replace every time `old` appears (default false)"}}),
-            &["path", "old", "new"]
+            "Replace text in a file. Pass `old` + `new` for one change, or `edits` (an array of `{old, new, all?}`) for multiple atomic changes in one call. Each `old` must appear once unless `all` is true.",
+            json!({"path": path,
+            "old": {"type": "string"},
+            "new": {"type": "string"},
+            "all": {"type": "boolean", "description": "Replace every time `old` appears (default false)"},
+            "edits": {"type": "array", "description": "Optional list of atomic replacements applied in order", "items": {"type": "object",
+                "properties": {"old": {"type": "string"}, "new": {"type": "string"}, "all": {"type": "boolean"}},
+                "required": ["old", "new"]}}}),
+            &["path"]
         ),
         tool(
             "run",
@@ -108,8 +115,10 @@ pub fn definitions() -> Value {
         ),
         tool(
             "search",
-            "Search file contents with an extended regular expression (grep -E).",
-            json!({"pattern": {"type": "string"}, "path": {"type": "string", "description": "Folder or file (default: the working folder)"}}),
+            "Search file contents with an extended regular expression (grep -E). Skips .git, node_modules, target, .venv, __pycache__, dist.",
+            json!({"pattern": {"type": "string"},
+            "path": {"type": "string", "description": "Folder or file (default: the working folder)"},
+            "filesOnly": {"type": "boolean", "description": "Return matching file paths only (default false)"}}),
             &["pattern"]
         ),
     ])
@@ -219,47 +228,62 @@ pub fn run(
         }
         "edit" => {
             let p = path("path")?;
-            let (old, new) = (text("old")?, text("new")?);
-            if old.is_empty() {
-                return Err("`old` is empty".into());
-            }
+            let specs: Vec<(&str, &str, bool)> =
+                if let Some(list) = args.get("edits").and_then(Value::as_array) {
+                    if list.is_empty() {
+                        return Err("`edits` must contain at least one edit".into());
+                    }
+                    let mut out = Vec::with_capacity(list.len());
+                    for (idx, item) in list.iter().enumerate() {
+                        let Some(obj) = item.as_object() else {
+                            return Err(format!("`edits[{idx}]` must be an object"));
+                        };
+                        let old = obj
+                            .get("old")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| format!("`edits[{idx}].old` must be a string"))?;
+                        let new = obj
+                            .get("new")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| format!("`edits[{idx}].new` must be a string"))?;
+                        let all = obj.get("all").and_then(Value::as_bool) == Some(true);
+                        out.push((old, new, all));
+                    }
+                    out
+                } else {
+                    let (old, new) = (text("old")?, text("new")?);
+                    let all = args.get("all").and_then(Value::as_bool) == Some(true);
+                    vec![(old, new, all)]
+                };
             let before = earlier(&p);
-            let content = fs::read_to_string(&p).map_err(at(&p))?;
-            // `read` shows lines without `\r`: in a file with CRLF line ends, `new`'s lines get it back.
-            let new = &match content.contains("\r\n") {
-                true => new.replace("\r\n", "\n").replace('\n', "\r\n"),
-                false => new.to_owned(),
-            };
-            let changed = match content.matches(old).count() {
-                1 => content.replacen(old, new, 1),
-                n if n > 1 && args.get("all").and_then(Value::as_bool) == Some(true) => {
-                    content.replace(old, new)
+            let mut content = fs::read_to_string(&p).map_err(at(&p))?;
+            let crlf = content.contains("\r\n");
+            let count = specs.len();
+            for (idx, (old, new, all)) in specs.into_iter().enumerate() {
+                if old.is_empty() {
+                    return Err("`old` is empty".into());
                 }
-                0 => match loose(&content, old, new) {
-                    Ok(changed) => changed,
-                    Err(0) if new.len() >= 20 && content.contains(new) => {
-                        return Err(format!(
-                            "the text to replace is not in {}, but the new text is: the edit may already be done",
-                            p.display()
-                        ));
-                    }
-                    Err(0) => {
-                        let hint = closest_match_hint(&content, old);
-                        return Err(format!(
-                            "the text to replace is not in {}{hint}",
-                            p.display()
-                        ));
-                    }
-                    Err(n) => return Err(repeated(n, &p, &[])),
-                },
-                n => {
-                    let lines = occurrence_lines(&content, old);
-                    return Err(repeated(n, &p, &lines));
-                }
-            };
-            fs::write(&p, &changed).map_err(at(&p))?;
-            keep(control, &p, before, &changed);
-            Ok(format!("edited {}", p.display()))
+                let prefix = if count > 1 {
+                    format!("edit #{}: ", idx + 1)
+                } else {
+                    String::new()
+                };
+                // `read` shows lines without `\r`: in a file with CRLF line ends, `new`'s lines get it back.
+                let new_norm = if crlf {
+                    new.replace("\r\n", "\n").replace('\n', "\r\n")
+                } else {
+                    new.to_owned()
+                };
+                content = apply_one_edit(&content, old, &new_norm, all, &p)
+                    .map_err(|e| format!("{prefix}{e}"))?;
+            }
+            fs::write(&p, &content).map_err(at(&p))?;
+            keep(control, &p, before, &content);
+            if count > 1 {
+                Ok(format!("edited {} ({count} edits)", p.display()))
+            } else {
+                Ok(format!("edited {}", p.display()))
+            }
         }
         "run" => {
             let secs = number("timeoutSecs").unwrap_or(120).clamp(1, 600);
@@ -268,16 +292,18 @@ pub fn run(
                 .arg(text("command")?)
                 .current_dir(dir)
                 .env_remove(crate::model::KEY);
-            match capture(cmd, Duration::from_secs(secs), control)? {
+            match capture(cmd, Duration::from_secs(secs), control, true)? {
                 (out, Some(0)) => Ok(out),
                 (out, Some(code)) => Err(format!("{out}\nexit code {code}")),
                 (out, None) => Err(format!("{out}\nkilled by a signal")),
             }
         }
         "search" => {
+            let files_only = args.get("filesOnly").and_then(Value::as_bool) == Some(true);
+            let flags = if files_only { "-rlEI" } else { "-rnEI" };
             let mut cmd = Command::new("grep");
             cmd.args([
-                "-rnEI",
+                flags,
                 "--exclude-dir=.git",
                 "--exclude-dir=node_modules",
                 "--exclude-dir=target",
@@ -290,13 +316,45 @@ pub fn run(
             ])
             .arg(args.get("path").and_then(Value::as_str).unwrap_or("."))
             .current_dir(dir);
-            match capture(cmd, Duration::from_secs(30), control)? {
+            match capture(cmd, Duration::from_secs(30), control, false)? {
                 (out, Some(0)) => Ok(matches(&out)),
                 (out, Some(1)) if out.is_empty() => Ok("no matches".into()),
                 (out, _) => Err(matches(&out)),
             }
         }
         _ => Err(format!("there is no tool `{tool}`")),
+    }
+}
+
+fn apply_one_edit(
+    content: &str,
+    old: &str,
+    new: &str,
+    all: bool,
+    p: &Path,
+) -> Result<String, String> {
+    match content.matches(old).count() {
+        1 => Ok(content.replacen(old, new, 1)),
+        n if n > 1 && all => Ok(content.replace(old, new)),
+        0 => match loose(content, old, new) {
+            Ok(changed) => Ok(changed),
+            Err(0) if new.len() >= 20 && content.contains(new) => Err(format!(
+                "the text to replace is not in {}, but the new text is: the edit may already be done",
+                p.display()
+            )),
+            Err(0) => {
+                let hint = closest_match_hint(content, old);
+                Err(format!(
+                    "the text to replace is not in {}{hint}",
+                    p.display()
+                ))
+            }
+            Err(n) => Err(repeated(n, p, &[])),
+        },
+        n => {
+            let lines = occurrence_lines(content, old);
+            Err(repeated(n, p, &lines))
+        }
     }
 }
 
@@ -502,12 +560,15 @@ fn next_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<bool> {
 }
 
 /// Runs `cmd` in its own process group with stdout and stderr merged. Output over `OUTPUT_CAP`
-/// keeps its first `HEAD` and last `TAIL` bytes and says how many were left out.
+/// keeps its first `HEAD` and last `TAIL` bytes and says how many were left out. When `spill` is
+/// true, the full output (up to `SPILL_CAP`) is saved to a temp file so the model can inspect the
+/// omitted middle via `read`/`search`.
 /// Returns the output and the exit code (`None`: killed by a signal).
 fn capture(
     mut cmd: Command,
     timeout: Duration,
     control: &Control,
+    spill: bool,
 ) -> Result<(String, Option<i32>), String> {
     let failed = |e: io::Error| format!("cannot run the command: {e}");
     let (mut reader, writer) = io::pipe().map_err(failed)?;
@@ -522,23 +583,61 @@ fn capture(
     if control.aborted() {
         kill_group(group);
     }
+    struct Sink {
+        head: Vec<u8>,
+        tail: Vec<u8>,
+        left: usize,
+        spill_path: Option<PathBuf>,
+        spill_file: Option<fs::File>,
+        spilled: usize,
+    }
     // Output collects in `captured`; `done` fires at end of file. A process that escaped the group
     // (its own session, a daemon) can hold the pipe open forever, so the turn never waits on the thread.
-    let captured = Arc::new(Mutex::new((Vec::new(), Vec::<u8>::new(), 0usize)));
+    let captured = Arc::new(Mutex::new(Sink {
+        head: Vec::new(),
+        tail: Vec::new(),
+        left: 0,
+        spill_path: None,
+        spill_file: None,
+        spilled: 0,
+    }));
     let (done, finished) = mpsc::channel();
     let sink = captured.clone();
     std::thread::spawn(move || {
+        static SPILL_SEQ: AtomicU64 = AtomicU64::new(1);
         let mut chunk = [0u8; 8192];
         while let Ok(n @ 1..) = reader.read(&mut chunk) {
-            let (head, tail, left) = &mut *lock(&sink);
+            let s = &mut *lock(&sink);
             // The start fills first; after that the newest bytes replace the oldest, where a
             // test run says what broke.
-            let to_head = n.min(HEAD - head.len());
-            head.extend_from_slice(&chunk[..to_head]);
-            tail.extend_from_slice(&chunk[to_head..n]);
-            if let Some(extra) = tail.len().checked_sub(TAIL) {
-                tail.drain(..extra);
-                *left += extra;
+            let to_head = n.min(HEAD - s.head.len());
+            s.head.extend_from_slice(&chunk[..to_head]);
+            let rest = &chunk[to_head..n];
+            s.tail.extend_from_slice(rest);
+            if let Some(extra) = s.tail.len().checked_sub(TAIL) {
+                if spill && s.spill_file.is_none() {
+                    let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
+                    let p = std::env::temp_dir()
+                        .join(format!("bate-run-{}-{seq}.log", std::process::id()));
+                    if let Ok(mut f) = fs::File::create(&p) {
+                        let _ = f.write_all(&s.head);
+                        let tail_before = s.tail.len() - rest.len();
+                        let _ = f.write_all(&s.tail[..tail_before]);
+                        s.spilled = s.head.len() + tail_before;
+                        s.spill_path = Some(p);
+                        s.spill_file = Some(f);
+                    }
+                }
+                s.tail.drain(..extra);
+                s.left += extra;
+            }
+            if let Some(f) = &mut s.spill_file
+                && s.spilled < SPILL_CAP
+            {
+                let room = (SPILL_CAP - s.spilled).min(rest.len());
+                if f.write_all(&rest[..room]).is_ok() {
+                    s.spilled += room;
+                }
             }
         }
         let _ = done.send(());
@@ -561,7 +660,16 @@ fn capture(
     kill_group(group);
     *lock(&control.group) = None;
     let _ = finished.recv_timeout(Duration::from_secs(1));
-    let (mut head, tail, left) = std::mem::take(&mut *lock(&captured));
+    let (mut head, tail, left, spill_path) = {
+        let mut s = lock(&captured);
+        s.spill_file = None;
+        (
+            std::mem::take(&mut s.head),
+            std::mem::take(&mut s.tail),
+            s.left,
+            s.spill_path.take(),
+        )
+    };
     let status = status.map_err(failed)?;
     if control.aborted() {
         return Err("Aborted by the user".into());
@@ -576,8 +684,15 @@ fn capture(
         head.extend(tail);
         return Ok((String::from_utf8_lossy(&head).into_owned(), status.code()));
     }
+    let saved_note = match spill_path {
+        Some(p) => format!(
+            "; full output saved to {} — use read/search to inspect",
+            p.display()
+        ),
+        None => String::new(),
+    };
     let out = format!(
-        "{}\n[{left} bytes left out]\n{}",
+        "{}\n[{left} bytes left out{saved_note}]\n{}",
         String::from_utf8_lossy(&head),
         String::from_utf8_lossy(&tail)
     );
@@ -640,6 +755,48 @@ mod tests {
         fs::write(d.join("real.py"), "UNIQUE_NEEDLE_777\n").unwrap();
         let found = call("search", json!({"pattern": "UNIQUE_NEEDLE_777"}), &d).unwrap();
         assert!(found.contains("real.py") && !found.contains("node_modules"));
+        let files_only = call(
+            "search",
+            json!({"pattern": "UNIQUE_NEEDLE_777", "filesOnly": true}),
+            &d,
+        )
+        .unwrap();
+        assert!(files_only.contains("real.py") && !files_only.contains(":1:"));
+        // Multi-edit `edits[]` is atomic: failure leaves file untouched; success applies all edits.
+        fs::write(d.join("multi.py"), "a = 1\nb = 2\nc = 3\n").unwrap();
+        let failed_batch = call(
+            "edit",
+            json!({
+                "path": "multi.py",
+                "edits": [
+                    {"old": "a = 1", "new": "a = 10"},
+                    {"old": "missing = 99", "new": "x = 0"}
+                ]
+            }),
+            &d,
+        );
+        assert!(failed_batch.unwrap_err().contains("edit #2:"));
+        assert_eq!(
+            fs::read_to_string(d.join("multi.py")).unwrap(),
+            "a = 1\nb = 2\nc = 3\n"
+        );
+        let ok_batch = call(
+            "edit",
+            json!({
+                "path": "multi.py",
+                "edits": [
+                    {"old": "a = 1", "new": "a = 10"},
+                    {"old": "c = 3", "new": "c = 30"}
+                ]
+            }),
+            &d,
+        )
+        .unwrap();
+        assert!(ok_batch.contains("2 edits"));
+        assert_eq!(
+            fs::read_to_string(d.join("multi.py")).unwrap(),
+            "a = 10\nb = 2\nc = 30\n"
+        );
         call(
             "edit",
             json!({"path": "f.txt", "old": "one", "new": "1"}),
@@ -806,10 +963,23 @@ mod tests {
         // 100 000 numbered lines are far over the cap; the last lines are where a test run says what broke.
         let out = call("run", json!({"command": "seq 1 100000"}), &d).unwrap();
         let all: usize = (1..=100_000usize).map(|n| n.to_string().len() + 1).sum();
-        let note = format!("\n[{} bytes left out]\n", all - HEAD - TAIL);
+        let prefix = format!(
+            "\n[{} bytes left out; full output saved to ",
+            all - HEAD - TAIL
+        );
         assert!(out.starts_with("1\n2\n") && out.ends_with("99999\n100000\n"));
-        assert_eq!(out.len(), HEAD + note.len() + TAIL);
-        assert!(out.contains(&note), "{note}");
+        assert!(out.contains(&prefix), "{prefix}");
+        let spill_path = out
+            .split("full output saved to ")
+            .nth(1)
+            .unwrap()
+            .split(" — ")
+            .next()
+            .unwrap();
+        let spilled = fs::read_to_string(spill_path).unwrap();
+        assert_eq!(spilled.len(), all);
+        assert!(spilled.contains("\n50000\n"));
+        let _ = fs::remove_file(spill_path);
         // Under the cap nothing is left out.
         let small = call("run", json!({"command": "seq 1 12000"}), &d).unwrap();
         assert!(!small.contains("left out") && small.ends_with("12000\n"));
