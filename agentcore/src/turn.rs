@@ -283,12 +283,28 @@ fn apple_tool(app: &proto::apple::App) -> Value {
 
 /// The message that records what the model said and which tools it called.
 fn assistant(text: &str, calls: &[crate::model::Call]) -> Value {
+    assistant_with_reasoning(text, calls, &[], &[])
+}
+
+/// The assistant message plus any opaque reasoning/thinking blocks needed for multi-round replay.
+fn assistant_with_reasoning(
+    text: &str,
+    calls: &[crate::model::Call],
+    reasoning_items: &[Value],
+    thinking_blocks: &[Value],
+) -> Value {
     let mut message = json!({"role": "assistant", "content": text});
     if !calls.is_empty() {
         message["tool_calls"] = calls
             .iter()
             .map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}))
             .collect();
+    }
+    if !reasoning_items.is_empty() {
+        message["reasoning_items"] = Value::Array(reasoning_items.to_vec());
+    }
+    if !thinking_blocks.is_empty() {
+        message["thinking_blocks"] = Value::Array(thinking_blocks.to_vec());
     }
     message
 }
@@ -672,9 +688,10 @@ impl Turn {
             let Reply {
                 text,
                 mut calls,
+                reasoning_items,
+                thinking_blocks,
                 aborted,
                 usage,
-                ..
             } = reply;
             for call in calls.iter_mut().filter(|c| c.id.is_empty()) {
                 // Some local servers send no id; each call in the conversation still needs its own,
@@ -698,7 +715,14 @@ impl Turn {
             }
             empties = 0;
             if !text.is_empty() || !calls.is_empty() {
-                session.push(assistant(&text, &calls)).map_err(saved)?;
+                session
+                    .push(assistant_with_reasoning(
+                        &text,
+                        &calls,
+                        &reasoning_items,
+                        &thinking_blocks,
+                    ))
+                    .map_err(saved)?;
             }
             if aborted {
                 return Ok(TurnEnd::Aborted);
@@ -886,6 +910,7 @@ impl Turn {
             Ok(out) => (out, false),
             Err(out) => (out, true),
         };
+        let image = lock(&self.control.image).take();
         // The copy goes before the result, which names it.
         let undo = lock(&self.control.kept).take().and_then(|k| {
             let id = crate::session::new_id().ok()?;
@@ -903,7 +928,11 @@ impl Turn {
             is_error,
             undo,
         });
-        json!({"role": "tool", "tool_call_id": call.id, "content": output})
+        let mut msg = json!({"role": "tool", "tool_call_id": call.id, "content": output});
+        if let Some(img) = image {
+            msg["images"] = json!([{"mime": img.mime, "data": img.data}]);
+        }
+        msg
     }
 
     /// A sub-agent at `depth`: the same model, tools and folder, and a conversation of its own
@@ -936,6 +965,8 @@ impl Turn {
             let Reply {
                 text,
                 mut calls,
+                reasoning_items,
+                thinking_blocks,
                 aborted,
                 ..
             } = self.stream(&url, key.as_deref(), api, &ask, |_| {})?;
@@ -953,7 +984,12 @@ impl Turn {
                 };
             }
             rounds += 1;
-            messages.push(assistant(&text, &calls));
+            messages.push(assistant_with_reasoning(
+                &text,
+                &calls,
+                &reasoning_items,
+                &thinking_blocks,
+            ));
             for call in &calls {
                 let result = self.run_call(mcp, call, depth, &format!("agent{n}/"));
                 messages.push(repeats.note(call, fit(result, self.window(holds))));

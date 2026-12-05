@@ -199,15 +199,38 @@ fn anthropic_messages<'a>(messages: impl Iterator<Item = &'a Value>) -> Vec<Valu
         let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
         match m["role"].as_str().unwrap_or("") {
             "tool" => {
+                let content = if let Some(imgs) = m["images"].as_array().filter(|a| !a.is_empty()) {
+                    let mut parts = vec![json!({"type": "text", "text": text(&m["content"])})];
+                    for img in imgs {
+                        if let (Some(mime), Some(data)) =
+                            (img["mime"].as_str(), img["data"].as_str())
+                        {
+                            parts.push(json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": mime,
+                                    "data": data,
+                                },
+                            }));
+                        }
+                    }
+                    Value::Array(parts)
+                } else {
+                    Value::String(text(&m["content"]))
+                };
                 let block = json!({
                     "type": "tool_result",
                     "tool_use_id": m["tool_call_id"].as_str().unwrap_or(""),
-                    "content": text(&m["content"]),
+                    "content": content,
                 });
                 push_blocks(&mut out, "user", vec![block]);
             }
             "assistant" => {
                 let mut blocks = Vec::new();
+                for tb in m["thinking_blocks"].as_array().into_iter().flatten() {
+                    blocks.push(tb.clone());
+                }
                 if let Some(t) = m["content"].as_str().filter(|t| !t.is_empty()) {
                     blocks.push(json!({"type": "text", "text": t}));
                 }
@@ -247,11 +270,23 @@ fn anthropic_body(ask: &Ask) -> Value {
         _ => None,
     };
     let max_tokens = budget.map_or(8192, |b| b + 8192);
+    let mut messages = anthropic_messages(ask.messages.iter().chain(ask.last));
+    // 3rd prompt cache breakpoint on the conversation tail (system + tools + latest message).
+    // Anthropic forbids `cache_control` on thinking blocks, so mark the last non-thinking block.
+    if let Some(last_msg) = messages.last_mut()
+        && let Some(blocks) = last_msg["content"].as_array_mut()
+        && let Some(block) = blocks
+            .iter_mut()
+            .rev()
+            .find(|b| !matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")))
+    {
+        block["cache_control"] = json!({"type": "ephemeral"});
+    }
     let mut body = json!({
         "model": ask.model,
         "max_tokens": max_tokens,
         "stream": true,
-        "messages": anthropic_messages(ask.messages.iter().chain(ask.last)),
+        "messages": messages,
     });
     if !ask.system.is_empty() {
         body["system"] = json!([{
@@ -291,21 +326,89 @@ fn anthropic_body(ask: &Ask) -> Value {
     body
 }
 
-/// The chat-shaped conversation as Responses input items.
-// shortcut: the model's reasoning items and its hosted searches are not kept between calls of
-// a turn (`store` is false, so the server has none either; the reply's text has what the
-// search found); send them back when tool-heavy turns reason anew.
+/// Build Chat Completions `messages`, stripping internal metadata fields (`reasoning_items`,
+/// `thinking_blocks`, `images`) and attaching tool-result images as a follow-up user vision turn.
+fn chat_messages<'a>(system: &Value, messages: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+    let mut out = vec![system.clone()];
+    let mut pending_images: Vec<Value> = Vec::new();
+    let flush_images = |out: &mut Vec<Value>, pending: &mut Vec<Value>| {
+        if pending.is_empty() {
+            return;
+        }
+        let mut parts = vec![json!({
+            "type": "text",
+            "text": "Attached image(s) from the preceding tool result:",
+        })];
+        parts.append(pending);
+        out.push(json!({"role": "user", "content": parts}));
+    };
+    for m in messages {
+        let is_tool = m["role"].as_str() == Some("tool");
+        if !is_tool {
+            flush_images(&mut out, &mut pending_images);
+        }
+        if is_tool && let Some(imgs) = m["images"].as_array() {
+            for img in imgs {
+                if let (Some(mime), Some(data)) = (img["mime"].as_str(), img["data"].as_str()) {
+                    pending_images.push(json!({
+                        "type": "image_url",
+                        "image_url": {"url": format!("data:{mime};base64,{data}")},
+                    }));
+                }
+            }
+        }
+        let has_internal = m.get("reasoning_items").is_some()
+            || m.get("thinking_blocks").is_some()
+            || m.get("images").is_some();
+        if has_internal && let Some(obj) = m.as_object() {
+            let mut clean = obj.clone();
+            clean.remove("reasoning_items");
+            clean.remove("thinking_blocks");
+            clean.remove("images");
+            out.push(Value::Object(clean));
+        } else {
+            out.push(m.clone());
+        }
+    }
+    flush_images(&mut out, &mut pending_images);
+    out
+}
+
+/// The chat-shaped conversation as Responses input items, replaying encrypted reasoning items
+/// and multimodal tool-result images.
 fn input<'a>(messages: impl Iterator<Item = &'a Value>) -> Vec<Value> {
     let mut items = Vec::new();
     for m in messages {
         let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
         match m["role"].as_str().unwrap_or("") {
-            "tool" => items.push(json!({
-                "type": "function_call_output",
-                "call_id": m["tool_call_id"],
-                "output": text(&m["content"]),
-            })),
+            "tool" => {
+                let output = if let Some(imgs) = m["images"].as_array().filter(|a| !a.is_empty()) {
+                    let mut parts =
+                        vec![json!({"type": "input_text", "text": text(&m["content"])})];
+                    for img in imgs {
+                        if let (Some(mime), Some(data)) =
+                            (img["mime"].as_str(), img["data"].as_str())
+                        {
+                            parts.push(json!({
+                                "type": "input_image",
+                                "image_url": format!("data:{mime};base64,{data}"),
+                            }));
+                        }
+                    }
+                    Value::Array(parts)
+                } else {
+                    Value::String(text(&m["content"]))
+                };
+                items.push(json!({
+                    "type": "function_call_output",
+                    "call_id": m["tool_call_id"],
+                    "output": output,
+                }));
+            }
             "assistant" => {
+                for ri in m["reasoning_items"].as_array().into_iter().flatten() {
+                    items.push(ri.clone());
+                }
                 if m["content"].as_str().is_some_and(|t| !t.is_empty()) {
                     items.push(json!({"role": "assistant", "content": m["content"]}));
                 }
@@ -363,8 +466,9 @@ fn responses_body(ask: &Ask, search: bool) -> Value {
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
-    if let Some(effort) = ask.effort {
-        body["reasoning"] = json!({"effort": effort});
+    if let Some(effort) = ask.effort.filter(|e| !matches!(*e, "off" | "none")) {
+        body["reasoning"] = json!({"effort": effort, "summary": "auto"});
+        body["include"] = json!(["reasoning.encrypted_content"]);
     }
     if let Some(key) = ask.cache_key {
         body["prompt_cache_key"] = json!(key);
@@ -409,6 +513,10 @@ pub enum Delta<'a> {
 pub struct Reply {
     pub text: String,
     pub calls: Vec<Call>,
+    /// OpenAI Responses encrypted reasoning items to replay on subsequent tool rounds.
+    pub reasoning_items: Vec<Value>,
+    /// Anthropic signed `thinking` / `redacted_thinking` blocks to replay on subsequent rounds.
+    pub thinking_blocks: Vec<Value>,
     /// The turn was aborted mid-stream; `text` holds what arrived, `calls` is empty.
     pub aborted: bool,
     /// What the server said the request used; `None` when it said nothing.
@@ -426,7 +534,7 @@ pub struct Call {
 #[derive(Serialize)]
 struct Body<'a> {
     model: &'a str,
-    messages: Messages<'a>,
+    messages: Vec<Value>,
     /// Left out when empty: some servers refuse an empty list (a check offers no tool).
     #[serde(skip_serializing_if = "no_tools")]
     tools: &'a Value,
@@ -445,15 +553,6 @@ fn no_tools(tools: &&Value) -> bool {
 #[derive(Serialize)]
 struct StreamOptions {
     include_usage: bool,
-}
-
-/// The system message, the conversation, then `last`, without copying any of it.
-struct Messages<'a>(&'a Value, &'a [Value], Option<&'a Value>);
-
-impl Serialize for Messages<'_> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_seq(std::iter::once(self.0).chain(self.1).chain(self.2))
-    }
 }
 
 /// One model call.
@@ -650,13 +749,13 @@ impl Provider {
                 let system = json!({"role": "system", "content": ask.system});
                 let body = Body {
                     model: ask.model,
-                    messages: Messages(&system, ask.messages, ask.last),
+                    messages: chat_messages(&system, ask.messages.iter().chain(ask.last)),
                     tools: ask.tools,
                     stream: true,
                     stream_options: usage.then_some(StreamOptions {
                         include_usage: true,
                     }),
-                    reasoning_effort: ask.effort,
+                    reasoning_effort: ask.effort.filter(|e| !matches!(*e, "off" | "none")),
                 };
                 let body = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
                 let url = format!("{base}/chat/completions");
@@ -860,6 +959,19 @@ fn responses(
                     on(Delta::Text(t));
                 }
             }
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                if let Some(t) = event["delta"].as_str().filter(|t| !t.is_empty()) {
+                    on(Delta::Thinking(t));
+                }
+            }
+            "response.output_item.done" if item["type"] == "reasoning" => {
+                if item["encrypted_content"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+                {
+                    reply.reasoning_items.push(item.clone());
+                }
+            }
             "response.output_item.done" if item["type"] == "function_call" => {
                 let field = |name: &str| item[name].as_str().unwrap_or("").to_owned();
                 reply.calls.push(Call {
@@ -1022,6 +1134,7 @@ fn anthropic_stream(
 ) -> Result<Reply, Fail> {
     let mut reply = Reply::default();
     let mut call_at = HashMap::<u64, usize>::new();
+    let mut thinking_at = HashMap::<u64, (String, String)>::new();
     let mut in_tokens: u64 = 0;
     let mut cached_tokens: u64 = 0;
     let mut out_tokens: u64 = 0;
@@ -1060,15 +1173,31 @@ fn anthropic_stream(
             "content_block_start" => {
                 let index = event["index"].as_u64().unwrap_or(0);
                 let block = &event["content_block"];
-                if block["type"] == "tool_use" {
-                    let id = block["id"].as_str().unwrap_or("").to_owned();
-                    let name = block["name"].as_str().unwrap_or("").to_owned();
-                    reply.calls.push(Call {
-                        id,
-                        name,
-                        arguments: String::new(),
-                    });
-                    call_at.insert(index, reply.calls.len() - 1);
+                match block["type"].as_str().unwrap_or("") {
+                    "tool_use" => {
+                        let id = block["id"].as_str().unwrap_or("").to_owned();
+                        let name = block["name"].as_str().unwrap_or("").to_owned();
+                        reply.calls.push(Call {
+                            id,
+                            name,
+                            arguments: String::new(),
+                        });
+                        call_at.insert(index, reply.calls.len() - 1);
+                    }
+                    "thinking" => {
+                        let txt = block["thinking"].as_str().unwrap_or("").to_owned();
+                        let sig = block["signature"].as_str().unwrap_or("").to_owned();
+                        thinking_at.insert(index, (txt, sig));
+                    }
+                    "redacted_thinking" => {
+                        if let Some(data) = block["data"].as_str().filter(|s| !s.is_empty()) {
+                            reply.thinking_blocks.push(json!({
+                                "type": "redacted_thinking",
+                                "data": data,
+                            }));
+                        }
+                    }
+                    _ => {}
                 }
             }
             "content_block_delta" => {
@@ -1083,7 +1212,17 @@ fn anthropic_stream(
                     }
                     "thinking_delta" => {
                         if let Some(t) = delta["thinking"].as_str().filter(|t| !t.is_empty()) {
+                            if let Some((txt, _)) = thinking_at.get_mut(&index) {
+                                txt.push_str(t);
+                            }
                             on(Delta::Thinking(t));
+                        }
+                    }
+                    "signature_delta" => {
+                        if let Some(sig) = delta["signature"].as_str()
+                            && let Some((_, s)) = thinking_at.get_mut(&index)
+                        {
+                            s.push_str(sig);
                         }
                     }
                     "input_json_delta" => {
@@ -1096,6 +1235,18 @@ fn anthropic_stream(
                     _ => {}
                 }
             }
+            "content_block_stop" => {
+                let index = event["index"].as_u64().unwrap_or(0);
+                if let Some((txt, sig)) = thinking_at.remove(&index)
+                    && !sig.is_empty()
+                {
+                    reply.thinking_blocks.push(json!({
+                        "type": "thinking",
+                        "thinking": txt,
+                        "signature": sig,
+                    }));
+                }
+            }
             "message_delta" => {
                 if event["delta"]["stop_reason"] == "max_tokens" {
                     max_tokens_hit = true;
@@ -1106,6 +1257,18 @@ fn anthropic_stream(
                 }
             }
             "message_stop" => {
+                // Flush any unstopped signed thinking blocks (in index order).
+                let mut rem: Vec<(u64, (String, String))> = thinking_at.drain().collect();
+                rem.sort_by_key(|(idx, _)| *idx);
+                for (_, (txt, sig)) in rem {
+                    if !sig.is_empty() {
+                        reply.thinking_blocks.push(json!({
+                            "type": "thinking",
+                            "thinking": txt,
+                            "signature": sig,
+                        }));
+                    }
+                }
                 // Ensure any tool_use block with zero partial_json gets valid `{}` JSON.
                 for call in &mut reply.calls {
                     if call.arguments.is_empty() {
@@ -1308,5 +1471,44 @@ mod tests {
         let silent = chat(&lines, &AtomicBool::new(false), idle, |_| {});
         assert!(silent.is_err_and(|e| e.why.contains("sent nothing")));
         drop(tx);
+    }
+
+    #[test]
+    fn multimodal_tool_images_format_natively_for_chat_responses_and_anthropic() {
+        let msgs = [json!({
+            "role": "tool",
+            "tool_call_id": "t1",
+            "content": "Image: shot.png (image/png, 1x1, 8 bytes)",
+            "images": [{"mime": "image/png", "data": "iVBORw=="}]
+        })];
+        let sys = json!({"role": "system", "content": "sys"});
+
+        // Chat Completions strips `images` from tool message and appends a user vision message.
+        let chat_out = chat_messages(&sys, msgs.iter());
+        assert_eq!(chat_out.len(), 3);
+        assert!(chat_out[1].get("images").is_none());
+        assert_eq!(chat_out[2]["role"], "user");
+        assert_eq!(
+            chat_out[2]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw=="
+        );
+
+        // Responses API emits `input_text` + `input_image` directly inside `function_call_output`.
+        let resp_out = input(msgs.iter());
+        assert_eq!(resp_out[0]["type"], "function_call_output");
+        assert_eq!(resp_out[0]["output"][0]["type"], "input_text");
+        assert_eq!(resp_out[0]["output"][1]["type"], "input_image");
+        assert_eq!(
+            resp_out[0]["output"][1]["image_url"],
+            "data:image/png;base64,iVBORw=="
+        );
+
+        // Anthropic Messages emits `text` + `image` base64 source directly inside `tool_result`.
+        let anth_out = anthropic_messages(msgs.iter());
+        let tr = &anth_out[0]["content"][0];
+        assert_eq!(tr["type"], "tool_result");
+        assert_eq!(tr["content"][1]["type"], "image");
+        assert_eq!(tr["content"][1]["source"]["media_type"], "image/png");
+        assert_eq!(tr["content"][1]["source"]["data"], "iVBORw==");
     }
 }

@@ -142,6 +142,16 @@ struct Harness {
 
 impl Harness {
     fn start(dir: &Path, model: &MockModel, context: Option<usize>, env: &[(&str, &str)]) -> Self {
+        Self::start_api(dir, model, None, context, env)
+    }
+
+    fn start_api(
+        dir: &Path,
+        model: &MockModel,
+        api: Option<&str>,
+        context: Option<usize>,
+        env: &[(&str, &str)],
+    ) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_agentcore"))
             .current_dir(dir)
             .env_remove("BATE_MODEL_API_KEY")
@@ -158,6 +168,7 @@ impl Harness {
         let (tx, events) = mpsc::channel();
         let loop_input = input.clone();
         let model_url = model.url.clone();
+        let api_owned = api.map(str::to_owned);
         thread::spawn(move || {
             let mut buf = Vec::new();
             while let Ok(Some(event)) =
@@ -175,7 +186,7 @@ impl Harness {
                             request: request.clone(),
                             url: Some(model_url.clone()),
                             key: None,
-                            api: None,
+                            api: api_owned.clone(),
                             model: None,
                             context,
                             checker: None,
@@ -914,9 +925,361 @@ fn eval_effort_fallback_and_agents_md() {
     );
 }
 
+/// 15. OpenAI Responses streams reasoning summary deltas and replays encrypted reasoning items.
+fn eval_responses_reasoning_replay_and_thinking() {
+    let dir = temp_dir("responses-reasoning");
+    fs::write(dir.join("note.txt"), "SECRET_42\n").unwrap();
+    let responses_sse = |events: &[Value]| -> Vec<u8> {
+        let mut body = String::new();
+        for e in events {
+            body.push_str(&format!(
+                "event: {}\ndata: {e}\n\n",
+                e["type"].as_str().unwrap()
+            ));
+        }
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    };
+    let done = json!({"type": "response.completed", "response": {"status": "completed"}});
+    let model = MockModel::raw(vec![
+        responses_sse(&[
+            json!({"type": "response.reasoning_summary_text.delta", "delta": "Inspecting note.txt"}),
+            json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "reasoning",
+                    "id": "rs_enc_1",
+                    "summary": [{"type": "summary_text", "text": "Inspecting note.txt"}],
+                    "encrypted_content": "gAAAAAB_ENCRYPTED_REASONING_TOKEN"
+                }
+            }),
+            json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "function_call",
+                    "call_id": "fc_1",
+                    "namespace": "bate",
+                    "name": "read",
+                    "arguments": "{\"path\":\"note.txt\"}"
+                }
+            }),
+            done.clone(),
+        ]),
+        responses_sse(&[
+            json!({"type": "response.output_text.delta", "delta": "Found SECRET_42."}),
+            done,
+        ]),
+    ]);
+    let mut h = Harness::start_api(&dir, &model, Some("responses"), None, &[]);
+    h.send(Op::Start {
+        bot: "eval-resp".into(),
+    });
+    h.send(Op::SetModel {
+        model: "gpt-5.6-luna".into(),
+        effort: Some("medium".into()),
+    });
+    let (end, events) = h.run_prompt("n1", "read note.txt", false, |_, _| APPROVE);
+    assert_eq!(end, TurnEnd::Done);
+
+    let thoughts: String = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Thinking { delta } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        thoughts.contains("Inspecting note.txt"),
+        "missing Responses thinking delta: {thoughts}"
+    );
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(
+        reqs[0]["reasoning"],
+        json!({"effort": "medium", "summary": "auto"})
+    );
+    assert_eq!(reqs[0]["include"], json!(["reasoning.encrypted_content"]));
+    let r2_input = reqs[1]["input"].as_array().unwrap();
+    let reasoning_pos = r2_input
+        .iter()
+        .position(|it| {
+            it["type"] == "reasoning"
+                && it["encrypted_content"] == "gAAAAAB_ENCRYPTED_REASONING_TOKEN"
+        })
+        .expect("encrypted reasoning item must be replayed on round 2");
+    let fc_pos = r2_input
+        .iter()
+        .position(|it| it["type"] == "function_call" && it["call_id"] == "fc_1")
+        .expect("function_call item missing");
+    assert!(
+        reasoning_pos < fc_pos,
+        "reasoning item must precede function_call in input"
+    );
+}
+
+/// 16. Anthropic extended thinking preserves signed + redacted blocks and sets 3 cache breakpoints.
+fn eval_anthropic_thinking_signature_and_cache() {
+    let dir = temp_dir("anthropic-thinking");
+    fs::write(dir.join("data.txt"), "ALPHA_99\n").unwrap();
+    let anthropic_sse = |events: &[Value]| -> Vec<u8> {
+        let mut body = String::new();
+        for e in events {
+            body.push_str(&format!(
+                "event: {}\ndata: {e}\n\n",
+                e["type"].as_str().unwrap()
+            ));
+        }
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    };
+    let model = MockModel::raw(vec![
+        anthropic_sse(&[
+            json!({"type": "message_start", "message": {"usage": {"input_tokens": 50, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 0, "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Need to read data.txt"}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig_part1_"}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "part2"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "content_block_start", "index": 1, "content_block": {"type": "redacted_thinking", "data": "REDACT_BLOB"}}),
+            json!({"type": "content_block_stop", "index": 1}),
+            json!({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "tu_1", "name": "read", "input": {}}}),
+            json!({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"path\":\"data.txt\"}"}}),
+            json!({"type": "content_block_stop", "index": 2}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 40}}),
+            json!({"type": "message_stop"}),
+        ]),
+        anthropic_sse(&[
+            json!({"type": "message_start", "message": {"usage": {"input_tokens": 20, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 150, "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Got ALPHA_99."}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 12}}),
+            json!({"type": "message_stop"}),
+        ]),
+    ]);
+    let mut h = Harness::start_api(&dir, &model, Some("anthropic"), None, &[]);
+    h.send(Op::Start {
+        bot: "eval-anth".into(),
+    });
+    h.send(Op::SetModel {
+        model: "claude-sonnet-4-5".into(),
+        effort: Some("medium".into()),
+    });
+    let (end, events) = h.run_prompt("n1", "read data.txt", false, |_, _| APPROVE);
+    assert_eq!(end, TurnEnd::Done);
+
+    let thoughts: String = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Thinking { delta } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(thoughts.contains("Need to read data.txt"));
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0]["thinking"]["budget_tokens"], 4096);
+    // 3 prompt cache breakpoints: system, last tool, last message block
+    assert_eq!(reqs[0]["system"][0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(
+        reqs[0]["tools"].as_array().unwrap().last().unwrap()["cache_control"]["type"],
+        "ephemeral"
+    );
+    assert_eq!(
+        reqs[0]["messages"][0]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
+
+    // Round 2 replays signed thinking + redacted_thinking before tool_use, and caches tail tool_result
+    let r2_msgs = reqs[1]["messages"].as_array().unwrap();
+    let asst_blocks = r2_msgs[1]["content"].as_array().unwrap();
+    assert_eq!(
+        asst_blocks[0],
+        json!({"type": "thinking", "thinking": "Need to read data.txt", "signature": "sig_part1_part2"})
+    );
+    assert_eq!(
+        asst_blocks[1],
+        json!({"type": "redacted_thinking", "data": "REDACT_BLOB"})
+    );
+    assert_eq!(asst_blocks[2]["type"], "tool_use");
+    let last_user_blocks = r2_msgs.last().unwrap()["content"].as_array().unwrap();
+    assert_eq!(
+        last_user_blocks.last().unwrap()["cache_control"]["type"],
+        "ephemeral"
+    );
+}
+
+/// 17. Multimodal `read` on a PNG image sends vision parts cleanly + indent-shifted fuzzy `edit`.
+fn eval_multimodal_read_image_and_fuzzy_edit() {
+    let dir = temp_dir("multimodal-fuzzy");
+    // Minimal valid 1x1 PNG bytes (header + IHDR 1x1 + minimal IEND)
+    let mut png = Vec::new();
+    png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    png.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+    png.extend_from_slice(&1u32.to_be_bytes()); // width = 1
+    png.extend_from_slice(&1u32.to_be_bytes()); // height = 1
+    png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]); // bit depth, color, crc
+    fs::write(dir.join("pixel.png"), &png).unwrap();
+    fs::write(
+        dir.join("app.py"),
+        "def run():\n    x = 1\n    return x + 1\n",
+    )
+    .unwrap();
+
+    let model = MockModel::serve(vec![
+        vec![
+            call_chunk(0, "img1", "read", json!({"path": "pixel.png"})),
+            // 2-space indented `old` matching 4-space indented file via Stage-3 fuzzy edit
+            call_chunk(
+                1,
+                "ed1",
+                "edit",
+                json!({
+                    "path": "app.py",
+                    "old": "  x = 1\n  return x + 1",
+                    "new": "  x = 42\n  return x + 1"
+                }),
+            ),
+        ],
+        vec![text_chunk("Saw the 1x1 PNG and updated app.py.")],
+    ]);
+    let mut h = Harness::start(&dir, &model, None, &[]);
+    h.init("vision-model");
+    let (end, events) = h.run_prompt("n1", "inspect image and fix app.py", false, |_, _| APPROVE);
+    assert_eq!(end, TurnEnd::Done);
+
+    // UI ToolEnd gets clean human summary, not base64 noise.
+    let img_out = events
+        .iter()
+        .find_map(|e| match e {
+            Event::ToolEnd { call, output, .. } if call == "img1" => Some(output.clone()),
+            _ => None,
+        })
+        .expect("missing img1 ToolEnd");
+    assert!(
+        img_out.contains("image/png, 1x1") && !img_out.contains("iVBOR"),
+        "unexpected ToolEnd output: {img_out}"
+    );
+
+    // Model round 2 receives follow-up user vision message with data:image/png;base64,...
+    let reqs = model.requests();
+    let r2_msgs = reqs[1]["messages"].as_array().unwrap();
+    let has_vision = r2_msgs.iter().any(|m| {
+        m["role"] == "user"
+            && m["content"].as_array().is_some_and(|parts| {
+                parts.iter().any(|p| {
+                    p["type"] == "image_url"
+                        && p["image_url"]["url"]
+                            .as_str()
+                            .is_some_and(|u| u.starts_with("data:image/png;base64,iVBOR"))
+                })
+            })
+    });
+    assert!(
+        has_vision,
+        "vision image_url part missing in round 2: {r2_msgs:?}"
+    );
+
+    // Fuzzy edit re-indented cleanly back to 4 spaces!
+    assert_eq!(
+        fs::read_to_string(dir.join("app.py")).unwrap(),
+        "def run():\n    x = 42\n    return x + 1\n"
+    );
+}
+
+/// 18. `web_fetch` strips HTML scripts/styles cleanly and blocks loopback/private SSRF by default.
+fn eval_web_fetch_html_and_ssrf_guard() {
+    let html = "<!DOCTYPE html><html><head><style>body{color:red}</style><script>alert(1)</script></head><body><h1>Docs Header</h1><p>Hello &amp; welcome to Bate.</p></body></html>";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let html_owned = html.to_owned();
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html_owned}",
+                html_owned.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    let page_url = format!("http://127.0.0.1:{port}/docs");
+
+    // Part A: default env blocks loopback SSRF
+    let dir_a = temp_dir("webfetch-ssrf");
+    let model_a = MockModel::serve(vec![
+        vec![call_chunk(0, "wf1", "web_fetch", json!({"url": page_url}))],
+        vec![text_chunk("Blocked as expected.")],
+    ]);
+    let mut ha = Harness::start(&dir_a, &model_a, None, &[]);
+    ha.init("primary");
+    let (end_a, events_a) = ha.run_prompt("n1", "fetch local", false, |_, _| APPROVE);
+    assert_eq!(end_a, TurnEnd::Done);
+    let ssrf_err = events_a
+        .iter()
+        .find_map(|e| match e {
+            Event::ToolEnd {
+                call,
+                output,
+                is_error: true,
+                ..
+            } if call == "wf1" => Some(output.clone()),
+            _ => None,
+        })
+        .expect("SSRF attempt should fail with error");
+    assert!(
+        ssrf_err.contains("refused to fetch non-public IP"),
+        "unexpected SSRF error: {ssrf_err}"
+    );
+
+    // Part B: with BATE_WEB_FETCH_ALLOW_LOCAL=1, fetches HTML and strips tags/scripts/styles
+    let dir_b = temp_dir("webfetch-ok");
+    let model_b = MockModel::serve(vec![
+        vec![call_chunk(0, "wf2", "web_fetch", json!({"url": page_url}))],
+        vec![text_chunk("Fetched docs.")],
+    ]);
+    let mut hb = Harness::start(
+        &dir_b,
+        &model_b,
+        None,
+        &[("BATE_WEB_FETCH_ALLOW_LOCAL", "1")],
+    );
+    hb.init("primary");
+    let (end_b, events_b) = hb.run_prompt("n1", "fetch docs", false, |_, _| APPROVE);
+    assert_eq!(end_b, TurnEnd::Done);
+    let fetched = events_b
+        .iter()
+        .find_map(|e| match e {
+            Event::ToolEnd {
+                call,
+                output,
+                is_error: false,
+                ..
+            } if call == "wf2" => Some(output.clone()),
+            _ => None,
+        })
+        .expect("web_fetch should succeed");
+    assert!(
+        fetched.contains("Docs Header")
+            && fetched.contains("Hello & welcome to Bate.")
+            && !fetched.contains("alert(1)")
+            && !fetched.contains("color:red"),
+        "unexpected html_to_text output: {fetched}"
+    );
+}
+
 #[test]
 fn agentcore_harness_scorecard() {
-    let cases: [(&str, fn()); 14] = [
+    let cases: [(&str, fn()); 18] = [
         ("01_consecutive_doom_loop", eval_consecutive_doom_loop),
         ("02_oscillating_doom_loop", eval_oscillating_doom_loop),
         ("03_multi_cycle_compaction", eval_multi_cycle_compaction),
@@ -948,6 +1311,22 @@ fn agentcore_harness_scorecard() {
         (
             "14_effort_fallback_and_agents_md",
             eval_effort_fallback_and_agents_md,
+        ),
+        (
+            "15_responses_reasoning_and_replay",
+            eval_responses_reasoning_replay_and_thinking,
+        ),
+        (
+            "16_anthropic_thinking_and_cache",
+            eval_anthropic_thinking_signature_and_cache,
+        ),
+        (
+            "17_multimodal_read_and_fuzzy_edit",
+            eval_multimodal_read_image_and_fuzzy_edit,
+        ),
+        (
+            "18_web_fetch_html_and_ssrf_guard",
+            eval_web_fetch_html_and_ssrf_guard,
         ),
     ];
     let started = Instant::now();
