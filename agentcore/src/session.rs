@@ -64,8 +64,32 @@ fn summarise(messages: &mut Vec<Value>, summary: &str, kept: usize) {
     messages.extend(tail);
 }
 
+/// Approximate byte weight of one message for context-size estimation.
+/// Attached images are counted at ~1,024 tokens (4,096 bytes) each rather than their raw base64
+/// payload length, and opaque reasoning/signature blobs are excluded from the text estimate.
+fn size_one(m: &Value) -> usize {
+    let has_heavy = m.get("images").is_some()
+        || m.get("reasoning_items").is_some()
+        || m.get("thinking_blocks").is_some();
+    if !has_heavy {
+        return m.to_string().len();
+    }
+    let Some(obj) = m.as_object() else {
+        return m.to_string().len();
+    };
+    let img_bytes = obj
+        .get("images")
+        .and_then(Value::as_array)
+        .map_or(0, |a| a.len() * 4096);
+    let mut light = obj.clone();
+    light.remove("images");
+    light.remove("reasoning_items");
+    light.remove("thinking_blocks");
+    Value::Object(light).to_string().len() + img_bytes
+}
+
 fn size(messages: &[Value]) -> usize {
-    messages.iter().map(|m| m.to_string().len()).sum()
+    messages.iter().map(size_one).sum()
 }
 
 impl Session {
@@ -123,7 +147,8 @@ impl Session {
 
     /// Appends one message, on disk first.
     pub fn push(&mut self, message: Value) -> io::Result<()> {
-        self.bytes += self.write(&message)?;
+        self.write(&message)?;
+        self.bytes += size_one(&message);
         self.messages.push(message);
         Ok(())
     }

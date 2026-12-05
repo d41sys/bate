@@ -1,9 +1,10 @@
-//! The engine's tools: `read`, `write`, `edit`, `run`, `search`.
+//! The engine's tools: `read`, `write`, `edit`, `run`, `search`, `web_fetch`.
 
 use proto::permissions::Kind;
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -12,10 +13,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-/// Most output a `run` or `search` returns; the rest is drained and dropped.
+/// Most output a `run`, `search`, or `web_fetch` returns; the rest is drained and dropped.
 pub const OUTPUT_CAP: usize = 64 << 10;
-/// Most bytes written to a spill file when `run` output exceeds `OUTPUT_CAP`.
+/// Most bytes written to a spill file when `run` or `web_fetch` output exceeds `OUTPUT_CAP`.
 const SPILL_CAP: usize = 16 << 20;
+/// Most bytes of an image file `read` will encode for multimodal vision models.
+const IMAGE_CAP: u64 = 5 << 20;
 /// Most text one `read` returns.
 const READ_CAP: usize = 256 << 10;
 const READ_LINES: usize = 2000;
@@ -38,6 +41,14 @@ pub struct Control {
     pub question: Mutex<Option<String>>,
     /// What the last `write` or `edit` that changed a file kept of it; the turn takes it.
     pub kept: Mutex<Option<Kept>>,
+    /// An image loaded by `read`, for the turn to attach as multimodal content for the model.
+    pub image: Mutex<Option<ImageData>>,
+}
+
+/// An image read from disk and base64-encoded for vision-capable models.
+pub struct ImageData {
+    pub mime: &'static str,
+    pub data: String,
 }
 
 /// A file as a `write` or `edit` found it, and a hash of what they left (`Event::Kept`).
@@ -83,7 +94,7 @@ pub fn definitions() -> Value {
     json!([
         tool(
             "read",
-            "Read a text file (lines come numbered) or list a folder's entries.",
+            "Read a text file (lines come numbered), inspect an image (PNG/JPEG/GIF/WebP), or list a folder's entries.",
             json!({"path": path,
             "offset": {"type": "integer", "description": "First line, from 1"},
             "limit": {"type": "integer", "description": "Most lines to return (default 2000)"}}),
@@ -121,6 +132,13 @@ pub fn definitions() -> Value {
             "filesOnly": {"type": "boolean", "description": "Return matching file paths only (default false)"}}),
             &["pattern"]
         ),
+        tool(
+            "web_fetch",
+            "Fetch an HTTP or HTTPS URL and return readable text (HTML tags stripped) or raw JSON/text.",
+            json!({"url": {"type": "string", "description": "HTTP or HTTPS URL to fetch"},
+            "maxChars": {"type": "integer", "description": "Maximum bytes to return (default 65536)"}}),
+            &["url"]
+        ),
     ])
 }
 
@@ -141,6 +159,10 @@ pub fn action(tool: &str, args: &Map<String, Value>) -> Option<(Kind, String, St
         "run" => {
             let command = arg("command");
             (Kind::Run, command.to_owned(), format!("Run: {command}"))
+        }
+        "web_fetch" => {
+            let url = arg("url");
+            (Kind::Read, url.to_owned(), format!("Fetch {url}"))
         }
         _ => return None,
     })
@@ -177,7 +199,32 @@ pub fn run(
                 return Err(format!("{}: not a regular file", p.display()));
             }
             let mut file = BufReader::new(file);
-            if file.fill_buf().map_err(at(&p))?.contains(&0) {
+            let head = file.fill_buf().map_err(at(&p))?;
+            if let Some(mime) = detect_image_mime(head) {
+                if meta.len() > IMAGE_CAP {
+                    return Err(format!(
+                        "{}: image is {} bytes (limit {} bytes)",
+                        p.display(),
+                        meta.len(),
+                        IMAGE_CAP
+                    ));
+                }
+                let mut bytes = Vec::with_capacity(meta.len() as usize);
+                file.read_to_end(&mut bytes).map_err(at(&p))?;
+                let dims = image_dimensions(mime, &bytes)
+                    .map(|(w, h)| format!(", {w}x{h}"))
+                    .unwrap_or_default();
+                *lock(&control.image) = Some(ImageData {
+                    mime,
+                    data: base64_encode(&bytes),
+                });
+                return Ok(format!(
+                    "Image: {} ({mime}{dims}, {} bytes)",
+                    p.display(),
+                    bytes.len()
+                ));
+            }
+            if head.contains(&0) {
                 return Err(format!("{}: a binary file, not shown", p.display()));
             }
             let first = number("offset").unwrap_or(1).max(1) as usize;
@@ -322,6 +369,13 @@ pub fn run(
                 (out, _) => Err(matches(&out)),
             }
         }
+        "web_fetch" => {
+            let url = text("url")?;
+            let max = number("maxChars")
+                .map(|n| (n as usize).clamp(256, OUTPUT_CAP))
+                .unwrap_or(OUTPUT_CAP);
+            web_fetch(url, max, control)
+        }
         _ => Err(format!("there is no tool `{tool}`")),
     }
 }
@@ -336,19 +390,23 @@ fn apply_one_edit(
     match content.matches(old).count() {
         1 => Ok(content.replacen(old, new, 1)),
         n if n > 1 && all => Ok(content.replace(old, new)),
-        0 => match loose(content, old, new) {
+        0 => match loose(content, old, new, all) {
             Ok(changed) => Ok(changed),
-            Err(0) if new.len() >= 20 && content.contains(new) => Err(format!(
-                "the text to replace is not in {}, but the new text is: the edit may already be done",
-                p.display()
-            )),
-            Err(0) => {
-                let hint = closest_match_hint(content, old);
-                Err(format!(
-                    "the text to replace is not in {}{hint}",
+            Err(0) => match indent_loose(content, old, new, all) {
+                Ok(changed) => Ok(changed),
+                Err(0) if new.len() >= 20 && content.contains(new) => Err(format!(
+                    "the text to replace is not in {}, but the new text is: the edit may already be done",
                     p.display()
-                ))
-            }
+                )),
+                Err(0) => {
+                    let hint = closest_match_hint(content, old);
+                    Err(format!(
+                        "the text to replace is not in {}{hint}",
+                        p.display()
+                    ))
+                }
+                Err(n) => Err(repeated(n, p, &[])),
+            },
             Err(n) => Err(repeated(n, p, &[])),
         },
         n => {
@@ -437,9 +495,9 @@ fn closest_match_hint(content: &str, old: &str) -> String {
 
 /// `old` matched as whole lines, not minding what models get wrong when they copy text: the
 /// ends of lines (spaces, `\r`), a byte order mark, typographic quotes, dashes and spaces. The
-/// one run of lines it matches becomes `new`'s lines, with the file's line end. `Err`: how many
-/// runs match, when not one.
-fn loose(content: &str, old: &str, new: &str) -> Result<String, usize> {
+/// matched run(s) of lines become `new`'s lines, with the file's line end. `Err`: how many runs
+/// match when 0 or ambiguous (`!all`).
+fn loose(content: &str, old: &str, new: &str, all: bool) -> Result<String, usize> {
     let plain = |line: &str| -> String {
         let line = line.trim_start_matches('\u{feff}').trim_end();
         line.chars()
@@ -453,34 +511,543 @@ fn loose(content: &str, old: &str, new: &str) -> Result<String, usize> {
             .collect()
     };
     let want: Vec<String> = old.lines().map(plain).collect();
+    if want.is_empty() {
+        return Err(0);
+    }
     let lines: Vec<&str> = content.split_inclusive('\n').collect();
     let have: Vec<String> = lines.iter().map(|l| plain(l)).collect();
-    let found: Vec<usize> = (have.windows(want.len()).enumerate())
-        .filter(|(_, run)| *run == want.as_slice())
-        .map(|(i, _)| i)
-        .collect();
-    let [i] = found[..] else {
-        return Err(found.len());
-    };
-    let (run, last) = (&lines[i..i + want.len()], lines[i + want.len() - 1]);
-    let start: usize = lines[..i].iter().map(|l| l.len()).sum();
-    let end = start + run.iter().map(|l| l.len()).sum::<usize>();
-    let eol = if run[0].ends_with("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let mut with = String::new();
-    if run[0].starts_with('\u{feff}') && !new.starts_with('\u{feff}') {
-        with.push('\u{feff}');
-    }
-    if !new.is_empty() {
-        with += &new.lines().collect::<Vec<_>>().join(eol);
-        if last.ends_with('\n') {
-            with += eol;
+    let mut found = Vec::new();
+    let mut idx = 0;
+    while idx + want.len() <= have.len() {
+        if have[idx..idx + want.len()] == want[..] {
+            found.push(idx);
+            idx += want.len();
+        } else {
+            idx += 1;
         }
     }
-    Ok(format!("{}{with}{}", &content[..start], &content[end..]))
+    if found.is_empty() || (found.len() > 1 && !all) {
+        return Err(found.len());
+    }
+    let mut out = String::with_capacity(content.len());
+    let mut cursor = 0usize;
+    for i in found {
+        for l in &lines[cursor..i] {
+            out.push_str(l);
+        }
+        let run = &lines[i..i + want.len()];
+        let last = run[run.len() - 1];
+        let eol = if run[0].ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        if run[0].starts_with('\u{feff}') && !new.starts_with('\u{feff}') {
+            out.push('\u{feff}');
+        }
+        if !new.is_empty() {
+            out.push_str(&new.lines().collect::<Vec<_>>().join(eol));
+            if last.ends_with('\n') {
+                out.push_str(eol);
+            }
+        }
+        cursor = i + want.len();
+    }
+    for l in &lines[cursor..] {
+        out.push_str(l);
+    }
+    Ok(out)
+}
+
+/// Stage-3 fuzzy match: matches whole lines ignoring leading indentation differences when
+/// non-empty lines match after `trim()`, and re-indents `new` to match the file's actual leading
+/// indentation at each matched block.
+fn indent_loose(content: &str, old: &str, new: &str, all: bool) -> Result<String, usize> {
+    let want_raw: Vec<&str> = old.lines().collect();
+    let want_trim: Vec<&str> = want_raw.iter().map(|l| l.trim()).collect();
+    if want_trim.is_empty() || want_trim.iter().all(|l| l.is_empty()) {
+        return Err(0);
+    }
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let have_trim: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
+    let mut found = Vec::new();
+    let mut idx = 0;
+    while idx + want_trim.len() <= have_trim.len() {
+        if have_trim[idx..idx + want_trim.len()] == want_trim[..] {
+            found.push(idx);
+            idx += want_trim.len();
+        } else {
+            idx += 1;
+        }
+    }
+    if found.is_empty() || (found.len() > 1 && !all) {
+        return Err(found.len());
+    }
+    fn leading_ws(s: &str) -> &str {
+        let end = s
+            .find(|c: char| !matches!(c, ' ' | '\t'))
+            .unwrap_or(s.len());
+        &s[..end]
+    }
+    let old_base = want_raw
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| leading_ws(l))
+        .min_by_key(|w| w.len())
+        .unwrap_or("");
+    let mut out = String::with_capacity(content.len());
+    let mut cursor = 0usize;
+    for i in found {
+        for l in &lines[cursor..i] {
+            out.push_str(l);
+        }
+        let run = &lines[i..i + want_trim.len()];
+        let last = run[run.len() - 1];
+        let eol = if run[0].ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let file_base = run
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| leading_ws(l))
+            .min_by_key(|w| w.len())
+            .unwrap_or("");
+        if !new.is_empty() {
+            let reindented: Vec<String> = new
+                .lines()
+                .map(|l| {
+                    if l.trim().is_empty() {
+                        String::new()
+                    } else if let Some(rest) = l.strip_prefix(old_base) {
+                        format!("{file_base}{rest}")
+                    } else {
+                        l.to_owned()
+                    }
+                })
+                .collect();
+            out.push_str(&reindented.join(eol));
+            if last.ends_with('\n') {
+                out.push_str(eol);
+            }
+        }
+        cursor = i + want_trim.len();
+    }
+    for l in &lines[cursor..] {
+        out.push_str(l);
+    }
+    Ok(out)
+}
+
+/// Detect supported raster image formats from file magic bytes.
+fn detect_image_mime(head: &[u8]) -> Option<&'static str> {
+    if head.len() >= 8 && head[..8] == [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a] {
+        Some("image/png")
+    } else if head.len() >= 3 && head[..3] == [0xff, 0xd8, 0xff] {
+        Some("image/jpeg")
+    } else if head.len() >= 6 && (&head[..6] == b"GIF87a" || &head[..6] == b"GIF89a") {
+        Some("image/gif")
+    } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Parse `(width, height)` from PNG/GIF/JPEG headers when available.
+fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+    match mime {
+        "image/png" if bytes.len() >= 24 => {
+            let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+            let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+            Some((w, h))
+        }
+        "image/gif" if bytes.len() >= 10 => {
+            let w = u16::from_le_bytes(bytes[6..8].try_into().ok()?) as u32;
+            let h = u16::from_le_bytes(bytes[8..10].try_into().ok()?) as u32;
+            Some((w, h))
+        }
+        "image/jpeg" => {
+            let mut i = 2usize;
+            while i + 9 < bytes.len() {
+                if bytes[i] != 0xff {
+                    i += 1;
+                    continue;
+                }
+                let marker = bytes[i + 1];
+                if matches!(marker, 0xc0..=0xc2) {
+                    let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                    let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32;
+                    return Some((w, h));
+                }
+                if marker == 0xd8
+                    || marker == 0xd9
+                    || marker == 0x01
+                    || (0xd0..=0xd7).contains(&marker)
+                {
+                    i += 2;
+                    continue;
+                }
+                let seg_len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+                if seg_len < 2 {
+                    break;
+                }
+                i += 2 + seg_len;
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Standard RFC 4648 base64 encoder (no external dependency).
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Check whether an IP address is loopback, private, link-local, unspecified, or multicast.
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64) // CGNAT 100.64.0.0/10
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
+                || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+                || v6.to_ipv4_mapped().is_some_and(|v4| is_non_public_ip(IpAddr::V4(v4)))
+        }
+    }
+}
+
+/// Parse `(scheme, host, port)` from an HTTP(S) URL and validate against SSRF targets.
+fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
+    let (scheme, rest) = if let Some(r) = url.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        return Err("`url` must start with http:// or https://".into());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err("`url` has an invalid host".into());
+    }
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some((h, after)) = bracketed.split_once(']') else {
+            return Err("`url` has an invalid IPv6 host".into());
+        };
+        let port = if let Some(p) = after.strip_prefix(':') {
+            p.parse::<u16>()
+                .map_err(|_| "`url` has an invalid port".to_owned())?
+        } else {
+            default_port
+        };
+        (h.to_owned(), port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        let port = p
+            .parse::<u16>()
+            .map_err(|_| "`url` has an invalid port".to_owned())?;
+        (h.to_owned(), port)
+    } else {
+        (authority.to_owned(), default_port)
+    };
+    if host.is_empty() {
+        return Err("`url` has an empty host".into());
+    }
+    let allow_local = std::env::var("BATE_WEB_FETCH_ALLOW_LOCAL").as_deref() == Ok("1");
+    if !allow_local {
+        let low = host.to_ascii_lowercase();
+        if low == "localhost"
+            || low.ends_with(".localhost")
+            || low.ends_with(".local")
+            || low.ends_with(".internal")
+        {
+            return Err(format!("refused to fetch local/private host `{host}`"));
+        }
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            if is_non_public_ip(ip) {
+                return Err(format!("refused to fetch non-public IP `{ip}`"));
+            }
+        } else {
+            let addrs = (host.as_str(), port)
+                .to_socket_addrs()
+                .map_err(|e| format!("cannot resolve `{host}`: {e}"))?;
+            for addr in addrs {
+                if is_non_public_ip(addr.ip()) {
+                    return Err(format!(
+                        "refused to fetch `{host}` (resolved to non-public IP {})",
+                        addr.ip()
+                    ));
+                }
+            }
+        }
+    }
+    Ok((scheme.to_owned(), host, port))
+}
+
+/// Resolve a relative redirect `Location` against `current_url`.
+fn resolve_redirect(current_url: &str, location: &str) -> Option<String> {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return Some(location.to_owned());
+    }
+    let (scheme, rest) = current_url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if location.starts_with("//") {
+        return Some(format!("{scheme}:{location}"));
+    }
+    if location.starts_with('/') {
+        return Some(format!("{scheme}://{authority}{location}"));
+    }
+    let base_path = rest.split(['?', '#']).next().unwrap_or(authority);
+    let prefix = base_path.rfind('/').map_or(authority, |i| &base_path[..=i]);
+    Some(format!("{scheme}://{prefix}{location}"))
+}
+
+/// Fetch an HTTP(S) URL with SSRF checks across redirects, HTML-to-text extraction, and spill-file
+/// support when content exceeds `max_bytes`.
+fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, String> {
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let mut current = url.to_owned();
+    let mut response = None;
+    for _ in 0..6 {
+        if control.aborted() {
+            return Err("aborted".into());
+        }
+        check_fetch_url(&current)?;
+        let resp = agent
+            .get(&current)
+            .header("User-Agent", "bate-agentcore/0.1")
+            .header(
+                "Accept",
+                "text/markdown, text/plain, text/html;q=0.9, application/json;q=0.9, */*;q=0.1",
+            )
+            .call()
+            .map_err(|e| format!("fetch failed for {current}: {e}"))?;
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308)
+            && let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok())
+        {
+            current = resolve_redirect(&current, loc)
+                .ok_or_else(|| format!("invalid redirect location `{loc}`"))?;
+            continue;
+        }
+        response = Some(resp);
+        break;
+    }
+    let mut resp = response.ok_or_else(|| "too many redirects".to_owned())?;
+    let status = resp.status().as_u16();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut raw = Vec::new();
+    let mut reader = resp.body_mut().as_reader();
+    let mut buf = [0u8; 8192];
+    while raw.len() < SPILL_CAP {
+        if control.aborted() {
+            return Err("aborted".into());
+        }
+        let room = (SPILL_CAP - raw.len()).min(buf.len());
+        let n = reader
+            .read(&mut buf[..room])
+            .map_err(|e| format!("error reading response from {current}: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let body = if content_type.contains("text/html")
+        || text.trim_start().starts_with("<!DOCTYPE")
+        || text.trim_start().starts_with("<html")
+    {
+        html_to_text(&text)
+    } else {
+        text.into_owned()
+    };
+    if status >= 400 {
+        let end = body.floor_char_boundary(2048);
+        return Err(format!("HTTP {status} from {current}:\n{}", &body[..end]));
+    }
+    if body.len() <= max_bytes {
+        return Ok(body);
+    }
+    static FETCH_SPILL: AtomicU64 = AtomicU64::new(1);
+    let head_cap = (max_bytes * 3) / 4;
+    let tail_cap = max_bytes.saturating_sub(head_cap);
+    let head_end = body.floor_char_boundary(head_cap);
+    let tail_start = body.ceil_char_boundary(body.len().saturating_sub(tail_cap));
+    let left = tail_start.saturating_sub(head_end);
+    let seq = FETCH_SPILL.fetch_add(1, Ordering::Relaxed);
+    let spill_path =
+        std::env::temp_dir().join(format!("bate-fetch-{}-{seq}.txt", std::process::id()));
+    let note = if fs::write(&spill_path, &body).is_ok() {
+        format!(
+            "\n[{left} bytes left out; full text saved to {} — use read/search to inspect]\n",
+            spill_path.display()
+        )
+    } else {
+        format!("\n[{left} bytes left out]\n")
+    };
+    Ok(format!(
+        "{}{note}{}",
+        &body[..head_end],
+        &body[tail_start..]
+    ))
+}
+
+/// Convert HTML into clean readable text by stripping script/style blocks and tags and decoding
+/// common HTML entities.
+fn html_to_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() / 2);
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    let mut skip_until: Option<&str> = None;
+    let mut in_tag = false;
+    let mut tag_buf = String::new();
+    while i < bytes.len() {
+        if let Some(end_tag) = skip_until {
+            if bytes[i] == b'<'
+                && html[i..].len() >= end_tag.len()
+                && html[i..i + end_tag.len()].eq_ignore_ascii_case(end_tag)
+            {
+                i += end_tag.len();
+                while i < bytes.len() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+                skip_until = None;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if !in_tag && html[i..].starts_with("<!--") {
+            if let Some(pos) = html[i + 4..].find("-->") {
+                i += 4 + pos + 3;
+            } else {
+                break;
+            }
+            continue;
+        }
+        let ch = html[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+                let name = tag_buf
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches('/')
+                    .to_ascii_lowercase();
+                let closing = tag_buf.trim_start().starts_with('/');
+                if !closing {
+                    match name.as_str() {
+                        "script" => skip_until = Some("</script"),
+                        "style" => skip_until = Some("</style"),
+                        "noscript" => skip_until = Some("</noscript"),
+                        "svg" => skip_until = Some("</svg"),
+                        _ => {}
+                    }
+                }
+                if matches!(
+                    name.as_str(),
+                    "p" | "div"
+                        | "br"
+                        | "li"
+                        | "tr"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "section"
+                        | "article"
+                        | "header"
+                        | "footer"
+                        | "pre"
+                        | "blockquote"
+                ) {
+                    out.push('\n');
+                }
+                tag_buf.clear();
+            } else {
+                tag_buf.push(ch);
+            }
+        } else if ch == '<' {
+            in_tag = true;
+            tag_buf.clear();
+        } else {
+            out.push(ch);
+        }
+        i += ch_len;
+    }
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'");
+    let mut clean = String::with_capacity(decoded.len());
+    let mut blank_run = 0usize;
+    for line in decoded.lines() {
+        let trimmed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if trimmed.is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !clean.is_empty() {
+                clean.push('\n');
+            }
+        } else {
+            blank_run = 0;
+            clean.push_str(&trimmed);
+            clean.push('\n');
+        }
+    }
+    clean.trim().to_owned()
 }
 
 /// The lines of a folder at `p`, sorted, a folder's with `/` after it.
@@ -1107,6 +1674,47 @@ mod tests {
             of("run", json!({"command": "ls -la"})),
             (Kind::Run, "ls -la".into())
         );
+        assert_eq!(
+            of("web_fetch", json!({"url": "https://example.com"})),
+            (Kind::Read, "https://example.com".into())
+        );
         assert!(action("fly", &Map::new()).is_none());
+    }
+
+    #[test]
+    fn base64_html_and_ssrf_guards_behave_as_expected() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+
+        let clean = html_to_text(
+            "<html><head><style>.a{}</style><script>x=1</script></head><body><!--c--><h1>Hi</h1><p>A &amp; B</p></body></html>",
+        );
+        assert_eq!(clean, "Hi\n\nA & B");
+
+        assert!(check_fetch_url("ftp://example.com").is_err());
+        assert!(check_fetch_url("http://127.0.0.1/secret").is_err());
+        assert!(check_fetch_url("http://169.254.169.254/latest/meta-data/").is_err());
+        assert!(check_fetch_url("http://10.0.0.1/internal").is_err());
+        assert!(check_fetch_url("http://localhost:8080/").is_err());
+    }
+
+    #[test]
+    fn loose_all_and_indent_shifted_fuzzy_edits_preserve_file_style() {
+        let crlf_dup = "a = 1  \r\nb = 2\r\na = 1  \r\n";
+        let replaced = loose(crlf_dup, "a = 1", "a = 9", true).unwrap();
+        assert_eq!(replaced, "a = 9\r\nb = 2\r\na = 9\r\n");
+
+        let indented = "fn f() {\n    let x = 1;\n    let y = 2;\n}\n";
+        let patched = indent_loose(
+            indented,
+            "  let x = 1;\n  let y = 2;",
+            "  let x = 10;\n  let y = 20;",
+            false,
+        )
+        .unwrap();
+        assert_eq!(patched, "fn f() {\n    let x = 10;\n    let y = 20;\n}\n");
     }
 }
