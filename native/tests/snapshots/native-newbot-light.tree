@@ -236,6 +236,6 @@ generic @0,0,1180,760
        generic @288,716,720,8
        generic @288,724,720,30
         button #newbot-choose @288,724,104.68,30 lb="Choose file…" tab
-         text @300,730,80.68,18 t="Choose file…"
+         text @300,731,80.68,16 t="Choose file…"
       generic @288,754,720,24
   generic @1172,8,8,744

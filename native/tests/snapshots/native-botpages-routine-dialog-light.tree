@@ -147,19 +147,19 @@ generic @0,0,900,760
            generic @304,76,392.44,18
             heading @304,76,95.04,18 t="Morning digest"
             generic @399.04,85,4,0
-            generic @403.04,76,43.08,18
-             text @411.04,76,27.08,18 t="Sent"
+            generic @403.04,76.5,44.57,17
+             text @412.04,77.5,26.57,15 t="Sent"
            text @304,94,392.44,16 t="Every day from 08:00"
            text @304,110,392.44,16 t="Next: Tomorrow 11:45. Last: Today 11:45"
            text @304,126,392.44,16 t="Used 18,840 tokens"
            text @304,142,392.44,16 t="From a paired chat: write /run Morning digest"
           generic @708.44,102,143.56,30
            button #routine-r1-test @708.44,104,40.56,26 lb="Test" tab
-            text @716.44,109,24.56,16 t="Test"
+            text @716.44,109.5,24.56,15 t="Test"
            switch #routine-r1-on @757,108,57,18 lb="Morning digest" ck tab
             generic @757,109,28,16
-             generic @771,111,12,12
-            text @793,108,17.46,18 t="On"
+             generic #routine-r1-on:knob @771,111,12,12
+            text @793,109,17.74,16 t="On"
            generic @822,102,30,30
             button #routine-r1-more @822,102,30,30 lb="More actions: Morning digest" tab tip="More actions"
              image @829,109,16,16 deco
@@ -174,17 +174,17 @@ generic @0,0,900,760
            generic @304,208,392.44,18
             heading @304,208,117.38,18 t="Check Quill's work"
             generic @421.38,217,4,0
-            generic @425.38,208,43.08,18
-             text @433.38,208,27.08,18 t="Sent"
+            generic @425.38,208.5,44.57,17
+             text @434.38,209.5,26.57,15 t="Sent"
            text @304,226,392.44,16 t="After Quill finishes a turn"
            text @304,242,392.44,16 t="Last: Today 18:45 (after another bot)"
           generic @708.44,218,143.56,30
            button #routine-r2-test @708.44,220,40.56,26 lb="Test" tab
-            text @716.44,225,24.56,16 t="Test"
+            text @716.44,225.5,24.56,15 t="Test"
            switch #routine-r2-on @757,224,57,18 lb="Check Quill's work" ck tab
             generic @757,225,28,16
-             generic @771,227,12,12
-            text @793,224,17.46,18 t="On"
+             generic #routine-r2-on:knob @771,227,12,12
+            text @793,225,17.74,16 t="On"
            generic @822,218,30,30
             button #routine-r2-more @822,218,30,30 lb="More actions: Check Quill's work" tab tip="More actions"
              image @829,225,16,16 deco
@@ -203,11 +203,11 @@ generic @0,0,900,760
            text @304,342,392.44,16 t="Last check Today 21:25: no change"
           generic @708.44,318,143.56,30
            button #routine-r3-test @708.44,320,40.56,26 lb="Test" tab
-            text @716.44,325,24.56,16 t="Test"
+            text @716.44,325.5,24.56,15 t="Test"
            switch #routine-r3-on @757,324,57,18 lb="New issues" ck=false tab
             generic @757,325,28,16
-             generic @759,327,12,12
-            text @793,324,19.21,18 t="Off"
+             generic #routine-r3-on:knob @759,327,12,12
+            text @793,325,19.74,16 t="Off"
            generic @822,318,30,30
             button #routine-r3-more @822,318,30,30 lb="More actions: New issues" tab tip="More actions"
              image @829,325,16,16 deco
@@ -219,7 +219,7 @@ generic @0,0,900,760
        generic @288,396,580,8
        generic @288,404,580,30
         button #routines-new @288,404,109.88,30 lb="New routine…" tab
-         text @300,410,85.88,18 t="New routine…"
+         text @300,411,85.88,16 t="New routine…"
        generic @288,434,580,16
        heading @288,450,580,18 t="Later turns"
        generic @288,468,580,8
@@ -233,7 +233,7 @@ generic @0,0,900,760
            text @304,528,480.27,16 t="Ask whether the jam has set."
           generic @796.27,514,55.73,26
            button #later-1-cancel @796.27,514,55.73,26 lb="Cancel the later turn: Ask whether the jam has set." tab
-            text @804.27,519,39.73,16 t="Cancel"
+            text @804.27,519.5,39.73,15 t="Cancel"
         generic #later-2 @288,556,580,50
          generic @304,564,548,34
           generic @304,564,480.27,34
@@ -241,7 +241,7 @@ generic @0,0,900,760
            text @304,582,480.27,16 t="Ask what to do with the leftover plums."
           generic @796.27,568,55.73,26
            button #later-2-cancel @796.27,568,55.73,26 lb="Cancel the later turn: Ask what to do with the leftover plums." tab
-            text @804.27,573,39.73,16 t="Cancel"
+            text @804.27,573.5,39.73,15 t="Cancel"
         generic #later-3 @288,610,580,50
          generic @304,618,548,34
           generic @304,618,480.27,34
@@ -249,13 +249,13 @@ generic @0,0,900,760
            text @304,636,480.27,16 t="Look at the pear trees again."
           generic @796.27,622,55.73,26
            button #later-3-cancel @796.27,622,55.73,26 lb="Cancel the later turn: Look at the pear trees again." tab
-            text @804.27,627,39.73,16 t="Cancel"
+            text @804.27,627.5,39.73,15 t="Cancel"
        generic @288,660,580,8
   generic @892,8,8,744
  generic #routines-dialog-scrim @0,0,900,760 ovl
   dialog #routines-dialog @90,16,720,728 lb="New routine"
-   generic #routines-dialog-body @90,16,720,674 sc=0,0,0,15
-    generic @114,16,672,689
+   generic #routines-dialog-body @90,16,720,674 sc=0,0,0,0 end
+    generic @114,16,672,674
      generic @114,16,672,24
      heading @114,40,672,18 t="New routine"
      generic @114,58,672,12
@@ -269,57 +269,56 @@ generic @0,0,900,760
      generic @114,244,672,12
      heading @114,256,672,18 t="What starts it"
      generic @114,274,672,12
-     checkbox #routines-scheduled @114,286,672,19 lb="A schedule" ck tab
-      generic @114,286,20,19
-       generic @118,289,13,13
-        image @119,290,11,11 deco
-      text @142,286.5,67.09,18 t="A schedule"
-     generic @114,305,672,12
-     generic @114,317,672,60
-      text @114,317,672,18 t="Every"
-      generic @114,339,672,38
-       textbox #routines:dialog:interval @114,343,552,30 lb="Every" v="1" sel=[1,1] caret=1 tab sc=0,0,0,0 end
-       combobox #routines:dialog:unit @674,343,112,30 lb="days" tab
-        text @686,349,72,18 t="days"
-        image @762,352,12,12 deco
-     generic @114,377,672,12
-     generic @114,389,672,52
-      text @114,389,672,18 t="From"
-      textbox #routines:dialog:time @114,411,672,30 lb="From" v="09:00" ph="09:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
-     generic @114,441,672,12
-     checkbox #routines-after @114,453,672,19 lb="After another bot" ck=false tab
-      generic @114,453,20,19
-       generic @118,456,13,13
-      text @142,453.5,103.87,18 t="After another bot"
-     generic @114,472,672,12
-     checkbox #routines-webhook @114,484,672,19 lb="A web address" ck=false tab
-      generic @114,484,20,19
-       generic @118,487,13,13
-      text @142,484.5,89.12,18 t="A web address"
-     generic @114,503,672,12
-     checkbox #routines-chat @114,515,672,19 lb="A paired chat (Telegram, Discord), by writing /run and its name" ck=false tab
-      generic @114,515,20,19
-       generic @118,518,13,13
-      text @142,515.5,378.51,18 t="A paired chat (Telegram, Discord), by writing /run and its name"
-     generic @114,534,672,12
-     checkbox #routines-watching @114,546,672,19 lb="A change in a connected app" ck=false tab
-      generic @114,546,20,19
-       generic @118,549,13,13
-      text @142,546.5,176.02,18 t="A change in a connected app"
-     generic @114,565,672,12
-     generic @114,577,672,52
-      text @114,577,672,18 t="Check first, with a command"
-      textbox #routines:dialog:precheck @114,599,672,30 lb="Check first, with a command" v="" tab sc=0,0,0,0 end
-     generic @114,629,672,12
-     generic @114,641,672,52
-      text @114,641,672,18 t="Send final reply to"
-      combobox #routines:dialog:deliver @114,663,672,30 lb="Nowhere (Bate only)" tab
-       text @126,669,632,18 t="Nowhere (Bate only)"
-       image @762,672,12,12 deco
-     generic @114,693,672,12
+     checkbox #routines-scheduled @114,286,672,16 lb="A schedule" ck tab
+      generic @114,286,16,16
+       image #routines-scheduled:mark @116,288,12,12 deco
+      text @138,286,68.68,16 t="A schedule"
+     generic @114,302,672,12
+     generic @114,314,672,60
+      text @114,314,672,18 t="Every"
+      generic @114,336,672,38
+       textbox #routines:dialog:interval @114,340,552,30 lb="Every" v="1" sel=[1,1] caret=1 tab sc=0,0,0,0 end
+       combobox #routines:dialog:unit @674,340,112,30 lb="days" tab
+        text @686,347,66,16 t="days"
+        image @760,348,14,14 deco
+     generic @114,374,672,12
+     generic @114,386,672,52
+      text @114,386,672,18 t="From"
+      textbox #routines:dialog:time @114,408,672,30 lb="From" v="09:00" ph="09:00" sel=[5,5] caret=5 tab sc=0,0,0,0 end
+     generic @114,438,672,12
+     checkbox #routines-after @114,450,672,16 lb="After another bot" ck=false tab
+      generic @114,450,16,16
+       generic @122,458,0,0
+      text @138,450,106.72,16 t="After another bot"
+     generic @114,466,672,12
+     checkbox #routines-webhook @114,478,672,16 lb="A web address" ck=false tab
+      generic @114,478,16,16
+       generic @122,486,0,0
+      text @138,478,91.18,16 t="A web address"
+     generic @114,494,672,12
+     checkbox #routines-chat @114,506,672,16 lb="A paired chat (Telegram, Discord), by writing /run and its name" ck=false tab
+      generic @114,506,16,16
+       generic @122,514,0,0
+      text @138,506,388.08,16 t="A paired chat (Telegram, Discord), by writing /run and its name"
+     generic @114,522,672,12
+     checkbox #routines-watching @114,534,672,16 lb="A change in a connected app" ck=false tab
+      generic @114,534,16,16
+       generic @122,542,0,0
+      text @138,534,179.4,16 t="A change in a connected app"
+     generic @114,550,672,12
+     generic @114,562,672,52
+      text @114,562,672,18 t="Check first, with a command"
+      textbox #routines:dialog:precheck @114,584,672,30 lb="Check first, with a command" v="" tab sc=0,0,0,0 end
+     generic @114,614,672,12
+     generic @114,626,672,52
+      text @114,626,672,18 t="Send final reply to"
+      combobox #routines:dialog:deliver @114,648,672,30 lb="Nowhere (Bate only)" tab
+       text @126,655,626,16 t="Nowhere (Bate only)"
+       image @760,656,14,14 deco
+     generic @114,678,672,12
    generic @90,690,720,54
     generic @114,698,123.33,30
      button #routines-go @114,698,48.75,30 lb="Add" tab
-      text @126,704,24.75,18 t="Add"
+      text @126,705,24.75,16 t="Add"
      button #routines-cancel @170.75,698,66.58,30 lb="Cancel" tab
-      text @182.75,704,42.58,18 t="Cancel"
+      text @182.75,705,42.58,16 t="Cancel"

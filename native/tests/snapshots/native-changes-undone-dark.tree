@@ -258,7 +258,7 @@ generic @0,0,900,720
         generic @288,208,580,26
          text @288,212,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,208,90.05,26 lb="See changes" tab
-          text @389.95,213,74.05,16 t="See changes"
+          text @389.95,213.5,74.05,15 t="See changes"
      generic #21 @264,242,628,44 i=6
       generic @288,242,580,44
        generic #m21 @288,250,580,28
@@ -316,11 +316,11 @@ generic @0,0,900,720
             generic @614.96,484,253.04,26
              alert #undo-changed-26 @614.96,489,151.59,16 t="No longer as the bot left it."
              button #undo-anyway-26 @774.54,484,93.46,26 lb="Undo anyway" tab
-              text @782.54,489,77.46,16 t="Undo anyway"
+              text @782.54,489.5,77.46,15 t="Undo anyway"
         generic @288,512,580,26
          text @288,516,85.95,18 t="Changed 1 file"
          button #see-changes-26 @381.95,512,90.05,26 lb="See changes" tab
-          text @389.95,517,74.05,16 t="See changes"
+          text @389.95,517.5,74.05,15 t="See changes"
      generic #28 @264,546,628,44 i=10
       generic @288,546,580,44
        generic #m28 @288,554,580,28

@@ -1,13 +1,34 @@
 //! The buttons that more than one part of the window has: `button.small` (a fill), `button.ghost`
-//! (none until pointed at) and the one-glyph button of a message's tray.
+//! (none until pointed at) and the one-glyph button of a message's tray — built on `weft-kit`.
 
 use crate::app::App;
 use crate::icons::{Glyph, sign};
 use crate::tokens::*;
 use weft::motion::Motion;
-use weft::{Align, Color, Cursor, El, Role, rich, row, span, text};
+use weft::{Align, Color, Cursor, Cx, El, Role, Scheme, TextSize, rich, row, span, text};
+use weft_kit::{Button, ButtonSize, ButtonVariant};
 
 type V = El<App>;
+
+/// Runs `f` with a lightweight [`Cx`] carrying Bate's `weft` Zinc theme tuned for UI controls
+/// (`SIZE_UI` / `LEADING`, instead of the larger chat-prose scale used by `weft-md`).
+pub fn kit_cx<R>(scheme: Scheme, f: impl FnOnce(&Cx) -> R) -> R {
+    kit_cx_sized(scheme, SIZE_UI, LEADING, f)
+}
+
+/// Runs `f` with a lightweight [`Cx`] whose small-control text scale matches `SIZE_SMALL`.
+pub fn kit_cx_small<R>(scheme: Scheme, f: impl FnOnce(&Cx) -> R) -> R {
+    kit_cx_sized(scheme, SIZE_SMALL, LEADING_SMALL, f)
+}
+
+fn kit_cx_sized<R>(scheme: Scheme, size: f32, line: f32, f: impl FnOnce(&Cx) -> R) -> R {
+    let mut t = theme(scheme);
+    let ui_text = TextSize { size, line };
+    t.text.sm = ui_text;
+    t.text.md = ui_text;
+    let cx = Cx::new(&t, (0.0, 0.0), 1.0, false);
+    f(&cx)
+}
 
 /// `[data-tip]`: a hint that wraps at `--tip-w` and is shown on a disabled control too, which is
 /// where a person most wants to be told why it is.
@@ -51,49 +72,45 @@ pub fn button(k: &Tokens, key: String, label: &str, disabled: bool) -> V {
     if disabled {
         b.disabled(true).opacity(0.45).cursor(Cursor::Default)
     } else {
-        b
+        b.pressed_scale(0.98)
     }
 }
 
-/// `button.small`: a line of words on a fill.
+/// `button.small`: a line of words on a fill, built on [`weft_kit::Button`].
 pub fn small(k: &Tokens, key: String, label: &str, words: &str, disabled: bool) -> V {
-    let b = button(k, key, label, disabled)
-        .h(CONTROL_H_SMALL)
-        .pad_xy(SPACE_2, 0.0)
-        .fill(k.fill())
-        .child(
-            text(words)
-                .max_lines(1)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .weight(500)
-                .color(k.fg),
-        );
-    if disabled {
-        b
-    } else {
-        b.hover_fill(k.fill_hover())
-    }
+    kit_cx_small(k.scheme, |cx| {
+        Button::new(key, words)
+            .variant(ButtonVariant::Secondary)
+            .size(ButtonSize::Small)
+            .disabled(disabled)
+            .build(cx)
+    })
+    .label(label)
+    .h(CONTROL_H_SMALL)
+    .pad_xy(SPACE_2, 0.0)
+    .radius(RADIUS_M)
+    .fill(k.fill())
+    .hover_fill(if disabled { k.fill() } else { k.fill_hover() })
 }
 
-/// `button.ghost.small`: a line of quiet words, a fill only while pointed at.
+/// `button.ghost.small`: a line of quiet words, a fill only while pointed at, built on [`weft_kit::Button`].
 pub fn ghost(k: &Tokens, key: String, label: &str, words: &str, disabled: bool) -> V {
-    let b = button(k, key, label, disabled)
-        .h(CONTROL_H_SMALL)
-        .pad_xy(SPACE_2, 0.0)
-        .child(
-            text(words)
-                .max_lines(1)
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .weight(500)
-                .color(k.fg_muted),
-        );
-    if disabled {
-        b
+    kit_cx_small(k.scheme, |cx| {
+        Button::new(key, words)
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Small)
+            .disabled(disabled)
+            .build(cx)
+    })
+    .label(label)
+    .h(CONTROL_H_SMALL)
+    .pad_xy(SPACE_2, 0.0)
+    .radius(RADIUS_M)
+    .hover_fill(if disabled {
+        Color::TRANSPARENT
     } else {
-        b.hover_fill(k.bg_hover)
-    }
+        k.bg_hover
+    })
 }
 
 /// `.item .actions button`: one sign, a control wide, quiet until pointed at. Its tooltip is its

@@ -112,5 +112,5 @@ generic @0,0,1000,700
        image @535.75,390,12,12 deco
        text @555.75,387,164.49,18 t="Use a model server instead"
      button #first-run-later @472,417,312,30 lb="Set up later" tab
-      text @592.22,423,71.57,18 t="Set up later"
+      text @592.22,424,71.57,16 t="Set up later"
   generic @992,8,8,684

@@ -138,9 +138,9 @@ generic @0,0,1000,760
         heading @288,88,406.35,18 t="Installed"
         generic @706.35,84,261.65,26
          button #skills-record @706.35,84,147.02,26 lb="Record from browser…" tab
-          text @714.35,89,131.02,16 t="Record from browser…"
+          text @714.35,89.5,131.02,15 t="Record from browser…"
          button #skills-choose @861.37,84,106.63,26 lb="Choose folder…" tab
-          text @869.37,89,90.63,16 t="Choose folder…"
+          text @869.37,89.5,90.63,15 t="Choose folder…"
        generic @288,110,680,8
        generic @288,118,680,280
         generic #skill-harvest-log @288,118,680,96
@@ -192,7 +192,7 @@ generic @0,0,1000,760
         heading @288,426,552.1,18 t="Catalog"
         generic @852.1,422,115.9,26
          button #catalog-skills-load @852.1,422,115.9,26 lb="Show the catalog" tab
-          text @860.1,427,99.9,16 t="Show the catalog"
+          text @860.1,427.5,99.9,15 t="Show the catalog"
        generic @288,448,680,8
        text @288,456,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
        generic @288,474,680,8

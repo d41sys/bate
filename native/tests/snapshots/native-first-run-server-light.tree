@@ -125,5 +125,5 @@ generic @0,0,1000,700
         button #first-run-server @472,490,312,30 lb="Use this server" dis
          text @581.46,496,93.07,18 t="Use this server" dis
      button #first-run-later @472,532,312,30 lb="Set up later" tab
-      text @592.22,538,71.57,18 t="Set up later"
+      text @592.22,539,71.57,16 t="Set up later"
   generic @992,8,8,684

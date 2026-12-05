@@ -154,7 +154,7 @@ generic @0,0,900,760
        button #channels-telegram-save @288,244,53.79,30 lb="Save" dis
         text @300,250,29.79,18 t="Save" dis
        button #channels-telegram-remove @349.79,244,73.3,30 lb="Remove the Telegram token" tab
-        text @361.79,250,49.3,18 t="Remove"
+        text @361.79,251,49.3,16 t="Remove"
       generic @288,274,580,8
       text @288,282,580,18 t="Send this code to the bot in Telegram (5:00 left):"
       generic @288,300,580,8
@@ -162,7 +162,7 @@ generic @0,0,900,760
        generic @288,316,526.09,42
         text @304,328,494.09,18 t="482913"
        button #copy-channels-telegram-code @822.09,324,45.91,26 lb="Copy" tab
-        text @830.09,329,29.91,16 t="Copy"
+        text @830.09,329.5,29.91,15 t="Copy"
       generic @288,366,580,8
       generic @288,374,580,42
        generic #channels-telegram-chat-1001 @288,374,580,42
@@ -171,7 +171,7 @@ generic @0,0,900,760
           heading @304,386,474.07,18 t="Sam's phone"
          generic @790.07,382,61.93,26
           button #channels-telegram-chat-1001-remove @790.07,382,61.93,26 lb="Remove Sam's phone" tab
-           text @798.07,387,45.93,16 t="Remove"
+           text @798.07,387.5,45.93,15 t="Remove"
       generic @288,416,580,12
       generic @288,428,580,52
        generic @288,428,580,18

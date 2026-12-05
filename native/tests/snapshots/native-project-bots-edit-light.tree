@@ -154,7 +154,7 @@ generic @0,0,1000,760
       generic @288,222,680,8
       generic @288,230,680,30
        button #pbots-edit @288,230,156.51,30 lb="Add or remove bots…" tab
-        text @300,236,132.51,18 t="Add or remove bots…"
+        text @300,237,132.51,16 t="Add or remove bots…"
       generic @288,260,680,0
   generic @992,8,8,744
  generic #dialog-scrim @0,0,1000,760 ovl
@@ -226,21 +226,21 @@ generic @0,0,1000,760
         generic @164,478,672,38
          textbox #pbots:dialog:botname @164,482,615.25,30 lb="Name of a new bot" v="" tab sc=0,0,0,0 end
          button #dialog-add-name @787.25,482,48.75,30 lb="Add" dis
-          text @799.25,488,24.75,18 t="Add" dis
+          text @799.25,489,24.75,16 t="Add" dis
        generic @164,516,672,60
         text #pbots:dialog:rolepath-label @164,516,672,18 t="Or from a role file"
         generic @164,538,672,38
          textbox #pbots:dialog:rolepath @164,542,502.56,30 lb="Role file" v="" ph="Pick one, or type its whole path" tab sc=0,0,0,0 end
          button #dialog-choose-role @674.56,542,104.68,30 lb="Choose file…" tab
-          text @686.56,548,80.68,18 t="Choose file…"
+          text @686.56,549,80.68,16 t="Choose file…"
          button #dialog-add-role @787.25,542,48.75,30 lb="Add" dis
-          text @799.25,548,24.75,18 t="Add" dis
+          text @799.25,549,24.75,16 t="Add" dis
        generic @164,576,672,80
         text #dialog-lead-label @164,576,672,18 t="Or a ready-made role"
         generic @164,598,672,38
          generic @164,617,571.06,0
          button #dialog-add-lead @743.06,602,92.94,30 lb="Add a Lead" tab
-          text @755.06,608,68.94,18 t="Add a Lead"
+          text @755.06,609,68.94,16 t="Add a Lead"
         text @164,640,672,16 t="Lead hands work to the other bots with a command that checks it, and tells you what the check showed."
      generic @164,656,672,12
    generic #dialog-actions @140,668,720,54

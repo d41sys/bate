@@ -21,7 +21,7 @@ use crate::view::avatar;
 use crate::{connectors, skills, workplaces};
 use serde_json::Value;
 use std::collections::VecDeque;
-use weft::{Align, ColorExt, Cx, El, Justify, Placement, Role, Scheme, col, el, rich, row, span};
+use weft::{Align, Cx, El, Placement, Role, Scheme, col, el, rich, row, span};
 
 type V = El<App>;
 
@@ -421,45 +421,29 @@ fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
     }
 }
 
-/// `.sheet > form button`: the one action a form is for is on the main colour (a removal on the
-/// colour of danger); when it cannot be done it is grey with quiet words, never dimmed.
+/// `.sheet > form button`: the one action a form is for, powered by [`weft_kit::Button`]
+/// (`ButtonVariant::Primary`, with `.danger(c.danger)` for removals).
 fn action_button(k: &Tokens, c: &Content, enabled: bool) -> V {
-    let (fill, hover, ink) = if !enabled {
-        (k.tile_fill(), k.tile_fill(), k.fg_muted)
-    } else if c.danger {
-        (k.danger, k.danger, k.on_danger)
-    } else {
-        (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink)
-    };
-    let b = crate::controls::button(k, "sheet-go".to_owned(), &c.action, false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(fill)
-        .justify(Justify::Center)
-        .child(
-            words(&c.action, SIZE_UI, LEADING, ink)
-                .weight(500)
-                .max_lines(1),
-        );
+    let b = crate::controls::kit_cx(k.scheme, |cx| {
+        weft_kit::Button::new("sheet-go", &c.action)
+            .variant(weft_kit::ButtonVariant::Primary)
+            .size(weft_kit::ButtonSize::Medium)
+            .danger(c.danger)
+            .disabled(!enabled)
+            .build(cx)
+    })
+    .h(CONTROL_H)
+    .pad_xy(SPACE_3, 0.0)
+    .radius(RADIUS_M);
     if enabled {
-        b.hover_fill(hover).on_press(go)
+        b.on_press(go)
     } else {
-        b.disabled(true)
+        b.opacity(1.0).fill(k.tile_fill())
     }
 }
 
 fn small_button(k: &Tokens, key: &str, label: &str, on_press: impl Fn(&mut App) + 'static) -> V {
-    crate::controls::button(k, key.to_owned(), label, false)
-        .h(CONTROL_H_SMALL)
-        .pad_xy(SPACE_2, 0.0)
-        .fill(k.tile_fill())
-        .hover_fill(k.tile_fill_hover())
-        .on_press(on_press)
-        .child(
-            words(label, SIZE_SMALL, LEADING_SMALL, k.fg)
-                .weight(500)
-                .max_lines(1),
-        )
+    crate::forms::action(k, key, label, crate::forms::Kind::Fill, true, true).on_press(on_press)
 }
 
 /// The sheet over the page: a scrim that closes it, and the raised panel.

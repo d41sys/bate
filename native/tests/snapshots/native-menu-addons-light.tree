@@ -137,7 +137,7 @@ generic @0,0,900,720
         heading @288,88,454.81,18 t="Installed"
         generic @754.81,84,113.19,26
          button #connectors-new @754.81,84,113.19,26 lb="New connector…" tab
-          text @762.81,89,97.19,16 t="New connector…"
+          text @762.81,89.5,97.19,15 t="New connector…"
        generic @288,110,580,8
        generic @288,118,580,164
         generic #connector-docs @288,118,580,80
@@ -185,19 +185,19 @@ generic @0,0,900,720
         heading @288,310,452.1,18 t="Catalog"
         generic @752.1,306,115.9,26
          button #catalog-connectors-load @752.1,306,115.9,26 lb="Show the catalog" tab
-          text @760.1,311,99.9,16 t="Show the catalog"
+          text @760.1,311.5,99.9,15 t="Show the catalog"
        generic @288,332,580,8
        text @288,340,580,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
        generic @288,358,580,8
   generic @892,8,8,704
- menu #page-menu-list @280,53,160,106 lb="Pages of Add-ons" ovl side="bottom"
-  generic @280,53,160,106
-   menuitem #page-menu-list:0 @285,58,150,32 lb="Connectors" ck foc tab
-    image @297,66,16,16 deco
-    text @321,66,102,16 t="Connectors"
-   menuitem #page-menu-list:1 @285,90,150,32 lb="Skills" ck=false tab
-    generic @297,98,16,16
-    text @321,98,102,16 t="Skills"
-   menuitem #page-menu-list:2 @285,122,150,32 lb="Workplaces" ck=false tab
-    generic @297,130,16,16
-    text @321,130,102,16 t="Workplaces"
+ menu #page-menu-list @280,53,160,94 lb="Pages of Add-ons" ovl side="bottom"
+  generic @280,53,160,94
+   menuitem #page-menu-list:0 @285,58,150,28 lb="Connectors" ck foc tab
+    image @295,64,16,16 deco
+    text @319,64,106,16 t="Connectors"
+   menuitem #page-menu-list:1 @285,86,150,28 lb="Skills" ck=false tab
+    generic @295,92,16,16
+    text @319,92,106,16 t="Skills"
+   menuitem #page-menu-list:2 @285,114,150,28 lb="Workplaces" ck=false tab
+    generic @295,120,16,16
+    text @319,120,106,16 t="Workplaces"

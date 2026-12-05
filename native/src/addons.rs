@@ -425,31 +425,16 @@ pub fn switch(
     on: bool,
     toggle: impl Fn(&mut App) + 'static,
 ) -> V {
-    let knob = el()
-        .size(SWITCH_H - SPACE_1, SWITCH_H - SPACE_1)
-        .radius(RADIUS_PILL)
-        .fill(if on { k.on_ink } else { k.bg });
-    let track = row()
-        .size(SWITCH_W, SWITCH_H)
-        .shrink(0.0)
-        .pad(SPACE_0)
-        .align(Align::Center)
-        .justify(if on {
-            weft::Justify::End
-        } else {
-            weft::Justify::Start
-        })
-        .radius(RADIUS_PILL)
-        .fill(if on { k.ink } else { k.border_field })
-        .child(knob);
-    crate::controls::button(k, key.into(), label, false)
-        .role(Role::Switch)
-        .checked(on)
-        .h(LEADING)
-        .gap(SPACE_2)
-        .on_press(toggle)
-        .child(track)
-        .child(words(shown, SIZE_UI, LEADING, k.fg))
+    let toggle = std::rc::Rc::new(toggle);
+    crate::controls::kit_cx(k.scheme, |cx| {
+        weft_kit::Switch::new(key.into(), shown)
+            .size(weft_kit::SwitchSize::Small)
+            .on(on)
+            .on_change(move |app: &mut App, _, _| toggle(app))
+            .build(cx)
+    })
+    .label(label)
+    .h(LEADING)
 }
 
 /// `label:has(> input[role=switch])` of one bot or project: forms' switch, as high as its words (a

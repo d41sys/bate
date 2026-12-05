@@ -247,7 +247,7 @@ generic @0,0,900,720
         generic @288,470,580,26
          text @288,474,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,470,90.05,26 lb="See changes" tab
-          text @389.95,475,74.05,16 t="See changes"
+          text @389.95,475.5,74.05,15 t="See changes"
      generic #21 @264,504,628,44 i=6
       generic @288,504,580,44
        generic #m21 @288,512,580,28
@@ -262,7 +262,7 @@ generic @0,0,900,720
        generic @288,556,580,26
         text @288,560,55.12,18 t="Stopped."
         button #retry-turn @351.12,556,47.04,26 lb="Retry" tab
-         text @359.12,561,31.04,16 t="Retry"
+         text @359.12,561.5,31.04,15 t="Retry"
    generic #jump-box @264,590,628,0
    generic #asks @264,590,628,0
    generic @264,590,628,122
@@ -287,20 +287,20 @@ generic @0,0,900,720
         image @833,657,16,16 deco dis
     generic @264,688,628,24
   generic @892,8,8,704
- menu #page-menu-list @357.44,53,160,170 lb="Pages of Maple" ovl side="bottom"
-  generic @357.44,53,160,170
-   menuitem #page-menu-list:0 @362.44,58,150,32 lb="Chat" ck foc tab
-    image @374.44,66,16,16 deco
-    text @398.44,66,102,16 t="Chat"
-   menuitem #page-menu-list:1 @362.44,90,150,32 lb="Routines" ck=false tab
-    generic @374.44,98,16,16
-    text @398.44,98,102,16 t="Routines"
-   menuitem #page-menu-list:2 @362.44,122,150,32 lb="Memory" ck=false tab
-    generic @374.44,130,16,16
-    text @398.44,130,102,16 t="Memory"
-   menuitem #page-menu-list:3 @362.44,154,150,32 lb="Channels" ck=false tab
-    generic @374.44,162,16,16
-    text @398.44,162,102,16 t="Channels"
-   menuitem #page-menu-list:4 @362.44,186,150,32 lb="Settings" ck=false tab
-    generic @374.44,194,16,16
-    text @398.44,194,102,16 t="Settings"
+ menu #page-menu-list @357.44,53,160,150 lb="Pages of Maple" ovl side="bottom"
+  generic @357.44,53,160,150
+   menuitem #page-menu-list:0 @362.44,58,150,28 lb="Chat" ck foc tab
+    image @372.44,64,16,16 deco
+    text @396.44,64,106,16 t="Chat"
+   menuitem #page-menu-list:1 @362.44,86,150,28 lb="Routines" ck=false tab
+    generic @372.44,92,16,16
+    text @396.44,92,106,16 t="Routines"
+   menuitem #page-menu-list:2 @362.44,114,150,28 lb="Memory" ck=false tab
+    generic @372.44,120,16,16
+    text @396.44,120,106,16 t="Memory"
+   menuitem #page-menu-list:3 @362.44,142,150,28 lb="Channels" ck=false tab
+    generic @372.44,148,16,16
+    text @396.44,148,106,16 t="Channels"
+   menuitem #page-menu-list:4 @362.44,170,150,28 lb="Settings" ck=false tab
+    generic @372.44,176,16,16
+    text @396.44,176,106,16 t="Settings"

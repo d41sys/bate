@@ -154,7 +154,7 @@ generic @0,0,1180,760
         image @300,210,14,14 deco
         text @322,208,758.96,18 t="The reply failed: The model could not be reached."
         button #retry-turn @1088.96,204,47.04,26 lb="Retry" tab
-         text @1096.96,209,31.04,16 t="Retry"
+         text @1096.96,209.5,31.04,15 t="Retry"
    generic #jump-box @264,630,908,0
    generic #asks @264,630,908,0
    generic @264,630,908,122

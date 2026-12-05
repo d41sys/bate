@@ -194,7 +194,7 @@ generic @0,0,1000,760
        text @285.31,605.5,9.37,15 t="Q"
       text @308,604,102.12,18 t="Quill is working…"
       button #room-stop-b2 @418.12,600,43.02,26 lb="Stop Quill" tab
-       text @426.12,605,27.02,16 t="Stop"
+       text @426.12,605.5,27.02,15 t="Stop"
     generic @264,642,728,8
     generic @264,650,728,56
      generic @288,650,680,56

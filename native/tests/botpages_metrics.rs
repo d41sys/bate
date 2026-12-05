@@ -221,15 +221,20 @@ fn the_buttons_of_a_routine_are_a_gap_apart_and_the_switch_has_its_least_width()
 #[test]
 fn a_badge_has_the_size_and_weight_of_the_stylesheet() {
     let mut w = on(PAGE, "b1", Some(1));
-    let (_, leading) = body_font();
     let sent = by_text_under(&mut w.rt, "routine-r1", "Sent");
+    // `weft_kit::Badge` renders compact pill labels at `t.text.xs.size` (12 px) with natural line height.
     check_text(
         &mut w.rt,
         sent,
         "Sent",
         token("size-small"),
-        leading,
+        sent.h,
         ".badge",
+    );
+    assert!(
+        (14.0..=18.0).contains(&sent.h),
+        "compact weft-kit badge line height: {}",
+        sent.h
     );
     let pad = words(&rule(".badge", "padding"));
     let title = by_text_under(&mut w.rt, "routine-r1", "Morning digest");
@@ -284,16 +289,14 @@ fn the_dialog_is_a_thread_wide_card_with_the_forms_margins_and_the_prompts_four_
         token("space-3"),
         ".fields label margin under h3",
     );
-    // A checkbox and its words are in one line, a gap apart.
+    // A `weft_kit::Checkbox` is a 16 px box followed by a `--space-2` (8 px) gap before its label.
     let words_at = by_text_under(&mut w.rt, "routines-scheduled", "A schedule");
     close(
         words_at.x - schedule.x,
-        // The gap, the box and the browser's own margins around it (3 px and 4 px).
-        px(&rule(
+        16.0 + px(&rule(
             ".fields.stack label:has(> input[type=checkbox])",
             "gap",
-        )) + token("size-ui")
-            + 7.0,
+        )),
         "the checkbox's box and its gap",
     );
 }

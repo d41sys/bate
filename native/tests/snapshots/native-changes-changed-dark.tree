@@ -247,7 +247,7 @@ generic @0,0,900,720
         generic @288,238,580,26
          text @288,242,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,238,90.05,26 lb="See changes" tab
-          text @389.95,243,74.05,16 t="See changes"
+          text @389.95,243.5,74.05,15 t="See changes"
      generic #21 @264,272,628,44 i=6
       generic @288,272,580,44
        generic #m21 @288,280,580,28
@@ -295,7 +295,7 @@ generic @0,0,900,720
         generic @288,512,580,26
          text @288,516,85.95,18 t="Changed 1 file"
          button #see-changes-26 @381.95,512,90.05,26 lb="See changes" tab
-          text @389.95,517,74.05,16 t="See changes"
+          text @389.95,517.5,74.05,15 t="See changes"
      generic #28 @264,546,628,44 i=10
       generic @288,546,580,44
        generic #m28 @288,554,580,28

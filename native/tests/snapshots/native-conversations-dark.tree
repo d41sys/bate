@@ -247,7 +247,7 @@ generic @0,0,900,720
         generic @288,470,580,26
          text @288,474,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,470,90.05,26 lb="See changes" tab
-          text @389.95,475,74.05,16 t="See changes"
+          text @389.95,475.5,74.05,15 t="See changes"
      generic #21 @264,504,628,44 i=6
       generic @288,504,580,44
        generic #m21 @288,512,580,28
@@ -262,7 +262,7 @@ generic @0,0,900,720
        generic @288,556,580,26
         text @288,560,55.12,18 t="Stopped."
         button #retry-turn @351.12,556,47.04,26 lb="Retry" tab
-         text @359.12,561,31.04,16 t="Retry"
+         text @359.12,561.5,31.04,15 t="Retry"
    generic #jump-box @264,590,628,0
    generic #asks @264,590,628,0
    generic @264,590,628,122
@@ -290,48 +290,48 @@ generic @0,0,900,720
  dialog #conversations-popover @568,51,300,422 lb="Conversations of this bot" ovl side="bottom"
   list #talks @576,59,284,210 lb="Conversations" sc=0,0,0,0 end
    listitem #talk-c-b1 @576,59,284,44
-    button #talk-pick-c-b1 @576,59,248,44 lb="Notes about the orchard" foc tab
-     generic @588,63,224,36
-      generic @588,63,224,18
+    button #talk-pick-c-b1 @576,59,242,44 lb="Notes about the orchard" foc tab
+     generic @588,63,218,36
+      generic @588,63,218,18
        text @588,63,147.63,18 t="Notes about the orchard"
-      text @588,81,224,18 t="Today, 09:30"
-    button #talk-more-c-b1 @828,68,32,26 lb="Actions for Notes about the orchard" tab
-     text @836,73,0,16 t=""
+      text @588,81,218,18 t="Today, 09:30"
+    button #talk-more-c-b1 @822,68,38,26 lb="Actions for Notes about the orchard" tab
+     text @830,73.5,0,15 t=""
      image @836,73,16,16 deco
    listitem #talk-c-b1-frost @576,103,284,44
-    button #talk-pick-c-b1-frost @576,103,248,44 lb="Frost on the apple blossoms" tab
-     generic @588,107,224,36
-      generic @588,107,224,18
+    button #talk-pick-c-b1-frost @576,103,242,44 lb="Frost on the apple blossoms" tab
+     generic @588,107,218,36
+      generic @588,107,218,18
        text @588,107,170.97,18 t="Frost on the apple blossoms"
-      text @588,125,224,18 t="Working…"
-    button #talk-more-c-b1-frost @828,112,32,26 lb="Actions for Frost on the apple blossoms" tab
-     text @836,117,0,16 t=""
+      text @588,125,218,18 t="Working…"
+    button #talk-more-c-b1-frost @822,112,38,26 lb="Actions for Frost on the apple blossoms" tab
+     text @830,117.5,0,15 t=""
      image @836,117,16,16 deco
    listitem #talk-c-b1-plums @576,147,284,78
-    button #talk-pick-c-b1-plums @576,147,248,44 lb="Plum jam, three ways" tab
-     generic @588,151,224,36
-      generic @588,151,224,18
+    button #talk-pick-c-b1-plums @576,147,242,44 lb="Plum jam, three ways" tab
+     generic @588,151,218,36
+      generic @588,151,218,18
        text @588,151,127.89,18 t="Plum jam, three ways"
-      text @588,169,224,18 t="29 Nov"
-    button #talk-more-c-b1-plums @828,156,32,26 lb="Actions for Plum jam, three ways" tab
-     text @836,161,0,16 t=""
+      text @588,169,218,18 t="29 Nov"
+    button #talk-more-c-b1-plums @822,156,38,26 lb="Actions for Plum jam, three ways" tab
+     text @830,161.5,0,15 t=""
      image @836,161,16,16 deco
     generic @576,195,284,30
      button #talk-pin-c-b1-plums @687.73,195,34.13,26 lb="Pin" tab
-      text @695.73,200,18.13,16 t="Pin"
+      text @695.73,200.5,18.13,15 t="Pin"
      button #talk-rename-c-b1-plums @725.86,195,62.5,26 lb="Rename" tab
-      text @733.86,200,46.5,16 t="Rename"
+      text @733.86,200.5,46.5,15 t="Rename"
      button #talk-archive-c-b1-plums @792.36,195,59.64,26 lb="Archive" tab
-      text @800.36,200,43.64,16 t="Archive"
+      text @800.36,200.5,43.64,15 t="Archive"
    listitem #talk-c-b1-pears @576,225,284,44
-    button #talk-pick-c-b1-pears @576,225,248,44 lb="Pruning the pear trees" tab
-     generic @588,229,224,36
-      generic @588,229,224,18
+    button #talk-pick-c-b1-pears @576,225,242,44 lb="Pruning the pear trees" tab
+     generic @588,229,218,36
+      generic @588,229,218,18
        image @588,232,12,12 lb="Pinned"
        text @604,229,134.82,18 t="Pruning the pear trees"
-      text @588,247,224,18 t="27 Nov"
-    button #talk-more-c-b1-pears @828,234,32,26 lb="Actions for Pruning the pear trees" tab
-     text @836,239,0,16 t=""
+      text @588,247,218,18 t="27 Nov"
+    button #talk-more-c-b1-pears @822,234,38,26 lb="Actions for Pruning the pear trees" tab
+     text @830,239.5,0,15 t=""
      image @836,239,16,16 deco
   checkbox #show-archived @576,277,284,30 lb="Show archived" ck=false tab
    text @588,283,88.37,18 t="Show archived"

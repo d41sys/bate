@@ -147,19 +147,19 @@ generic @0,0,900,760
            generic @304,76,392.44,18
             heading @304,76,95.04,18 t="Morning digest"
             generic @399.04,85,4,0
-            generic @403.04,76,43.08,18
-             text @411.04,76,27.08,18 t="Sent"
+            generic @403.04,76.5,44.57,17
+             text @412.04,77.5,26.57,15 t="Sent"
            text @304,94,392.44,16 t="Every day from 08:00"
            text @304,110,392.44,16 t="Next: Tomorrow 11:45. Last: Today 11:45"
            text @304,126,392.44,16 t="Used 18,840 tokens"
            text @304,142,392.44,16 t="From a paired chat: write /run Morning digest"
           generic @708.44,102,143.56,30
            button #routine-r1-test @708.44,104,40.56,26 lb="Test" tab
-            text @716.44,109,24.56,16 t="Test"
+            text @716.44,109.5,24.56,15 t="Test"
            switch #routine-r1-on @757,108,57,18 lb="Morning digest" ck tab
             generic @757,109,28,16
-             generic @771,111,12,12
-            text @793,108,17.46,18 t="On"
+             generic #routine-r1-on:knob @771,111,12,12
+            text @793,109,17.74,16 t="On"
            generic @822,102,30,30
             button #routine-r1-more @822,102,30,30 lb="More actions: Morning digest" tab tip="More actions"
              image @829,109,16,16 deco
@@ -173,38 +173,38 @@ generic @0,0,900,760
             generic @304,188,548,114
              generic @304,196,548,30
               text @304,200,71.75,18 t="Today 11:45"
-              generic @387.75,200,464.25,18
-               generic @808.92,200,43.08,18
-                text @816.92,200,27.08,18 t="Sent"
+              generic @387.75,200.5,464.25,17
+               generic @807.43,200.5,44.57,17
+                text @816.43,201.5,26.57,15 t="Sent"
              generic @304,230,548,30
               text @304,234,95.22,18 t="Yesterday 11:45"
               text @411.22,235,82.59,16 t="Started by you"
-              generic @505.81,234,346.19,18
-               generic @808.92,234,43.08,18
-                text @816.92,234,27.08,18 t="Sent"
+              generic @505.81,234.5,346.19,17
+               generic @807.43,234.5,44.57,17
+                text @816.43,235.5,26.57,15 t="Sent"
              generic @304,264,548,30
               text @304,268,55.47,18 t="Sat 11:45"
               text @371.47,269,102.16,16 t="The bot was busy."
-              generic @485.64,268,366.36,18
-               generic @787.9,268,64.1,18
-                text @795.9,268,48.1,18 t="Skipped"
+              generic @485.64,268.5,366.36,17
+               generic @786.78,268.5,65.22,17
+                text @795.78,269.5,47.22,15 t="Skipped"
         generic #routine-r2 @288,314,580,96
          generic @304,322,548,50
           generic @304,322,392.44,50
            generic @304,322,392.44,18
             heading @304,322,117.38,18 t="Check Quill's work"
             generic @421.38,331,4,0
-            generic @425.38,322,43.08,18
-             text @433.38,322,27.08,18 t="Sent"
+            generic @425.38,322.5,44.57,17
+             text @434.38,323.5,26.57,15 t="Sent"
            text @304,340,392.44,16 t="After Quill finishes a turn"
            text @304,356,392.44,16 t="Last: Today 18:45 (after another bot)"
           generic @708.44,332,143.56,30
            button #routine-r2-test @708.44,334,40.56,26 lb="Test" tab
-            text @716.44,339,24.56,16 t="Test"
+            text @716.44,339.5,24.56,15 t="Test"
            switch #routine-r2-on @757,338,57,18 lb="Check Quill's work" ck tab
             generic @757,339,28,16
-             generic @771,341,12,12
-            text @793,338,17.46,18 t="On"
+             generic #routine-r2-on:knob @771,341,12,12
+            text @793,339,17.74,16 t="On"
            generic @822,332,30,30
             button #routine-r2-more @822,332,30,30 lb="More actions: Check Quill's work" tab tip="More actions"
              image @829,339,16,16 deco
@@ -223,11 +223,11 @@ generic @0,0,900,760
            text @304,456,392.44,16 t="Last check Today 21:25: no change"
           generic @708.44,432,143.56,30
            button #routine-r3-test @708.44,434,40.56,26 lb="Test" tab
-            text @716.44,439,24.56,16 t="Test"
+            text @716.44,439.5,24.56,15 t="Test"
            switch #routine-r3-on @757,438,57,18 lb="New issues" ck=false tab
             generic @757,439,28,16
-             generic @759,441,12,12
-            text @793,438,19.21,18 t="Off"
+             generic #routine-r3-on:knob @759,441,12,12
+            text @793,439,19.74,16 t="Off"
            generic @822,432,30,30
             button #routine-r3-more @822,432,30,30 lb="More actions: New issues" tab tip="More actions"
              image @829,439,16,16 deco
@@ -239,7 +239,7 @@ generic @0,0,900,760
        generic @288,510,580,8
        generic @288,518,580,30
         button #routines-new @288,518,109.88,30 lb="New routine…" tab
-         text @300,524,85.88,18 t="New routine…"
+         text @300,525,85.88,16 t="New routine…"
        generic @288,548,580,16
        heading @288,564,580,18 t="Later turns"
        generic @288,582,580,8
@@ -253,7 +253,7 @@ generic @0,0,900,760
            text @304,642,480.27,16 t="Ask whether the jam has set."
           generic @796.27,628,55.73,26
            button #later-1-cancel @796.27,628,55.73,26 lb="Cancel the later turn: Ask whether the jam has set." tab
-            text @804.27,633,39.73,16 t="Cancel"
+            text @804.27,633.5,39.73,15 t="Cancel"
         generic #later-2 @288,670,580,50
          generic @304,678,548,34
           generic @304,678,480.27,34
@@ -261,7 +261,7 @@ generic @0,0,900,760
            text @304,696,480.27,16 t="Ask what to do with the leftover plums."
           generic @796.27,682,55.73,26
            button #later-2-cancel @796.27,682,55.73,26 lb="Cancel the later turn: Ask what to do with the leftover plums." tab
-            text @804.27,687,39.73,16 t="Cancel"
+            text @804.27,687.5,39.73,15 t="Cancel"
         generic #later-3 @288,724,580,50
          generic @304,732,548,34
           generic @304,732,480.27,34
@@ -269,6 +269,6 @@ generic @0,0,900,760
            text @304,750,480.27,16 t="Look at the pear trees again."
           generic @796.27,736,55.73,26
            button #later-3-cancel @796.27,736,55.73,26 lb="Cancel the later turn: Look at the pear trees again." tab
-            text @804.27,741,39.73,16 t="Cancel"
+            text @804.27,741.5,39.73,15 t="Cancel"
        generic @288,774,580,8
   generic @892,8,8,744

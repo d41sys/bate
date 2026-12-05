@@ -107,7 +107,8 @@ fn fills_in(w: &mut World, at: Bounds) -> Vec<(Bounds, weft::Color)> {
                 rect,
                 paint: Paint::Solid(color),
                 ..
-            } if rect.x >= at.x - 0.01
+            } if color.a > 0.0
+                && rect.x >= at.x - 0.01
                 && rect.y >= at.y - 0.01
                 && rect.x + rect.w <= at.x + at.w + 0.01
                 && rect.y + rect.h <= at.y + at.h + 0.01 =>

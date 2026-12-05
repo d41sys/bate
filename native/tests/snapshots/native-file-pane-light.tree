@@ -247,7 +247,7 @@ generic @0,0,1280,760
         generic @288,446,472,26
          text @288,450,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,446,90.05,26 lb="See changes" tab
-          text @389.95,451,74.05,16 t="See changes"
+          text @389.95,451.5,74.05,15 t="See changes"
      generic #21 @264,480,520,72 i=6
       generic @288,480,472,72
        generic #m21 @288,488,472,56

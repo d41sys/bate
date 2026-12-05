@@ -159,13 +159,13 @@ generic @0,0,1280,760
       list #surface-tree @804,62,456,240
        generic #surface-row-0 @804,62,456,30 tab
         button #surface-fold-0 @812,64,26,26 lb="Collapse Orchard" tab
-         text @814,69,0,16 t=""
-         image @814,71,12,12 deco
+         text @816,69.5,0,15 t=""
+         image @822,71,12,12 deco
         text @842,68,410,18 t="Orchard"
        generic #surface-row-1 @804,92,456,30 tab
         button #surface-fold-1 @828,94,26,26 lb="Collapse North side" tab
-         text @830,99,0,16 t=""
-         image @830,101,12,12 deco
+         text @832,99.5,0,15 t=""
+         image @838,101,12,12 deco
         text @858,98,394,18 t="North side"
        generic #surface-row-2 @804,122,456,30 tab
         generic @844,137,26,0
@@ -175,8 +175,8 @@ generic @0,0,1280,760
         text @874,158,378,18 t="Pears"
        generic #surface-row-4 @804,182,456,30 tab
         button #surface-fold-4 @828,184,26,26 lb="Collapse South side" tab
-         text @830,189,0,16 t=""
-         image @830,191,12,12 deco
+         text @832,189.5,0,15 t=""
+         image @838,191,12,12 deco
         text @858,188,394,18 t="South side"
        generic #surface-row-5 @804,212,456,30 tab
         generic @844,227,26,0

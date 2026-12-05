@@ -387,11 +387,7 @@ fn the_buttons_of_a_row_are_a_gap_apart_and_a_switch_is_as_the_stylesheet_draws_
         let switch = by_key(&mut w.rt, key);
         close(switch.w, switch_w, "a switch's width");
         close(switch.h, switch_h, "a switch's height");
-        let tree = w.rt.tree();
-        let node = find(&tree, &|n| n["key"] == key)
-            .expect("the switch")
-            .clone();
-        let kn = bounds_of(&node["children"][0]);
+        let kn = by_key(&mut w.rt, &format!("{key}:knob"));
         close(kn.w, knob, "a knob's width");
         close(kn.h, knob, "a knob's height");
         close(kn.y - switch.y, inset, "a knob's top");

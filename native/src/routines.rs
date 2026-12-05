@@ -703,35 +703,33 @@ pub fn go_button(
         .child(words(label, SIZE_UI, LEADING, k.fg_muted).weight(500))
 }
 
-/// `.badge`: one word on its fill, `pad` in from its edges. `quiet` is for what does not need the
-/// person. `fill` is the `--fill` of the surface it is on.
-pub fn badge(k: &Tokens, word: &str, quiet: bool, fill: Color, pad: f32) -> V {
-    let (bg, ink) = if quiet {
-        (fill, k.fg_muted)
+/// `.badge`: one word on its fill, `pad` in from its edges, powered by [`weft_kit::Badge`].
+pub fn badge(k: &Tokens, word: &str, quiet: bool, _fill: Color, pad: f32) -> V {
+    let tone = if quiet {
+        weft_kit::Tone::Neutral
     } else {
-        (k.warn_soft, k.warn)
+        weft_kit::Tone::Warning
     };
-    row()
-        .shrink(0.0)
-        .pad_xy(pad, 0.0)
-        .radius(RADIUS_S)
-        .fill(bg)
-        .child(words(word, SIZE_SMALL, LEADING, ink).weight(WEIGHT_STRONG))
+    controls::kit_cx(k.scheme, |cx| {
+        weft_kit::Badge::new(word).tone(tone).build(cx)
+    })
+    .pad_xy(pad, 0.0)
+    .radius(RADIUS_S)
 }
 
-/// `button` in a page's own text (not on a tile): a control high, on `--fill`.
+/// `button` in a page's own text (not on a tile): a control high, powered by [`weft_kit::Button`].
 pub fn plain_button(k: &Tokens, key: &str, label: &str) -> V {
-    controls::button(k, key.to_owned(), label, false)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .fill(k.fill())
-        .hover_fill(k.fill_hover())
-        .justify(Justify::Center)
-        .child(
-            words(label, SIZE_UI, LEADING, k.fg)
-                .weight(500)
-                .max_lines(1),
-        )
+    controls::kit_cx(k.scheme, |cx| {
+        weft_kit::Button::new(key.to_owned(), label)
+            .variant(weft_kit::ButtonVariant::Secondary)
+            .size(weft_kit::ButtonSize::Medium)
+            .build(cx)
+    })
+    .h(CONTROL_H)
+    .pad_xy(SPACE_3, 0.0)
+    .radius(RADIUS_M)
+    .fill(k.fill())
+    .hover_fill(k.fill_hover())
 }
 
 /// `<details>` on a tile or a banner: its summary (small, quiet words after the drawn arrow)
@@ -1253,7 +1251,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
 
 // ---- The dialog (`Sheet.tsx` with fields as its children) ----
 
-/// A checkbox and its words (`.fields.stack label:has(> input[type=checkbox])`).
+/// A checkbox and its words, powered by [`weft_kit::Checkbox`].
 fn check(
     k: &Tokens,
     key: &str,
@@ -1262,13 +1260,14 @@ fn check(
     enabled: bool,
     flip: impl Fn(&mut App) + 'static,
 ) -> V {
-    let b = controls::button(k, key.to_owned(), label, !enabled)
-        .role(Role::Checkbox)
-        .checked(on)
-        .gap(SPACE_2)
-        .child(crate::sheet::checkbox(k, on))
-        .child(words(label, SIZE_UI, LEADING, k.fg));
-    if enabled { b.on_press(flip) } else { b }
+    let flip = std::rc::Rc::new(flip);
+    controls::kit_cx(k.scheme, |cx| {
+        weft_kit::Checkbox::new(key.to_owned(), label)
+            .state(weft_kit::Check::from(on))
+            .disabled(!enabled)
+            .on_change(move |app: &mut App, _, _| flip(app))
+            .build(cx)
+    })
 }
 
 fn note(k: &Tokens, s: &str) -> V {

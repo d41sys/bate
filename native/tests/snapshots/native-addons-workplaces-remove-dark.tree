@@ -163,16 +163,16 @@ generic @0,0,1000,760
              text @304,80,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
             generic @304,96,648,80
              generic @304,104,648,30
-              switch #workplace-field-notes-p1 @304,108,85.1,18 lb="Orchard" ck tab
+              switch #workplace-field-notes-p1 @304,108,86.41,18 lb="Orchard" ck tab
                generic @304,109,28,16
-                generic @318,111,12,12
-               text @340,108,49.1,18 t="Orchard"
+                generic #workplace-field-notes-p1:knob @318,111,12,12
+               text @340,109,50.41,16 t="Orchard"
              generic @304,138,648,30
-              switch #workplace-field-notes-p2 @304,142,77.93,18 lb="Harbor" ck=false dis
+              switch #workplace-field-notes-p2 @304,142,79.14,18 lb="Harbor" ck=false dis
                generic @304,143,28,16 dis
-                generic @306,145,12,12 dis
-               text @340,142,41.93,18 t="Harbor" dis
-              text @393.93,142,150.8,18 t="Has a connector of its own"
+                generic #workplace-field-notes-p2:knob @306,145,12,12 dis
+               text @340,143,43.14,16 t="Harbor" dis
+              text @395.14,142,150.8,18 t="Has a connector of its own"
         generic #workplace-tide-tables @288,188,680,224
          generic @304,196,648,50
           generic @304,196,606,50
@@ -196,22 +196,22 @@ generic @0,0,1000,760
              text @304,308,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
             generic @304,324,648,80
              generic @304,332,648,30
-              switch #workplace-tide-tables-p1 @304,336,85.1,18 lb="Orchard" ck=false tab
+              switch #workplace-tide-tables-p1 @304,336,86.41,18 lb="Orchard" ck=false tab
                generic @304,337,28,16
-                generic @306,339,12,12
-               text @340,336,49.1,18 t="Orchard"
+                generic #workplace-tide-tables-p1:knob @306,339,12,12
+               text @340,337,50.41,16 t="Orchard"
              generic @304,366,648,30
-              switch #workplace-tide-tables-p2 @304,370,77.93,18 lb="Harbor" ck=false dis
+              switch #workplace-tide-tables-p2 @304,370,79.14,18 lb="Harbor" ck=false dis
                generic @304,371,28,16 dis
-                generic @306,373,12,12 dis
-               text @340,370,41.93,18 t="Harbor" dis
-              text @393.93,370,150.8,18 t="Has a connector of its own"
+                generic #workplace-tide-tables-p2:knob @306,373,12,12 dis
+               text @340,371,43.14,16 t="Harbor" dis
+              text @395.14,370,150.8,18 t="Has a connector of its own"
        generic @288,412,680,24
        generic @288,436,680,26
         heading @288,440,544.17,18 t="Catalog"
         generic @844.17,436,123.83,26
          button #catalog-workplaces-load @844.17,436,123.83,26 lb="Reload the catalog" tab
-          text @852.17,441,107.83,16 t="Reload the catalog"
+          text @852.17,441.5,107.83,15 t="Reload the catalog"
        generic @288,462,680,8
        generic @288,470,680,38
         textbox #addons:catalog:workplaces:query @288,474,680,30 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
@@ -226,7 +226,7 @@ generic @0,0,1000,760
            text @304,574,522.43,16 t="By Orchard Society (not checked)"
           generic @838.43,544,113.57,26
            button #catalog-workplaces-field-notes @838.43,544,113.57,26 lb="Update to 1.3.0…" tab
-            text @846.43,549,97.57,16 t="Update to 1.3.0…"
+            text @846.43,549.5,97.57,15 t="Update to 1.3.0…"
         generic #catalog-workplaces-row-tide-tables @288,602,680,82
          generic @304,610,648,66
           generic @304,610,648,66
@@ -242,13 +242,13 @@ generic @0,0,1000,760
            text @304,730,574.83,16 t="Reads a weather station and keeps its readings."
           generic @890.83,708,61.17,26
            button #catalog-workplaces-weather-station @890.83,708,61.17,26 lb="Install…" tab
-            text @898.83,713,45.17,16 t="Install…"
+            text @898.83,713.5,45.17,15 t="Install…"
        generic @288,754,680,24
        generic @288,778,680,26
         heading @288,782,561.37,18 t="From a folder"
         generic @861.37,778,106.63,26
          button #workplaces-choose @861.37,778,106.63,26 lb="Choose folder…" tab
-          text @869.37,783,90.63,16 t="Choose folder…"
+          text @869.37,783.5,90.63,15 t="Choose folder…"
        generic @288,804,680,8
        text @288,812,680,36 t="A folder with a workplace.json in it (docs/workplaces.md). You see its size and hosts before anything is fetched."
        generic @288,848,680,8
@@ -264,6 +264,6 @@ generic @0,0,1000,760
      generic @164,392,672,8
    generic #sheet-actions @140,400,720,54
     button #sheet-go @164,408,73.3,30 lb="Remove" foc tab
-     text @176,414,49.3,18 t="Remove"
+     text @176,415,49.3,16 t="Remove"
     button #sheet-cancel @245.3,408,66.58,30 lb="Cancel" tab
      text @257.3,414,42.58,18 t="Cancel"

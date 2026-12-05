@@ -3,38 +3,37 @@
 :root {
   color-scheme: light dark;
 
-  /* Colour (#329): neutral greys, drawn dark first. The window is the ground, the page a sheet on it; a field, a button and
-     the chosen row are a fill, and nothing on the sheet has an edge. Lavender is the only colour: the main action, a switch
-     that is on, links and focus, and a deeper one for what needs the person. No yellow or brown. */
-  --bg: oklch(99.4% 0.001 285);
-  --bg-side: oklch(96.4% 0.003 285);
+  /* Colour: weft default shadcn/ui v4 Zinc/Neutral light & dark palette. Neutral zinc surfaces with
+     crisp monochrome ink/accent, red danger, amber warning, and emerald success. */
+  --bg: oklch(99.4% 0.001 286);
+  --bg-side: oklch(96.7% 0.002 286);
   --bg-raised: oklch(100% 0 0);
-  --bg-soft: oklch(96.6% 0.003 285);
-  --bg-soft-2: oklch(94% 0.004 285);
-  --bg-soft-3: oklch(91% 0.005 285);
+  --bg-soft: oklch(96.7% 0.002 286);
+  --bg-soft-2: oklch(93.8% 0.004 286);
+  --bg-soft-3: oklch(91.5% 0.005 286);
   /* A field is its fill, with no edge (the owner's choice, #306: an empty field is under WCAG 1.4.11's 3:1). */
-  --bg-field: oklch(94.6% 0.004 285);
-  --bg-hover: oklch(20% 0.01 285 / .05);
-  --bg-current: oklch(92.5% 0.006 285);
-  --fg: oklch(19% 0.008 285);
-  --fg-muted: oklch(47% 0.01 285);
+  --bg-field: oklch(95.5% 0.003 286);
+  --bg-hover: oklch(14.1% 0.005 286 / .05);
+  --bg-current: oklch(92% 0.005 286);
+  --fg: oklch(14.1% 0.005 286);
+  --fg-muted: oklch(44.2% 0.015 286);
   /* The few lines left: under the head of a table. */
-  --border: oklch(92% 0.004 285);
-  --border-strong: oklch(86% 0.005 285);
+  --border: oklch(90.5% 0.004 286);
+  --border-strong: oklch(83.2% 0.008 286);
   /* A switch that is off: its track has 3:1 against what is around it. */
-  --border-field: oklch(62% 0.008 285);
-  --ink: oklch(50% 0.17 300);
-  --on-ink: oklch(100% 0 0);
-  --bubble-user: oklch(95% 0.004 285);
+  --border-field: oklch(55.2% 0.014 286);
+  --ink: oklch(21% 0.006 286);
+  --on-ink: oklch(98.5% 0 0);
+  --bubble-user: oklch(96% 0.002 286);
   --on-bubble-user: var(--fg);
-  --accent: oklch(48% 0.16 300);
-  --danger: oklch(50% 0.19 27);
+  --accent: oklch(21% 0.006 286);
+  --danger: oklch(51% 0.21 27);
   --on-danger: oklch(100% 0 0);
-  --warn: oklch(42% 0.16 305);
-  --warn-soft: oklch(90.5% 0.055 305);
-  --mark: oklch(60% 0.2 305);
+  --warn: oklch(45% 0.14 65);
+  --warn-soft: oklch(94% 0.045 85);
+  --mark: oklch(68% 0.17 70);
   /* A diff: the fill of an added and of a removed line (the + and - sign says it too). */
-  --diff-add: oklch(94% 0.05 150);
+  --diff-add: oklch(94% 0.05 155);
   --diff-del: oklch(94% 0.04 25);
   /* A shown file is a page of its own: white under it, whatever the window's colours. */
   --page: oklch(100% 0 0);
@@ -126,34 +125,34 @@
   --beat: 1400ms;
 }
 
-/* Dark is where the palette starts: a graphite ground, sheets a step darker, each surface above them lighter, lavender the main action. */
+/* Dark mode: weft default shadcn/ui v4 Zinc-950 ground, crisp Zinc-50 primary accent. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: oklch(17.5% 0.004 285);
-    --bg-side: oklch(21.5% 0.005 285);
-    --bg-raised: oklch(22% 0.005 285);
-    --bg-soft: oklch(21.5% 0.005 285);
-    --bg-soft-2: oklch(25.5% 0.005 285);
-    --bg-soft-3: oklch(30% 0.005 285);
-    --bg-field: oklch(23.5% 0.005 285);
-    --bg-hover: oklch(100% 0 0 / .05);
-    --bg-current: oklch(27.5% 0.006 285);
-    --fg: oklch(95% 0.003 285);
-    --fg-muted: oklch(71% 0.008 285);
-    --border: oklch(26% 0.005 285);
-    --border-strong: oklch(34% 0.005 285);
-    --border-field: oklch(56% 0.008 285);
-    --ink: oklch(72% 0.13 300);
-    --on-ink: oklch(18% 0.03 300);
-    --bubble-user: oklch(25.5% 0.005 285);
-    --accent: oklch(80% 0.1 300);
-    --danger: oklch(74% 0.14 25);
-    --on-danger: oklch(14% 0 0);
-    --warn: oklch(86% 0.08 305);
-    --warn-soft: oklch(35% 0.085 305);
-    --mark: oklch(78% 0.13 305);
-    --diff-add: oklch(30% 0.06 150);
-    --diff-del: oklch(30% 0.07 25);
+    --bg: oklch(14.1% 0.005 286);
+    --bg-side: oklch(18.7% 0.006 286);
+    --bg-raised: oklch(18.7% 0.006 286);
+    --bg-soft: oklch(22.8% 0.007 286);
+    --bg-soft-2: oklch(27.4% 0.006 286);
+    --bg-soft-3: oklch(32.5% 0.007 286);
+    --bg-field: oklch(22.8% 0.007 286);
+    --bg-hover: oklch(100% 0 0 / .06);
+    --bg-current: oklch(27.4% 0.006 286);
+    --fg: oklch(98.5% 0 0);
+    --fg-muted: oklch(72.5% 0.012 286);
+    --border: oklch(27.4% 0.006 286);
+    --border-strong: oklch(37% 0.011 286);
+    --border-field: oklch(59% 0.012 286);
+    --ink: oklch(98.5% 0 0);
+    --on-ink: oklch(14.1% 0.005 286);
+    --bubble-user: oklch(27.4% 0.006 286);
+    --accent: oklch(98.5% 0 0);
+    --danger: oklch(72% 0.17 22);
+    --on-danger: oklch(14.1% 0.005 286);
+    --warn: oklch(85% 0.14 85);
+    --warn-soft: oklch(30% 0.055 65);
+    --mark: oklch(82% 0.16 80);
+    --diff-add: oklch(28% 0.06 155);
+    --diff-del: oklch(28% 0.07 25);
     --scrim: oklch(0% 0 0 / .65);
     --shadow-box: 0 0 0 1px oklch(100% 0 0 / .1), 0 10px 28px -12px oklch(0% 0 0 / .5);
     --shadow-box-focus: 0 0 0 1px oklch(100% 0 0 / .2), 0 16px 38px -14px oklch(0% 0 0 / .6);
