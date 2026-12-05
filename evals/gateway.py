@@ -430,7 +430,9 @@ class GatewayServer:
     def base_url(self) -> str:
         return f"http://{self.host}:{self.port}/v1"
 
-    def _call_omp_stdio(self, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    def _call_omp_stdio(
+        self, path: str, body: dict[str, Any] | None = None, method: str = "POST"
+    ) -> tuple[int, dict[str, Any]]:
         with self._omp_lock:
             if self._omp_proc is None or self._omp_proc.poll() is not None:
                 omp_bin = shutil.which("omp") or "omp"
@@ -444,21 +446,34 @@ class GatewayServer:
                 )
             assert self._omp_proc.stdin is not None and self._omp_proc.stdout is not None
             self._omp_req_id += 1
-            req_frame = {"id": self._omp_req_id, "path": path, "body": {**body, "stream": False}}
+            req_id = self._omp_req_id
+            req_frame: dict[str, Any] = {"id": req_id, "method": method, "path": path}
+            if body is not None:
+                req_frame["body"] = {**body, "stream": False}
             self._omp_proc.stdin.write(json.dumps(req_frame) + "\n")
             self._omp_proc.stdin.flush()
-            line = self._omp_proc.stdout.readline()
-            if not line:
-                return 502, {"error": {"message": "omp auth-gateway stdio closed unexpectedly"}}
-            resp = json.loads(line)
-            status = int(resp.get("status", 200))
-            payload = resp.get("body", resp)
-            if isinstance(payload, str):
+            # Skip startup banners (e.g. `{"ready":true,"version":...}`) until matching `id`.
+            while True:
+                line = self._omp_proc.stdout.readline()
+                if not line:
+                    return 502, {"error": {"message": "omp auth-gateway stdio closed unexpectedly"}}
+                line = line.strip()
+                if not line:
+                    continue
                 try:
-                    payload = json.loads(payload)
+                    resp = json.loads(line)
                 except json.JSONDecodeError:
-                    payload = {"error": {"message": payload}}
-            return status, payload if isinstance(payload, dict) else {"data": payload}
+                    continue
+                if resp.get("id") != req_id:
+                    continue
+                status = int(resp.get("status", 200))
+                payload = resp.get("body", resp)
+                if isinstance(payload, str):
+                    try:
+                        payload = json.loads(payload)
+                    except json.JSONDecodeError:
+                        payload = {"error": {"message": payload}}
+                return status, payload if isinstance(payload, dict) else {"data": payload}
 
     def _dispatch_chat(
         self, req_body: dict[str, Any], target: RouteTarget
@@ -645,6 +660,10 @@ class GatewayServer:
                     self._send(200, "application/json", json.dumps(gw.status_snapshot()).encode("utf-8"))
                     return
                 if self.path.rstrip("/") in ("/v1/models", "/models"):
+                    if gw.default_target.backend == "omp":
+                        code, payload = gw._call_omp_stdio("/v1/models", body=None, method="GET")
+                        self._send(code, "application/json", json.dumps(payload).encode("utf-8"))
+                        return
                     models = [{"id": k, "object": "model"} for k in gw.routes] or [
                         {"id": gw.default_target.model_override or "default", "object": "model"}
                     ]

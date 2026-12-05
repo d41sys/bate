@@ -644,6 +644,14 @@ fn spawn_cli_turn(p: &TurnParams) -> io::Result<Child> {
                 "--permission-mode",
                 "bypassPermissions",
             ]);
+            if !p
+                .extra_args
+                .iter()
+                .any(|a| a == "--setting-sources" || a.starts_with("--setting-sources="))
+            {
+                // Avoid blocking headless turns on user-installed interactive SessionStart hooks.
+                cmd.args(["--setting-sources", ""]);
+            }
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
             }

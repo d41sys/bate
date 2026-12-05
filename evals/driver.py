@@ -201,9 +201,23 @@ def run_trial(
         timer.start()
 
         turn_idx = 0
+        pending_prompt_idx: int | None = None
+        start_req_id: str | None = None
         mcp_script = Path(__file__).resolve().parent / "mock_mcp.py"
 
+        def send_prompt(idx: int) -> None:
+            turn = task.turns[idx]
+            prompt_op: dict[str, Any] = {
+                "type": "prompt",
+                "nonce": f"n{idx + 1}",
+                "text": turn.prompt,
+            }
+            if check:
+                prompt_op["check"] = True
+            send(prompt_op)
+
         def start_session_and_prompt(idx: int) -> None:
+            nonlocal pending_prompt_idx, start_req_id
             turn = task.turns[idx]
             if idx == 0 or turn.new_session:
                 if task.needs_mcp:
@@ -223,7 +237,6 @@ def run_trial(
                             ],
                         }
                     )
-                send({"type": "start", "bot": f"eval-{task.id}"})
                 if not acp_command and not cli_command:
                     send({"type": "set_model", "model": effective_model})
                     if fallback_model:
@@ -231,14 +244,11 @@ def run_trial(
                     send({"type": "step_limit", "steps": steps})
                 elif cli_command and effective_model and effective_model != "default":
                     send({"type": "set_model", "model": effective_model})
-            prompt_op: dict[str, Any] = {
-                "type": "prompt",
-                "nonce": f"n{idx + 1}",
-                "text": turn.prompt,
-            }
-            if check:
-                prompt_op["check"] = True
-            send(prompt_op)
+                pending_prompt_idx = idx
+                send({"type": "start", "bot": f"eval-{task.id}"})
+                start_req_id = f"e{req_n}"
+                return
+            send_prompt(idx)
 
         with trace_path.open("w", encoding="utf-8") as trace_f:
             for line in proc.stdout:
@@ -255,6 +265,16 @@ def run_trial(
 
                 if et == "ready":
                     start_session_and_prompt(0)
+                elif et == "session":
+                    if pending_prompt_idx is not None:
+                        idx = pending_prompt_idx
+                        pending_prompt_idx = None
+                        start_req_id = None
+                        send_prompt(idx)
+                elif et == "response" and ev.get("error") and ev.get("id") == start_req_id:
+                    turn_reasons.append("error")
+                    turn_errors.append(str(ev.get("error")))
+                    break
                 elif et == "token":
                     tok: dict[str, Any] = {
                         "type": "token",
