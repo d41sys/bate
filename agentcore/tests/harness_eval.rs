@@ -1277,9 +1277,60 @@ fn eval_web_fetch_html_and_ssrf_guard() {
     );
 }
 
+/// 19. User-attached images under `Attached:` reach the model on Turn 1 (and path escape is blocked).
+fn eval_user_attached_image_turn1_vision() {
+    let parent = temp_dir("attached-vision-parent");
+    let dir = parent.join("bot");
+    fs::create_dir_all(dir.join("attachments")).unwrap();
+    // Minimal valid 2x3 PNG bytes
+    let mut png = Vec::new();
+    png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    png.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+    png.extend_from_slice(&2u32.to_be_bytes());
+    png.extend_from_slice(&3u32.to_be_bytes());
+    png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    fs::write(dir.join("attachments/shot.png"), &png).unwrap();
+    // A second PNG outside the bot's working directory must NOT be attached.
+    fs::write(parent.join("secret.png"), &png).unwrap();
+
+    let model = MockModel::serve(vec![vec![text_chunk("I can see the screenshot!")]]);
+    let mut h = Harness::start(&dir, &model, None, &[]);
+    h.init("vision-model");
+    let (end, _) = h.run_prompt(
+        "n1",
+        "What is in this screenshot?\n\nAttached:\n- attachments/shot.png\n- ../secret.png",
+        false,
+        |_, _| APPROVE,
+    );
+    assert_eq!(end, TurnEnd::Done);
+
+    let reqs = model.requests();
+    assert_eq!(
+        reqs.len(),
+        1,
+        "should answer on Turn 1 with zero extra tool calls"
+    );
+    let user_msg = &reqs[0]["messages"][1];
+    assert_eq!(user_msg["role"], "user");
+    let parts = user_msg["content"]
+        .as_array()
+        .expect("multimodal content array");
+    let image_parts: Vec<&Value> = parts.iter().filter(|p| p["type"] == "image_url").collect();
+    assert_eq!(
+        image_parts.len(),
+        1,
+        "expected exactly 1 in-workspace image (path escape must be skipped): {parts:?}"
+    );
+    assert!(
+        image_parts[0]["image_url"]["url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,iVBOR"))
+    );
+}
+
 #[test]
 fn agentcore_harness_scorecard() {
-    let cases: [(&str, fn()); 18] = [
+    let cases: [(&str, fn()); 19] = [
         ("01_consecutive_doom_loop", eval_consecutive_doom_loop),
         ("02_oscillating_doom_loop", eval_oscillating_doom_loop),
         ("03_multi_cycle_compaction", eval_multi_cycle_compaction),
@@ -1327,6 +1378,10 @@ fn agentcore_harness_scorecard() {
         (
             "18_web_fetch_html_and_ssrf_guard",
             eval_web_fetch_html_and_ssrf_guard,
+        ),
+        (
+            "19_user_attached_image_turn1",
+            eval_user_attached_image_turn1_vision,
         ),
     ];
     let started = Instant::now();

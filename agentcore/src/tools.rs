@@ -640,6 +640,26 @@ fn indent_loose(content: &str, old: &str, new: &str, all: bool) -> Result<String
     Ok(out)
 }
 
+/// Load an image file inside `work` (rejecting paths that escape `work`, non-regular files,
+/// non-images, or files over `IMAGE_CAP`). Used to attach user-uploaded images on Turn 1.
+pub fn load_image_in(work: &Path, rel: &str) -> Option<ImageData> {
+    let work_canon = fs::canonicalize(work).ok()?;
+    let candidate = fs::canonicalize(work.join(rel)).ok()?;
+    if !candidate.starts_with(&work_canon) {
+        return None;
+    }
+    let meta = fs::metadata(&candidate).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > IMAGE_CAP {
+        return None;
+    }
+    let bytes = fs::read(&candidate).ok()?;
+    let mime = detect_image_mime(&bytes)?;
+    Some(ImageData {
+        mime,
+        data: base64_encode(&bytes),
+    })
+}
+
 /// Detect supported raster image formats from file magic bytes.
 fn detect_image_mime(head: &[u8]) -> Option<&'static str> {
     if head.len() >= 8 && head[..8] == [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a] {

@@ -4,7 +4,7 @@ import { modelChoices } from "./models.ts";
 import type { Bot } from "./types.ts";
 import { Check, ChevronDown } from "./icons.ts";
 
-const EFFORTS = ["minimal", "low", "medium", "high"];
+const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /**
  * The bot's model and thinking effort, a chip in the composer with a popover; a pick applies from the

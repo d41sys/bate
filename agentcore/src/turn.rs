@@ -325,6 +325,39 @@ fn fit(mut result: Value, most: usize) -> Value {
     result
 }
 
+/// Parse user-attached image paths listed under `Attached:\n- <path>` (up to 4 images inside `work`).
+fn attached_images(work: &Path, text: &str) -> Vec<Value> {
+    const MAX_IMAGES: usize = 4;
+    let mut images = Vec::new();
+    let mut in_attached = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Attached:" {
+            in_attached = true;
+            continue;
+        }
+        if !in_attached {
+            continue;
+        }
+        let Some(path) = trimmed.strip_prefix("- ").map(str::trim) else {
+            if trimmed.is_empty() {
+                in_attached = false;
+            }
+            continue;
+        };
+        if path.is_empty() {
+            continue;
+        }
+        if let Some(img) = tools::load_image_in(work, path) {
+            images.push(json!({"mime": img.mime, "data": img.data}));
+            if images.len() >= MAX_IMAGES {
+                break;
+            }
+        }
+    }
+    images
+}
+
 /// Today's UTC calendar date (`YYYY-MM-DD`) without sub-day fields so prompt caching stays stable.
 fn utc_date_iso() -> String {
     let secs = std::time::SystemTime::now()
@@ -613,9 +646,12 @@ impl Turn {
             done: 0,
             until: None,
         };
-        session
-            .push(json!({"role": "user", "content": text}))
-            .map_err(saved)?;
+        let mut user_msg = json!({"role": "user", "content": text});
+        let imgs = attached_images(&self.work, user_msg["content"].as_str().unwrap_or(""));
+        if !imgs.is_empty() {
+            user_msg["images"] = Value::Array(imgs);
+        }
+        session.push(user_msg).map_err(saved)?;
         loop {
             while let Ok(text) = self.steer.try_recv() {
                 self.steered(session, text)?;
@@ -872,9 +908,12 @@ impl Turn {
 
     /// Puts a `steer` message into the conversation and tells the service where it was taken.
     fn steered(&self, session: &mut Session, text: String) -> Result<(), String> {
-        session
-            .push(json!({"role": "user", "content": text}))
-            .map_err(saved)?;
+        let mut user_msg = json!({"role": "user", "content": text});
+        let imgs = attached_images(&self.work, user_msg["content"].as_str().unwrap_or(""));
+        if !imgs.is_empty() {
+            user_msg["images"] = Value::Array(imgs);
+        }
+        session.push(user_msg).map_err(saved)?;
         self.out.send(&Event::Steered { text });
         Ok(())
     }
