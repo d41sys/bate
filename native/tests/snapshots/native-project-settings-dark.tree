@@ -146,7 +146,7 @@ generic @0,0,1000,1500
          generic @288,190,680,30
           textbox #psettings:folder @288,190,550.88,30 lb="Folder" v="orchard" ph="Pick one, or type its whole path" sel=[7,7] caret=7 tab sc=0,0,0,0 end
           button #psettings-choose-folder @846.88,190,121.12,30 lb="Choose folder…" tab
-           text @858.88,196,97.12,18 t="Choose folder…"
+           text @858.88,197,97.12,16 t="Choose folder…"
         generic @288,224,680,158
          generic @288,228,680,18
           text @288,228,680,18 t="Instructions for all its bots, after their own"
@@ -156,8 +156,8 @@ generic @0,0,1000,1500
           text @288,392,444,18 t="Lead, who gets a room message with no @name"
          generic @748,386,220,30
           combobox #psettings:lead @748,386,220,30 lb="The first bot" tab
-           text @865.77,392,74.23,18 t="The first bot"
-           image @944,395,12,12 deco
+           text @760,393,174,16 t="The first bot"
+           image @942,394,14,14 deco
       generic @288,420,680,24
       generic #group-network @288,444,680,142
        heading @288,444,680,18 t="Network"
@@ -177,8 +177,8 @@ generic @0,0,1000,1500
           text @288,654,444,16 t="A project has a workplace or a connector of its own, not both."
          generic @748,638,220,30
           combobox #psettings:workplace @748,638,220,30 lb="field-notes 1.2.0" tab
-           text @842.25,644,97.75,18 t="field-notes 1.2.0"
-           image @944,647,12,12 deco
+           text @760,645,174,16 t="field-notes 1.2.0"
+           image @942,646,14,14 deco
         text #psettings-needs @288,674,680,48 t="field-notes needs: Folders: notes; Commands: sort. Its program runs as this project's connector and reaches only the network hosts listed above; its skills go to every bot of the project."
       generic @288,722,680,24
       generic #group-connector @288,746,680,172
@@ -196,7 +196,7 @@ generic @0,0,1000,1500
       generic @288,918,680,16
       generic @288,934,680,30
        button #psettings-save @288,934,53.79,30 lb="Save" tab
-        text @300,940,29.79,18 t="Save"
+        text @300,941,29.79,16 t="Save"
       generic @288,964,680,24
       generic #group-delete @288,988,680,64
        heading @288,988,680,18 t="Delete"
@@ -207,6 +207,6 @@ generic @0,0,1000,1500
           text @288,1032,515.03,16 t="Its folder stays."
          generic @819.03,1016,148.97,30
           button #psettings-delete @819.03,1016,148.97,30 lb="Delete this project…" tab
-           text @831.03,1022,124.97,18 t="Delete this project…"
+           text @831.03,1023,124.97,16 t="Delete this project…"
       generic @288,1052,680,0
   generic @992,8,8,1484

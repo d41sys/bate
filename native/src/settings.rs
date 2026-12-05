@@ -355,12 +355,15 @@ pub fn with_error(app: &App, k: &Tokens, row: V, key: &str) -> V {
 }
 
 /// The control end of a row: "Saved" under `key` if it was, then the controls.
+///
+/// The controls sit in their own inner row so inserting "Saved" before them does not change
+/// a keyed `weft-kit` control's parent-relative x and trigger a layout slide animation.
 pub fn controls_of(app: &App, k: &Tokens, key: &str, items: Vec<V>) -> V {
     let mut end = row().gap(SPACE_2).align(Align::Center);
     if let Some(saved) = forms::saved(app, k, key) {
         end = end.child(saved);
     }
-    end.children(items)
+    end.child(row().gap(SPACE_2).align(Align::Center).children(items))
 }
 
 /// Words with `<code>` in them: `(false, "Open ")`, `(true, "path")`.

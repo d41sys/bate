@@ -7,14 +7,12 @@
 //! a field until it is saved, so a screen holds no state of its own for either).
 
 use crate::app::App;
-use crate::controls::{self, mono, words};
+use crate::controls::{kit_cx, kit_cx_small, mono, words};
 use crate::tokens::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use weft::motion::Motion;
-use weft::{
-    Align, ColorExt, Cx, El, Justify, Role, col, el, row, text, text_area, text_field, wrap_row,
-};
+use weft::{Align, Cx, El, Role, col, row, text, text_area, text_field, wrap_row};
+use weft_kit::{Button, ButtonSize, ButtonVariant, Select, Switch, SwitchSize};
 
 type V = El<App>;
 
@@ -78,8 +76,9 @@ pub enum Kind {
     Ghost,
 }
 
-/// A button as the page draws it: a control high (`.small`: a small control), its words, and the
-/// fill, ink and hover of its kind. `enabled` false dims it and takes its press away.
+/// A button as the page draws it, powered by [`weft_kit::Button`]: a control high (`.small`: a
+/// small control), its words, and the variant, ink and hover of its kind. `enabled` false dims it
+/// and takes its press away.
 pub fn action(
     k: &Tokens,
     key: impl Into<String>,
@@ -88,35 +87,46 @@ pub fn action(
     small: bool,
     enabled: bool,
 ) -> V {
-    let (fill, hover, ink) = match kind {
-        Kind::Fill => (k.tile_fill(), k.tile_fill_hover(), k.fg),
-        Kind::Primary => (k.ink, k.ink.mix(k.bg, 0.16), k.on_ink),
-        Kind::Danger => (
-            weft::Color::TRANSPARENT,
-            k.danger.with_alpha(0.12),
-            k.danger,
-        ),
-        Kind::Ghost => (weft::Color::TRANSPARENT, k.bg_hover, k.fg_muted),
+    let (variant, danger) = match kind {
+        Kind::Fill => (ButtonVariant::Secondary, false),
+        Kind::Primary => (ButtonVariant::Primary, false),
+        Kind::Danger => (ButtonVariant::Ghost, true),
+        Kind::Ghost => (ButtonVariant::Ghost, false),
     };
-    let (size, leading, height, pad) = if small {
-        (SIZE_SMALL, LEADING_SMALL, CONTROL_H_SMALL, SPACE_2)
+    let (height, pad) = if small {
+        (CONTROL_H_SMALL, SPACE_2)
     } else {
-        (SIZE_UI, LEADING, CONTROL_H, SPACE_3)
+        (CONTROL_H, SPACE_3)
     };
-    let b = controls::button(k, key.into(), words_of, !enabled)
-        .h(height)
-        .pad_xy(pad, 0.0)
-        .fill(fill)
-        .justify(Justify::Center)
-        .child(
-            text(words_of)
-                .max_lines(1)
-                .font_size(size)
-                .line_height(leading)
-                .weight(500)
-                .color(ink),
-        );
-    if enabled { b.hover_fill(hover) } else { b }
+    let build = |cx: &Cx| {
+        Button::new(key.into(), words_of)
+            .variant(variant)
+            .size(if small {
+                ButtonSize::Small
+            } else {
+                ButtonSize::Medium
+            })
+            .danger(danger)
+            .disabled(!enabled)
+            .build(cx)
+    };
+    let b = if small {
+        kit_cx_small(k.scheme, build)
+    } else {
+        kit_cx(k.scheme, build)
+    }
+    .h(height)
+    .pad_xy(pad, 0.0)
+    .radius(RADIUS_M);
+    if kind == Kind::Fill {
+        b.fill(k.tile_fill()).hover_fill(if enabled {
+            k.tile_fill_hover()
+        } else {
+            k.tile_fill()
+        })
+    } else {
+        b
+    }
 }
 
 /// `h2` over the rows of a group (`.group`): the heading in the quiet colour, then the rows with
@@ -237,8 +247,8 @@ pub fn loading(app: &App, k: &Tokens, key: &str) -> Option<V> {
         .then(|| words("Loading…", SIZE_UI, LEADING, k.fg_muted))
 }
 
-/// A switch that takes effect at once (`input[role=switch]`): a track `--switch-w` by `--switch-h`
-/// and a knob that goes to its end, with the words beside it.
+/// A switch that takes effect at once (`input[role=switch]`), built on [`weft_kit::Switch`]
+/// (`SwitchSize::Small` = 28×16 with spring-gliding thumb).
 pub fn switch(
     k: &Tokens,
     key: impl Into<String>,
@@ -247,28 +257,16 @@ pub fn switch(
     enabled: bool,
     toggle: impl Fn(&mut App) + 'static,
 ) -> V {
-    let knob = el()
-        .size(SWITCH_H - SPACE_1, SWITCH_H - SPACE_1)
-        .radius(RADIUS_PILL)
-        .fill(if on { k.on_ink } else { k.bg })
-        .animate(Motion::ease(FAST));
-    let track = row()
-        .size(SWITCH_W, SWITCH_H)
-        .shrink(0.0)
-        .pad(SPACE_0)
-        .align(Align::Center)
-        .justify(if on { Justify::End } else { Justify::Start })
-        .radius(RADIUS_PILL)
-        .fill(if on { k.ink } else { k.border_field })
-        .child(knob);
-    let b = controls::button(k, key.into(), label, !enabled)
-        .role(Role::Switch)
-        .checked(on)
-        .h(CONTROL_H_SMALL)
-        .gap(SPACE_2)
-        .child(track)
-        .child(words(label, SIZE_UI, LEADING, k.fg));
-    if enabled { b.on_press(toggle) } else { b }
+    let toggle = Rc::new(toggle);
+    kit_cx(k.scheme, |cx| {
+        Switch::new(key.into(), label)
+            .size(SwitchSize::Small)
+            .on(on)
+            .disabled(!enabled)
+            .on_change(move |app: &mut App, _, _| toggle(app))
+            .build(cx)
+    })
+    .h(CONTROL_H_SMALL)
 }
 
 /// A switch with no words: its label is for the reader of the screen, not drawn.
@@ -280,21 +278,17 @@ pub fn bare_switch(
     enabled: bool,
     toggle: impl Fn(&mut App) + 'static,
 ) -> V {
-    let knob = el()
-        .size(SWITCH_H - SPACE_1, SWITCH_H - SPACE_1)
-        .radius(RADIUS_PILL)
-        .fill(if on { k.on_ink } else { k.bg })
-        .animate(Motion::ease(FAST));
-    let b = controls::button(k, key.into(), label, !enabled)
-        .role(Role::Switch)
-        .checked(on)
-        .size(SWITCH_W, SWITCH_H)
-        .pad(SPACE_0)
-        .justify(if on { Justify::End } else { Justify::Start })
-        .radius(RADIUS_PILL)
-        .fill(if on { k.ink } else { k.border_field })
-        .child(knob);
-    if enabled { b.on_press(toggle) } else { b }
+    let toggle = Rc::new(toggle);
+    kit_cx(k.scheme, |cx| {
+        Switch::new(key.into(), label)
+            .size(SwitchSize::Small)
+            .on(on)
+            .disabled(!enabled)
+            .hide_label()
+            .on_change(move |app: &mut App, _, _| toggle(app))
+            .build(cx)
+    })
+    .size(SWITCH_W, SWITCH_H)
 }
 
 /// The look of a text field and a text area: a grey fill with no edge, the ring where the words go.
@@ -405,16 +399,7 @@ pub fn select_with_off(
     dropdown(app, ui, key, label, options, off, current, pick, true)
 }
 
-/// What a select shares between its trigger and its list: opening or closing it, and choosing.
-type Opens = Rc<dyn Fn(&mut App, bool)>;
-type Picks = Rc<dyn Fn(&mut App, &str)>;
-
-/// The width of the column that holds the check in a list of options.
-const CHECK_SLOT: f32 = 16.0;
-
-/// `.setting .control > select`: a select at a row's end is the chosen words and a chevron, right
-/// aligned, with no fill until the pointer is over it (or its list is open); the words are the
-/// row's own size. Otherwise as [`select`]: the same keys, the same list against the trigger.
+/// `.setting .control > select`: a select at a row's end, powered by [`weft_kit::Select`].
 pub fn row_select(
     app: &App,
     ui: &Cx,
@@ -442,8 +427,8 @@ pub fn row_select_with_off(
     dropdown(app, ui, key, label, options, off, current, pick, false)
 }
 
-/// The select both are made of: `field` is the one in the text field's fill, the words from the
-/// start; otherwise the one at a row's end.
+/// The select both are made of, powered by [`weft_kit::Select`]: `field` is the one in the text
+/// field's fill; otherwise the one at a row's end.
 #[allow(clippy::too_many_arguments)]
 fn dropdown(
     app: &App,
@@ -457,148 +442,37 @@ fn dropdown(
     field: bool,
 ) -> V {
     let k = Tokens::of(ui.scheme());
-    let theme = ui.theme();
     let open = app.forms.is_open(key);
     let chosen = options.iter().position(|&(value, _)| value == current);
-    let shown = chosen.map_or(label, |at| options[at].1);
     let owned = key.to_owned();
-    let set_open: Opens = Rc::new(move |app, on| app.forms.set_open(&owned, on));
-    let toggle = Rc::clone(&set_open);
-    let arrows = Rc::clone(&set_open);
-    let mut trigger = row()
-        .key(key.to_owned())
-        .role(Role::ComboBox)
-        .label(shown)
-        .expanded(open)
-        .focusable()
-        .align(Align::Center)
-        .justify(if field { Justify::Start } else { Justify::End })
-        .gap(SPACE_1)
-        .h(CONTROL_H)
-        .pad_xy(SPACE_3, 0.0)
-        .radius(RADIUS_M)
-        .fill(if open || field {
-            k.bg_field
-        } else {
-            weft::Color::TRANSPARENT
-        })
-        .hover_fill(k.bg_field)
-        .focus_ring(k.accent)
-        .child(
-            text(shown)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .color(k.fg)
-                .grow(if field { 1.0 } else { 0.0 }),
-        )
-        .child(
-            weft::icon(weft::Builtin::ChevronDown)
-                .size(12.0)
-                .color(k.fg_muted)
-                .el(),
-        )
-        .on_press(move |app: &mut App| toggle(app, !open))
-        .on_key(move |app: &mut App, ev: &weft::KeyEvent| {
-            if !open && matches!(ev.key.as_str(), "ArrowDown" | "ArrowUp") {
-                arrows(app, true);
-                return true;
+    let values: Vec<String> = options.iter().map(|&(v, _)| v.to_owned()).collect();
+    let mut sel = Select::new(key.to_owned(), label)
+        .selected(chosen)
+        .open(open)
+        .on_open(move |app: &mut App, to| app.forms.set_open(&owned, to))
+        .on_choose(move |app: &mut App, idx| {
+            if let Some(value) = values.get(idx) {
+                pick(app, value);
             }
-            false
         });
-    if open {
-        let list_key = format!("{key}:list");
-        let dismiss = Rc::clone(&set_open);
-        let mut list = weft::overlay()
-            .key(list_key.clone())
-            .role(Role::ListBox)
-            .anchor(key.to_owned())
-            .placement(
-                weft::Placement::default()
-                    .side(weft::Side::Bottom)
-                    .cross(weft::Cross::Start),
-            )
-            .arrow_nav(weft::Nav::Vertical)
-            .match_anchor_width()
-            .on_dismiss(move |app: &mut App| dismiss(app, false));
-        if let Some(at) = chosen.filter(|&at| !off.contains(&options[at].0)) {
-            list = list.initial_focus(format!("{list_key}:{at}"));
-        }
-        let pick: Picks = Rc::new(pick);
-        let rows: Vec<V> = options
-            .iter()
-            .enumerate()
-            .map(|(at, &(value, name))| {
-                let option_key = format!("{list_key}:{at}");
-                let cannot = off.contains(&value);
-                let on = !cannot && ui.is_focused(&option_key);
-                let ink = if on {
-                    k.on_ink
-                } else if cannot {
-                    k.fg_muted
-                } else {
-                    k.fg
-                };
-                let mark = if chosen == Some(at) {
-                    weft::icon(weft::Builtin::Check)
-                        .size(CHECK_SLOT - 2.0)
-                        .color(ink)
-                        .el()
-                } else {
-                    el()
-                };
-                let (close, choose, value) =
-                    (Rc::clone(&set_open), Rc::clone(&pick), value.to_owned());
-                let hovered = option_key.clone();
-                row()
-                    .key(option_key)
-                    .role(Role::Option)
-                    .label(name)
-                    .selected(chosen == Some(at))
-                    .disabled(cannot)
-                    .focusable()
-                    .focus_ring(weft::Color::TRANSPARENT)
-                    .align(Align::Center)
-                    .gap(SPACE_2)
-                    .pad_xy(SPACE_3, SPACE_2)
-                    .radius(RADIUS_S)
-                    .fill(if on {
-                        k.accent
-                    } else {
-                        weft::Color::TRANSPARENT
-                    })
-                    .child(mark.w(CHECK_SLOT).h(CHECK_SLOT))
-                    .child(
-                        text(name)
-                            .font_size(SIZE_UI)
-                            .line_height(LEADING)
-                            .color(ink)
-                            .grow(1.0),
-                    )
-                    .on_hover_with(move |_, act, over| {
-                        if over {
-                            act.focus(hovered.as_str());
-                        }
-                    })
-                    .on_press(move |app: &mut App| {
-                        close(app, false);
-                        choose(app, &value);
-                    })
-            })
-            .collect();
-        trigger = trigger.child(
-            list.child(
-                col()
-                    .pad(SPACE_1)
-                    .fill(theme.colors.overlay)
-                    .border(1.0, k.border)
-                    .radius(RADIUS_M)
-                    .shadow(theme.shadows.high)
-                    .min_w(160.0)
-                    .children(rows),
-            ),
-        );
+    for &(value, name) in options {
+        sel = if off.contains(&value) {
+            sel.disabled_option(name)
+        } else {
+            sel.option(name)
+        };
     }
-    trigger
+    let trigger = sel.build(ui).h(CONTROL_H).radius(RADIUS_M);
+    if field || open {
+        trigger
+            .fill(k.bg_field)
+            .border(0.0, weft::Color::TRANSPARENT)
+    } else {
+        trigger
+            .fill(weft::Color::TRANSPARENT)
+            .hover_fill(k.bg_field)
+            .border(0.0, weft::Color::TRANSPARENT)
+    }
 }
 
 /// A choice among a few that the page makes with buttons, not a select: `options` are
@@ -620,27 +494,18 @@ pub fn choice(
     for &(value, shown) in options {
         let on = value == current;
         let name = if value.is_empty() { "default" } else { value };
-        let (fill, hover, ink) = if on {
-            (k.ink, k.ink, k.on_ink)
-        } else {
-            (k.tile_fill(), k.tile_fill_hover(), k.fg)
-        };
         let (pick, value) = (pick.clone(), value.to_owned());
         buttons = buttons.child(
-            controls::button(k, format!("{key}-{name}"), shown, false)
-                .checked(on)
-                .h(CONTROL_H_SMALL)
-                .pad_xy(SPACE_2, 0.0)
-                .fill(fill)
-                .hover_fill(hover)
-                .on_press(move |app: &mut App| pick(app, &value))
-                .child(
-                    text(shown)
-                        .font_size(SIZE_SMALL)
-                        .line_height(LEADING_SMALL)
-                        .weight(500)
-                        .color(ink),
-                ),
+            action(
+                k,
+                format!("{key}-{name}"),
+                shown,
+                if on { Kind::Primary } else { Kind::Fill },
+                true,
+                true,
+            )
+            .checked(on)
+            .on_press(move |app: &mut App| pick(app, &value)),
         );
     }
     buttons

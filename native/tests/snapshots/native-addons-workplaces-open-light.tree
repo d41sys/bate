@@ -163,16 +163,16 @@ generic @0,0,1000,760
              text @304,262,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
             generic @304,278,648,80
              generic @304,286,648,30
-              switch #workplace-field-notes-p1 @304,290,85.1,18 lb="Orchard" ck tab
+              switch #workplace-field-notes-p1 @304,290,86.41,18 lb="Orchard" ck tab
                generic @304,291,28,16
-                generic @318,293,12,12
-               text @340,290,49.1,18 t="Orchard"
+                generic #workplace-field-notes-p1:knob @318,293,12,12
+               text @340,291,50.41,16 t="Orchard"
              generic @304,320,648,30
-              switch #workplace-field-notes-p2 @304,324,77.93,18 lb="Harbor" ck=false dis
+              switch #workplace-field-notes-p2 @304,324,79.14,18 lb="Harbor" ck=false dis
                generic @304,325,28,16 dis
-                generic @306,327,12,12 dis
-               text @340,324,41.93,18 t="Harbor" dis
-              text @393.93,324,150.8,18 t="Has a connector of its own"
+                generic #workplace-field-notes-p2:knob @306,327,12,12 dis
+               text @340,325,43.14,16 t="Harbor" dis
+              text @395.14,324,150.8,18 t="Has a connector of its own"
         generic #workplace-tide-tables @288,370,680,128
          generic @304,378,648,82
           generic @304,378,417.01,82
@@ -182,7 +182,7 @@ generic @0,0,1000,760
            alert @304,428,417.01,32 t="Its files changed since they were approved, so it is off in every project until you approve it."
           generic @733.01,404,218.99,30
            button #workplace-tide-tables-approve @733.01,406,180.99,26 lb="Approve the files of tide-tables as they are" tab
-            text @741.01,411,164.99,16 t="Approve the files as they are"
+            text @741.01,411.5,164.99,15 t="Approve the files as they are"
            generic @922,404,30,30
             button #workplace-tide-tables-more @922,404,30,30 lb="More actions: tide-tables" tab tip="More actions"
              image @929,411,16,16 deco
@@ -196,7 +196,7 @@ generic @0,0,1000,760
         heading @288,526,552.1,18 t="Catalog"
         generic @852.1,522,115.9,26
          button #catalog-workplaces-load @852.1,522,115.9,26 lb="Show the catalog" tab
-          text @860.1,527,99.9,16 t="Show the catalog"
+          text @860.1,527.5,99.9,15 t="Show the catalog"
        generic @288,548,680,8
        text @288,556,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
        generic @288,574,680,24
@@ -204,7 +204,7 @@ generic @0,0,1000,760
         heading @288,602,561.37,18 t="From a folder"
         generic @861.37,598,106.63,26
          button #workplaces-choose @861.37,598,106.63,26 lb="Choose folder…" tab
-          text @869.37,603,90.63,16 t="Choose folder…"
+          text @869.37,603.5,90.63,15 t="Choose folder…"
        generic @288,624,680,8
        text @288,632,680,36 t="A folder with a workplace.json in it (docs/workplaces.md). You see its size and hosts before anything is fetched."
        generic @288,668,680,8

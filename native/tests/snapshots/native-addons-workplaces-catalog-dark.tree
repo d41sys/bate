@@ -163,16 +163,16 @@ generic @0,0,1000,760
              text @304,48,648,16 t="From the catalog, pinned to aaaaaaaaaaaa"
             generic @304,64,648,80
              generic @304,72,648,30
-              switch #workplace-field-notes-p1 @304,76,85.1,18 lb="Orchard" ck tab
+              switch #workplace-field-notes-p1 @304,76,86.41,18 lb="Orchard" ck tab
                generic @304,77,28,16
-                generic @318,79,12,12
-               text @340,76,49.1,18 t="Orchard"
+                generic #workplace-field-notes-p1:knob @318,79,12,12
+               text @340,77,50.41,16 t="Orchard"
              generic @304,106,648,30
-              switch #workplace-field-notes-p2 @304,110,77.93,18 lb="Harbor" ck=false dis
+              switch #workplace-field-notes-p2 @304,110,79.14,18 lb="Harbor" ck=false dis
                generic @304,111,28,16 dis
-                generic @306,113,12,12 dis
-               text @340,110,41.93,18 t="Harbor" dis
-              text @393.93,110,150.8,18 t="Has a connector of its own"
+                generic #workplace-field-notes-p2:knob @306,113,12,12 dis
+               text @340,111,43.14,16 t="Harbor" dis
+              text @395.14,110,150.8,18 t="Has a connector of its own"
         generic #workplace-tide-tables @288,156,680,128
          generic @304,164,648,82
           generic @304,164,417.01,82
@@ -182,7 +182,7 @@ generic @0,0,1000,760
            alert @304,214,417.01,32 t="Its files changed since they were approved, so it is off in every project until you approve it."
           generic @733.01,190,218.99,30
            button #workplace-tide-tables-approve @733.01,192,180.99,26 lb="Approve the files of tide-tables as they are" tab
-            text @741.01,197,164.99,16 t="Approve the files as they are"
+            text @741.01,197.5,164.99,15 t="Approve the files as they are"
            generic @922,190,30,30
             button #workplace-tide-tables-more @922,190,30,30 lb="More actions: tide-tables" tab tip="More actions"
              image @929,197,16,16 deco
@@ -196,7 +196,7 @@ generic @0,0,1000,760
         heading @288,312,544.17,18 t="Catalog"
         generic @844.17,308,123.83,26
          button #catalog-workplaces-load @844.17,308,123.83,26 lb="Reload the catalog" tab
-          text @852.17,313,107.83,16 t="Reload the catalog"
+          text @852.17,313.5,107.83,15 t="Reload the catalog"
        generic @288,334,680,8
        generic @288,342,680,38
         textbox #addons:catalog:workplaces:query @288,346,680,30 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
@@ -211,7 +211,7 @@ generic @0,0,1000,760
            text @304,446,522.43,16 t="By Orchard Society (not checked)"
           generic @838.43,416,113.57,26
            button #catalog-workplaces-field-notes @838.43,416,113.57,26 lb="Update to 1.3.0…" tab
-            text @846.43,421,97.57,16 t="Update to 1.3.0…"
+            text @846.43,421.5,97.57,15 t="Update to 1.3.0…"
         generic #catalog-workplaces-row-tide-tables @288,474,680,82
          generic @304,482,648,66
           generic @304,482,648,66
@@ -227,13 +227,13 @@ generic @0,0,1000,760
            text @304,602,574.83,16 t="Reads a weather station and keeps its readings."
           generic @890.83,580,61.17,26
            button #catalog-workplaces-weather-station @890.83,580,61.17,26 lb="Install…" tab
-            text @898.83,585,45.17,16 t="Install…"
+            text @898.83,585.5,45.17,15 t="Install…"
        generic @288,626,680,24
        generic @288,650,680,26
         heading @288,654,561.37,18 t="From a folder"
         generic @861.37,650,106.63,26
          button #workplaces-choose @861.37,650,106.63,26 lb="Choose folder…" tab
-          text @869.37,655,90.63,16 t="Choose folder…"
+          text @869.37,655.5,90.63,15 t="Choose folder…"
        generic @288,676,680,8
        text @288,684,680,36 t="A folder with a workplace.json in it (docs/workplaces.md). You see its size and hosts before anything is fetched."
        generic @288,720,680,8

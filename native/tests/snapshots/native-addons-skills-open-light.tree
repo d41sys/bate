@@ -138,9 +138,9 @@ generic @0,0,1000,760
         heading @288,88,406.35,18 t="Installed"
         generic @706.35,84,261.65,26
          button #skills-record @706.35,84,147.02,26 lb="Record from browser…" tab
-          text @714.35,89,131.02,16 t="Record from browser…"
+          text @714.35,89.5,131.02,15 t="Record from browser…"
          button #skills-choose @861.37,84,106.63,26 lb="Choose folder…" tab
-          text @869.37,89,90.63,16 t="Choose folder…"
+          text @869.37,89.5,90.63,15 t="Choose folder…"
        generic @288,110,680,8
        generic @288,118,680,360
         generic #skill-harvest-log @288,118,680,96
@@ -191,23 +191,23 @@ generic @0,0,1000,760
            generic @304,390,648,80
             generic @304,390,648,80
              generic @304,398,648,30
-              switch #skill-pruning-guide-b1-on @304,402,72.8,18 lb="Maple" ck tab
+              switch #skill-pruning-guide-b1-on @304,402,73.65,18 lb="Maple" ck tab
                generic @304,403,28,16
-                generic @318,405,12,12
-               text @340,402,36.8,18 t="Maple"
-              text @388.8,402,16.26,18 t="On"
+                generic #skill-pruning-guide-b1-on:knob @318,405,12,12
+               text @340,403,37.65,16 t="Maple"
+              text @389.65,402,16.26,18 t="On"
              generic @304,432,648,30
-              switch #skill-pruning-guide-b2-on @304,436,63.02,18 lb="Quill" ck tab
+              switch #skill-pruning-guide-b2-on @304,436,63.89,18 lb="Quill" ck tab
                generic @304,437,28,16
-                generic @318,439,12,12
-               text @340,436,27.02,18 t="Quill"
-              text @379.02,436,16.26,18 t="On"
+                generic #skill-pruning-guide-b2-on:knob @318,439,12,12
+               text @340,437,27.89,16 t="Quill"
+              text @379.89,436,16.26,18 t="On"
        generic @288,478,680,24
        generic @288,502,680,26
         heading @288,506,552.1,18 t="Catalog"
         generic @852.1,502,115.9,26
          button #catalog-skills-load @852.1,502,115.9,26 lb="Show the catalog" tab
-          text @860.1,507,99.9,16 t="Show the catalog"
+          text @860.1,507.5,99.9,15 t="Show the catalog"
        generic @288,528,680,8
        text @288,536,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
        generic @288,554,680,8

@@ -6,13 +6,14 @@ use crate::addons::{self, Flow, made_by, summary_text};
 use crate::app::App;
 use crate::brand_icons::{BrandNamespace, brand_mark};
 use crate::catalog::{self, Action};
-use crate::controls::{self, mono, words};
+use crate::controls::{kit_cx, mono, words};
 use crate::forms::{self, Kind};
 use crate::sheet::{self, Content, Item, Step, Who};
 use crate::state::Bot;
 use crate::tokens::*;
 use serde_json::{Value, json};
-use weft::{Align, Cx, El, MenuItem, Role, col, rich, row, span};
+use weft::{Align, Cx, El, MenuItem, col, rich, row, span};
+use weft_kit::{Check, Checkbox};
 
 type V = El<App>;
 
@@ -643,16 +644,15 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
     out
 }
 
-/// A checkbox that is only part of a form, with its words.
+/// A checkbox that is only part of a form, with its words, powered by [`weft_kit::Checkbox`].
 fn sheet_checkbox(k: &Tokens, key: &str, label: &str, on: bool) -> V {
     let toggle = key.to_owned();
-    controls::button(k, key.to_owned(), label, false)
-        .role(Role::Checkbox)
-        .checked(on)
-        .gap(SPACE_2)
-        .on_press(move |app: &mut App| app.forms.toggle(&toggle))
-        .child(sheet::checkbox(k, on))
-        .child(words(label, SIZE_UI, LEADING, k.fg))
+    kit_cx(k.scheme, |cx| {
+        Checkbox::new(key.to_owned(), label)
+            .state(if on { Check::On } else { Check::Off })
+            .on_change(move |app: &mut App, _, _| app.forms.toggle(&toggle))
+            .build(cx)
+    })
 }
 
 /// The row of a connector, one for each name and address the bots have alike.

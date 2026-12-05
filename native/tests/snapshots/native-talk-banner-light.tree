@@ -140,7 +140,7 @@ generic @0,0,900,720
       status #paused @288,262,580,50 lb="Moss is paused."
        text @304,278,97.48,18 t="Moss is paused."
        button #resume @409.48,274,62.18,26 lb="Resume" tab
-        text @417.48,279,46.18,16 t="Resume"
+        text @417.48,279.5,46.18,15 t="Resume"
    generic @264,320,628,122
     generic @264,320,628,8
     generic @264,328,628,114

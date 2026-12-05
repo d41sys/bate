@@ -3,22 +3,22 @@ group #quick @0,0,560,340 lb="Quick Ask"
   generic @12,17,20,20
    text @16.63,19.5,10.74,15 t="M"
   combobox #quick-bot @40,12,508,30 lb="Maple" tab
-   text @52,18,468,18 t="Maple"
-   image @524,21,12,12 deco
+   text @52,19,462,16 t="Maple"
+   image @522,20,14,14 deco
  textbox #quick-text @12,50,536,168 lb="Your question" v="Which plums keep their shape in the pan?" ph="Ask Maple…" sel=[40,40] caret=40 multi foc tab sc=0,0,0,0 end
  generic @12,226,536,64
   generic #quick-quote @12,226,400.54,30
    text @24,233,350.54,16 t="Selected text: “Late blue plums keep their shape in the pan.…”"
    button #quick-quote-off @378.54,228,32,26 lb="Do not send the selected text" tab
     image @386.54,233,16,16 deco
-  generic #quick-shot @12,260,237.04,30
-   generic @24,262,187.04,26
+  generic #quick-shot @12,260,243.04,30
+   generic @24,262,193.04,26
     text @24,267,79.07,16 t="Screenshot of"
-    combobox #quick-window @107.07,262,103.97,26 lb="the screen" tab
-     text @119.07,266,63.97,18 t="the screen"
-     image @187.04,269,12,12 deco
-   button #quick-shot-off @215.04,262,32,26 lb="Do not send a screenshot" tab
-    image @223.04,267,16,16 deco
+    combobox #quick-window @107.07,262,109.97,26 lb="the screen" tab
+     text @119.07,267,63.97,16 t="the screen"
+     image @191.04,268,14,14 deco
+   button #quick-shot-off @221.04,262,32,26 lb="Do not send a screenshot" tab
+    image @229.04,267,16,16 deco
  generic @12,298,536,30
   text @12,305,133.73,16 t="Enter sends, Esc closes"
   button #quick-send @492.32,298,55.68,30 lb="Send" tab

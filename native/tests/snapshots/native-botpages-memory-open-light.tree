@@ -145,9 +145,9 @@ generic @0,0,900,760
         text @288,102,433.67,16 t="Only this bot reads them, at the start of every turn."
        generic @733.67,88,134.33,26
         button #bot:b1-add @733.67,88,70.75,26 lb="New note" dis
-         text @741.67,93,54.75,16 t="New note" dis
+         text @741.67,93.5,54.75,15 t="New note" dis
         button #bot:b1-reload @812.42,88,55.58,26 lb="Reload" tab
-         text @820.42,93,39.58,16 t="Reload"
+         text @820.42,93.5,39.58,15 t="Reload"
       generic @288,118,580,8
       generic @288,126,580,584
        generic #bot:b1-firmware-layout.md @288,126,580,188
@@ -157,7 +157,7 @@ generic @0,0,900,760
           text @304,152,451.01,16 t="firmware-layout.md, 91 B, Today 16:45"
          generic @767.01,136,84.99,30
           button #bot:b1-firmware-layout.md-open @767.01,138,46.99,26 lb="Open firmware-layout.md" dis
-           text @775.01,143,30.99,16 t="Open" dis
+           text @775.01,143.5,30.99,15 t="Open" dis
           generic @822,136,30,30
            button #bot:b1-firmware-layout.md-more @822,136,30,30 lb="More actions: firmware-layout.md" tab tip="More actions"
             image @829,143,16,16 deco
@@ -171,7 +171,7 @@ generic @0,0,900,760
              text @344,224,419.41,16 t="410 B, changed by the bot"
             generic @775.41,210,60.59,26
              button #bot:b1-firmware-layout.md-restore-v2 @775.41,210,60.59,26 lb="Restore the version of firmware-layout.md from Today 19:45" dis
-              text @783.41,215,44.59,16 t="Restore" dis
+              text @783.41,215.5,44.59,15 t="Restore" dis
           generic #bot:b1-firmware-layout.md-v-v1 @328,252,524,50
            generic @344,260,492,34
             generic @344,260,419.41,34
@@ -179,7 +179,7 @@ generic @0,0,900,760
              text @344,278,419.41,16 t="380 B, changed by you"
             generic @775.41,264,60.59,26
              button #bot:b1-firmware-layout.md-restore-v1 @775.41,264,60.59,26 lb="Restore the version of firmware-layout.md from Yesterday 15:45" dis
-              text @783.41,269,44.59,16 t="Restore" dis
+              text @783.41,269.5,44.59,15 t="Restore" dis
        generic #bot:b1-update-check.md @288,318,580,392
         generic @304,326,548,34
          generic @304,326,449.41,34
@@ -187,7 +187,7 @@ generic @0,0,900,760
           text @304,344,449.41,16 t="update-check.md, 58 B, Today 21:15"
          generic @765.41,328,86.59,30
           button #bot:b1-update-check.md-open @765.41,330,48.59,26 lb="Close update-check.md" dis
-           text @773.41,335,32.59,16 t="Close" dis
+           text @773.41,335.5,32.59,15 t="Close" dis
           generic @822,328,30,30
            button #bot:b1-update-check.md-more @822,328,30,30 lb="More actions: update-check.md" tab tip="More actions"
             image @829,335,16,16 deco
@@ -200,9 +200,9 @@ generic @0,0,900,760
          generic @304,660,548,12
          generic @304,672,548,30
           button #bot:b1-save @304,672,53.79,30 lb="Save" tab
-           text @316,678,29.79,18 t="Save"
+           text @316,679,29.79,16 t="Save"
           button #bot:b1-discard @365.79,672,127.39,30 lb="Discard changes" tab
-           text @377.79,678,103.39,18 t="Discard changes"
+           text @377.79,679,103.39,16 t="Discard changes"
           text #bot:b1-saved @501.18,678,0,18 t=""
           text @509.18,678,333.18,18 t="Unsaved. Save or discard before opening another note."
          generic @304,702,548,0
@@ -219,9 +219,9 @@ generic @0,0,900,760
         text @288,790,433.67,16 t="Every bot in this project reads them, and can add to them."
        generic @733.67,776,134.33,26
         button #project:p1-add @733.67,776,70.75,26 lb="New note" tab
-         text @741.67,781,54.75,16 t="New note"
+         text @741.67,781.5,54.75,15 t="New note"
         button #project:p1-reload @812.42,776,55.58,26 lb="Reload" tab
-         text @820.42,781,39.58,16 t="Reload"
+         text @820.42,781.5,39.58,15 t="Reload"
       generic @288,806,580,8
       generic @288,814,580,104
        generic #project:p1-findings.md @288,814,580,50
@@ -231,7 +231,7 @@ generic @0,0,900,760
           text @304,840,451.01,16 t="findings.md, 109 B, Today 19:45"
          generic @767.01,824,84.99,30
           button #project:p1-findings.md-open @767.01,826,46.99,26 lb="Open findings.md" tab
-           text @775.01,831,30.99,16 t="Open"
+           text @775.01,831.5,30.99,15 t="Open"
           generic @822,824,30,30
            button #project:p1-findings.md-more @822,824,30,30 lb="More actions: findings.md" tab tip="More actions"
             image @829,831,16,16 deco
@@ -242,7 +242,7 @@ generic @0,0,900,760
           text @304,894,451.01,16 t="glossary.md, 68 B, Fri 21:45"
          generic @767.01,878,84.99,30
           button #project:p1-glossary.md-open @767.01,880,46.99,26 lb="Open glossary.md" tab
-           text @775.01,885,30.99,16 t="Open"
+           text @775.01,885.5,30.99,15 t="Open"
           generic @822,878,30,30
            button #project:p1-glossary.md-more @822,878,30,30 lb="More actions: glossary.md" tab tip="More actions"
             image @829,885,16,16 deco

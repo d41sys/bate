@@ -138,9 +138,9 @@ generic @0,0,1000,760
         heading @288,74,406.35,18 t="Installed"
         generic @706.35,70,261.65,26
          button #skills-record @706.35,70,147.02,26 lb="Record from browser…" tab
-          text @714.35,75,131.02,16 t="Record from browser…"
+          text @714.35,75.5,131.02,15 t="Record from browser…"
          button #skills-choose @861.37,70,106.63,26 lb="Choose folder…" tab
-          text @869.37,75,90.63,16 t="Choose folder…"
+          text @869.37,75.5,90.63,15 t="Choose folder…"
        generic @288,96,680,8
        generic @288,104,680,360
         generic #skill-harvest-log @288,104,680,96
@@ -191,23 +191,23 @@ generic @0,0,1000,760
            generic @304,376,648,80
             generic @304,376,648,80
              generic @304,384,648,30
-              switch #skill-pruning-guide-b1-on @304,388,72.8,18 lb="Maple" ck tab
+              switch #skill-pruning-guide-b1-on @304,388,73.65,18 lb="Maple" ck tab
                generic @304,389,28,16
-                generic @318,391,12,12
-               text @340,388,36.8,18 t="Maple"
-              text @388.8,388,16.26,18 t="On"
+                generic #skill-pruning-guide-b1-on:knob @318,391,12,12
+               text @340,389,37.65,16 t="Maple"
+              text @389.65,388,16.26,18 t="On"
              generic @304,418,648,30
-              switch #skill-pruning-guide-b2-on @304,422,63.02,18 lb="Quill" ck tab
+              switch #skill-pruning-guide-b2-on @304,422,63.89,18 lb="Quill" ck tab
                generic @304,423,28,16
-                generic @318,425,12,12
-               text @340,422,27.02,18 t="Quill"
-              text @379.02,422,16.26,18 t="On"
+                generic #skill-pruning-guide-b2-on:knob @318,425,12,12
+               text @340,423,27.89,16 t="Quill"
+              text @379.89,422,16.26,18 t="On"
        generic @288,464,680,24
        generic @288,488,680,26
         heading @288,492,544.17,18 t="Catalog"
         generic @844.17,488,123.83,26
          button #catalog-skills-load @844.17,488,123.83,26 lb="Reload the catalog" tab
-          text @852.17,493,107.83,16 t="Reload the catalog"
+          text @852.17,493.5,107.83,15 t="Reload the catalog"
        generic @288,514,680,8
        generic @288,522,680,38
         textbox #addons:catalog:skills:query @288,526,680,30 lb="Search the catalog" v="" ph="Search the catalog" tab sc=0,0,0,0 end
@@ -222,7 +222,7 @@ generic @0,0,1000,760
            text @304,626,574.83,16 t="By Orchard Society (not checked)"
           generic @890.83,596,61.17,26
            button #catalog-skills-frost-watch @890.83,596,61.17,26 lb="Install…" tab
-            text @898.83,601,45.17,16 t="Install…"
+            text @898.83,601.5,45.17,15 t="Install…"
         generic #catalog-skills-row-graft-notes @288,654,680,66
          generic @304,662,648,50
           generic @304,662,574.83,50
@@ -231,7 +231,7 @@ generic @0,0,1000,760
            text @304,696,574.83,16 t="Keeps a note for each graft: the stock, the scion and the date."
           generic @890.83,674,61.17,26
            button #catalog-skills-graft-notes @890.83,674,61.17,26 lb="Install…" tab
-            text @898.83,679,45.17,16 t="Install…"
+            text @898.83,679.5,45.17,15 t="Install…"
        generic @288,720,680,8
   generic @992,8,8,744
  generic #sheet-scrim @0,0,1000,760 ovl
@@ -316,10 +316,10 @@ generic @0,0,1000,760
          text @228,593,600,18 t="Sedge"
       generic @164,628,672,26
        button #sheet-all @164,628,69.01,26 lb="Select all" tab
-        text @172,633,53.01,16 t="Select all"
+        text @172,633.5,53.01,15 t="Select all"
      generic @164,654,672,12
    generic #sheet-actions @140,666,720,54
     button #sheet-go @164,674,61.23,30 lb="Install" dis
-     text @176,680,37.23,18 t="Install" dis
+     text @176,681,37.23,16 t="Install" dis
     button #sheet-cancel @233.23,674,66.58,30 lb="Cancel" tab
      text @245.23,680,42.58,18 t="Cancel"

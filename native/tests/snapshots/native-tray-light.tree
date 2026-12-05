@@ -247,7 +247,7 @@ generic @0,0,900,720 hov
         generic @288,470,580,26
          text @288,474,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,470,90.05,26 lb="See changes" tab
-          text @389.95,475,74.05,16 t="See changes"
+          text @389.95,475.5,74.05,15 t="See changes"
      generic #21 @264,504,628,44 i=6
       generic @288,504,580,44
        generic #m21 @288,512,580,28
@@ -262,7 +262,7 @@ generic @0,0,900,720 hov
        generic @288,556,580,26
         text @288,560,55.12,18 t="Stopped."
         button #retry-turn @351.12,556,47.04,26 lb="Retry" tab
-         text @359.12,561,31.04,16 t="Retry"
+         text @359.12,561.5,31.04,15 t="Retry"
    generic #jump-box @264,590,628,0
    generic #asks @264,590,628,0
    generic @264,590,628,122

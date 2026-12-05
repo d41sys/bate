@@ -132,7 +132,7 @@ generic @0,0,1000,760
       generic @288,60,680,0
       generic @288,60,680,30
        button #projects-new @288,60,109.9,30 lb="New project…" tab
-        text @300,66,85.9,18 t="New project…"
+        text @300,67,85.9,16 t="New project…"
       generic @288,90,680,8
       generic @288,98,680,136
        generic #project-row-p1 @288,98,680,66
@@ -143,7 +143,7 @@ generic @0,0,1000,760
           text @304,140,589.01,16 t="Bots: Maple, Quill, Bram"
          generic @905.01,118,46.99,26
           button #project-open-p1 @905.01,118,46.99,26 lb="Open Orchard" tab
-           text @913.01,123,30.99,16 t="Open"
+           text @913.01,123.5,30.99,15 t="Open"
        generic #project-row-p2 @288,168,680,66
         generic @304,176,648,50
          generic @304,176,589.01,50
@@ -152,6 +152,6 @@ generic @0,0,1000,760
           text @304,210,589.01,16 t="Bots: Moss"
          generic @905.01,188,46.99,26
           button #project-open-p2 @905.01,188,46.99,26 lb="Open Harbor" tab
-           text @913.01,193,30.99,16 t="Open"
+           text @913.01,193.5,30.99,15 t="Open"
       generic @288,234,680,8
   generic @992,8,8,744

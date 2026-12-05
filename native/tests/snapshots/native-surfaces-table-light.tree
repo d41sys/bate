@@ -156,18 +156,18 @@ generic @0,0,1280,760
     generic #surface @804,54,456,686
      generic #surface-tools @804,54,456,72
       button #surface-act-water @804,58,60.72,30 lb="Water" tab
-       text @816,64,36.72,18 t="Water"
+       text @816,65,36.72,16 t="Water"
       generic @872.72,58,318.72,30
        textbox #pane:input:note @872.72,58,220,30 lb="Add a note" v="" ph="Add a note" tab sc=0,0,0,0 end
        button #surface-act-note @1100.72,58,90.72,30 lb="Add a note" tab
-        text @1112.72,64,66.72,18 t="Add a note"
+        text @1112.72,65,66.72,16 t="Add a note"
       generic @1199.44,73,60.56,0
       generic @804,96,201.63,26
        text #surface-range @804,101,84.76,16 t="1 to 100 of 250"
        button #surface-previous @892.76,96,65.99,26 lb="Previous" dis
-        text @900.76,101,49.99,16 t="Previous" dis
+        text @900.76,101.5,49.99,15 t="Previous" dis
        button #surface-next @962.75,96,42.88,26 lb="Next" tab
-        text @970.75,101,26.88,16 t="Next"
+        text @970.75,101.5,26.88,15 t="Next"
      status #surface-result @804,126,456,26 t="Done."
      generic #surface-body @804,152,456,588 sc=0,0,0,2802
       generic #surface-table @804,152,456,3390

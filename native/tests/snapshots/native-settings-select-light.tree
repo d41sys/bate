@@ -158,9 +158,10 @@ generic @0,0,1000,700
             text @480,112,252,32 t="Light or dark, or the same as macOS. Every Bate window changes at once."
            generic @748,104,220,30
             generic @748,104,220,30
-             combobox #settings-look @748,104,220,30 lb="Same as macOS" tab
-              text @841.43,110,98.57,18 t="Same as macOS"
-              image @944,113,12,12 deco
+             generic @748,104,220,30
+              combobox #settings-look @748,104,220,30 lb="Same as macOS" tab
+               text @760,111,174,16 t="Same as macOS"
+               image @942,112,14,14 deco
        generic @480,172,488,64
         generic #anchor-chatgpt @480,164,1,700
         generic #group-chatgpt @480,172,488,64
@@ -172,7 +173,7 @@ generic @0,0,1000,700
             text @480,216,408.12,16 t="Every bot runs on your ChatGPT plan, not on the model server."
            generic @904.12,202,63.88,26
             button #settings-sign-out @904.12,202,63.88,26 lb="Sign out" tab
-             text @912.12,207,47.88,16 t="Sign out"
+             text @912.12,207.5,47.88,15 t="Sign out"
        generic @480,260,488,244
         generic #anchor-model @480,252,1,700
         generic #group-model @480,260,488,244
@@ -190,7 +191,7 @@ generic @0,0,1000,700
            password #settings:key @480,424,488,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
           generic @480,458,488,46
            button #settings-save @480,466,53.79,30 lb="Save" tab
-            text @492,472,29.79,18 t="Save"
+            text @492,473,29.79,16 t="Save"
        generic @480,528,488,338
         generic @480,528,488,250
          generic #anchor-devices @480,520,1,700
@@ -202,8 +203,10 @@ generic @0,0,1000,700
              text @480,559,444,18 t="Let devices on this network open Bate"
             generic @940,560,28,16
              generic @940,560,28,16
-              switch #settings-lan @940,560,28,16 lb="Let devices on this network open Bate" ck tab
-               generic @954,562,12,12
+              generic @940,560,28,16
+               switch #settings-lan @940,560,28,16 lb="Let devices on this network open Bate" ck tab
+                generic @940,560,28,16
+                 generic #settings-lan:knob @954,562,12,12
            generic @480,586,488,42
             generic @480,590,472,34
              text @480,590,472,18 t="Open on the other device"
@@ -218,14 +221,14 @@ generic @0,0,1000,700
              generic @480,682,434.09,42
               text @496,694,402.09,18 t="AB:12:CD:34:EF:56:AB:12:CD:34:EF:56:AB:12:CD:34"
              button #copy-fingerprint @922.09,690,45.91,26 lb="Copy" tab
-              text @930.09,695,29.91,16 t="Copy"
+              text @930.09,695.5,29.91,15 t="Copy"
            generic @480,736,488,42
             generic @480,740,382.35,34
              text @480,740,382.35,18 t="Pairing"
              text @480,758,382.35,16 t="Shows a code to enter on the other device."
             generic @878.35,744,89.65,26
              button #settings-pair @878.35,744,89.65,26 lb="Pair a device" tab
-              text @886.35,749,73.65,16 t="Pair a device"
+              text @886.35,749.5,73.65,15 t="Pair a device"
         generic #group-paired @480,802,488,64
          heading @480,802,488,18 t="Paired devices"
          generic @480,824,488,42
@@ -235,7 +238,7 @@ generic @0,0,1000,700
             text @480,846,410.07,16 t="Last seen Today 21:33"
            generic @906.07,832,61.93,26
             button #settings-remove-device-dev1 @906.07,832,61.93,26 lb="Remove Sam's phone" tab
-             text @914.07,837,45.93,16 t="Remove"
+             text @914.07,837.5,45.93,15 t="Remove"
        generic @480,890,488,148
         generic #anchor-helper @480,882,1,700
         generic #group-helper @480,890,488,148
@@ -247,21 +250,21 @@ generic @0,0,1000,700
             text @480,934,327.2,16 t="Read and control other apps: Allowed"
            generic @823.2,920,144.8,26
             button #settings-open-accessibility @823.2,920,144.8,26 lb="Open System Settings: Accessibility" tab
-             text @831.2,925,128.8,16 t="Open System Settings"
+             text @831.2,925.5,128.8,15 t="Open System Settings"
           generic @480,954,488,42
            generic @480,958,327.2,34
             text @480,958,327.2,18 t="Screen Recording"
             text @480,976,327.2,16 t="Pictures of windows: Not allowed"
            generic @823.2,962,144.8,26
             button #settings-open-screen_recording @823.2,962,144.8,26 lb="Open System Settings: Screen Recording" tab
-             text @831.2,967,128.8,16 t="Open System Settings"
+             text @831.2,967.5,128.8,15 t="Open System Settings"
           generic @480,996,488,42
            generic @480,1000,327.2,34
             text @480,1000,327.2,18 t="Full Disk Access"
             text @480,1018,327.2,16 t="Read your Messages history: Not known yet"
            generic @823.2,1004,144.8,26
             button #settings-open-full_disk_access @823.2,1004,144.8,26 lb="Open System Settings: Full Disk Access" tab
-             text @831.2,1009,128.8,16 t="Open System Settings"
+             text @831.2,1009.5,128.8,15 t="Open System Settings"
        generic @480,1062,488,196
         generic #anchor-quick @480,1054,1,700
         generic #group-quick @480,1062,488,196
@@ -273,24 +276,27 @@ generic @0,0,1000,700
             text @480,1106,343.13,32 t="Opens a small panel over any app, to ask a bot at once. Off until you set one. It needs Ctrl, Alt or Cmd."
            generic @839.13,1100,128.87,26
             generic @839.13,1100,128.87,26
-             button #settings-shortcut @839.13,1100,74.36,26 lb="Shortcut" tab
-              text @847.13,1105,58.36,16 t="⌃⌥Space"
-             button #settings-shortcut-clear @921.5,1100,46.5,26 lb="Clear" tab
-              text @929.5,1105,30.5,16 t="Clear"
+             generic @839.13,1100,128.87,26
+              button #settings-shortcut @839.13,1100,74.36,26 lb="Shortcut" tab
+               text @847.13,1105.5,58.36,15 t="⌃⌥Space"
+              button #settings-shortcut-clear @921.5,1100,46.5,26 lb="Clear" tab
+               text @929.5,1105.5,30.5,15 t="Clear"
           generic @480,1142,488,58
            generic @480,1146,444,50
             text @480,1146,444,18 t="Use selected text"
             text @480,1164,444,32 t="The text selected in the front app goes with your question as a quote. macOS asks for Accessibility the first time."
            generic @940,1163,28,16
             switch #settings-selection @940,1163,28,16 lb="Use selected text" ck tab
-             generic @954,1165,12,12
+             generic @940,1163,28,16
+              generic #settings-selection:knob @954,1165,12,12
           generic @480,1200,488,58
            generic @480,1204,444,50
             text @480,1204,444,18 t="Attach a screenshot"
             text @480,1222,444,32 t="The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
            generic @940,1221,28,16
             switch #settings-screenshot @940,1221,28,16 lb="Attach a screenshot" ck=false tab
-             generic @942,1223,12,12
+             generic @940,1221,28,16
+              generic #settings-screenshot:knob @942,1223,12,12
        generic @480,1282,488,80
         generic #anchor-updates @480,1274,1,700
         generic #group-updates @480,1282,488,80
@@ -303,9 +309,9 @@ generic @0,0,1000,700
            generic @756.46,1320,211.54,26
             generic @756.46,1320,211.54,26
              button #settings-check-update @756.46,1320,122.38,26 lb="Check for updates" tab
-              text @764.46,1325,106.38,16 t="Check for updates"
+              text @764.46,1325.5,106.38,15 t="Check for updates"
              button #settings-install-update @886.84,1320,81.16,26 lb="Install 0.9.1" tab
-              text @894.84,1325,65.16,16 t="Install 0.9.1"
+              text @894.84,1325.5,65.16,15 t="Install 0.9.1"
        generic @480,1386,488,64
         generic #anchor-report @480,1378,1,700
         generic #anchor-end @480,71386,1,700
@@ -318,16 +324,16 @@ generic @0,0,1000,700
             text @480,1430,343.33,16 t="Conversations are not included."
            generic @839.33,1416,128.67,26
             button #settings-report @839.33,1416,128.67,26 lb="Export a bug report" tab
-             text @847.33,1421,112.67,16 t="Export a bug report"
+             text @847.33,1421.5,112.67,15 t="Export a bug report"
   generic @992,8,8,684
- listbox #settings-look:list @748,138,220,112 ovl side="bottom"
-  generic @748,138,220,112
-   option #settings-look:list:0 @753,143,210,34 lb="Same as macOS" foc tab
-    image @765,152,16,16 deco
-    text @789,151,162,18 t="Same as macOS"
-   option #settings-look:list:1 @753,177,210,34 lb="Light" tab
-    generic @765,186,16,16
-    text @789,185,162,18 t="Light"
-   option #settings-look:list:2 @753,211,210,34 lb="Dark" tab
-    generic @765,220,16,16
-    text @789,219,162,18 t="Dark"
+ listbox #settings-look:list @748,138,220,94 ovl side="bottom"
+  generic @748,138,220,94
+   option #settings-look:list:0 @753,143,210,28 lb="Same as macOS" foc tab
+    image @763,149,16,16 deco
+    text @787,149,166,16 t="Same as macOS"
+   option #settings-look:list:1 @753,171,210,28 lb="Light" tab
+    generic @763,177,16,16
+    text @787,177,166,16 t="Light"
+   option #settings-look:list:2 @753,199,210,28 lb="Dark" tab
+    generic @763,205,16,16
+    text @787,205,166,16 t="Dark"

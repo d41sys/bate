@@ -137,7 +137,7 @@ generic @0,0,1000,760
         heading @288,88,554.81,18 t="Installed"
         generic @854.81,84,113.19,26
          button #connectors-new @854.81,84,113.19,26 lb="New connector…" tab
-          text @862.81,89,97.19,16 t="New connector…"
+          text @862.81,89.5,97.19,15 t="New connector…"
        generic @288,110,680,8
        generic @288,118,680,164
         generic #connector-docs @288,118,680,80
@@ -185,7 +185,7 @@ generic @0,0,1000,760
         heading @288,310,552.1,18 t="Catalog"
         generic @852.1,306,115.9,26
          button #catalog-connectors-load @852.1,306,115.9,26 lb="Show the catalog" tab
-          text @860.1,311,99.9,16 t="Show the catalog"
+          text @860.1,311.5,99.9,15 t="Show the catalog"
        generic @288,332,680,8
        text @288,340,680,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
        generic @288,358,680,8

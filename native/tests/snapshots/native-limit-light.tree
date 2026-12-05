@@ -162,7 +162,7 @@ generic @0,0,900,720
        generic @288,240,580,26
         text @288,244,253.3,18 t="The turn stopped: it reached its step limit."
         button #continue-turn @549.3,240,68.2,26 lb="Continue" tab
-         text @557.3,245,52.2,16 t="Continue"
+         text @557.3,245.5,52.2,15 t="Continue"
    generic #jump-box @264,590,628,0
    generic #asks @264,590,628,0
    generic @264,590,628,122

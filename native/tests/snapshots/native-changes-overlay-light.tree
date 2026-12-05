@@ -247,7 +247,7 @@ generic @0,0,820,700
         generic @288,218,500,26
          text @288,222,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,218,90.05,26 lb="See changes" tab
-          text @389.95,223,74.05,16 t="See changes"
+          text @389.95,223.5,74.05,15 t="See changes"
      generic #21 @264,252,548,44 i=6
       generic @288,252,500,44
        generic #m21 @288,260,500,28
@@ -295,7 +295,7 @@ generic @0,0,820,700
         generic @288,492,500,26
          text @288,496,85.95,18 t="Changed 1 file"
          button #see-changes-26 @381.95,492,90.05,26 lb="See changes" tab
-          text @389.95,497,74.05,16 t="See changes"
+          text @389.95,497.5,74.05,15 t="See changes"
      generic #28 @264,526,548,44 i=10
       generic @288,526,500,44
        generic #m28 @288,534,500,28
@@ -344,7 +344,7 @@ generic @0,0,820,700
      generic @352,46,456,44
       status #changes-status @352,50,392.42,36 t="From Git: what is not committed yet in the bot's folder. Files that Git ignores are not shown."
       button #changes-reload @752.42,50,55.58,26 lb="Reload" tab
-       text @760.42,55,39.58,16 t="Reload"
+       text @760.42,55.5,39.58,15 t="Reload"
      generic #changes-files @352,90,456,598 sc=0,0,0,0 end
       list #changes-rows-0-0 @352,90,456,590 ls=32,0,31
        generic #s:notes/index.md @352,90,456,36 i=0

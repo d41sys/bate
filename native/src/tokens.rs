@@ -90,34 +90,34 @@ const fn t(l: f32, c: f32, h: f32) -> Tone {
     Tone::new(l, c, h)
 }
 
-pub const BG: Pair = Pair::new(t(99.4, 0.001, 285.0), t(17.5, 0.004, 285.0));
-pub const BG_SIDE: Pair = Pair::new(t(96.4, 0.003, 285.0), t(21.5, 0.005, 285.0));
-pub const BG_RAISED: Pair = Pair::new(t(100.0, 0.0, 0.0), t(22.0, 0.005, 285.0));
-pub const BG_SOFT: Pair = Pair::new(t(96.6, 0.003, 285.0), t(21.5, 0.005, 285.0));
-pub const BG_SOFT_2: Pair = Pair::new(t(94.0, 0.004, 285.0), t(25.5, 0.005, 285.0));
-pub const BG_SOFT_3: Pair = Pair::new(t(91.0, 0.005, 285.0), t(30.0, 0.005, 285.0));
-pub const BG_FIELD: Pair = Pair::new(t(94.6, 0.004, 285.0), t(23.5, 0.005, 285.0));
+pub const BG: Pair = Pair::new(t(99.4, 0.001, 286.0), t(14.1, 0.005, 286.0));
+pub const BG_SIDE: Pair = Pair::new(t(96.7, 0.002, 286.0), t(18.7, 0.006, 286.0));
+pub const BG_RAISED: Pair = Pair::new(t(100.0, 0.0, 0.0), t(18.7, 0.006, 286.0));
+pub const BG_SOFT: Pair = Pair::new(t(96.7, 0.002, 286.0), t(22.8, 0.007, 286.0));
+pub const BG_SOFT_2: Pair = Pair::new(t(93.8, 0.004, 286.0), t(27.4, 0.006, 286.0));
+pub const BG_SOFT_3: Pair = Pair::new(t(91.5, 0.005, 286.0), t(32.5, 0.007, 286.0));
+pub const BG_FIELD: Pair = Pair::new(t(95.5, 0.003, 286.0), t(22.8, 0.007, 286.0));
 pub const BG_HOVER: Pair = Pair::new(
-    t(20.0, 0.01, 285.0).alpha(0.05),
-    t(100.0, 0.0, 0.0).alpha(0.05),
+    t(14.1, 0.005, 286.0).alpha(0.05),
+    t(100.0, 0.0, 0.0).alpha(0.06),
 );
-pub const BG_CURRENT: Pair = Pair::new(t(92.5, 0.006, 285.0), t(27.5, 0.006, 285.0));
-pub const FG: Pair = Pair::new(t(19.0, 0.008, 285.0), t(95.0, 0.003, 285.0));
-pub const FG_MUTED: Pair = Pair::new(t(47.0, 0.01, 285.0), t(71.0, 0.008, 285.0));
-pub const BORDER: Pair = Pair::new(t(92.0, 0.004, 285.0), t(26.0, 0.005, 285.0));
-pub const BORDER_STRONG: Pair = Pair::new(t(86.0, 0.005, 285.0), t(34.0, 0.005, 285.0));
-pub const BORDER_FIELD: Pair = Pair::new(t(62.0, 0.008, 285.0), t(56.0, 0.008, 285.0));
-pub const INK: Pair = Pair::new(t(50.0, 0.17, 300.0), t(72.0, 0.13, 300.0));
-pub const ON_INK: Pair = Pair::new(t(100.0, 0.0, 0.0), t(18.0, 0.03, 300.0));
-pub const BUBBLE_USER: Pair = Pair::new(t(95.0, 0.004, 285.0), t(25.5, 0.005, 285.0));
-pub const ACCENT: Pair = Pair::new(t(48.0, 0.16, 300.0), t(80.0, 0.1, 300.0));
-pub const DANGER: Pair = Pair::new(t(50.0, 0.19, 27.0), t(74.0, 0.14, 25.0));
-pub const ON_DANGER: Pair = Pair::new(t(100.0, 0.0, 0.0), t(14.0, 0.0, 0.0));
-pub const WARN: Pair = Pair::new(t(42.0, 0.16, 305.0), t(86.0, 0.08, 305.0));
-pub const WARN_SOFT: Pair = Pair::new(t(90.5, 0.055, 305.0), t(35.0, 0.085, 305.0));
-pub const MARK: Pair = Pair::new(t(60.0, 0.2, 305.0), t(78.0, 0.13, 305.0));
-pub const DIFF_ADD: Pair = Pair::new(t(94.0, 0.05, 150.0), t(30.0, 0.06, 150.0));
-pub const DIFF_DEL: Pair = Pair::new(t(94.0, 0.04, 25.0), t(30.0, 0.07, 25.0));
+pub const BG_CURRENT: Pair = Pair::new(t(92.0, 0.005, 286.0), t(27.4, 0.006, 286.0));
+pub const FG: Pair = Pair::new(t(14.1, 0.005, 286.0), t(98.5, 0.0, 0.0));
+pub const FG_MUTED: Pair = Pair::new(t(44.2, 0.015, 286.0), t(72.5, 0.012, 286.0));
+pub const BORDER: Pair = Pair::new(t(90.5, 0.004, 286.0), t(27.4, 0.006, 286.0));
+pub const BORDER_STRONG: Pair = Pair::new(t(83.2, 0.008, 286.0), t(37.0, 0.011, 286.0));
+pub const BORDER_FIELD: Pair = Pair::new(t(55.2, 0.014, 286.0), t(59.0, 0.012, 286.0));
+pub const INK: Pair = Pair::new(t(21.0, 0.006, 286.0), t(98.5, 0.0, 0.0));
+pub const ON_INK: Pair = Pair::new(t(98.5, 0.0, 0.0), t(14.1, 0.005, 286.0));
+pub const BUBBLE_USER: Pair = Pair::new(t(96.0, 0.002, 286.0), t(27.4, 0.006, 286.0));
+pub const ACCENT: Pair = Pair::new(t(21.0, 0.006, 286.0), t(98.5, 0.0, 0.0));
+pub const DANGER: Pair = Pair::new(t(51.0, 0.21, 27.0), t(72.0, 0.17, 22.0));
+pub const ON_DANGER: Pair = Pair::new(t(100.0, 0.0, 0.0), t(14.1, 0.005, 286.0));
+pub const WARN: Pair = Pair::new(t(45.0, 0.14, 65.0), t(85.0, 0.14, 85.0));
+pub const WARN_SOFT: Pair = Pair::new(t(94.0, 0.045, 85.0), t(30.0, 0.055, 65.0));
+pub const MARK: Pair = Pair::new(t(68.0, 0.17, 70.0), t(82.0, 0.16, 80.0));
+pub const DIFF_ADD: Pair = Pair::new(t(94.0, 0.05, 155.0), t(28.0, 0.06, 155.0));
+pub const DIFF_DEL: Pair = Pair::new(t(94.0, 0.04, 25.0), t(28.0, 0.07, 25.0));
 pub const PAGE: Pair = Pair::same(t(100.0, 0.0, 0.0));
 pub const SCRIM: Pair = Pair::new(t(15.0, 0.0, 0.0).alpha(0.35), t(0.0, 0.0, 0.0).alpha(0.65));
 
@@ -152,17 +152,16 @@ pub const COLOR_TOKENS: &[(&str, Pair)] = &[
     ("scrim", SCRIM),
 ];
 
-/// The colours of the highlighter that colours code in a reply: its own light and dark sets,
-/// which `tokens.css` does not hold.
-pub const CODE_PLAIN: (u32, u32) = (0x24292E, 0xC9D1D9);
-pub const CODE_KEYWORD: (u32, u32) = (0xD73A49, 0xFF7B72);
-pub const CODE_STRING: (u32, u32) = (0x032F62, 0xA5D6FF);
-pub const CODE_NUMBER: (u32, u32) = (0x005CC5, 0x79C0FF);
-pub const CODE_COMMENT: (u32, u32) = (0x6A737D, 0x8B949E);
-pub const CODE_FUNCTION: (u32, u32) = (0x6F42C1, 0xD2A8FF);
-pub const CODE_TYPE: (u32, u32) = (0xE36209, 0xFFA657);
-pub const CODE_ADDED: (u32, u32) = (0x22863A, 0x7EE787);
-pub const CODE_REMOVED: (u32, u32) = (0xB31D28, 0xFFA198);
+/// Syntax highlight colors matching weft's default Zinc light & dark themes.
+pub const CODE_PLAIN: (u32, u32) = (0x18181B, 0xE4E4E7);
+pub const CODE_KEYWORD: (u32, u32) = (0x9333EA, 0xC084FC);
+pub const CODE_STRING: (u32, u32) = (0x047857, 0x6EE7B7);
+pub const CODE_NUMBER: (u32, u32) = (0xC2410C, 0xFDBA74);
+pub const CODE_COMMENT: (u32, u32) = (0x52525B, 0xA1A1AA);
+pub const CODE_FUNCTION: (u32, u32) = (0x1D4ED8, 0x93C5FD);
+pub const CODE_TYPE: (u32, u32) = (0x0E7490, 0x67E8F9);
+pub const CODE_ADDED: (u32, u32) = (0x127034, 0x4ADE80);
+pub const CODE_REMOVED: (u32, u32) = (0xB91C1C, 0xFCA5A5);
 
 pub const SPACE_0: f32 = 2.0;
 pub const SPACE_1: f32 = 4.0;
@@ -486,14 +485,14 @@ pub fn theme(scheme: Scheme) -> Theme {
     c.line = k.border;
     c.line_strong = k.border_strong;
     c.accent = k.accent;
-    c.accent_hover = k.accent;
+    c.accent_hover = k.accent.mix(k.on_ink, 0.14);
     c.danger = k.danger;
     c.warning = k.warn;
-    c.success = k.accent;
+    // Keep weft's native emerald green success token (Zinc light #059669 / dark #34D399).
     c.focus_ring = k.accent;
     c.selection = k
         .accent
-        .with_alpha(if scheme.is_dark() { 0.34 } else { 0.22 });
+        .with_alpha(if scheme.is_dark() { 0.18 } else { 0.12 });
 
     t.spacing.s1 = SPACE_1;
     t.spacing.s2 = SPACE_2;

@@ -256,11 +256,11 @@ generic @0,0,900,720
                text @309,182,504.11,18 t="notes/plums.md"
             generic @821.11,180,46.89,26
              button #undo-19 @821.11,180,46.89,26 lb="Undo" tab
-              text @829.11,185,30.89,16 t="Undo"
+              text @829.11,185.5,30.89,15 t="Undo"
         generic @288,208,580,26
          text @288,212,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,208,90.05,26 lb="See changes" tab
-          text @389.95,213,74.05,16 t="See changes"
+          text @389.95,213.5,74.05,15 t="See changes"
      generic #21 @264,242,628,44 i=6
       generic @288,242,580,44
        generic #m21 @288,250,580,28
@@ -317,11 +317,11 @@ generic @0,0,900,720
                text @309,486,504.11,18 t="notes/index.md"
             generic @821.11,484,46.89,26
              button #undo-26 @821.11,484,46.89,26 lb="Undo" tab
-              text @829.11,489,30.89,16 t="Undo"
+              text @829.11,489.5,30.89,15 t="Undo"
         generic @288,512,580,26
          text @288,516,85.95,18 t="Changed 1 file"
          button #see-changes-26 @381.95,512,90.05,26 lb="See changes" tab
-          text @389.95,517,74.05,16 t="See changes"
+          text @389.95,517.5,74.05,15 t="See changes"
      generic #28 @264,546,628,44 i=10
       generic @288,546,580,44
        generic #m28 @288,554,580,28

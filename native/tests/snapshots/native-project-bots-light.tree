@@ -154,6 +154,6 @@ generic @0,0,1000,760
       generic @288,222,680,8
       generic @288,230,680,30
        button #pbots-edit @288,230,156.51,30 lb="Add or remove bots…" tab
-        text @300,236,132.51,18 t="Add or remove bots…"
+        text @300,237,132.51,16 t="Add or remove bots…"
       generic @288,260,680,0
   generic @992,8,8,744

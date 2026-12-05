@@ -146,7 +146,7 @@ generic @0,0,1000,1500
          generic @288,190,680,30
           textbox #psettings:folder @288,190,550.88,30 lb="Folder" v="orchard" ph="Pick one, or type its whole path" sel=[7,7] caret=7 tab sc=0,0,0,0 end
           button #psettings-choose-folder @846.88,190,121.12,30 lb="Choose folder…" tab
-           text @858.88,196,97.12,18 t="Choose folder…"
+           text @858.88,197,97.12,16 t="Choose folder…"
         generic @288,224,680,158
          generic @288,228,680,18
           text @288,228,680,18 t="Instructions for all its bots, after their own"
@@ -156,8 +156,8 @@ generic @0,0,1000,1500
           text @288,392,444,18 t="Lead, who gets a room message with no @name"
          generic @748,386,220,30
           combobox #psettings:lead @748,386,220,30 lb="The first bot" tab
-           text @865.77,392,74.23,18 t="The first bot"
-           image @944,395,12,12 deco
+           text @760,393,174,16 t="The first bot"
+           image @942,394,14,14 deco
       generic @288,420,680,24
       generic #group-network @288,444,680,142
        heading @288,444,680,18 t="Network"
@@ -177,8 +177,8 @@ generic @0,0,1000,1500
           text @288,654,444,16 t="A project has a workplace or a connector of its own, not both."
          generic @748,638,220,30
           combobox #psettings:workplace @748,638,220,30 lb="field-notes 1.2.0" tab
-           text @842.25,644,97.75,18 t="field-notes 1.2.0"
-           image @944,647,12,12 deco
+           text @760,645,174,16 t="field-notes 1.2.0"
+           image @942,646,14,14 deco
         text #psettings-needs @288,674,680,48 t="field-notes needs: Folders: notes; Commands: sort. Its program runs as this project's connector and reaches only the network hosts listed above; its skills go to every bot of the project."
       generic @288,722,680,24
       generic #group-connector @288,746,680,172
@@ -196,24 +196,24 @@ generic @0,0,1000,1500
       generic @288,918,680,16
       generic @288,934,680,30
        button #psettings-save @288,934,53.79,30 lb="Save" tab
-        text @300,940,29.79,18 t="Save"
+        text @300,941,29.79,16 t="Save"
       generic @288,964,680,24
       generic #group-delete @288,988,680,128
        heading @288,988,680,18 t="Delete"
        generic @288,1010,680,106
         text @288,1010,680,34 t="Delete Orchard? Its folder stays."
         generic @288,1044,680,42
-         generic @288,1048,644,34
-          text @288,1048,644,18 t="Also delete its 3 bots (Maple, Quill, Bram) and move their folders to the Trash"
-          text @288,1066,644,16 t="Left unticked, they stay in no project."
-         generic @948,1055.5,20,19
-          checkbox #psettings-delete-bots @948,1055.5,20,19 lb="Also delete its 3 bots (Maple, Quill, Bram) and move their folders to the Trash" ck=false tab
-           generic @948,1055.5,20,19
-            generic @952,1058.5,13,13
+         generic @288,1048,648,34
+          text @288,1048,648,18 t="Also delete its 3 bots (Maple, Quill, Bram) and move their folders to the Trash"
+          text @288,1066,648,16 t="Left unticked, they stay in no project."
+         generic @952,1057,16,16
+          checkbox #psettings-delete-bots @952,1057,16,16 lb="Also delete its 3 bots (Maple, Quill, Bram) and move their folders to the Trash" ck=false tab
+           generic @952,1057,16,16
+            generic @960,1065,0,0
         generic @288,1086,680,30
          button #psettings-delete-go @288,1086,64.16,30 lb="Delete" tab
-          text @300,1092,40.16,18 t="Delete"
+          text @300,1093,40.16,16 t="Delete"
          button #psettings-delete-cancel @360.16,1086,66.58,30 lb="Cancel" tab
-          text @372.16,1092,42.58,18 t="Cancel"
+          text @372.16,1093,42.58,16 t="Cancel"
       generic @288,1116,680,0
   generic @992,8,8,1484

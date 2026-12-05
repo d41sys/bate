@@ -8,17 +8,17 @@ use crate::addons::Flow;
 use crate::app::App;
 use crate::bot_settings_access::{HOSTS_HINT, host_lines};
 use crate::bot_settings_rows::Place;
-use crate::controls::words;
+use crate::controls::{kit_cx, words};
 use crate::forms::{self, Kind};
 use crate::projects::{self, bot_label, wire};
 use crate::resource::Resource;
-use crate::sheet;
 use crate::state::{Bot, Project, ProjectConnector};
 use crate::tokens::*;
 use crate::workplaces::Workplace;
 use serde_json::json;
 use std::collections::VecDeque;
-use weft::{Align, Cx, El, Justify, OpenOptions, Role, col, rich, row, span};
+use weft::{Align, Cx, El, Justify, OpenOptions, col, rich, row, span};
+use weft_kit::{Check, Checkbox};
 
 type V = El<App>;
 
@@ -122,13 +122,15 @@ fn find(box_: V, button: V) -> V {
         .child(button)
 }
 
-/// A checkbox at the end of a row.
+/// A checkbox at the end of a row, powered by [`weft_kit::Checkbox`].
 fn tick(k: &Tokens, key: &str, label: &str, on: bool, toggle: impl Fn(&mut App) + 'static) -> V {
-    crate::controls::button(k, key.to_owned(), label, false)
-        .role(Role::Checkbox)
-        .checked(on)
-        .child(sheet::checkbox(k, on))
-        .on_press(toggle)
+    kit_cx(k.scheme, |cx| {
+        Checkbox::new(key.to_owned(), label)
+            .state(if on { Check::On } else { Check::Off })
+            .hide_label()
+            .on_change(move |app: &mut App, _, _| toggle(app))
+            .build(cx)
+    })
 }
 
 /// What the form is made again into: its fields as typed, else as the project has them.

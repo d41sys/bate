@@ -247,7 +247,7 @@ generic @0,0,900,720
         generic @288,470,580,26
          text @288,474,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,470,90.05,26 lb="See changes" tab
-          text @389.95,475,74.05,16 t="See changes"
+          text @389.95,475.5,74.05,15 t="See changes"
      generic #21 @264,504,628,44 i=6
       generic @288,504,580,44
        generic #m21 @288,512,580,28
@@ -262,7 +262,7 @@ generic @0,0,900,720
        generic @288,556,580,26
         text @288,560,55.12,18 t="Stopped."
         button #retry-turn @351.12,556,47.04,26 lb="Retry" tab
-         text @359.12,561,31.04,16 t="Retry"
+         text @359.12,561.5,31.04,15 t="Retry"
    generic #jump-box @264,590,628,0
    generic #asks @264,590,628,0
    generic @264,590,628,122
@@ -302,23 +302,23 @@ generic @0,0,900,720
      text @542,568,260,18 t="model-three"
   generic @530,604,284,30
    text @542,610,51.85,18 t="Thinking"
-   combobox #effort @719.84,604,82.16,30 lb="default" tab
-    text @731.84,610,42.16,18 t="default"
-    image @778,613,12,12 deco
- listbox #effort:list @719.84,420,160,180 ovl side="top"
-  generic @719.84,420,160,180
-   option #effort:list:0 @724.84,425,150,34 lb="default" foc tab
-    image @736.84,434,16,16 deco
-    text @760.84,433,102,18 t="default"
-   option #effort:list:1 @724.84,459,150,34 lb="minimal" tab
-    generic @736.84,468,16,16
-    text @760.84,467,102,18 t="minimal"
-   option #effort:list:2 @724.84,493,150,34 lb="low" tab
-    generic @736.84,502,16,16
-    text @760.84,501,102,18 t="low"
-   option #effort:list:3 @724.84,527,150,34 lb="medium" tab
-    generic @736.84,536,16,16
-    text @760.84,535,102,18 t="medium"
-   option #effort:list:4 @724.84,561,150,34 lb="high" tab
-    generic @736.84,570,16,16
-    text @760.84,569,102,18 t="high"
+   combobox #effort @713.84,604,88.16,30 lb="default" tab
+    text @725.84,611,42.16,16 t="default"
+    image @776,612,14,14 deco
+ listbox #effort:list @713.84,450,160,150 ovl side="top"
+  generic @713.84,450,160,150
+   option #effort:list:0 @718.84,455,150,28 lb="default" foc tab
+    image @728.84,461,16,16 deco
+    text @752.84,461,106,16 t="default"
+   option #effort:list:1 @718.84,483,150,28 lb="minimal" tab
+    generic @728.84,489,16,16
+    text @752.84,489,106,16 t="minimal"
+   option #effort:list:2 @718.84,511,150,28 lb="low" tab
+    generic @728.84,517,16,16
+    text @752.84,517,106,16 t="low"
+   option #effort:list:3 @718.84,539,150,28 lb="medium" tab
+    generic @728.84,545,16,16
+    text @752.84,545,106,16 t="medium"
+   option #effort:list:4 @718.84,567,150,28 lb="high" tab
+    generic @728.84,573,16,16
+    text @752.84,573,106,16 t="high"
