@@ -3538,7 +3538,7 @@ fn a_bots_model_and_effort_are_kept_and_given_to_its_engine_each_start() {
         );
         for bad in [
             json!({"bot": bot, "model": " m1"}),
-            json!({"bot": bot, "model": "m1", "effort": "max"}),
+            json!({"bot": bot, "model": "m1", "effort": "ultra"}),
             json!({"bot": bot, "model": "", "effort": "high"}),
         ] {
             let id = w.send("set_model", bad);
