@@ -17,15 +17,15 @@ def _write_trace(path: Path, events: list[dict]) -> None:
 
 
 class TestTaskRegistry(unittest.TestCase):
-    def test_16_unique_tasks_across_5_categories(self) -> None:
+    def test_20_unique_tasks_across_6_categories(self) -> None:
         tasks = all_tasks()
-        self.assertEqual(len(tasks), 16)
+        self.assertEqual(len(tasks), 20)
         ids = [t.id for t in tasks]
         self.assertEqual(len(ids), len(set(ids)))
         cats = {t.category for t in tasks}
         self.assertEqual(
             cats,
-            {"coding", "shell_data", "edit_precision", "bate_native", "safety_recovery"},
+            {"coding", "shell_data", "edit_precision", "bate_native", "safety_recovery", "hard"},
         )
         for t in tasks:
             self.assertTrue(t.turns)

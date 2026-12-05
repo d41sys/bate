@@ -24,9 +24,9 @@ Covers 12 deterministic failure-mode scenarios:
 11. Permission denial recovery without crashing the loop
 12. Step-limit graceful wrap-up + `check`-before-finish early-stop guard
 
-## Layer 2 — Local 16-Task Live Eval Suite + Trajectory Analyzer
+## Layer 2 — Local 20-Task Live Eval Suite + Trajectory Analyzer
 
-Runs the real compiled `agentcore` binary against 16 deterministically verified tasks across 5 categories (`coding`, `shell_data`, `edit_precision`, `bate_native` [cross-turn memory, `SKILL.md`, compaction needle recall, stdio MCP tools], and `safety_recovery`).
+Runs the real compiled `agentcore` binary against 20 deterministically verified tasks across 6 categories (`coding`, `shell_data`, `edit_precision`, `bate_native` [cross-turn memory, `SKILL.md`, compaction needle recall, stdio MCP tools], `safety_recovery`, and `hard` [3-bug state-machine scheduler, multi-file compaction audit, circular-import + TZ fix, anti-hallucination negative spec audit]).
 
 ### 1. List tasks
 ```bash

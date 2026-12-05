@@ -278,6 +278,7 @@ def compare_runs(dir_a: Path, dir_b: Path) -> str:
     a_pass = b_pass = n_pairs = 0
     a_tok = b_tok = 0
     a_tools = b_tools = 0
+    a_ms = b_ms = 0
     diffs: list[str] = []
     for tid in shared:
         ra, rb = a_map[tid], b_map[tid]
@@ -291,6 +292,8 @@ def compare_runs(dir_a: Path, dir_b: Path) -> str:
         b_tok += sum(r["tokens_in"] + r["tokens_out"] for r in rb[:m])
         a_tools += sum(r["tool_calls"] for r in ra[:m])
         b_tools += sum(r["tool_calls"] for r in rb[:m])
+        a_ms += sum(r["latency_ms"] for r in ra[:m])
+        b_ms += sum(r["latency_ms"] for r in rb[:m])
         for i in range(m):
             if rb[i]["score"] > ra[i]["score"]:
                 wins += 1
@@ -311,6 +314,7 @@ def compare_runs(dir_a: Path, dir_b: Path) -> str:
         f"- **Paired outcomes**: {wins} wins / {losses} losses / {ties} ties (exact McNemar two-sided **p = {pval:.4f}**)",
         f"- **Avg tools/trial**: A = {a_tools/n_pairs:.1f} → B = {b_tools/n_pairs:.1f}",
         f"- **Avg tokens/trial**: A = {a_tok/n_pairs:,.0f} → B = {b_tok/n_pairs:,.0f}",
+        f"- **Avg wall/trial**: A = {a_ms/n_pairs/1000:.2f}s → B = {b_ms/n_pairs/1000:.2f}s",
     ]
     if diffs:
         lines += ["", "## Tasks That Differed", "", "| Task | A | B | Delta |", "|---|---:|---:|---:|", *diffs]
