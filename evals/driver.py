@@ -118,6 +118,7 @@ def run_trial(
     mock: bool = False,
     acp_command: list[str] | None = None,
     cli_command: list[str] | None = None,
+    env_overrides: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run one isolated trial of `task` and return a structured result dict."""
     work_dir = trial_dir / "work"
@@ -152,6 +153,8 @@ def run_trial(
     env = os.environ.copy()
     env["BATE_WORK_DIR"] = str(work_dir)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if env_overrides:
+        env.update(env_overrides)
     if task.needs_mcp:
         env["EVAL_MCP_LEDGER"] = str(work_dir / "mcp_credits.jsonl")
 

@@ -156,6 +156,99 @@ def _cmd_gateway(argv: list[str]) -> int:
     return 0 if resp.get("ok") else 1
 
 
+def _configure_cli_via_gateway(
+    cli_cmd: list[str] | None,
+    acp_cmd: list[str] | None,
+    gw_base_url: str,
+    model: str,
+    trial_dir: Path,
+) -> tuple[list[str] | None, list[str] | None, str, dict[str, str]]:
+    """Wire a CLI or ACP agent subprocess to talk to our local Tern-style gateway via documented env/config."""
+    env: dict[str, str] = {}
+    root_url = gw_base_url[:-3] if gw_base_url.endswith("/v1") else gw_base_url
+    effective_model = model if model and model != "default" else "anthropic/claude-haiku-4-5"
+
+    if cli_cmd:
+        kind = cli_cmd[0].lower()
+        if kind in ("claude", "claude-code"):
+            env["ANTHROPIC_BASE_URL"] = root_url
+            env["ANTHROPIC_API_KEY"] = "bate-local-gw"
+            # Claude CLI expects bare model name or Anthropic id; gateway normalizes `claude-*` -> `anthropic/claude-*`.
+            claude_model = effective_model.split("/", 1)[-1] if effective_model.startswith("anthropic/") else effective_model
+            return cli_cmd, acp_cmd, claude_model, env
+        if kind == "pi":
+            pi_dir = trial_dir / "pi-agent"
+            pi_dir.mkdir(parents=True, exist_ok=True)
+            (pi_dir / "models.json").write_text(
+                json.dumps(
+                    {
+                        "providers": {
+                            "bate": {
+                                "baseUrl": gw_base_url,
+                                "api": "openai-completions",
+                                "apiKey": "bate-local-gw",
+                                "models": [
+                                    {
+                                        "id": effective_model,
+                                        "name": effective_model,
+                                        "reasoning": False,
+                                        "input": ["text"],
+                                        "contextWindow": 200000,
+                                        "maxTokens": 8192,
+                                    }
+                                ],
+                            }
+                        }
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            env["PI_CODING_AGENT_DIR"] = str(pi_dir)
+            extra = list(cli_cmd)
+            if "--" not in extra:
+                extra.append("--")
+            extra.extend(["--provider", "bate"])
+            return extra, acp_cmd, effective_model, env
+        if kind == "opencode":
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps(
+                {
+                    "provider": {
+                        "bate": {
+                            "npm": "@ai-sdk/openai-compatible",
+                            "name": "Bate Gateway",
+                            "options": {"baseURL": gw_base_url, "apiKey": "bate-local-gw"},
+                            "models": {effective_model: {"name": effective_model, "tool_call": True}},
+                        }
+                    },
+                    "model": f"bate/{effective_model}",
+                }
+            )
+            return cli_cmd, acp_cmd, f"bate/{effective_model}", env
+        if kind == "codex":
+            env["OPENAI_BASE_URL"] = gw_base_url
+            env["OPENAI_API_KEY"] = "bate-local-gw"
+            return cli_cmd, acp_cmd, effective_model, env
+
+    if acp_cmd and Path(acp_cmd[0]).name == "opencode":
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(
+            {
+                "provider": {
+                    "bate": {
+                        "npm": "@ai-sdk/openai-compatible",
+                        "name": "Bate Gateway",
+                        "options": {"baseURL": gw_base_url, "apiKey": "bate-local-gw"},
+                        "models": {effective_model: {"name": effective_model, "tool_call": True}},
+                    }
+                },
+                "model": f"bate/{effective_model}",
+            }
+        )
+        return cli_cmd, acp_cmd, effective_model, env
+
+    return cli_cmd, acp_cmd, effective_model, env
+
+
 def _run_suite(
     tasks: list[Any],
     out_dir: Path,
@@ -197,12 +290,20 @@ def _run_suite(
                 trial_dir = out_dir / task.id / f"t{trial_idx}"
                 if trial_dir.exists():
                     shutil.rmtree(trial_dir)
+                trial_cli = cli_cmd
+                trial_acp = acp_cmd
+                trial_model = model
+                trial_env: dict[str, str] | None = None
+                if gw and (cli_cmd or acp_cmd):
+                    trial_cli, trial_acp, trial_model, trial_env = _configure_cli_via_gateway(
+                        cli_cmd, acp_cmd, gw.base_url, model, trial_dir
+                    )
                 res = run_trial(
                     task,
                     trial_dir,
                     engine_bin=engine.resolve(),
                     model_url=effective_url,
-                    model_name=model,
+                    model_name=trial_model,
                     api_key=None if gw else api_key,
                     api_style=None if gw else api_style,
                     fallback_model=fallback_model,
@@ -211,8 +312,9 @@ def _run_suite(
                     check=check,
                     context=context,
                     mock=mock,
-                    acp_command=acp_cmd,
-                    cli_command=cli_cmd,
+                    acp_command=trial_acp,
+                    cli_command=trial_cli,
+                    env_overrides=trial_env,
                 )
                 status = "PASS" if res["passed"] else "FAIL"
                 print(
@@ -280,6 +382,18 @@ def _cmd_matrix(argv: list[str]) -> int:
         )
         if spec == "mock":
             kwargs["mock"] = True
+        elif spec.startswith("cli+gw:"):
+            parts = spec[7:].split("@")
+            kwargs["cli_cmd"] = shlex.split(parts[0])
+            kwargs["gateway_backend"] = parts[1] if len(parts) >= 2 and parts[1] else "omp"
+            if len(parts) >= 3 and parts[2]:
+                kwargs["model"] = parts[2]
+        elif spec.startswith("acp+gw:"):
+            parts = spec[7:].split("@")
+            kwargs["acp_cmd"] = shlex.split(parts[0])
+            kwargs["gateway_backend"] = parts[1] if len(parts) >= 2 and parts[1] else "omp"
+            if len(parts) >= 3 and parts[2]:
+                kwargs["model"] = parts[2]
         elif spec.startswith("cli:"):
             kwargs["cli_cmd"] = shlex.split(spec[4:])
         elif spec.startswith("acp:"):
