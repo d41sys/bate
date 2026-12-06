@@ -125,6 +125,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Compared whole, so the time taken tells nothing.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
 impl Lan {
     /// Loads the paired devices, and serves if the user left it on.
     pub fn start() -> Arc<Lan> {
@@ -469,9 +474,10 @@ impl Lan {
             .find_map(|c| c.trim().strip_prefix(&prefix))?;
         let hash = hex(&sha256(token.as_bytes()));
         let mut state = lock(&self.0);
-        let device = state.devices.iter_mut().find(|d| {
-            ring::constant_time::verify_slices_are_equal(d.hash.as_bytes(), hash.as_bytes()).is_ok()
-        })?;
+        let device = state
+            .devices
+            .iter_mut()
+            .find(|d| constant_time_eq(d.hash.as_bytes(), hash.as_bytes()))?;
         device.last_seen = now_ms();
         Some(device.id.clone())
     }
@@ -502,13 +508,7 @@ impl Lan {
             return Answer::error(403, "no pairing code is open: make one in the window");
         };
         // Compared whole, so the time taken tells nothing.
-        let same = code.code.len() == given.len()
-            && code
-                .code
-                .bytes()
-                .zip(given.bytes())
-                .fold(0, |d, (a, b)| d | (a ^ b))
-                == 0;
+        let same = constant_time_eq(code.code.as_bytes(), given.as_bytes());
         if !same {
             code.tries += 1;
             if code.tries >= CODE_TRIES {
