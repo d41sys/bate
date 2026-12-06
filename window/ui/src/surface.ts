@@ -3,23 +3,54 @@ import type { SurfacePart } from "./types.ts";
 /** Items asked for at a time; the service never sends more than 500 whatever is asked. */
 export const PART = 100;
 
-const count = (p: SurfacePart) => (p.kind === "table" ? p.rows.length : p.kind === "tree" ? p.nodes.length : p.lines.length);
+export function count(p: SurfacePart): number {
+  switch (p.kind) {
+    case "table":
+      return p.rows.length;
+    case "tree":
+      return p.nodes.length;
+    case "code":
+      return p.lines.length;
+    case "notice":
+      return 1;
+    case "frame":
+      return p.sections.length;
+    default: {
+      const _exhaustive: never = p;
+      return _exhaustive;
+    }
+  }
+}
+
+const offsetOf = (p: SurfacePart): number => p.offset ?? 0;
+const totalOf = (p: SurfacePart): number => p.total ?? count(p);
 
 /** "101 to 200 of 1200". */
 export function range(p: SurfacePart): string {
   const n = count(p);
-  return n === 0 ? "Nothing here" : `${p.offset + 1} to ${p.offset + n} of ${p.total}`;
+  const offset = offsetOf(p);
+  const total = totalOf(p);
+  return n === 0 ? "Nothing here" : `${offset + 1} to ${offset + n} of ${total}`;
 }
 
 /** Where the next part begins, if there is one. */
-export const nextOffset = (p: SurfacePart): number | undefined => (p.offset + count(p) < p.total ? p.offset + count(p) : undefined);
+export const nextOffset = (p: SurfacePart): number | undefined => {
+  const end = offsetOf(p) + count(p);
+  return end < totalOf(p) ? end : undefined;
+};
 
 /** Where the part before begins, if there is one. */
-export const prevOffset = (p: SurfacePart): number | undefined => (p.offset > 0 ? Math.max(0, p.offset - PART) : undefined);
+export const prevOffset = (p: SurfacePart): number | undefined => {
+  const offset = offsetOf(p);
+  return offset > 0 ? Math.max(0, offset - PART) : undefined;
+};
 
 /** Where to look instead when the content shrank under the part that was open: its last part. */
-export const clampOffset = (p: SurfacePart): number =>
-  count(p) === 0 && p.offset > 0 ? Math.max(0, Math.floor((p.total - 1) / PART) * PART) : p.offset;
+export const clampOffset = (p: SurfacePart): number => {
+  const offset = offsetOf(p);
+  const total = totalOf(p);
+  return count(p) === 0 && offset > 0 ? Math.max(0, Math.floor((total - 1) / PART) * PART) : offset;
+};
 
 /** The nodes that show: those not under a collapsed node (the next nodes that are deeper than it). */
 export function visibleNodes(nodes: { id: string; depth: number }[], collapsed: ReadonlySet<string>) {

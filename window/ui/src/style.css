@@ -631,6 +631,36 @@ svg.pin { width: var(--size-small); height: var(--size-small); margin-right: var
 /* A long line wraps under its own text: the number stays at its start. */
 .surface .code .line { display: flex; min-height: var(--leading); padding-right: var(--space-3); }
 .surface .code .no { flex: none; min-width: 4ch; margin-right: var(--space-3); text-align: right; color: var(--fg-muted); user-select: none; }
+.surface-notice, .surface-frame { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); }
+.surface-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.surface-card-head h3 { margin: 0; font-size: var(--size-head); line-height: var(--leading-head); font-weight: var(--weight-strong); }
+.surface-frame-titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-0); }
+.surface-frame-titles .note { margin: 0; }
+.surface-severity { display: inline-flex; align-items: center; padding: var(--space-0) var(--space-2); border-radius: var(--radius-s); font-size: var(--size-small); font-weight: var(--weight-strong); text-transform: uppercase; }
+.surface-severity.info { background: var(--bg-soft-2); color: var(--fg-muted); }
+.surface-severity.warn { background: var(--warn-soft); color: var(--warn); }
+.surface-severity.error { background: var(--danger); color: var(--on-danger); }
+.surface-severity.ok { background: var(--diff-add); color: var(--fg); }
+.surface-prose { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.surface-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--space-2); margin: 0; }
+.surface-metric { padding: var(--space-2) var(--space-3); border-radius: var(--radius-m); background: var(--bg-raised); box-shadow: var(--shadow-0); }
+.surface-metric dt { font-size: var(--size-small); color: var(--fg-muted); }
+.surface-metric dd { margin: var(--space-0) 0 0; font-size: var(--size-title); font-weight: var(--weight-strong); overflow-wrap: anywhere; }
+.surface-sections { display: flex; flex-direction: column; gap: var(--space-3); }
+.surface-section { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-m); background: var(--bg-raised); box-shadow: var(--shadow-0); }
+.surface-section h4 { margin: 0; font-size: var(--size-small); font-weight: var(--weight-strong); color: var(--fg-muted); }
+.surface-kv { display: grid; gap: var(--space-1); margin: 0; }
+.surface-kv-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2); }
+.surface-kv-row dt { color: var(--fg-muted); }
+.surface-kv-row dd { margin: 0; font-weight: var(--weight-strong); overflow-wrap: anywhere; }
+.surface-list { margin: 0; padding-left: var(--space-4); display: grid; gap: var(--space-1); }
+.surface-progress { display: flex; flex-direction: column; gap: var(--space-1); }
+.surface-progress-head { display: flex; justify-content: space-between; gap: var(--space-2); }
+.surface-progress-head small { color: var(--fg-muted); }
+.surface-bar { width: 100%; height: var(--space-2); appearance: none; border: 0; border-radius: var(--radius-pill); background: var(--bg-soft-2); overflow: hidden; }
+.surface-bar::-webkit-progress-bar { background: var(--bg-soft-2); border-radius: var(--radius-pill); }
+.surface-bar::-webkit-progress-value { background: var(--ink); border-radius: var(--radius-pill); }
+.surface-bar::-moz-progress-bar { background: var(--ink); border-radius: var(--radius-pill); }
 
 /* ---- Changes: what a bot changed, as a diff for each file in the pane, with comments on lines ---- */
 .changes { display: flex; flex-direction: column; flex: 1; min-height: 0; }

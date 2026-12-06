@@ -40,7 +40,15 @@ export type Bot = {
   project?: { id: string; name: string };
 };
 
-export type Frequency = "minutes" | "hourly" | "daily" | "weekly" | "monthly" | "yearly";
+export type Frequency = "once" | "minutes" | "hourly" | "daily" | "weekly" | "monthly" | "yearly";
+
+export type Schedule = {
+  frequency: Frequency;
+  interval: number;
+  time?: string;
+  timezone?: string;
+  runAtMs?: number;
+};
 
 /** What a model server said its requests used. `input` is all the input; `cached` is the part of it that came from the server's cache. */
 export type Tokens = { input: number; cached: number; output: number };
@@ -71,7 +79,7 @@ export type Routine = {
   name: string;
   prompt: string;
   enabled: boolean;
-  schedule?: { frequency: Frequency; interval: number; time: string; timezone?: string };
+  schedule?: Schedule;
   after?: After;
   webhook: boolean;
   chat: boolean;
@@ -246,24 +254,62 @@ export type Conversation = {
   busy: boolean;
 };
 
-/** A surface a project's program offers (`list_surfaces`). */
-export type Surface = { uri: string; name: string; description?: string; kind: "table" | "tree" | "code" };
+export type SurfaceKind = "table" | "tree" | "code" | "notice" | "frame";
 
-/** One part of a surface's content (`read_surface`): data, to be shown as text. */
-export type SurfacePart = {
+/** A surface a project's program offers (`list_surfaces`). */
+export type Surface = { uri: string; name: string; description?: string; kind: SurfaceKind };
+
+/** A named action a surface offers (`act_surface`). `input`: the action takes words the person writes. */
+export type SurfaceAction = { tool: string; label: string; input?: boolean };
+
+export type NoticeSeverity = "info" | "warn" | "error" | "ok" | (string & {});
+
+export type NoticeMetric = { label: string; value: string };
+
+/** One declarative section of a `frame` surface. */
+export type FrameSection =
+  | { kind: "keyValue"; title?: string; items: { key: string; value: string }[] }
+  | { kind: "list"; title?: string; items: string[] }
+  | { kind: "progress"; title?: string; label?: string; value: number; max?: number }
+  | { kind: "markdown"; title?: string; text: string };
+
+type PagedSurfaceBase = {
   /** Where this part begins in the whole, and how many items the whole has. */
   offset: number;
   total: number;
   /** The tools the person's choosing and opening call, and the named actions on offer. */
   select?: string;
   open?: string;
-  /** `input`: the action takes words the person writes. */
-  actions: { tool: string; label: string; input?: boolean }[];
-} & (
-  | { kind: "table"; columns: string[]; rows: { id: string; cells: string[] }[] }
-  | { kind: "tree"; nodes: { id: string; label: string; depth: number }[] }
-  | { kind: "code"; language: string; lines: string[] }
-);
+  actions: SurfaceAction[];
+};
+
+type DeclarativeSurfaceBase = {
+  offset?: number;
+  total?: number;
+  select?: string;
+  open?: string;
+  actions?: SurfaceAction[];
+};
+
+/** One part of a surface's content (`read_surface`): data, to be shown as text. */
+export type SurfacePart =
+  | (PagedSurfaceBase & { kind: "table"; columns: string[]; rows: { id: string; cells: string[] }[] })
+  | (PagedSurfaceBase & { kind: "tree"; nodes: { id: string; label: string; depth: number }[] })
+  | (PagedSurfaceBase & { kind: "code"; language: string; lines: string[] })
+  | (DeclarativeSurfaceBase & {
+      kind: "notice";
+      severity?: NoticeSeverity;
+      title: string;
+      body?: string;
+      metrics?: NoticeMetric[];
+    })
+  | (DeclarativeSurfaceBase & {
+      kind: "frame";
+      title: string;
+      subtitle?: string;
+      status?: string;
+      sections: FrameSection[];
+    });
 
 /** What `preview_workplace` says of a folder: its manifest and what installing it would fetch. */
 export type WorkplacePreview = {
