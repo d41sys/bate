@@ -3542,10 +3542,10 @@ impl Core {
                 Ok(Some(json!({"providers": providers})))
             }
             "set_provider_profile" => {
-                let id = str_field(f, "id")?;
+                let id = str_field(f, "providerId")?;
                 if !valid_provider_id(id) {
                     return Err(bad(
-                        "`id` must be 1 to 40 lowercase letters, digits, `-` or `_`",
+                        "`providerId` must be 1 to 40 lowercase letters, digits, `-` or `_`",
                     ));
                 }
                 let name = str_field(f, "name")?.trim();
@@ -3599,11 +3599,11 @@ impl Core {
                     .store
                     .provider_profile(id)
                     .map_err(internal)?
-                    .expect("saved provider profile");
+                    .ok_or_else(|| internal("saved provider profile missing"))?;
                 Ok(Some(json!({"provider": provider})))
             }
             "delete_provider_profile" => {
-                let id = str_field(f, "id")?;
+                let id = str_field(f, "providerId")?;
                 if !self.store.delete_provider_profile(id).map_err(internal)? {
                     return Err(("no_such_provider", format!("no provider profile `{id}`")));
                 }

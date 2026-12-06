@@ -20607,7 +20607,7 @@ fn multi_provider_profiles_and_per_bot_routing() {
             refused(
                 &mut w,
                 "set_provider_profile",
-                json!({"id": bad_id, "name": "Valid", "url": alt_url}),
+                json!({"providerId": bad_id, "name": "Valid", "url": alt_url}),
             ),
             "bad_request",
             "{bad_id}"
@@ -20617,7 +20617,7 @@ fn multi_provider_profiles_and_per_bot_routing() {
         refused(
             &mut w,
             "set_provider_profile",
-            json!({"id": "alt", "name": "   ", "url": alt_url}),
+            json!({"providerId": "alt", "name": "   ", "url": alt_url}),
         ),
         "bad_request"
     );
@@ -20625,7 +20625,7 @@ fn multi_provider_profiles_and_per_bot_routing() {
         refused(
             &mut w,
             "set_provider_profile",
-            json!({"id": "alt", "name": "Alt", "url": "ftp://example.com/v1"}),
+            json!({"providerId": "alt", "name": "Alt", "url": "ftp://example.com/v1"}),
         ),
         "bad_request"
     );
@@ -20633,7 +20633,7 @@ fn multi_provider_profiles_and_per_bot_routing() {
         refused(
             &mut w,
             "set_provider_profile",
-            json!({"id": "alt", "name": "Alt", "url": alt_url, "apiKey": "line1\nline2"}),
+            json!({"providerId": "alt", "name": "Alt", "url": alt_url, "apiKey": "line1\nline2"}),
         ),
         "bad_request"
     );
@@ -20642,7 +20642,7 @@ fn multi_provider_profiles_and_per_bot_routing() {
     let created = w.ok(
         "set_provider_profile",
         json!({
-            "id": "alt_1",
+            "providerId": "alt_1",
             "name": "Alt Gateway",
             "url": alt_url,
             "defaultModel": "alt-default",
@@ -20682,7 +20682,7 @@ fn multi_provider_profiles_and_per_bot_routing() {
     let updated = w.ok(
         "set_provider_profile",
         json!({
-            "id": "alt_1",
+            "providerId": "alt_1",
             "name": "Alt Renamed",
             "url": alt_url,
             "defaultModel": "alt-default",
@@ -20801,7 +20801,7 @@ fn multi_provider_profiles_and_per_bot_routing() {
     let cleared_key = w.ok(
         "set_provider_profile",
         json!({
-            "id": "alt_1",
+            "providerId": "alt_1",
             "name": "Alt Renamed",
             "url": alt_url,
             "defaultModel": "alt-default",
@@ -20823,7 +20823,7 @@ fn multi_provider_profiles_and_per_bot_routing() {
     assert_eq!(auth, None);
 
     // Deleting the profile removes it, cascades bot_providers, and errors if deleted again.
-    w.ok("delete_provider_profile", json!({"id": "alt_1"}));
+    w.ok("delete_provider_profile", json!({"providerId": "alt_1"}));
     assert_eq!(w.ok("list_providers", json!({}))["providers"], json!([]));
     let bots = w.ok("list_bots", json!({}))["bots"].clone();
     let alt_row = bots
@@ -20834,7 +20834,11 @@ fn multi_provider_profiles_and_per_bot_routing() {
         .unwrap();
     assert!(alt_row.get("providerId").is_none(), "{alt_row}");
     assert_eq!(
-        refused(&mut w, "delete_provider_profile", json!({"id": "alt_1"})),
+        refused(
+            &mut w,
+            "delete_provider_profile",
+            json!({"providerId": "alt_1"})
+        ),
         "no_such_provider"
     );
 }
