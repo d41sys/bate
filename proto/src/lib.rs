@@ -11,7 +11,6 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 pub mod apple;
 pub mod connectors;
-#[cfg(target_os = "macos")]
 pub mod desktop;
 pub mod memory;
 pub mod paths;

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
 use proto::connectors::{Connector, Transport};
-use proto::permissions::{ALWAYS, APPROVE, CONVERSATION, DENY, Grant, Kind, Level};
+use proto::permissions::{ALWAYS, APPROVE, BROWSER_TARGET, CONVERSATION, DENY, Grant, Kind, Level};
 use proto::projects::{Peer, Project, ProjectConnector};
 use proto::routines::{
     After, AfterOutcome, Backoff, Check, Routine, RoutineRun, RunOutcome, Watch,
@@ -629,6 +629,7 @@ enum Waiter {
         callback_token: String,
         label: &'static str,
         approved: bool,
+        approved_action: Option<(Kind, String)>,
     },
     /// The service's own `call_tool`, for the watch of a routine; the answer, when it came.
     Watch {
@@ -645,7 +646,9 @@ enum Settles {
     Prompt(Outgoing),
     /// The answered question is closed, and an "Always" answer is remembered as this grant; with
     /// `true`, an "Allow in this conversation" answer, which is kept for that conversation only.
-    Question(String, Option<(Kind, String, bool)>),
+    /// The third field carries any one-shot `(kind, target)` approval recorded on send so an
+    /// engine error rolls it back.
+    Question(String, Option<(Kind, String, bool)>, Option<(Kind, String)>),
     /// The transcript goes back to before the prompt with this nonce; or, for a fork (true),
     /// the bot goes on in a new conversation that is a copy up to that prompt.
     Rewind(String, bool),
@@ -654,6 +657,9 @@ enum Settles {
     /// A steer: if the engine refuses it (the turn has just ended), it is the bot's next prompt.
     Steer(String),
 }
+
+/// Most pending one-shot user approvals retained per engine turn.
+const MAX_APPROVED_ONCE: usize = 64;
 
 struct Running {
     generation: u64,
@@ -711,6 +717,9 @@ struct Running {
     was: String,
     /// Per-session loopback MCP tool bridge for installed ACP agents; dropped when the engine stops.
     mcp_bridge: Option<BridgeHandle>,
+    /// One-shot `(kind, target)` approvals granted by the user during the running turn; each
+    /// entry is consumed once by `authorize_privileged` and cleared on turn end, abort, or exit.
+    approved_once: Vec<(Kind, String)>,
 }
 
 /// A loopback MCP tool call waiting for the person to answer its `Needs you` approval card.
@@ -1755,11 +1764,11 @@ impl Core {
                 // another bot asked for is answered once: it saves nothing.
                 let peer = asked.get("askedBy").is_some();
                 let saves = choice == ALWAYS || choice == CONVERSATION;
+                let action = serde_json::from_value::<Kind>(asked["kind"].clone())
+                    .ok()
+                    .zip(asked["target"].as_str().map(str::to_owned));
                 let grant = if saves && !peer {
-                    let action = serde_json::from_value::<Kind>(asked["kind"].clone())
-                        .ok()
-                        .zip(asked["target"].as_str());
-                    let (kind, target) = action.ok_or(bad(format!(
+                    let (kind, target) = action.clone().ok_or(bad(format!(
                         "`{choice}` is only for a question about an action"
                     )))?;
                     if kind.always_asks() {
@@ -1767,7 +1776,12 @@ impl Core {
                             "a send or change in an Apple app is asked about every time",
                         ));
                     }
-                    Some((kind, target.to_owned(), choice == CONVERSATION))
+                    Some((kind, target, choice == CONVERSATION))
+                } else {
+                    None
+                };
+                let approved = if choice == APPROVE || saves {
+                    action
                 } else {
                     None
                 };
@@ -1782,9 +1796,12 @@ impl Core {
                         client,
                         id: id.clone(),
                         command: command.into(),
-                        settles: Settles::Question(question.into(), grant),
+                        settles: Settles::Question(question.into(), grant, approved.clone()),
                     },
                 )?;
+                if let Some((kind, target)) = approved {
+                    self.record_approval(&bot, kind, target);
+                }
                 Ok(None)
             }
             // The value goes from the window that typed it to the Keychain and nowhere else: it
@@ -1830,7 +1847,7 @@ impl Core {
                         client,
                         id: id.clone(),
                         command: command.into(),
-                        settles: Settles::Question(question.into(), None),
+                        settles: Settles::Question(question.into(), None, None),
                     },
                 )?;
                 Ok(None)
@@ -4155,6 +4172,9 @@ impl Core {
         self.counter += 1;
         let id = self.counter.to_string();
         let r = self.engines.get_mut(bot).expect("engine just ensured");
+        if matches!(op, Op::Abort | Op::Open { .. } | Op::Start { .. }) {
+            r.approved_once.clear();
+        }
         r.waiting.insert(id.clone(), waiter);
         if matches!(op, Op::Open { .. } | Op::Start { .. }) {
             r.opening += 1;
@@ -4373,6 +4393,7 @@ impl Core {
                 held: Vec::new(),
                 was: String::new(),
                 mcp_bridge,
+                approved_once: Vec::new(),
             },
         );
         // Send connectors before start/open so installed ACP agents receive `mcpServers`
@@ -6345,6 +6366,13 @@ impl Core {
                 ),
             };
         }
+        let approved_action = if approved {
+            serde_json::from_value::<Kind>(asked["kind"].clone())
+                .ok()
+                .zip(asked["target"].as_str().map(str::to_owned))
+        } else {
+            None
+        };
         let op = Op::Answer {
             question: question.to_owned(),
             choice: choice.to_owned(),
@@ -6360,6 +6388,7 @@ impl Core {
                 callback_token: callback_token.to_owned(),
                 label,
                 approved,
+                approved_action: approved_action.clone(),
             },
         ) {
             self.ack_chat(
@@ -6369,6 +6398,8 @@ impl Core {
                 callback_token,
                 &format!("Could not answer: {e}"),
             );
+        } else if let Some((action_kind, target)) = approved_action {
+            self.record_approval(bot, action_kind, target);
         }
     }
 
@@ -7421,17 +7452,100 @@ impl Core {
         }
     }
 
+    /// Records a one-shot `(kind, target)` approval from the user for the running turn.
+    fn record_approval(&mut self, bot: &str, kind: Kind, target: String) {
+        if let Some(r) = self.engines.get_mut(bot) {
+            if r.approved_once.len() >= MAX_APPROVED_ONCE {
+                r.approved_once.remove(0);
+            }
+            r.approved_once.push((kind, target));
+        }
+    }
+
+    /// Removes a pending one-shot approval when the engine refused the `answer` that recorded it.
+    fn revoke_approval(&mut self, bot: &str, kind: Kind, target: &str) {
+        if let Some(r) = self.engines.get_mut(bot)
+            && let Some(pos) = r
+                .approved_once
+                .iter()
+                .rposition(|(k, t)| *k == kind && t == target)
+        {
+            r.approved_once.remove(pos);
+        }
+    }
+
+    /// Verifies that `bot` is authorized to execute a privileged host action (`browser`,
+    /// `desktop`, or `apple`) before the service performs it. Fails closed on missing approval,
+    /// store errors, `Level::Never`, or blocked connector tools.
+    fn authorize_privileged(&mut self, bot: &str, kind: Kind, target: &str) -> Result<(), String> {
+        match self.store.level(bot, kind) {
+            Ok(Level::Never) => {
+                log!("bot {bot}: refused {kind:?} action `{target}` (level is never)");
+                return Err("not approved by user or bot permissions".into());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                log!("bot {bot}: permissions not read, refusing {kind:?} action `{target}`: {e}");
+                return Err("not approved by user or bot permissions".into());
+            }
+        }
+        if kind == Kind::Connector {
+            match self.store.is_blocked(bot, target) {
+                Ok(true) => {
+                    log!("bot {bot}: refused blocked connector action `{target}`");
+                    return Err("not approved by user or bot permissions".into());
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    log!(
+                        "bot {bot}: blocked tools not read, refusing connector action `{target}`: {e}"
+                    );
+                    return Err("not approved by user or bot permissions".into());
+                }
+            }
+        }
+        let askers = match self.askers(bot) {
+            Ok(askers) => askers,
+            Err(e) => {
+                log!("bot {bot}: askers not read, refusing {kind:?} action `{target}`: {e}");
+                return Err("not approved by user or bot permissions".into());
+            }
+        };
+        let decision = self.decide_for(bot, &askers, kind, target);
+        if decision == Some(DENY) {
+            log!("bot {bot}: refused denied {kind:?} action `{target}`");
+            return Err("not approved by user or bot permissions".into());
+        }
+        if let Some(r) = self.engines.get_mut(bot)
+            && let Some(pos) = r
+                .approved_once
+                .iter()
+                .position(|(k, t)| *k == kind && t == target)
+        {
+            r.approved_once.remove(pos);
+            return Ok(());
+        }
+        if decision == Some(APPROVE) {
+            return Ok(());
+        }
+        log!("bot {bot}: refused unapproved {kind:?} action `{target}`");
+        Err("not approved by user or bot permissions".into())
+    }
+
     /// The engine asks for an action in the bot's browser: checked here, run on the browser's
     /// own thread, and answered with `browser_result` when done.
     fn on_browser(&mut self, bot: &str, request: String, action: &serde_json::Map<String, Value>) {
         if !self.engines.contains_key(bot) {
             return;
         }
-        let prepared = browser::Action::parse(action).and_then(|action| {
-            let secrets = self.secrets_of(bot)?;
-            self.start_browser(bot)?;
-            Ok((action, secrets))
-        });
+        let prepared = self
+            .authorize_privileged(bot, Kind::Connector, BROWSER_TARGET)
+            .and_then(|()| browser::Action::parse(action))
+            .and_then(|action| {
+                let secrets = self.secrets_of(bot)?;
+                self.start_browser(bot)?;
+                Ok((action, secrets))
+            });
         let (action, secrets) = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {
@@ -7478,12 +7592,14 @@ impl Core {
     /// The engine asks for an action in other apps: checked here, done by the helper app on a
     /// thread of its own, and answered with `desktop_result` when done.
     fn on_desktop(&mut self, bot: &str, request: String, action: &serde_json::Map<String, Value>) {
-        let Some(r) = self.engines.get(bot) else {
+        let Some(generation) = self.engines.get(bot).map(|r| r.generation) else {
             return;
         };
-        let generation = r.generation;
-        let prepared =
-            proto::desktop::Call::parse(action).and_then(|call| Ok((call, self.secrets_of(bot)?)));
+        let prepared = proto::desktop::Call::parse(action).and_then(|call| {
+            let target = proto::desktop::permission_target(action)?;
+            self.authorize_privileged(bot, Kind::Desktop, &target)?;
+            Ok((call, self.secrets_of(bot)?))
+        });
         let (call, secrets) = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {
@@ -7523,11 +7639,24 @@ impl Core {
         tool: String,
         args: serde_json::Map<String, Value>,
     ) {
-        let Some(r) = self.engines.get(bot) else {
+        let Some(generation) = self.engines.get(bot).map(|r| r.generation) else {
             return;
         };
+        let authorized = proto::apple::permission_target(&tool, &args)
+            .and_then(|(kind, target, _title)| self.authorize_privileged(bot, kind, &target));
+        if let Err(e) = authorized {
+            let op = Op::AppleResult {
+                request,
+                output: None,
+                error: Some(e),
+            };
+            if let Err((_, e)) = self.send_op(bot, op, Waiter::Quiet) {
+                log!("bot {bot}: apple result not sent: {e}");
+            }
+            return;
+        }
         let full_path = self.full_attachment_paths(bot);
-        let (bot, generation, tx) = (bot.to_owned(), r.generation, self.tx.clone());
+        let (bot, tx) = (bot.to_owned(), self.tx.clone());
         let helper = self.desktop.clone();
         std::thread::spawn(move || {
             let result = match apple::history(&tool, &args) {
@@ -8292,6 +8421,7 @@ impl Core {
             }
             Event::TurnStart { .. } | Event::TurnEnd { .. } => {
                 r.busy = matches!(ev, Event::TurnStart { .. });
+                r.approved_once.clear();
                 if r.busy {
                     r.limited = None;
                     r.used = None;
@@ -8689,7 +8819,7 @@ impl Core {
                         }
                     }
                     // A question is closed only once the engine took the answer.
-                    (Settles::Question(q, grant), None) => {
+                    (Settles::Question(q, grant, _), None) => {
                         match self.store.take_question(&conversation, q) {
                             Ok(_) => {
                                 self.broadcast(&json!({
@@ -8716,6 +8846,9 @@ impl Core {
                                 Err(e) => log!("bot {bot}: grant not stored: {e}"),
                             }
                         }
+                    }
+                    (Settles::Question(_, _, Some((kind, target))), Some(_)) => {
+                        self.revoke_approval(bot, *kind, target);
                     }
                     // A fork goes on in a new conversation and leaves this one as it was.
                     (Settles::Rewind(nonce, true), None) => {
@@ -8875,6 +9008,7 @@ impl Core {
                 callback_token,
                 label,
                 approved,
+                approved_action,
             } => match error {
                 None => {
                     match self.store.take_question(&conversation, &question) {
@@ -8903,6 +9037,9 @@ impl Core {
                     self.ack_chat(bot, kind, &callback_id, &callback_token, label);
                 }
                 Some(e) => {
+                    if let Some((action_kind, target)) = approved_action {
+                        self.revoke_approval(bot, action_kind, &target);
+                    }
                     self.ack_chat(
                         bot,
                         kind,

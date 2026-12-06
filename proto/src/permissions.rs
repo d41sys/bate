@@ -11,6 +11,9 @@ pub const DENY: &str = "Deny";
 pub const ALWAYS: &str = "Always";
 pub const CONVERSATION: &str = "Conversation";
 
+/// The permission target for the bot's built-in browser tool (`Kind::Connector`).
+pub const BROWSER_TARGET: &str = "browser";
+
 /// A kind of action. An engine names it in the `question` it asks before acting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

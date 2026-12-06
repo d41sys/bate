@@ -152,7 +152,7 @@ const SUB_AGENT: &str = "\n\nYou are a sub-agent: another agent handed you the o
 
 /// The tool that messages another bot.
 const MESSAGE: &str = "message_bot";
-const BROWSER: &str = "browser";
+const BROWSER: &str = proto::permissions::BROWSER_TARGET;
 /// The tool that sees and controls other apps through the helper app.
 const DESKTOP: &str = "desktop";
 /// The tool that states a task's steps; the window shows them as a checklist.
@@ -1517,35 +1517,9 @@ impl Turn {
     /// One action in other apps, which the service has the helper app do. Asked about as the
     /// `desktop` kind, once for each exact action (what is typed included).
     fn desktop(&self, args: &Map<String, Value>) -> Result<String, String> {
-        let arg = |key: &str| {
-            args.get(key).map_or(String::new(), |v| match v {
-                Value::String(text) => text.clone(),
-                other => other.to_string(),
-            })
-        };
-        let (action, app) = (arg("action"), arg("app"));
-        let what = match action.as_str() {
-            "apps" => "list the apps and windows".to_owned(),
-            "look" => format!("look at {app}"),
-            "screenshot" => format!("take a picture of {app}"),
-            "press" => format!("press element {} in {app}", arg("element")),
-            "set_value" => format!(
-                "set element {} in {app} to: {}",
-                arg("element"),
-                arg("value")
-            ),
-            "type" => format!("type into {app}: {}", arg("text")),
-            other => {
-                return Err(format!(
-                    "`{other}` is not an action: apps, look, screenshot, press, set_value or type."
-                ));
-            }
-        };
-        if action != "apps" && app.trim().is_empty() {
-            return Err("`app` must be the name of an app, as `apps` lists it.".into());
-        }
         // The whole action is the target, never cut: a grant is for exactly this, and the user
         // reads all of it.
+        let what = proto::desktop::permission_target(args)?;
         self.allowed(Kind::Desktop, what.clone(), format!("Desktop: {what}"))?;
         let id = self.wait_on("d");
         self.out.send(&Event::Desktop {
@@ -1561,11 +1535,8 @@ impl Turn {
     /// One action in an Apple app, which the service runs. The card carries every field the
     /// model gave, whole: for a send that is the recipient and the text.
     fn apple(&self, app: &proto::apple::App, args: &Map<String, Value>) -> Result<String, String> {
-        let call = app.parse(args)?;
-        let title = format!("{}: {}", app.tool, call.action);
-        // The target names the action too, so an "Always" for one read is not one for another.
-        let target = format!("{} {}\n{}", app.tool, call.action, call.shown);
-        self.allowed(call.kind, target.trim_end().to_owned(), title)?;
+        let (kind, target, title) = proto::apple::permission_target(app.tool, args)?;
+        self.allowed(kind, target, title)?;
         let id = self.wait_on("a");
         self.out.send(&Event::Apple {
             request: id.clone(),
