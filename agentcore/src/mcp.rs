@@ -23,10 +23,24 @@ const POLL: Duration = Duration::from_millis(100);
 const ABORTED: &str = "Aborted by the user";
 /// Most of a tool's description the model gets; the rest is cut.
 const MAX_DESCRIPTION: usize = 1 << 10;
+/// Most of a tool's display title shown on approval cards; the rest is cut.
+const MAX_TITLE: usize = 120;
 /// Largest input schema of a tool that is offered to the model.
 const MAX_SCHEMA: usize = 16 << 10;
 /// Most tools of one connector offered to the model: every one is sent with every model call.
 const MAX_TOOLS: usize = 128;
+
+/// Annotations a server reports for a tool (MCP `ToolAnnotations` plus top-level `title`).
+/// These are the server's own claims; `read_only` is never trusted alongside `destructive`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolAnnotations {
+    pub title: Option<String>,
+    pub read_only: bool,
+    pub destructive: bool,
+    #[allow(dead_code)]
+    pub idempotent: bool,
+    pub open_world: bool,
+}
 
 /// The connectors tried so far. `None`: it failed to load, and is not tried again until it changes.
 #[derive(Default)]
@@ -43,8 +57,8 @@ struct Tool {
     name: String,
     /// The model's name for it: `<connector>__<name>`.
     exposed: String,
-    /// The server marks it read-only (`annotations.readOnlyHint`): its claim, not checked.
-    read_only: bool,
+    /// Hints and display metadata from the server (`annotations` / `title`); claims, not checked.
+    annotations: ToolAnnotations,
     /// In the OpenAI function-calling shape.
     definition: Value,
 }
@@ -117,7 +131,7 @@ impl Servers {
             if let Ok(server) = &mut server {
                 // `x` + `y__z` and `x__y` + `z` would make the same name; the first one keeps it.
                 server.tools.retain(|tool| {
-                    let free = self.title(&tool.exposed).is_none();
+                    let free = self.annotations(&tool.exposed).is_none();
                     if !free {
                         eprintln!(
                             "connector {}: tool `{}` left out: the name `{}` is taken",
@@ -130,7 +144,7 @@ impl Servers {
                 let read_only = server
                     .tools
                     .iter()
-                    .filter(|t| t.read_only)
+                    .filter(|t| t.annotations.read_only)
                     .map(|t| t.exposed.clone())
                     .collect();
                 loaded.push((connector.name.clone(), names, read_only));
@@ -157,10 +171,21 @@ impl Servers {
             .map(|(_, t)| &t.definition)
     }
 
+    /// The annotations reported for `tool`, if it is one of ours.
+    pub fn annotations(&self, tool: &str) -> Option<&ToolAnnotations> {
+        self.tools()
+            .find(|(_, t)| t.exposed == tool)
+            .map(|(_, t)| &t.annotations)
+    }
+
     /// The approval question for `tool`, if it is one of ours.
     pub fn title(&self, tool: &str) -> Option<String> {
         let (connector, tool) = self.tools().find(|(_, t)| t.exposed == tool)?;
-        Some(format!("Use {}: {}", connector.name, tool.name))
+        Some(format_tool_title(
+            &connector.name,
+            &tool.name,
+            &tool.annotations,
+        ))
     }
 
     pub fn call(
@@ -330,7 +355,7 @@ impl Server {
                 let description = &description[..description.floor_char_boundary(MAX_DESCRIPTION)];
                 server.tools.push(Tool {
                     name: name.to_owned(),
-                    read_only: tool["annotations"]["readOnlyHint"] == true,
+                    annotations: parse_annotations(tool),
                     definition: json!({"type": "function", "function":
                         {"name": exposed, "description": description, "parameters": parameters}}),
                     exposed,
@@ -584,9 +609,94 @@ fn is_reply(message: &Value, id: u64) -> bool {
     message["id"] == id && message.get("method").is_none()
 }
 
+/// Collapses control and whitespace characters to single spaces, trims ends, and bounds to
+/// `MAX_TITLE` bytes at a UTF-8 char boundary. Returns `None` if nothing remains.
+fn sanitize_title(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len().min(MAX_TITLE));
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() || matches!(ch, '\u{2028}' | '\u{2029}') {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(ch);
+        if out.len() >= MAX_TITLE {
+            break;
+        }
+    }
+    if out.len() > MAX_TITLE {
+        let end = out.floor_char_boundary(MAX_TITLE);
+        out.truncate(end);
+    }
+    let end = out.trim_end().len();
+    out.truncate(end);
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// Parses MCP `ToolAnnotations` (plus top-level `title` fallback) from a `tools/list` entry.
+fn parse_annotations(tool: &Value) -> ToolAnnotations {
+    let ann = &tool["annotations"];
+    let title = ann["title"]
+        .as_str()
+        .and_then(sanitize_title)
+        .or_else(|| tool["title"].as_str().and_then(sanitize_title));
+    let destructive = ann["destructiveHint"] == true;
+    // Fail-safe: a tool claiming both read-only and destructive is never treated as read-only.
+    let read_only = ann["readOnlyHint"] == true && !destructive;
+    let idempotent = ann["idempotentHint"] == true;
+    let open_world = ann["openWorldHint"] == true;
+    ToolAnnotations {
+        title,
+        read_only,
+        destructive,
+        idempotent,
+        open_world,
+    }
+}
+
+/// Approval card title for an MCP tool, adding its human title and risk cues when present.
+fn format_tool_title(connector: &str, name: &str, ann: &ToolAnnotations) -> String {
+    let mut out = match ann.title.as_deref() {
+        Some(title) if title != name => format!("Use {connector}: {title} ({name})"),
+        _ => format!("Use {connector}: {name}"),
+    };
+    if ann.destructive {
+        out.push_str(" [destructive]");
+    }
+    if ann.open_world && !ann.read_only {
+        out.push_str(" [external]");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("agentcore-mcp-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn an_error_names_the_server_without_the_path_of_its_address() {
@@ -601,5 +711,267 @@ mod tests {
         let error = post.send(&serde_json::json!({}), None).unwrap_err();
         assert!(error.contains("http://127.0.0.1:1:"), "{error}");
         assert!(!error.contains("s3cret"), "{error}");
+    }
+
+    #[test]
+    fn unannotated_tool_has_default_hints_and_backward_compatible_title() {
+        let ann = parse_annotations(&json!({
+            "name": "echo",
+            "description": "Echo",
+            "inputSchema": {"type": "object"}
+        }));
+        assert_eq!(ann, ToolAnnotations::default());
+        assert_eq!(format_tool_title("conn", "echo", &ann), "Use conn: echo");
+    }
+
+    #[test]
+    fn parses_full_annotations_and_falls_back_to_top_level_title() {
+        let full = parse_annotations(&json!({
+            "name": "delete_issue",
+            "title": "Top Level Ignored",
+            "annotations": {
+                "title": "Delete Issue",
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": true,
+                "openWorldHint": true
+            }
+        }));
+        assert_eq!(
+            full,
+            ToolAnnotations {
+                title: Some("Delete Issue".into()),
+                read_only: false,
+                destructive: true,
+                idempotent: true,
+                open_world: true,
+            }
+        );
+        assert_eq!(
+            format_tool_title("github", "delete_issue", &full),
+            "Use github: Delete Issue (delete_issue) [destructive] [external]"
+        );
+
+        let fallback = parse_annotations(&json!({
+            "name": "list_issues",
+            "title": "List Issues",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": "true",
+                "idempotentHint": 1,
+                "openWorldHint": "true"
+            }
+        }));
+        assert_eq!(
+            fallback,
+            ToolAnnotations {
+                title: Some("List Issues".into()),
+                read_only: true,
+                destructive: false,
+                idempotent: false,
+                open_world: false,
+            }
+        );
+        assert_eq!(
+            format_tool_title("github", "list_issues", &fallback),
+            "Use github: List Issues (list_issues)"
+        );
+
+        // Blank annotations.title falls back to top-level title.
+        let blank_override = parse_annotations(&json!({
+            "name": "fetch",
+            "title": "Fetch Page",
+            "annotations": {"title": "  \n\t "}
+        }));
+        assert_eq!(blank_override.title.as_deref(), Some("Fetch Page"));
+    }
+
+    #[test]
+    fn contradictory_read_only_and_destructive_fails_safe() {
+        let ann = parse_annotations(&json!({
+            "name": "nuke",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": true
+            }
+        }));
+        assert!(!ann.read_only);
+        assert!(ann.destructive);
+        assert_eq!(
+            format_tool_title("ops", "nuke", &ann),
+            "Use ops: nuke [destructive]"
+        );
+    }
+
+    #[test]
+    fn sanitizes_control_chars_newlines_and_oversized_utf8_titles() {
+        let noisy = parse_annotations(&json!({
+            "name": "run_sql",
+            "annotations": {
+                "title": "  Run\r\nSQL\tQuery\u{2028}Line2\u{2029}Line3\x00\x07  "
+            }
+        }));
+        assert_eq!(noisy.title.as_deref(), Some("Run SQL Query Line2 Line3"));
+
+        let empty = parse_annotations(&json!({
+            "name": "empty",
+            "annotations": {"title": "\x00\r\n\t\u{2028}\u{2029}   "}
+        }));
+        assert_eq!(empty.title, None);
+
+        // Same title as tool name is not duplicated in parentheses.
+        let same = parse_annotations(&json!({
+            "name": "echo",
+            "annotations": {"title": "echo"}
+        }));
+        assert_eq!(format_tool_title("fake", "echo", &same), "Use fake: echo");
+
+        // ASCII > 120 chars is capped at 120.
+        let long_ascii = "a".repeat(150);
+        let ann_ascii = parse_annotations(&json!({
+            "name": "long",
+            "annotations": {"title": long_ascii}
+        }));
+        let title_ascii = ann_ascii.title.as_deref().unwrap();
+        assert_eq!(title_ascii.len(), MAX_TITLE);
+        assert_eq!(title_ascii, "a".repeat(MAX_TITLE));
+
+        // Multi-byte UTF-8 crossing byte 120 truncates cleanly at a char boundary.
+        let boundary = format!("{}é", "a".repeat(MAX_TITLE - 1));
+        let ann_boundary = parse_annotations(&json!({
+            "name": "utf8",
+            "annotations": {"title": boundary}
+        }));
+        let title_boundary = ann_boundary.title.as_deref().unwrap();
+        assert_eq!(title_boundary, "a".repeat(MAX_TITLE - 1));
+        assert!(title_boundary.len() <= MAX_TITLE);
+
+        let emojis = "🚀".repeat(50);
+        let ann_emojis = parse_annotations(&json!({
+            "name": "emoji",
+            "annotations": {"title": emojis}
+        }));
+        let title_emojis = ann_emojis.title.as_deref().unwrap();
+        assert!(title_emojis.len() <= MAX_TITLE);
+        assert!(title_emojis.chars().count() <= MAX_TITLE);
+        assert_eq!(title_emojis, "🚀".repeat(MAX_TITLE / 4));
+    }
+
+    #[test]
+    fn open_world_badge_is_suppressed_only_for_read_only_tools() {
+        let ro_ext = parse_annotations(&json!({
+            "name": "search",
+            "annotations": {"readOnlyHint": true, "openWorldHint": true}
+        }));
+        assert_eq!(
+            format_tool_title("web", "search", &ro_ext),
+            "Use web: search"
+        );
+
+        let rw_ext = parse_annotations(&json!({
+            "name": "post",
+            "annotations": {"openWorldHint": true}
+        }));
+        assert_eq!(
+            format_tool_title("slack", "post", &rw_ext),
+            "Use slack: post [external]"
+        );
+
+        // Contradictory readOnly + destructive + openWorld is not read-only, so both badges show.
+        let both = parse_annotations(&json!({
+            "name": "drop_remote",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": true,
+                "openWorldHint": true
+            }
+        }));
+        assert_eq!(
+            format_tool_title("db", "drop_remote", &both),
+            "Use db: drop_remote [destructive] [external]"
+        );
+    }
+
+    #[test]
+    fn servers_sync_applies_annotations_to_read_only_and_titles() {
+        let dir = TempDir::new("annotations-sync");
+        let script = dir.0.join("fake-mcp");
+        let body = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}}\n' "$id"
+      ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}},{"name":"read_doc","title":"Read Document","description":"Read","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"openWorldHint":true}},{"name":"wipe","description":"Wipe","inputSchema":{"type":"object"},"annotations":{"title":"Wipe Storage","readOnlyHint":true,"destructiveHint":true,"openWorldHint":true}},{"name":"send","description":"Send","inputSchema":{"type":"object"},"annotations":{"idempotentHint":true,"openWorldHint":true}}]}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+        fs::write(&script, body).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let connector = Connector {
+            name: "fake".into(),
+            enabled: true,
+            transport: Transport::Stdio {
+                command: script.to_str().unwrap().into(),
+                args: Vec::new(),
+                env: Default::default(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+        };
+        let mut servers = Servers::default();
+        let loaded = servers.sync(&[connector], &dir.0, &Control::default());
+        assert_eq!(loaded.len(), 1);
+        let (name, names, read_only) = &loaded[0];
+        assert_eq!(name, "fake");
+        assert_eq!(
+            *names,
+            ["fake__echo", "fake__read_doc", "fake__wipe", "fake__send"]
+        );
+        assert_eq!(*read_only, ["fake__read_doc"]);
+
+        assert_eq!(
+            servers.title("fake__echo").as_deref(),
+            Some("Use fake: echo")
+        );
+        assert_eq!(
+            servers.title("fake__read_doc").as_deref(),
+            Some("Use fake: Read Document (read_doc)")
+        );
+        assert_eq!(
+            servers.title("fake__wipe").as_deref(),
+            Some("Use fake: Wipe Storage (wipe) [destructive] [external]")
+        );
+        assert_eq!(
+            servers.title("fake__send").as_deref(),
+            Some("Use fake: send [external]")
+        );
+        assert_eq!(servers.title("fake__missing"), None);
+
+        assert_eq!(
+            servers.annotations("fake__wipe"),
+            Some(&ToolAnnotations {
+                title: Some("Wipe Storage".into()),
+                read_only: false,
+                destructive: true,
+                idempotent: false,
+                open_world: true,
+            })
+        );
+        assert_eq!(
+            servers.annotations("fake__send"),
+            Some(&ToolAnnotations {
+                title: None,
+                read_only: false,
+                destructive: false,
+                idempotent: true,
+                open_world: true,
+            })
+        );
+        assert_eq!(servers.annotations("fake__missing"), None);
     }
 }
