@@ -33,7 +33,37 @@ use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(15);
 
-fn temp_dir(label: &str) -> PathBuf {
+struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn temp_dir(label: &str) -> TempDir {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
@@ -42,7 +72,7 @@ fn temp_dir(label: &str) -> PathBuf {
     ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
 }
 
 struct MockModel {
@@ -157,7 +187,7 @@ impl Harness {
             .env_remove("BATE_MODEL_API_KEY")
             .env_remove("BATE_MODEL")
             .env_remove("BATE_MODEL_CONTEXT")
-            .env("BATE_RETRY_MS", "5")
+            .env("BATE_MODEL_RETRY_MS", "5")
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -174,7 +204,10 @@ impl Harness {
             while let Ok(Some(event)) =
                 proto::read_frame::<Event>(&mut output, MAX_EVENT_FRAME, &mut buf)
             {
-                if let Event::Response { ref id, .. } = event
+                if let Event::Response {
+                    ref id,
+                    error: None,
+                } = event
                     && id == "auto-tok"
                 {
                     continue;
@@ -270,6 +303,7 @@ impl Harness {
         loop {
             let ev = self.next();
             match &ev {
+                Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
                 Event::Question {
                     question,
                     title,
@@ -652,15 +686,23 @@ fn eval_abort_mid_batch_resume() {
     });
     // Wait for first question, then abort instead of answering.
     loop {
-        if matches!(h.next(), Event::Question { .. }) {
-            h.send(Op::Abort);
-            break;
+        match h.next() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::Question { .. } => {
+                h.send(Op::Abort);
+                break;
+            }
+            _ => {}
         }
     }
     loop {
-        if let Event::TurnEnd { reason, .. } = h.next() {
-            assert_eq!(reason, TurnEnd::Aborted);
-            break;
+        match h.next() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::TurnEnd { reason, .. } => {
+                assert_eq!(reason, TurnEnd::Aborted);
+                break;
+            }
+            _ => {}
         }
     }
     // Turn 2 must succeed cleanly and send valid tool pairing.
@@ -690,6 +732,7 @@ fn eval_late_steer_intercept() {
     let mut steered = false;
     loop {
         match h.next() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
             Event::Question { question, .. } => {
                 if !steered {
                     h.send(Op::Steer {
@@ -883,9 +926,9 @@ fn eval_multi_edit_and_spill_file() {
     assert!(c3_out.contains("full output saved to "), "got: {c3_out}");
     let after = c3_out.split("full output saved to ").nth(1).unwrap();
     let spill_path = after.split(" — ").next().unwrap().trim();
+    let _spill_guard = TempFile(PathBuf::from(spill_path));
     let spilled = fs::read_to_string(spill_path).expect("spill file readable");
     assert!(spilled.contains("MIDDLE_SPILL_NEEDLE_881"));
-    let _ = fs::remove_file(spill_path);
 }
 
 /// 14. `AGENTS.md` + `Date:` injected in system prompt, and HTTP 400 to `reasoning_effort` auto-recovers.
