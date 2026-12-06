@@ -4900,3 +4900,131 @@ fn the_notes_of_a_failed_check_say_they_are_not_the_persons_words() {
     );
     assert!(note.contains("The second file was never read."));
 }
+
+#[test]
+fn schema_invalid_tool_calls_return_diagnostics_without_asking_for_approval() {
+    let dir = workdir("schema-validation");
+    let script = dir.join("strict-mcp");
+    let strict_mcp = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"strict\",\"version\":\"1\"}}}" ;;
+    *'"method":"tools/list"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"tools\":[{\"name\":\"repeat\",\"description\":\"Repeat\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"text\"]}}]}}" ;;
+    *'"method":"tools/call"'*) printf '%s\n' "$line" >> calls.log
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"repeated\"}]}}" ;;
+  esac
+done
+"#;
+    fs::write(&script, strict_mcp).unwrap();
+    fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let model = Model::serve(vec![
+        vec![call("c1", "write", json!({"path": "out.txt"}))],
+        vec![call(
+            "c2",
+            "read",
+            json!({"path": "a.txt", "offset": "ten"}),
+        )],
+        vec![call(
+            "c3",
+            "edit",
+            json!({"path": "a.txt", "edits": [{"old": 123, "new": "x"}]}),
+        )],
+        vec![call(
+            "c4",
+            "browser",
+            json!({"action": "wait", "seconds": 99}),
+        )],
+        vec![call("c5", "strict__repeat", json!({"count": 0}))],
+        vec![call(
+            "c6",
+            "strict__repeat",
+            json!({"text": "ok", "count": 2}),
+        )],
+        vec![text("All done.")],
+    ]);
+
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    let connectors = vec![connector("strict", stdio(&script))];
+    assert_eq!(engine.request(Op::Connectors { connectors }), None);
+
+    engine.prompt("try invalid calls then valid");
+    // Calls c1..=c5 fail schema validation without emitting Event::Question;
+    // the first Question must belong to the valid `strict__repeat` call (c6).
+    let before_valid = answer(&mut engine, "Approve");
+    assert!(
+        matches!(
+            before_valid.last(),
+            Some(Event::Question {
+                title,
+                kind: Some(Kind::Connector),
+                target: Some(t),
+                ..
+            }) if title == "Use strict: repeat" && t == "strict__repeat"
+        ),
+        "{before_valid:?}"
+    );
+    let rest = engine.until(is_turn_end);
+    assert!(
+        !rest.iter().any(is_question),
+        "no extra questions expected: {rest:?}"
+    );
+
+    fn tool_end_in<'a>(events: &'a [Event], id: &str) -> (&'a str, bool) {
+        events
+            .iter()
+            .find_map(|e| match e {
+                Event::ToolEnd {
+                    call,
+                    output,
+                    is_error,
+                    ..
+                } if call == id => Some((output.as_str(), *is_error)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing ToolEnd for {id}: {events:?}"))
+    }
+
+    // Every invalid call completed before the first approval Question was emitted.
+    let (e1, err1) = tool_end_in(&before_valid, "c1");
+    assert!(
+        err1 && e1.contains("Invalid arguments for `write`")
+            && e1.contains("missing required field 'content'"),
+        "{e1}"
+    );
+    let (e2, err2) = tool_end_in(&before_valid, "c2");
+    assert!(
+        err2 && e2.contains("Invalid arguments for `read`")
+            && e2.contains("field 'offset': expected integer, got string"),
+        "{e2}"
+    );
+    let (e3, err3) = tool_end_in(&before_valid, "c3");
+    assert!(
+        err3 && e3.contains("Invalid arguments for `edit`")
+            && e3.contains("field 'edits[0].old': expected string, got number"),
+        "{e3}"
+    );
+    let (e4, err4) = tool_end_in(&before_valid, "c4");
+    assert!(
+        err4 && e4.contains("Invalid arguments for `browser`")
+            && e4.contains("field 'seconds': must be <= 10, got 99"),
+        "{e4}"
+    );
+    let (e5, err5) = tool_end_in(&before_valid, "c5");
+    assert!(
+        err5 && e5.contains("Invalid arguments for `strict__repeat`")
+            && e5.contains("missing required field 'text'")
+            && e5.contains("field 'count': must be >= 1, got 0"),
+        "{e5}"
+    );
+    let (e6, err6) = tool_end_in(&rest, "c6");
+    assert_eq!((e6, err6), ("repeated", false));
+
+    // Only the valid call reached the MCP server; invalid calls never wrote disk or called MCP.
+    assert!(!dir.join("out.txt").exists());
+    let calls_log = fs::read_to_string(dir.join("calls.log")).unwrap();
+    assert_eq!(calls_log.lines().count(), 1, "{calls_log}");
+    assert!(calls_log.contains(r#""text":"ok""#), "{calls_log}");
+}
