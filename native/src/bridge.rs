@@ -246,7 +246,16 @@ fn ask_with_limit(
         if remaining.is_zero() {
             return Err("the service did not answer in time".into());
         }
-        stream.set_read_timeout(Some(remaining)).map_err(failed)?;
+        if reader.buffer().is_empty() {
+            // macOS returns EINVAL from setsockopt(SO_RCVTIMEO) once the peer has closed a Unix
+            // socket; ignore EINVAL so buffered bytes and EOF are still read cleanly.
+            let timeout = remaining.max(Duration::from_millis(1));
+            if let Err(e) = stream.set_read_timeout(Some(timeout))
+                && e.kind() != io::ErrorKind::InvalidInput
+            {
+                return Err(failed(e));
+            }
+        }
         line.clear();
         let read = (&mut reader)
             .take(MAX_LINE as u64)
