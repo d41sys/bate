@@ -17,9 +17,11 @@ use std::process::Command;
 /// With a file `signed-out` in the folder, no conversation is opened; with `no-load`, none is
 /// reopened; with `slow-load`, reopening takes a while.
 const AGENT: &str = r#"#!/bin/sh
+session=s1
+late_ask=0
 say() { printf '%s\n' "$1"; }
 result() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
-update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":$1}}"; }
+update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":$1}}"; }
 chunk() { update "{\"sessionUpdate\":\"$1\",\"content\":{\"type\":\"text\",\"text\":\"$2\"}}"; }
 echo "not json: a banner"
 while IFS= read -r line; do
@@ -27,11 +29,16 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
-      result "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"login","name":"Login","description":"run `agent login` in a terminal"}]}' ;;
+      if [ -e null-error ]; then
+        say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}},\"error\":null}"
+      else
+        result "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"login","name":"Login","description":"run `agent login` in a terminal"}]}'
+      fi ;;
     *'"method":"session/new"'*)
       if [ -e signed-out ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}"
       else
+        session=s1
         result "$id" '{"sessionId":"s1"}'
       fi ;;
     *'"method":"session/load"'*)
@@ -39,6 +46,7 @@ while IFS= read -r line; do
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32002,\"message\":\"Resource not found\"}}"
       else
         [ -e slow-load ] && sleep 0.3
+        session=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
         chunk agent_message_chunk "words from before"
         result "$id" null
       fi ;;
@@ -48,6 +56,28 @@ while IFS= read -r line; do
         *'use a tool'*)
           update '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"List files","kind":"execute","status":"pending","rawInput":{"command":"ls -la"}}'
           say '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"List files","kind":"execute","rawInput":{"command":"ls -la"}},"options":[{"optionId":"ever","name":"Always allow","kind":"allow_always"},{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}' ;;
+        *'edit two files'*)
+          say "{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t2\",\"title\":\"Edit two files\",\"kind\":\"edit\",\"locations\":[{\"path\":\"a.txt\"},{\"path\":\"b.txt\"}]},\"options\":[{\"optionId\":\"ever\",\"name\":\"Always allow\",\"kind\":\"allow_always\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}" ;;
+        *'late ask'*)
+          late_ask=1
+          chunk agent_message_chunk "started" ;;
+        *'wrong session'*)
+          say '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"leaked"}}}}'
+          chunk agent_message_chunk "mine"
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'big tool'*)
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call","toolCallId":"tbig","title":"Big write","kind":"edit","rawInput":{"content":"' "$session"
+          dd if=/dev/zero bs=1024 count=300 2>/dev/null | LC_ALL=C tr '\0' 'a'
+          printf '"}}}}\n'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"tbig","status":"completed","content":[{"type":"text","text":"ok"}]}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'spawn child'*)
+          sleep 60 </dev/null >/dev/null 2>&1 &
+          gpid=$!
+          printf '%s\n' "$gpid" > grandchild.pid.tmp
+          mv grandchild.pid.tmp grandchild.pid
+          chunk agent_message_chunk "spawned"
+          result "$id" '{"stopReason":"end_turn"}' ;;
         *'make a plan'*)
           update '{"sessionUpdate":"plan","entries":[{"content":"Read the file","priority":"high","status":"completed"},{"content":"Fix it","priority":"medium","status":"in_progress"},{"content":"Test it","priority":"low","status":"pending"}]}'
           update '{"sessionUpdate":"plan","entries":[]}'
@@ -64,7 +94,13 @@ while IFS= read -r line; do
           chunk agent_message_chunk " there"
           result "$id" '{"stopReason":"end_turn"}' ;;
       esac ;;
-    *'"method":"session/cancel"'*) result "$prompt" '{"stopReason":"cancelled"}' ;;
+    *'"method":"session/cancel"'*)
+      if [ "$late_ask" = 1 ]; then
+        late_ask=0
+        say "{\"jsonrpc\":\"2.0\",\"id\":903,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t3\",\"title\":\"Late tool\",\"kind\":\"execute\",\"rawInput\":{\"command\":\"echo hi\"}},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}"
+      else
+        result "$prompt" '{"stopReason":"cancelled"}'
+      fi ;;
     '{"id":900,'*)
       case "$line" in
         *'"optionId":"yes"'*)
@@ -76,6 +112,10 @@ while IFS= read -r line; do
           update '{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed","rawOutput":"not allowed"}' ;;
       esac
       result "$prompt" '{"stopReason":"end_turn"}' ;;
+    '{"id":902,'*)
+      result "$prompt" '{"stopReason":"end_turn"}' ;;
+    '{"id":903,'*)
+      result "$prompt" '{"stopReason":"cancelled"}' ;;
   esac
 done
 "#;
@@ -601,4 +641,141 @@ fn a_conversation_the_agent_cannot_reopen_leaves_no_conversation_open() {
         .unwrap();
     assert!(error.contains("no conversation is open"), "{error}");
     assert!(!bridge.log().contains("session/prompt"), "{}", bridge.log());
+}
+
+#[test]
+fn multi_location_edit_prompts_with_all_paths_and_never_falls_back_to_allow_always() {
+    let mut bridge = Bridge::start("multi-loc");
+    bridge.prompt("edit two files");
+    assert!(matches!(bridge.next(), Event::ToolStart { ref call, .. } if call == "t2"));
+    let Event::Question {
+        question,
+        title,
+        options,
+        kind,
+        target,
+        secret,
+    } = bridge.next()
+    else {
+        panic!("expected a permission question");
+    };
+    assert_eq!(title, "Edit two files");
+    assert_eq!(options, vec!["Approve", "Deny"]);
+    assert_eq!(kind, None, "multi-location edit must never auto-approve");
+    let target = target.expect("every path must be shown in target");
+    assert!(
+        target.contains("a.txt") && target.contains("b.txt"),
+        "{target}"
+    );
+    assert_eq!(secret, None);
+
+    // One-time Approve must not silently escalate to `allow_always` when `allow_once` is absent.
+    let answer = Op::Answer {
+        question,
+        choice: "Approve".into(),
+    };
+    assert_eq!(bridge.request(answer), None);
+    bridge.rest();
+    let log = bridge.log();
+    assert!(
+        log.contains(r#"{"id":902,"jsonrpc":"2.0","result":{"outcome":{"outcome":"cancelled"}}}"#),
+        "{log}"
+    );
+    assert!(!log.contains(r#""optionId":"ever""#), "{log}");
+}
+
+#[test]
+fn initialize_with_null_error_succeeds() {
+    let mut bridge = Bridge::start_in("null-error", |dir| {
+        fs::write(dir.join("null-error"), "").unwrap()
+    });
+    bridge.prompt("hello");
+    assert_eq!(bridge.rest().last(), Some(&end(TurnEnd::Done, None)));
+}
+
+#[test]
+fn post_abort_permission_request_is_cancelled_immediately() {
+    let mut bridge = Bridge::start("late-ask");
+    bridge.prompt("late ask");
+    assert_eq!(bridge.next(), text("started"));
+    assert_eq!(bridge.request(Op::Abort), None);
+    // The in-flight permission request after abort must be cancelled without emitting Question.
+    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+    let log = bridge.log();
+    assert!(
+        log.contains(r#"{"id":903,"jsonrpc":"2.0","result":{"outcome":{"outcome":"cancelled"}}}"#),
+        "{log}"
+    );
+}
+
+#[test]
+fn updates_for_another_session_are_ignored() {
+    let mut bridge = Bridge::start("other-session");
+    bridge.prompt("wrong session");
+    assert_eq!(bridge.rest(), [text("mine"), end(TurnEnd::Done, None)]);
+}
+
+#[test]
+fn oversized_tool_call_args_are_truncated_without_crashing() {
+    let mut bridge = Bridge::start("big-tool");
+    bridge.prompt("big tool");
+    let Event::ToolStart { call, tool, args } = bridge.next() else {
+        panic!("expected ToolStart");
+    };
+    assert_eq!((call.as_str(), tool.as_str()), ("tbig", "edit"));
+    assert_eq!(args["title"], "Big write");
+    let raw = args["rawInput"]
+        .as_str()
+        .expect("oversized rawInput should be replaced by truncation placeholder");
+    assert!(raw.contains("truncated"), "{raw}");
+    let events = bridge.rest();
+    assert_eq!(
+        events,
+        [
+            Event::ToolEnd {
+                call: "tbig".into(),
+                output: "ok".into(),
+                is_error: false,
+                undo: None,
+            },
+            end(TurnEnd::Done, None),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_the_bridge_terminates_grandchild_processes() {
+    let mut bridge = Bridge::start("grandchild");
+    bridge.prompt("spawn child");
+    assert_eq!(bridge.rest(), [text("spawned"), end(TurnEnd::Done, None)]);
+
+    let gpid: i32 = fs::read_to_string(bridge.dir.join("grandchild.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: signal 0 only checks whether the process exists.
+    assert_eq!(
+        unsafe { libc::kill(gpid, 0) },
+        0,
+        "grandchild {gpid} should be running before stop"
+    );
+
+    assert_eq!(bridge.request(Op::Stop), None);
+    let _ = bridge.engine.child.wait();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        // SAFETY: signal 0 only checks whether the process still exists.
+        if unsafe { libc::kill(gpid, 0) } != 0 {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: clean up leaked test process before failing.
+            unsafe { libc::kill(gpid, libc::SIGKILL) };
+            panic!("grandchild process {gpid} survived stopping acp bridge");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
