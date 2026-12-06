@@ -1081,28 +1081,34 @@ fn comments_outlast_the_pane_and_belong_to_their_conversation() {
 
 #[test]
 fn comments_are_kept_in_a_file_when_the_window_has_a_place_for_them() {
-    let dir = std::env::temp_dir().join(format!("bate-changes-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir =
+        Scratch(std::env::temp_dir().join(format!("bate-changes-test-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
     let mut w = world_at((1280.0, 800.0));
-    let there = dir.clone();
+    let there = dir.0.clone();
     w.rt.update(move |app, _| app.changes.keep_in(there));
     open_pane(&mut w);
     comment_on_pears(&mut w, "line-notes/pears.md-4", "Outlast the window");
-    assert_eq!(std::fs::read_dir(&dir).expect("a folder").count(), 1);
+    assert_eq!(std::fs::read_dir(&dir.0).expect("a folder").count(), 1);
     drop(w);
     // A new window, as after a restart, has it.
     let mut again = world_at((1280.0, 800.0));
-    let there = dir.clone();
+    let there = dir.0.clone();
     again.rt.update(move |app, _| app.changes.keep_in(there));
     open_pane(&mut again);
     assert!(texts(&mut again.rt).iter().any(|t| t == "1 comment"));
     press(&mut again, "changes-discard");
     assert_eq!(
-        std::fs::read_dir(&dir).expect("a folder").count(),
+        std::fs::read_dir(&dir.0).expect("a folder").count(),
         0,
         "gone with them"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---- Pictures ----
