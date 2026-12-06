@@ -2,7 +2,10 @@ import { type ReactNode, useState } from "react";
 import { Avatar } from "./Avatar.tsx";
 import { byLine } from "./addons.ts";
 import { Dialog } from "./Dialog.tsx";
+import { nextTickedAfterFailure } from "./uiHardening.ts";
 import type { Bot } from "./types.ts";
+
+export { nextTickedAfterFailure };
 
 /** Who or what an add-on goes to, or is taken from: a bot, or a project. */
 export type Who = {
@@ -47,13 +50,14 @@ export function Sheet(p: {
   const ids = p.who?.items.filter((i) => !i.off).map((i) => i.id) ?? [];
 
   const submit = async () => {
+    if (busy) return;
     setBusy(true);
     const failed = (await p.go(ticked).catch((e: Error) => [{ id: "", error: e.message }])) ?? [];
     setBusy(false);
     if (!failed.length) return p.close();
     const label = (id: string) => p.who?.items.find((i) => i.id === id)?.label;
     setError(failed.map((f) => (label(f.id) ? `${label(f.id)}: ${f.error}` : f.error)).join("\n"));
-    if (p.who) setTicked(failed.map((f) => f.id).filter((id) => id));
+    if (p.who) setTicked((current) => nextTickedAfterFailure(current, failed));
   };
   const list = (title: string, lines?: string[]) =>
     lines?.length ? (

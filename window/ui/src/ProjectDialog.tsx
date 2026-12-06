@@ -32,6 +32,7 @@ export function ProjectDialog({ project, bots, done, close }: { project?: Projec
   const [raise, setRaise] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [readingRole, setReadingRole] = useState(false);
   const name = typed || folderName(folder);
   const full = ticked.length + fresh.length >= MAX_BOTS;
   const raised = fresh.flatMap((f) => (f.role?.raises ?? []).map((k) => `${f.name}: ${k}`));
@@ -43,29 +44,46 @@ export function ProjectDialog({ project, bots, done, close }: { project?: Projec
   };
   const addRole = async (path: string) => {
     path = path.trim();
-    if (!path || full || fresh.some((f) => f.role?.path === path)) return;
+    if (!path || full || readingRole || fresh.some((f) => f.role?.path === path)) return;
+    setReadingRole(true);
     try {
       const { roles } = await request<{ roles: Role[] }>("read_roles", { paths: [path] });
-      setFresh((all) => [...all, { name: roles[0].name, role: roles[0] }]);
+      if (roles.length === 0) {
+        setError("No role found in that file.");
+        return;
+      }
+      const role = roles[0];
+      setFresh((all) => (all.some((f) => f.role?.path === role.path) ? all : [...all, { name: role.name, role }]));
       setRolePath("");
       setError("");
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setReadingRole(false);
     }
   };
   /** A role that ships with the app, asked for by its name. */
   const addShipped = async (shipped: string) => {
-    if (full) return;
+    if (full || readingRole || fresh.some((f) => f.role?.shipped === shipped)) return;
+    setReadingRole(true);
     try {
       const { roles } = await request<{ roles: Role[] }>("read_roles", { shipped: [shipped] });
-      setFresh((all) => [...all, { name: roles[0].name, role: roles[0] }]);
+      if (roles.length === 0) {
+        setError(`Ready-made role "${shipped}" was not found.`);
+        return;
+      }
+      const role = roles[0];
+      setFresh((all) => (all.some((f) => f.role?.shipped === shipped) ? all : [...all, { name: role.name, role }]));
       setError("");
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setReadingRole(false);
     }
   };
 
   const save = async () => {
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
@@ -146,13 +164,13 @@ export function ProjectDialog({ project, bots, done, close }: { project?: Projec
             <div className="find">
               <input id="role-file" className="path" placeholder="Pick one, or type its whole path" value={rolePath} onChange={(e) => setRolePath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), void addRole(rolePath))} />
               <Choose folder={false} set={(p) => void addRole(p)} fail={setError} />
-              <button type="button" disabled={!rolePath.trim() || full} onClick={() => void addRole(rolePath)}>Add</button>
+              <button type="button" disabled={!rolePath.trim() || full || readingRole} onClick={() => void addRole(rolePath)}>Add</button>
             </div>
           </div>
           <div className="field">
             <label htmlFor="lead-role">Or a ready-made role</label>
             <div className="find">
-              <button type="button" id="lead-role" disabled={full || fresh.some((f) => f.role?.shipped === "lead")} onClick={() => void addShipped("lead")}>Add a Lead</button>
+              <button type="button" id="lead-role" disabled={full || readingRole || fresh.some((f) => f.role?.shipped === "lead")} onClick={() => void addShipped("lead")}>Add a Lead</button>
             </div>
             <small>Lead hands work to the other bots with a command that checks it, and tells you what the check showed.</small>
           </div>
