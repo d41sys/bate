@@ -3,18 +3,20 @@
 //! Everything but `find` and `apps_text` is a macOS call that needs the user's permission,
 //! so only those two are tested.
 
-use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
-use core_foundation_sys::array::{CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex};
-use core_foundation_sys::base::{CFGetTypeID, CFRelease};
+use core_foundation_sys::array::{
+    CFArrayCreate, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex,
+};
+use core_foundation_sys::base::{CFGetTypeID, CFIndex, CFRelease};
 use core_foundation_sys::data::{
     CFDataCreateMutable, CFDataGetBytePtr, CFDataGetLength, CFMutableDataRef,
 };
 use core_foundation_sys::dictionary::CFDictionaryGetValue;
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::ptr::null;
 use std::sync::Once;
@@ -244,8 +246,12 @@ pub fn find<'a>(wins: &'a [Win], app: &str, window: Option<u32>) -> Result<&'a W
         .filter(|w| w.owner.to_lowercase() == app.to_lowercase())
         .collect();
     let Some(front) = of_app.first() else {
-        let mut owners: Vec<&str> = wins.iter().map(|w| w.owner.as_str()).collect();
-        owners.dedup();
+        let mut seen = HashSet::new();
+        let owners: Vec<&str> = wins
+            .iter()
+            .map(|w| w.owner.as_str())
+            .filter(|o| seen.insert(*o))
+            .collect();
         return Err(format!(
             "No app named {app} has a window on screen. Apps that have: {}.",
             owners.join(", ")
@@ -337,8 +343,9 @@ pub struct Tree {
 
 impl Tree {
     fn element(&self, number: u32) -> Result<&CFType, String> {
-        self.elements
-            .get(number as usize - 1)
+        number
+            .checked_sub(1)
+            .and_then(|i| self.elements.get(i as usize))
             .ok_or_else(|| format!("There is no element {number} in the window: look again."))
     }
 }
@@ -531,6 +538,24 @@ fn null_rect() -> CGRect {
     }
 }
 
+/// A `CFArray` of raw `CGWindowID` values (with null callbacks, as CoreGraphics expects).
+fn window_id_array(ids: &[u32]) -> Option<CFType> {
+    let raw_ids: Vec<Raw> = ids
+        .iter()
+        .map(|&id| std::ptr::without_provenance(id as usize))
+        .collect();
+    let values = if raw_ids.is_empty() {
+        null()
+    } else {
+        raw_ids.as_ptr()
+    };
+    // SAFETY: `values` points to `raw_ids.len()` pointer-sized window IDs (or null when empty);
+    // null callbacks tell CoreFoundation to store raw values without retain/release.
+    let array = unsafe { CFArrayCreate(null(), values, raw_ids.len() as CFIndex, null()) };
+    // SAFETY: the array is ours (create rule); `CFType` releases it on drop.
+    (!array.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(array.cast()) })
+}
+
 /// A PNG of the main display, drawn from every window on screen but Bate's own: Quick Ask's
 /// panel, which is up while it asks, is not in the picture.
 pub fn screen() -> Result<Vec<u8>, String> {
@@ -551,18 +576,16 @@ pub fn screen() -> Result<Vec<u8>, String> {
         if string(get(entry, "kCGWindowOwnerName")).is_some_and(|owner| is_bate(&owner)) {
             continue;
         }
-        if let Some(id) = int(get(entry, "kCGWindowNumber")) {
-            ids.push(CFNumber::from(id as i32));
+        if let Some(id) = int(get(entry, "kCGWindowNumber")).and_then(|n| u32::try_from(n).ok()) {
+            ids.push(id);
         }
     }
-    let ids = CFArray::from_CFTypes(&ids);
+    let Some(ids) = window_id_array(&ids) else {
+        return Err("Could not list the windows.".into());
+    };
     // SAFETY: plain calls; the array outlives the call, the image is ours and `encode` releases it.
     let image = unsafe {
-        CGWindowListCreateImageFromArray(
-            CGDisplayBounds(CGMainDisplayID()),
-            ids.as_concrete_TypeRef().cast(),
-            0,
-        )
+        CGWindowListCreateImageFromArray(CGDisplayBounds(CGMainDisplayID()), ids.as_CFTypeRef(), 0)
     };
     if image.is_null() {
         return Err("Could not take a picture of the screen.".into());
@@ -690,5 +713,50 @@ mod tests {
         ];
         assert_eq!(windows_list(&wins), "7\tTextEdit\tUn titled\n9\tSafari\t\n");
         assert_eq!(selection(&[win(3, "Bate", "x")]), "");
+    }
+
+    #[test]
+    fn find_deduplicates_interleaved_app_names_preserving_order() {
+        let wins = [
+            win(1, "Safari", "One"),
+            win(2, "Notes", "Note"),
+            win(3, "Safari", "Two"),
+        ];
+        assert_eq!(
+            find(&wins, "Finder", None).err().unwrap(),
+            "No app named Finder has a window on screen. Apps that have: Safari, Notes."
+        );
+    }
+
+    #[test]
+    fn tree_element_zero_returns_error_instead_of_underflowing() {
+        let tree = Tree {
+            pid: 1,
+            window: 1,
+            elements: vec![CFString::new("btn").as_CFType()],
+        };
+        assert!(tree.element(0).is_err());
+        assert!(tree.element(1).is_ok());
+        assert!(tree.element(2).is_err());
+    }
+
+    #[test]
+    fn window_id_array_stores_raw_window_ids() {
+        let array = window_id_array(&[42, 1337]).unwrap();
+        // SAFETY: `array` is a CFArray created by `window_id_array` with raw pointer-sized IDs.
+        unsafe {
+            assert_eq!(CFArrayGetCount(array.as_CFTypeRef().cast()), 2);
+            assert_eq!(
+                CFArrayGetValueAtIndex(array.as_CFTypeRef().cast(), 0).addr(),
+                42
+            );
+            assert_eq!(
+                CFArrayGetValueAtIndex(array.as_CFTypeRef().cast(), 1).addr(),
+                1337
+            );
+        }
+        let empty = window_id_array(&[]).unwrap();
+        // SAFETY: `empty` is an empty CFArray.
+        assert_eq!(unsafe { CFArrayGetCount(empty.as_CFTypeRef().cast()) }, 0);
     }
 }
