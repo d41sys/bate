@@ -6,10 +6,458 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 pub const CAP_BYTES: u64 = 5 << 20;
 pub const KEEP: usize = 3;
+
+const REDACTED: &str = "[REDACTED]";
+const REMOVED: &str = "[removed]";
+
+const KV_KEYS: [&str; 11] = [
+    "client_secret",
+    "refresh_token",
+    "access_token",
+    "private_key",
+    "x-api-key",
+    "password",
+    "api_key",
+    "apikey",
+    "passwd",
+    "secret",
+    "token",
+];
+
+/// Prefixes whose token is redacted; `(prefix, min_total_len)`.
+/// Longer prefixes come first so `sk-ant-` and `sk-proj-` match before `sk-`.
+const TOKEN_PREFIXES: [(&str, usize); 13] = [
+    ("github_pat_", 15),
+    ("sk-proj-", 12),
+    ("sk-ant-", 11),
+    ("xoxb-", 9),
+    ("xoxp-", 9),
+    ("xoxa-", 9),
+    ("xoxr-", 9),
+    ("ghp_", 8),
+    ("gho_", 8),
+    ("ghs_", 8),
+    ("ghu_", 8),
+    ("AIza", 20),
+    ("sk-", 20),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+pub fn parse_level(raw: &str) -> Level {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "error" => Level::Error,
+        "warn" | "warning" => Level::Warn,
+        "debug" => Level::Debug,
+        _ => Level::Info,
+    }
+}
+
+pub fn configured_level() -> Level {
+    static LEVEL: OnceLock<Level> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        std::env::var("APPD_LOG_LEVEL").map_or(Level::Info, |value| parse_level(&value))
+    })
+}
+
+pub fn should_log(configured: Level, msg: Level) -> bool {
+    msg <= configured
+}
+
+enum Match {
+    Replace { start: usize, end: usize },
+    Keep { next: usize },
+}
+
+fn is_ident(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
+}
+
+fn is_b64url_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
+
+fn is_url_seg_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'=' | b'-')
+}
+
+fn is_unquoted_stop(b: u8) -> bool {
+    matches!(
+        b,
+        b' ' | b'\t'
+            | b'\r'
+            | b'\n'
+            | b'&'
+            | b';'
+            | b','
+            | b'"'
+            | b'\''
+            | b')'
+            | b']'
+            | b'}'
+            | b'>'
+            | b'#'
+    )
+}
+
+fn skip_hws(bytes: &[u8], mut at: usize) -> usize {
+    while at < bytes.len() && matches!(bytes[at], b' ' | b'\t') {
+        at += 1;
+    }
+    at
+}
+
+fn already_redacted(s: &str) -> Option<usize> {
+    if s.starts_with(REDACTED) {
+        Some(REDACTED.len())
+    } else if s.starts_with(REMOVED) {
+        Some(REMOVED.len())
+    } else {
+        None
+    }
+}
+
+fn match_kv_value(
+    line: &str,
+    lower: &str,
+    key_end: usize,
+    allow_eq: bool,
+    whole_line: bool,
+) -> Option<Match> {
+    let bytes = line.as_bytes();
+    let mut p = key_end;
+    if bytes[p..].starts_with(b"\\\"") || bytes[p..].starts_with(b"\\'") {
+        p += 2;
+    } else if p < bytes.len() && matches!(bytes[p], b'"' | b'\'') {
+        p += 1;
+    }
+    p = skip_hws(bytes, p);
+    if p >= bytes.len() {
+        return None;
+    }
+    let sep = bytes[p];
+    if sep != b':' && !(allow_eq && sep == b'=') {
+        return None;
+    }
+    p = skip_hws(bytes, p + 1);
+    if p >= bytes.len() {
+        return None;
+    }
+
+    if bytes[p..].starts_with(b"\\\"") || bytes[p..].starts_with(b"\\'") {
+        let q = bytes[p + 1];
+        let val_start = p + 2;
+        if let Some(skip_len) = already_redacted(&line[val_start..]) {
+            return Some(Match::Keep {
+                next: val_start + skip_len,
+            });
+        }
+        let mut end = val_start;
+        while end < bytes.len() && !matches!(bytes[end], b'\r' | b'\n') {
+            if (bytes[end] == b'\\' && end + 1 < bytes.len() && bytes[end + 1] == q)
+                || bytes[end] == q
+            {
+                break;
+            }
+            end += 1;
+        }
+        return (end > val_start).then_some(Match::Replace {
+            start: val_start,
+            end,
+        });
+    }
+
+    if matches!(bytes[p], b'"' | b'\'') {
+        let q = bytes[p];
+        let val_start = p + 1;
+        if let Some(skip_len) = already_redacted(&line[val_start..]) {
+            return Some(Match::Keep {
+                next: val_start + skip_len,
+            });
+        }
+        let mut end = val_start;
+        while end < bytes.len() && !matches!(bytes[end], b'\r' | b'\n') && bytes[end] != q {
+            if bytes[end] == b'\\'
+                && end + 1 < bytes.len()
+                && (bytes[end + 1] == q || bytes[end + 1] == b'\\')
+            {
+                end += 2;
+                continue;
+            }
+            end += 1;
+        }
+        return (end > val_start).then_some(Match::Replace {
+            start: val_start,
+            end,
+        });
+    }
+
+    let val_start = p;
+    if let Some(skip_len) = already_redacted(&line[val_start..]) {
+        return Some(Match::Keep {
+            next: val_start + skip_len,
+        });
+    }
+    let mut end = val_start;
+    if whole_line {
+        while end < bytes.len() && !matches!(bytes[end], b'\r' | b'\n' | b'"') {
+            end += 1;
+        }
+        while end > val_start && matches!(bytes[end - 1], b' ' | b'\t') {
+            end -= 1;
+        }
+    } else {
+        while end < bytes.len() && !is_unquoted_stop(bytes[end]) {
+            end += 1;
+        }
+        if matches!(&lower[val_start..end], "bearer" | "basic") {
+            let next = skip_hws(bytes, end);
+            if next > end && next < bytes.len() && !is_unquoted_stop(bytes[next]) {
+                let mut tok_end = next;
+                while tok_end < bytes.len() && !is_unquoted_stop(bytes[tok_end]) {
+                    tok_end += 1;
+                }
+                end = tok_end;
+            }
+        }
+    }
+    (end > val_start).then_some(Match::Replace {
+        start: val_start,
+        end,
+    })
+}
+
+fn match_authorization(line: &str, lower: &str, i: usize) -> Option<Match> {
+    let bytes = line.as_bytes();
+    if i > 0 && is_ident(bytes[i - 1]) {
+        return None;
+    }
+    if !lower[i..].starts_with("authorization") {
+        return None;
+    }
+    match_kv_value(line, lower, i + "authorization".len(), false, true)
+}
+
+fn match_scheme_auth(line: &str, lower: &str, i: usize) -> Option<Match> {
+    let bytes = line.as_bytes();
+    if i > 0 && is_ident(bytes[i - 1]) {
+        return None;
+    }
+    let scheme_len = if lower[i..].starts_with("bearer") {
+        "bearer".len()
+    } else if lower[i..].starts_with("basic") {
+        "basic".len()
+    } else {
+        return None;
+    };
+    let after = i + scheme_len;
+    let val_start = skip_hws(bytes, after);
+    if val_start == after || val_start >= bytes.len() {
+        return None;
+    }
+    if let Some(skip_len) = already_redacted(&line[val_start..]) {
+        return Some(Match::Keep {
+            next: val_start + skip_len,
+        });
+    }
+    let mut end = val_start;
+    while end < bytes.len()
+        && !matches!(
+            bytes[end],
+            b' ' | b'\t'
+                | b'\r'
+                | b'\n'
+                | b'"'
+                | b'\''
+                | b','
+                | b';'
+                | b')'
+                | b']'
+                | b'}'
+                | b'>'
+                | b'`'
+        )
+    {
+        end += 1;
+    }
+    (end - val_start >= 6).then_some(Match::Replace {
+        start: val_start,
+        end,
+    })
+}
+
+fn match_webhook_path(line: &str, lower: &str, i: usize) -> Option<Match> {
+    let bytes = line.as_bytes();
+    if lower[i..].starts_with("/bot") {
+        let digits_start = i + 4;
+        let mut p = digits_start;
+        while p < bytes.len() && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p > digits_start && p < bytes.len() && bytes[p] == b':' {
+            let tok_start = p + 1;
+            let mut end = tok_start;
+            while end < bytes.len() && is_url_seg_char(bytes[end]) {
+                end += 1;
+            }
+            if end > tok_start {
+                return Some(Match::Replace {
+                    start: digits_start,
+                    end,
+                });
+            }
+        }
+    }
+    if (i == 0 || !is_ident(bytes[i - 1])) && lower[i..].starts_with("webhooks/") {
+        let digits_start = i + "webhooks/".len();
+        let mut p = digits_start;
+        while p < bytes.len() && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p > digits_start && p < bytes.len() && bytes[p] == b'/' {
+            let tok_start = p + 1;
+            if let Some(skip_len) = already_redacted(&line[tok_start..]) {
+                return Some(Match::Keep {
+                    next: tok_start + skip_len,
+                });
+            }
+            let mut end = tok_start;
+            while end < bytes.len() && is_url_seg_char(bytes[end]) {
+                end += 1;
+            }
+            if end - tok_start >= 4 {
+                return Some(Match::Replace {
+                    start: tok_start,
+                    end,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn match_jwt(line: &str, i: usize) -> Option<Match> {
+    let bytes = line.as_bytes();
+    let mut s1_end = i;
+    while s1_end < bytes.len() && is_b64url_char(bytes[s1_end]) {
+        s1_end += 1;
+    }
+    if s1_end - i < 4 || s1_end >= bytes.len() || bytes[s1_end] != b'.' {
+        return None;
+    }
+    let s2_start = s1_end + 1;
+    if !line[s2_start..].starts_with("eyJ") {
+        return None;
+    }
+    let mut s2_end = s2_start;
+    while s2_end < bytes.len() && is_b64url_char(bytes[s2_end]) {
+        s2_end += 1;
+    }
+    if s2_end - s2_start < 4 || s2_end >= bytes.len() || bytes[s2_end] != b'.' {
+        return None;
+    }
+    let s3_start = s2_end + 1;
+    let mut s3_end = s3_start;
+    while s3_end < bytes.len() && (is_b64url_char(bytes[s3_end]) || bytes[s3_end] == b'=') {
+        s3_end += 1;
+    }
+    if s3_end - s3_start < 4 {
+        return None;
+    }
+    if s3_end + 1 < bytes.len() && bytes[s3_end] == b'.' && is_b64url_char(bytes[s3_end + 1]) {
+        return None;
+    }
+    Some(Match::Replace {
+        start: i,
+        end: s3_end,
+    })
+}
+
+fn match_prefix_or_jwt(line: &str, i: usize) -> Option<Match> {
+    let bytes = line.as_bytes();
+    if i > 0 && (is_ident(bytes[i - 1]) || bytes[i - 1] == b'-') {
+        return None;
+    }
+    for (prefix, min_len) in TOKEN_PREFIXES {
+        if line[i..].starts_with(prefix) {
+            let mut end = i + prefix.len();
+            while end < bytes.len() && is_token_char(bytes[end]) {
+                end += 1;
+            }
+            while end > i + prefix.len() && bytes[end - 1] == b'.' {
+                end -= 1;
+            }
+            return (end - i >= min_len).then_some(Match::Replace { start: i, end });
+        }
+    }
+    if (i == 0 || bytes[i - 1] != b'.') && line[i..].starts_with("eyJ") {
+        return match_jwt(line, i);
+    }
+    None
+}
+
+fn match_kv_secret(line: &str, lower: &str, i: usize) -> Option<Match> {
+    let bytes = line.as_bytes();
+    if i > 0 && is_ident(bytes[i - 1]) {
+        return None;
+    }
+    let key = KV_KEYS
+        .iter()
+        .copied()
+        .find(|key| lower[i..].starts_with(key))?;
+    match_kv_value(line, lower, i + key.len(), true, false)
+}
+
+/// Redacts common credential and token patterns from `line` in linear time.
+pub fn redact_secrets(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if !bytes[i].is_ascii() {
+            i += line[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        }
+        let matched = match_authorization(line, &lower, i)
+            .or_else(|| match_scheme_auth(line, &lower, i))
+            .or_else(|| match_webhook_path(line, &lower, i))
+            .or_else(|| match_prefix_or_jwt(line, i))
+            .or_else(|| match_kv_secret(line, &lower, i));
+        match matched {
+            Some(Match::Replace { start, end }) => {
+                out.push_str(&line[copied..start]);
+                out.push_str(REDACTED);
+                copied = end;
+                i = end;
+            }
+            Some(Match::Keep { next }) => {
+                i = next;
+            }
+            None => {
+                i += 1;
+            }
+        }
+    }
+    out.push_str(&line[copied..]);
+    out
+}
 
 pub struct Log {
     dir: PathBuf,
@@ -34,14 +482,16 @@ impl Log {
         })
     }
 
-    /// Appends `line` and a newline, first rotating when the line would take the file over the cap.
+    /// Appends `line` (with secrets redacted) and a newline, first rotating when the line would
+    /// take the file over the cap.
     pub fn write_line(&mut self, line: &str) -> io::Result<()> {
-        let len = line.len() as u64 + 1;
+        let redacted = redact_secrets(line);
+        let len = redacted.len() as u64 + 1;
         if self.size > 0 && self.size + len > self.cap {
             self.rotate()?;
         }
-        let mut bytes = Vec::with_capacity(line.len() + 1);
-        bytes.extend_from_slice(line.as_bytes());
+        let mut bytes = Vec::with_capacity(redacted.len() + 1);
+        bytes.extend_from_slice(redacted.as_bytes());
         bytes.push(b'\n');
         self.file.write_all(&bytes)?;
         self.size += len;
@@ -94,17 +544,30 @@ pub fn init(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// One log line; to stderr until `init`.
-pub fn write(line: &str) {
+/// One log line at `level`; skipped if `level` is more verbose than `APPD_LOG_LEVEL`,
+/// redacted before writing to the log file or stderr.
+pub fn write_level(level: Level, line: &str) {
+    if !should_log(configured_level(), level) {
+        return;
+    }
     let mut guard = LOG.lock().unwrap_or_else(|e| e.into_inner());
     match guard.as_mut() {
         Some(log) => {
             if let Err(e) = log.write_line(line) {
-                eprintln!("{line} (log file: {e})");
+                let redacted = redact_secrets(line);
+                eprintln!("{redacted} (log file: {e})");
             }
         }
-        None => eprintln!("{line}"),
+        None => {
+            let redacted = redact_secrets(line);
+            eprintln!("{redacted}");
+        }
     }
+}
+
+/// One log line at `Level::Info`; to stderr until `init`.
+pub fn write(line: &str) {
+    write_level(Level::Info, line);
 }
 
 #[cfg(test)]
@@ -164,5 +627,195 @@ mod tests {
                 .ends_with("line 09 ........\n")
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn redacts_auth_headers_and_schemes() {
+        let bearer_tok = format!("{}{}", "tok_", "0".repeat(16));
+        let basic_tok = format!("{}{}", "dXNlcjp", "wYXNzMTIz");
+        assert_eq!(
+            redact_secrets(&format!("sent Bearer {bearer_tok} to upstream")),
+            "sent Bearer [REDACTED] to upstream"
+        );
+        assert_eq!(
+            redact_secrets(&format!("header basic   {basic_tok}; ok")),
+            "header basic   [REDACTED]; ok"
+        );
+        assert_eq!(
+            redact_secrets(&format!("Authorization: Bearer {bearer_tok}")),
+            "Authorization: [REDACTED]"
+        );
+        assert_eq!(
+            redact_secrets(&format!("authorization: Basic {basic_tok}\nnext")),
+            "authorization: [REDACTED]\nnext"
+        );
+        assert_eq!(
+            redact_secrets(&format!(r#"{{"Authorization": "Bearer {bearer_tok}"}}"#)),
+            r#"{"Authorization": "[REDACTED]"}"#
+        );
+        // Short non-token words after Basic/Bearer stay intact.
+        assert_eq!(redact_secrets("Basic auth enabled"), "Basic auth enabled");
+        assert_eq!(
+            redact_secrets(r#"{"headers": ["Authorization"]}"#),
+            r#"{"headers": ["Authorization"]}"#
+        );
+    }
+
+    #[test]
+    fn redacts_known_token_prefixes_and_jwts() {
+        let prefixes = [
+            ["sk", "ant", "api03", &"a".repeat(24)].join("-"),
+            ["sk", "proj", &"b".repeat(24)].join("-"),
+            format!("{}{}", "sk-", "c".repeat(24)),
+            format!("{}{}", "ghp_", "0".repeat(36)),
+            format!("{}{}", "gho_", "1".repeat(36)),
+            format!("{}{}", "ghs_", "2".repeat(36)),
+            format!("{}{}", "ghu_", "3".repeat(36)),
+            format!("{}{}", "github_pat_", "4".repeat(30)),
+            ["xoxb", "111111", "222222", &"d".repeat(16)].join("-"),
+            ["xoxp", "111111", "222222", &"e".repeat(16)].join("-"),
+            ["xoxa", "111111", &"f".repeat(16)].join("-"),
+            ["xoxr", "111111", &"g".repeat(16)].join("-"),
+            format!("{}{}", "AIza", "9".repeat(35)),
+            [
+                format!("{}hbGciOiJIUzI1NiJ9", "eyJ"),
+                format!("{}zdWIiOiIxMjM0In0", "eyJ"),
+                "sig_test_0123456789".to_owned(),
+            ]
+            .join("."),
+        ];
+        for secret in &prefixes {
+            let line = format!("failed request with {secret}.");
+            let redacted = redact_secrets(&line);
+            assert_eq!(redacted, "failed request with [REDACTED].", "{secret}");
+            assert!(!redacted.contains(secret));
+        }
+
+        // Below length thresholds for generic `sk-` and `AIza`: keep untouched.
+        let short_sk = format!("{}{}", "sk-", "short");
+        let short_aiza = format!("{}{}", "AIza", "short");
+        assert_eq!(redact_secrets(&short_sk), short_sk);
+        assert_eq!(redact_secrets(&short_aiza), short_aiza);
+    }
+
+    #[test]
+    fn redacts_key_value_query_and_webhook_secrets() {
+        let tg_url = format!(
+            "GET https://api.telegram.org/{}123456:{}/getUpdates",
+            "bot", "AAH_test_tok_9876"
+        );
+        assert_eq!(
+            redact_secrets(&tg_url),
+            "GET https://api.telegram.org/bot[REDACTED]/getUpdates"
+        );
+        let webhook_url = format!(
+            "POST https://example.invalid/api/{}/987654/{}/messages",
+            "webhooks", "wh_tok_abcdef1234"
+        );
+        assert_eq!(
+            redact_secrets(&webhook_url),
+            "POST https://example.invalid/api/webhooks/987654/[REDACTED]/messages"
+        );
+
+        let cases = [
+            (
+                "GET /v1?api_key=val_123&page=2",
+                "GET /v1?api_key=[REDACTED]&page=2",
+            ),
+            ("apikey=val_456 done", "apikey=[REDACTED] done"),
+            (
+                "access_token=acc_789&refresh_token=ref_012",
+                "access_token=[REDACTED]&refresh_token=[REDACTED]",
+            ),
+            ("client_secret='s3cr3t' ok", "client_secret='[REDACTED]' ok"),
+            (
+                r#"{"password": "my pass", "passwd": "p2"}"#,
+                r#"{"password": "[REDACTED]", "passwd": "[REDACTED]"}"#,
+            ),
+            (
+                r#"sent {\"token\":\"abc123\",\"secret\":\"xyz789\"}"#,
+                r#"sent {\"token\":\"[REDACTED]\",\"secret\":\"[REDACTED]\"}"#,
+            ),
+            ("private_key=pk_val_99", "private_key=[REDACTED]"),
+            ("X-API-KEY: header_val_1", "X-API-KEY: [REDACTED]"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(redact_secrets(input), expected, "{input}");
+            // Redaction is idempotent.
+            assert_eq!(redact_secrets(expected), expected, "idempotent: {expected}");
+        }
+    }
+
+    #[test]
+    fn keeps_benign_lines_and_handles_unicode_safely() {
+        let benign = [
+            "token limit reached: 4096 / 8192",
+            "used 512 tokens: fine",
+            "bot alpha ready",
+            "1700000000000 serving /tmp/bate (pid 42)",
+            "café naïve 日本語 🚀 status ok",
+            "api_key_id=42 prompt_tokens=100",
+        ];
+        for line in benign {
+            assert_eq!(redact_secrets(line), line, "{line}");
+        }
+
+        let unicode_secret = "🔑 café token=s3cr3t_é 🚀";
+        assert_eq!(
+            redact_secrets(unicode_secret),
+            "🔑 café token=[REDACTED] 🚀"
+        );
+    }
+
+    #[test]
+    fn write_line_redacts_secrets_on_disk() {
+        let dir = std::env::temp_dir().join(format!("appd-log-redact-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut log = Log::open(&dir, 4096, 2, false).unwrap();
+        let fake_key = ["sk", "proj", &"z".repeat(20)].join("-");
+        let fake_bearer = format!("{}{}", "tok_", "9".repeat(16));
+        log.write_line(&format!(
+            "upstream failed with {fake_key} and Bearer {fake_bearer}"
+        ))
+        .unwrap();
+        let on_disk = fs::read_to_string(dir.join("appd.log")).unwrap();
+        assert!(!on_disk.contains(&fake_key), "{on_disk}");
+        assert!(!on_disk.contains(&fake_bearer), "{on_disk}");
+        assert_eq!(
+            on_disk,
+            "upstream failed with [REDACTED] and Bearer [REDACTED]\n"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn log_level_parsing_and_filtering() {
+        assert_eq!(parse_level("error"), Level::Error);
+        assert_eq!(parse_level("ERROR"), Level::Error);
+        assert_eq!(parse_level("warn"), Level::Warn);
+        assert_eq!(parse_level("warning"), Level::Warn);
+        assert_eq!(parse_level("  WARN  "), Level::Warn);
+        assert_eq!(parse_level("info"), Level::Info);
+        assert_eq!(parse_level("debug"), Level::Debug);
+        assert_eq!(parse_level(""), Level::Info);
+        assert_eq!(parse_level("unknown"), Level::Info);
+
+        assert!(should_log(Level::Error, Level::Error));
+        assert!(!should_log(Level::Error, Level::Warn));
+        assert!(!should_log(Level::Error, Level::Info));
+        assert!(!should_log(Level::Error, Level::Debug));
+
+        assert!(should_log(Level::Warn, Level::Error));
+        assert!(should_log(Level::Warn, Level::Warn));
+        assert!(!should_log(Level::Warn, Level::Info));
+
+        assert!(should_log(Level::Info, Level::Error));
+        assert!(should_log(Level::Info, Level::Warn));
+        assert!(should_log(Level::Info, Level::Info));
+        assert!(!should_log(Level::Info, Level::Debug));
+
+        assert!(should_log(Level::Debug, Level::Error));
+        assert!(should_log(Level::Debug, Level::Debug));
     }
 }
