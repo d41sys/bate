@@ -17,6 +17,7 @@ on run argv
 						set out to out & my row({uid of ev, name of c, summary of ev, my isoDate(start date of ev), my isoDate(end date of ev), location of ev})
 					end repeat
 				end if
+				if n ≥ 100 then exit repeat
 			end repeat
 			return out
 		end if
