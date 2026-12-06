@@ -27,7 +27,10 @@ use ring::digest;
 use serde_json::{Value, json};
 
 use crate::attach;
-use crate::channels::{self, Attachment, Note, SavedAttachment};
+use crate::channels::{
+    self, Attachment, ChannelTrustPolicy, ChatKind, InboundContext, Note, SavedAttachment,
+    TrustDecision,
+};
 use crate::chatgpt;
 use crate::clients::ClientHandle;
 use crate::hooks::{self, Hit};
@@ -784,6 +787,35 @@ struct Call {
 /// A bot's channel: `telegram` or `discord`.
 type Channel = (String, &'static str);
 
+/// An inbound message delivered from a channel reader to `Core::on_chat`.
+struct InboundChat {
+    chat: String,
+    chat_kind: ChatKind,
+    sender_id: String,
+    name: String,
+    text: String,
+    mentioned: bool,
+    reply_to_bot: bool,
+    attachments: Vec<Attachment>,
+}
+
+/// Resolves the owner's sender ID from a paired `chats` row.
+/// Telegram private chats share their chat ID with the user's sender ID, so legacy rows with an
+/// empty `sender` fall back to `known_chat`; Discord legacy rows stay fail-closed until backfilled.
+fn effective_owner_sender<'a>(
+    kind: &str,
+    known_chat: &'a str,
+    known_sender: &'a str,
+) -> Option<&'a str> {
+    if !known_sender.is_empty() {
+        Some(known_sender)
+    } else if kind == "telegram" && !known_chat.is_empty() {
+        Some(known_chat)
+    } else {
+        None
+    }
+}
+
 /// News of the ChatGPT sign-in, from the threads that talk to OpenAI.
 pub enum ChatGptNews {
     /// Bate was registered; the browser's sign-in is not through yet.
@@ -1008,7 +1040,8 @@ impl Core {
             }
             match self.store.channel(&bot, kind) {
                 Ok(Some(token)) => {
-                    let reader = channels::start(&bot, kind, &token, self.tx.clone());
+                    let allow_groups = self.store.channel_allow_groups(&bot, kind).unwrap_or(false);
+                    let reader = channels::start(&bot, kind, &token, allow_groups, self.tx.clone());
                     self.channels.insert((bot, kind), reader);
                 }
                 Ok(None) => {}
@@ -1432,10 +1465,27 @@ impl Core {
                     }
                     Note::Message {
                         chat,
+                        chat_kind,
+                        sender_id,
                         name,
                         text,
+                        mentioned,
+                        reply_to_bot,
                         attachments,
-                    } => self.on_chat(&key.0, kind, &chat, &name, &text, attachments),
+                    } => self.on_chat(
+                        &key.0,
+                        kind,
+                        InboundChat {
+                            chat,
+                            chat_kind,
+                            sender_id,
+                            name,
+                            text,
+                            mentioned,
+                            reply_to_bot,
+                            attachments,
+                        },
+                    ),
                     Note::Callback {
                         chat,
                         callback_id,
@@ -3757,6 +3807,10 @@ impl Core {
                 let mut all = Vec::new();
                 for kind in channels::KINDS {
                     let token = self.store.channel(&bot, kind).map_err(internal)?;
+                    let allow_groups = self
+                        .store
+                        .channel_allow_groups(&bot, kind)
+                        .map_err(internal)?;
                     let chats = self.store.chats(&bot, kind).map_err(internal)?;
                     let chats: Vec<Value> = chats
                         .into_iter()
@@ -3764,44 +3818,80 @@ impl Core {
                         .collect();
                     let key = (bot.clone(), kind);
                     let pairing = self.chat_codes.get(&key);
-                    all.push(json!({
+                    let mut entry = json!({
                         "kind": kind,
                         "hasToken": token.is_some(),
                         // Whether the code last given still lets a chat in.
                         "pairing": pairing.is_some_and(|code| Instant::now() < code.until),
                         "chats": chats,
                         "error": self.channel_errors.get(&key),
-                    }));
+                    });
+                    if allow_groups {
+                        entry["allowGroups"] = json!(true);
+                    }
+                    all.push(entry);
                 }
                 Ok(Some(json!({"channels": all})))
             }
             "set_channel" => {
                 let key = (self.bot_of(f)?, kind_of(f)?);
                 let (bot, kind) = (&key.0, key.1);
-                let token = str_field(f, "token")?.trim();
-                // It becomes part of an address.
-                let odd = |c: char| c.is_whitespace() || c.is_control() || "/?#%".contains(c);
-                if token.contains(odd) {
-                    return Err(bad("`token` is not a bot token"));
-                }
-                let all = self.store.channels().map_err(internal)?;
-                // Two readers of one token would take each other's messages.
-                if !token.is_empty()
-                    && all
-                        .iter()
-                        .any(|(b, k, t)| b != bot && k == kind && t == token)
+                let allow_groups = match f.get("allowGroups") {
+                    None => None,
+                    Some(Value::Bool(v)) => Some(*v),
+                    Some(_) => return Err(bad("`allowGroups` must be true or false")),
+                };
+                if f.get("token").is_none()
+                    && let Some(flag) = allow_groups
                 {
-                    return Err(("token_in_use", "another bot uses that token".into()));
-                }
-                // Stored first: should that fail, the reader there is goes on.
-                if token.is_empty() {
-                    self.store.delete_channel(bot, kind).map_err(internal)?;
+                    let Some(existing_token) = self.store.channel(bot, kind).map_err(internal)?
+                    else {
+                        return Err(("no_channel", "give the channel its token first".into()));
+                    };
+                    self.store
+                        .set_channel_allow_groups(bot, kind, flag)
+                        .map_err(internal)?;
                     self.stop_channel(&key);
-                } else {
-                    self.store.set_channel(bot, kind, token).map_err(internal)?;
-                    self.stop_channel(&key);
-                    let reader = channels::start(bot, kind, token, self.tx.clone());
+                    let reader = channels::start(bot, kind, &existing_token, flag, self.tx.clone());
                     self.channels.insert(key.clone(), reader);
+                } else {
+                    let token = str_field(f, "token")?.trim();
+                    // It becomes part of an address.
+                    let odd = |c: char| c.is_whitespace() || c.is_control() || "/?#%".contains(c);
+                    if token.contains(odd) {
+                        return Err(bad("`token` is not a bot token"));
+                    }
+                    let all = self.store.channels().map_err(internal)?;
+                    // Two readers of one token would take each other's messages.
+                    if !token.is_empty()
+                        && all
+                            .iter()
+                            .any(|(b, k, t)| b != bot && k == kind && t == token)
+                    {
+                        return Err(("token_in_use", "another bot uses that token".into()));
+                    }
+                    // Stored first: should that fail, the reader there is goes on.
+                    if token.is_empty() {
+                        self.store.delete_channel(bot, kind).map_err(internal)?;
+                        self.stop_channel(&key);
+                    } else {
+                        self.store
+                            .set_channel(bot, kind, token, allow_groups)
+                            .map_err(internal)?;
+                        let resolved_allow_groups = self
+                            .store
+                            .channel_allow_groups(bot, kind)
+                            .map_err(internal)?;
+                        self.stop_channel(&key);
+                        let reader = channels::start(
+                            bot,
+                            kind,
+                            token,
+                            resolved_allow_groups,
+                            self.tx.clone(),
+                        );
+                        self.channels.insert(key.clone(), reader);
+                    }
                 }
                 self.broadcast(&json!({"type": "channels_changed", "bot": bot}));
                 Ok(Some(json!({})))
@@ -6062,61 +6152,123 @@ impl Core {
         self.say(bot, kind, &chat, &out);
     }
 
-    /// Someone wrote to the bot on a channel. A chat that was let in has its message sent on
-    /// as a prompt, and the reply follows when the turn ends; any other must send the code
-    /// the window shows first.
-    fn on_chat(
-        &mut self,
-        bot: &str,
-        kind: &'static str,
-        chat: &str,
-        name: &str,
-        text: &str,
-        attachments: Vec<Attachment>,
-    ) {
-        let known = match self.store.chats(bot, kind) {
-            Ok(chats) => chats.iter().any(|(known, _)| known == chat),
+    /// Someone wrote to the bot on a channel. Every inbound message passes through the central
+    /// owner-only trust guardrail (`channels::evaluate_inbound_trust`) before pairing or starting
+    /// a turn; group chats are denied by default and require explicit opt-in, owner sender match,
+    /// and a mention or direct reply to the bot.
+    fn on_chat(&mut self, bot: &str, kind: &'static str, msg: InboundChat) {
+        const PRIVATE_CHAT_NOTE: &str = "This bot is private. To write to it, open its Settings in Bate, press Pair a chat under Channels, and send the 6-digit code here.";
+
+        let allow_groups = match self.store.channel_allow_groups(bot, kind) {
+            Ok(v) => v,
+            Err(e) => return log!("bot {bot}: channel policy not read: {e}"),
+        };
+        let paired = match self.store.chats_with_senders(bot, kind) {
+            Ok(chats) => chats,
             Err(e) => return log!("bot {bot}: chats not read: {e}"),
         };
-        if !known {
-            let key = (bot.to_owned(), kind);
-            let said: String = text.split_whitespace().collect();
-            let guess = said.len() == 6 && said.bytes().all(|b| b.is_ascii_digit());
-            let right = match self.chat_codes.get_mut(&key) {
-                Some(code) if !guess || Instant::now() >= code.until => None,
-                Some(code) if said == code.code => Some(true),
-                Some(code) => {
-                    // Five guesses and the code is no more.
-                    code.tries += 1;
-                    if code.tries >= channels::CODE_TRIES {
-                        code.until = Instant::now();
+        let key = (bot.to_owned(), kind);
+        let active_pair_code = self
+            .chat_codes
+            .get(&key)
+            .is_some_and(|code| Instant::now() < code.until);
+
+        let mut needs_sender_backfill = false;
+        let owner_id: Option<&str> = match msg.chat_kind {
+            ChatKind::Direct => {
+                if let Some((k_chat, _, k_sender)) =
+                    paired.iter().find(|(c, _, _)| c.as_str() == msg.chat)
+                {
+                    if k_sender.is_empty() {
+                        needs_sender_backfill = !msg.sender_id.is_empty();
+                        Some(msg.sender_id.as_str())
+                    } else {
+                        effective_owner_sender(kind, k_chat, k_sender)
                     }
-                    Some(false)
+                } else if active_pair_code {
+                    None
+                } else {
+                    paired
+                        .iter()
+                        .find_map(|(c, _, s)| effective_owner_sender(kind, c, s))
                 }
-                None => None,
-            };
-            let reply = match right {
-                Some(true) => {
-                    self.chat_codes.remove(&key);
-                    if let Err(e) = self.store.put_chat(bot, kind, chat, name) {
-                        return log!("bot {bot}: chat not stored: {e}");
+            }
+            ChatKind::Group => paired
+                .iter()
+                .filter_map(|(c, _, s)| effective_owner_sender(kind, c, s))
+                .find(|owner| *owner == msg.sender_id.as_str())
+                .or_else(|| {
+                    paired
+                        .iter()
+                        .find_map(|(c, _, s)| effective_owner_sender(kind, c, s))
+                }),
+        };
+
+        let policy = ChannelTrustPolicy { allow_groups };
+        let ctx = InboundContext {
+            chat_kind: msg.chat_kind,
+            sender_id: &msg.sender_id,
+            owner_id,
+            mentioned: msg.mentioned,
+            reply_to_bot: msg.reply_to_bot,
+        };
+        match channels::evaluate_inbound_trust(policy, &ctx) {
+            TrustDecision::IgnoreGroupDisabled | TrustDecision::IgnoreGroupUnmentioned => return,
+            TrustDecision::RejectUntrustedSender => {
+                if msg.chat_kind == ChatKind::Direct && !channels::crowded() {
+                    self.say(bot, kind, &msg.chat, PRIVATE_CHAT_NOTE);
+                }
+                return;
+            }
+            TrustDecision::NeedsPairing => {
+                let said: String = msg.text.split_whitespace().collect();
+                let guess = said.len() == 6 && said.bytes().all(|b| b.is_ascii_digit());
+                let right = match self.chat_codes.get_mut(&key) {
+                    Some(code) if !guess || Instant::now() >= code.until => None,
+                    Some(code) if said == code.code => Some(true),
+                    Some(code) => {
+                        // Five guesses and the code is no more.
+                        code.tries += 1;
+                        if code.tries >= channels::CODE_TRIES {
+                            code.until = Instant::now();
+                        }
+                        Some(false)
                     }
-                    self.broadcast(&json!({"type": "channels_changed", "bot": bot}));
-                    "Paired. What you write here now goes to the bot."
-                }
-                Some(false) => {
-                    // The fifth has ended the code: the window should not go on showing it.
-                    self.broadcast(&json!({"type": "channels_changed", "bot": bot}));
-                    "That is not the code."
-                }
-                // Nobody waits for this one: it is not worth a place in a crowd.
-                None if channels::crowded() => return,
-                None => {
-                    "This bot is private. To write to it, open its Settings in Bate, press Pair a chat under Channels, and send the 6-digit code here."
-                }
-            };
-            return self.say(bot, kind, chat, reply);
+                    None => None,
+                };
+                let reply = match right {
+                    Some(true) => {
+                        self.chat_codes.remove(&key);
+                        if let Err(e) =
+                            self.store
+                                .put_chat(bot, kind, &msg.chat, &msg.name, &msg.sender_id)
+                        {
+                            return log!("bot {bot}: chat not stored: {e}");
+                        }
+                        self.broadcast(&json!({"type": "channels_changed", "bot": bot}));
+                        "Paired. What you write here now goes to the bot."
+                    }
+                    Some(false) => {
+                        // The fifth has ended the code: the window should not go on showing it.
+                        self.broadcast(&json!({"type": "channels_changed", "bot": bot}));
+                        "That is not the code."
+                    }
+                    // Nobody waits for this one: it is not worth a place in a crowd.
+                    None if channels::crowded() => return,
+                    None => PRIVATE_CHAT_NOTE,
+                };
+                return self.say(bot, kind, &msg.chat, reply);
+            }
+            TrustDecision::Accept => {}
         }
+        if needs_sender_backfill {
+            let _ = self
+                .store
+                .put_chat(bot, kind, &msg.chat, &msg.name, &msg.sender_id);
+        }
+        let chat = msg.chat.as_str();
+        let text = msg.text.as_str();
+        let attachments = msg.attachments;
         if text.trim().is_empty() && attachments.is_empty() {
             return self.say(
                 bot,
