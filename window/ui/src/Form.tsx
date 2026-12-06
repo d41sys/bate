@@ -102,7 +102,12 @@ export function CodeBlock({ text, label }: { text: string; label: string }) {
       .then(() => navigator.clipboard.writeText(text))
       .then(
         () => setSaid("Copied"),
-        () => (getSelection()?.selectAllChildren(pre.current!), setSaid("Selected: press ⌘C to copy")),
+        () => {
+          if (pre.current) {
+            getSelection()?.selectAllChildren(pre.current);
+            setSaid("Selected: press ⌘C to copy");
+          }
+        },
       );
   return (
     <div className="codeblock">

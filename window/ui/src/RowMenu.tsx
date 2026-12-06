@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ChevronDown, Ellipsis } from "./icons.ts";
+import { nextMenuIndex } from "./uiSafety.ts";
 
 /** `current`: the item stands for what is shown now (a menu of pages); it is then a radio item, checked or not. */
 export type MenuItem = { label: string; run: () => void; danger?: boolean; current?: boolean };
@@ -39,7 +40,7 @@ export function RowMenu({ label, items, title }: { label: string; items: MenuIte
   const move = (e: React.KeyboardEvent) => {
     const all = entries();
     const at = all.indexOf(document.activeElement as HTMLElement);
-    const to = { ArrowDown: (at + 1) % all.length, ArrowUp: (at - 1 + all.length) % all.length, Home: 0, End: all.length - 1 }[e.key];
+    const to = nextMenuIndex(e.key, at, all.length);
     if (to === undefined) return;
     e.preventDefault();
     all[to].focus();

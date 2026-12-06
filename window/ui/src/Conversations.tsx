@@ -47,17 +47,23 @@ export function Conversations({ bot, want, slot, showChanges, shownAs, children 
 
   useEffect(() => {
     let gone = false;
-    const load = () =>
-      request<{ conversations: Conversation[]; current: string }>("list_conversations", { bot }).then(
+    let latest = 0;
+    const load = () => {
+      const mine = ++latest;
+      return request<{ conversations: Conversation[]; current: string }>("list_conversations", { bot }).then(
         (d) => {
-          if (gone) return;
+          if (gone || mine !== latest) return;
           setAll(d.conversations);
           setCurrent(d.current);
           // What is shown stays, whatever another device does, until the person switches.
           setChosen((shown) => shown ?? d.current);
         },
-        (e: Error) => gone || setError(e.message),
+        (e: Error) => {
+          if (gone || mine !== latest) return;
+          setError(e.message);
+        },
       );
+    };
     void load();
     // `bots_changed` also tells when the bot starts or ends a turn: the "Working…" mark.
     const stop = listen((frame) => {
@@ -69,15 +75,21 @@ export function Conversations({ bot, want, slot, showChanges, shownAs, children 
     };
   }, [bot]);
 
-  // While open: a click outside, or Esc, closes it (a row's actions first). Esc is taken here so that it does not also stop the bot.
+  const isRenaming = renaming !== undefined;
+  // While open: a click outside, or Esc, closes it (a rename or row's actions first). Esc is taken here so that it does not also stop the bot.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setRenaming(undefined);
+      setActing(undefined);
+      return;
+    }
     const away = (e: PointerEvent) => {
       if (!wrap.current?.contains(e.target as Node)) setOpen(false);
     };
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
+      if (isRenaming) return setRenaming(undefined);
       if (acting) return setActing(undefined);
       setOpen(false);
       chip.current?.focus();
@@ -88,7 +100,7 @@ export function Conversations({ bot, want, slot, showChanges, shownAs, children 
       document.removeEventListener("pointerdown", away);
       document.removeEventListener("keydown", key);
     };
-  }, [open, acting]);
+  }, [open, isRenaming, acting]);
 
   const shown = chosen ?? current;
   // The last export is of the conversation that was shown then.
@@ -228,7 +240,17 @@ export function Talks({ bot, shown, open }: { bot: string; shown?: string; open:
   const [all, setAll] = useState<Conversation[]>([]);
   useEffect(() => {
     let gone = false;
-    const load = () => request<{ conversations: Conversation[] }>("list_conversations", { bot }).then((d) => gone || setAll(d.conversations), () => {});
+    let latest = 0;
+    const load = () => {
+      const mine = ++latest;
+      return request<{ conversations: Conversation[] }>("list_conversations", { bot }).then(
+        (d) => {
+          if (gone || mine !== latest) return;
+          setAll(d.conversations);
+        },
+        () => {},
+      );
+    };
     void load();
     const stop = listen((frame) => {
       if (frame.type === "bots_changed" || (frame.type === "conversations_changed" && frame.bot === bot)) void load();

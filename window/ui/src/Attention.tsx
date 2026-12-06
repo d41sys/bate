@@ -26,7 +26,7 @@ export function Attention({ bots, open }: { bots: Bot[]; open: (bot: string, con
       const mine = ++latest;
       request<{ items: AttentionItem[] }>("list_attention").then(
         (d) => mine === latest && !gone && (setItems(d.items), setError("")),
-        (e: Error) => gone || setError(e.message),
+        (e: Error) => mine === latest && !gone && setError(e.message),
       );
     };
     load();

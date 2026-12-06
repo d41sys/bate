@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { byLine, matches } from "./addons.ts";
 import { BrandIcon, TrademarkNote } from "./BrandIcon.tsx";
 import { request } from "./service.ts";
@@ -20,11 +20,32 @@ export function Catalog<T extends { name: string; description: string; author?: 
   const [entries, setEntries] = useState<T[]>();
   const [query, setQuery] = useState("");
   const [reading, setReading] = useState(false);
+  const gone = useRef(false);
+  const latest = useRef(0);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
   const load = () => {
+    const mine = ++latest.current;
     setReading(true);
     return request<{ catalog: T[] }>("list_catalog", { kind: p.kind })
-      .then((d) => (setEntries(d.catalog), p.report("")), (e: Error) => p.report(e.message))
-      .finally(() => setReading(false));
+      .then(
+        (d) => {
+          if (gone.current || mine !== latest.current) return;
+          setEntries(d.catalog);
+          p.report("");
+        },
+        (e: Error) => {
+          if (gone.current || mine !== latest.current) return;
+          p.report(e.message);
+        },
+      )
+      .finally(() => {
+        if (!gone.current && mine === latest.current) setReading(false);
+      });
   };
   useEffect(() => {
     if (entries) void load();
