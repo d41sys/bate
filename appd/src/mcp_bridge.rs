@@ -403,9 +403,10 @@ struct RawHead {
     content_type: Option<String>,
 }
 
-fn read_head(
-    stream: &TcpStream,
-) -> Result<(RawHead, BufReader<io::Take<&TcpStream>>), (u16, &'static str)> {
+type HeadReader<'a> = BufReader<io::Take<&'a TcpStream>>;
+type HttpErr = (u16, &'static str);
+
+fn read_head(stream: &TcpStream) -> Result<(RawHead, HeadReader<'_>), HttpErr> {
     let mut reader = BufReader::new(stream.take(MAX_HEAD));
     let mut first = String::new();
     let n = reader
