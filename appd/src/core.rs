@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
 use proto::connectors::{Connector, Transport};
-use proto::permissions::{ALWAYS, APPROVE, CONVERSATION, DENY, Grant, Kind, Level};
+use proto::permissions::{ALWAYS, APPROVE, CONVERSATION, DENY, Grant, GrantScope, Kind, Level};
 use proto::projects::{Peer, Project, ProjectConnector};
 use proto::routines::{
     After, AfterOutcome, Backoff, Check, Routine, RoutineRun, RunOutcome, Watch,
@@ -400,6 +400,58 @@ fn bad(msg: impl Into<String>) -> Refusal {
     ("bad_request", msg.into())
 }
 
+fn parse_grant_scope(f: &Value) -> Result<(GrantScope, Option<&str>), Refusal> {
+    let scope = match f.get("scope") {
+        None | Some(Value::Null) => GrantScope::Exact,
+        Some(v) => serde_json::from_value::<GrantScope>(v.clone())
+            .map_err(|_| bad("`scope` must be `exact`, `folder`, or `prefix`"))?,
+    };
+    let target = match f.get("target") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return Err(bad("`target` must be a string")),
+    };
+    Ok((scope, target))
+}
+
+fn validate_grant_for_question(
+    kind: Kind,
+    asked_target: &str,
+    scope: GrantScope,
+    override_target: Option<&str>,
+) -> Result<(String, GrantScope), Refusal> {
+    if kind.always_asks() {
+        return Err(bad(
+            "a send or change in an Apple app is asked about every time",
+        ));
+    }
+    if !scope.valid_for(kind) {
+        return Err(bad(format!(
+            "grant scope `{}` is not valid for this action kind",
+            scope.as_str()
+        )));
+    }
+    let grant_target = override_target.unwrap_or(asked_target);
+    if !scope.valid_target(grant_target) {
+        return Err(bad(format!(
+            "grant target is not valid for `{}` scope",
+            scope.as_str()
+        )));
+    }
+    let candidate = Grant {
+        kind,
+        target: grant_target.to_owned(),
+        scope,
+        at_ms: 0,
+    };
+    if !candidate.matches(kind, asked_target) {
+        return Err(bad(
+            "grant target does not cover the action that was asked about",
+        ));
+    }
+    Ok((grant_target.to_owned(), scope))
+}
+
 /// The rules of a bot's name and look, for `create_bot` and `set_bot` and for a bot file.
 pub fn check_bot_name(name: &str) -> Result<(), &'static str> {
     if name.is_empty() || name.chars().count() > 80 {
@@ -645,7 +697,7 @@ enum Settles {
     Prompt(Outgoing),
     /// The answered question is closed, and an "Always" answer is remembered as this grant; with
     /// `true`, an "Allow in this conversation" answer, which is kept for that conversation only.
-    Question(String, Option<(Kind, String, bool)>),
+    Question(String, Option<(Kind, String, GrantScope, bool)>),
     /// The transcript goes back to before the prompt with this nonce; or, for a fork (true),
     /// the bot goes on in a new conversation that is a copy up to that prompt.
     Rewind(String, bool),
@@ -1731,6 +1783,7 @@ impl Core {
                 let bot = self.bot_of(f)?;
                 let conversation = self.working_conversation(f, &bot)?;
                 let (question, choice) = (str_field(f, "question")?, str_field(f, "choice")?);
+                let (scope, override_target) = parse_grant_scope(f)?;
                 let open = self.store.questions(&conversation).map_err(internal)?;
                 let Some(asked) = open.iter().find(|q| q["question"] == question) else {
                     return Err((
@@ -1742,7 +1795,14 @@ impl Core {
                     return self.answer_handoff(&bot, &conversation, question, choice);
                 }
                 if asked.get("mcpBridge").is_some() {
-                    return self.answer_mcp_bridge(&bot, &conversation, question, choice);
+                    return self.answer_mcp_bridge(
+                        &bot,
+                        &conversation,
+                        question,
+                        choice,
+                        scope,
+                        override_target,
+                    );
                 }
                 if asked.get("secret").is_some() && choice != DENY {
                     return Err(bad(
@@ -1750,24 +1810,26 @@ impl Core {
                     ));
                 }
                 // "Always" and "Conversation" are the service's own choices: the engine gets
-                // "Approve", and exactly the action the question named is remembered once the
-                // engine has taken it (for good, or for this conversation). A question about work
-                // another bot asked for is answered once: it saves nothing.
+                // "Approve", and the action (or a valid enclosing folder / command prefix) is
+                // remembered once the engine has taken it (for good, or for this conversation).
+                // A question about work another bot asked for is answered once: it saves nothing.
                 let peer = asked.get("askedBy").is_some();
                 let saves = choice == ALWAYS || choice == CONVERSATION;
+                if !saves && (scope != GrantScope::Exact || override_target.is_some()) {
+                    return Err(bad(
+                        "`scope` and `target` are only for `Always` or `Conversation`",
+                    ));
+                }
                 let grant = if saves && !peer {
                     let action = serde_json::from_value::<Kind>(asked["kind"].clone())
                         .ok()
                         .zip(asked["target"].as_str());
-                    let (kind, target) = action.ok_or(bad(format!(
+                    let (kind, asked_target) = action.ok_or(bad(format!(
                         "`{choice}` is only for a question about an action"
                     )))?;
-                    if kind.always_asks() {
-                        return Err(bad(
-                            "a send or change in an Apple app is asked about every time",
-                        ));
-                    }
-                    Some((kind, target.to_owned(), choice == CONVERSATION))
+                    let (grant_target, scope) =
+                        validate_grant_for_question(kind, asked_target, scope, override_target)?;
+                    Some((kind, grant_target, scope, choice == CONVERSATION))
                 } else {
                     None
                 };
@@ -3083,13 +3145,23 @@ impl Core {
                 let bot = self.bot_of(f)?;
                 let kind = field::<Kind>(f, "kind")?;
                 let target = str_field(f, "target")?;
+                let scope = match f.get("scope") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        serde_json::from_value::<GrantScope>(v.clone())
+                            .map_err(|_| bad("`scope` must be `exact`, `folder`, or `prefix`"))?,
+                    ),
+                };
                 // Given `conversation`, the grant is the one made for that conversation.
                 let gone = match f.get("conversation").and_then(Value::as_str) {
-                    Some(conversation) => {
-                        self.store
-                            .delete_conversation_grant(&bot, conversation, kind, target)
-                    }
-                    None => self.store.delete_grant(&bot, kind, target),
+                    Some(conversation) => self.store.delete_conversation_grant(
+                        &bot,
+                        conversation,
+                        kind,
+                        target,
+                        scope,
+                    ),
+                    None => self.store.delete_grant(&bot, kind, target, scope),
                 };
                 if !gone.map_err(internal)? {
                     return Err(("no_such_grant", "no such grant".into()));
@@ -6334,7 +6406,14 @@ impl Core {
             );
         }
         if asked.get("mcpBridge").is_some() {
-            return match self.answer_mcp_bridge(bot, &conversation, question, choice) {
+            return match self.answer_mcp_bridge(
+                bot,
+                &conversation,
+                question,
+                choice,
+                GrantScope::Exact,
+                None,
+            ) {
                 Ok(_) => self.ack_chat(bot, kind, callback_id, callback_token, label),
                 Err((_, e)) => self.ack_chat(
                     bot,
@@ -6816,11 +6895,18 @@ impl Core {
         conversation: &str,
         question: &str,
         choice: &str,
+        scope: GrantScope,
+        override_target: Option<&str>,
     ) -> Reply {
         let saves = choice == ALWAYS || choice == CONVERSATION;
         if choice != APPROVE && choice != DENY && !saves {
             return Err(bad(
                 "`choice` must be `Approve`, `Deny`, `Always`, or `Conversation`",
+            ));
+        }
+        if !saves && (scope != GrantScope::Exact || override_target.is_some()) {
+            return Err(bad(
+                "`scope` and `target` are only for `Always` or `Conversation`",
             ));
         }
         let Some(pending) = self.mcp_pending.get(question) else {
@@ -6835,11 +6921,13 @@ impl Core {
                 format!("question `{question}` is not open"),
             ));
         }
-        if saves && pending.kind.always_asks() {
-            return Err(bad(
-                "a send or change in an Apple app is asked about every time",
-            ));
-        }
+        let saved_grant = if saves {
+            let (grant_target, scope) =
+                validate_grant_for_question(pending.kind, &pending.target, scope, override_target)?;
+            Some((grant_target, scope))
+        } else {
+            None
+        };
         let pending = self.mcp_pending.remove(question).expect("checked above");
         self.store
             .take_question(conversation, question)
@@ -6851,10 +6939,11 @@ impl Core {
             "question": question,
         }));
         self.broadcast(&json!({"type": "bots_changed"}));
-        if saves {
+        if let Some((grant_target, scope)) = saved_grant {
             let grant = Grant {
                 kind: pending.kind,
-                target: pending.target.clone(),
+                target: grant_target,
+                scope,
                 at_ms: now_ms(),
             };
             let put = if choice == CONVERSATION {
@@ -8699,10 +8788,11 @@ impl Core {
                             }
                             Err(e) => log!("bot {bot}: question not closed: {e}"),
                         }
-                        if let Some((kind, target, here)) = grant {
+                        if let Some((kind, target, scope, here)) = grant {
                             let grant = Grant {
                                 kind: *kind,
                                 target: target.clone(),
+                                scope: *scope,
                                 at_ms: now_ms(),
                             };
                             let put = if *here {
