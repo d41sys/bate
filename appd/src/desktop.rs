@@ -28,7 +28,7 @@ const CALL: Duration = Duration::from_secs(30);
 
 /// The helper program: `$APPD_HELPER`, else inside `Bate Helper.app` in `Bate.app`'s
 /// `Contents/Helpers` when the service runs from the app, else in the user's Applications folder.
-fn exe() -> PathBuf {
+pub(crate) fn exe() -> PathBuf {
     const PROGRAM: &str = "Bate Helper.app/Contents/MacOS/bate-helper";
     match std::env::var_os("APPD_HELPER").filter(|p| !p.is_empty()) {
         Some(path) => path.into(),
@@ -42,7 +42,7 @@ fn exe() -> PathBuf {
 }
 
 /// The app around the program: `Bate Helper.app/Contents/MacOS/bate-helper`.
-fn app(exe: &std::path::Path) -> &std::path::Path {
+pub(crate) fn app(exe: &std::path::Path) -> &std::path::Path {
     exe.ancestors().nth(3).unwrap_or(exe)
 }
 
