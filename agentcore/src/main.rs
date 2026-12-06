@@ -6,6 +6,7 @@ mod cli;
 mod mcp;
 mod memory;
 mod model;
+mod safety;
 mod session;
 mod skills;
 mod tools;
