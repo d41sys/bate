@@ -352,7 +352,10 @@ fn a_switch_is_as_big_as_the_stylesheets_and_ends_its_row() {
 fn saved_is_the_small_quiet_line_of_the_stylesheet() {
     let mut w = maple();
     press(&mut w, &k("b1", "paused"));
+    bot_is(&mut w, |b| b.paused);
     saved(&mut w, &k("b1", "paused"));
+    native::window::settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
     let at = by_text(&mut w.rt, "✓ Saved");
     let size = px(&rule(".saved", "font-size"));
     let (_, leading) = body_font();

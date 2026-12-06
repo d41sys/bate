@@ -55,7 +55,9 @@ fn pair_key(app: &App) -> String {
 
 /// How many seconds the pairing code has left at the window's now.
 fn seconds_left(code: &Code, now: i64) -> i64 {
-    ((code.expires_at - now) as f64 / 1000.0).round().max(0.0) as i64
+    (code.expires_at.saturating_sub(now) as f64 / 1000.0)
+        .round()
+        .max(0.0) as i64
 }
 
 /// `<code>` for each address, a space after each.
@@ -243,4 +245,25 @@ pub fn groups(app: &App, k: &Tokens) -> Vec<V> {
         out.push(forms::group(k, "paired", "Paired devices", rows));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn code_expiring_at(expires_at: i64) -> Code {
+        Code {
+            code: "123456".to_owned(),
+            expires_at,
+            url: None,
+        }
+    }
+
+    #[test]
+    fn seconds_left_saturates_on_extreme_timestamps() {
+        assert_eq!(seconds_left(&code_expiring_at(i64::MIN), i64::MAX), 0);
+        assert!(seconds_left(&code_expiring_at(i64::MAX), i64::MIN) > 0);
+        assert_eq!(seconds_left(&code_expiring_at(10_000), 5_000), 5);
+        assert_eq!(seconds_left(&code_expiring_at(5_000), 10_000), 0);
+    }
 }
