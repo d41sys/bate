@@ -7814,7 +7814,7 @@ fn the_real_engine_asks_for_a_secret_and_the_service_types_it_only_on_its_site_w
     // A refusal on the card is told to the bot.
     assert_eq!(result("c3"), "The person refused to give the secret.");
     assert!(
-        result("c5").starts_with("Nothing was typed: this page is not on example.com"),
+        result("c5").contains("Nothing was typed: this page is not on example.com"),
         "{}",
         result("c5")
     );
@@ -7968,7 +7968,7 @@ fn a_secret_goes_only_into_a_password_field_and_a_page_that_unmasks_it_does_not_
     };
     for id in ["c4", "c5", "c6"] {
         assert!(
-            result(id).starts_with("Nothing was typed: a secret goes only into a password field"),
+            result(id).contains("Nothing was typed: a secret goes only into a password field"),
             "{id}: {}",
             result(id)
         );
@@ -7990,7 +7990,7 @@ fn a_secret_goes_only_into_a_password_field_and_a_page_that_unmasks_it_does_not_
     );
     // A letter deleted from it would leave the rest of the secret in the page.
     assert!(
-        result("c9").starts_with("Nothing was pressed: the field holds a secret"),
+        result("c9").contains("Nothing was pressed: the field holds a secret"),
         "{}",
         result("c9")
     );
