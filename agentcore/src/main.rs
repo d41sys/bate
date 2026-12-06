@@ -109,6 +109,7 @@ struct Engine {
     model: Option<String>,
     effort: Option<String>,
     fallback_model: Option<String>,
+    fallback: Option<(model::FallbackPolicy, Arc<Mutex<model::CircuitBreaker>>)>,
 }
 
 /// The model from the environment (`BATE_MODEL`), if any.
@@ -171,6 +172,13 @@ fn main() {
             }
         }
     });
+    let fallback = model::FallbackPolicy::from_env().map(|policy| {
+        let breaker = Arc::new(Mutex::new(model::CircuitBreaker::new(
+            policy.failure_threshold,
+            policy.cooldown,
+        )));
+        (policy, breaker)
+    });
     let mut engine = Engine {
         out,
         inputs,
@@ -193,6 +201,7 @@ fn main() {
         model: default_model(),
         effort: None,
         fallback_model: None,
+        fallback,
     };
     while let Ok(input) = rx.recv() {
         match input {
@@ -606,7 +615,7 @@ impl Engine {
             answers,
             steer,
         });
-        let turn = turn::Turn {
+        let mut turn = turn::Turn {
             out: self.out.clone(),
             dir: self.dir.clone(),
             work: self.work.clone(),
@@ -615,6 +624,7 @@ impl Engine {
             effort: self.effort.clone(),
             fallback_model: self.fallback_model.clone(),
             used_fallback: AtomicBool::new(false),
+            fallback: None,
             context,
             check_back: false,
             connectors: self.connectors.clone(),
@@ -631,6 +641,9 @@ impl Engine {
             answers: answers_rx,
             steer: steer_rx,
         };
+        if let Some((policy, breaker)) = &self.fallback {
+            turn.set_fallback_policy(policy.clone(), breaker.clone());
+        }
         let mcp = std::mem::take(&mut self.mcp);
         Ok((turn, Work { session, mcp }))
     }

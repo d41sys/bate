@@ -611,6 +611,8 @@ impl Bridge {
 fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
     let mut child = Command::new(program)
         .args(args)
+        .env_remove(crate::model::KEY)
+        .env_remove(crate::model::FALLBACK_KEY)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // The agent's own diagnostics go where ours go: into the service's log.
