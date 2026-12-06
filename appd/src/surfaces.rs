@@ -1,12 +1,14 @@
-//! Surfaces: a table, a tree or a code view that a project's program fills and the window draws
-//! beside the conversation. A surface is an MCP resource of the program whose `mimeType` is one
-//! of Bate's own (`TABLE`, `TREE`, `CODE`); the service is the one MCP client of the program
+//! Surfaces: a table, a tree, a code view, a declarative notice or a status frame that a
+//! project's program fills and the window draws beside the conversation. A surface is an MCP
+//! resource of the program whose `mimeType` is one of Bate's own (`TABLE`, `TREE`, `CODE`,
+//! `NOTICE_MIME`, `FRAME_MIME`); the service is the one MCP client of the program
 //! here: it lists and reads the resources, subscribes to their changes, and calls the tools
 //! that the person's actions name. What reaches the window is data, cut to a hard size, and
 //! the window shows it as text.
 
 use crate::core::Msg;
 use crate::project_server;
+use proto::surfaces::{FRAME_MIME, Frame, NOTICE_MIME, Notice};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -371,8 +373,22 @@ fn kind_of(mime: &str) -> Option<&'static str> {
         TABLE => Some("table"),
         TREE => Some("tree"),
         CODE => Some("code"),
+        NOTICE_MIME => Some("notice"),
+        FRAME_MIME => Some("frame"),
         _ => None,
     }
+}
+
+fn check_part_bytes(value: &Value) -> Result<(), String> {
+    let bytes =
+        serde_json::to_vec(value).map_err(|e| format!("surface serialization failed: {e}"))?;
+    if bytes.len() > MAX_PART_BYTES {
+        return Err(format!(
+            "surface payload of {} bytes exceeds {MAX_PART_BYTES}",
+            bytes.len()
+        ));
+    }
+    Ok(())
 }
 
 /// Shortens `text` to at most `max` bytes, at a character's edge.
@@ -410,6 +426,36 @@ fn news_of(data: &str) -> Option<Option<String>> {
 /// A program that sends `offset` says where its items begin in the whole and is taken at its
 /// word; one that does not has sent the whole from its start, and the part is cut from it.
 fn cut_part(kind: &str, doc: &Value, offset: usize, limit: usize) -> Answered {
+    if kind == "notice" {
+        let notice: Notice = serde_json::from_value(doc.clone())
+            .map_err(|e| format!("invalid notice surface: {e}"))?;
+        notice
+            .validate()
+            .map_err(|e| format!("invalid notice surface: {e}"))?;
+        let mut out =
+            serde_json::to_value(&notice).map_err(|e| format!("invalid notice surface: {e}"))?;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("kind".into(), json!("notice"));
+            obj.entry("actions").or_insert_with(|| json!([]));
+        }
+        check_part_bytes(&out)?;
+        return Ok(out);
+    }
+    if kind == "frame" {
+        let frame: Frame = serde_json::from_value(doc.clone())
+            .map_err(|e| format!("invalid frame surface: {e}"))?;
+        frame
+            .validate()
+            .map_err(|e| format!("invalid frame surface: {e}"))?;
+        let mut out =
+            serde_json::to_value(&frame).map_err(|e| format!("invalid frame surface: {e}"))?;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("kind".into(), json!("frame"));
+            obj.insert("actions".into(), json!([]));
+        }
+        check_part_bytes(&out)?;
+        return Ok(out);
+    }
     let key = match kind {
         "table" => "rows",
         "tree" => "nodes",
@@ -544,5 +590,84 @@ mod tests {
     #[test]
     fn a_list_that_is_not_there_is_refused() {
         assert!(cut_part("tree", &json!({"rows": []}), 0, 10).is_err());
+    }
+
+    #[test]
+    fn notice_and_frame_mime_types_are_recognized_and_validated() {
+        assert_eq!(kind_of(NOTICE_MIME), Some("notice"));
+        assert_eq!(kind_of(FRAME_MIME), Some("frame"));
+        assert_eq!(kind_of("text/html"), None);
+
+        let notice = json!({
+            "severity": "warning",
+            "title": "Disk nearly full",
+            "body": "Free space below 10%.",
+            "metrics": [{"label": "Free", "value": "8.2 GiB"}],
+            "actions": [{"label": "Clean", "tool": "disk.clean", "args": {"dryRun": true}}]
+        });
+        let parsed = cut_part("notice", &notice, 0, 10).unwrap();
+        assert_eq!(parsed["kind"], "notice");
+        assert_eq!(parsed["severity"], "warning");
+        assert_eq!(parsed["actions"][0]["tool"], "disk.clean");
+
+        // Unknown HTML field and invalid titles are refused.
+        assert!(
+            cut_part(
+                "notice",
+                &json!({"severity": "info", "title": "Ok", "html": "<b>x</b>"}),
+                0,
+                10
+            )
+            .is_err()
+        );
+        assert!(
+            cut_part(
+                "notice",
+                &json!({"severity": "info", "title": "   ", "body": ""}),
+                0,
+                10
+            )
+            .is_err()
+        );
+
+        let frame = json!({
+            "title": "Build status",
+            "subtitle": "main branch",
+            "status": "ok",
+            "sections": [
+                {"kind": "key_value", "heading": "Info", "items": [{"label": "Commit", "value": "abc123"}]},
+                {"kind": "list", "items": ["lint", "test"]},
+                {"kind": "progress", "label": "Steps", "value": 2.0, "max": 2.0},
+                {"kind": "markdown", "text": "All green."}
+            ]
+        });
+        let parsed = cut_part("frame", &frame, 0, 10).unwrap();
+        assert_eq!(parsed["kind"], "frame");
+        assert_eq!(parsed["title"], "Build status");
+        assert_eq!(parsed["sections"].as_array().unwrap().len(), 4);
+        assert_eq!(parsed["actions"], json!([]));
+
+        // Disallowed section kind and invalid progress bounds are refused.
+        assert!(
+            cut_part(
+                "frame",
+                &json!({"title": "Bad", "sections": [{"kind": "html", "body": "<p/>"}]}),
+                0,
+                10
+            )
+            .is_err()
+        );
+        assert!(
+            cut_part(
+                "frame",
+                &json!({
+                    "title": "Bad",
+                    "sections": [{"kind": "progress", "label": "X", "value": 5.0, "max": 2.0}]
+                }),
+                0,
+                10
+            )
+            .is_err()
+        );
     }
 }

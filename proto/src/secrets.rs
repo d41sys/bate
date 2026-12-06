@@ -56,9 +56,44 @@ pub fn host(site: &str) -> Option<String> {
     (host.len() <= 253 && host.split('.').all(label_ok)).then(|| host.to_owned())
 }
 
+/// True when `requested` normalizes to a valid host matching `allowed`.
+/// Both sides are normalized with [`host`]; wildcards, subdomains, and unparseable values fail
+/// closed.
+pub fn host_allowed(allowed: &str, requested: &str) -> bool {
+    match (host(allowed), host(requested)) {
+        (Some(a), Some(r)) => a == r,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_allowlist_matches_only_the_normalized_host() {
+        assert!(host_allowed("api.example.com", "api.example.com"));
+        assert!(host_allowed("api.example.com", "API.Example.COM"));
+        assert!(host_allowed(
+            "api.example.com",
+            "https://api.example.com:443/v1"
+        ));
+        for (allowed, requested) in [
+            ("api.example.com", "evil.example.com"),
+            ("api.example.com", "sub.api.example.com"),
+            ("api.example.com", "example.com"),
+            ("*.example.com", "api.example.com"),
+            ("api.example.com", ""),
+            ("", "api.example.com"),
+            ("api.example.com", "file:///etc/hosts"),
+            ("api.example.com", "https://user@api.example.com"),
+        ] {
+            assert!(
+                !host_allowed(allowed, requested),
+                "expected deny for allowed={allowed:?} requested={requested:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_site_is_reduced_to_its_host_and_nothing_odd_passes() {

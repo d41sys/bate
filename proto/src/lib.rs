@@ -25,6 +25,7 @@ pub mod secrets;
 #[cfg(target_os = "macos")]
 pub mod signer;
 pub mod skills;
+pub mod surfaces;
 pub mod undo;
 
 /// Engine protocol version this build speaks; an engine announces it in `ready`.
