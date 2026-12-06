@@ -3827,6 +3827,12 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
     send(&device, json!({"id": "5", "type": "get_provider"}));
     let refused = until(&device, &|v| v["type"] == "response" && v["id"] == "5");
     assert_eq!(refused["code"], "forbidden", "{refused}");
+
+    // Named provider profiles may be listed over LAN (read-only, no keys), never mutated.
+    send(&device, json!({"id": "5b", "type": "list_providers"}));
+    let listed = until(&device, &|v| v["type"] == "response" && v["id"] == "5b");
+    assert_eq!(listed["success"], true, "{listed}");
+    assert!(listed["data"]["providers"].is_array(), "{listed}");
     // A command that no list names (a new one, or a made-up one) is refused too: a device may call
     // only the commands of the allow list.
     for (n, command) in [
@@ -3878,6 +3884,10 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "remove_secret",
         // What a connector marks read-only is confirmed by the person who was shown it, in the window on this Mac.
         "confirm_read_tools",
+        // Mutating provider profiles or per-bot provider bindings stays on this Mac.
+        "set_provider_profile",
+        "delete_provider_profile",
+        "set_bot_provider",
         "a_command_in_no_list",
     ]
     .into_iter()
@@ -20530,4 +20540,305 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
     eventually("loopback bridge port closed", || {
         TcpStream::connect(("127.0.0.1", port)).is_err()
     });
+}
+
+fn multi_mock_model() -> (String, std::sync::mpsc::Receiver<(Value, Option<String>)>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (tx, requests) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut length, mut authorization) = (0usize, None);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap_or(0);
+                }
+                if line.to_ascii_lowercase().starts_with("authorization:") {
+                    authorization = Some(line["authorization:".len()..].trim().to_owned());
+                }
+            }
+            let mut body = vec![0; length];
+            if reader.read_exact(&mut body).is_err() {
+                continue;
+            }
+            let Ok(parsed) = serde_json::from_slice(&body) else {
+                continue;
+            };
+            let _ = tx.send((parsed, authorization));
+            let chunk = json!({"choices": [{"index": 0, "delta": {"content": "Hello."}}]});
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {chunk}\n\ndata: [DONE]\n\n"
+            );
+        }
+    });
+    (url, requests)
+}
+
+#[test]
+fn multi_provider_profiles_and_per_bot_routing() {
+    build_engine();
+    let (global_url, global_requests) = multi_mock_model();
+    let (alt_url, alt_requests) = multi_mock_model();
+    let home = home("multi-provider-profiles");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_BASE_URL")
+            .env_remove("BATE_MODEL_API_KEY");
+    });
+    let mut w = Window::connect(&home);
+
+    // Construct synthetic keys dynamically at runtime (never literal secrets).
+    let global_key = ["test", "global", "tok", "101"].join("-");
+    let alt_key = ["test", "alt", "tok", "202"].join("-");
+
+    assert_eq!(w.ok("list_providers", json!({}))["providers"], json!([]));
+
+    // Validation errors on set_provider_profile.
+    let long_id = "a".repeat(41);
+    for bad_id in ["", "Upper", "has space", long_id.as_str()] {
+        assert_eq!(
+            refused(
+                &mut w,
+                "set_provider_profile",
+                json!({"providerId": bad_id, "name": "Valid", "url": alt_url}),
+            ),
+            "bad_request",
+            "{bad_id}"
+        );
+    }
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_provider_profile",
+            json!({"providerId": "alt", "name": "   ", "url": alt_url}),
+        ),
+        "bad_request"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_provider_profile",
+            json!({"providerId": "alt", "name": "Alt", "url": "ftp://example.com/v1"}),
+        ),
+        "bad_request"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_provider_profile",
+            json!({"providerId": "alt", "name": "Alt", "url": alt_url, "apiKey": "line1\nline2"}),
+        ),
+        "bad_request"
+    );
+
+    // Create named profile with Keychain-backed key and defaultModel.
+    let created = w.ok(
+        "set_provider_profile",
+        json!({
+            "providerId": "alt_1",
+            "name": "Alt Gateway",
+            "url": alt_url,
+            "defaultModel": "alt-default",
+            "apiKey": alt_key,
+        }),
+    );
+    assert_eq!(created["provider"]["id"], "alt_1");
+    assert_eq!(created["provider"]["hasKey"], true);
+    assert_eq!(created["provider"]["defaultModel"], "alt-default");
+    assert!(!created.to_string().contains(&alt_key), "{created}");
+
+    let listed = w.ok("list_providers", json!({}));
+    assert_eq!(
+        listed["providers"],
+        json!([{
+            "id": "alt_1",
+            "name": "Alt Gateway",
+            "url": alt_url,
+            "defaultModel": "alt-default",
+            "hasKey": true,
+        }])
+    );
+    assert!(!listed.to_string().contains(&alt_key), "{listed}");
+
+    // Zero plaintext API key stored anywhere in SQLite files.
+    for file in ["app.db", "app.db-wal"] {
+        let bytes = fs::read(home.join(file)).unwrap_or_default();
+        assert!(
+            !bytes
+                .windows(alt_key.len())
+                .any(|chunk| chunk == alt_key.as_bytes()),
+            "{file} must not contain the profile API key"
+        );
+    }
+
+    // Updating a profile without apiKey preserves the existing Keychain key.
+    let updated = w.ok(
+        "set_provider_profile",
+        json!({
+            "providerId": "alt_1",
+            "name": "Alt Renamed",
+            "url": alt_url,
+            "defaultModel": "alt-default",
+        }),
+    );
+    assert_eq!(updated["provider"]["name"], "Alt Renamed");
+    assert_eq!(updated["provider"]["hasKey"], true);
+
+    // Configure global provider and two bots: one bound to alt_1, one using global fallback.
+    w.ok(
+        "set_provider",
+        json!({"url": global_url, "key": global_key}),
+    );
+    let bot_alt = w.create_bot();
+    let bot_global = w.create_bot();
+    w.ok("set_model", json!({"bot": bot_global, "model": "global-m"}));
+
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_bot_provider",
+            json!({"bot": "ghost", "providerId": "alt_1"}),
+        ),
+        "no_such_bot"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_bot_provider",
+            json!({"bot": bot_alt, "providerId": "missing"}),
+        ),
+        "no_such_provider"
+    );
+
+    w.ok(
+        "set_bot_provider",
+        json!({"bot": bot_alt, "providerId": "alt_1"}),
+    );
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    let alt_row = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot_alt.as_str())
+        .unwrap();
+    let global_row = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot_global.as_str())
+        .unwrap();
+    assert_eq!(alt_row["providerId"], "alt_1");
+    assert!(global_row.get("providerId").is_none(), "{global_row}");
+
+    // Bound bot routes to profile URL + Keychain key + profile defaultModel.
+    w.ok(
+        "prompt",
+        json!({"bot": bot_alt, "nonce": "p1", "text": "hi alt"}),
+    );
+    let end = w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot_alt.as_str()
+            && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let (req_body, auth) = alt_requests.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(req_body["model"], "alt-default");
+    assert_eq!(auth, Some(format!("Bearer {alt_key}")));
+
+    // Unbound bot routes to global provider.
+    w.ok(
+        "prompt",
+        json!({"bot": bot_global, "nonce": "p2", "text": "hi global"}),
+    );
+    let end = w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot_global.as_str()
+            && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let (req_body, auth) = global_requests.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(req_body["model"], "global-m");
+    assert_eq!(auth, Some(format!("Bearer {global_key}")));
+
+    // Key never leaks into history or service logs.
+    let history = w.ok("open_bot", json!({"bot": bot_alt}))["history"].to_string();
+    assert!(!history.contains(&alt_key), "{history}");
+    let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
+    assert!(!log.contains(&alt_key), "{log}");
+
+    // Clearing bot provider falls back to global provider.
+    w.ok(
+        "set_bot_provider",
+        json!({"bot": bot_alt, "providerId": null}),
+    );
+    w.ok("set_model", json!({"bot": bot_alt, "model": "fallback-m"}));
+    w.ok(
+        "prompt",
+        json!({"bot": bot_alt, "nonce": "p3", "text": "hi fallback"}),
+    );
+    let end = w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot_alt.as_str()
+            && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let (req_body, auth) = global_requests.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(req_body["model"], "fallback-m");
+    assert_eq!(auth, Some(format!("Bearer {global_key}")));
+
+    // Clearing apiKey with empty string deletes the Keychain item.
+    w.ok(
+        "set_bot_provider",
+        json!({"bot": bot_alt, "providerId": "alt_1"}),
+    );
+    let cleared_key = w.ok(
+        "set_provider_profile",
+        json!({
+            "providerId": "alt_1",
+            "name": "Alt Renamed",
+            "url": alt_url,
+            "defaultModel": "alt-default",
+            "apiKey": "",
+        }),
+    );
+    assert_eq!(cleared_key["provider"]["hasKey"], false);
+    w.ok(
+        "prompt",
+        json!({"bot": bot_alt, "nonce": "p4", "text": "hi keyless"}),
+    );
+    let end = w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot_alt.as_str()
+            && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let (_, auth) = alt_requests.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(auth, None);
+
+    // Deleting the profile removes it, cascades bot_providers, and errors if deleted again.
+    w.ok("delete_provider_profile", json!({"providerId": "alt_1"}));
+    assert_eq!(w.ok("list_providers", json!({}))["providers"], json!([]));
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    let alt_row = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot_alt.as_str())
+        .unwrap();
+    assert!(alt_row.get("providerId").is_none(), "{alt_row}");
+    assert_eq!(
+        refused(
+            &mut w,
+            "delete_provider_profile",
+            json!({"providerId": "alt_1"})
+        ),
+        "no_such_provider"
+    );
 }

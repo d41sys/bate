@@ -49,6 +49,15 @@ pub fn gather(store: &Store) -> io::Result<(Value, Vec<String>)> {
     if let Ok(Some((_, Some(key)))) = store.provider() {
         secrets.push(key);
     }
+    if let Ok(profiles) = store.provider_profiles() {
+        for profile in profiles {
+            if profile.has_key
+                && let Ok(Some(key)) = store.provider_profile_key(&profile.id)
+            {
+                secrets.push(key);
+            }
+        }
+    }
     if let Ok(Some(chatgpt)) = store.chatgpt() {
         let tokens = [chatgpt.access_token, chatgpt.refresh_token];
         secrets.extend(tokens.into_iter().filter(|t| !t.is_empty()));
