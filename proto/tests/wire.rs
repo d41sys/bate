@@ -1,4 +1,4 @@
-use proto::{Event, MAX_OP_FRAME, Op, Request, TurnEnd, read_frame, write_frame};
+use proto::{Event, Image, MAX_OP_FRAME, Op, Request, TurnEnd, read_frame, write_frame};
 use serde_json::json;
 use std::io::{Cursor, ErrorKind};
 
@@ -131,4 +131,54 @@ fn oversize_frames_are_refused_both_ways() {
     };
     assert_eq!(read(8).unwrap(), Some(frame));
     assert_eq!(read(7).unwrap_err().kind(), ErrorKind::FileTooLarge);
+}
+
+#[test]
+fn browser_result_omits_empty_images_and_round_trips_inline_images() {
+    let plain = Request {
+        id: "10".into(),
+        op: Op::BrowserResult {
+            request: "b1".into(),
+            output: Some("Title: Example".into()),
+            error: None,
+            images: Vec::new(),
+        },
+    };
+    let plain_json = serde_json::to_value(&plain).unwrap();
+    assert_eq!(
+        plain_json,
+        json!({"id": "10", "type": "browser_result", "request": "b1", "output": "Title: Example"})
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(plain_json).unwrap(),
+        plain
+    );
+
+    let with_img = Request {
+        id: "11".into(),
+        op: Op::BrowserResult {
+            request: "b2".into(),
+            output: Some("Title: Shot".into()),
+            error: None,
+            images: vec![Image {
+                media_type: "image/png".into(),
+                data: "iVBORw==".into(),
+            }],
+        },
+    };
+    let img_json = serde_json::to_value(&with_img).unwrap();
+    assert_eq!(
+        img_json,
+        json!({
+            "id": "11",
+            "type": "browser_result",
+            "request": "b2",
+            "output": "Title: Shot",
+            "images": [{"mediaType": "image/png", "data": "iVBORw=="}]
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(img_json).unwrap(),
+        with_img
+    );
 }

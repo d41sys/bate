@@ -175,11 +175,15 @@ fn tool_list(
     if let Value::Array(list) = &mut tools {
         list.extend(mcp.definitions(blocked).cloned());
         list.push(json!({"type": "function", "function": {"name": BROWSER,
-            "description": "Use your own web browser, which the user can watch. `open` a web address, `look` at the page, `click` or `type` into one of the numbered elements that every result lists, `scroll` up or down by one screen, `press` a key (optionally on an element), `select` an option of a dropdown element by its text, go `back` or `forward`, `reload` the page, or `wait` a few seconds for a slow page. Each result is the page as it is after the action: its title, address, text and elements. If the user takes the browser over, you wait until they hand it back.",
+            "description": "Use your own web browser, which the user can watch. `open` a web address, `look` at the page, take a `screenshot` (PNG attached inline), `click` a numbered element or `click_at` viewport coordinates `(x, y)` (for canvas or custom controls), `type` into a numbered element, `scroll` up or down by one screen, `press` a key (optionally on an element), `select` an option of a dropdown element by its text, go `back` or `forward`, `reload` the page, or `wait` a few seconds for a slow page. Each result is the page as it is after the action: its title, address, text and elements. If the user takes the browser over, you wait until they hand it back.",
             "parameters": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["open", "look", "click", "type", "scroll", "press", "select", "back", "forward", "reload", "wait"]},
+                "action": {"type": "string", "enum": ["open", "look", "screenshot", "click", "click_at", "type", "scroll", "press", "select", "back", "forward", "reload", "wait"]},
                 "url": {"type": "string", "description": "For `open`: an http or https address"},
                 "element": {"type": "integer", "description": "For `click`, `type` and `select`, and optionally `press`: the element's number"},
+                "x": {"type": "number", "description": "For `click_at`: horizontal viewport coordinate (0 to 16384)"},
+                "y": {"type": "number", "description": "For `click_at`: vertical viewport coordinate (0 to 16384)"},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "For `click_at`: mouse button (default `left`)"},
+                "clickCount": {"type": "integer", "minimum": 1, "maximum": 2, "description": "For `click_at`: 1 for single click (default) or 2 for double click"},
                 "text": {"type": "string", "description": "For `type`: what to put in the field"},
                 "secret": {"type": "string", "description": "For `type`, instead of `text`: the name of a secret the person gave you with request_secret; the service types its value, and only on the site it was saved for, and only into a password field (shown as `password field`; never a text field, a text area or an editable page). You never see it, and it is hidden if the page shows it back."},
                 "submit": {"type": "boolean", "description": "For `type`: send the form afterwards"},
@@ -1465,7 +1469,17 @@ impl Turn {
         let title = match arg("action").as_str() {
             "open" => format!("Browser: open {}", arg("url")),
             "look" => "Browser: look at the page".to_owned(),
+            "screenshot" => "Browser: take a screenshot".to_owned(),
             "click" => format!("Browser: click element {}", arg("element")),
+            "click_at" => {
+                let button = args.get("button").and_then(Value::as_str).unwrap_or("left");
+                let kind = if args.get("clickCount").and_then(Value::as_u64) == Some(2) {
+                    "double-click"
+                } else {
+                    "click"
+                };
+                format!("Browser: {button} {kind} at ({}, {})", arg("x"), arg("y"))
+            }
             "type" => match args.get("secret") {
                 Some(_) => format!(
                     "Browser: type the secret {} into element {}",
@@ -1498,7 +1512,7 @@ impl Turn {
             "wait" => format!("Browser: wait {} seconds", arg("seconds")),
             other => {
                 return Err(format!(
-                    "`{other}` is not an action: open, look, click, type, scroll, press, select, back, forward, reload or wait."
+                    "`{other}` is not an action: open, look, screenshot, click, click_at, type, scroll, press, select, back, forward, reload or wait."
                 ));
             }
         };

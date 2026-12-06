@@ -163,7 +163,7 @@ pub enum Msg {
         bot: String,
         generation: u64,
         request: String,
-        result: Result<String, String>,
+        result: Result<browser::Output, String>,
     },
     /// What came of an action in one of the user's Apple apps.
     Applied {
@@ -1183,7 +1183,7 @@ impl Core {
                         &inflight.bot,
                         &inflight.conversation,
                         inflight.call_id,
-                        result,
+                        result.map(|out| out.text),
                         inflight.reply,
                     );
                     return;
@@ -1191,14 +1191,15 @@ impl Core {
                 if self.engines.get(&bot).map(|r| r.generation) != Some(generation) {
                     return;
                 }
-                let (output, error) = match result {
-                    Ok(output) => (Some(output), None),
-                    Err(e) => (None, Some(e)),
+                let (output, images, error) = match result {
+                    Ok(out) => (Some(out.text), out.images, None),
+                    Err(e) => (None, Vec::new(), Some(e)),
                 };
                 let op = Op::BrowserResult {
                     request,
                     output,
                     error,
+                    images,
                 };
                 if let Err((_, e)) = self.send_op(&bot, op, Waiter::Quiet) {
                     log!("bot {bot}: browser result not sent: {e}");
@@ -6638,13 +6639,8 @@ impl Core {
                 ))
             }
             "browser" => {
-                browser::Action::parse(arguments)?;
-                let action = arg_str("action").unwrap_or("act");
-                Ok((
-                    Kind::Connector,
-                    "browser".into(),
-                    format!("Browser: {action}"),
-                ))
+                let action = browser::Action::parse(arguments)?;
+                Ok((Kind::Connector, "browser".into(), action.describe()))
             }
             "apple" => {
                 let apple_tool = arg_str("tool").ok_or("`tool` is required")?;
@@ -7439,6 +7435,7 @@ impl Core {
                     request,
                     output: None,
                     error: Some(e),
+                    images: Vec::new(),
                 };
                 if let Err((_, e)) = self.send_op(bot, op, Waiter::Quiet) {
                     log!("bot {bot}: browser result not sent: {e}");
