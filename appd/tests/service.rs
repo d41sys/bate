@@ -6737,11 +6737,12 @@ fn shell_with_path(home: &Path, path: &str) {
     );
 }
 
-/// An empty program called `name` in `dir`.
+/// An empty executable program called `name` in `dir`.
 fn program(dir: &Path, name: &str) -> PathBuf {
     fs::create_dir_all(dir).unwrap();
     let path = dir.join(name);
     fs::write(&path, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     path
 }
 
