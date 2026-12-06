@@ -125,6 +125,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Compared whole, so the time taken tells nothing.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
 impl Lan {
     /// Loads the paired devices, and serves if the user left it on.
     pub fn start() -> Arc<Lan> {
@@ -384,6 +389,14 @@ impl Write for Timed {
 
 impl Lan {
     fn answer(&self, r: &Request) -> Answer {
+        let mut answer = self.route(r);
+        if r.method == "HEAD" {
+            answer.head = true;
+        }
+        answer
+    }
+
+    fn route(&self, r: &Request) -> Answer {
         let api = r.path.starts_with("/api/");
         if !api {
             return match r.method.as_str() {
@@ -454,18 +467,30 @@ impl Lan {
 
     /// The device whose cookie came with `r`, seen now.
     fn device(&self, r: &Request) -> Option<String> {
-        let cookies = r.header("cookie")?;
-        let token = cookies
-            .split(';')
-            .find_map(|c| c.trim().strip_prefix(&format!("{COOKIE}=")))?;
+        let prefix = format!("{COOKIE}=");
+        let token = r
+            .headers("cookie")
+            .flat_map(|cookies| cookies.split(';'))
+            .find_map(|c| c.trim().strip_prefix(&prefix))?;
         let hash = hex(&sha256(token.as_bytes()));
         let mut state = lock(&self.0);
-        let device = state.devices.iter_mut().find(|d| d.hash == hash)?;
+        let device = state
+            .devices
+            .iter_mut()
+            .find(|d| constant_time_eq(d.hash.as_bytes(), hash.as_bytes()))?;
         device.last_seen = now_ms();
         Some(device.id.clone())
     }
 
     fn pair(&self, r: &Request) -> Answer {
+        self.pair_with(r, save)
+    }
+
+    fn pair_with(
+        &self,
+        r: &Request,
+        persist: impl FnOnce(&[Device]) -> Result<(), String>,
+    ) -> Answer {
         let Ok(asked) = serde_json::from_slice::<Value>(&r.body) else {
             return Answer::error(400, "send {code, name}");
         };
@@ -483,13 +508,7 @@ impl Lan {
             return Answer::error(403, "no pairing code is open: make one in the window");
         };
         // Compared whole, so the time taken tells nothing.
-        let same = code.code.len() == given.len()
-            && code
-                .code
-                .bytes()
-                .zip(given.bytes())
-                .fold(0, |d, (a, b)| d | (a ^ b))
-                == 0;
+        let same = constant_time_eq(code.code.as_bytes(), given.as_bytes());
         if !same {
             code.tries += 1;
             if code.tries >= CODE_TRIES {
@@ -510,10 +529,12 @@ impl Lan {
             created_at: now_ms(),
             last_seen: now_ms(),
         };
-        state.devices.push(device);
-        if let Err(e) = save(&state.devices) {
+        let mut candidate = state.devices.clone();
+        candidate.push(device);
+        if let Err(e) = persist(&candidate) {
             return Answer::error(500, &e);
         }
+        state.devices = candidate;
         let mut answer = Answer::json(200, &json!({}));
         answer.headers.push((
             "set-cookie",
@@ -704,6 +725,7 @@ fn recv(s: &Session) -> Answer {
         status: 200,
         headers: vec![("content-type", "application/json".into())],
         body: body.into_bytes(),
+        head: false,
     }
 }
 
@@ -944,6 +966,7 @@ fn static_file(path: &str) -> Answer {
         status: 200,
         headers,
         body: body.to_vec(),
+        head: false,
     }
 }
 
@@ -962,12 +985,19 @@ impl Request {
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.as_str())
     }
+
+    fn headers<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.headers
+            .iter()
+            .filter_map(move |(n, v)| (n.as_str() == name).then_some(v.as_str()))
+    }
 }
 
 struct Answer {
     status: u16,
     headers: Vec<(&'static str, String)>,
     body: Vec<u8>,
+    head: bool,
 }
 
 impl Answer {
@@ -976,6 +1006,7 @@ impl Answer {
             status,
             headers: vec![("content-type", "application/json".into())],
             body: value.to_string().into_bytes(),
+            head: false,
         }
     }
 
@@ -995,7 +1026,11 @@ impl Answer {
         }
         head.push_str("\r\n");
         out.write_all(head.as_bytes())?;
-        out.write_all(&self.body)
+        if self.head {
+            Ok(())
+        } else {
+            out.write_all(&self.body)
+        }
     }
 }
 
@@ -1010,7 +1045,7 @@ fn read(stream: &mut impl Read) -> Result<Request, Answer> {
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let mut length = 0usize;
+    let mut content_length: Option<usize> = None;
     let mut headers = Vec::new();
     loop {
         let mut header = String::new();
@@ -1028,24 +1063,35 @@ fn read(stream: &mut impl Read) -> Result<Request, Answer> {
         };
         let (name, value) = (name.trim().to_ascii_lowercase(), value.trim().to_owned());
         match name.as_str() {
-            "content-length" => length = value.parse().map_err(|_| bad("bad content-length"))?,
+            "content-length" => {
+                if content_length.is_some() {
+                    return Err(bad("duplicate content-length"));
+                }
+                content_length = Some(value.parse().map_err(|_| bad("bad content-length"))?);
+            }
             "transfer-encoding" => return Err(Answer::error(411, "send a content-length")),
             _ => {}
         }
         headers.push((name, value));
     }
+    let length = content_length.unwrap_or(0);
     if length >= MAX_WINDOW_FRAME {
         return Err(Answer::error(413, "too long"));
     }
     let mut body = reader.buffer().to_vec();
     body.truncate(length);
-    let mut rest = vec![0; length - body.len()];
-    reader
-        .into_inner()
-        .into_inner()
-        .read_exact(&mut rest)
-        .map_err(|_| bad("the data is shorter than its content-length"))?;
-    body.extend(rest);
+    let remaining = length - body.len();
+    if remaining > 0 {
+        reader
+            .into_inner()
+            .into_inner()
+            .take(remaining as u64)
+            .read_to_end(&mut body)
+            .map_err(|_| bad("the data is shorter than its content-length"))?;
+    }
+    if body.len() != length {
+        return Err(bad("the data is shorter than its content-length"));
+    }
     Ok(Request {
         method: method.to_owned(),
         path: path.to_owned(),
@@ -1232,5 +1278,264 @@ mod tests {
             None
         );
         assert_eq!(magic_dns("not json"), None);
+    }
+
+    fn test_lan(state: State) -> Lan {
+        Lan(Mutex::new(state), Mutex::new(None), Arc::default())
+    }
+
+    fn read_ok(mut stream: impl Read) -> Request {
+        match read(&mut stream) {
+            Ok(req) => req,
+            Err(ans) => panic!("expected Ok request, got HTTP {}", ans.status),
+        }
+    }
+
+    fn read_err(mut stream: impl Read) -> Answer {
+        match read(&mut stream) {
+            Err(ans) => ans,
+            Ok(req) => panic!("expected error, got {} {}", req.method, req.path),
+        }
+    }
+
+    fn split_http(wire: &[u8]) -> (&str, &[u8]) {
+        let pos = wire
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP header terminator");
+        let head = std::str::from_utf8(&wire[..pos + 4]).unwrap();
+        (head, &wire[pos + 4..])
+    }
+
+    struct Chunked<'a> {
+        data: &'a [u8],
+        chunk: usize,
+    }
+
+    impl Read for Chunked<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = buf.len().min(self.chunk).min(self.data.len());
+            buf[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn duplicate_content_length_headers_are_rejected() {
+        let identical =
+            b"POST /api/pair HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(read_err(&identical[..]).status, 400);
+
+        let conflicting =
+            b"POST /api/pair HTTP/1.1\r\nContent-Length: 2\r\ncontent-length: 10\r\n\r\n{}";
+        assert_eq!(read_err(&conflicting[..]).status, 400);
+
+        let single = b"POST /api/pair HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(read_ok(&single[..]).body, b"{}");
+    }
+
+    #[test]
+    fn truncated_and_chunked_bodies_are_read_incrementally() {
+        let near_limit = MAX_WINDOW_FRAME - 1;
+        let truncated =
+            format!("POST /api/send HTTP/1.1\r\nContent-Length: {near_limit}\r\n\r\nabc");
+        assert_eq!(read_err(truncated.as_bytes()).status, 400);
+
+        let too_large =
+            format!("POST /api/send HTTP/1.1\r\nContent-Length: {MAX_WINDOW_FRAME}\r\n\r\n");
+        assert_eq!(read_err(too_large.as_bytes()).status, 413);
+
+        // Larger than MAX_HEAD so the body spans both BufReader's buffer and the raw stream,
+        // with trailing bytes after Content-Length that must not be included.
+        let payload = vec![b'x'; MAX_HEAD as usize + 512];
+        let mut wire = format!(
+            "POST /api/send HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            payload.len()
+        )
+        .into_bytes();
+        wire.extend_from_slice(&payload);
+        wire.extend_from_slice(b"trailing");
+        let req = read_ok(Chunked {
+            data: &wire,
+            chunk: 73,
+        });
+        assert_eq!(req.body, payload);
+    }
+
+    #[test]
+    fn device_auth_checks_all_cookie_headers_and_rejects_wrong_tokens() {
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let wrong_same_len = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        let lan = test_lan(State {
+            devices: vec![Device {
+                id: "dev1".into(),
+                name: "Phone".into(),
+                hash: hex(&sha256(token.as_bytes())),
+                created_at: 1,
+                last_seen: 1,
+            }],
+            ..State::default()
+        });
+
+        let raw = format!(
+            "GET /api/push/key HTTP/1.1\r\n\
+             Cookie: theme=dark; other=1\r\n\
+             Cookie: pref=a; {COOKIE}={token}; extra=b\r\n\r\n"
+        );
+        let req = read_ok(raw.as_bytes());
+        assert_eq!(lan.device(&req).as_deref(), Some("dev1"));
+
+        let wrong_raw = format!(
+            "GET /api/push/key HTTP/1.1\r\n\
+             Cookie: theme=dark\r\n\
+             Cookie: {COOKIE}={wrong_same_len}\r\n\r\n"
+        );
+        assert_eq!(lan.device(&read_ok(wrong_raw.as_bytes())), None);
+
+        let short_raw = format!(
+            "GET /api/push/key HTTP/1.1\r\n\
+             Cookie: {COOKIE}=short\r\n\r\n"
+        );
+        assert_eq!(lan.device(&read_ok(short_raw.as_bytes())), None);
+
+        let missing_raw = b"GET /api/push/key HTTP/1.1\r\nCookie: theme=dark\r\n\r\n";
+        assert_eq!(lan.device(&read_ok(&missing_raw[..])), None);
+    }
+
+    #[test]
+    fn head_responses_keep_content_length_and_omit_body_bytes() {
+        let ans = Answer {
+            status: 200,
+            headers: vec![("content-type", "text/plain".into())],
+            body: b"hello world".to_vec(),
+            head: true,
+        };
+        let mut wire = Vec::new();
+        ans.send(&mut wire).unwrap();
+        let (head, body) = split_http(&wire);
+        assert!(head.contains("content-length: 11\r\n"), "{head}");
+        assert!(body.is_empty(), "HEAD must send zero body bytes");
+
+        let lan = test_lan(State::default());
+        for path in ["/", "/does-not-exist", "/api/session"] {
+            let get_req = Request {
+                method: "GET".into(),
+                path: path.into(),
+                query: String::new(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            };
+            let head_req = Request {
+                method: "HEAD".into(),
+                path: path.into(),
+                query: String::new(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            };
+            let mut get_wire = Vec::new();
+            let mut head_wire = Vec::new();
+            lan.answer(&get_req).send(&mut get_wire).unwrap();
+            lan.answer(&head_req).send(&mut head_wire).unwrap();
+            let (get_head, get_body) = split_http(&get_wire);
+            let (head_head, head_body) = split_http(&head_wire);
+            assert!(!get_body.is_empty(), "GET {path} should have a body");
+            assert!(
+                head_head.contains(&format!("content-length: {}\r\n", get_body.len())),
+                "{head_head}"
+            );
+            assert_eq!(head_head, get_head, "headers should match for {path}");
+            assert!(
+                head_body.is_empty(),
+                "HEAD {path} must send zero body bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn pair_leaves_devices_unchanged_when_save_fails_and_commits_on_success() {
+        let existing = Device {
+            id: "existing".into(),
+            name: "Tablet".into(),
+            hash: hex(&sha256(b"existing-token")),
+            created_at: 10,
+            last_seen: 10,
+        };
+        let lan = test_lan(State {
+            code: Some(Code {
+                code: "123456".into(),
+                until: Instant::now() + CODE_LIFE,
+                tries: 0,
+            }),
+            devices: vec![existing],
+            ..State::default()
+        });
+        let req = Request {
+            method: "POST".into(),
+            path: "/api/pair".into(),
+            query: String::new(),
+            headers: vec![("x-bate".into(), "1".into())],
+            body: json!({"code": "123456", "name": "Phone"})
+                .to_string()
+                .into_bytes(),
+        };
+
+        let failed = lan.pair_with(&req, |candidate| {
+            assert_eq!(candidate.len(), 2);
+            assert_eq!(candidate[1].name, "Phone");
+            Err("disk full".into())
+        });
+        assert_eq!(failed.status, 500);
+        assert!(
+            !failed.headers.iter().any(|(k, _)| *k == "set-cookie"),
+            "failed pair must not issue a cookie"
+        );
+        {
+            let state = lock(&lan.0);
+            assert_eq!(state.devices.len(), 1);
+            assert_eq!(state.devices[0].id, "existing");
+        }
+
+        lock(&lan.0).code = Some(Code {
+            code: "654321".into(),
+            until: Instant::now() + CODE_LIFE,
+            tries: 0,
+        });
+        let ok_req = Request {
+            method: "POST".into(),
+            path: "/api/pair".into(),
+            query: String::new(),
+            headers: vec![("x-bate".into(), "1".into())],
+            body: json!({"code": "654321", "name": "Phone"})
+                .to_string()
+                .into_bytes(),
+        };
+        let paired = lan.pair_with(&ok_req, |candidate| {
+            assert_eq!(candidate.len(), 2);
+            assert_eq!(candidate[1].name, "Phone");
+            Ok(())
+        });
+        assert_eq!(paired.status, 200);
+        let set_cookie = paired
+            .headers
+            .iter()
+            .find_map(|(k, v)| (*k == "set-cookie").then_some(v.as_str()))
+            .expect("set-cookie header");
+        let cookie_pair = set_cookie.split(';').next().unwrap();
+        let devices = lock(&lan.0).devices.clone();
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[1].name, "Phone");
+
+        let authed_req = Request {
+            method: "GET".into(),
+            path: "/api/push/key".into(),
+            query: String::new(),
+            headers: vec![("cookie".into(), cookie_pair.to_owned())],
+            body: Vec::new(),
+        };
+        assert_eq!(
+            lan.device(&authed_req).as_deref(),
+            Some(devices[1].id.as_str())
+        );
     }
 }
