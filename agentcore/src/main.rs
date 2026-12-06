@@ -3,6 +3,7 @@
 
 mod acp;
 mod cli;
+mod loop_guard;
 mod mcp;
 mod memory;
 mod model;
