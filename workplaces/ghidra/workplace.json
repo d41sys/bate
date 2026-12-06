@@ -1,6 +1,6 @@
 {
   "name": "ghidra",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Reverse engineering with Ghidra: add a binary to the project and the person and the bots work on one analysis, with a tree of functions, the decompiled code, strings and imports.",
   "program": { "command": "python3", "args": ["server.py"] },
   "needs": { "folders": [], "hosts": [], "commands": ["python3", "make", "g++"] },

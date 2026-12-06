@@ -3,18 +3,18 @@
     {
       "name": "counter",
       "description": "A counter that every bot of a project shares: the tool `tick` adds one and says the total; it offers a table, a tree and a code view of its ticks.",
-      "version": "1.0.0",
-      "url": "https://github.com/d41sys/bate/releases/download/wp-counter-v1.0.0/counter-1.0.0.tar.gz",
+      "version": "1.0.1",
+      "url": "https://github.com/d41sys/bate/releases/download/wp-counter-v1.0.1/counter-1.0.1.tar.gz",
       "size": 20503,
-      "sha256": "556f6e1ccef7b712ffbcab30696d7cbc2b42468f73cc6a389d62a65b99d0e14e"
+      "sha256": "84366ca17e6c51d380ad5769011c80371b86c0b8d24ad0181d884b3f39e6c707"
     },
     {
       "name": "ghidra",
       "description": "Reverse engineering with Ghidra: add a binary to the project and the person and the bots work on one analysis, with a tree of functions, the decompiled code, strings and imports.",
-      "version": "1.0.0",
-      "url": "https://github.com/d41sys/bate/releases/download/wp-ghidra-v1.0.0/ghidra-1.0.0.tar.gz",
+      "version": "1.0.1",
+      "url": "https://github.com/d41sys/bate/releases/download/wp-ghidra-v1.0.1/ghidra-1.0.1.tar.gz",
       "size": 61463,
-      "sha256": "64ef30c71db48fec26f65f67676b24ef9c4f0bc79fc6e28036e7bf6022a579df"
+      "sha256": "5976ffc1c2dc8ff2f5d6a0e9e318f2b27ddc278c55d86a9bc7d9bc56f3bf0639"
     }
   ]
 }
