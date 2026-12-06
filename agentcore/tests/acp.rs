@@ -655,7 +655,7 @@ while IFS= read -r line; do
         *'write over'*)
           say '{"jsonrpc":"2.0","id":913,"method":"fs/write_text_file","params":{"sessionId":"s1","path":"existing.txt","content":"updated text"}}' ;;
         *'run term'*)
-          say '{"jsonrpc":"2.0","id":920,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","printf out:%s:%s \"$CUSTOM_VAR\" \"$BATE_MODEL_API_KEY\"; printf err-stream >&2"],"env":[{"name":"CUSTOM_VAR","value":"ok"},{"name":"BATE_MODEL_API_KEY","value":"leaked"}]}}' ;;
+          say '{"jsonrpc":"2.0","id":920,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","printf out:%s:%s \"$CUSTOM_VAR\" \"$BATE_MODEL_API_KEY\"; printf err-stream >&2"],"cwd":".","env":[{"name":"CUSTOM_VAR","value":"ok"},{"name":"BATE_MODEL_API_KEY","value":"leaked"}]}}' ;;
         *'deny term'*)
           say '{"jsonrpc":"2.0","id":925,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","printf ran > touched.txt"]}}' ;;
         *'kill term'*)
@@ -951,14 +951,34 @@ fn client_terminal_lifecycle_is_permission_gated_and_strips_api_key() {
 
     // Approved terminal/create -> wait_for_exit -> output -> release.
     bridge.turn("run term");
-    assert!(matches!(
-        bridge.next(),
-        Event::Question {
-            question,
-            kind: Some(Kind::Run),
-            ..
-        } if question == "q2"
-    ));
+    let q2 = bridge.next();
+    let Event::Question {
+        question,
+        title,
+        kind: Some(Kind::Run),
+        target: Some(target),
+        ..
+    } = q2
+    else {
+        panic!("expected Run Question q2, got {q2:?}");
+    };
+    assert_eq!(question, "q2");
+    assert!(
+        target.starts_with("cd . && CUSTOM_VAR=ok /bin/sh "),
+        "{target:?}"
+    );
+    assert!(
+        title.starts_with("Run: cd . && CUSTOM_VAR=ok /bin/sh "),
+        "{title:?}"
+    );
+    assert!(
+        !target.contains("BATE_MODEL_API_KEY") && !target.contains("leaked"),
+        "{target:?}"
+    );
+    assert!(
+        !title.contains("BATE_MODEL_API_KEY") && !title.contains("leaked"),
+        "{title:?}"
+    );
     assert_eq!(
         bridge.request(Op::Answer {
             question: "q2".into(),

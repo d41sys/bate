@@ -987,6 +987,9 @@ impl Bridge {
                 if !self.turn {
                     return self.send_error(&id, -32000, "No active turn");
                 }
+                if self.aborted {
+                    return self.send_error(&id, -32000, "Request cancelled");
+                }
                 let Some(path) = params["path"].as_str().filter(|p| !p.is_empty()) else {
                     return self.send_error(&id, -32602, "`path` must be a non-empty string");
                 };
@@ -1012,6 +1015,9 @@ impl Bridge {
                 if !self.turn {
                     return self.send_error(&id, -32000, "No active turn");
                 }
+                if self.aborted {
+                    return self.send_error(&id, -32000, "Request cancelled");
+                }
                 let Some(path) = params["path"].as_str().filter(|p| !p.is_empty()) else {
                     return self.send_error(&id, -32602, "`path` must be a non-empty string");
                 };
@@ -1032,6 +1038,9 @@ impl Bridge {
             "terminal/create" => {
                 if !self.turn {
                     return self.send_error(&id, -32000, "No active turn");
+                }
+                if self.aborted {
+                    return self.send_error(&id, -32000, "Request cancelled");
                 }
                 if self.terminals.len() >= MAX_TERMINALS {
                     return self.send_error(
@@ -1089,11 +1098,20 @@ impl Bridge {
                     Err(e) => return self.send_error(&id, -32602, &e),
                 };
                 let command = command.to_owned();
-                let cmd_display = if args.is_empty() {
-                    command.clone()
-                } else {
-                    format!("{command} {}", args.join(" "))
-                };
+                let env: Vec<(String, String)> = env
+                    .into_iter()
+                    .filter(|(k, _)| k != crate::model::KEY)
+                    .collect();
+                let mut parts = Vec::new();
+                if let Some(dir) = cwd.as_deref().filter(|d| !d.is_empty()) {
+                    parts.push(format!("cd {dir} &&"));
+                }
+                for (k, v) in &env {
+                    parts.push(format!("{k}={v}"));
+                }
+                parts.push(command.clone());
+                parts.extend(args.iter().cloned());
+                let cmd_display = parts.join(" ");
                 let title = format!("Run: {cmd_display}");
                 self.ask_client_permission(
                     id,
@@ -1112,6 +1130,9 @@ impl Bridge {
             "terminal/output" => {
                 if !self.turn {
                     return self.send_error(&id, -32000, "No active turn");
+                }
+                if self.aborted {
+                    return self.send_error(&id, -32000, "Request cancelled");
                 }
                 let Some(terminal_id) = params["terminalId"].as_str().filter(|t| !t.is_empty())
                 else {
@@ -1137,6 +1158,9 @@ impl Bridge {
             "terminal/wait_for_exit" => {
                 if !self.turn {
                     return self.send_error(&id, -32000, "No active turn");
+                }
+                if self.aborted {
+                    return self.send_error(&id, -32000, "Request cancelled");
                 }
                 let Some(terminal_id) = params["terminalId"].as_str().filter(|t| !t.is_empty())
                 else {
