@@ -630,7 +630,9 @@ fn is_same_origin_ws(r: &Request) -> bool {
     {
         return false;
     }
-    let norm = |h: &str| h.strip_suffix(":443").unwrap_or(h);
+    fn norm(h: &str) -> &str {
+        h.strip_suffix(":443").unwrap_or(h)
+    }
     norm(authority).eq_ignore_ascii_case(norm(host))
 }
 
