@@ -12,13 +12,15 @@ It ends when its standard input closes (Bate went).
 import collections, glob, json, os, platform, queue, shutil, socketserver, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler
 
-sock = os.environ["BATE_MCP_SOCKET"]
+sock = os.environ.get("BATE_MCP_SOCKET", "")
 DATA = os.path.dirname(sock)  # where it may write, with the project's folder
-WORK = os.environ["BATE_WORK_DIR"]
+WORK = os.environ.get("BATE_WORK_DIR", "")
 FOLDER = os.getcwd()  # the workplace's own folder: Ghidra and the Java it needs are in it
 PROJECT = os.path.join(DATA, "ghidra")
 INBOX = os.path.join(WORK, "binaries")
 LISTED = 200  # most lines a tool lists at once
+MAX_BODY = 16 * 1024 * 1024
+MAX_STREAM_QUEUE = 256
 
 lock = threading.RLock()  # the state below
 binaries = {}  # name -> {"state": "analysing" | "ready" | "failed", "error": str}
@@ -33,6 +35,40 @@ class Failed(Exception):
     """Something the caller is told, in words."""
 
 
+class MethodNotFound(Exception):
+    pass
+
+
+def parse_int(value, name):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+    return value
+
+
+def require_str(args, key):
+    val = args[key]
+    if not isinstance(val, str):
+        raise ValueError(f"{key} must be a string")
+    return val
+
+
+def optional_str(args, key):
+    if key not in args or args[key] is None:
+        return None
+    val = args[key]
+    if not isinstance(val, str):
+        raise ValueError(f"{key} must be a string")
+    return val
+
+
+def java_tool_options(data_dir, tmp_dir=None):
+    tmpdir = tmp_dir if tmp_dir else data_dir
+    for label, value in (("DATA", data_dir), ("TMPDIR", tmpdir)):
+        if any(ch in value for ch in ('"', "\r", "\n", "\x00")):
+            raise Failed(f"invalid character in {label} path for JAVA_TOOL_OPTIONS")
+    return f'-Duser.home="{data_dir}" -Djava.io.tmpdir="{tmpdir}"'
+
+
 def natives(launcher):
     """Ghidra's release has no decompiler for macOS: builds it once from the source in the
     release, into an add-on in the data folder, where Ghidra looks for add-ons."""
@@ -45,23 +81,37 @@ def natives(launcher):
         return
     add_on = f"{DATA}/Library/ghidra/{os.path.basename(root)}/Extensions/BateNatives"
     out = f"{add_on}/os/{os_dir}/decompile"
-    if os.path.exists(out):
+    manifest = f"{add_on}/Module.manifest"
+    props = f"{add_on}/extension.properties"
+    if os.path.isfile(out) and os.path.isfile(manifest) and os.path.isfile(props):
         return
     build = f"{DATA}/natives-build"
     shutil.rmtree(build, ignore_errors=True)
-    shutil.copytree(f"{root}/Ghidra/Features/Decompiler/src/decompile/cpp", build)
-    made = subprocess.run(["make", f"-j{os.cpu_count() or 2}", "ghidra_opt", f"ARCH_TYPE=-arch {arch}"],
-                          cwd=build, stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    if made.returncode:
-        raise Failed("cannot build Ghidra's decompiler (it needs `make` and a C++ compiler, from "
-                     "Xcode's command line tools: `xcode-select --install`): " + made.stderr[-500:])
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    shutil.copy(f"{build}/ghidra_opt", out)
-    with open(f"{add_on}/Module.manifest", "w"):
-        pass
-    with open(f"{add_on}/extension.properties", "w") as f:
-        f.write("name=BateNatives\nversion=1\n")
-    shutil.rmtree(build, ignore_errors=True)
+    try:
+        shutil.copytree(f"{root}/Ghidra/Features/Decompiler/src/decompile/cpp", build)
+        made = subprocess.run(["make", f"-j{os.cpu_count() or 2}", "ghidra_opt", f"ARCH_TYPE=-arch {arch}"],
+                              cwd=build, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if made.returncode:
+            raise Failed("cannot build Ghidra's decompiler (it needs `make` and a C++ compiler, from "
+                         "Xcode's command line tools: `xcode-select --install`): " + made.stderr[-500:])
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(manifest, "w"):
+            pass
+        with open(props, "w") as f:
+            f.write("name=BateNatives\nversion=1\n")
+        staged = f"{out}.tmp.{os.getpid()}"
+        try:
+            shutil.copy2(f"{build}/ghidra_opt", staged)
+            os.chmod(staged, 0o755)
+            os.replace(staged, out)
+        except Exception:
+            try:
+                os.unlink(staged)
+            except OSError:
+                pass
+            raise
+    finally:
+        shutil.rmtree(build, ignore_errors=True)
 
 
 class Ghidra:
@@ -74,6 +124,25 @@ class Ghidra:
         self.tail = collections.deque(maxlen=30)  # its last lines, to say why it stopped
         self.n = 0
 
+    def _kill_proc(self):
+        proc = self.proc
+        self.proc = None
+        if proc is not None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except (OSError, ValueError):
+                        pass
+
     def start(self):
         found = lambda pattern: (glob.glob(f"{FOLDER}/{pattern}") or [None])[0]
         launcher, jdk = found("ghidra/*/support/analyzeHeadless"), found("jdk/*/Contents/Home")
@@ -82,7 +151,8 @@ class Ghidra:
         natives(launcher)
         # Java takes its home and temporary folder from the system, not from HOME and TMPDIR: Ghidra
         # keeps its settings and caches there, and the sandbox lets it write only the data folder.
-        env = dict(os.environ, JAVA_HOME=jdk, JAVA_TOOL_OPTIONS=f"-Duser.home={DATA} -Djava.io.tmpdir={os.environ.get('TMPDIR', DATA)}",
+        tool_opts = java_tool_options(DATA, os.environ.get("TMPDIR"))
+        env = dict(os.environ, JAVA_HOME=jdk, JAVA_TOOL_OPTIONS=tool_opts,
                    PATH=f"{jdk}/bin:{os.environ.get('PATH', '')}")
         os.makedirs(PROJECT, exist_ok=True)
         # With no binary to import, the script runs by itself and answers until stdin closes.
@@ -92,31 +162,53 @@ class Ghidra:
         answers = self.answers = queue.Queue()
 
         def read(out):
-            for line in out:
-                if line.startswith("BATE> "):
-                    answers.put(json.loads(line[6:]))
-                else:
-                    self.tail.append(line.rstrip())
-            answers.put(None)
+            try:
+                for line in out:
+                    if line.startswith("BATE> "):
+                        payload = line[6:]
+                        try:
+                            parsed = json.loads(payload)
+                        except json.JSONDecodeError as e:
+                            self.tail.append(f"bad JSON from Ghidra: {e}: {payload.rstrip()[:200]}")
+                            answers.put({"_protocol_error": f"invalid JSON from Ghidra: {e}"})
+                            return
+                        if not isinstance(parsed, dict):
+                            self.tail.append(f"non-object JSON from Ghidra: {payload.rstrip()[:200]}")
+                            answers.put({"_protocol_error": "non-object JSON from Ghidra"})
+                            return
+                        answers.put(parsed)
+                    else:
+                        self.tail.append(line.rstrip())
+            except Exception as e:
+                self.tail.append(f"reader error: {e}")
+            finally:
+                answers.put(None)
 
         threading.Thread(target=read, args=(self.proc.stdout,), daemon=True).start()
         if self.wait(600) != {"ready": True}:
+            self._kill_proc()
             raise Failed("Ghidra did not start")
 
     def wait(self, seconds):
         try:
             answer = self.answers.get(timeout=seconds)
         except queue.Empty:
-            self.proc.kill()
+            self._kill_proc()
             raise Failed(f"Ghidra did not answer in {seconds} seconds")
         if answer is None:
-            self.proc = None
+            self._kill_proc()
             raise Failed("Ghidra stopped: " + " | ".join(list(self.tail)[-6:]))
+        if "_protocol_error" in answer:
+            self._kill_proc()
+            raise Failed(answer["_protocol_error"])
         return answer
 
     def ask(self, op, timeout=600, **args):
-        if op != "import" and any(b["state"] == "analysing" for b in binaries.values()):
-            raise Failed("Ghidra is busy analysing a binary: ask again when its state is ready")
+        if op != "import":
+            with lock:
+                analysing = any(b["state"] == "analysing" for b in list(binaries.values()))
+            if analysing:
+                raise Failed("Ghidra is busy analysing a binary: ask again when its state is ready")
         with self.lock:
             if self.proc is None or self.proc.poll() is not None:
                 self.start()
@@ -124,26 +216,60 @@ class Ghidra:
             try:
                 self.proc.stdin.write(json.dumps({"id": self.n, "op": op, **args}) + "\n")
                 self.proc.stdin.flush()
-            except OSError:
-                self.wait(5)
-            answer = self.wait(timeout)
+            except OSError as e:
+                self._kill_proc()
+                tail = " | ".join(list(self.tail)[-6:])
+                raise Failed(f"Ghidra pipe failed: {e}" + (f" ({tail})" if tail else ""))
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._kill_proc()
+                    raise Failed(f"Ghidra did not answer in {timeout} seconds")
+                answer = self.wait(remaining)
+                ans_id = answer.get("id")
+                if ans_id == self.n:
+                    break
+                if isinstance(ans_id, int) and not isinstance(ans_id, bool) and ans_id < self.n:
+                    continue
+                self._kill_proc()
+                raise Failed(f"Ghidra protocol desync: expected id {self.n}, got {ans_id!r}")
             if "error" in answer:
                 raise Failed(str(answer["error"]))
+            if "result" not in answer:
+                self._kill_proc()
+                raise Failed("Ghidra returned a response without result or error")
             return answer["result"]
 
 
 ghidra = Ghidra()
 
 
+def publish(payload):
+    """Enqueues `payload` to every SSE stream without blocking. Call with `lock`."""
+    for q in streams:
+        try:
+            q.put_nowait(payload)
+        except queue.Full:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                q.put_nowait(payload)
+            except queue.Full:
+                pass
+
+
 def changed(edited=False):
     """Tells every stream about the surfaces that someone asked to hear about. `edited`: the
     analysis changed (a rename, a comment), so what was read from it is stale."""
-    if edited:
-        cache.clear()
-    for uri in subscribed:
-        event = {"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": uri}}
-        for q in streams:
-            q.put(f"data: {json.dumps(event)}\n\n".encode())
+    with lock:
+        if edited:
+            cache.clear()
+        for uri in subscribed:
+            event = {"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": uri}}
+            publish(f"data: {json.dumps(event)}\n\n".encode())
 
 
 def load():
@@ -169,7 +295,7 @@ def read_of(op, name, **args):
 
 def binary_of(args):
     load()
-    name = args.get("binary") or shown["binary"]
+    name = optional_str(args, "binary") or shown["binary"]
     if name is None:
         raise Failed(f"there is no binary yet: add one with add_binary, or copy it into {INBOX}")
     b = binaries.get(name)
@@ -185,20 +311,31 @@ def binary_of(args):
 jobs = queue.Queue()
 
 
+def analyse_one(path, name):
+    imported_name = name
+    try:
+        res = ghidra.ask("import", timeout=6 * 3600, path=path)
+        if isinstance(res, dict) and isinstance(res.get("program"), str) and res["program"]:
+            imported_name = res["program"]
+        state = {"state": "ready", "error": ""}
+    except Failed as e:
+        state = {"state": "failed", "error": str(e)[:500]}
+    with lock:
+        if imported_name != name:
+            binaries.pop(name, None)
+            if shown["binary"] == name:
+                shown["binary"] = imported_name
+        binaries[imported_name] = state
+        if shown["binary"] is None and state["state"] == "ready":
+            shown["binary"] = imported_name
+        changed(True)
+
+
 def analyse():
     """Imports and analyses the binaries one after the other, as they were added."""
     while True:
         path, name = jobs.get()
-        try:
-            ghidra.ask("import", timeout=6 * 3600, path=path)
-            state = {"state": "ready", "error": ""}
-        except Failed as e:
-            state = {"state": "failed", "error": str(e)[:500]}
-        with lock:
-            binaries[name] = state
-            if shown["binary"] is None and state["state"] == "ready":
-                shown["binary"] = name
-            changed()
+        analyse_one(path, name)
 
 
 def add(path):
@@ -216,20 +353,36 @@ def add(path):
     return name
 
 
+def watch_step(last, tried):
+    now = {}
+    with os.scandir(INBOX) as entries:
+        for e in entries:
+            if e.is_file(follow_symlinks=False):
+                st = e.stat(follow_symlinks=False)
+                now[e.name] = (st.st_size, st.st_mtime)
+    for name, key in now.items():
+        if last.get(name) == key and (name, key) not in tried:
+            tried.add((name, key))
+            path = os.path.join(INBOX, name)
+            try:
+                if os.path.islink(path):
+                    continue
+                with lock:
+                    load()
+                    if name not in binaries:
+                        add(path)
+            except (OSError, Failed) as e:
+                print(f"watching {INBOX}/{name}: {e}", file=sys.stderr, flush=True)
+    return now
+
+
 def watch():
     """Adds what lands in `binaries/` in the project's folder, once its size has settled."""
     last, tried = {}, set()
     while True:
         time.sleep(1)
         try:
-            now = {e.name: (e.stat().st_size, e.stat().st_mtime) for e in os.scandir(INBOX) if e.is_file()}
-            for name, key in now.items():
-                if last.get(name) == key and (name, key) not in tried:
-                    tried.add((name, key))
-                    load()
-                    if name not in binaries:
-                        add(os.path.join(INBOX, name))
-            last = now
+            last = watch_step(last, tried)
         except (OSError, Failed) as e:
             if not isinstance(e, FileNotFoundError):
                 print(f"watching {INBOX}: {e}", file=sys.stderr, flush=True)
@@ -245,10 +398,12 @@ SURFACES = [
     (STRINGS, "Strings", "The strings of the binary shown.", TABLE),
     (IMPORTS, "Imports", "What the binary shown takes from libraries.", TABLE),
 ]
+KNOWN_URIS = {u for u, _, _, _ in SURFACES}
 
 
 def table(columns, rows, part, **more):
-    offset, limit = max(0, int(part.get("offset", 0))), max(1, int(part.get("limit", 100)))
+    offset = max(0, parse_int(part.get("offset", 0), "offset"))
+    limit = max(1, parse_int(part.get("limit", 100), "limit"))
     return {"columns": columns, "rows": [{"id": i, "cells": c} for i, c in rows[offset:offset + limit]],
             "offset": offset, "total": len(rows), **more}
 
@@ -353,9 +508,9 @@ def said(text):
 
 def listed(rows, args, what):
     """`rows` filtered by the text, from `skip`, as the lines of a tool's answer."""
-    wanted = (args.get("filter") or "").lower()
+    wanted = (optional_str(args, "filter") or "").lower()
     rows = [r for r in rows if wanted in r.lower()]
-    skip = max(0, int(args.get("skip", 0)))
+    skip = max(0, parse_int(args.get("skip", 0), "skip"))
     out = rows[skip:skip + LISTED]
     more = len(rows) - skip - len(out)
     tail = f"\n... {more} more {what}: ask again with skip={skip + LISTED}" if more > 0 else ""
@@ -364,18 +519,22 @@ def listed(rows, args, what):
 
 def call(name, args):
     if name == "add_binary":
-        return said(f"{add(args['path'])} is being analysed; list_binaries says when it is ready")
+        return said(f"{add(require_str(args, 'path'))} is being analysed; list_binaries says when it is ready")
     if name == "list_binaries":
         load()
         return said("\n".join(f"{n}  {b['state']}{': ' + b['error'] if b['error'] else ''}{'  (shown)' if n == shown['binary'] else ''}"
                               for n, b in sorted(binaries.items())) or "no binaries yet")
     if name == "show_binary":
         load()
-        if args.get("target") not in binaries:
-            raise Failed(f"there is no binary {args.get('target')}")
-        shown["binary"], shown["function"] = args["target"], None
+        target = optional_str(args, "target")
+        if target not in binaries:
+            raise Failed(f"there is no binary {target}")
+        shown["binary"], shown["function"] = target, None
         changed()
-        return said(f"showing {args['target']}")
+        return said(f"showing {target}")
+    if name not in ("list_functions", "list_strings", "list_imports", "decompile",
+                    "find_references", "rename_function", "comment", "comment_shown", "show_function"):
+        raise KeyError(name)
     name_of = viewed() if name in ("show_function", "comment_shown") else binary_of(args)
     if name == "list_functions":
         return listed([f"{f['address']}  {f['name']}  {f['size']}" for f in read_of("functions", name_of)], args, "functions")
@@ -384,28 +543,30 @@ def call(name, args):
     if name == "list_imports":
         return listed([f"{i['library']}  {i['name']}  {i['address']}" for i in read_of("imports", name_of)], args, "imports")
     if name == "decompile":
-        d = read_of("decompile", name_of, function=args["function"])
+        d = read_of("decompile", name_of, function=require_str(args, "function"))
         comments = "".join(f"\n// {c['kind']} comment at {c['address']}: {c['text']}" for c in d["comments"])
         return said(f"// {d['name']} at {d['address']}: {d['signature']}\n{d['code']}{comments}")
     if name == "find_references":
-        refs = read_of("refs", name_of, target=args["target"])
+        refs = read_of("refs", name_of, target=require_str(args, "target"))
         return said("\n".join(f"{r['from']}  in {r['function'] or '(no function)'}  {r['type']}" for r in refs) or "no references")
     if name == "rename_function":
-        done = ghidra.ask("rename", program=name_of, function=args["function"], name=args["name"])
+        done = ghidra.ask("rename", program=name_of, function=require_str(args, "function"), name=require_str(args, "name"))
         changed(True)
         return said(f"{done['was']} at {done['address']} is now {done['name']}")
     if name == "comment":
-        done = ghidra.ask("comment", program=name_of, function=args["function"], address=args.get("address"), text=args["text"])
+        done = ghidra.ask("comment", program=name_of, function=require_str(args, "function"),
+                          address=optional_str(args, "address"), text=require_str(args, "text"))
         changed(True)
         return said(f"commented on {done['function']} at {done['address']}")
     if name == "comment_shown":
         if name_of is None or shown["function"] is None:
             raise Failed("no function is shown: choose one in the tree of functions")
-        done = ghidra.ask("comment", program=name_of, function=shown["function"], address=None, text=args.get("text") or "")
+        done = ghidra.ask("comment", program=name_of, function=shown["function"], address=None,
+                          text=optional_str(args, "text") or "")
         changed(True)
         return said(f"commented on {done['function']} at {done['address']}")
     if name == "show_function":
-        target = str(args.get("target"))
+        target = require_str(args, "target")
         if name_of is None or not any(f["address"] == target for f in read_of("functions", name_of)):
             raise Failed(f"there is no function at {target}")
         shown["function"] = target
@@ -414,9 +575,18 @@ def call(name, args):
     raise KeyError(name)
 
 
+def require_uri(params):
+    uri = params["uri"]
+    if not isinstance(uri, str) or uri not in KNOWN_URIS:
+        raise ValueError(f"unknown resource uri: {uri!r}")
+    return uri
+
+
 def answer(body):
     method = body.get("method")
-    params = body.get("params") or {}
+    params = body["params"] if "params" in body else {}
+    if not isinstance(params, dict):
+        raise ValueError("params must be an object")
     if method == "initialize":
         return {"protocolVersion": "2025-03-26",
                 "capabilities": {"tools": {}, "resources": {"subscribe": True}},
@@ -424,22 +594,39 @@ def answer(body):
     if method == "tools/list":
         return {"tools": TOOLS}
     if method == "tools/call":
+        args = params["arguments"] if "arguments" in params else {}
+        if not isinstance(args, dict):
+            raise ValueError("arguments must be an object")
         try:
             with lock:
-                return call(params.get("name"), params.get("arguments") or {})
+                return call(params.get("name"), args)
         except Failed as e:
             return {"isError": True, "content": [{"type": "text", "text": str(e)}]}
     if method == "resources/list":
         return {"resources": [{"uri": u, "name": n, "description": d, "mimeType": m} for u, n, d, m in SURFACES]}
     if method == "resources/read":
-        part = (params.get("_meta") or {}).get("bate/part") or {}
-        mime, doc = read(params["uri"], part)
-        return {"contents": [{"uri": params["uri"], "mimeType": mime, "text": json.dumps(doc)}]}
+        uri = params["uri"]
+        if not isinstance(uri, str):
+            raise ValueError("uri must be a string")
+        meta = params["_meta"] if "_meta" in params else {}
+        if not isinstance(meta, dict):
+            raise ValueError("_meta must be an object")
+        part = meta["bate/part"] if "bate/part" in meta else {}
+        if not isinstance(part, dict):
+            raise ValueError("bate/part must be an object")
+        mime, doc = read(uri, part)
+        return {"contents": [{"uri": uri, "mimeType": mime, "text": json.dumps(doc)}]}
     if method == "resources/subscribe":
+        uri = require_uri(params)
         with lock:
-            subscribed.add(params["uri"])
+            subscribed.add(uri)
         return {}
-    return {}
+    if method == "resources/unsubscribe":
+        uri = require_uri(params)
+        with lock:
+            subscribed.discard(uri)
+        return {}
+    raise MethodNotFound(method)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -451,9 +638,26 @@ class Handler(BaseHTTPRequestHandler):
     def address_string(self):
         return "unix"
 
+    def _send_empty(self, status, close=False):
+        if close:
+            self.close_connection = True
+        self.send_response(status)
+        self.send_header("content-length", "0")
+        if close:
+            self.send_header("connection", "close")
+        self.end_headers()
+
+    def _send_json(self, payload, status=200):
+        out = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
     def do_GET(self):
         # The stream of notifications (MCP's GET): one event per line group, until the client goes.
-        q = queue.Queue()
+        q = queue.Queue(maxsize=MAX_STREAM_QUEUE)
         with lock:
             streams.append(q)
         self.close_connection = True
@@ -469,32 +673,68 @@ class Handler(BaseHTTPRequestHandler):
             pass
         finally:
             with lock:
-                streams.remove(q)
+                if q in streams:
+                    streams.remove(q)
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        len_headers = self.headers.get_all("content-length")
+        if not len_headers:
+            self._send_empty(411, close=True)
+            return
+        if len(len_headers) != 1:
+            self._send_empty(400, close=True)
+            return
+        raw_len = len_headers[0].strip()
+        if not (raw_len.isascii() and raw_len.isdigit()):
+            self._send_empty(400, close=True)
+            return
+        length = int(raw_len)
+        if length > MAX_BODY:
+            self._send_empty(413, close=True)
+            return
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            self._send_empty(400, close=True)
+            return
+        try:
+            body = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            self._send_json({"jsonrpc": "2.0", "id": None,
+                             "error": {"code": -32700, "message": f"Parse error: {e}"}})
+            return
+        if not isinstance(body, dict):
+            self._send_json({"jsonrpc": "2.0", "id": None,
+                             "error": {"code": -32600, "message": "Invalid Request: body must be a JSON object"}})
+            return
+        if not isinstance(body.get("method"), str):
+            req_id = body.get("id")
+            if isinstance(req_id, bool) or not isinstance(req_id, (str, int, float, type(None))):
+                req_id = None
+            self._send_json({"jsonrpc": "2.0", "id": req_id,
+                             "error": {"code": -32600, "message": "Invalid Request: method must be a string"}})
+            return
         if "id" not in body:  # a notification has no answer
-            self.send_response(202)
-            self.send_header("content-length", "0")
-            self.end_headers()
+            self._send_empty(202)
             return
         try:
             result = {"result": answer(body)}
-        except (KeyError, ValueError) as e:
+        except MethodNotFound as e:
+            result = {"error": {"code": -32601, "message": f"Method not found: {e}"}}
+        except (KeyError, ValueError, TypeError) as e:
             result = {"error": {"code": -32602, "message": f"{type(e).__name__}: {e}"}}
-        out = json.dumps({"jsonrpc": "2.0", "id": body["id"], **result}).encode()
-        self.send_response(200)
-        self.send_header("content-type", "application/json")
-        self.send_header("content-length", str(len(out)))
-        self.end_headers()
-        self.wfile.write(out)
+        self._send_json({"jsonrpc": "2.0", "id": body["id"], **result})
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
 
-threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
-threading.Thread(target=analyse, daemon=True).start()
-threading.Thread(target=watch, daemon=True).start()
-Server(sock, Handler).serve_forever()
+if __name__ == "__main__":
+    if not sock:
+        raise KeyError("BATE_MCP_SOCKET")
+    if not WORK:
+        raise KeyError("BATE_WORK_DIR")
+    threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
+    threading.Thread(target=analyse, daemon=True).start()
+    threading.Thread(target=watch, daemon=True).start()
+    Server(sock, Handler).serve_forever()

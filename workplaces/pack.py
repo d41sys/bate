@@ -31,7 +31,11 @@ def pack(folder: str) -> bytes:
                 info.mtime = info.uid = info.gid = 0
                 info.uname = info.gname = ""
                 info.mode = 0o755 if info.isdir() or info.mode & 0o111 else 0o644
-                t.addfile(info, open(path, "rb") if info.isfile() else None)
+                if info.isfile():
+                    with open(path, "rb") as f:
+                        t.addfile(info, f)
+                else:
+                    t.addfile(info, None)
     data = tar.getvalue()
     # gzip header without a name or time; deflate blocks of the kind "stored", at most 64 KiB.
     out = bytearray(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff")
