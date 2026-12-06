@@ -6,14 +6,17 @@
 use crate::memory::{folder, made};
 use crate::sys::Dir;
 use crate::sys::log;
-use crate::{paths, sys};
+use crate::{download, paths, sys, workplaces};
 use proto::skills::{self, DIR, FILE, Skill};
+use ring::digest::{Context, SHA256};
 use serde::Serialize;
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// Limits of one folder copied in: a mistaken choice (a home folder) must not be copied.
 pub struct Limits {
@@ -32,6 +35,8 @@ const SKILL: Limits = Limits {
 };
 /// Most bytes read of a `SKILL.md`.
 const MAX_FILE: u64 = 64 * 1024;
+/// Most bytes allowed for a compressed skill `.tar.gz` archive (20 MiB payload + framing overhead).
+const MAX_ARCHIVE_BYTES: u64 = SKILL.bytes + 4 * 1024 * 1024;
 /// Most local skills returned by `discover`.
 const MAX_DISCOVERED: usize = 200;
 
@@ -119,6 +124,17 @@ fn parse(file: fs::File) -> Result<Skill, String> {
     file.take(MAX_FILE)
         .read_to_string(&mut text)
         .map_err(|e| format!("cannot read {FILE}: {e}"))?;
+    skills::parse(&text)
+}
+
+fn parse_strict(file: fs::File) -> Result<Skill, String> {
+    let mut text = String::new();
+    file.take(MAX_FILE + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("cannot read {FILE}: {e}"))?;
+    if text.len() > MAX_FILE as usize {
+        return Err(format!("{FILE} must be at most {MAX_FILE} bytes"));
+    }
     skills::parse(&text)
 }
 
@@ -254,6 +270,319 @@ pub fn install_markdown(bot: &str, markdown: &str) -> Result<Skill, String> {
     Ok(skill)
 }
 
+/// Private `0700` staging directory that cleans itself up on drop.
+struct StageDir(PathBuf);
+
+impl StageDir {
+    fn new(bot_dir: Option<&Path>) -> io::Result<Self> {
+        let path = match bot_dir {
+            Some(dir) if !dir.starts_with(paths::home()) => {
+                let parent = dir
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(dir);
+                parent.join(format!(".bate-skill-stage-{}", sys::random_hex(8)))
+            }
+            _ => staging()?,
+        };
+        sys::create_private_dir(&path)?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for StageDir {
+    fn drop(&mut self) {
+        if fs::symlink_metadata(&self.0).is_ok() && fs::remove_dir_all(&self.0).is_err() {
+            let _ = Command::new("/bin/chmod")
+                .args(["-R", "u+rwx"])
+                .arg(&self.0)
+                .status();
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn verify_archive(
+    archive_path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    if !workplaces::is_sha256(expected_sha256) {
+        return Err("expected sha256 must be 64 lowercase hex digits".into());
+    }
+    if expected_size == 0 || expected_size > MAX_ARCHIVE_BYTES {
+        return Err(format!(
+            "skill archive size must be 1 to {MAX_ARCHIVE_BYTES} bytes"
+        ));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(archive_path)
+        .map_err(|e| format!("cannot open skill archive: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot read skill archive metadata: {e}"))?;
+    if !meta.is_file() {
+        return Err("skill archive must be a plain file".into());
+    }
+    let mut hash = Context::new(&SHA256);
+    let mut buf = [0u8; 64 << 10];
+    let mut actual_size = 0u64;
+    let mut limited = file.take(expected_size.saturating_add(1));
+    loop {
+        let n = limited
+            .read(&mut buf)
+            .map_err(|e| format!("cannot read skill archive: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        actual_size += n as u64;
+        if actual_size > expected_size {
+            return Err(format!(
+                "skill archive size exceeds expected {expected_size} bytes"
+            ));
+        }
+        hash.update(&buf[..n]);
+    }
+    if actual_size != expected_size {
+        return Err(format!(
+            "skill archive size is {actual_size} bytes, expected {expected_size}"
+        ));
+    }
+    let actual_sha256 = download::hex(hash.finish().as_ref());
+    if actual_sha256 != expected_sha256 {
+        return Err(format!(
+            "skill archive sha256 is {actual_sha256}, expected {expected_sha256}"
+        ));
+    }
+    Ok(())
+}
+
+fn run_tar(args: &[&OsStr]) -> Result<String, String> {
+    let out = Command::new("/usr/bin/tar")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run /usr/bin/tar: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cannot unpack the archive: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    String::from_utf8(out.stdout)
+        .map_err(|_| "the archive has names that are not valid UTF-8".to_owned())
+}
+
+/// Parses `(file_type_char, size_bytes)` from a `/usr/bin/tar --numeric-owner -tvzf` line.
+/// Rejects anything other than a plain file (`-`) or directory (`d`) before parsing size.
+fn parse_tar_long_entry(name: &str, line: &str) -> Result<(char, u64), String> {
+    let mut parts = line.split_whitespace();
+    let mode = parts
+        .next()
+        .ok_or_else(|| "cannot read the skill archive listing".to_owned())?;
+    let kind = mode
+        .chars()
+        .next()
+        .ok_or_else(|| "cannot read the skill archive listing".to_owned())?;
+    if kind != '-' && kind != 'd' {
+        return Err(format!(
+            "the archive has {name:?}, which is not a plain file or folder"
+        ));
+    }
+    let second = parts
+        .next()
+        .ok_or_else(|| "cannot read the skill archive listing".to_owned())?;
+    let size_str = if second.contains('/') {
+        // GNU tar: <mode> <uid/gid> <size> ...
+        parts.next()
+    } else {
+        // BSD tar: <mode> <nlink> <uid> <gid> <size> ...
+        let _uid = parts.next();
+        let _gid = parts.next();
+        parts.next()
+    }
+    .ok_or_else(|| "cannot read the skill archive listing".to_owned())?;
+    let size = size_str
+        .parse::<u64>()
+        .map_err(|_| "cannot read an entry size in the skill archive listing".to_owned())?;
+    Ok((kind, size))
+}
+
+fn check_tar_listing(archive_path: &Path) -> Result<(), String> {
+    let a = archive_path.as_os_str();
+    let names_out = run_tar(&[OsStr::new("-tzf"), a])?;
+    let long_out = run_tar(&[OsStr::new("--numeric-owner"), OsStr::new("-tvzf"), a])?;
+    if names_out
+        .bytes()
+        .any(|b| b == 0 || (b < 0x20 && b != b'\n') || b == 0x7f)
+    {
+        return Err("the archive has a name with a control character".into());
+    }
+    let names: Vec<&str> = names_out.lines().collect();
+    let longs: Vec<&str> = long_out.lines().collect();
+    if names.is_empty() {
+        return Err("the skill archive is empty".into());
+    }
+    if names.len() != longs.len() || names.len() > SKILL.files + 1 {
+        return Err(format!(
+            "the skill archive has more than {} files and folders, or a listing that cannot be read",
+            SKILL.files
+        ));
+    }
+    let too_big = || {
+        format!(
+            "the skill archive has more than {} files and folders or {} MiB",
+            SKILL.files,
+            SKILL.bytes / (1024 * 1024)
+        )
+    };
+    let mut entry_count = 0usize;
+    let mut total_bytes = 0u64;
+    let mut seen_root_dot = false;
+    for (name, long) in names.into_iter().zip(longs) {
+        if name.is_empty() || name.chars().any(|c| c == '\0' || c.is_control()) {
+            return Err(format!(
+                "the archive has {name:?}, which has an invalid name"
+            ));
+        }
+        let (kind, size) = parse_tar_long_entry(name, long)?;
+        let path = Path::new(name);
+        let inside = !name.starts_with('/')
+            && path
+                .components()
+                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+        if !inside {
+            return Err(format!(
+                "the archive has {name:?}, which is outside its folder"
+            ));
+        }
+        let normal = path
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .count();
+        if normal == 0 {
+            if kind != 'd' || seen_root_dot {
+                return Err(format!(
+                    "the archive has {name:?}, which is outside its folder"
+                ));
+            }
+            seen_root_dot = true;
+        } else {
+            entry_count += 1;
+            if entry_count > SKILL.files {
+                return Err(too_big());
+            }
+            let folder_depth = if kind == 'd' {
+                normal
+            } else {
+                normal.saturating_sub(1)
+            };
+            if folder_depth > SKILL.depth {
+                return Err(format!(
+                    "the archive has {name:?}, which is more than {} folders deep",
+                    SKILL.depth
+                ));
+            }
+        }
+        total_bytes = total_bytes.checked_add(size).ok_or_else(too_big)?;
+        if total_bytes > SKILL.bytes {
+            return Err(too_big());
+        }
+    }
+    if entry_count == 0 {
+        return Err("the skill archive has no files".into());
+    }
+    Ok(())
+}
+
+fn locate_skill_root(extract_dir: &Path) -> Result<(Dir, Skill), String> {
+    let root = Dir::open(extract_dir).map_err(|e| format!("cannot open extracted archive: {e}"))?;
+    if let Some(file) = root
+        .regular(FILE)
+        .map_err(|e| format!("cannot read {FILE}: {e}"))?
+    {
+        let skill = parse_strict(file)?;
+        return Ok((root, skill));
+    }
+    let names = root
+        .names()
+        .map_err(|e| format!("cannot list extracted archive: {e}"))?;
+    if names.len() == 1
+        && let Ok(sub) = root.subdir(&names[0], false)
+        && let Some(file) = sub
+            .regular(FILE)
+            .map_err(|e| format!("cannot read {FILE}: {e}"))?
+    {
+        let skill = parse_strict(file)?;
+        return Ok((sub, skill));
+    }
+    Err(format!("the archive has no {FILE}"))
+}
+
+fn extract_and_stage(
+    archive_path: &Path,
+    stage_root: &Path,
+) -> Result<(Skill, usize, u64, PathBuf), String> {
+    let extract_dir = stage_root.join("extract");
+    sys::create_private_dir(&extract_dir)
+        .map_err(|e| format!("cannot create staging directory: {e}"))?;
+    run_tar(&[
+        OsStr::new("-xzf"),
+        archive_path.as_os_str(),
+        OsStr::new("-C"),
+        extract_dir.as_os_str(),
+    ])?;
+    let (from, skill) = locate_skill_root(&extract_dir)?;
+    let ready = stage_root.join("ready");
+    let mut seen = (0, 0);
+    copy(&from, &ready, &SKILL, 0, &mut seen)?;
+    Ok((skill, seen.0, seen.1, ready))
+}
+
+/// Verifies a skill `.tar.gz` archive's exact size and SHA-256, checks its listing against
+/// `SKILL` limits before unpacking, validates `SKILL.md` in a private staging directory, and
+/// returns the parsed skill plus its entry and byte counts. Nothing is installed.
+pub fn preview_archive(
+    archive_path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Result<(Skill, usize, u64), String> {
+    verify_archive(archive_path, expected_size, expected_sha256)?;
+    check_tar_listing(archive_path)?;
+    let failed = |e: io::Error| format!("cannot look at the skill: {e}");
+    let stage = StageDir::new(None).map_err(failed)?;
+    let (skill, entries, bytes, _) = extract_and_stage(archive_path, stage.path())?;
+    Ok((skill, entries, bytes))
+}
+
+/// Verifies a skill `.tar.gz` archive's exact size and SHA-256, checks its listing against
+/// `SKILL` limits before unpacking, validates `SKILL.md` in a private staging directory, and
+/// installs it atomically into `<bot_dir>/skills/<name>/`.
+pub fn install_archive(
+    bot_dir: &Path,
+    archive_path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Result<Skill, String> {
+    verify_archive(archive_path, expected_size, expected_sha256)?;
+    check_tar_listing(archive_path)?;
+    let failed = |e: io::Error| format!("cannot install the skill: {e}");
+    let stage = StageDir::new(Some(bot_dir)).map_err(failed)?;
+    let (skill, _, _, ready) = extract_and_stage(archive_path, stage.path())?;
+    let skills_dir = Dir::open(bot_dir)
+        .and_then(|bot| bot.subdir(DIR, true))
+        .map_err(failed)?;
+    let old = stage.path().join("old");
+    let _had = swap(&skills_dir, &ready, &skill.name, &old).map_err(failed)?;
+    Ok(skill)
+}
+
 /// Copies a folder of plain files and folders to the new folder `to`. `seen` counts entries
 /// and bytes so far.
 pub fn copy(
@@ -283,6 +612,11 @@ pub fn copy(
     }
     fs::DirBuilder::new().create(to).map_err(failed)?;
     for name in from.names().map_err(failed)? {
+        if name.chars().any(|c| c == '\0' || c.is_control()) {
+            return Err(format!(
+                "{name:?} has a control character; a {what} has only plain file and folder names"
+            ));
+        }
         seen.0 += 1;
         if seen.0 > files {
             return Err(too_big());
@@ -331,7 +665,7 @@ pub fn discard(path: Option<PathBuf>) {
             let _ = fs::remove_file(&path);
         } else if fs::remove_dir_all(&path).is_err() {
             // A bot can leave folders nobody may enter; the owner may still open them up.
-            let _ = std::process::Command::new("/bin/chmod")
+            let _ = Command::new("/bin/chmod")
                 .args(["-R", "u+rwx"])
                 .arg(&path)
                 .status();
@@ -414,6 +748,426 @@ mod tests {
         assert_eq!(found[0].description, "Does alpha things");
         assert_eq!(found[0].author.as_deref(), Some("Ada"));
         assert_eq!(found[0].from, "~/.a/skills");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn test_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("appd-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn sha256_file(path: &Path) -> (u64, String) {
+        let bytes = fs::read(path).unwrap();
+        let mut ctx = Context::new(&SHA256);
+        ctx.update(&bytes);
+        (bytes.len() as u64, download::hex(ctx.finish().as_ref()))
+    }
+
+    fn tar_gz_dir(src_dir: &Path, archive_path: &Path) {
+        let status = Command::new("/usr/bin/tar")
+            .env("COPYFILE_DISABLE", "1")
+            .arg("-czf")
+            .arg(archive_path)
+            .arg("-C")
+            .arg(src_dir)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    fn write_raw_tar_gz(entries: &[(&str, u8, &str, &[u8])], archive_path: &Path) {
+        let mut raw = Vec::new();
+        for &(name, typeflag, linkname, data) in entries {
+            assert!(name.len() < 100 && linkname.len() < 100);
+            let mut hdr = [0u8; 512];
+            hdr[..name.len()].copy_from_slice(name.as_bytes());
+            let mode = if typeflag == b'5' {
+                b"0000755\0"
+            } else {
+                b"0000644\0"
+            };
+            hdr[100..108].copy_from_slice(mode);
+            hdr[108..116].copy_from_slice(b"0000000\0");
+            hdr[116..124].copy_from_slice(b"0000000\0");
+            hdr[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+            hdr[136..148].copy_from_slice(b"00000000000\0");
+            hdr[148..156].copy_from_slice(b"        ");
+            hdr[156] = typeflag;
+            hdr[157..157 + linkname.len()].copy_from_slice(linkname.as_bytes());
+            hdr[257..263].copy_from_slice(b"ustar\0");
+            hdr[263..265].copy_from_slice(b"00");
+            let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+            hdr[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+            raw.extend_from_slice(&hdr);
+            raw.extend_from_slice(data);
+            let rem = data.len() % 512;
+            if rem != 0 {
+                raw.resize(raw.len() + (512 - rem), 0);
+            }
+        }
+        raw.resize(raw.len() + 1024, 0);
+        let raw_path = archive_path.with_extension("raw.tar");
+        fs::write(&raw_path, &raw).unwrap();
+        let out = fs::File::create(archive_path).unwrap();
+        let status = Command::new("/usr/bin/gzip")
+            .arg("-c")
+            .arg(&raw_path)
+            .stdout(Stdio::from(out))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let _ = fs::remove_file(&raw_path);
+    }
+
+    #[test]
+    fn install_archive_happy_path_and_atomic_replace() {
+        let root = test_root("skill-archive-happy");
+        let bot_dir = root.join("bot");
+        let src = root.join("src");
+        fs::create_dir_all(&bot_dir).unwrap();
+        fs::create_dir_all(src.join("notes")).unwrap();
+        let v1_md = "---\nname: alpha\ndescription: Read-only alpha checklist.\nauthor: Bate\n---\n# Alpha v1\n";
+        fs::write(src.join(FILE), v1_md).unwrap();
+        fs::write(src.join("notes/extra.md"), "details\n").unwrap();
+
+        let archive_v1 = root.join("alpha-v1.tar.gz");
+        tar_gz_dir(&src, &archive_v1);
+        let (size, sha256) = sha256_file(&archive_v1);
+
+        let skill = install_archive(&bot_dir, &archive_v1, size, &sha256).unwrap();
+        assert_eq!(skill.name, "alpha");
+        assert_eq!(skill.description, "Read-only alpha checklist.");
+        assert_eq!(skill.author.as_deref(), Some("Bate"));
+        assert_eq!(
+            fs::read_to_string(bot_dir.join("skills/alpha/SKILL.md")).unwrap(),
+            v1_md
+        );
+        assert_eq!(
+            fs::read_to_string(bot_dir.join("skills/alpha/notes/extra.md")).unwrap(),
+            "details\n"
+        );
+
+        // Replacing an existing skill swaps atomically.
+        let v2_md = "---\nname: alpha\ndescription: Read-only alpha v2.\n---\n# Alpha v2\n";
+        fs::write(src.join(FILE), v2_md).unwrap();
+        let archive_v2 = root.join("alpha-v2.tar.gz");
+        tar_gz_dir(&src, &archive_v2);
+        let (size2, sha2) = sha256_file(&archive_v2);
+        let skill2 = install_archive(&bot_dir, &archive_v2, size2, &sha2).unwrap();
+        assert_eq!(skill2.description, "Read-only alpha v2.");
+        assert_eq!(
+            fs::read_to_string(bot_dir.join("skills/alpha/SKILL.md")).unwrap(),
+            v2_md
+        );
+
+        // Single top-level folder layout (`beta/SKILL.md`) also installs cleanly.
+        let wrapped_parent = root.join("wrapped");
+        fs::create_dir_all(wrapped_parent.join("beta")).unwrap();
+        let beta_md = "---\nname: beta\ndescription: Wrapped skill.\n---\nBody\n";
+        fs::write(wrapped_parent.join("beta/SKILL.md"), beta_md).unwrap();
+        let beta_archive = root.join("beta.tar.gz");
+        let status = Command::new("/usr/bin/tar")
+            .env("COPYFILE_DISABLE", "1")
+            .arg("-czf")
+            .arg(&beta_archive)
+            .arg("-C")
+            .arg(&wrapped_parent)
+            .arg("beta")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let (beta_size, beta_sha) = sha256_file(&beta_archive);
+        let beta = install_archive(&bot_dir, &beta_archive, beta_size, &beta_sha).unwrap();
+        assert_eq!(beta.name, "beta");
+        assert_eq!(
+            fs::read_to_string(bot_dir.join("skills/beta/SKILL.md")).unwrap(),
+            beta_md
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn install_archive_rejects_hash_and_size_mismatches() {
+        let root = test_root("skill-archive-pin");
+        let bot_dir = root.join("bot");
+        let src = root.join("src");
+        fs::create_dir_all(&bot_dir).unwrap();
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join(FILE),
+            "---\nname: alpha\ndescription: Valid.\n---\nBody\n",
+        )
+        .unwrap();
+        let archive = root.join("alpha.tar.gz");
+        tar_gz_dir(&src, &archive);
+        let (size, sha256) = sha256_file(&archive);
+
+        let err = install_archive(&bot_dir, &archive, size, &"0".repeat(64)).unwrap_err();
+        assert!(err.contains("sha256"), "{err}");
+        assert!(!bot_dir.join(DIR).exists());
+
+        let err = install_archive(&bot_dir, &archive, size, "NOT-HEX").unwrap_err();
+        assert!(err.contains("sha256"), "{err}");
+        assert!(!bot_dir.join(DIR).exists());
+
+        let err = install_archive(&bot_dir, &archive, size + 1, &sha256).unwrap_err();
+        assert!(err.contains("size"), "{err}");
+        assert!(!bot_dir.join(DIR).exists());
+
+        let err = install_archive(&bot_dir, &archive, size - 1, &sha256).unwrap_err();
+        assert!(err.contains("size"), "{err}");
+        assert!(!bot_dir.join(DIR).exists());
+
+        let err = install_archive(&bot_dir, &archive, 0, &sha256).unwrap_err();
+        assert!(err.contains("size"), "{err}");
+        assert!(!bot_dir.join(DIR).exists());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn install_archive_rejects_links_traversal_and_deep_paths() {
+        let root = test_root("skill-archive-safety");
+        let bot_dir = root.join("bot");
+        fs::create_dir_all(bot_dir.join("skills/keep")).unwrap();
+        fs::write(
+            bot_dir.join("skills/keep/SKILL.md"),
+            "---\nname: keep\ndescription: Existing.\n---\nKeep\n",
+        )
+        .unwrap();
+        let valid_md = b"---\nname: bad\ndescription: Bad archive.\n---\nBody\n";
+
+        let assert_untouched = || {
+            let names = Dir::open(&bot_dir.join(DIR)).unwrap().names().unwrap();
+            assert_eq!(names, vec!["keep"]);
+            assert!(
+                fs::read_to_string(bot_dir.join("skills/keep/SKILL.md"))
+                    .unwrap()
+                    .contains("Keep")
+            );
+        };
+
+        // Symlink entry packed with system tar.
+        let sym_src = root.join("sym-src");
+        fs::create_dir_all(&sym_src).unwrap();
+        fs::write(sym_src.join(FILE), valid_md).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", sym_src.join("link")).unwrap();
+        let sym_archive = root.join("sym.tar.gz");
+        tar_gz_dir(&sym_src, &sym_archive);
+        let (size, sha) = sha256_file(&sym_archive);
+        let err = install_archive(&bot_dir, &sym_archive, size, &sha).unwrap_err();
+        assert!(err.contains("not a plain file"), "{err}");
+        assert_untouched();
+
+        // Hardlink entry.
+        let hard_archive = root.join("hard.tar.gz");
+        write_raw_tar_gz(
+            &[
+                ("SKILL.md", b'0', "", valid_md),
+                ("hard", b'1', "SKILL.md", &[]),
+            ],
+            &hard_archive,
+        );
+        let (size, sha) = sha256_file(&hard_archive);
+        let err = install_archive(&bot_dir, &hard_archive, size, &sha).unwrap_err();
+        assert!(err.contains("not a plain file"), "{err}");
+        assert_untouched();
+
+        // Parent traversal (`..`).
+        let trav_archive = root.join("trav.tar.gz");
+        write_raw_tar_gz(
+            &[
+                ("SKILL.md", b'0', "", valid_md),
+                ("../escape.txt", b'0', "", b"nope"),
+            ],
+            &trav_archive,
+        );
+        let (size, sha) = sha256_file(&trav_archive);
+        let err = install_archive(&bot_dir, &trav_archive, size, &sha).unwrap_err();
+        assert!(err.contains("outside its folder"), "{err}");
+        assert!(!root.join("escape.txt").exists());
+        assert_untouched();
+
+        // Absolute path entry.
+        let abs_archive = root.join("abs.tar.gz");
+        write_raw_tar_gz(
+            &[
+                ("SKILL.md", b'0', "", valid_md),
+                ("/tmp/escape.txt", b'0', "", b"nope"),
+            ],
+            &abs_archive,
+        );
+        let (size, sha) = sha256_file(&abs_archive);
+        let err = install_archive(&bot_dir, &abs_archive, size, &sha).unwrap_err();
+        assert!(err.contains("outside its folder"), "{err}");
+        assert_untouched();
+
+        // Depth > SKILL.depth (12).
+        let deep_archive = root.join("deep.tar.gz");
+        write_raw_tar_gz(
+            &[
+                ("SKILL.md", b'0', "", valid_md),
+                (
+                    "d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/f.txt",
+                    b'0',
+                    "",
+                    b"x",
+                ),
+            ],
+            &deep_archive,
+        );
+        let (size, sha) = sha256_file(&deep_archive);
+        let err = install_archive(&bot_dir, &deep_archive, size, &sha).unwrap_err();
+        assert!(err.contains("folders deep"), "{err}");
+        assert_untouched();
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn install_archive_rejects_oversize_bytes_and_entry_count() {
+        let root = test_root("skill-archive-limits");
+        let bot_dir = root.join("bot");
+        fs::create_dir_all(&bot_dir).unwrap();
+        let valid_md = b"---\nname: big\ndescription: Too big.\n---\nBody\n";
+
+        // More than SKILL.files (500) entries.
+        let names: Vec<String> = (0..SKILL.files).map(|i| format!("f{i:03}.txt")).collect();
+        let mut entries: Vec<(&str, u8, &str, &[u8])> = vec![("SKILL.md", b'0', "", valid_md)];
+        for n in &names {
+            entries.push((n.as_str(), b'0', "", b""));
+        }
+        let many_archive = root.join("many.tar.gz");
+        write_raw_tar_gz(&entries, &many_archive);
+        let (size, sha) = sha256_file(&many_archive);
+        let err = install_archive(&bot_dir, &many_archive, size, &sha).unwrap_err();
+        assert!(err.contains("500"), "{err}");
+        assert!(!bot_dir.join(DIR).exists());
+
+        // More than SKILL.bytes (20 MiB) unpacked.
+        let blob = vec![0u8; SKILL.bytes as usize + 1024 * 1024];
+        let bomb_archive = root.join("bomb.tar.gz");
+        write_raw_tar_gz(
+            &[
+                ("SKILL.md", b'0', "", valid_md),
+                ("blob.bin", b'0', "", &blob),
+            ],
+            &bomb_archive,
+        );
+        let (size, sha) = sha256_file(&bomb_archive);
+        let err = install_archive(&bot_dir, &bomb_archive, size, &sha).unwrap_err();
+        assert!(err.contains("MiB"), "{err}");
+        assert!(!bot_dir.join(DIR).exists());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn install_archive_rejects_missing_invalid_and_oversize_skill_md() {
+        let root = test_root("skill-archive-md");
+        let bot_dir = root.join("bot");
+        fs::create_dir_all(&bot_dir).unwrap();
+
+        // Missing SKILL.md.
+        let missing_archive = root.join("missing.tar.gz");
+        write_raw_tar_gz(&[("README.md", b'0', "", b"hello")], &missing_archive);
+        let (size, sha) = sha256_file(&missing_archive);
+        let err = install_archive(&bot_dir, &missing_archive, size, &sha).unwrap_err();
+        assert!(err.contains(FILE), "{err}");
+        assert!(!bot_dir.join(DIR).exists());
+
+        // Invalid SKILL.md front matter.
+        let invalid_archive = root.join("invalid.tar.gz");
+        write_raw_tar_gz(&[(FILE, b'0', "", b"not front matter")], &invalid_archive);
+        let (size, sha) = sha256_file(&invalid_archive);
+        assert!(install_archive(&bot_dir, &invalid_archive, size, &sha).is_err());
+        assert!(!bot_dir.join(DIR).exists());
+
+        // Oversize SKILL.md (> 64 KiB).
+        let huge_md = format!(
+            "---\nname: huge\ndescription: Oversize.\n---\n{}",
+            "x".repeat(MAX_FILE as usize + 128)
+        );
+        let huge_archive = root.join("huge.tar.gz");
+        write_raw_tar_gz(&[(FILE, b'0', "", huge_md.as_bytes())], &huge_archive);
+        let (size, sha) = sha256_file(&huge_archive);
+        let err = install_archive(&bot_dir, &huge_archive, size, &sha).unwrap_err();
+        assert!(err.contains("at most"), "{err}");
+        assert!(!bot_dir.join(DIR).exists());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn starter_skills_parse_and_pack_cleanly() {
+        let root = test_root("starter-skills");
+        let bot_dir = root.join("bot");
+        fs::create_dir_all(&bot_dir).unwrap();
+
+        let skills_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills");
+        let expected = [
+            "git-diff-review",
+            "log-triage",
+            "doc-summary",
+            "meeting-notes",
+            "dependency-audit",
+        ];
+
+        for name in expected {
+            let dir = skills_root.join(name);
+            assert!(
+                dir.is_dir(),
+                "missing starter skill folder: {}",
+                dir.display()
+            );
+
+            let entries: Vec<_> = fs::read_dir(&dir).unwrap().map(Result::unwrap).collect();
+            assert_eq!(
+                entries.len(),
+                1,
+                "{name} must contain only {FILE}, found {} entries",
+                entries.len()
+            );
+            assert_eq!(entries[0].file_name(), FILE);
+            let meta = fs::symlink_metadata(entries[0].path()).unwrap();
+            assert!(meta.is_file(), "{name}/{FILE} must be a plain file");
+            assert_eq!(
+                meta.permissions().mode() & 0o111,
+                0,
+                "{name}/{FILE} must not be executable"
+            );
+
+            let text = fs::read_to_string(dir.join(FILE)).unwrap();
+            assert!(
+                text.len() <= MAX_FILE as usize,
+                "{name}/{FILE} exceeds {MAX_FILE} bytes"
+            );
+            let parsed =
+                skills::parse(&text).unwrap_or_else(|e| panic!("{name}/{FILE} failed parse: {e}"));
+            assert_eq!(parsed.name, name);
+            assert!(
+                parsed.description.chars().count() <= 500,
+                "{name} description exceeds 500 chars"
+            );
+
+            let archive = root.join(format!("{name}.tar.gz"));
+            tar_gz_dir(&dir, &archive);
+            let (size, sha256) = sha256_file(&archive);
+            let installed = install_archive(&bot_dir, &archive, size, &sha256)
+                .unwrap_or_else(|e| panic!("{name} failed install_archive: {e}"));
+            assert_eq!(installed, parsed);
+            assert_eq!(
+                fs::read_to_string(bot_dir.join(DIR).join(name).join(FILE)).unwrap(),
+                text
+            );
+        }
+
+        let listed = list_in(&Dir::open(&bot_dir.join(DIR)).unwrap()).unwrap();
+        assert_eq!(listed.len(), expected.len());
         fs::remove_dir_all(&root).unwrap();
     }
 }
