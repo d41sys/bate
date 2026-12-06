@@ -199,8 +199,7 @@ impl Bridge {
         self.log()
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|msg| msg["id"].as_u64() == Some(id))
-            .next_back()
+            .rfind(|msg| msg["id"].as_u64() == Some(id))
             .unwrap_or_else(|| panic!("no reply with id {id} in log:\n{}", self.log()))
     }
 
