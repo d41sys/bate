@@ -177,7 +177,8 @@ impl Rng {
                     out.push(ch);
                 }
             } else {
-                out.push_str(self.pick(PARTS));
+                let part = *self.pick(PARTS);
+                out.push_str(part);
             }
         }
         out

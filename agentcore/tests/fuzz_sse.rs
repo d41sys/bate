@@ -465,7 +465,8 @@ fn seeded_noise_lines(seed: u64, count: usize, valid_json_only: bool) -> String 
             out.push_str(payload);
             out.push_str(sep);
         } else {
-            out.push_str(rng.pick(BROKEN_LINES));
+            let line = *rng.pick(BROKEN_LINES);
+            out.push_str(line);
             out.push('\n');
         }
     }
