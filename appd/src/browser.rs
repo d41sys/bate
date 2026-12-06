@@ -9,6 +9,7 @@ use crate::sys::now_ms;
 use serde_json::{Map, Value, json};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long Chrome may take over one DevTools call.
 const CALL: Duration = Duration::from_secs(30);
@@ -44,6 +45,17 @@ const MAX_ELEMENTS: usize = 200;
 const MAX_TYPED: usize = 10_000;
 /// Most bytes of one message from Chrome.
 const MAX_MESSAGE: usize = 64 << 20;
+/// Maximum decoded PNG bytes kept from `Page.captureScreenshot` for inline model vision.
+pub const MAX_SCREENSHOT_BYTES: usize = 4 << 20;
+/// Maximum viewport coordinate accepted by `click_at`.
+pub const MAX_COORD: f64 = 16_384.0;
+/// Maximum time a queued action waits for the user to hand back the browser before failing fast.
+const TAKEOVER_WAIT: Duration = Duration::from_secs(300);
+/// Poll interval while an action is parked behind user takeover so aborts clean up promptly.
+const TAKEOVER_POLL: Duration = Duration::from_millis(50);
+/// Error reported when a queued browser action cannot run because the user holds the browser.
+const TAKEN_ERROR: &str =
+    "The user has taken control of the browser; wait until they hand it back.";
 /// Most recorded user actions kept in one browser recording session.
 const MAX_RECORDED_STEPS: usize = 100;
 /// The name under which the page tells the service that the user clicked or typed.
@@ -149,12 +161,44 @@ pub enum Typed {
     Secret(String),
 }
 
+/// Which mouse button `click_at` presses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+impl MouseButton {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MouseButton::Left => "left",
+            MouseButton::Right => "right",
+            MouseButton::Middle => "middle",
+        }
+    }
+}
+
+/// What a browser action returned: the page summary plus any inline screenshot images.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Output {
+    pub text: String,
+    pub images: Vec<proto::Image>,
+}
+
 /// What the bot may do. Checked here: the engine is the bot's.
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Open(String),
     Look,
+    Screenshot,
     Click(u32),
+    ClickAt {
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        click_count: u8,
+    },
     Type {
         element: u32,
         text: Typed,
@@ -181,6 +225,79 @@ pub enum Action {
 }
 
 impl Action {
+    /// Validates and builds a coordinate click action with finite bounded coordinates.
+    pub fn click_at(
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        click_count: u8,
+    ) -> Result<Action, String> {
+        if !x.is_finite() || !(0.0..=MAX_COORD).contains(&x) {
+            return Err(format!("`x` must be a finite number from 0 to {MAX_COORD}"));
+        }
+        if !y.is_finite() || !(0.0..=MAX_COORD).contains(&y) {
+            return Err(format!("`y` must be a finite number from 0 to {MAX_COORD}"));
+        }
+        if !(1..=2).contains(&click_count) {
+            return Err("`clickCount` must be 1 or 2".into());
+        }
+        Ok(Action::ClickAt {
+            x,
+            y,
+            button,
+            click_count,
+        })
+    }
+
+    /// Plain-language description shown on permission cards for this action.
+    pub fn describe(&self) -> String {
+        match self {
+            Action::Open(url) => format!("Browser: open {url}"),
+            Action::Look => "Browser: look at the page".to_owned(),
+            Action::Screenshot => "Browser: take a screenshot".to_owned(),
+            Action::Click(element) => format!("Browser: click element {element}"),
+            Action::ClickAt {
+                x,
+                y,
+                button,
+                click_count,
+            } => {
+                let kind = if *click_count == 2 {
+                    "double-click"
+                } else {
+                    "click"
+                };
+                format!("Browser: {} {kind} at ({x}, {y})", button.as_str())
+            }
+            Action::Type {
+                element,
+                text: Typed::Secret(name),
+                ..
+            } => format!("Browser: type the secret {name} into element {element}"),
+            Action::Type {
+                element,
+                text: Typed::Text(text),
+                ..
+            } => format!("Browser: type into element {element}: {text}"),
+            Action::Back => "Browser: go back".to_owned(),
+            Action::Forward => "Browser: go forward".to_owned(),
+            Action::Reload => "Browser: reload the page".to_owned(),
+            Action::Scroll { down } => {
+                let dir = if *down { "down" } else { "up" };
+                format!("Browser: scroll {dir}")
+            }
+            Action::Press {
+                key,
+                element: Some(element),
+            } => format!("Browser: press {key} on element {element}"),
+            Action::Press { key, element: None } => format!("Browser: press {key}"),
+            Action::Select { element, option } => {
+                format!("Browser: choose {option} in element {element}")
+            }
+            Action::Wait(seconds) => format!("Browser: wait {seconds} seconds"),
+        }
+    }
+
     pub fn parse(args: &Map<String, Value>) -> Result<Action, String> {
         let element = || match args.get("element").and_then(Value::as_u64) {
             Some(n @ 1..=10_000) => Ok(n as u32),
@@ -189,13 +306,40 @@ impl Action {
         match args.get("action").and_then(Value::as_str) {
             Some("open") => {
                 let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
-                if !web(url) {
-                    return Err("`url` must be an http or https address".into());
-                }
+                check_browser_url(url, allow_local_urls())?;
                 Ok(Action::Open(url.to_owned()))
             }
             Some("look") => Ok(Action::Look),
+            Some("screenshot") => Ok(Action::Screenshot),
             Some("click") => Ok(Action::Click(element()?)),
+            Some("click_at") => {
+                let x = args
+                    .get("x")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| format!("`x` must be a finite number from 0 to {MAX_COORD}"))?;
+                let y = args
+                    .get("y")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| format!("`y` must be a finite number from 0 to {MAX_COORD}"))?;
+                let button = match args.get("button") {
+                    None | Some(Value::Null) => MouseButton::Left,
+                    Some(Value::String(s)) => match s.as_str() {
+                        "left" => MouseButton::Left,
+                        "right" => MouseButton::Right,
+                        "middle" => MouseButton::Middle,
+                        _ => return Err("`button` must be left, right or middle".into()),
+                    },
+                    Some(_) => return Err("`button` must be left, right or middle".into()),
+                };
+                let click_count = match args.get("clickCount") {
+                    None | Some(Value::Null) => 1,
+                    Some(v) => match v.as_u64() {
+                        Some(n @ 1..=2) => n as u8,
+                        _ => return Err("`clickCount` must be 1 or 2".into()),
+                    },
+                };
+                Action::click_at(x, y, button, click_count)
+            }
             Some("type") => {
                 let typed = match (args.get("text"), args.get("secret")) {
                     (Some(_), Some(_)) => return Err("give `text` or `secret`, not both".into()),
@@ -253,17 +397,285 @@ impl Action {
                 Some(seconds @ 1..=10) => Ok(Action::Wait(seconds)),
                 _ => Err("`seconds` must be a whole number from 1 to 10".into()),
             },
-            _ => Err("`action` must be open, look, click, type, scroll, press, select, back, forward, reload or wait".into()),
+            _ => Err("`action` must be open, look, screenshot, click, click_at, type, scroll, press, select, back, forward, reload or wait".into()),
         }
     }
 }
 
-/// An address the browser may be sent to: a web page, never a file of this Mac or the
-/// browser's own pages.
-fn web(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    let odd = url.chars().any(|c| c.is_whitespace() || c.is_control());
-    (lower.starts_with("http://") || lower.starts_with("https://")) && !odd && url.len() <= 8192
+/// Explicit opt-in for local dev/test harnesses (`BATE_BROWSER_ALLOW_LOCAL=1`).
+/// Off by default in production.
+fn allow_local_urls() -> bool {
+    std::env::var("BATE_BROWSER_ALLOW_LOCAL").as_deref() == Ok("1")
+}
+
+/// Validates a browser navigation URL before `Page.navigate`.
+///
+/// Allows only `http://` and `https://` URLs with a valid host and no userinfo.
+/// Always blocks cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`,
+/// `metadata.goog`, `fd00:ec2::254`, and IPv4-mapped/NAT64 equivalents). When `allow_local`
+/// is `false`, also blocks `localhost`, `*.localhost`, `*.local`, `*.internal`, and all
+/// non-global IPv4/IPv6 literals (including shorthand/hex/octal/decimal IPv4, IPv4-mapped
+/// IPv6, and NAT64).
+pub fn check_browser_url(url: &str, allow_local: bool) -> Result<(), String> {
+    if url.is_empty()
+        || url.len() > 8192
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("`url` must be an http or https address".into());
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err("`url` must be an http or https address".into());
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err("`url` must be an http or https address".into());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('\\') {
+        return Err("`url` must have a valid host".into());
+    }
+    if authority.contains('@') {
+        return Err("`url` must not contain userinfo (`@`)".into());
+    }
+    let (raw_host, bracketed_v6) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6_host, tail)) = after_open.split_once(']') else {
+            return Err("`url` has an invalid IPv6 host".into());
+        };
+        if !tail.is_empty() {
+            let Some(port_str) = tail.strip_prefix(':') else {
+                return Err("`url` has an invalid IPv6 host".into());
+            };
+            if port_str.is_empty() || port_str.parse::<u16>().is_err() {
+                return Err("`url` has an invalid port".into());
+            }
+        }
+        if ipv6_host.contains('%') {
+            return Err("`url` has an invalid IPv6 host".into());
+        }
+        (ipv6_host, true)
+    } else if let Some((h, port_str)) = authority.rsplit_once(':') {
+        if h.contains(':') || port_str.is_empty() || port_str.parse::<u16>().is_err() {
+            return Err("`url` has an invalid host or port".into());
+        }
+        (h, false)
+    } else {
+        (authority, false)
+    };
+    if bracketed_v6 {
+        let v6: Ipv6Addr = raw_host
+            .parse()
+            .map_err(|_| "`url` has an invalid IPv6 host".to_owned())?;
+        if is_cloud_metadata_ipv6(v6) {
+            return Err(format!("refused to open cloud metadata address `{v6}`"));
+        }
+        if !allow_local && is_non_global_ipv6(v6) {
+            return Err(format!("refused to open non-public address `{v6}`"));
+        }
+        return Ok(());
+    }
+    let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.contains('[') || host.contains(']') {
+        return Err("`url` must have a valid host".into());
+    }
+    if is_cloud_metadata_host(&host) {
+        return Err(format!("refused to open cloud metadata host `{host}`"));
+    }
+    if let Some(v4) = parse_ipv4_lenient(&host) {
+        if is_cloud_metadata_ipv4(v4) {
+            return Err(format!("refused to open cloud metadata address `{v4}`"));
+        }
+        if !allow_local && is_non_global_ipv4(v4) {
+            return Err(format!("refused to open non-public address `{v4}`"));
+        }
+        return Ok(());
+    }
+    if !allow_local
+        && (host == "localhost"
+            || host.ends_with(".localhost")
+            || host.ends_with(".local")
+            || host.ends_with(".internal"))
+    {
+        return Err(format!("refused to open local/private host `{host}`"));
+    }
+    Ok(())
+}
+
+/// Parses standard dotted-quad IPv4 as well as WHATWG/Chromium shorthand, decimal, hex (`0x`),
+/// and octal (`0`) IPv4 host literals (1 to 4 dot-separated numeric parts).
+fn parse_ipv4_lenient(host: &str) -> Option<Ipv4Addr> {
+    if let Ok(v4) = host.parse::<Ipv4Addr>() {
+        return Some(v4);
+    }
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 || parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    let mut nums = Vec::with_capacity(parts.len());
+    for part in &parts {
+        let n = if let Some(hex) = part.strip_prefix("0x") {
+            if hex.is_empty() {
+                return None;
+            }
+            u64::from_str_radix(hex, 16).ok()?
+        } else if let Some(oct) = part.strip_prefix('0').filter(|s| !s.is_empty()) {
+            u64::from_str_radix(oct, 8).ok()?
+        } else {
+            part.parse::<u64>().ok()?
+        };
+        nums.push(n);
+    }
+    let last = *nums.last()?;
+    let prefix = &nums[..nums.len() - 1];
+    if prefix.iter().any(|&n| n > 255) {
+        return None;
+    }
+    let shift = 8 * (5 - nums.len());
+    let max_last = (1u64 << shift) - 1;
+    if last > max_last {
+        return None;
+    }
+    let mut addr = last;
+    for (i, &n) in prefix.iter().enumerate() {
+        addr |= n << (8 * (3 - i));
+    }
+    Some(Ipv4Addr::from(addr as u32))
+}
+
+fn is_cloud_metadata_host(host: &str) -> bool {
+    host == "metadata.google.internal"
+        || host.ends_with(".metadata.google.internal")
+        || host == "metadata.goog"
+        || host.ends_with(".metadata.goog")
+}
+
+fn is_cloud_metadata_ipv4(v4: Ipv4Addr) -> bool {
+    v4 == Ipv4Addr::new(169, 254, 169, 254)
+}
+
+fn is_cloud_metadata_ipv6(v6: Ipv6Addr) -> bool {
+    if v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254) {
+        return true;
+    }
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_cloud_metadata_ipv4(v4);
+    }
+    let seg = v6.segments();
+    if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2..6] == [0, 0, 0, 0] {
+        let v4 = Ipv4Addr::from((u32::from(seg[6]) << 16) | u32::from(seg[7]));
+        return is_cloud_metadata_ipv4(v4);
+    }
+    false
+}
+
+fn is_non_global_ipv4(v4: Ipv4Addr) -> bool {
+    let [a, b, ..] = v4.octets();
+    a == 0 // 0.0.0.0/8 ("this network")
+        || a == 10 // 10.0.0.0/8 (RFC 1918)
+        || (a == 100 && (b & 0xc0) == 64) // 100.64.0.0/10 (CGNAT)
+        || a == 127 // 127.0.0.0/8 (loopback)
+        || (a == 169 && b == 254) // 169.254.0.0/16 (link-local & metadata)
+        || (a == 172 && (16..=31).contains(&b)) // 172.16.0.0/12 (RFC 1918)
+        || (a == 192 && b == 168) // 192.168.0.0/16 (RFC 1918)
+        || a >= 224 // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved + broadcast
+}
+
+fn is_non_global_ipv6(v6: Ipv6Addr) -> bool {
+    let seg = v6.segments();
+    // ::, ::1, fc00::/7 (ULA), fe80::/10 (link-local), ff00::/8 (multicast)
+    if v6.is_unspecified()
+        || v6.is_loopback()
+        || v6.is_multicast()
+        || (seg[0] & 0xfe00) == 0xfc00
+        || (seg[0] & 0xffc0) == 0xfe80
+    {
+        return true;
+    }
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_non_global_ipv4(v4);
+    }
+    // Deprecated IPv4-compatible ::a.b.c.d
+    if seg[0..6] == [0, 0, 0, 0, 0, 0] {
+        let v4 = Ipv4Addr::from((u32::from(seg[6]) << 16) | u32::from(seg[7]));
+        return is_non_global_ipv4(v4);
+    }
+    // NAT64 well-known prefix 64:ff9b::/96 and local-use 64:ff9b:1::/48
+    if seg[0] == 0x0064 && seg[1] == 0xff9b {
+        if seg[2..6] == [0, 0, 0, 0] {
+            let v4 = Ipv4Addr::from((u32::from(seg[6]) << 16) | u32::from(seg[7]));
+            return is_non_global_ipv4(v4);
+        }
+        if seg[2] == 1 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Builds the sequence of CDP `Input.dispatchMouseEvent` parameter objects for a trusted
+/// coordinate click (`mouseMoved`, then `click_count` pairs of `mousePressed` and
+/// `mouseReleased` with 1-based `clickCount`).
+pub fn dispatch_mouse_click_params(
+    x: f64,
+    y: f64,
+    button: MouseButton,
+    click_count: u8,
+) -> Vec<Value> {
+    let mut events = Vec::with_capacity(1 + usize::from(click_count) * 2);
+    events.push(json!({
+        "type": "mouseMoved",
+        "x": x,
+        "y": y,
+    }));
+    let btn = button.as_str();
+    for i in 1..=click_count {
+        events.push(json!({
+            "type": "mousePressed",
+            "x": x,
+            "y": y,
+            "button": btn,
+            "clickCount": i,
+        }));
+        events.push(json!({
+            "type": "mouseReleased",
+            "x": x,
+            "y": y,
+            "button": btn,
+            "clickCount": i,
+        }));
+    }
+    events
+}
+
+/// Validates and extracts a bounded PNG `proto::Image` from a CDP `Page.captureScreenshot`
+/// result object (`{"data": "<base64>"}`).
+pub fn parse_screenshot_image(
+    cdp_result: &Value,
+    max_bytes: usize,
+) -> Result<proto::Image, String> {
+    let raw = cdp_result
+        .get("data")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "the browser returned an empty screenshot".to_owned())?;
+    let max_b64_len = (max_bytes / 3).saturating_add(2).saturating_mul(4);
+    if raw.len() > max_b64_len {
+        return Err(format!(
+            "screenshot exceeds the {max_bytes}-byte size limit"
+        ));
+    }
+    let decoded = crate::attach::base64(raw)
+        .filter(|bytes| !bytes.is_empty())
+        .ok_or_else(|| "the browser returned invalid base64 screenshot data".to_owned())?;
+    if decoded.len() > max_bytes {
+        return Err(format!(
+            "screenshot is {} bytes, exceeding the {max_bytes}-byte size limit",
+            decoded.len()
+        ));
+    }
+    Ok(proto::Image {
+        media_type: "image/png".to_owned(),
+        data: raw.to_owned(),
+    })
 }
 
 /// The Chrome to run: `$APPD_CHROME`, else Google Chrome or Chromium in `/Applications`.
@@ -361,6 +773,16 @@ impl Handle {
     /// `proxy`: the port of the proxy that holds the browser to the bot's hosts, for a bot
     /// with a network limit.
     pub fn start(bot: &str, profile: PathBuf, tx: Sender<Msg>, proxy: Option<u16>) -> Handle {
+        Self::start_with_wait(bot, profile, tx, proxy, TAKEOVER_WAIT)
+    }
+
+    fn start_with_wait(
+        bot: &str,
+        profile: PathBuf,
+        tx: Sender<Msg>,
+        proxy: Option<u16>,
+        takeover_wait: Duration,
+    ) -> Handle {
         let (work, jobs) = mpsc::channel();
         let taken = Arc::new(AtomicBool::new(false));
         let recording = Arc::new(AtomicBool::new(false));
@@ -374,6 +796,7 @@ impl Handle {
             steps: steps.clone(),
             proxy,
             chrome: None,
+            takeover_wait,
         };
         thread::spawn(move || browser.serve(jobs));
         Handle {
@@ -393,6 +816,13 @@ impl Handle {
         self.taken.load(Ordering::SeqCst)
     }
 
+    /// Marks the browser as taken over by the user; returns `true` if it transitioned from
+    /// bot control to user control.
+    #[cfg(test)]
+    fn take_over(&self) -> bool {
+        !self.taken.swap(true, Ordering::SeqCst)
+    }
+
     /// Whether a skill recording session is active on this browser.
     pub fn recording(&self) -> bool {
         self.recording.load(Ordering::SeqCst)
@@ -402,10 +832,8 @@ impl Handle {
     /// needed (optionally navigating to `url`). Blocks on the browser thread's reply: call off
     /// `Core::run`.
     pub fn start_recording(&self, url: Option<String>) -> Result<(), String> {
-        if let Some(ref u) = url
-            && !web(u)
-        {
-            return Err("`url` must be an http or https address".into());
+        if let Some(ref u) = url {
+            check_browser_url(u, allow_local_urls())?;
         }
         let (tx, rx) = mpsc::channel();
         self.work
@@ -546,22 +974,72 @@ struct Browser {
     steps: Arc<Mutex<Vec<RecordedStep>>>,
     proxy: Option<u16>,
     chrome: Option<Chrome>,
+    takeover_wait: Duration,
 }
 
 impl Browser {
+    fn fail_job(&self, job: Job, error: String) {
+        if job.cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = self.tx.send(Msg::Browsed {
+            bot: self.bot.clone(),
+            generation: job.generation,
+            request: job.request,
+            result: Err(redact(&error, &job.secrets)),
+        });
+    }
+
     fn serve(&mut self, jobs: Receiver<Work>) {
-        let mut waiting: Option<Job> = None;
-        for work in jobs {
-            match work {
-                Work::Act(job) if self.taken.load(Ordering::SeqCst) => {
-                    // The user has the browser: this waits. A newer action replaces an older
-                    // one, whose turn has ended.
-                    waiting = Some(job);
-                    continue;
+        let mut waiting: Option<(Job, Instant)> = None;
+        loop {
+            if let Some((job, since)) = waiting.take() {
+                if job.cancelled.load(Ordering::SeqCst) {
+                    // Aborted turn: discard immediately without waiting for hand_back.
+                } else if !self.taken.load(Ordering::SeqCst) {
+                    self.run(job);
+                } else if since.elapsed() >= self.takeover_wait {
+                    self.fail_job(job, TAKEN_ERROR.to_owned());
+                } else {
+                    waiting = Some((job, since));
                 }
-                Work::Act(job) => self.run(job),
+            }
+
+            let work = match &waiting {
+                None => match jobs.recv() {
+                    Ok(w) => w,
+                    Err(_) => break,
+                },
+                Some((_, since)) => {
+                    let left = self.takeover_wait.saturating_sub(since.elapsed());
+                    let step = left.min(TAKEOVER_POLL);
+                    match jobs.recv_timeout(step) {
+                        Ok(w) => w,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            };
+
+            match work {
+                Work::Act(job) => {
+                    if job.cancelled.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    if self.taken.load(Ordering::SeqCst) {
+                        // Park the latest action until hand_back (bounded by takeover_wait);
+                        // fail any superseded uncancelled action so no caller leaks or stalls.
+                        if let Some((prev, _)) = waiting.replace((job, Instant::now())) {
+                            self.fail_job(prev, TAKEN_ERROR.to_owned());
+                        }
+                    } else {
+                        self.run(job);
+                    }
+                }
                 Work::HandBack => {
-                    if let Some(job) = waiting.take() {
+                    if !self.taken.load(Ordering::SeqCst)
+                        && let Some((job, _)) = waiting.take()
+                    {
                         self.run(job);
                     }
                 }
@@ -571,6 +1049,9 @@ impl Browser {
                 }
             }
         }
+        if let Some((job, _)) = waiting.take() {
+            self.fail_job(job, "the browser stopped".to_owned());
+        }
         if let Some(mut chrome) = self.chrome.take() {
             let _ = chrome.child.kill();
             let _ = chrome.child.wait();
@@ -578,6 +1059,9 @@ impl Browser {
     }
 
     fn begin_recording(&mut self, url: Option<&str>) -> Result<(), String> {
+        if let Some(u) = url {
+            check_browser_url(u, allow_local_urls())?;
+        }
         {
             let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
             steps.clear();
@@ -618,7 +1102,10 @@ impl Browser {
         }
         let result = self
             .act(&job.action, &job.secrets)
-            .map(|page| redact(&page, &job.secrets))
+            .map(|mut out| {
+                out.text = redact(&out.text, &job.secrets);
+                out
+            })
             .map_err(|why| redact(&why, &job.secrets));
         let _ = self.tx.send(Msg::Browsed {
             bot: self.bot.clone(),
@@ -628,7 +1115,7 @@ impl Browser {
         });
     }
 
-    fn act(&mut self, action: &Action, secrets: &[Secret]) -> Result<String, String> {
+    fn act(&mut self, action: &Action, secrets: &[Secret]) -> Result<Output, String> {
         let gone = self
             .chrome
             .as_ref()
@@ -841,9 +1328,9 @@ impl Chrome {
         self.to
             .write_all(&bytes)
             .map_err(|_| "the browser was closed".to_owned())?;
-        let deadline = std::time::Instant::now() + CALL;
+        let deadline = Instant::now() + CALL;
         loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let left = deadline.saturating_duration_since(Instant::now());
             match self.replies.recv_timeout(left) {
                 Ok(reply) if reply["id"] == id => {
                     return match reply.get("error") {
@@ -965,21 +1452,56 @@ impl Chrome {
         }
     }
 
-    fn act(&mut self, page: &str, action: &Action, secrets: &[Secret]) -> Result<String, String> {
+    fn act(&mut self, page: &str, action: &Action, secrets: &[Secret]) -> Result<Output, String> {
         match action {
             Action::Open(url) => {
+                check_browser_url(url, allow_local_urls())?;
                 let went = self.call(Some(page), "Page.navigate", json!({"url": url}))?;
                 if let Some(error) = went["errorText"].as_str().filter(|e| !e.is_empty()) {
                     return Err(format!("{url} did not open: {error}"));
                 }
             }
             Action::Look => {}
+            Action::Screenshot => {
+                self.settle(page);
+                let text = self.look(page)?;
+                let shot = self.call(
+                    Some(page),
+                    "Page.captureScreenshot",
+                    json!({"format": "png"}),
+                )?;
+                let image = parse_screenshot_image(&shot, MAX_SCREENSHOT_BYTES)?;
+                return Ok(Output {
+                    text,
+                    images: vec![image],
+                });
+            }
             Action::Click(n) => {
                 let done = self.eval(page, &format!("(() => {{ const e = (window.__bate || [])[{n} - 1]; if (!e || !e.isConnected) return false; e.scrollIntoView({{block: 'center'}}); e.focus(); e.click(); return true; }})()"))?;
                 if done != true {
                     return Err(gone(*n));
                 }
                 thread::sleep(Duration::from_millis(300));
+            }
+            Action::ClickAt {
+                x,
+                y,
+                button,
+                click_count,
+            } => {
+                // The page cannot tell this mouse input from a person's: the watch must not
+                // treat it as user takeover, so silence it until the click has been handled.
+                self.acting.store(true, Ordering::SeqCst);
+                let sent = dispatch_mouse_click_params(*x, *y, *button, *click_count)
+                    .into_iter()
+                    .try_for_each(|params| {
+                        self.call(Some(page), "Input.dispatchMouseEvent", params)
+                            .map(drop)
+                    });
+                thread::sleep(Duration::from_millis(300));
+                self.acting.store(false, Ordering::SeqCst);
+                sent?;
+                self.frame(page)?;
             }
             Action::Type {
                 element,
@@ -1084,7 +1606,10 @@ impl Chrome {
             Action::Wait(seconds) => thread::sleep(Duration::from_secs(*seconds)),
         }
         self.settle(page);
-        self.look(page)
+        Ok(Output {
+            text: self.look(page)?,
+            images: Vec::new(),
+        })
     }
 
     /// The page as the bot sees it; the elements it may act on are numbered.
@@ -1377,5 +1902,391 @@ mod tests {
         assert!(!md.contains("s3cr3t-pass!"), "{md}");
         assert!(!md.contains("tok-998877"), "{md}");
         assert!(!md.contains("should-never-appear"), "{md}");
+    }
+
+    #[test]
+    fn check_browser_url_blocks_schemes_metadata_private_and_mapped_ips() {
+        // Public HTTP/HTTPS URLs are allowed (including ports, paths, queries, trailing dots,
+        // public IPv4/IPv6, and public IPv4-mapped/NAT64 IPv6).
+        for ok in [
+            "https://example.com",
+            "https://example.com/a?b=c#frag",
+            "HTTP://Example.COM:8080/path",
+            "https://example.com./ok",
+            "https://93.184.216.34/",
+            "http://1.1.1.1:8080/",
+            "https://100.63.255.255/",
+            "https://100.128.0.1/",
+            "https://172.15.255.255/",
+            "https://172.32.0.1/",
+            "https://[2606:2800:220:1:248:1893:25c8:1946]/",
+            "https://[::ffff:93.184.216.34]/",
+            "https://[64:ff9b::93.184.216.34]/",
+        ] {
+            assert_eq!(check_browser_url(ok, false), Ok(()), "should allow {ok}");
+        }
+
+        // Disallowed schemes, malformed authorities, userinfo, and backslashes.
+        for bad in [
+            "",
+            "file:///etc/passwd",
+            "FILE:///etc/hosts",
+            "chrome://settings",
+            "chrome-extension://abcdef/index.html",
+            "javascript:alert(1)",
+            "data:text/html,<h1>hi</h1>",
+            "view-source:https://example.com",
+            "about:blank",
+            "ftp://example.com/file",
+            "http://",
+            "http:///path",
+            "http://user:pass@example.com/",
+            "http://example.com@169.254.169.254/",
+            "http://example.com\\127.0.0.1/",
+            "http://example.com:99999/",
+            "http://example.com:/",
+            "http://[::1]evil/",
+            "http://[fe80::1%25en0]/",
+            "http://a b/",
+            "https://x\ny/",
+        ] {
+            assert!(
+                check_browser_url(bad, false).is_err(),
+                "should block {bad} (allow_local=false)"
+            );
+            assert!(
+                check_browser_url(bad, true).is_err(),
+                "should block {bad} (allow_local=true)"
+            );
+        }
+
+        // Cloud metadata endpoints are ALWAYS blocked, even with allow_local = true.
+        for meta in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://169.254.169.254./latest/meta-data/",
+            "http://2852039166/latest/meta-data/",
+            "http://0xa9fea9fe/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://METADATA.GOOGLE.INTERNAL./",
+            "http://sub.metadata.google.internal/",
+            "http://metadata.goog/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://[64:ff9b::169.254.169.254]/",
+            "http://[fd00:ec2::254]/",
+        ] {
+            assert!(
+                check_browser_url(meta, false).is_err(),
+                "should block metadata {meta} (allow_local=false)"
+            );
+            assert!(
+                check_browser_url(meta, true).is_err(),
+                "should block metadata {meta} (allow_local=true)"
+            );
+        }
+
+        // Localhost, private/internal domains, and non-global IPv4/IPv6 (including shorthand,
+        // hex, octal, decimal, IPv4-mapped IPv6, IPv4-compatible IPv6, and NAT64) are blocked
+        // when allow_local = false.
+        for local_or_private in [
+            "http://localhost/",
+            "http://LOCALHOST./",
+            "http://api.localhost:3000/",
+            "http://printer.local/",
+            "http://service.internal/",
+            "http://0.0.0.0/",
+            "http://0.1.2.3/",
+            "http://0/",
+            "http://10.0.0.1/",
+            "http://10.255.255.254:8080/",
+            "http://100.64.0.1/",
+            "http://100.127.255.254/",
+            "http://127.0.0.1/",
+            "http://127.0.0.1:8080/",
+            "http://127.255.255.254/",
+            "http://127.1/",
+            "http://2130706433/",
+            "http://0x7f000001/",
+            "http://0x7f.0.0.1/",
+            "http://0177.0.0.1/",
+            "http://169.254.0.1/",
+            "http://172.16.0.1/",
+            "http://172.31.255.254/",
+            "http://192.168.0.1/",
+            "http://192.168.1.50:8443/",
+            "http://224.0.0.1/",
+            "http://240.0.0.1/",
+            "http://255.255.255.255/",
+            "http://[::]/",
+            "http://[::1]/",
+            "http://[::1]:8080/",
+            "http://[fc00::1]/",
+            "http://[fd12:3456:789a::1]/",
+            "http://[fe80::1]/",
+            "http://[ff02::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:10.0.0.1]/",
+            "http://[::ffff:192.168.1.1]/",
+            "http://[::127.0.0.1]/",
+            "http://[64:ff9b::127.0.0.1]/",
+            "http://[64:ff9b::10.0.0.1]/",
+            "http://[64:ff9b:1::1]/",
+        ] {
+            assert!(
+                check_browser_url(local_or_private, false).is_err(),
+                "should block {local_or_private}"
+            );
+        }
+
+        // Explicit local opt-in allows loopback for dev/test harnesses.
+        for local_ok in [
+            "http://127.0.0.1:8080/",
+            "http://localhost:3000/app",
+            "http://[::1]:8080/",
+        ] {
+            assert_eq!(
+                check_browser_url(local_ok, true),
+                Ok(()),
+                "allow_local=true should permit {local_ok}"
+            );
+        }
+    }
+
+    #[test]
+    fn click_at_and_screenshot_parsing_and_validation() {
+        let parse = |value: Value| Action::parse(&args(value));
+        assert_eq!(
+            parse(json!({"action": "screenshot"})),
+            Ok(Action::Screenshot)
+        );
+        assert_eq!(Action::Screenshot.describe(), "Browser: take a screenshot");
+
+        assert_eq!(
+            parse(json!({"action": "click_at", "x": 120, "y": 240})),
+            Ok(Action::ClickAt {
+                x: 120.0,
+                y: 240.0,
+                button: MouseButton::Left,
+                click_count: 1,
+            })
+        );
+        assert_eq!(
+            parse(json!({
+                "action": "click_at",
+                "x": 10.5,
+                "y": 20.25,
+                "button": "right",
+                "clickCount": 2
+            })),
+            Ok(Action::ClickAt {
+                x: 10.5,
+                y: 20.25,
+                button: MouseButton::Right,
+                click_count: 2,
+            })
+        );
+        assert_eq!(
+            parse(json!({
+                "action": "click_at",
+                "x": 0,
+                "y": 16384,
+                "button": "middle",
+                "clickCount": 1
+            })),
+            Ok(Action::ClickAt {
+                x: 0.0,
+                y: 16_384.0,
+                button: MouseButton::Middle,
+                click_count: 1,
+            })
+        );
+        assert_eq!(
+            Action::ClickAt {
+                x: 120.0,
+                y: 240.0,
+                button: MouseButton::Right,
+                click_count: 2,
+            }
+            .describe(),
+            "Browser: right double-click at (120, 240)"
+        );
+
+        // Non-finite coordinates rejected directly via Action::click_at.
+        for (x, y) in [
+            (f64::NAN, 10.0),
+            (10.0, f64::NAN),
+            (f64::INFINITY, 10.0),
+            (10.0, f64::NEG_INFINITY),
+            (-0.1, 10.0),
+            (10.0, -1.0),
+            (16_384.1, 10.0),
+            (10.0, 100_000.0),
+        ] {
+            assert!(
+                Action::click_at(x, y, MouseButton::Left, 1).is_err(),
+                "should reject ({x}, {y})"
+            );
+        }
+        assert!(Action::click_at(10.0, 10.0, MouseButton::Left, 0).is_err());
+        assert!(Action::click_at(10.0, 10.0, MouseButton::Left, 3).is_err());
+
+        for bad in [
+            json!({"action": "click_at"}),
+            json!({"action": "click_at", "x": 10}),
+            json!({"action": "click_at", "y": 10}),
+            json!({"action": "click_at", "x": -1, "y": 10}),
+            json!({"action": "click_at", "x": 10, "y": -5}),
+            json!({"action": "click_at", "x": 16385, "y": 10}),
+            json!({"action": "click_at", "x": 10, "y": 20000}),
+            json!({"action": "click_at", "x": "10", "y": 10}),
+            json!({"action": "click_at", "x": 10, "y": 10, "button": "side"}),
+            json!({"action": "click_at", "x": 10, "y": 10, "button": 1}),
+            json!({"action": "click_at", "x": 10, "y": 10, "clickCount": 0}),
+            json!({"action": "click_at", "x": 10, "y": 10, "clickCount": 3}),
+            json!({"action": "click_at", "x": 10, "y": 10, "clickCount": 1.5}),
+            json!({"action": "click_at", "x": 10, "y": 10, "clickCount": "2"}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "should reject {bad}");
+        }
+    }
+
+    #[test]
+    fn dispatch_mouse_click_params_emits_exact_cdp_sequence() {
+        let single = dispatch_mouse_click_params(100.5, 200.0, MouseButton::Left, 1);
+        assert_eq!(
+            single,
+            vec![
+                json!({"type": "mouseMoved", "x": 100.5, "y": 200.0}),
+                json!({"type": "mousePressed", "x": 100.5, "y": 200.0, "button": "left", "clickCount": 1}),
+                json!({"type": "mouseReleased", "x": 100.5, "y": 200.0, "button": "left", "clickCount": 1}),
+            ]
+        );
+
+        let double = dispatch_mouse_click_params(42.0, 84.0, MouseButton::Right, 2);
+        assert_eq!(
+            double,
+            vec![
+                json!({"type": "mouseMoved", "x": 42.0, "y": 84.0}),
+                json!({"type": "mousePressed", "x": 42.0, "y": 84.0, "button": "right", "clickCount": 1}),
+                json!({"type": "mouseReleased", "x": 42.0, "y": 84.0, "button": "right", "clickCount": 1}),
+                json!({"type": "mousePressed", "x": 42.0, "y": 84.0, "button": "right", "clickCount": 2}),
+                json!({"type": "mouseReleased", "x": 42.0, "y": 84.0, "button": "right", "clickCount": 2}),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_screenshot_image_validates_base64_and_size_cap() {
+        // Valid small PNG base64 ("hello" = 5 bytes).
+        let ok = parse_screenshot_image(&json!({"data": "aGVsbG8="}), MAX_SCREENSHOT_BYTES)
+            .expect("valid screenshot");
+        assert_eq!(
+            ok,
+            proto::Image {
+                media_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            }
+        );
+
+        // Exact cap passes, 1 byte over fails.
+        assert!(parse_screenshot_image(&json!({"data": "aGVsbG8="}), 5).is_ok());
+        assert!(parse_screenshot_image(&json!({"data": "aGVsbG8="}), 4).is_err());
+
+        // Missing, empty, non-string, padding-only, or malformed base64 rejected.
+        for bad in [
+            json!({}),
+            json!({"data": ""}),
+            json!({"data": "   "}),
+            json!({"data": "===="}),
+            json!({"data": 123}),
+            json!({"data": "not!valid*base64"}),
+            json!({"data": "a"}),
+            json!(null),
+        ] {
+            assert!(
+                parse_screenshot_image(&bad, MAX_SCREENSHOT_BYTES).is_err(),
+                "should reject {bad}"
+            );
+        }
+
+        // Oversize (> 4 MiB decoded) is rejected cleanly.
+        let oversize = "A".repeat(((MAX_SCREENSHOT_BYTES / 3) + 4) * 4);
+        assert!(parse_screenshot_image(&json!({"data": oversize}), MAX_SCREENSHOT_BYTES).is_err());
+    }
+
+    #[test]
+    fn takeover_does_not_stall_or_leak_jobs() {
+        let make_job = |req: &str, cancelled: Arc<AtomicBool>| Job {
+            request: req.to_owned(),
+            generation: 1,
+            action: Action::Look,
+            cancelled,
+            secrets: Vec::new(),
+        };
+
+        // 1. Superseded uncancelled job and bounded takeover timeout both fail cleanly without stalling.
+        let (tx, rx) = mpsc::channel();
+        let handle = Handle::start_with_wait(
+            "b1",
+            PathBuf::from("/nonexistent/profile"),
+            tx,
+            None,
+            Duration::from_millis(80),
+        );
+        assert!(!handle.taken());
+        assert!(handle.take_over());
+        assert!(!handle.take_over());
+        assert!(handle.taken());
+
+        handle.act(make_job("r1", Arc::new(AtomicBool::new(false))));
+        handle.act(make_job("r2", Arc::new(AtomicBool::new(false))));
+
+        // r1 is immediately answered when superseded by r2; r2 is answered once takeover_wait elapses.
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(Msg::Browsed {
+                    request, result, ..
+                }) => {
+                    assert_eq!(result, Err(TAKEN_ERROR.to_owned()));
+                    seen.push(request);
+                }
+                other => panic!("unexpected message: {:?}", other.is_ok()),
+            }
+        }
+        assert_eq!(seen, vec!["r1".to_owned(), "r2".to_owned()]);
+
+        // 2. Cancelled waiting job is dropped cleanly and never runs on hand_back.
+        let cancelled = Arc::new(AtomicBool::new(false));
+        handle.act(make_job("r3", cancelled.clone()));
+        cancelled.store(true, Ordering::SeqCst);
+        handle.hand_back();
+        assert!(!handle.taken());
+        drop(handle);
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+
+        // 3. Dropping the Handle while a job is waiting replies "the browser stopped".
+        let (tx2, rx2) = mpsc::channel();
+        let handle2 = Handle::start_with_wait(
+            "b2",
+            PathBuf::from("/nonexistent/profile"),
+            tx2,
+            None,
+            Duration::from_secs(60),
+        );
+        assert!(handle2.take_over());
+        handle2.act(make_job("r4", Arc::new(AtomicBool::new(false))));
+        drop(handle2);
+        match rx2.recv_timeout(Duration::from_secs(2)) {
+            Ok(Msg::Browsed {
+                request, result, ..
+            }) => {
+                assert_eq!(request, "r4");
+                assert_eq!(result, Err("the browser stopped".to_owned()));
+            }
+            other => panic!("expected shutdown reply, got ok={}", other.is_ok()),
+        }
     }
 }

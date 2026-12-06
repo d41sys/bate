@@ -2753,6 +2753,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
         request: request.into(),
         output: output.map(str::to_owned),
         error: error.map(str::to_owned),
+        images: Vec::new(),
     };
     // Only the open request takes a result, and a reply to a message is not one.
     assert!(engine.request(result("b999", Some("x"), None)).is_some());
@@ -2785,7 +2786,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
     // Not an action: not asked about, nor sent.
     assert_eq!(
         result(3),
-        "`fly` is not an action: open, look, click, type, scroll, press, select, back, forward, reload or wait."
+        "`fly` is not an action: open, look, screenshot, click, click_at, type, scroll, press, select, back, forward, reload or wait."
     );
 }
 
@@ -2814,6 +2815,14 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
         (
             json!({"action": "wait", "seconds": 5}),
             "Browser: wait 5 seconds",
+        ),
+        (
+            json!({"action": "click_at", "x": 120, "y": 240, "button": "right", "clickCount": 2}),
+            "Browser: right double-click at (120, 240)",
+        ),
+        (
+            json!({"action": "screenshot"}),
+            "Browser: take a screenshot",
         ),
         // The card shows all of what is typed.
         (
@@ -2856,6 +2865,7 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
             request: request.clone(),
             output: Some("Title: Example".into()),
             error: None,
+            images: Vec::new(),
         };
         assert_eq!(engine.request(done), None);
     }
@@ -2872,8 +2882,19 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
     assert_eq!(
         offered,
         json!([
-            "open", "look", "click", "type", "scroll", "press", "select", "back", "forward",
-            "reload", "wait"
+            "open",
+            "look",
+            "screenshot",
+            "click",
+            "click_at",
+            "type",
+            "scroll",
+            "press",
+            "select",
+            "back",
+            "forward",
+            "reload",
+            "wait"
         ])
     );
 }
@@ -2935,6 +2956,7 @@ fn an_apple_app_tool_shows_the_exact_recipient_and_text_and_runs_only_what_was_a
         request: request.clone(),
         output: Some("x".into()),
         error: None,
+        images: Vec::new(),
     };
     assert!(engine.request(browser).is_some());
     assert_eq!(engine.request(result(request, Some("sent"), None)), None);
@@ -3029,6 +3051,7 @@ fn the_desktop_tool_asks_for_the_app_and_waits_for_what_the_service_did() {
         request: request.clone(),
         output: Some("x".into()),
         error: None,
+        images: Vec::new(),
     };
     assert!(engine.request(browser).is_some());
     assert_eq!(
