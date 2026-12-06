@@ -43,6 +43,11 @@ fn is_non_public_v6(v6: Ipv6Addr) -> bool {
     v6.is_unspecified() // ::/128
         || v6.is_loopback() // ::1/128
         || v6.is_multicast() // ff00::/8
+        || s[0..6] == [0, 0, 0, 0, 0, 0] // ::/96 (deprecated IPv4-compatible, RFC 4291)
+        || s[0..6] == [0, 0, 0, 0, 0xffff, 0] // ::ffff:0:0:0/96 (IPv4-translated, RFC 2765)
+        || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001) // 64:ff9b:1::/48 (Local-Use NAT64, RFC 8215)
+        || s[0..4] == [0x0100, 0, 0, 0] // 100::/64 (Discard-Only, RFC 6666 / RFC 6890)
+        || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0x0000) // 2001:2::/48 (Benchmarking, RFC 5180 / RFC 6890)
         || (s[0] & 0xfe00) == 0xfc00 // fc00::/7 (Unique Local Address, RFC 4193)
         || (s[0] & 0xffc0) == 0xfe80 // fe80::/10 (Link-Local Unicast, RFC 4291)
         || (s[0] == 0x2001 && s[1] == 0x0db8) // 2001:db8::/32 (Documentation, RFC 3849)
@@ -113,6 +118,13 @@ mod tests {
         for blocked in [
             "::",
             "::1",
+            "::127.0.0.1",
+            "::169.254.169.254",
+            "::10.0.0.1",
+            "::ffff:0:127.0.0.1",
+            "64:ff9b:1::1",
+            "100::1",
+            "2001:2::1",
             "fc00::1",
             "fd12:3456:789a::1",
             "fe80::1",
@@ -135,6 +147,7 @@ mod tests {
         }
 
         for allowed in [
+            "2606:2800:220:1::",
             "2606:4700:4700::1111",
             "2001:4860:4860::8888",
             "2001:db9::1",
