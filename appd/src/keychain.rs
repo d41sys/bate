@@ -204,10 +204,14 @@ fn ask_in_child(account: String) {
     std::thread::spawn(move || {
         let ok = std::env::current_exe()
             .and_then(|me| {
-                std::process::Command::new(me)
-                    .args(["keychain", "ask", &account])
-                    .stdin(std::process::Stdio::null())
-                    .status()
+                let mut child = {
+                    let _spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+                    std::process::Command::new(me)
+                        .args(["keychain", "ask", &account])
+                        .stdin(std::process::Stdio::null())
+                        .spawn()?
+                };
+                child.wait()
             })
             .is_ok_and(|status| status.success());
         asks().insert(account, if ok { Ask::Tried } else { Ask::Refused });
