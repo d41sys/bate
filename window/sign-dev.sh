@@ -18,7 +18,12 @@ for profile in debug release; do
         [ -f "$file" ] || continue
         # A fixed identifier: the Keychain recognises a program by it and by the certificate.
         # Hardened runtime keeps DYLD_INSERT_LIBRARIES from injecting code that passes peer verification.
-        codesign --force --options runtime --keychain "$keychain" --sign "$cert" --identifier "com.oursnever.bate.$program" "$file"
+        # Debug builds keep get-task-allow so lldb and Instruments can attach during development.
+        if [ "$profile" = debug ]; then
+            codesign --force --options runtime --entitlements window/bundle/dev-debug.entitlements --keychain "$keychain" --sign "$cert" --identifier "com.oursnever.bate.$program" "$file"
+        else
+            codesign --force --options runtime --keychain "$keychain" --sign "$cert" --identifier "com.oursnever.bate.$program" "$file"
+        fi
         echo "signed $file"
         signed=$((signed + 1))
     done

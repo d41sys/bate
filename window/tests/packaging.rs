@@ -66,13 +66,54 @@ fn info_plist_lints_and_declares_tcc_keys() {
 #[test]
 fn sign_dev_enforces_hardened_runtime() {
     let script = read_window_file("sign-dev.sh");
-    let codesign_line = script
+    let codesign_lines: Vec<&str> = script
         .lines()
-        .find(|line| line.trim_start().starts_with("codesign "))
-        .expect("sign-dev.sh must invoke codesign");
+        .filter(|line| line.trim_start().starts_with("codesign "))
+        .collect();
+    assert_eq!(
+        codesign_lines.len(),
+        2,
+        "sign-dev.sh should have separate debug and release codesign invocations"
+    );
+    for line in &codesign_lines {
+        assert!(
+            line.contains("--options runtime"),
+            "sign-dev.sh codesign invocation must include --options runtime: {line}"
+        );
+    }
     assert!(
-        codesign_line.contains("--options runtime"),
-        "sign-dev.sh codesign invocation must include --options runtime: {codesign_line}"
+        codesign_lines[0].contains("--entitlements window/bundle/dev-debug.entitlements"),
+        "debug codesign invocation must attach dev-debug.entitlements"
+    );
+    assert!(
+        !codesign_lines[1].contains("--entitlements"),
+        "release codesign invocation must not attach debug get-task-allow entitlement"
+    );
+
+    let ent_path = window_dir().join("bundle/dev-debug.entitlements");
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("plutil")
+            .arg("-lint")
+            .arg(&ent_path)
+            .output()
+            .unwrap_or_else(|e| panic!("run plutil -lint {}: {e}", ent_path.display()));
+        assert!(
+            out.status.success(),
+            "plutil -lint {} failed: {}{}",
+            ent_path.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+    let ent = read_window_file("bundle/dev-debug.entitlements");
+    assert!(
+        ent.contains("<key>com.apple.security.get-task-allow</key><true/>"),
+        "dev-debug.entitlements must declare com.apple.security.get-task-allow"
+    );
+    assert!(
+        !ent.contains("allow-dyld-environment-variables"),
+        "dev-debug.entitlements must never disable DYLD protection"
     );
 }
 
