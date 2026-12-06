@@ -9,23 +9,24 @@ export const afterText = ({ bot, outcome }: After, name?: string) => `After ${na
 
 /** Why a run was skipped, in words; nothing for a run that was not skipped. */
 export function skipWhy({ reason, detail }: Pick<RoutineRun, "reason" | "detail">): string | undefined {
+  const info = detail?.trim();
   switch (reason) {
     case undefined:
       return undefined;
     case "paused":
       return "The bot was paused.";
     case "signed_out":
-      return `The connector ${detail} needs a sign-in.`;
+      return info ? `The connector ${info} needs a sign-in.` : "A connector needs a sign-in.";
     case "backoff":
       return "Held back: the last runs failed.";
     case "limit":
-      return `The token limit stopped it: ${detail}.`;
+      return info ? `The token limit stopped it: ${info}.` : "The token limit stopped it.";
     case "busy":
       return "The bot was busy.";
     case "rate":
       return "Held back: it already started 20 times in the last hour.";
     case "precheck":
-      return `The precheck stopped it: ${detail}`;
+      return info ? `The precheck stopped it: ${info}` : "The precheck stopped it.";
     default:
       return reason;
   }
@@ -35,7 +36,8 @@ export function skipWhy({ reason, detail }: Pick<RoutineRun, "reason" | "detail"
 export const heldText = ({ failures, nextRunMs }: Backoff, now = Date.now()) => `${failures} failed in a row${nextRunMs === undefined ? "" : `, next run ${dayTime(nextRunMs, now)}`}`;
 
 /** What a watch does, in words. */
-export const watchText = ({ connector, tool, every }: Watch) => `Watches ${connector}: ${tool}, every ${every} minutes`;
+export const watchText = ({ connector, tool, every }: Watch) =>
+  `Watches ${connector}: ${tool}, ${every === 1 ? "every minute" : `every ${every} minutes`}`;
 
 /** The last check of a watch, in words. */
 export const checkText = ({ atMs, changed, error }: Check, now = Date.now()) => `Last check ${dayTime(atMs, now)}: ${error ?? (changed ? "the answer changed" : "no change")}`;

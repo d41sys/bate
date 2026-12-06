@@ -13,11 +13,12 @@ export function Dialog({ labelledby, label, className, close, children }: {
   children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const backdropDown = useRef(false);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     const d = dialog.current!;
     if (!d.open) d.showModal();
-    d.querySelector<HTMLElement>("input, textarea, select")?.focus();
+    d.querySelector<HTMLElement>("input:not(:disabled):not([type=hidden]), textarea:not(:disabled), select:not(:disabled)")?.focus();
     return () => before?.focus();
   }, []);
   return (
@@ -27,7 +28,17 @@ export function Dialog({ labelledby, label, className, close, children }: {
       aria-labelledby={labelledby}
       aria-label={label}
       onClose={close}
-      onClick={(e) => e.target === e.currentTarget && close()}
+      onPointerDown={(e) => {
+        backdropDown.current = e.target === e.currentTarget;
+      }}
+      onPointerCancel={() => {
+        backdropDown.current = false;
+      }}
+      onClick={(e) => {
+        const fromBackdrop = backdropDown.current;
+        backdropDown.current = false;
+        if (fromBackdrop && e.target === e.currentTarget) close();
+      }}
     >
       {children}
     </dialog>

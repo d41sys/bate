@@ -282,11 +282,12 @@ const ALIAS: Record<string, string> = { execute: "run", delete: "change", move: 
 
 /** How a call is counted and said. A connector's tool is `<connector>__<tool>`: said by the connector's name. */
 function say(tool: string): [key: string, say: Say] {
-  if (tool.includes("__")) {
-    const name = tool.slice(0, tool.indexOf("__"));
+  const sep = tool.indexOf("__");
+  if (sep > 0) {
+    const name = tool.slice(0, sep);
     return [`connector ${name}`, ["used", "using", `${name} tool`, `${name} tools`]];
   }
-  const key = ALIAS[tool] ?? (tool in SAY ? tool : "other");
+  const key = Object.hasOwn(ALIAS, tool) ? ALIAS[tool] : Object.hasOwn(SAY, tool) ? tool : "other";
   return [key, SAY[key]];
 }
 
@@ -330,7 +331,23 @@ export function aim(part: Extract<Part, { kind: "tool" }>): string {
 /** What a call was given, to read: the text itself when it was given one text (a command, a path), else all of it as JSON. */
 export function given(args: unknown): string {
   const values = args && typeof args === "object" && !Array.isArray(args) ? Object.values(args) : [];
-  return values.length === 1 && typeof values[0] === "string" ? values[0] : JSON.stringify(args, null, 2);
+  return values.length === 1 && typeof values[0] === "string" ? values[0] : (JSON.stringify(args, null, 2) ?? "");
+}
+
+/**
+ * Whether a keydown event may trigger the ⌘Enter / Ctrl+Enter approval chord.
+ * Refused while composing text, with extra modifiers, while a modal dialog is open,
+ * or for a secret prompt (which is typed and saved explicitly in its card).
+ */
+export function canApproveChord(
+  e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing?: boolean },
+  hasSecret: boolean,
+  dialogOpen: boolean,
+): boolean {
+  if (hasSecret || dialogOpen || e.isComposing) return false;
+  if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return false;
+  if (e.altKey || e.shiftKey) return false;
+  return true;
 }
 
 /** Whether a message of the person's is cut until asked for: a pasted log would push the bot's answer out of sight. */

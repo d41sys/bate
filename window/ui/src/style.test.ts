@@ -21,3 +21,20 @@ test("an inline style or a colour literal in the window's code is one that is li
     assert.equal(count(/["'`]#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})["'`]|\b(rgb|hsl)a?\(/gi), COLOURS[file] ?? 0, `${file}: a colour is a token of style.css, not a literal`);
   }
 });
+
+test("every infinite animation in style.css is stopped under prefers-reduced-motion", () => {
+  const css = readFileSync(new URL("./style.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const infinite = new Set<string>();
+  for (const m of css.matchAll(/([^{}@;]+)\{([^{}]*animation\s*:[^;{}]*\binfinite\b[^{}]*)\}/g)) {
+    for (const selector of m[1].split(",").map((s) => s.trim()).filter(Boolean)) infinite.add(selector);
+  }
+  assert.ok(infinite.size > 0, "expected at least one infinite animation in style.css");
+  const reduced = new Set<string>();
+  for (const block of css.matchAll(/@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)) {
+    for (const rule of block[1].matchAll(/([^{}]+)\{([^{}]*animation\s*:\s*none\b[^{}]*)\}/g)) {
+      for (const selector of rule[1].split(",").map((s) => s.trim()).filter(Boolean)) reduced.add(selector);
+    }
+  }
+  const missing = [...infinite].filter((s) => !reduced.has(s));
+  assert.deepEqual(missing, [], "add every selector with an infinite animation to @media (prefers-reduced-motion: reduce)");
+});

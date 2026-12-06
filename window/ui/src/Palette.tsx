@@ -3,6 +3,7 @@ import { Avatar } from "./Avatar.tsx";
 import { Dialog } from "./Dialog.tsx";
 import { request } from "./service.ts";
 import { when } from "./conversations.ts";
+import { clampChoice, stepChoice } from "./nav.ts";
 import { keyOf, loadRecent, remember, saveRecent } from "./recent.ts";
 import type { Bot } from "./types.ts";
 
@@ -67,7 +68,7 @@ export function Palette({ choices, bots, found, close }: {
     : first.length > 0
       ? first
       : choices.filter((c) => c.group === "Commands");
-  const chosen = Math.min(at, shown.length - 1);
+  const chosen = shown.length > 0 ? clampChoice(at, shown.length) : -1;
   // The key moved the choice: keep it in sight.
   useEffect(() => {
     document.getElementById(`palette-${chosen}`)?.scrollIntoView({ block: "nearest" });
@@ -86,13 +87,13 @@ export function Palette({ choices, bots, found, close }: {
 
   return (
     <Dialog label="Command palette" className="palette" close={close}>
-      <form onSubmit={(e) => { e.preventDefault(); pick(shown[chosen]); }}>
+      <form onSubmit={(e) => e.preventDefault()}>
         <input
           ref={input}
           role="combobox"
           aria-label="Search commands, bots and conversations"
           aria-expanded={shown.length > 0}
-          aria-controls="palette-list"
+          aria-controls={shown.length > 0 ? "palette-list" : undefined}
           aria-activedescendant={chosen >= 0 ? `palette-${chosen}` : undefined}
           placeholder="Find a command, bot or conversation"
           value={query}
@@ -101,10 +102,15 @@ export function Palette({ choices, bots, found, close }: {
             setAt(0);
           }}
           onKeyDown={(e) => {
-            if (e.key === "ArrowDown") setAt((a) => Math.min(a + 1, shown.length - 1));
-            else if (e.key === "ArrowUp") setAt((a) => Math.max(a - 1, 0));
-            else return;
-            e.preventDefault();
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              const key = e.key;
+              setAt((a) => stepChoice(a, shown.length, key));
+              e.preventDefault();
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              pick(shown[chosen]);
+            }
           }}
         />
         {failed && <p className="error" role="alert">Search failed: {failed}</p>}
@@ -141,7 +147,7 @@ export function Palette({ choices, bots, found, close }: {
         {!shown.length && !searching && !failed && (
           <div className="empty">
             <p>Nothing matches “{query.trim()}”.</p>
-            <button type="button" className="small" onClick={() => (setQuery(""), input.current?.focus())}>Clear the search</button>
+            <button type="button" className="small" onClick={() => { setQuery(""); setAt(0); input.current?.focus(); }}>Clear the search</button>
           </div>
         )}
       </form>

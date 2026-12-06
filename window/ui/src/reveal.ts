@@ -41,3 +41,10 @@ export function reveal(text: string): Piece[] {
 
 /** Whether any of `texts` holds a character that is marked. */
 export const hasHidden = (...texts: (string | undefined)[]) => texts.some((t) => t !== undefined && HIDDEN.test(t));
+
+/** The first line of a target, cut to what a button can hold, by Unicode code points so astral characters never split. */
+export function shortTarget(target: string): string {
+  const line = target.split("\n")[0];
+  const chars = Array.from(line);
+  return chars.length > 32 ? `${chars.slice(0, 31).join("")}…` : line;
+}

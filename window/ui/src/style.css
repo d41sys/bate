@@ -327,7 +327,7 @@ body:has(> #root > .app.shell) { background: transparent; }
 /* The open bot's conversations: a name and how long ago each was used. */
 .sidebar .talks { grid-template-columns: minmax(0, 1fr); }
 .sidebar .talks small { color: var(--fg-muted); font-size: var(--size-small); white-space: nowrap; }
-.sidebar h2 .count { margin-left: var(--space-2); font-weight: 400; font-variant-numeric: tabular-nums; opacity: .6; }
+.sidebar h2 .count { margin-left: var(--space-2); font-weight: 400; font-variant-numeric: tabular-nums; }
 /* The way to a new conversation with the open bot: the one filled row of the sidebar, above the app's pages. */
 .sidebar .foot .new { justify-content: center; min-height: var(--row-h); margin-bottom: var(--space-2); border-radius: var(--radius-pill); background: var(--fill); box-shadow: inset 0 0 0 1px var(--border); font-weight: 500; }
 .sidebar .foot .new:hover:not(:disabled) { background: var(--fill-hover); }
@@ -503,7 +503,7 @@ main:has(> .chat) > header { max-width: none; }
 @keyframes beat { 0%, 100% { opacity: .3; transform: scale(.7); } 50% { opacity: 1; transform: scale(1); } }
 /* Reduced motion: what repeats is still, and a message just arrives. */
 @media (prefers-reduced-motion: reduce) {
-  .mark.spin, .dots i, .pulse, .item.arriving { animation: none; }
+  .mark.spin, .dots i, .pulse, .step-state.going, .item.arriving { animation: none; }
 }
 .item.marked { outline: 2px solid var(--mark); outline-offset: -2px; border-radius: var(--radius-m); }
 .item .actions { gap: 0; }

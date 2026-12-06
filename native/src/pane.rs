@@ -91,24 +91,41 @@ impl Page {
 
 // ---- What `pane.ts` and `Markdown.ts` work out ----
 
+fn has_scheme(s: &str) -> bool {
+    s.split_once(':').is_some_and(|(scheme, _)| {
+        scheme
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    })
+}
+
 /// A file in the bot's folder, by a relative path that stays inside it; none otherwise.
 pub fn in_folder(href: &str) -> Option<String> {
-    let scheme = href.split_once(':').is_some_and(|(s, _)| {
-        s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
-    });
-    if href.is_empty() || scheme || href.starts_with(['/', '#', '?', '\\']) {
+    if href.is_empty()
+        || has_scheme(href)
+        || href.starts_with(['/', '#', '?', '\\'])
+        || href.contains('\0')
+    {
         return None;
     }
     let raw = href.split(['?', '#']).next().unwrap_or_default();
     let path = decode(raw)?;
+    if path.is_empty()
+        || has_scheme(&path)
+        || path.starts_with(['/', '#', '?', '\\'])
+        || path.contains(['\\', '\0'])
+    {
+        return None;
+    }
     let parts: Vec<&str> = path
         .split('/')
         .filter(|p| !p.is_empty() && *p != ".")
         .collect();
-    (!parts.is_empty() && !parts.iter().any(|p| p.starts_with('.')) && !path.contains('\\'))
-        .then(|| parts.join("/"))
+    (!parts.is_empty() && !parts.iter().any(|p| p.starts_with('.'))).then(|| parts.join("/"))
 }
 
 /// `decodeURIComponent`: none for a `%` that is not two hex digits, or for bytes that are not text.
@@ -585,6 +602,14 @@ mod tests {
             "notes/.hidden",
             ".agentcore/s.html",
             "a%5Cb",
+            "%5Cshare",
+            "%2Fetc/passwd",
+            "%23top",
+            "%3Fq=1",
+            "javascript%3Aalert(1)",
+            "file%3A///etc/passwd",
+            "a%00b.txt",
+            "a\0b.txt",
             "a%2",
             "%ff",
             "./",

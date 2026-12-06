@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hasHidden, reveal } from "./reveal.ts";
+import { hasHidden, reveal, shortTarget } from "./reveal.ts";
 
 const zero = "zero-width or joining character";
 const order = "character that changes the reading order";
@@ -46,4 +46,19 @@ test("a warning is due when any of the texts holds a marked character", () => {
   assert.equal(hasHidden("ls", undefined, "x\u200By"), true);
   assert.equal(hasHidden("ls", undefined, "a\nb\tc"), false);
   assert.equal(hasHidden(), false);
+});
+
+test("a target is cut to one line by Unicode code points without splitting astral characters", () => {
+  assert.equal(shortTarget("ls -la\nrm -rf /"), "ls -la");
+  assert.equal(shortTarget("a".repeat(32)), "a".repeat(32));
+  assert.equal(shortTarget("a".repeat(33)), `${"a".repeat(31)}…`);
+  assert.equal(shortTarget("😀".repeat(32)), "😀".repeat(32));
+  assert.equal(shortTarget("😀".repeat(33)), `${"😀".repeat(31)}…`);
+  const tagged = shortTarget(`${"a".repeat(30)}\u{E0041}bc`);
+  assert.equal(tagged, `${"a".repeat(30)}\u{E0041}…`);
+  assert.equal(Array.from(tagged).every((ch) => {
+    const cp = ch.codePointAt(0)!;
+    return cp < 0xd800 || cp > 0xdfff;
+  }), true);
+  assert.equal(reveal(tagged).some((p) => p.text === "U+E0041"), true);
 });
