@@ -1,6 +1,6 @@
 //! A project's Surfaces (`Surfaces.tsx`, `surface.ts`): the list of what the project's program
-//! offers, and one surface drawn in the pane, one part at a time, as a table, a tree or code.
-//! What the program sends is only ever drawn as text.
+//! offers, and one surface drawn in the pane, one part at a time, as a table, a tree, code, a
+//! notice or a live frame. What the program sends is only ever drawn as text.
 
 use crate::addons::Tab;
 use crate::app::{App, Screen};
@@ -14,7 +14,10 @@ use crate::state::Project;
 use crate::tokens::*;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use weft::{Align, Cx, El, Role, Shadow, Track, col, el, row, text, wrap_row};
+use weft::{
+    Align, Color, ColorExt, Cx, El, Justify, Role, Shadow, Span, Track, col, el, rich, row, span,
+    text, wrap_row,
+};
 
 type V = El<App>;
 
@@ -23,6 +26,12 @@ pub const PART: usize = 100;
 /// A cell of more characters than this wraps; a shorter one stays on its line. About what
 /// `--control-w` holds.
 const LONG: usize = 32;
+/// Longest text drawn in one field of a notice or frame surface.
+const MAX_FIELD_CHARS: usize = 4_000;
+/// Most entries or list items taken from one notice or frame payload.
+const MAX_ITEMS: usize = 200;
+/// Most sections taken from one frame payload.
+const MAX_SECTIONS: usize = 64;
 
 /// What the list and the surface in the pane are read under.
 pub const LIST: &str = "surfaces:list";
@@ -33,10 +42,12 @@ const WATCH_LIST: &[&str] = &["surfaces_changed", "projects_changed"];
 const WATCH_PART: &[&str] = &["surface_changed", "projects_changed"];
 
 /// What the list says of a surface: its name, the words of its kind and what it is.
-fn kind_name(kind: &str) -> &'static str {
+pub fn kind_name(kind: &str) -> &'static str {
     match kind {
         "table" => "Table",
         "tree" => "Tree",
+        "notice" => "Notice",
+        "frame" => "Frame",
         _ => "Code",
     }
 }
@@ -51,6 +62,28 @@ pub struct Node {
     pub depth: usize,
 }
 
+/// One declarative section of a live `frame` surface.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FrameSection {
+    KeyValue {
+        heading: Option<String>,
+        entries: Vec<(String, String)>,
+    },
+    List {
+        heading: Option<String>,
+        items: Vec<String>,
+    },
+    Progress {
+        label: String,
+        value: f64,
+        max: f64,
+    },
+    Markdown {
+        heading: Option<String>,
+        text: String,
+    },
+}
+
 /// What a surface holds, as the part says it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Items {
@@ -63,6 +96,124 @@ pub enum Items {
         language: String,
         lines: Vec<String>,
     },
+    Notice {
+        severity: String,
+        title: String,
+        body: String,
+        metrics: Vec<(String, String)>,
+    },
+    Frame {
+        title: String,
+        subtitle: Option<String>,
+        status: Option<String>,
+        sections: Vec<FrameSection>,
+    },
+}
+
+fn bounded(s: &str) -> String {
+    let mut chars = s.chars();
+    let taken: String = chars.by_ref().take(MAX_FIELD_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{taken}…")
+    } else {
+        taken
+    }
+}
+
+fn opt_text(v: &Value) -> Option<String> {
+    v.as_str().filter(|s| !s.is_empty()).map(bounded)
+}
+
+fn value_text(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_pairs(v: &Value) -> Vec<(String, String)> {
+    match v {
+        Value::Array(arr) => arr
+            .iter()
+            .take(MAX_ITEMS)
+            .filter_map(|item| match item {
+                Value::Object(obj) => {
+                    let key = obj
+                        .get("label")
+                        .or_else(|| obj.get("key"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let val = value_text(obj.get("value").unwrap_or(&Value::Null));
+                    if key.is_empty() && val.is_empty() {
+                        None
+                    } else {
+                        Some((bounded(key), bounded(&val)))
+                    }
+                }
+                Value::Array(pair) if pair.len() >= 2 => {
+                    let key = value_text(&pair[0]);
+                    let val = value_text(&pair[1]);
+                    Some((bounded(&key), bounded(&val)))
+                }
+                _ => None,
+            })
+            .collect(),
+        Value::Object(map) => map
+            .iter()
+            .take(MAX_ITEMS)
+            .map(|(k, v)| (bounded(k), bounded(&value_text(v))))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn parse_frame_section(v: &Value) -> Option<FrameSection> {
+    let kind = v["kind"].as_str().or_else(|| v["type"].as_str())?;
+    let heading = opt_text(&v["heading"]).or_else(|| opt_text(&v["title"]));
+    match kind {
+        "key_value" | "keyValue" | "kv" => {
+            let entries = if !v["entries"].is_null() {
+                parse_pairs(&v["entries"])
+            } else {
+                parse_pairs(&v["items"])
+            };
+            Some(FrameSection::KeyValue { heading, entries })
+        }
+        "list" => {
+            let items = v["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(MAX_ITEMS)
+                .map(|item| bounded(&value_text(item)))
+                .collect();
+            Some(FrameSection::List { heading, items })
+        }
+        "progress" => Some(FrameSection::Progress {
+            label: bounded(
+                v["label"]
+                    .as_str()
+                    .or_else(|| v["heading"].as_str())
+                    .or_else(|| v["title"].as_str())
+                    .unwrap_or_default(),
+            ),
+            value: v["value"].as_f64().unwrap_or(0.0),
+            max: v["max"].as_f64().unwrap_or(100.0),
+        }),
+        "markdown" | "text" => Some(FrameSection::Markdown {
+            heading,
+            text: bounded(
+                v["text"]
+                    .as_str()
+                    .or_else(|| v["body"].as_str())
+                    .unwrap_or_default(),
+            ),
+        }),
+        _ => None,
+    }
 }
 
 /// A named action of the surface.
@@ -127,11 +278,58 @@ impl Part {
                 language: v["language"].as_str().unwrap_or_default().to_owned(),
                 lines: strings(&v["lines"]),
             },
+            "notice" => Items::Notice {
+                severity: bounded(v["severity"].as_str().unwrap_or("info")),
+                title: bounded(v["title"].as_str().unwrap_or_default()),
+                body: bounded(
+                    v["body"]
+                        .as_str()
+                        .or_else(|| v["message"].as_str())
+                        .unwrap_or_default(),
+                ),
+                metrics: parse_pairs(&v["metrics"]),
+            },
+            "frame" => Items::Frame {
+                title: bounded(v["title"].as_str().unwrap_or_default()),
+                subtitle: opt_text(&v["subtitle"]),
+                status: opt_text(&v["status"]),
+                sections: v["sections"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(MAX_SECTIONS)
+                    .filter_map(parse_frame_section)
+                    .collect(),
+            },
             _ => return None,
+        };
+        let total = match v["total"].as_u64() {
+            Some(n) => n as usize,
+            None => match &items {
+                Items::Notice {
+                    title,
+                    body,
+                    metrics,
+                    ..
+                } => usize::from(!title.is_empty() || !body.is_empty() || !metrics.is_empty()),
+                Items::Frame {
+                    title,
+                    subtitle,
+                    status,
+                    sections,
+                } => {
+                    if !sections.is_empty() {
+                        sections.len()
+                    } else {
+                        usize::from(!title.is_empty() || subtitle.is_some() || status.is_some())
+                    }
+                }
+                Items::Table { .. } | Items::Tree(_) | Items::Code { .. } => 0,
+            },
         };
         Some(Part {
             offset: v["offset"].as_u64().unwrap_or_default() as usize,
-            total: v["total"].as_u64().unwrap_or_default() as usize,
+            total,
             select: v["select"].as_str().map(str::to_owned),
             open: v["open"].as_str().map(str::to_owned),
             actions: v["actions"]
@@ -153,6 +351,24 @@ impl Part {
             Items::Table { rows, .. } => rows.len(),
             Items::Tree(nodes) => nodes.len(),
             Items::Code { lines, .. } => lines.len(),
+            Items::Notice {
+                title,
+                body,
+                metrics,
+                ..
+            } => usize::from(!title.is_empty() || !body.is_empty() || !metrics.is_empty()),
+            Items::Frame {
+                title,
+                subtitle,
+                status,
+                sections,
+            } => {
+                if !sections.is_empty() {
+                    sections.len()
+                } else {
+                    usize::from(!title.is_empty() || subtitle.is_some() || status.is_some())
+                }
+            }
         }
     }
 
@@ -785,6 +1001,349 @@ fn code(app: &App, k: &Tokens, lines: &[String], p: &Part) -> V {
     c
 }
 
+fn severity_style(severity: &str, k: &Tokens) -> (&'static str, Color, Color, Color) {
+    match severity.to_ascii_lowercase().as_str() {
+        "error" | "danger" | "critical" => ("Error", k.danger.with_alpha(0.14), k.danger, k.danger),
+        "warn" | "warning" => ("Warning", k.warn_soft, k.warn, k.warn),
+        "success" | "ok" => ("Done", k.diff_add, k.fg, k.ink),
+        _ => ("Notice", k.bg_soft_2, k.fg_muted, k.ink),
+    }
+}
+
+fn status_style(status: &str, k: &Tokens) -> (Color, Color) {
+    match status.to_ascii_lowercase().as_str() {
+        "error" | "failed" | "danger" => (k.danger.with_alpha(0.14), k.danger),
+        "warn" | "warning" | "waiting" | "paused" => (k.warn_soft, k.warn),
+        "done" | "ok" | "ready" | "running" => (k.diff_add, k.fg),
+        _ => (k.bg_soft_2, k.fg_muted),
+    }
+}
+
+fn notice_card(
+    k: &Tokens,
+    severity: &str,
+    title: &str,
+    body: &str,
+    metrics: &[(String, String)],
+) -> V {
+    let (sev_label, pill_fill, pill_ink, bar_ink) = severity_style(severity, k);
+    let pill = row()
+        .key("surface-notice-severity")
+        .shrink(0.0)
+        .pad_xy(SPACE_2, SPACE_0)
+        .radius(RADIUS_PILL)
+        .fill(pill_fill)
+        .child(
+            text(sev_label)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .weight(WEIGHT_STRONG)
+                .color(pill_ink),
+        );
+    let mut head = row()
+        .key("surface-notice-head")
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(pill);
+    if !title.is_empty() {
+        head = head.child(
+            words(title, SIZE_HEAD, LEADING_HEAD, k.fg)
+                .weight(WEIGHT_STRONG)
+                .role(Role::Heading)
+                .w(0.0)
+                .grow(1.0),
+        );
+    }
+    let mut card_shadows = shadow_1(k.scheme);
+    card_shadows.push(Shadow::inset(3.0, 0.0, 0.0, 0.0, bar_ink));
+    let mut card = col()
+        .key("surface-notice-card")
+        .gap(SPACE_3)
+        .pad(SPACE_4)
+        .radius(RADIUS_L)
+        .fill(k.bg_raised)
+        .shadows(card_shadows)
+        .child(head);
+    if !body.is_empty() {
+        card = card.child(words(body, SIZE_UI, LEADING, k.fg).key("surface-notice-body"));
+    }
+    if !metrics.is_empty() {
+        let mut strip = wrap_row()
+            .key("surface-notice-metrics")
+            .gap(SPACE_2)
+            .line_gap(SPACE_2);
+        for (i, (label, value)) in metrics.iter().enumerate() {
+            strip = strip.child(
+                col()
+                    .key(format!("surface-notice-metric-{i}"))
+                    .gap(SPACE_0)
+                    .pad_xy(SPACE_3, SPACE_2)
+                    .radius(RADIUS_M)
+                    .fill(k.bg_soft)
+                    .child(
+                        text(label.clone())
+                            .font_size(SIZE_SMALL)
+                            .line_height(LEADING_SMALL)
+                            .color(k.fg_muted),
+                    )
+                    .child(
+                        text(value.clone())
+                            .font_size(SIZE_UI)
+                            .line_height(LEADING)
+                            .weight(WEIGHT_STRONG)
+                            .color(k.fg),
+                    ),
+            );
+        }
+        card = card.child(strip);
+    }
+    col()
+        .key("surface-notice")
+        .pad(SPACE_4)
+        .gap(SPACE_3)
+        .child(card)
+}
+
+fn inline_code_spans(line: &str) -> Vec<Span> {
+    let mut spans = Vec::new();
+    let mut in_code = false;
+    for part in line.split('`') {
+        if !part.is_empty() {
+            let s = span(part.to_owned());
+            spans.push(if in_code { s.mono() } else { s });
+        }
+        in_code = !in_code;
+    }
+    if spans.is_empty() {
+        spans.push(span(line.to_owned()));
+    }
+    spans
+}
+
+fn frame_markdown(k: &Tokens, body: &str) -> V {
+    let mut out = col().gap(SPACE_1);
+    for raw in body.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(heading) = line
+            .strip_prefix("### ")
+            .or_else(|| line.strip_prefix("## "))
+            .or_else(|| line.strip_prefix("# "))
+        {
+            out = out.child(
+                words(heading, SIZE_UI, LEADING, k.fg)
+                    .weight(WEIGHT_STRONG)
+                    .role(Role::Heading),
+            );
+        } else if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            out = out.child(
+                row()
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .child(
+                        el().size(4.0, 4.0)
+                            .shrink(0.0)
+                            .radius(RADIUS_PILL)
+                            .fill(k.fg_muted),
+                    )
+                    .child(
+                        rich(inline_code_spans(item))
+                            .font_size(SIZE_UI)
+                            .line_height(LEADING)
+                            .color(k.fg)
+                            .w(0.0)
+                            .grow(1.0),
+                    ),
+            );
+        } else {
+            out = out.child(
+                rich(inline_code_spans(line))
+                    .font_size(SIZE_UI)
+                    .line_height(LEADING)
+                    .color(k.fg),
+            );
+        }
+    }
+    out
+}
+
+fn frame_section_view(k: &Tokens, index: usize, section: &FrameSection) -> V {
+    let mut card = col()
+        .key(format!("surface-frame-section-{index}"))
+        .gap(SPACE_2)
+        .pad(SPACE_3)
+        .radius(RADIUS_M)
+        .fill(k.bg_raised)
+        .shadows(shadow_0(k.scheme));
+    match section {
+        FrameSection::KeyValue { heading, entries } => {
+            if let Some(h) = heading {
+                card = card.child(
+                    words(h.as_str(), SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+                        .weight(WEIGHT_STRONG)
+                        .role(Role::Heading),
+                );
+            }
+            for (key_label, val) in entries {
+                card = card.child(
+                    row()
+                        .gap(SPACE_3)
+                        .align(Align::Center)
+                        .justify(Justify::SpaceBetween)
+                        .pad_xy(0.0, SPACE_0)
+                        .child(words(key_label.as_str(), SIZE_UI, LEADING, k.fg_muted).shrink(0.0))
+                        .child(words(val.as_str(), SIZE_UI, LEADING, k.fg).weight(500)),
+                );
+            }
+        }
+        FrameSection::List { heading, items } => {
+            if let Some(h) = heading {
+                card = card.child(
+                    words(h.as_str(), SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+                        .weight(WEIGHT_STRONG)
+                        .role(Role::Heading),
+                );
+            }
+            let mut list = col().role(Role::List).gap(SPACE_1);
+            for item in items {
+                list = list.child(
+                    row()
+                        .gap(SPACE_2)
+                        .align(Align::Center)
+                        .child(
+                            el().size(4.0, 4.0)
+                                .shrink(0.0)
+                                .radius(RADIUS_PILL)
+                                .fill(k.fg_muted),
+                        )
+                        .child(
+                            words(item.as_str(), SIZE_UI, LEADING, k.fg)
+                                .w(0.0)
+                                .grow(1.0),
+                        ),
+                );
+            }
+            card = card.child(list);
+        }
+        FrameSection::Progress { label, value, max } => {
+            let ratio = if max.is_finite() && value.is_finite() && *max > 0.0 {
+                (*value / *max).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            let pct = (ratio * 100.0).round() as u32;
+            let mut track = row()
+                .w_full()
+                .h(SPACE_1)
+                .radius(RADIUS_PILL)
+                .fill(k.bg_soft_2)
+                .clip();
+            if ratio > 0.0 {
+                track = track.child(
+                    el().h(SPACE_1)
+                        .w(0.0)
+                        .grow(ratio)
+                        .radius(RADIUS_PILL)
+                        .fill(k.ink),
+                );
+            }
+            if ratio < 1.0 {
+                track = track.child(el().h(SPACE_1).w(0.0).grow(1.0 - ratio));
+            }
+            card = card
+                .child(
+                    row()
+                        .gap(SPACE_2)
+                        .align(Align::Center)
+                        .justify(Justify::SpaceBetween)
+                        .child(
+                            words(label.as_str(), SIZE_UI, LEADING, k.fg)
+                                .w(0.0)
+                                .grow(1.0),
+                        )
+                        .child(
+                            words(format!("{pct}%"), SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+                                .shrink(0.0),
+                        ),
+                )
+                .child(track);
+        }
+        FrameSection::Markdown { heading, text } => {
+            if let Some(h) = heading {
+                card = card.child(
+                    words(h.as_str(), SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+                        .weight(WEIGHT_STRONG)
+                        .role(Role::Heading),
+                );
+            }
+            if !text.is_empty() {
+                card = card.child(frame_markdown(k, text));
+            }
+        }
+    }
+    card
+}
+
+fn frame_surface(
+    k: &Tokens,
+    title: &str,
+    subtitle: Option<&str>,
+    status: Option<&str>,
+    sections: &[FrameSection],
+) -> V {
+    let mut out = col().key("surface-frame").pad(SPACE_4).gap(SPACE_3);
+    if !title.is_empty() || subtitle.is_some() || status.is_some() {
+        let mut head_col = col().gap(SPACE_1);
+        if !title.is_empty() || status.is_some() {
+            let mut top = row()
+                .key("surface-frame-head")
+                .gap(SPACE_2)
+                .align(Align::Center);
+            if !title.is_empty() {
+                top = top.child(
+                    words(title, SIZE_HEAD, LEADING_HEAD, k.fg)
+                        .weight(WEIGHT_STRONG)
+                        .role(Role::Heading)
+                        .w(0.0)
+                        .grow(1.0),
+                );
+            }
+            if let Some(status) = status {
+                let (fill, ink) = status_style(status, k);
+                top = top.child(
+                    row()
+                        .key("surface-frame-status")
+                        .shrink(0.0)
+                        .pad_xy(SPACE_2, SPACE_0)
+                        .radius(RADIUS_PILL)
+                        .fill(fill)
+                        .child(
+                            text(status.to_owned())
+                                .font_size(SIZE_SMALL)
+                                .line_height(LEADING_SMALL)
+                                .weight(WEIGHT_STRONG)
+                                .color(ink),
+                        ),
+                );
+            }
+            head_col = head_col.child(top);
+        }
+        if let Some(subtitle) = subtitle {
+            head_col = head_col.child(
+                words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+                    .key("surface-frame-subtitle"),
+            );
+        }
+        out = out.child(head_col);
+    }
+    for (i, section) in sections.iter().enumerate() {
+        out = out.child(frame_section_view(k, i, section));
+    }
+    out
+}
+
 /// The surface that is open, drawn as the pane's content.
 pub fn view(app: &App, k: &Tokens) -> V {
     let Some(p) = part(app) else {
@@ -856,6 +1415,18 @@ pub fn view(app: &App, k: &Tokens) -> V {
                     format!("Code, {language}")
                 })
             }
+            Items::Notice {
+                severity,
+                title,
+                body,
+                metrics,
+            } => notice_card(k, severity, title, body, metrics),
+            Items::Frame {
+                title,
+                subtitle,
+                status,
+                sections,
+            } => frame_surface(k, title, subtitle.as_deref(), status.as_deref(), sections),
         }
     };
     c.child(
@@ -979,5 +1550,148 @@ mod tests {
         assert!(p.actions[0].input);
         assert_eq!(p.count(), 2);
         assert!(Part::from_value(&json!({"kind": "other"})).is_none());
+    }
+
+    #[test]
+    fn kind_names_cover_notice_frame_and_existing_surfaces() {
+        assert_eq!(kind_name("table"), "Table");
+        assert_eq!(kind_name("tree"), "Tree");
+        assert_eq!(kind_name("code"), "Code");
+        assert_eq!(kind_name("notice"), "Notice");
+        assert_eq!(kind_name("frame"), "Frame");
+    }
+
+    #[test]
+    fn notice_part_parses_and_renders_without_panicking() {
+        let v = json!({
+            "kind": "notice",
+            "severity": "warning",
+            "title": "Build slowed down",
+            "body": "Cache hit rate fell under 50%.",
+            "metrics": [
+                {"label": "Hit rate", "value": "42%"},
+                {"label": "Duration", "value": "3m 12s"}
+            ],
+            "actions": [
+                {"tool": "warm_cache", "label": "Warm cache", "input": false}
+            ]
+        });
+        let p = Part::from_value(&v).expect("notice part");
+        assert_eq!(p.total, 1);
+        assert_eq!(p.count(), 1);
+        assert_eq!(p.prev_offset(), None);
+        assert_eq!(p.next_offset(), None);
+        assert_eq!(p.actions.len(), 1);
+        assert_eq!(p.actions[0].tool, "warm_cache");
+        let Items::Notice {
+            severity,
+            title,
+            body,
+            metrics,
+        } = &p.items
+        else {
+            panic!("expected Items::Notice");
+        };
+        assert_eq!(severity, "warning");
+        assert_eq!(title, "Build slowed down");
+        assert_eq!(body, "Cache hit rate fell under 50%.");
+        assert_eq!(
+            metrics.as_slice(),
+            [
+                ("Hit rate".to_owned(), "42%".to_owned()),
+                ("Duration".to_owned(), "3m 12s".to_owned()),
+            ]
+        );
+        for scheme in [weft::Scheme::Light, weft::Scheme::Dark] {
+            let k = Tokens::of(scheme);
+            let _ = notice_card(&k, severity, title, body, metrics);
+        }
+    }
+
+    #[test]
+    fn frame_part_parses_sections_and_renders_without_panicking() {
+        let v = json!({
+            "kind": "frame",
+            "title": "Orchard harvest",
+            "subtitle": "Updated from the field sensors",
+            "status": "Running",
+            "sections": [
+                {
+                    "kind": "key_value",
+                    "heading": "Summary",
+                    "entries": [
+                        {"label": "Plots", "value": 4},
+                        {"label": "Ready", "value": "3 of 4"}
+                    ]
+                },
+                {
+                    "kind": "list",
+                    "heading": "Next steps",
+                    "items": ["Pick north plums", "Check gate latch"]
+                },
+                {
+                    "kind": "progress",
+                    "label": "Baskets filled",
+                    "value": 18,
+                    "max": 24
+                },
+                {
+                    "kind": "markdown",
+                    "heading": "Notes",
+                    "text": "# Frost watch\n- Cover `south` beds\nCalm winds tonight."
+                },
+                {
+                    "kind": "unknown_future_section",
+                    "text": "ignored"
+                }
+            ]
+        });
+        let p = Part::from_value(&v).expect("frame part");
+        assert_eq!(p.total, 4);
+        assert_eq!(p.count(), 4);
+        let Items::Frame {
+            title,
+            subtitle,
+            status,
+            sections,
+        } = &p.items
+        else {
+            panic!("expected Items::Frame");
+        };
+        assert_eq!(title, "Orchard harvest");
+        assert_eq!(subtitle.as_deref(), Some("Updated from the field sensors"));
+        assert_eq!(status.as_deref(), Some("Running"));
+        assert_eq!(sections.len(), 4);
+        assert!(matches!(sections[0], FrameSection::KeyValue { .. }));
+        assert!(matches!(sections[1], FrameSection::List { .. }));
+        assert!(matches!(
+            sections[2],
+            FrameSection::Progress {
+                value,
+                max,
+                ..
+            } if (value - 18.0).abs() < f64::EPSILON && (max - 24.0).abs() < f64::EPSILON
+        ));
+        assert!(matches!(sections[3], FrameSection::Markdown { .. }));
+        for scheme in [weft::Scheme::Light, weft::Scheme::Dark] {
+            let k = Tokens::of(scheme);
+            let _ = frame_surface(&k, title, subtitle.as_deref(), status.as_deref(), sections);
+        }
+    }
+
+    #[test]
+    fn notice_and_frame_bound_overlong_fields() {
+        let huge = "a".repeat(MAX_FIELD_CHARS + 50);
+        let v = json!({
+            "kind": "notice",
+            "title": huge,
+            "body": "ok"
+        });
+        let p = Part::from_value(&v).expect("notice");
+        let Items::Notice { title, .. } = p.items else {
+            panic!("expected notice");
+        };
+        assert_eq!(title.chars().count(), MAX_FIELD_CHARS + 1);
+        assert!(title.ends_with('…'));
     }
 }

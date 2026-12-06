@@ -793,6 +793,86 @@ fn a_resume_the_service_refuses_is_said_under_the_banner_which_stays() {
     assert!(!shows(&mut w.rt, "this device may not resume the bot"));
 }
 
+// ---- The browser takeover banner ----
+
+#[test]
+fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_back() {
+    let mut data = Data::sample();
+    data.bots[0]["browserTaken"] = json!(true);
+    let mut w = opened_on(data, "b1");
+    assert!(has_key(&mut w.rt, "browser-taken"));
+    assert!(shows(&mut w.rt, "You have control of the browser"));
+    let hand_back = node(&mut w.rt, talk::HAND_BACK).expect("Hand back button");
+    assert_eq!(hand_back["label"], "Hand back");
+    let (banner, boxed) = (by_key(&mut w.rt, "browser-taken"), by_key(&mut w.rt, "box"));
+    assert!(banner.y + banner.h <= boxed.y, "over the composer");
+
+    // Another bot without takeover shows no browser banner.
+    press(&mut w, "bot-b5");
+    settle(&mut w.rt, |a| {
+        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b5")
+    });
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, "browser-taken"));
+
+    // Back to b1: pressing Hand back dispatches hand_back_browser and clears the banner on update.
+    press(&mut w, "bot-b1");
+    settle(&mut w.rt, |a| {
+        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b1")
+    });
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, "browser-taken"));
+    w.service
+        .answer_with("hand_back_browser", |data: &mut Data, request: &Value| {
+            let id = request["bot"].clone();
+            for bot in &mut data.bots {
+                if bot["id"] == id {
+                    bot["browserTaken"] = json!(false);
+                }
+            }
+            Reply {
+                data: json!({}),
+                then: vec![json!({"type": "bots_changed"})],
+            }
+        });
+    press(&mut w, talk::HAND_BACK);
+    let sent = w.service.wait_request(|r| r["type"] == "hand_back_browser");
+    assert_eq!(sent["bot"], "b1");
+    settle(&mut w.rt, |a| a.bot().is_some_and(|b| !b.browser_taken));
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, "browser-taken"));
+}
+
+#[test]
+fn browser_takeover_events_toggle_the_banner_and_refusals_say_why_under_it() {
+    let mut w = opened_on(Data::sample(), "b1");
+    assert!(
+        !has_key(&mut w.rt, "browser-taken"),
+        "default fixture has no browser takeover"
+    );
+    w.service
+        .send(json!({"type": "browser_taken", "bot": "b1"}));
+    settle(&mut w.rt, |a| a.bot().is_some_and(|b| b.browser_taken));
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, "browser-taken"));
+
+    w.service
+        .refuse("hand_back_browser", "failed", "The browser is not there.");
+    press(&mut w, talk::HAND_BACK);
+    settle(&mut w.rt, |a| {
+        a.state.pages.saves.failure(talk::HAND_BACK_KEY).is_some()
+    });
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "The browser is not there."));
+    assert!(has_key(&mut w.rt, "browser-taken"));
+
+    w.service
+        .send(json!({"type": "browser_handed_back", "bot": "b1"}));
+    settle(&mut w.rt, |a| a.bot().is_some_and(|b| !b.browser_taken));
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, "browser-taken"));
+}
+
 // ---- The pictures ----
 
 /// Where the goldens of a script in `scripts/talk/` are: with the others.

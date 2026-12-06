@@ -1,20 +1,22 @@
-//! The paused banner (`.banner.actions` of `Chat.tsx`): "<bot> is paused." and a small Resume, over
-//! the message box. While the bot is paused the box says "Resume the bot to send a message" and
-//! sending is not offered (`App::submit`, the Send button), as the page has it.
+//! The paused banner (`.banner.actions` of `Chat.tsx`): "<bot> is paused." and a small Resume,
+//! and the conditional browser takeover banner ("You have control of the browser" + "Hand back"),
+//! both rendered over the message box only when active.
 
-use super::RESUME_KEY;
+use super::{HAND_BACK_KEY, RESUME_KEY};
 use crate::app::App;
 use crate::forms::{self, Kind};
 use crate::state::Bot;
 use crate::tokens::*;
 use crate::view::column_in;
 use serde_json::json;
-use weft::{Align, El, Role, col, row, text};
+use weft::{Align, ColorExt, El, Justify, Role, Shadow, col, row, text};
 
 type V = El<App>;
 
 /// The key of the Resume button.
 pub const RESUME: &str = "resume";
+/// The key of the Hand back button in the chat browser takeover banner.
+pub const HAND_BACK: &str = "hand-back-browser";
 
 /// The person resumes the bot: `set_paused` with `paused: false`; `bots_changed` follows, and the
 /// banner goes with it. A refusal is said under the banner.
@@ -66,4 +68,60 @@ pub fn banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
         out = out.child(column_in(crate::starters::lane(app), failure));
     }
     Some(out.pad_xy(0.0, SPACE_2))
+}
+
+/// The person hands the open bot's browser back: `hand_back_browser`; `bots_changed` follows, and
+/// the banner goes with it. A refusal is said under the banner.
+pub fn hand_back(app: &mut App) {
+    let Some(open) = &app.state.open else {
+        return;
+    };
+    let fields = json!({"bot": open.bot});
+    app.run(HAND_BACK_KEY, "hand_back_browser", fields, &[]);
+}
+
+/// Compact Zinc/amber banner over the message box while the person controls the bot's browser;
+/// renders nothing when `bot.browser_taken` is false.
+pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
+    if !bot.browser_taken {
+        return None;
+    }
+    let words = "You have control of the browser";
+    let line = row()
+        .key("browser-taken")
+        .role(Role::Status)
+        .label(words)
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .justify(Justify::SpaceBetween)
+        .pad_xy(SPACE_4, SPACE_2)
+        .radius(RADIUS_M)
+        .fill(k.warn_soft)
+        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.warn.with_alpha(0.32)))
+        .child(
+            text(words)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .weight(500)
+                .color(k.warn),
+        )
+        .child(
+            forms::action(
+                k,
+                HAND_BACK,
+                "Hand back",
+                Kind::Fill,
+                true,
+                !app.state.pages.saves.busy(HAND_BACK_KEY),
+            )
+            .on_press(hand_back),
+        );
+    let mut out = col()
+        .key("browser-taken-box")
+        .shrink(0.0)
+        .child(column_in(crate::starters::lane(app), line));
+    if let Some(failure) = forms::failure(app, k, HAND_BACK_KEY) {
+        out = out.child(column_in(crate::starters::lane(app), failure));
+    }
+    Some(out.pad_xy(0.0, SPACE_1))
 }

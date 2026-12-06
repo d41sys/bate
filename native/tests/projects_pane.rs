@@ -547,6 +547,119 @@ fn code_shows_its_lines_numbered_in_mono() {
     assert!(says_part(&mut w, "1 to 7 of 7") || !has_key(&mut w.rt, "surface-next"));
 }
 
+#[test]
+fn a_notice_surface_shows_severity_metrics_and_dispatches_its_actions() {
+    const NOTICE: &str = "surface://orchard/frost-notice";
+    let mut w = surfaces_page();
+    w.service.answer(
+        "read_surface",
+        json!({
+            "kind": "notice",
+            "severity": "warning",
+            "title": "Frost expected tonight",
+            "body": "Cover the young plum trees before sunset.",
+            "metrics": [
+                {"label": "Low", "value": "-2 C"},
+                {"label": "Affected", "value": "12 trees"}
+            ],
+            "actions": [
+                {"tool": "ack_frost", "label": "Acknowledge", "input": false}
+            ]
+        }),
+    );
+    w.service
+        .answer("act_surface", json!({"ok": true, "text": "Acknowledged."}));
+    w.rt.update(|a, _| native::pane::show_surface(a, "p1", NOTICE, "Frost notice"));
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "surface-notice"));
+    assert!(has_key(&mut w.rt, "surface-notice-severity"));
+    assert!(has_key(&mut w.rt, "surface-notice-metrics"));
+    for words in [
+        "Warning",
+        "Frost expected tonight",
+        "Cover the young plum trees before sunset.",
+        "Low",
+        "-2 C",
+        "Affected",
+        "12 trees",
+    ] {
+        assert!(says(&mut w, words), "the notice says `{words}`");
+    }
+    press(&mut w, "surface-act-ack_frost");
+    sent_all(&mut w);
+    assert_eq!(
+        got(&w, "act_surface"),
+        vec![json!({"projectId": "p1", "uri": NOTICE, "tool": "ack_frost"})]
+    );
+    assert!(says(&mut w, "Acknowledged."));
+}
+
+#[test]
+fn a_frame_surface_renders_declarative_sections_in_order() {
+    const FRAME: &str = "surface://orchard/harvest-frame";
+    let mut w = surfaces_page();
+    w.service.answer(
+        "read_surface",
+        json!({
+            "kind": "frame",
+            "title": "Harvest status",
+            "subtitle": "North orchard block",
+            "status": "Running",
+            "sections": [
+                {
+                    "kind": "key_value",
+                    "heading": "Counts",
+                    "entries": [
+                        {"label": "Crates", "value": "18"},
+                        {"label": "Crew", "value": "3"}
+                    ]
+                },
+                {
+                    "kind": "list",
+                    "heading": "Checklist",
+                    "items": ["Sort pears", "Close south gate"]
+                },
+                {
+                    "kind": "progress",
+                    "label": "Picking progress",
+                    "value": 3,
+                    "max": 4
+                },
+                {
+                    "kind": "markdown",
+                    "heading": "Field notes",
+                    "text": "# Evening check\n- Inspect `gate-2` latch\nDry weather ahead."
+                }
+            ]
+        }),
+    );
+    w.rt.update(|a, _| native::pane::show_surface(a, "p1", FRAME, "Harvest status"));
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "surface-frame"));
+    assert!(has_key(&mut w.rt, "surface-frame-status"));
+    assert!(has_key(&mut w.rt, "surface-frame-subtitle"));
+    for i in 0..4 {
+        assert!(has_key(&mut w.rt, &format!("surface-frame-section-{i}")));
+    }
+    for words in [
+        "Harvest status",
+        "North orchard block",
+        "Running",
+        "Counts",
+        "Crates",
+        "18",
+        "Checklist",
+        "Sort pears",
+        "Picking progress",
+        "75%",
+        "Field notes",
+        "Evening check",
+        "Dry weather ahead.",
+    ] {
+        assert!(says_part(&mut w, words), "the frame says `{words}`");
+    }
+}
+
 // ---- The pane ----------------------------------------------------------------------------------
 
 #[test]
