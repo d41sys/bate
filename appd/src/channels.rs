@@ -228,6 +228,9 @@ pub fn strip_discord_mention(text: &str, bot_user_id: &str) -> Option<String> {
 }
 
 fn utf16_range_to_bytes(text: &str, offset: usize, length: usize) -> Option<(usize, usize)> {
+    if length == 0 {
+        return None;
+    }
     let target_end = offset.checked_add(length)?;
     let mut u16_pos = 0usize;
     let mut start_byte = None;
@@ -245,13 +248,8 @@ fn utf16_range_to_bytes(text: &str, offset: usize, length: usize) -> Option<(usi
             return None;
         }
     }
-    if offset == u16_pos && start_byte.is_none() {
-        start_byte = Some(text.len());
-    }
-    if target_end == u16_pos && end_byte.is_none() {
-        end_byte = Some(text.len());
-    }
-    Some((start_byte?, end_byte?))
+    let (start, end) = (start_byte?, end_byte?);
+    (start <= end && end <= text.len()).then_some((start, end))
 }
 
 fn strip_telegram_bot_command_mention(
@@ -1807,5 +1805,29 @@ mod tests {
             "author": {"id": "88", "username": "otherbot", "bot": true}
         });
         assert!(parse_discord_message(&bot_msg, Some("555")).is_none());
+    }
+
+    #[test]
+    fn utf16_range_to_bytes_rejects_empty_surrogate_and_oob_ranges_without_panicking() {
+        // Zero-length entities must return None (never inverted start > end).
+        for offset in [0, 1, 5, 99] {
+            assert_eq!(utf16_range_to_bytes("hello", offset, 0), None);
+        }
+        // Mid-surrogate emoji (🚀 is 2 UTF-16 code units, 4 UTF-8 bytes) and OOB ranges.
+        let emoji = "🚀/run@batebot hi";
+        assert_eq!(utf16_range_to_bytes(emoji, 1, 5), None);
+        assert_eq!(utf16_range_to_bytes(emoji, 0, 1), None);
+        assert_eq!(utf16_range_to_bytes(emoji, 2, 12), Some((4, 16)));
+        assert_eq!(utf16_range_to_bytes(emoji, 2, 999), None);
+        assert_eq!(utf16_range_to_bytes(emoji, usize::MAX, 1), None);
+        // Untrusted Telegram bot_command entity with length 0 does not panic.
+        let zero_len_msg = json!({
+            "text": "hello /run@batebot",
+            "entities": [{"type": "bot_command", "offset": 1, "length": 0}]
+        });
+        assert_eq!(
+            strip_telegram_bot_command_mention(&zero_len_msg, "hello /run@batebot", "batebot"),
+            None
+        );
     }
 }
