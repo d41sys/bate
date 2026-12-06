@@ -8,7 +8,7 @@ use crate::keychain;
 use crate::oauth::Tokens;
 use crate::sys::{log, random_hex};
 use proto::connectors::Connector;
-use proto::permissions::{Grant, Kind, Level};
+use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::Project;
 use proto::routines::{Routine, RoutineRun};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -302,8 +302,8 @@ CREATE TABLE IF NOT EXISTS access(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DE
 CREATE TABLE IF NOT EXISTS network(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, hosts TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agents(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, command TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS permissions(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, level TEXT NOT NULL, PRIMARY KEY(bot, kind));
-CREATE TABLE IF NOT EXISTS grants(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, kind, target));
-CREATE TABLE IF NOT EXISTS conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(conversation, kind, target));
+CREATE TABLE IF NOT EXISTS grants(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'exact', PRIMARY KEY(bot, kind, target));
+CREATE TABLE IF NOT EXISTS conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'exact', PRIMARY KEY(conversation, kind, target));
 CREATE TABLE IF NOT EXISTS usage(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, day TEXT NOT NULL, conversation TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, day, conversation));
 CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, day INTEGER, month INTEGER, everything INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
@@ -499,6 +499,15 @@ fn migrate(conn: &Connection) -> Result<()> {
             "check_out TEXT NOT NULL DEFAULT ''",
         ] {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
+        }
+    }
+    // And one before grants carried an explicit scope (`exact`, `folder`, `prefix`).
+    for table in ["grants", "conversation_grants"] {
+        if !has_column(&tx, table, "scope")? {
+            tx.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN scope TEXT NOT NULL DEFAULT 'exact'"),
+                [],
+            )?;
         }
     }
     if let Some(version) = old {
@@ -2512,18 +2521,60 @@ impl Store {
             .map(drop)
     }
 
-    /// Whether an "Always" answer covers exactly this action.
+    /// Whether an "Always" grant covers this action (exact, folder, or command prefix).
     pub fn has_grant(&self, bot: &str, kind: Kind, target: &str) -> Result<bool> {
-        self.0
-            .prepare_cached("SELECT 1 FROM grants WHERE bot = ?1 AND kind = ?2 AND target = ?3")?
-            .exists(params![bot, json(&kind), target])
+        if kind.always_asks() {
+            return Ok(false);
+        }
+        let kind_json = json(&kind);
+        if self
+            .0
+            .prepare_cached(
+                "SELECT 1 FROM grants WHERE bot = ?1 AND kind = ?2 AND target = ?3 AND scope = 'exact'",
+            )?
+            .exists(params![bot, &kind_json, target])?
+        {
+            return Ok(true);
+        }
+        let mut stmt = self.0.prepare_cached(
+            "SELECT target, at, scope FROM grants WHERE bot = ?1 AND kind = ?2 AND scope != 'exact'",
+        )?;
+        let mut rows = stmt.query(params![bot, &kind_json])?;
+        while let Some(r) = rows.next()? {
+            let scope_str: String = r.get(2)?;
+            let Some(scope) = GrantScope::parse(&scope_str) else {
+                continue;
+            };
+            let grant = Grant {
+                kind,
+                target: r.get(0)?,
+                scope,
+                at_ms: r.get(1)?,
+            };
+            if grant.matches(kind, target) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn put_grant(&self, bot: &str, grant: &Grant) -> Result<()> {
+        if !grant.scope.valid_for(grant.kind) {
+            return Err(refused("grant scope is not valid for this action kind"));
+        }
+        if !grant.scope.valid_target(&grant.target) {
+            return Err(refused("grant target is not valid for this scope"));
+        }
         self.0
             .execute(
-                "INSERT OR REPLACE INTO grants(bot, kind, target, at) VALUES (?1, ?2, ?3, ?4)",
-                params![bot, json(&grant.kind), grant.target, grant.at_ms],
+                "INSERT OR REPLACE INTO grants(bot, kind, target, at, scope) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    bot,
+                    json(&grant.kind),
+                    grant.target,
+                    grant.at_ms,
+                    grant.scope.as_str(),
+                ],
             )
             .map(drop)
     }
@@ -2531,44 +2582,99 @@ impl Store {
     /// A bot's grants, oldest first.
     pub fn grants(&self, bot: &str) -> Result<Vec<Grant>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT kind, target, at FROM grants WHERE bot = ?1 ORDER BY at, target",
+            "SELECT kind, target, at, scope FROM grants WHERE bot = ?1 ORDER BY at, target",
         )?;
         stmt.query_map([bot], |r| {
+            let scope: String = r.get(3)?;
             Ok(Grant {
                 kind: parse(r.get(0)?)?,
                 target: r.get(1)?,
+                scope: GrantScope::parse(&scope).unwrap_or(GrantScope::Exact),
                 at_ms: r.get(2)?,
             })
         })?
         .collect()
     }
 
-    pub fn delete_grant(&self, bot: &str, kind: Kind, target: &str) -> Result<bool> {
-        Ok(self.0.execute(
-            "DELETE FROM grants WHERE bot = ?1 AND kind = ?2 AND target = ?3",
-            params![bot, json(&kind), target],
-        )? > 0)
+    pub fn delete_grant(
+        &self,
+        bot: &str,
+        kind: Kind,
+        target: &str,
+        scope: Option<GrantScope>,
+    ) -> Result<bool> {
+        let changed = match scope {
+            Some(scope) => self.0.execute(
+                "DELETE FROM grants WHERE bot = ?1 AND kind = ?2 AND target = ?3 AND scope = ?4",
+                params![bot, json(&kind), target, scope.as_str()],
+            )?,
+            None => self.0.execute(
+                "DELETE FROM grants WHERE bot = ?1 AND kind = ?2 AND target = ?3",
+                params![bot, json(&kind), target],
+            )?,
+        };
+        Ok(changed > 0)
     }
 
-    /// Whether an "Allow in this conversation" answer in `conversation` covers exactly this action.
+    /// Whether an "Allow in this conversation" grant in `conversation` covers this action.
     pub fn has_conversation_grant(
         &self,
         conversation: &str,
         kind: Kind,
         target: &str,
     ) -> Result<bool> {
-        self.0
+        if kind.always_asks() {
+            return Ok(false);
+        }
+        let kind_json = json(&kind);
+        if self
+            .0
             .prepare_cached(
-                "SELECT 1 FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND target = ?3",
+                "SELECT 1 FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND target = ?3 AND scope = 'exact'",
             )?
-            .exists(params![conversation, json(&kind), target])
+            .exists(params![conversation, &kind_json, target])?
+        {
+            return Ok(true);
+        }
+        let mut stmt = self.0.prepare_cached(
+            "SELECT target, at, scope FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND scope != 'exact'",
+        )?;
+        let mut rows = stmt.query(params![conversation, &kind_json])?;
+        while let Some(r) = rows.next()? {
+            let scope_str: String = r.get(2)?;
+            let Some(scope) = GrantScope::parse(&scope_str) else {
+                continue;
+            };
+            let grant = Grant {
+                kind,
+                target: r.get(0)?,
+                scope,
+                at_ms: r.get(1)?,
+            };
+            if grant.matches(kind, target) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn put_conversation_grant(&self, conversation: &str, grant: &Grant) -> Result<()> {
+        if !grant.scope.valid_for(grant.kind) {
+            return Err(refused("grant scope is not valid for this action kind"));
+        }
+        if !grant.scope.valid_target(&grant.target) {
+            return Err(refused("grant target is not valid for this scope"));
+        }
         self.0
             .execute(
-                "INSERT OR REPLACE INTO conversation_grants(conversation, kind, target, at) VALUES (?1, ?2, ?3, ?4)",
-                params![conversation, json(&grant.kind), grant.target, grant.at_ms],
+                "INSERT OR REPLACE INTO conversation_grants(conversation, kind, target, at, scope) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    conversation,
+                    json(&grant.kind),
+                    grant.target,
+                    grant.at_ms,
+                    grant.scope.as_str(),
+                ],
             )
             .map(drop)
     }
@@ -2577,17 +2683,19 @@ impl Store {
     /// name (what the person called it, else its title).
     pub fn conversation_grants(&self, bot: &str) -> Result<Vec<(String, String, Grant)>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT c.id, COALESCE(NULLIF(c.name, ''), c.title), g.kind, g.target, g.at \
+            "SELECT c.id, COALESCE(NULLIF(c.name, ''), c.title), g.kind, g.target, g.at, g.scope \
              FROM conversation_grants g JOIN conversations c ON c.id = g.conversation \
              WHERE c.bot = ?1 ORDER BY g.at, g.target",
         )?;
         stmt.query_map([bot], |r| {
+            let scope: String = r.get(5)?;
             Ok((
                 r.get(0)?,
                 r.get(1)?,
                 Grant {
                     kind: parse(r.get(2)?)?,
                     target: r.get(3)?,
+                    scope: GrantScope::parse(&scope).unwrap_or(GrantScope::Exact),
                     at_ms: r.get(4)?,
                 },
             ))
@@ -2602,12 +2710,21 @@ impl Store {
         conversation: &str,
         kind: Kind,
         target: &str,
+        scope: Option<GrantScope>,
     ) -> Result<bool> {
-        Ok(self.0.execute(
-            "DELETE FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND target = ?3 \
-             AND conversation IN (SELECT id FROM conversations WHERE bot = ?4)",
-            params![conversation, json(&kind), target, bot],
-        )? > 0)
+        let changed = match scope {
+            Some(scope) => self.0.execute(
+                "DELETE FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND target = ?3 AND scope = ?4 \
+                 AND conversation IN (SELECT id FROM conversations WHERE bot = ?5)",
+                params![conversation, json(&kind), target, scope.as_str(), bot],
+            )?,
+            None => self.0.execute(
+                "DELETE FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND target = ?3 \
+                 AND conversation IN (SELECT id FROM conversations WHERE bot = ?4)",
+                params![conversation, json(&kind), target, bot],
+            )?,
+        };
+        Ok(changed > 0)
     }
 
     /// Whether the bot's connector tool `tool` (`<connector>__<tool>`) is blocked.
@@ -2633,7 +2750,7 @@ impl Store {
                 "INSERT OR IGNORE INTO blocked_tools(bot, tool) VALUES (?1, ?2)",
                 params![bot, tool],
             )?;
-            self.delete_grant(bot, Kind::Connector, tool)?;
+            self.delete_grant(bot, Kind::Connector, tool, None)?;
         } else {
             self.0.execute(
                 "DELETE FROM blocked_tools WHERE bot = ?1 AND tool = ?2",
@@ -3416,6 +3533,7 @@ mod tests {
                     &Grant {
                         kind: Kind::Run,
                         target: "ls".into(),
+                        scope: GrantScope::Exact,
                         at_ms: 1,
                     },
                 )
@@ -3426,6 +3544,7 @@ mod tests {
                     &Grant {
                         kind: Kind::Connector,
                         target: "t".into(),
+                        scope: GrantScope::Exact,
                         at_ms: 1,
                     },
                 )
@@ -3889,6 +4008,282 @@ mod tests {
                 [],
             )
             .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scoped_grants_upgrade_persist_match_and_delete() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-scoped-grants-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        // Build a v2 DB whose `grants` and `conversation_grants` tables predate `scope`.
+        let store = Store::open(&db_path).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        let conv = store.current_conversation("a").unwrap();
+        drop(store);
+
+        let raw = Connection::open(&db_path).unwrap();
+        raw.execute_batch(
+            "DROP TABLE grants;
+             DROP TABLE conversation_grants;
+             CREATE TABLE grants(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, kind, target));
+             CREATE TABLE conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(conversation, kind, target));",
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO grants(bot, kind, target, at) VALUES ('a', '\"run\"', 'ls', 10)",
+            [],
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO conversation_grants(conversation, kind, target, at) VALUES (?1, '\"write\"', '/tmp/only.txt', 11)",
+            [&conv],
+        )
+        .unwrap();
+        drop(raw);
+
+        // Reopening upgrades both tables with `scope = 'exact'` and zero data loss.
+        let store = Store::open(&db_path).unwrap();
+        let bot_grants = store.grants("a").unwrap();
+        assert_eq!(
+            bot_grants,
+            vec![Grant {
+                kind: Kind::Run,
+                target: "ls".into(),
+                scope: GrantScope::Exact,
+                at_ms: 10,
+            }]
+        );
+        let conv_grants = store.conversation_grants("a").unwrap();
+        assert_eq!(conv_grants.len(), 1);
+        assert_eq!(
+            conv_grants[0].2,
+            Grant {
+                kind: Kind::Write,
+                target: "/tmp/only.txt".into(),
+                scope: GrantScope::Exact,
+                at_ms: 11,
+            }
+        );
+        assert!(store.has_grant("a", Kind::Run, "ls").unwrap());
+        assert!(!store.has_grant("a", Kind::Run, "ls -la").unwrap());
+        assert!(
+            store
+                .has_conversation_grant(&conv, Kind::Write, "/tmp/only.txt")
+                .unwrap()
+        );
+
+        // Persist Folder and Prefix grants on the bot and on the conversation.
+        let folder_grant = Grant {
+            kind: Kind::Write,
+            target: "/work/app".into(),
+            scope: GrantScope::Folder,
+            at_ms: 20,
+        };
+        let prefix_grant = Grant {
+            kind: Kind::Run,
+            target: "cargo test".into(),
+            scope: GrantScope::Prefix,
+            at_ms: 21,
+        };
+        store.put_grant("a", &folder_grant).unwrap();
+        store.put_grant("a", &prefix_grant).unwrap();
+
+        let conv_folder = Grant {
+            kind: Kind::Read,
+            target: "/work/docs".into(),
+            scope: GrantScope::Folder,
+            at_ms: 22,
+        };
+        let conv_prefix = Grant {
+            kind: Kind::Run,
+            target: "git status".into(),
+            scope: GrantScope::Prefix,
+            at_ms: 23,
+        };
+        store.put_conversation_grant(&conv, &conv_folder).unwrap();
+        store.put_conversation_grant(&conv, &conv_prefix).unwrap();
+
+        // Positive and negative matching for bot grants.
+        assert!(store.has_grant("a", Kind::Write, "/work/app").unwrap());
+        assert!(
+            store
+                .has_grant("a", Kind::Write, "/work/app/src/main.rs")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_grant("a", Kind::Write, "/work/app2/main.rs")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_grant("a", Kind::Write, "/work/app/../secret")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_grant("a", Kind::Read, "/work/app/src/main.rs")
+                .unwrap()
+        );
+
+        assert!(store.has_grant("a", Kind::Run, "cargo test").unwrap());
+        assert!(store.has_grant("a", Kind::Run, "cargo test --lib").unwrap());
+        assert!(!store.has_grant("a", Kind::Run, "cargo testing").unwrap());
+        assert!(
+            !store
+                .has_grant("a", Kind::Run, "cargo test; rm -rf /")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_grant("a", Kind::Run, "cargo test && whoami")
+                .unwrap()
+        );
+        assert!(!store.has_grant("a", Kind::Run, "cargo test $(id)").unwrap());
+
+        // Positive and negative matching for conversation grants.
+        assert!(
+            store
+                .has_conversation_grant(&conv, Kind::Read, "/work/docs/guide.md")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_conversation_grant(&conv, Kind::Read, "/work/docs2/guide.md")
+                .unwrap()
+        );
+        assert!(
+            store
+                .has_conversation_grant(&conv, Kind::Run, "git status -s")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_conversation_grant(&conv, Kind::Run, "git status | cat")
+                .unwrap()
+        );
+
+        // Invalid scope/kind and AppleChange are refused on write, and AppleChange never matches
+        // even if a raw SQL row exists in the database.
+        assert!(
+            store
+                .put_grant(
+                    "a",
+                    &Grant {
+                        kind: Kind::AppleChange,
+                        target: "messages send".into(),
+                        scope: GrantScope::Exact,
+                        at_ms: 30,
+                    },
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .put_grant(
+                    "a",
+                    &Grant {
+                        kind: Kind::Run,
+                        target: "/work/app".into(),
+                        scope: GrantScope::Folder,
+                        at_ms: 31,
+                    },
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .put_conversation_grant(
+                    &conv,
+                    &Grant {
+                        kind: Kind::Write,
+                        target: "cargo test".into(),
+                        scope: GrantScope::Prefix,
+                        at_ms: 32,
+                    },
+                )
+                .is_err()
+        );
+        store
+            .0
+            .execute(
+                "INSERT INTO grants(bot, kind, target, at, scope) VALUES ('a', '\"apple_change\"', 'messages send', 33, 'exact')",
+                [],
+            )
+            .unwrap();
+        store
+            .0
+            .execute(
+                "INSERT INTO conversation_grants(conversation, kind, target, at, scope) VALUES (?1, '\"apple_change\"', 'messages send', 34, 'exact')",
+                [&conv],
+            )
+            .unwrap();
+        assert!(
+            !store
+                .has_grant("a", Kind::AppleChange, "messages send")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_conversation_grant(&conv, Kind::AppleChange, "messages send")
+                .unwrap()
+        );
+
+        // Deletion respects optional scope filter and works without it.
+        assert!(
+            !store
+                .delete_grant("a", Kind::Write, "/work/app", Some(GrantScope::Exact))
+                .unwrap()
+        );
+        assert!(
+            store
+                .delete_grant("a", Kind::Write, "/work/app", Some(GrantScope::Folder))
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_grant("a", Kind::Write, "/work/app/src/main.rs")
+                .unwrap()
+        );
+        assert!(
+            store
+                .delete_grant("a", Kind::Run, "cargo test", None)
+                .unwrap()
+        );
+        assert!(!store.has_grant("a", Kind::Run, "cargo test --lib").unwrap());
+
+        assert!(
+            !store
+                .delete_conversation_grant(
+                    "a",
+                    &conv,
+                    Kind::Run,
+                    "git status",
+                    Some(GrantScope::Exact),
+                )
+                .unwrap()
+        );
+        assert!(
+            store
+                .delete_conversation_grant(
+                    "a",
+                    &conv,
+                    Kind::Run,
+                    "git status",
+                    Some(GrantScope::Prefix),
+                )
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_conversation_grant(&conv, Kind::Run, "git status -s")
+                .unwrap()
+        );
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
