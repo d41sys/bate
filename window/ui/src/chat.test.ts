@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkFields, checkValue } from "./check.ts";
-import { add, aim, build, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, planSteps, type Entry, type Part } from "./chat.ts";
+import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, planSteps, type Entry, type Part } from "./chat.ts";
 
 test("a transcript becomes the chat the user reads", () => {
   const entries: Entry[] = [
@@ -239,6 +239,12 @@ test("a run says what happened in the person's words", () => {
   assert.equal(describe(parts([...call(1, "execute", {}, "a"), ...call(2, "run", {}, "b"), ...call(3, "notes__find", {}, "c"), ...call(4, "mystery", {}, "d")]), false).text, "Ran 2 commands, used 1 notes tool, used 1 tool");
 });
 
+test("tool names that collide with Object.prototype or start with __ never crash or leave blank connector names", () => {
+  for (const name of ["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__", "__leading"]) {
+    assert.deepEqual(describe(parts(call(1, name, {}, "ok")), false), { text: "Used 1 tool", running: false, failed: 0 }, name);
+  }
+});
+
 test("a run still going says so; one that is not going does not, however it ended", () => {
   const going = parts([...call(1, "run", { command: "ls" }, "a"), ...call(2, "run", { command: "sleep 9" }), ...call(3, "read", { path: "a" }, "A")]);
   assert.deepEqual(describe(going, true), { text: "Running 2 commands, read 1 file", running: true, failed: 0 });
@@ -289,6 +295,28 @@ test("a call given one text shows that text; anything else is shown as JSON", ()
   assert.equal(given({ limit: 3 }), '{\n  "limit": 3\n}');
   assert.equal(given(["ls"]), '[\n  "ls"\n]');
   assert.equal(given(null), "null");
+  assert.equal(given(undefined), "");
+});
+
+test("the approval chord only fires on plain Cmd/Ctrl+Enter with no secret prompt, open modal, or active IME composition", () => {
+  const chord = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing: boolean }> = {}) => ({
+    key: "Enter",
+    metaKey: true,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: false,
+    ...over,
+  });
+  assert.equal(canApproveChord(chord(), false, false), true);
+  assert.equal(canApproveChord(chord({ metaKey: false, ctrlKey: true }), false, false), true);
+  assert.equal(canApproveChord(chord(), false, true), false);
+  assert.equal(canApproveChord(chord(), true, false), false);
+  assert.equal(canApproveChord(chord({ isComposing: true }), false, false), false);
+  assert.equal(canApproveChord(chord({ altKey: true }), false, false), false);
+  assert.equal(canApproveChord(chord({ shiftKey: true }), false, false), false);
+  assert.equal(canApproveChord(chord({ metaKey: false, ctrlKey: false }), false, false), false);
+  assert.equal(canApproveChord(chord({ key: "Escape" }), false, false), false);
 });
 
 test("a message is long past 8 lines or 600 characters", () => {

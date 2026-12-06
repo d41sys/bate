@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { endsUnseen, neighbour, rowState, shortcut, shownBots, sidebar, stepBot } from "./nav.ts";
+import { clampChoice, endsUnseen, neighbour, rowState, shortcut, shownBots, sidebar, stepBot, stepChoice } from "./nav.ts";
 import type { Bot, Project } from "./types.ts";
 
 const bot = (id: string, project?: string) => ({ id, project: project ? { id: project, name: project } : undefined }) as Bot;
@@ -72,4 +72,20 @@ test("a turn that ends in another chat, or while the window is not looked at, is
   assert.equal(endsUnseen(ended("a", "aborted"), "b"), false);
   assert.equal(endsUnseen({ type: "transcript", bot: "a", entry: { type: "text" } }, "b"), false);
   assert.equal(endsUnseen({ type: "bots_changed" }, "b"), false);
+});
+
+test("palette selection stays non-negative on empty lists and steps from the clamped visible index", () => {
+  assert.equal(clampChoice(0, 0), 0);
+  assert.equal(clampChoice(-1, 5), 0);
+  assert.equal(clampChoice(8, 3), 2);
+  // ArrowDown on an empty list stays at 0, so when results arrive index 0 is chosen.
+  const afterEmptyDown = stepChoice(0, 0, "ArrowDown");
+  assert.equal(afterEmptyDown, 0);
+  assert.equal(clampChoice(afterEmptyDown, 5), 0);
+  assert.equal(stepChoice(0, 0, "ArrowUp"), 0);
+  // When a list shrinks under a stale index, ArrowUp moves directly from the visible last item to its neighbour.
+  assert.equal(stepChoice(8, 3, "ArrowUp"), 1);
+  assert.equal(stepChoice(8, 3, "ArrowDown"), 2);
+  assert.equal(stepChoice(0, 3, "ArrowUp"), 0);
+  assert.equal(stepChoice(0, 3, "ArrowDown"), 1);
 });
