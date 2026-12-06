@@ -5,6 +5,7 @@
 
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// A voice that speaks.
@@ -15,26 +16,57 @@ pub trait Voice {
     fn stop(&self);
 }
 
+/// Neutralizes macOS Speech Synthesis Manager embedded commands (`[[...]]`) by separating
+/// consecutive `[` characters with a space, while leaving normal text and single `[brackets]`
+/// unchanged.
+fn safe_for_say(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev_open = false;
+    for ch in text.chars() {
+        if ch == '[' && prev_open {
+            out.push(' ');
+        }
+        out.push(ch);
+        prev_open = ch == '[';
+    }
+    out
+}
+
 /// The system's own voice, through `say`: it speaks on the Mac with no network.
 #[derive(Default)]
 pub struct SystemVoice {
-    speaking: Arc<Mutex<Option<Child>>>,
+    speaking: Arc<Mutex<Option<(u64, Child)>>>,
+    next_id: AtomicU64,
 }
 
-impl Voice for SystemVoice {
-    fn speak(&self, text: &str, done: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+impl SystemVoice {
+    fn speak_with(
+        &self,
+        program: &str,
+        args: &[&str],
+        text: &str,
+        done: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), String> {
         self.stop();
-        let mut child = Command::new("/usr/bin/say")
-            .args(["-f", "-"])
+        let mut child = Command::new(program)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("No voice is available: {e}"))?;
         let mut stdin = child.stdin.take();
+        let generation = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let speaking = Arc::clone(&self.speaking);
-        *speaking.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
-        let words = text.to_owned();
+        let replaced = speaking
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace((generation, child));
+        if let Some((_, mut prior)) = replaced {
+            let _ = prior.kill();
+            let _ = prior.wait();
+        }
+        let words = safe_for_say(text);
         std::thread::spawn(move || {
             // The words go in on a thread of their own: a long reply must not stop the window.
             if let Some(stdin) = stdin.as_mut() {
@@ -44,11 +76,11 @@ impl Voice for SystemVoice {
             // Waited for without holding the lock, so that `stop` can kill it meanwhile.
             loop {
                 let mut now = speaking.lock().unwrap_or_else(|e| e.into_inner());
-                let over = match now.as_mut() {
-                    Some(c) => c.try_wait().map(|s| s.is_some()).unwrap_or(true),
-                    None => true,
+                let finished = match now.as_mut() {
+                    Some((g, c)) if *g == generation => !matches!(c.try_wait(), Ok(None)),
+                    _ => break,
                 };
-                if over {
+                if finished {
                     now.take();
                     break;
                 }
@@ -59,17 +91,29 @@ impl Voice for SystemVoice {
         });
         Ok(())
     }
+}
+
+impl Voice for SystemVoice {
+    fn speak(&self, text: &str, done: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+        self.speak_with("/usr/bin/say", &["-f", "-"], text, done)
+    }
 
     fn stop(&self) {
-        if let Some(mut child) = self
+        let child = self
             .speaking
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+            .take();
+        if let Some((_, mut child)) = child {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+impl Drop for SystemVoice {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -200,5 +244,118 @@ mod tests {
     #[test]
     fn a_reply_of_only_code_says_nothing() {
         assert_eq!(readable("```\nls\n```"), "");
+    }
+
+    #[test]
+    fn safe_for_say_neutralizes_embedded_commands_and_preserves_normal_text() {
+        assert_eq!(safe_for_say("Hello, world!"), "Hello, world!");
+        assert_eq!(safe_for_say("See [note] here"), "See [note] here");
+        let commands = safe_for_say("[[volm 1.0]] loud [[slnc 60000]] [[rate 500]]");
+        assert!(!commands.contains("[["));
+        assert_eq!(commands, "[ [volm 1.0]] loud [ [slnc 60000]] [ [rate 500]]");
+        let nested = safe_for_say("[[[slnc 1000]]]");
+        assert!(!nested.contains("[["));
+        assert_eq!(nested, "[ [ [slnc 1000]]]");
+    }
+
+    #[test]
+    fn speak_with_isolates_generations_and_stop_ends_current_child() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let voice = SystemVoice::default();
+        let (tx1, rx1) = mpsc::channel();
+        voice
+            .speak_with(
+                "/bin/sleep",
+                &["30"],
+                "first",
+                Box::new(move || {
+                    let _ = tx1.send(());
+                }),
+            )
+            .unwrap();
+
+        let (tx2, rx2) = mpsc::channel();
+        voice
+            .speak_with(
+                "/bin/sleep",
+                &["30"],
+                "second",
+                Box::new(move || {
+                    let _ = tx2.send(());
+                }),
+            )
+            .unwrap();
+
+        rx1.recv_timeout(Duration::from_secs(5))
+            .expect("first watcher should exit after being superseded");
+        assert!(
+            rx2.recv_timeout(Duration::from_millis(250)).is_err(),
+            "superseded watcher must not touch the newer child"
+        );
+        assert!(
+            voice
+                .speaking
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
+        );
+
+        voice.stop();
+        assert!(
+            voice
+                .speaking
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+        );
+        rx2.recv_timeout(Duration::from_secs(5))
+            .expect("second watcher should exit after stop");
+    }
+
+    #[test]
+    fn speak_with_finishes_on_eof_and_drop_stops_running_child() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let voice = SystemVoice::default();
+        let (tx_cat, rx_cat) = mpsc::channel();
+        voice
+            .speak_with(
+                "/bin/cat",
+                &[],
+                "[[volm 1.0]] hello",
+                Box::new(move || {
+                    let _ = tx_cat.send(());
+                }),
+            )
+            .unwrap();
+        rx_cat
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cat should finish after stdin closes");
+        assert!(
+            voice
+                .speaking
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+        );
+
+        let (tx_drop, rx_drop) = mpsc::channel();
+        voice
+            .speak_with(
+                "/bin/sleep",
+                &["30"],
+                "drop me",
+                Box::new(move || {
+                    let _ = tx_drop.send(());
+                }),
+            )
+            .unwrap();
+        drop(voice);
+        rx_drop
+            .recv_timeout(Duration::from_secs(5))
+            .expect("dropping SystemVoice should stop its running child");
     }
 }
