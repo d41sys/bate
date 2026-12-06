@@ -1,7 +1,7 @@
 //! MCP connectors: the bot's servers, their tools, and calls to them.
 //! JSON-RPC 2.0, over a child's stdin/stdout (one message per line) or over HTTP.
 
-use crate::tools::{Control, OUTPUT_CAP, kill_group};
+use crate::tools::{Control, ImageData, OUTPUT_CAP, kill_group};
 use proto::connectors::{Connector, Transport};
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -159,10 +159,44 @@ impl Servers {
             .flat_map(|(c, server)| server.tools.iter().map(move |t| (c, t)))
     }
 
-    /// What the model is offered: every tool but the `blocked` ones (by the model's name).
-    pub fn definitions<'a>(&'a self, blocked: &'a [String]) -> impl Iterator<Item = &'a Value> {
+    /// What the model is offered: every tool but the `blocked` ones (by the model's name),
+    /// optionally restricted to a `hydrated` set when deferred schema loading is active.
+    pub fn definitions<'a>(
+        &'a self,
+        blocked: &'a [String],
+        hydrated: Option<&'a std::collections::HashSet<String>>,
+    ) -> impl Iterator<Item = &'a Value> + 'a {
+        self.tools()
+            .filter(move |(_, t)| {
+                !blocked.contains(&t.exposed)
+                    && hydrated.is_none_or(|set| set.contains(&t.exposed))
+            })
+            .map(|(_, t)| &t.definition)
+    }
+
+    /// Number of non-blocked MCP tools currently available across all loaded servers.
+    pub fn tool_count(&self, blocked: &[String]) -> usize {
         self.tools()
             .filter(|(_, t)| !blocked.contains(&t.exposed))
+            .count()
+    }
+
+    /// One-line summaries of all non-blocked MCP tools `(exposed_name, summary)` for deferred
+    /// schema loading so installing 30+ plugins causes zero prompt bloat.
+    pub fn catalog(&self, blocked: &[String]) -> Vec<(String, String)> {
+        self.tools()
+            .filter(|(_, t)| !blocked.contains(&t.exposed))
+            .map(|(_, t)| (t.exposed.clone(), t.summary.clone()))
+            .collect()
+    }
+
+    /// Returns the full JSON tool definition for `tool` if it exists and is not blocked.
+    pub fn definition_of(&self, tool: &str, blocked: &[String]) -> Option<&Value> {
+        if blocked.iter().any(|b| b == tool) {
+            return None;
+        }
+        self.tools()
+            .find(|(_, t)| t.exposed == tool)
             .map(|(_, t)| &t.definition)
     }
 
@@ -477,17 +511,44 @@ impl Server {
             timeout,
             control,
         )?;
+        /// Largest base64-encoded image accepted from an MCP tool result (~5 MiB decoded).
+        const MAX_IMAGE_B64: usize = 7 << 20;
         let mut text = String::new();
         for part in result["content"].as_array().into_iter().flatten() {
             if !text.is_empty() {
                 text.push('\n');
             }
-            match part["text"].as_str() {
-                Some(t) => text.push_str(t),
-                None => text.push_str(&format!(
-                    "[{} content]",
-                    part["type"].as_str().unwrap_or("unknown")
-                )),
+            match part["type"].as_str() {
+                Some("image") => {
+                    let mime_static = match part["mimeType"].as_str().unwrap_or("") {
+                        "image/png" => Some("image/png"),
+                        "image/jpeg" => Some("image/jpeg"),
+                        "image/webp" => Some("image/webp"),
+                        "image/gif" => Some("image/gif"),
+                        _ => None,
+                    };
+                    let data = part["data"].as_str().unwrap_or("");
+                    if let Some(mime) = mime_static
+                        && !data.is_empty()
+                        && data.len() <= MAX_IMAGE_B64
+                    {
+                        *control.image.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(ImageData {
+                                mime,
+                                data: data.to_owned(),
+                            });
+                        text.push_str(&format!("[image attached: {mime}]"));
+                    } else {
+                        text.push_str("[image content omitted: unsupported type or exceeds 5 MiB]");
+                    }
+                }
+                _ => match part["text"].as_str() {
+                    Some(t) => text.push_str(t),
+                    None => text.push_str(&format!(
+                        "[{} content]",
+                        part["type"].as_str().unwrap_or("unknown")
+                    )),
+                },
             }
         }
         if text.len() > OUTPUT_CAP {
