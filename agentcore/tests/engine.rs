@@ -1934,6 +1934,17 @@ fn replay(case: &Path) -> String {
         .collect();
     let name = case.file_name().unwrap().to_str().unwrap();
     let dir = workdir(&format!("recorded-{name}"));
+    let raw_dir = dir.to_string_lossy().into_owned();
+    let canon_dir = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+    let (first_dir, second_dir) = if canon_dir.len() >= raw_dir.len() {
+        (canon_dir.as_str(), raw_dir.as_str())
+    } else {
+        (raw_dir.as_str(), canon_dir.as_str())
+    };
+    let scrub = |text: &str| {
+        text.replace(first_dir, "<WORKDIR>")
+            .replace(second_dir, "<WORKDIR>")
+    };
     for (path, content) in &recorded.files {
         fs::write(dir.join(path), content).unwrap();
     }
@@ -1941,11 +1952,33 @@ fn replay(case: &Path) -> String {
     let mut engine = Engine::start(&dir, &model);
     engine.open_new();
     let mut answers = recorded.answers.iter();
+    let mut undo_ids: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut lines = String::new();
     for (n, prompt) in recorded.prompts.iter().enumerate() {
         engine.prompt_as(&format!("n{}", n + 1), prompt);
         loop {
-            let event = engine.next();
+            let mut event = engine.next();
+            match &mut event {
+                Event::Kept { id, path, .. } => {
+                    let next_n = undo_ids.len() + 1;
+                    let raw = std::mem::take(id);
+                    *id = undo_ids
+                        .entry(raw)
+                        .or_insert_with(|| format!("u{next_n}"))
+                        .clone();
+                    *path = scrub(path);
+                }
+                Event::ToolEnd { output, undo, .. } => {
+                    *output = scrub(output);
+                    if let Some(u) = undo {
+                        let Some(stable) = undo_ids.get(u.as_str()).cloned() else {
+                            panic!("{name}: tool_end undo {u} had no preceding kept");
+                        };
+                        *u = stable;
+                    }
+                }
+                _ => {}
+            }
             lines.push_str(&serde_json::to_string(&event).unwrap());
             lines.push('\n');
             match event {

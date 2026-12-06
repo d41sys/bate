@@ -1,0 +1,4 @@
+{"type":"tool_start","call":"call_m1","tool":"read","args":{}}
+{"type":"tool_end","call":"call_m1","output":"the arguments are not a JSON object: {\"path\": 123, broken}","isError":true}
+{"type":"text","delta":"The tool arguments were invalid JSON; please retry with a valid path."}
+{"type":"turn_end","reason":"done"}

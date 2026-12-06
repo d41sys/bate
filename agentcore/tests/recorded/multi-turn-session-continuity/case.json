@@ -1,0 +1,14 @@
+{
+  "about": "Two prompts in one conversation: turn one reads a file and answers, turn two continues from the same conversation.",
+  "style": "OpenAI",
+  "files": {
+    "count.txt": "42\n"
+  },
+  "prompts": [
+    "Read count.txt and tell me the number.",
+    "Repeat the number from turn one."
+  ],
+  "answers": [
+    "Approve"
+  ]
+}
