@@ -186,6 +186,12 @@ impl Dir {
         Dir::open_at(self.0.as_raw_fd(), name.as_ref())
     }
 
+    /// Sets this folder's mode (e.g. `0o700`) on the open descriptor, never by path.
+    pub fn chmod(&self, mode: libc::mode_t) -> io::Result<()> {
+        // SAFETY: `self.0` is an open directory descriptor.
+        done(unsafe { libc::fchmod(self.0.as_raw_fd(), mode) })
+    }
+
     /// Opens the file `name` here with `flags` (never through a link, never waiting on a pipe).
     fn file(&self, name: &str, flags: libc::c_int) -> io::Result<File> {
         let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;

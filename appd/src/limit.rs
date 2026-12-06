@@ -4,9 +4,9 @@
 
 use crate::{paths, sys};
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::{fs, io};
 
 /// Everything is allowed except what is named here. Later rules win.
 /// - Writing: only inside the bot's folder and its project's folder.
@@ -30,8 +30,8 @@ const PROFILE: &str = r#"(version 1)
 (allow default)
 (deny file-write*)
 (deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/private/var/folders")
-  (subpath "/private/tmp") (subpath "/cores") (subpath "/opt/homebrew/var")
-  (subpath "/usr/local/var") (subpath "/private/var/log")
+  (subpath "/private/tmp") (subpath "/private/var/tmp") (subpath "/cores")
+  (subpath "/opt/homebrew/var") (subpath "/usr/local/var") (subpath "/private/var/log")
   (subpath "/private/var/db/diagnostics") (subpath (param "APP")))
 (deny file-read-data (regex #"^/dev/ttys[0-9]+$"))
 (allow file-read-metadata)
@@ -44,8 +44,9 @@ const PROFILE: &str = r#"(version 1)
 (deny user-preference*)
 (deny signal process-info*)
 (allow signal process-info* (target same-sandbox))
-(deny iokit-open ipc-posix-shm*)
+(deny iokit-open ipc-posix-shm* ipc-posix-sem* ipc-sysv*)
 (allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
+(deny mach-register)
 (deny mach-lookup)
 (allow mach-lookup
   (global-name "com.apple.system.opendirectoryd.libinfo")
@@ -73,7 +74,8 @@ const PROFILE: &str = r#"(version 1)
 /// the service's own port, for an engine), and to unix sockets in its folder. Names are not looked
 /// up: the proxy does it, and a name asked of the system would carry data out. No port is
 /// listened on: what connects from outside could read what the process serves.
-// The lookup socket is denied by name: the rule above that allows it outlives a plain deny.
+// The lookup socket and Mach DNS/network services are denied by name: the rules above that allow
+// them outlive a plain deny.
 const NETWORK: &str = r#"
 (deny network-outbound)
 (deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
@@ -84,6 +86,11 @@ const NETWORK: &str = r#"
 (allow network-outbound (remote ip (string-append "localhost:" (param "BRIDGE"))))
 (deny network-inbound (local ip))
 (deny network-bind (local ip))
+(deny mach-lookup
+  (global-name "com.apple.dnssd.service")
+  (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+  (global-name "com.apple.networkd")
+  (global-name "com.apple.nehelper"))
 "#;
 
 /// Where a limited process may connect, and how it is told to use it.
@@ -102,12 +109,49 @@ pub struct Egress<'a> {
 /// each model call.
 const KEY: &str = "BATE_MODEL_API_KEY";
 
-/// What a limited engine gets of the service's environment, besides its own `BATE_` settings:
+/// The release signing key: never crosses into any child process.
+const UPDATE_KEY: &str = "BATE_UPDATE_KEY";
+
+/// What a limited engine gets of the service's environment, besides `ALLOWED_BATE`:
 /// the rest may hold the user's tokens.
 const PASSED: [&str; 7] = ["PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "SHELL", "TERM"];
 
+/// The `BATE_*` settings an engine itself reads. Other `BATE_*` variables belong to the service
+/// (signing keys, channel endpoints, internal test hooks) and must not cross into limited
+/// processes.
+const ALLOWED_BATE: &[&str] = &[
+    "BATE_MODEL",
+    "BATE_MODEL_CONTEXT",
+    "BATE_MODEL_IDLE_MS",
+    "BATE_MODEL_RETRY_MS",
+    "BATE_CHECK_MS",
+    "BATE_WEB_FETCH_ALLOW_LOCAL",
+];
+
 /// Where the engine is told its working folder.
 const WORK: &str = "BATE_WORK_DIR";
+
+/// Whether environment variable `name` may cross from the service into a limited process.
+fn allowed_env(name: &str) -> bool {
+    PASSED.contains(&name) || ALLOWED_BATE.contains(&name)
+}
+
+/// Creates or opens `folder/.tmp` without following symlinks and forces mode `0o700` on the
+/// opened directory descriptor.
+fn prepare_tmp(folder: &Path) -> io::Result<PathBuf> {
+    let dir = sys::Dir::open(folder)?;
+    let tmp = match dir.subdir(".tmp", true) {
+        Ok(d) => d,
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
+            // The bot may have left a file or link there; remove it without following.
+            dir.remove(".tmp")?;
+            dir.subdir(".tmp", true)?
+        }
+        Err(e) => return Err(e),
+    };
+    tmp.chmod(0o700)?;
+    Ok(folder.join(".tmp"))
+}
 
 /// The command that starts engine `program` in `folder`, limited to it and to `work` (the
 /// folder of the bot's project, or `folder` again) unless `whole_disk`. `read`: one more
@@ -130,19 +174,32 @@ pub fn command(
             ));
         }
         let mut command = Command::new(program);
-        command.current_dir(folder).env_remove(KEY).env(WORK, work);
+        command
+            .current_dir(folder)
+            .env_remove(KEY)
+            .env_remove(UPDATE_KEY)
+            .env(WORK, work);
         return Ok(command);
     }
-    // The system compares real paths: a link in any of these would make the rule miss. `work`
-    // was checked and canonicalized by the service before this call.
-    let (program, folder) = (program.canonicalize()?, folder.canonicalize()?);
-    let app = paths::home().canonicalize()?;
-    let tmp = folder.join(".tmp");
-    // The bot may have left a link there; the service must not follow it out of the folder.
-    if fs::symlink_metadata(&tmp).is_ok_and(|meta| !meta.is_dir()) {
-        fs::remove_file(&tmp)?;
-    }
-    sys::create_private_dir(&tmp)?;
+    sandbox_command(program, folder, work, read, &paths::home(), egress)
+}
+
+fn sandbox_command(
+    program: &Path,
+    folder: &Path,
+    work: &Path,
+    read: Option<&Path>,
+    app: &Path,
+    egress: Option<&Egress>,
+) -> io::Result<Command> {
+    // The system compares real paths: a link in any of these would make the rule miss.
+    let (program, folder, work) = (
+        program.canonicalize()?,
+        folder.canonicalize()?,
+        work.canonicalize()?,
+    );
+    let app = app.canonicalize()?;
+    let tmp = prepare_tmp(&folder)?;
     let param = |name: &str, path: &Path| {
         let mut param = OsString::from(format!("{name}="));
         param.push(path);
@@ -161,21 +218,17 @@ pub fn command(
         .arg("-D")
         .arg(param("APP", &app))
         .arg("-D")
-        .arg(param("WORK", work))
+        .arg(param("WORK", &work))
         .arg("-D")
         .arg(param("READ", &read))
         .arg("-D")
         .arg(param("ENGINE", &program))
         .env_clear()
-        .envs(std::env::vars_os().filter(|(name, _)| {
-            name.to_str().is_some_and(|name| {
-                PASSED.contains(&name) || name.starts_with("BATE_") && name != KEY
-            })
-        }))
+        .envs(std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(allowed_env)))
         // Programs keep their settings, caches and temporary files where they may write.
         .env("HOME", &folder)
         .env("TMPDIR", &tmp)
-        .env(WORK, work)
+        .env(WORK, &work)
         .current_dir(&folder);
     if let Some(e) = egress {
         // Without a service port, the proxy's again: the sandbox needs a value.
@@ -239,6 +292,31 @@ fn refused(folder: &Path, user: Option<&Path>, app: &Path) -> Option<&'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("bate-limit-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn a_project_folder_is_not_the_home_or_above_it_or_among_the_services_data() {
@@ -267,5 +345,267 @@ mod tests {
         }
         // With no home known, the whole disk is still refused.
         assert!(super::refused(Path::new("/"), None, &app).is_some());
+    }
+
+    #[test]
+    fn env_allowlist_passes_engine_settings_and_blocks_secrets_and_internals() {
+        for allowed in [
+            "PATH",
+            "LANG",
+            "LC_ALL",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+            "TERM",
+            "BATE_MODEL",
+            "BATE_MODEL_CONTEXT",
+            "BATE_MODEL_IDLE_MS",
+            "BATE_MODEL_RETRY_MS",
+            "BATE_CHECK_MS",
+            "BATE_WEB_FETCH_ALLOW_LOCAL",
+        ] {
+            assert!(allowed_env(allowed), "{allowed} should be allowed");
+        }
+        for blocked in [
+            "BATE_MODEL_API_KEY",
+            "BATE_UPDATE_KEY",
+            "BATE_UPDATE_PUBKEY",
+            "BATE_UPDATE_FEED",
+            "BATE_UPDATE_INSTALL_DIR",
+            "BATE_OSASCRIPT",
+            "BATE_SIGNER_LEAF",
+            "BATE_GATE_BROWSER",
+            "BATE_TRANSCRIBE_CMD",
+            "BATE_OPENER",
+            "BATE_CATALOG",
+            "BATE_MODEL_BASE_URL",
+            "BATE_MCP_SOCKET",
+            "BATE_WORK_DIR",
+            "BATE_FOO_SECRET",
+            "USER_TOKEN",
+        ] {
+            assert!(!allowed_env(blocked), "{blocked} should be blocked");
+        }
+        // Even in whole-disk mode, both model and update signing keys are stripped.
+        let tmp = TempDir::new("whole-disk-env");
+        let cmd = command(Path::new("/bin/sh"), &tmp.0, &tmp.0, None, true, None).unwrap();
+        let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
+        assert!(envs.contains(&(OsStr::new("BATE_MODEL_API_KEY"), None)));
+        assert!(envs.contains(&(OsStr::new("BATE_UPDATE_KEY"), None)));
+    }
+
+    #[test]
+    fn tmp_symlink_does_not_touch_outside_targets_and_work_is_canonicalized() {
+        let root = TempDir::new("tmp-and-work");
+        let app = root.join("app");
+        let folder = root.join("bot");
+        let real_work = root.join("real-work");
+        let work_link = root.join("work-link");
+        let outside_dir = root.join("outside-dir");
+        let outside_file = root.join("outside-file");
+        for dir in [&app, &folder, &real_work, &outside_dir] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::set_permissions(&outside_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(outside_dir.join("keep"), "stay").unwrap();
+        fs::write(&outside_file, "stay").unwrap();
+        fs::set_permissions(&outside_file, fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&real_work, &work_link).unwrap();
+
+        let tmp = folder.join(".tmp");
+        symlink(&outside_dir, &tmp).unwrap();
+        let cmd =
+            sandbox_command(Path::new("/bin/sh"), &folder, &work_link, None, &app, None).unwrap();
+
+        // Outside directory is untouched and keeps its original mode.
+        assert_eq!(
+            fs::read_to_string(outside_dir.join("keep")).unwrap(),
+            "stay"
+        );
+        assert_eq!(
+            fs::metadata(&outside_dir).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let tmp_meta = fs::symlink_metadata(&tmp).unwrap();
+        assert!(tmp_meta.is_dir());
+        assert!(!tmp_meta.file_type().is_symlink());
+        assert_eq!(tmp_meta.permissions().mode() & 0o777, 0o700);
+
+        // Symlinked `work` is canonicalized in both Seatbelt `-D WORK=` and `BATE_WORK_DIR`.
+        let canonical_work = real_work.canonicalize().unwrap();
+        let mut expected_arg = OsString::from("WORK=");
+        expected_arg.push(&canonical_work);
+        assert!(cmd.get_args().any(|a| a == expected_arg.as_os_str()));
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == OsStr::new(WORK) && v == Some(canonical_work.as_os_str()))
+        );
+
+        // Symlink to an outside file is unlinked without touching or chmodding the target.
+        fs::remove_dir(&tmp).unwrap();
+        symlink(&outside_file, &tmp).unwrap();
+        sandbox_command(Path::new("/bin/sh"), &folder, &work_link, None, &app, None).unwrap();
+        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "stay");
+        assert_eq!(
+            fs::metadata(&outside_file).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        let tmp_meta = fs::symlink_metadata(&tmp).unwrap();
+        assert!(tmp_meta.is_dir());
+        assert!(!tmp_meta.file_type().is_symlink());
+        assert_eq!(tmp_meta.permissions().mode() & 0o777, 0o700);
+
+        // An existing real `.tmp` directory with loose permissions is tightened via `fchmod`.
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+        sandbox_command(Path::new("/bin/sh"), &folder, &work_link, None, &app, None).unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&tmp).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sandbox_denies_reading_private_var_tmp() {
+        struct TempFile(PathBuf);
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+
+        let probe = TempFile(PathBuf::from(format!(
+            "/private/var/tmp/bate-limit-probe-{}",
+            std::process::id()
+        )));
+        fs::write(&probe.0, "secret").unwrap();
+
+        let root = TempDir::new("var-tmp");
+        let (app, folder) = (root.join("app"), root.join("bot"));
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        let inside = folder.join("inside.txt");
+        fs::write(&inside, "ok").unwrap();
+
+        let mut allowed =
+            sandbox_command(Path::new("/bin/cat"), &folder, &folder, None, &app, None).unwrap();
+        let ok = allowed.arg(&inside).output().unwrap();
+        assert!(
+            ok.status.success(),
+            "reading inside folder failed: {}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        assert_eq!(ok.stdout, b"ok");
+
+        let mut denied =
+            sandbox_command(Path::new("/bin/cat"), &folder, &folder, None, &app, None).unwrap();
+        let out = denied.arg(&probe.0).output().unwrap();
+        assert!(
+            !out.status.success(),
+            "reading /private/var/tmp should be denied"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn network_egress_denies_mach_dns_services() {
+        const BOOTSTRAP_NOT_PRIVILEGED: i32 = 1100;
+        const SERVICES: [&str; 4] = [
+            "com.apple.dnssd.service",
+            "com.apple.SystemConfiguration.DNSConfiguration",
+            "com.apple.networkd",
+            "com.apple.nehelper",
+        ];
+        const PROBE: &str = r#"
+import ctypes
+lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+bp = ctypes.c_uint32.in_dll(lib, "bootstrap_port").value
+lib.bootstrap_look_up.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint32)]
+lib.bootstrap_look_up.restype = ctypes.c_int
+for name in [
+    b"com.apple.dnssd.service",
+    b"com.apple.SystemConfiguration.DNSConfiguration",
+    b"com.apple.networkd",
+    b"com.apple.nehelper",
+]:
+    port = ctypes.c_uint32(0)
+    rc = lib.bootstrap_look_up(bp, name, ctypes.byref(port))
+    print(name.decode(), rc)
+"#;
+
+        let root = TempDir::new("mach-dns");
+        let (app, folder) = (root.join("app"), root.join("bot"));
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+
+        let parse = |stdout: &[u8]| -> Vec<(String, i32)> {
+            String::from_utf8_lossy(stdout)
+                .lines()
+                .map(|line| {
+                    let (name, rc) = line.split_once(' ').expect("expected '<service> <rc>'");
+                    (name.to_owned(), rc.parse::<i32>().expect("numeric rc"))
+                })
+                .collect()
+        };
+
+        // Baseline: without egress, `com.apple.dnssd.service` lookup succeeds.
+        let mut open = sandbox_command(
+            Path::new("/usr/bin/python3"),
+            &folder,
+            &folder,
+            None,
+            &app,
+            None,
+        )
+        .unwrap();
+        let open_out = open.args(["-c", PROBE]).output().unwrap();
+        assert!(
+            open_out.status.success(),
+            "baseline probe failed: {}",
+            String::from_utf8_lossy(&open_out.stderr)
+        );
+        let open_rows = parse(&open_out.stdout);
+        let dnssd = open_rows
+            .iter()
+            .find_map(|(name, rc)| (name == "com.apple.dnssd.service").then_some(*rc));
+        assert_eq!(
+            dnssd,
+            Some(0),
+            "expected dnssd lookup allowed under PROFILE"
+        );
+
+        // With egress (`NETWORK`), all four DNS/network Mach services are denied.
+        let egress = Egress {
+            proxy: 1,
+            service: None,
+            bridge: None,
+            key: "k",
+        };
+        let mut held = sandbox_command(
+            Path::new("/usr/bin/python3"),
+            &folder,
+            &folder,
+            None,
+            &app,
+            Some(&egress),
+        )
+        .unwrap();
+        let held_out = held.args(["-c", PROBE]).output().unwrap();
+        assert!(
+            held_out.status.success(),
+            "egress probe failed: {}",
+            String::from_utf8_lossy(&held_out.stderr)
+        );
+        let held_rows = parse(&held_out.stdout);
+        for service in SERVICES {
+            let rc = held_rows
+                .iter()
+                .find_map(|(name, rc)| (name == service).then_some(*rc));
+            assert_eq!(
+                rc,
+                Some(BOOTSTRAP_NOT_PRIVILEGED),
+                "{service} should be denied under NETWORK"
+            );
+        }
     }
 }
