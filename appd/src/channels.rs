@@ -11,6 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -221,8 +222,8 @@ fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-/// The JSON of an answer, or why there is none. The token is in Telegram's URLs, and so
-/// could be in an error: it is taken out.
+/// The JSON of an answer, or why there is none. The secret token is in Telegram's URLs and
+/// Discord's interaction callback URLs, and so could be in an error: it is taken out.
 fn answer(
     result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     token: &str,
@@ -653,42 +654,64 @@ pub fn answer_callback(
     );
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
-        let agent = agent(Duration::from_secs(15));
-        let sent = if kind == "telegram" {
-            agent
-                .post(format!("{}/bot{token}/answerCallbackQuery", api(TELEGRAM)))
-                .header("Content-Type", "application/json")
-                .send(
-                    json!({"callback_query_id": callback_id, "text": note})
-                        .to_string()
-                        .as_bytes(),
-                )
+        let base_api = if kind == "telegram" {
+            api(TELEGRAM)
         } else {
-            if !callback_id.bytes().all(|b| b.is_ascii_digit())
-                || callback_token.is_empty()
-                || callback_token.contains(['/', '?', '#', '\\'])
-            {
-                SENDING.fetch_sub(1, Ordering::SeqCst);
-                return;
-            }
-            agent
-                .post(format!(
-                    "{}/interactions/{callback_id}/{callback_token}/callback",
-                    api(DISCORD)
-                ))
-                .header("User-Agent", DISCORD_AGENT)
-                .header("Content-Type", "application/json")
-                .send(
-                    json!({"type": 4, "data": {"content": note, "flags": 64}})
-                        .to_string()
-                        .as_bytes(),
-                )
+            api(DISCORD)
         };
-        if let Err(e) = answer(sent, &token) {
+        if let Some(Err(e)) = post_callback(
+            kind,
+            &base_api,
+            &token,
+            &callback_id,
+            &callback_token,
+            &note,
+        ) {
             log!("{kind}: callback acknowledgement failed: {e}");
         }
         SENDING.fetch_sub(1, Ordering::SeqCst);
     });
+}
+
+fn post_callback(
+    kind: &str,
+    base_api: &str,
+    token: &str,
+    callback_id: &str,
+    callback_token: &str,
+    note: &str,
+) -> Option<Result<Value, String>> {
+    let agent = agent(Duration::from_secs(15));
+    if kind == "telegram" {
+        let sent = agent
+            .post(format!("{base_api}/bot{token}/answerCallbackQuery"))
+            .header("Content-Type", "application/json")
+            .send(
+                json!({"callback_query_id": callback_id, "text": note})
+                    .to_string()
+                    .as_bytes(),
+            );
+        Some(answer(sent, token))
+    } else {
+        if !callback_id.bytes().all(|b| b.is_ascii_digit())
+            || callback_token.is_empty()
+            || callback_token.contains(['/', '?', '#', '\\'])
+        {
+            return None;
+        }
+        let sent = agent
+            .post(format!(
+                "{base_api}/interactions/{callback_id}/{callback_token}/callback"
+            ))
+            .header("User-Agent", DISCORD_AGENT)
+            .header("Content-Type", "application/json")
+            .send(
+                json!({"type": 4, "data": {"content": note, "flags": 64}})
+                    .to_string()
+                    .as_bytes(),
+            );
+        Some(answer(sent, callback_token))
+    }
 }
 
 /// Sends periodic typing indicators to `chat` until the returned flag is set to `true` (or the
@@ -748,41 +771,40 @@ pub fn fetch_attachments(
 ) {
     thread::spawn(move || {
         let agent = agent(Duration::from_secs(30));
-        let inbox = paths::bot_dir(&bot).join("inbox");
         let mut saved = Vec::new();
         let mut skipped = Vec::new();
-        if let Err(e) = sys::create_private_dir(&inbox) {
-            skipped.push(format!("could not prepare inbox folder: {e}"));
-        } else {
-            for att in attachments.into_iter().take(MAX_ATTACHMENTS) {
-                let display_name = sanitize_name(&att.name);
-                if att.size.is_some_and(|s| s > MAX_ATTACHMENT) {
-                    skipped.push(format!("{display_name} is over 10 MB"));
-                    continue;
-                }
-                let bytes = match download_attachment(&agent, &token, &att.source) {
-                    Ok(bytes) => bytes,
-                    Err(why) => {
-                        skipped.push(format!("{display_name}: {why}"));
+        match crate::memory::made(&bot, "inbox") {
+            Err(e) => skipped.push(format!("could not prepare inbox folder: {e}")),
+            Ok(inbox) => {
+                for att in attachments.into_iter().take(MAX_ATTACHMENTS) {
+                    let display_name = sanitize_name(&att.name);
+                    if att.size.is_some_and(|s| s > MAX_ATTACHMENT) {
+                        skipped.push(format!("{display_name} is over 10 MB"));
                         continue;
                     }
-                };
-                let filename = format!("{}-{display_name}", sys::random_hex(4));
-                let path = inbox.join(&filename);
-                match write_private(&path, &bytes) {
-                    Ok(()) => {
-                        let transcript = if att.voice {
-                            transcribe_offline(&path)
-                        } else {
-                            None
-                        };
-                        saved.push(SavedAttachment {
-                            path,
-                            voice: att.voice,
-                            transcript,
-                        });
+                    let bytes = match download_attachment(&agent, &token, &att.source) {
+                        Ok(bytes) => bytes,
+                        Err(why) => {
+                            skipped.push(format!("{display_name}: {why}"));
+                            continue;
+                        }
+                    };
+                    let filename = format!("{}-{display_name}", sys::random_hex(4));
+                    match save_inbox_file(&bot, &inbox, &filename, &bytes) {
+                        Ok(path) => {
+                            let transcript = if att.voice {
+                                transcribe_voice_bytes(&display_name, &bytes)
+                            } else {
+                                None
+                            };
+                            saved.push(SavedAttachment {
+                                path,
+                                voice: att.voice,
+                                transcript,
+                            });
+                        }
+                        Err(e) => skipped.push(format!("{display_name}: could not save ({e})")),
                     }
-                    Err(e) => skipped.push(format!("{display_name}: could not save ({e})")),
                 }
             }
         }
@@ -795,6 +817,42 @@ pub fn fetch_attachments(
             skipped,
         });
     });
+}
+
+fn save_inbox_file(
+    bot: &str,
+    inbox: &sys::Dir,
+    filename: &str,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
+    let mut out = inbox.create(filename)?;
+    if let Err(e) = out.write_all(bytes) {
+        // A partial file must not keep the name.
+        let _ = inbox.remove(filename);
+        return Err(e);
+    }
+    Ok(paths::bot_dir(bot).join("inbox").join(filename))
+}
+
+/// Removes a temporary file when dropped so transcription scratch files never linger.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Copies voice bytes to a service-private `0600` temp file under `$APPD_HOME/tmp` before
+/// running local transcription, so a bot cannot swap its `inbox/` file before `/usr/bin/swift`
+/// reads it.
+fn transcribe_voice_bytes(display_name: &str, bytes: &[u8]) -> Option<String> {
+    let dir = paths::home().join("tmp");
+    sys::create_private_dir(&dir).ok()?;
+    let tmp_path = dir.join(format!("voice-{}-{display_name}", sys::random_hex(8)));
+    write_private(&tmp_path, bytes).ok()?;
+    let guard = TempFile(tmp_path);
+    transcribe_offline(&guard.0)
 }
 
 fn sanitize_name(raw: &str) -> String {
@@ -821,7 +879,11 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    file.write_all(bytes)
+    if let Err(e) = file.write_all(bytes) {
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn allowed_discord_url(url: &str) -> bool {
@@ -938,12 +1000,11 @@ exit(5)
 "#;
         let path_arg = path.to_string_lossy().into_owned();
         if let Some(script) = write_temp_swift(SWIFT) {
-            let result = run_bounded_transcriber(
+            let guard = TempFile(script);
+            return run_bounded_transcriber(
                 "/usr/bin/swift",
-                &[script.to_string_lossy().as_ref(), &path_arg],
+                &[guard.0.to_string_lossy().as_ref(), &path_arg],
             );
-            let _ = fs::remove_file(script);
-            return result;
         }
     }
     None
@@ -959,13 +1020,24 @@ fn write_temp_swift(source: &str) -> Option<PathBuf> {
 }
 
 fn run_bounded_transcriber(program: &str, args: &[&str]) -> Option<String> {
-    let mut child = Command::new(program)
-        .args(args)
+    run_bounded_transcriber_with_timeout(program, args, TRANSCRIBE_TIMEOUT)
+}
+
+fn run_bounded_transcriber_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Option<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .process_group(0);
+    let mut child = {
+        let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.spawn().ok()?
+    };
     let mut stdout = child.stdout.take()?;
     let reader = thread::spawn(move || {
         let mut buf = Vec::new();
@@ -974,12 +1046,15 @@ fn run_bounded_transcriber(program: &str, args: &[&str]) -> Option<String> {
             .read_to_end(&mut buf);
         buf
     });
-    let deadline = Instant::now() + TRANSCRIBE_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let ok = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
             _ => {
+                // SAFETY: `child` was spawned with `process_group(0)` and has not been reaped,
+                // so its pid is its own process group id.
+                unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
                 let _ = child.kill();
                 let _ = child.wait();
                 break false;
@@ -1029,5 +1104,180 @@ fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>) {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(label: &str) -> TempDir {
+        let path = std::env::temp_dir().join(format!(
+            "bate-channels-{label}-{}-{}",
+            std::process::id(),
+            sys::random_hex(4)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        TempDir(fs::canonicalize(&path).unwrap())
+    }
+
+    #[test]
+    fn symlinked_inbox_is_refused_without_writing_or_chmodding_target() {
+        let root = temp_dir("inbox-symlink");
+        let bot_dir = root.0.join("bots").join("b1");
+        let outside = root.0.join("outside");
+        fs::create_dir_all(&bot_dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&outside, bot_dir.join("inbox")).unwrap();
+
+        // Passing an absolute bot path makes `paths::bot_dir` resolve to `bot_dir`
+        // without mutating process-global `$APPD_HOME`.
+        let bot_arg = bot_dir.to_str().unwrap();
+        let err = crate::memory::made(bot_arg, "inbox")
+            .err()
+            .expect("symlinked inbox must be refused");
+        assert!(
+            err.to_string().contains("not a folder"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            fs::read_dir(&outside).unwrap().count(),
+            0,
+            "nothing may be written through symlinked inbox"
+        );
+        assert_eq!(
+            fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+            0o755,
+            "target directory permissions must not be changed"
+        );
+
+        // Positive check: a real bot folder creates `inbox/` and writes `0600` files via `dir.create`.
+        let ok_bot = root.0.join("bots").join("b2");
+        fs::create_dir_all(&ok_bot).unwrap();
+        let ok_bot_arg = ok_bot.to_str().unwrap();
+        let inbox = crate::memory::made(ok_bot_arg, "inbox").unwrap();
+        let full = save_inbox_file(ok_bot_arg, &inbox, "abcd-note.txt", b"hello").unwrap();
+        assert!(full.is_absolute());
+        assert_eq!(full, ok_bot.join("inbox").join("abcd-note.txt"));
+        assert_eq!(fs::read(&full).unwrap(), b"hello");
+        assert_eq!(
+            fs::metadata(&full).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // TempFile removes private voice scratch files unconditionally on drop.
+        let scratch = root.0.join("voice-scratch.ogg");
+        write_private(&scratch, b"audio").unwrap();
+        assert_eq!(
+            fs::metadata(&scratch).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        {
+            let _guard = TempFile(scratch.clone());
+            assert!(scratch.exists());
+        }
+        assert!(!scratch.exists());
+    }
+
+    #[test]
+    fn discord_callback_error_redacts_callback_token() {
+        let bot_token = "bot-secret-token-should-not-match";
+        let callback_token = "discord-callback-bearer-secret-99";
+        // An empty base API yields a relative URI, which `ureq` rejects synchronously with
+        // `BadUri` containing the full callback path (including `callback_token`) and no network.
+        let err = post_callback(
+            "discord",
+            "",
+            bot_token,
+            "123456789",
+            callback_token,
+            "Allowed once",
+        )
+        .expect("valid discord callback should attempt request")
+        .expect_err("missing scheme must return a transport error");
+        assert!(
+            !err.contains(callback_token),
+            "callback_token leaked in error: {err}"
+        );
+        assert!(
+            err.contains("[removed]"),
+            "expected redacted placeholder in error: {err}"
+        );
+
+        // Telegram still redacts the bot token in its URL.
+        let tg_err = post_callback("telegram", "", bot_token, "cb-1", "", "Allowed once")
+            .expect("telegram callback should attempt request")
+            .expect_err("missing scheme must return a transport error");
+        assert!(
+            !tg_err.contains(bot_token),
+            "telegram bot token leaked in error: {tg_err}"
+        );
+        assert!(
+            tg_err.contains("[removed]"),
+            "expected redacted placeholder in telegram error: {tg_err}"
+        );
+    }
+
+    #[test]
+    fn bounded_transcriber_kills_grandchild_holding_stdout_on_timeout() {
+        let root = temp_dir("transcriber-timeout");
+        let pid_file = root.0.join("grandchild.pid");
+        let pid_arg = pid_file.to_str().unwrap();
+
+        let started = Instant::now();
+        let result = run_bounded_transcriber_with_timeout(
+            "/bin/sh",
+            &[
+                "-c",
+                "sleep 60 & printf '%s\\n' \"$!\" > \"$1\"; wait",
+                "_",
+                pid_arg,
+            ],
+            Duration::from_millis(200),
+        );
+        assert_eq!(result, None, "timed-out transcriber must return None");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "transcriber hung waiting on grandchild stdout: {:?}",
+            started.elapsed()
+        );
+
+        if let Ok(raw) = fs::read_to_string(&pid_file)
+            && let Ok(gpid) = raw.trim().parse::<i32>()
+        {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                // SAFETY: signal 0 queries whether the grandchild process still exists.
+                let alive = unsafe { libc::kill(gpid, 0) } == 0;
+                if !alive {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "grandchild {gpid} survived transcriber timeout"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        // Positive check: fast output succeeds.
+        assert_eq!(
+            run_bounded_transcriber_with_timeout(
+                "/bin/sh",
+                &["-c", "printf 'hello world\\n'"],
+                Duration::from_secs(5),
+            ),
+            Some("hello world".to_owned())
+        );
     }
 }
