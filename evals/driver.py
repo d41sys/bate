@@ -17,7 +17,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from tasks import EvalTask
+try:
+    from evals.tasks import EvalTask
+except ImportError:
+    from tasks import EvalTask
+
+
+class _FrameSender:
+    """Thread-safe newline-delimited JSON op writer with monotonic request IDs."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+        self._lock = threading.Lock()
+        self._req_n = 0
+
+    def send(self, op: dict[str, Any]) -> str:
+        with self._lock:
+            self._req_n += 1
+            req_id = f"e{self._req_n}"
+            frame = {"id": req_id, **op}
+            self._stream.write(json.dumps(frame) + "\n")
+            self._stream.flush()
+            return req_id
 
 
 class _MockSSE:
@@ -163,6 +184,9 @@ def run_trial(
     turn_reasons: list[str] = []
     turn_errors: list[str] = []
     events_log: list[dict[str, Any]] = []
+    proc: subprocess.Popen[str] | None = None
+    timer: threading.Timer | None = None
+    exit_code: int | None = None
 
     try:
         with stderr_path.open("wb") as err_f:
@@ -178,18 +202,12 @@ def run_trial(
             )
 
         assert proc.stdin is not None and proc.stdout is not None
-        req_n = 0
-
-        def send(op: dict[str, Any]) -> None:
-            nonlocal req_n
-            req_n += 1
-            frame = {"id": f"e{req_n}", **op}
-            proc.stdin.write(json.dumps(frame) + "\n")
-            proc.stdin.flush()
+        sender = _FrameSender(proc.stdin)
+        send = sender.send
 
         def watch_timeout() -> None:
             nonlocal timed_out
-            if proc.poll() is None:
+            if proc is not None and proc.poll() is None:
                 timed_out = True
                 try:
                     send({"type": "abort"})
@@ -197,7 +215,10 @@ def run_trial(
                     pass
                 time.sleep(2)
                 if proc.poll() is None:
-                    proc.kill()
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
 
         timer = threading.Timer(timeout_s, watch_timeout)
         timer.daemon = True
@@ -206,9 +227,11 @@ def run_trial(
         turn_idx = 0
         pending_prompt_idx: int | None = None
         start_req_id: str | None = None
+        prompt_req_id: str | None = None
         mcp_script = Path(__file__).resolve().parent / "mock_mcp.py"
 
         def send_prompt(idx: int) -> None:
+            nonlocal prompt_req_id
             turn = task.turns[idx]
             prompt_op: dict[str, Any] = {
                 "type": "prompt",
@@ -217,7 +240,7 @@ def run_trial(
             }
             if check:
                 prompt_op["check"] = True
-            send(prompt_op)
+            prompt_req_id = send(prompt_op)
 
         def start_session_and_prompt(idx: int) -> None:
             nonlocal pending_prompt_idx, start_req_id
@@ -248,8 +271,7 @@ def run_trial(
                 elif cli_command and effective_model and effective_model != "default":
                     send({"type": "set_model", "model": effective_model})
                 pending_prompt_idx = idx
-                send({"type": "start", "bot": f"eval-{task.id}"})
-                start_req_id = f"e{req_n}"
+                start_req_id = send({"type": "start", "bot": f"eval-{task.id}"})
                 return
             send_prompt(idx)
 
@@ -274,10 +296,12 @@ def run_trial(
                         pending_prompt_idx = None
                         start_req_id = None
                         send_prompt(idx)
-                elif et == "response" and ev.get("error") and ev.get("id") == start_req_id:
-                    turn_reasons.append("error")
+                elif et == "response" and ev.get("error"):
                     turn_errors.append(str(ev.get("error")))
-                    break
+                    req_id = ev.get("id")
+                    if req_id is not None and req_id in (start_req_id, prompt_req_id):
+                        turn_reasons.append("error")
+                        break
                 elif et == "token":
                     tok: dict[str, Any] = {
                         "type": "token",
@@ -321,6 +345,7 @@ def run_trial(
                         }
                     )
                 elif et == "turn_end":
+                    prompt_req_id = None
                     reason = str(ev.get("reason") or "unknown")
                     turn_reasons.append(reason)
                     if ev.get("error"):
@@ -332,28 +357,71 @@ def run_trial(
                         send({"type": "stop"})
                         break
 
-        timer.cancel()
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+            pass
     finally:
+        if timer is not None:
+            timer.cancel()
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    proc.wait()
+            else:
+                proc.wait()
+            if proc.stdin is not None and not proc.stdin.closed:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            if proc.stdout is not None and not proc.stdout.closed:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+            exit_code = proc.returncode
         if mock_server is not None:
             mock_server.close()
 
+    if exit_code not in (0, None) and not timed_out:
+        turn_errors.append(f"engine exited with status {exit_code}")
+        if "error" not in turn_reasons and len(turn_reasons) < len(task.turns):
+            turn_reasons.append("error")
+
     wall_ms = round((time.monotonic() - started) * 1000)
-    passed, verify_detail = task.verify(work_dir, bot_dir)
+    try:
+        passed, verify_detail = task.verify(work_dir, bot_dir)
+    except Exception as exc:
+        passed, verify_detail = False, f"verify error: {exc}"
+
+    if acp_command:
+        recorded_model = "acp:" + " ".join(acp_command)
+    elif cli_command and (not effective_model or effective_model == "default"):
+        recorded_model = "cli:" + " ".join(cli_command)
+    else:
+        recorded_model = effective_model
 
     result = {
         "task_id": task.id,
         "category": task.category,
-        "model": ("acp:" + " ".join(acp_command)) if acp_command else effective_model,
+        "model": recorded_model,
         "passed": passed,
         "score": 1.0 if passed else 0.0,
         "verify_detail": verify_detail,
         "wall_ms": wall_ms,
         "timed_out": timed_out,
+        "exit_code": exit_code,
         "turn_reasons": turn_reasons,
         "turn_errors": turn_errors,
         "trace_path": str(trace_path),
