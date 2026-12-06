@@ -151,6 +151,24 @@ while IFS= read -r line; do
           esac
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"desktop\",\"request\":\"d-$nonce\",\"action\":$action}" ;;
+        *'"text":"ask_apple_twice '*)
+          set -- $(printf '%s' "$line" | sed 's/.*"text":"ask_apple_twice \([^"]*\)".*/\1/')
+          kind=$1; tool=$2; act=$3; shift 3
+          args="\"action\":\"$act\""; target="$tool $act"
+          for kv in "$@"; do k=${kv%%=*}; v=${kv#*=}; args="$args,\"$k\":\"$v\""; target="$target\\n$k: $v"; done
+          printf '%s\n' "{\"type\":\"apple\",\"request\":\"a-$nonce\",\"tool\":\"$tool\",\"args\":{$args}}" > pending_apple
+          printf '%s\n' "{\"type\":\"apple\",\"request\":\"a2-$nonce\",\"tool\":\"$tool\",\"args\":{$args}}" > pending_apple_replay
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          printf '%s\n' "{\"type\":\"question\",\"question\":\"q-$nonce\",\"title\":\"$tool: $act\",\"options\":[\"Approve\",\"Deny\"],\"kind\":\"$kind\",\"target\":\"$target\"}" ;;
+        *'"text":"ask_apple '*)
+          set -- $(printf '%s' "$line" | sed 's/.*"text":"ask_apple \([^"]*\)".*/\1/')
+          kind=$1; tool=$2; act=$3; shift 3
+          args="\"action\":\"$act\""; target="$tool $act"
+          for kv in "$@"; do k=${kv%%=*}; v=${kv#*=}; args="$args,\"$k\":\"$v\""; target="$target\\n$k: $v"; done
+          rm -f pending_apple_replay
+          printf '%s\n' "{\"type\":\"apple\",\"request\":\"a-$nonce\",\"tool\":\"$tool\",\"args\":{$args}}" > pending_apple
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          printf '%s\n' "{\"type\":\"question\",\"question\":\"q-$nonce\",\"title\":\"$tool: $act\",\"options\":[\"Approve\",\"Deny\"],\"kind\":\"$kind\",\"target\":\"$target\"}" ;;
         *'"text":"apple '*)
           set -- $(printf '%s' "$line" | sed 's/.*"text":"apple \([^"]*\)".*/\1/')
           tool=$1; args="\"action\":\"$2\""; shift 2
@@ -205,7 +223,13 @@ while IFS= read -r line; do
     *'"choice":"Maybe"'*) echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"not an option\"}" ;;
     *'"type":"answer"'*)
       choice=$(printf '%s' "$line" | sed 's/.*"choice":"\([^"]*\)".*/\1/')
-      echo "$ok"; echo "{\"type\":\"text\",\"delta\":\"chose $choice\"}"; echo '{"type":"turn_end","reason":"done"}' ;;
+      echo "$ok"
+      if [ "$choice" = "Approve" ] && [ -e pending_apple ]; then
+        cat pending_apple; rm -f pending_apple
+      else
+        rm -f pending_apple pending_apple_replay
+        echo "{\"type\":\"text\",\"delta\":\"chose $choice\"}"; echo '{"type":"turn_end","reason":"done"}'
+      fi ;;
     *'"type":"steer"'*)
       printf '%s\n' "$line" >> steers.log
       echo "$ok"
@@ -213,7 +237,7 @@ while IFS= read -r line; do
         *late*) ;;
         *) text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/'); echo "{\"type\":\"steered\",\"text\":\"$text\"}" ;;
       esac ;;
-    *'"type":"abort"'*) [ -e die ] && exit 1; echo "$ok"; echo '{"type":"turn_end","reason":"aborted"}' ;;
+    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; echo "$ok"; echo '{"type":"turn_end","reason":"aborted"}' ;;
     *'"type":"compact"'*) sleep 0.3; echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
     *'"type":"connectors"'*)
       printf '%s\n' "$line" >> connectors.log
@@ -234,7 +258,13 @@ while IFS= read -r line; do
     *'"type":"web_search"'*) printf '%s\n' "$line" >> web_search.log; echo "$ok" ;;
     *'"type":"set_model"'*) printf '%s\n' "$line" >> models.log; echo "$ok" ;;
     *'"type":"check_back_result"'*) printf '%s\n' "$line" >> later.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
-    *'"type":"apple_result"'*) printf '%s\n' "$line" >> apple.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
+    *'"type":"apple_result"'*)
+      printf '%s\n' "$line" >> apple.log; echo "$ok"
+      if [ -e pending_apple_replay ]; then
+        cat pending_apple_replay; rm -f pending_apple_replay
+      else
+        echo '{"type":"turn_end","reason":"done"}'
+      fi ;;
     *'"type":"browser_result"'*) printf '%s\n' "$line" >> browser.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"desktop_result"'*) printf '%s\n' "$line" >> desktop.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"reply"'*)
@@ -4358,7 +4388,13 @@ fn the_service_runs_an_apple_action_with_the_text_as_arguments_and_returns_what_
     let bot = w.create_bot();
     w.ok(
         "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "apple messages send to=+49100 text=hello"}),
+        json!({"bot": bot, "nonce": "n1", "text": "ask_apple apple_change messages send to=+49100 text=hello"}),
+    );
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let question = asked["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Approve"}),
     );
     w.wait_for(|f| f["entry"]["type"] == "turn_end");
     let log = fs::read_to_string(home.join("bots").join(&bot).join("apple.log")).unwrap();
@@ -7194,6 +7230,10 @@ fn a_bot_browses_in_its_own_chrome_and_waits_while_the_user_has_it() {
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
     let (site, seen) = web_site();
     let log = home.join("bots").join(&bot).join("browser.log");
     let results = || {
@@ -7350,6 +7390,10 @@ fn a_bot_scrolls_presses_keys_chooses_from_a_dropdown_goes_forward_reloads_and_w
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
     let (site, seen) = web_site();
     let tools = format!("{site}/tools");
     let loads = || {
@@ -8020,6 +8064,10 @@ fn a_fill_while_macos_asks_about_the_secret_says_so_and_is_not_no_such_secret() 
     let _service = start_asking(&home, |_| {});
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
     let account = format!("secret:{bot}:shop");
     say_yes(&home, &account);
     w.ok(
@@ -8058,6 +8106,10 @@ fn a_bots_browser_reaches_only_the_hosts_of_its_network_limit() {
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
     let ((a, _), (b, b_hits)) = (web(), web());
     let hits = || b_hits.load(std::sync::atomic::Ordering::SeqCst);
     w.ok(
@@ -8160,6 +8212,10 @@ fn without_chrome_the_bot_is_told_so() {
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
     w.ok(
         "prompt",
         json!({"bot": bot, "nonce": "n1", "text": "browse open https://example.com/"}),
@@ -9987,6 +10043,10 @@ fn a_bots_desktop_actions_go_to_the_helper_app_and_its_answers_come_back() {
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "desktop", "level": "always"}),
+    );
     let log = home.join("bots").join(&bot).join("desktop.log");
     let results = || -> Vec<Value> {
         let all = fs::read_to_string(&log).unwrap_or_default();
@@ -10162,6 +10222,10 @@ fn a_bot_reads_messages_through_the_helper_and_the_service_runs_no_script_for_it
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_read", "level": "always"}),
+    );
     let log = home.join("bots").join(&bot).join("apple.log");
     let ask = |w: &mut Window, nonce: &str, what: &str| -> Value {
         w.ok(
@@ -10263,6 +10327,10 @@ fn only_the_helper_program_may_connect_and_a_missing_helper_is_said_so() {
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "desktop", "level": "always"}),
+    );
     assert_eq!(w.ok("get_helper", json!({}))["installed"], false);
     w.ok(
         "prompt",
@@ -20530,4 +20598,219 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
     eventually("loopback bridge port closed", || {
         TcpStream::connect(("127.0.0.1", port)).is_err()
     });
+}
+
+#[test]
+fn unapproved_browser_events_are_refused_without_launching_chrome() {
+    let home = home("browser-unapproved");
+    let chrome = home.join("fake-chrome");
+    fs::write(
+        &chrome,
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/chrome.ran\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // Default `connector` level is `ask`: a bare `browser` event without approval is refused.
+    let result = browse(&mut w, &home, &bot, "n1", "open https://example.com/");
+    assert_eq!(
+        result["error"], "not approved by user or bot permissions",
+        "{result}"
+    );
+    assert!(result.get("output").is_none(), "{result}");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert!(!home.join("chrome.ran").exists());
+
+    // Under `never`, a bare `browser` event is likewise refused without launching Chrome.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "never"}),
+    );
+    let result = browse(&mut w, &home, &bot, "n2", "look");
+    assert_eq!(
+        result["error"], "not approved by user or bot permissions",
+        "{result}"
+    );
+    assert!(result.get("output").is_none(), "{result}");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert!(!home.join("chrome.ran").exists());
+}
+
+#[test]
+fn unapproved_desktop_events_are_refused_without_invoking_helper() {
+    let home = home("desktop-unapproved");
+    let opener = home.join("fake-open");
+    fs::write(
+        &opener,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+            home.join("open.log").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    let me = std::env::current_exe().unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", &me)
+            .env("APPD_OPEN", &opener);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let helper = FakeHelper::connect(&home, true, true, true);
+    w.wait_for(|f| f["type"] == "helper_changed");
+    let log = home.join("bots").join(&bot).join("desktop.log");
+    let ask = |w: &mut Window, nonce: &str, what: &str| -> Value {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": format!("desktop {what}")}),
+        );
+        w.wait_for(|f| f["entry"]["type"] == "turn_end");
+        serde_json::from_str(fs::read_to_string(&log).unwrap().lines().last().unwrap()).unwrap()
+    };
+
+    // Default `desktop` level is `ask`: bare `desktop` events are refused and never hit the helper.
+    for (nonce, what) in [("n1", "apps"), ("n2", "look TextEdit")] {
+        let result = ask(&mut w, nonce, what);
+        assert_eq!(
+            result["error"], "not approved by user or bot permissions",
+            "{result}"
+        );
+        assert!(result.get("output").is_none(), "{result}");
+    }
+    assert!(helper.calls.lock().unwrap().is_empty());
+
+    // Under `never`, bare `desktop` events remain refused.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "desktop", "level": "never"}),
+    );
+    let result = ask(&mut w, "n3", "apps");
+    assert_eq!(
+        result["error"], "not approved by user or bot permissions",
+        "{result}"
+    );
+    assert!(result.get("output").is_none(), "{result}");
+    assert!(helper.calls.lock().unwrap().is_empty());
+    assert!(!home.join("open.log").exists());
+    drop(helper);
+}
+
+#[test]
+fn unapproved_apple_events_are_refused_and_apple_change_requires_per_call_approval() {
+    let home = home("apple-unapproved");
+    let osascript = home.join("fake-osascript");
+    fs::write(
+        &osascript,
+        "#!/bin/sh\necho ran >> \"$(dirname \"$0\")/osascript.ran\"\necho 'app says ok'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&osascript, fs::Permissions::from_mode(0o755)).unwrap();
+    let me = std::env::current_exe().unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", &me)
+            .env("BATE_OSASCRIPT", &osascript);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let helper = FakeHelper::connect(&home, true, true, true);
+    w.wait_for(|f| f["type"] == "helper_changed");
+    let log = home.join("bots").join(&bot).join("apple.log");
+    let ask = |w: &mut Window, nonce: &str, text: &str| -> Value {
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+        w.wait_for(|f| f["entry"]["type"] == "turn_end");
+        serde_json::from_str(fs::read_to_string(&log).unwrap().lines().last().unwrap()).unwrap()
+    };
+
+    // Default `apple_read` is `ask`: bare read actions are refused without touching osascript or helper.
+    for (nonce, text) in [
+        ("n1", "apple notes list"),
+        ("n2", "apple messages read limit=5"),
+    ] {
+        let result = ask(&mut w, nonce, text);
+        assert_eq!(
+            result["error"], "not approved by user or bot permissions",
+            "{result}"
+        );
+        assert!(result.get("output").is_none(), "{result}");
+    }
+    assert!(!home.join("osascript.ran").exists());
+    assert!(helper.calls.lock().unwrap().is_empty());
+
+    // Even when `apple_read` is `always`, an unapproved `apple_change` action is still refused.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_read", "level": "always"}),
+    );
+    let result = ask(&mut w, "n3", "apple messages send to=+49100 text=hello");
+    assert_eq!(
+        result["error"], "not approved by user or bot permissions",
+        "{result}"
+    );
+    assert!(result.get("output").is_none(), "{result}");
+    assert!(!home.join("osascript.ran").exists());
+
+    // An explicit user `Approve` on `apple_change` authorizes ONE matching execution; a second
+    // unapproved replay in the same turn is refused.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n4", "text": "ask_apple_twice apple_change messages send to=+49100 text=hello"}),
+    );
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    assert_eq!(asked["entry"]["kind"], "apple_change", "{asked}");
+    let question = asked["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Approve"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    let lines: Vec<Value> = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let second = &lines[lines.len() - 1];
+    let first = &lines[lines.len() - 2];
+    assert_eq!(first["request"], "a-n4", "{first}");
+    assert_eq!(first["output"], "app says ok", "{first}");
+    assert!(first.get("error").is_none(), "{first}");
+    assert_eq!(second["request"], "a2-n4", "{second}");
+    assert_eq!(
+        second["error"], "not approved by user or bot permissions",
+        "{second}"
+    );
+    assert!(second.get("output").is_none(), "{second}");
+    assert_eq!(
+        fs::read_to_string(home.join("osascript.ran"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+
+    // Under `apple_change = never`, bare send actions remain refused.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_change", "level": "never"}),
+    );
+    let result = ask(&mut w, "n5", "apple messages send to=+49100 text=hello");
+    assert_eq!(
+        result["error"], "not approved by user or bot permissions",
+        "{result}"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("osascript.ran"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    drop(helper);
 }
