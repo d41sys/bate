@@ -59,7 +59,7 @@ pub enum Ask {
         name: String,
         resource: String,
         after: Option<String>,
-        tokens: Option<Tokens>,
+        tokens: Option<Box<Tokens>>,
     },
 }
 
@@ -75,7 +75,7 @@ fn keep(tx: &Sender<Msg>, up: &Upstream, old: &Tokens, tokens: Option<Tokens>) {
         name: up.name.clone(),
         resource: up.url.clone(),
         after: Some(old.access.clone()),
-        tokens,
+        tokens: tokens.map(Box::new),
     }));
 }
 
@@ -107,14 +107,18 @@ pub fn callback(tx: &Sender<Msg>, query: &str) -> (u16, String) {
             ),
         );
     };
-    match oauth::finish(&pending, &code) {
+    let iss = field("iss");
+    if let Err(e) = oauth::verify_callback_iss(&pending, iss.as_deref()) {
+        return (400, format!("Signing in failed: {e}"));
+    }
+    match oauth::finish(&pending, &code, iss.as_deref()) {
         Ok(tokens) => {
             let _ = tx.send(Msg::Proxy(Ask::Tokens {
                 bot: pending.bot.clone(),
                 name: pending.name.clone(),
                 resource: tokens.resource.clone(),
                 after: None,
-                tokens: Some(tokens),
+                tokens: Some(Box::new(tokens)),
             }));
             (
                 200,

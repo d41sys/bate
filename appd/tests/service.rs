@@ -6366,7 +6366,9 @@ impl Remote {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 let body = String::from_utf8(body).unwrap();
-                let path = first.split(' ').nth(1).unwrap_or("");
+                let mut parts = first.split(' ');
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
                 let (status, extra, answer) = match path {
                     "/.well-known/oauth-protected-resource/mcp" => {
                         (200, "", json!({"authorization_servers": [base]}))
@@ -6396,6 +6398,7 @@ impl Remote {
                                 "expires_in": life.load(Ordering::SeqCst)}),
                         )
                     }
+                    "/mcp" if method == "GET" => (401, "", json!({"error": "invalid_token"})),
                     "/mcp" => {
                         log.lock()
                             .unwrap()
