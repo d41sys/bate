@@ -4972,7 +4972,7 @@ done
         "no extra questions expected: {rest:?}"
     );
 
-    let tool_end_in = |events: &[Event], id: &str| -> (&str, bool) {
+    fn tool_end_in<'a>(events: &'a [Event], id: &str) -> (&'a str, bool) {
         events
             .iter()
             .find_map(|e| match e {
@@ -4985,7 +4985,7 @@ done
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing ToolEnd for {id}: {events:?}"))
-    };
+    }
 
     // Every invalid call completed before the first approval Question was emitted.
     let (e1, err1) = tool_end_in(&before_valid, "c1");

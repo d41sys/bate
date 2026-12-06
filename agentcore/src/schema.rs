@@ -347,21 +347,19 @@ fn numbers_equal(a: &serde_json::Number, b: &serde_json::Number) -> bool {
             }
             if let Some(xi) = a.as_i64() {
                 return y.fract() == 0.0
-                    && y >= i64::MIN as f64
-                    && y < TWO_POW_63
+                    && (i64::MIN as f64..TWO_POW_63).contains(&y)
                     && xi == y as i64;
             }
             if let Some(yi) = b.as_i64() {
                 return x.fract() == 0.0
-                    && x >= i64::MIN as f64
-                    && x < TWO_POW_63
+                    && (i64::MIN as f64..TWO_POW_63).contains(&x)
                     && yi == x as i64;
             }
             if let Some(xu) = a.as_u64() {
-                return y.fract() == 0.0 && y >= 0.0 && y < TWO_POW_64 && xu == y as u64;
+                return y.fract() == 0.0 && (0.0..TWO_POW_64).contains(&y) && xu == y as u64;
             }
             if let Some(yu) = b.as_u64() {
-                return x.fract() == 0.0 && x >= 0.0 && x < TWO_POW_64 && yu == x as u64;
+                return x.fract() == 0.0 && (0.0..TWO_POW_64).contains(&x) && yu == x as u64;
             }
             true
         }
