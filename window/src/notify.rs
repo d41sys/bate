@@ -27,6 +27,8 @@ use tauri::AppHandle;
 const CATEGORY: &str = "bate.question";
 const ALLOW: &str = "allow";
 const DENY: &str = "deny";
+/// macOS's `UNNotificationDefaultActionIdentifier`: tapping the notification's body.
+const DEFAULT: &str = "com.apple.UNNotificationDefaultActionIdentifier";
 
 /// A notification's identifier is the bot, the conversation and the question: every open window
 /// asks for the same question, and the system keeps one notification per identifier, so there is
@@ -51,6 +53,12 @@ fn target(identifier: &str) -> Option<&str> {
     is_bot_id(bot).then_some(bot)
 }
 
+/// Whether `bot`, `conversation` and `question` can form a notification identifier that `target`
+/// and `answer_for` round-trip.
+fn valid_waiting(bot: &str, conversation: &str, question: &str) -> bool {
+    is_bot_id(bot) && is_bot_id(conversation) && !question.is_empty()
+}
+
 /// The `answer` a button gives, as the service takes it: only "Approve" and "Deny", never
 /// "Always" or "Conversation", and none for any other action (the body of the notification is a
 /// click, not an answer).
@@ -62,9 +70,68 @@ fn answer_for(identifier: &str, action: &str) -> Option<Value> {
     };
     let mut parts = identifier.splitn(3, '\n');
     let (bot, conversation, question) = (parts.next()?, parts.next()?, parts.next()?);
-    (is_bot_id(bot) && is_bot_id(conversation) && !question.is_empty()).then(|| {
+    valid_waiting(bot, conversation, question).then(|| {
         json!({"type": "answer", "bot": bot, "conversation": conversation, "question": question, "choice": choice})
     })
+}
+
+/// What a `UNNotificationResponse` should do.
+#[derive(Debug, PartialEq)]
+enum Action {
+    Answer(Value),
+    Open,
+    Ignore,
+}
+
+/// Routes a notification response: Allow/Deny answers, tapping the body opens the bot, and
+/// dismissing (or any unknown action) is ignored.
+fn route_action(action_id: &str, identifier: &str) -> Action {
+    match action_id {
+        ALLOW | DENY => match answer_for(identifier, action_id) {
+            Some(req) => Action::Answer(req),
+            None => Action::Ignore,
+        },
+        DEFAULT => Action::Open,
+        _ => Action::Ignore,
+    }
+}
+
+/// Owns a heap-copied `UNUserNotificationCenter` completion handler so it can move to a worker
+/// thread and is guaranteed to be called exactly once, even on early return or panic.
+struct Completion(Option<RcBlock<dyn Fn()>>);
+
+// SAFETY: Apple documents that the `UNUserNotificationCenterDelegate` completion handler may be
+// invoked asynchronously after the delegate returns; moving our sole copied `RcBlock` across a
+// thread boundary and calling it once upholds its contract.
+unsafe impl Send for Completion {}
+
+impl Completion {
+    fn from_block(done: &DynBlock<dyn Fn()>) -> Self {
+        Self(Some(done.copy()))
+    }
+
+    fn invoke(mut self) {
+        if let Some(done) = self.0.take() {
+            done.call(());
+        }
+    }
+
+    fn finish(mut self, app: &AppHandle) {
+        if let Some(done) = self.0.take() {
+            let on_main = Completion(Some(done));
+            // Dispatch onto the main thread; if the app is shutting down and refuses the closure,
+            // `on_main` drops immediately and its `Drop` impl still calls the handler once.
+            let _ = app.run_on_main_thread(move || on_main.invoke());
+        }
+    }
+}
+
+impl Drop for Completion {
+    fn drop(&mut self) {
+        if let Some(done) = self.0.take() {
+            done.call(());
+        }
+    }
 }
 
 /// The Dock's count of the conversations that need the person, from a `list_attention` reply:
@@ -82,21 +149,24 @@ fn needing(attention: &Value) -> usize {
 /// A button was pressed: answers on a connection of its own, off the thread macOS called on. An
 /// answer that is too late (the question is closed or answered) does nothing; one the service
 /// could not take opens the bot, so the person sees what is waiting.
-fn answered(app: &AppHandle, identifier: &str, action: &str) {
-    let Some(answer) = answer_for(identifier, action) else {
-        return;
-    };
-    let (app, identifier) = (app.clone(), identifier.to_owned());
+fn answered(app: &AppHandle, identifier: String, answer: Value, done: Completion) {
+    let app = app.clone();
     std::thread::spawn(move || {
         let sent = native::bridge::ask(
             &proto::paths::socket(),
             &[answer, json!({"type": "list_attention"})],
         );
         match sent {
-            Ok(replies) if replies[0]["success"] == true => count(&app, needing(&replies[1])),
-            Ok(replies) if replies[0]["code"] == "no_such_question" => {}
+            Ok(replies) if replies.first().is_some_and(|r| r["success"] == true) => {
+                count(&app, replies.get(1).map_or(0, needing));
+            }
+            Ok(replies)
+                if replies
+                    .first()
+                    .is_some_and(|r| r["code"] == "no_such_question") => {}
             _ => clicked(&app, &identifier),
         }
+        done.finish(&app);
     });
 }
 
@@ -116,10 +186,14 @@ fn count(app: &AppHandle, n: usize) {
 }
 
 /// A click: an open window comes forward and opens the bot; with none open, one opens on it.
+/// Always dispatches onto the main thread because `UNUserNotificationCenterDelegate` and the
+/// async answer worker may call this off the main thread.
 fn clicked(app: &AppHandle, identifier: &str) {
-    if let Some(bot) = target(identifier) {
-        crate::open_bot(app, bot);
-    }
+    let Some(bot) = target(identifier).map(str::to_owned) else {
+        return;
+    };
+    let on_main = app.clone();
+    let _ = app.run_on_main_thread(move || crate::open_bot(&on_main, &bot));
 }
 
 struct Ivars {
@@ -143,12 +217,20 @@ define_class!(
             done: &DynBlock<dyn Fn()>,
         ) {
             let id = response.notification().request().identifier().to_string();
-            match response.actionIdentifier().to_string().as_str() {
-                action @ (ALLOW | DENY) => answered(&self.ivars().app, &id, action),
-                // The body: today's click.
-                _ => clicked(&self.ivars().app, &id),
+            let action_id = response.actionIdentifier().to_string();
+            let app = &self.ivars().app;
+            match route_action(&action_id, &id) {
+                Action::Answer(answer) => {
+                    answered(app, id, answer, Completion::from_block(done));
+                }
+                Action::Open => {
+                    clicked(app, &id);
+                    Completion::from_block(done).finish(app);
+                }
+                Action::Ignore => {
+                    done.call(());
+                }
             }
-            done.call(());
         }
     }
 );
@@ -210,8 +292,8 @@ pub fn waiting(
     body: &str,
     actions: bool,
 ) -> Result<(), String> {
-    if !is_bot_id(bot) || !is_bot_id(conversation) {
-        return Err("not a bot's or conversation's id".into());
+    if !valid_waiting(bot, conversation, question) {
+        return Err("not a bot's, conversation's, or question's id".into());
     }
     if !bundled() {
         return Err("notifications need Bate.app".into());
@@ -294,5 +376,74 @@ mod tests {
         }
         assert_eq!(target("a'b\nq"), None);
         assert_eq!(target(""), None);
+    }
+
+    #[test]
+    fn route_action_separates_buttons_body_click_dismiss_and_unknown() {
+        let id = identifier("b1", "c9", "q1");
+        assert_eq!(
+            route_action(ALLOW, &id),
+            Action::Answer(
+                json!({"type": "answer", "bot": "b1", "conversation": "c9", "question": "q1", "choice": "Approve"})
+            )
+        );
+        assert_eq!(
+            route_action(DENY, &id),
+            Action::Answer(
+                json!({"type": "answer", "bot": "b1", "conversation": "c9", "question": "q1", "choice": "Deny"})
+            )
+        );
+        // Malformed notification identifiers are ignored even for button actions.
+        assert_eq!(route_action(ALLOW, "b1\nc9\n"), Action::Ignore);
+        assert_eq!(route_action(DENY, "b1\nc9"), Action::Ignore);
+        // Tapping the notification body opens the bot.
+        assert_eq!(route_action(DEFAULT, &id), Action::Open);
+        // Dismissing or receiving an unknown action must never open or focus Bate.
+        for ignored in [
+            "com.apple.UNNotificationDismissActionIdentifier",
+            "Always",
+            "Conversation",
+            "unknown",
+            "",
+        ] {
+            assert_eq!(route_action(ignored, &id), Action::Ignore, "{ignored:?}");
+        }
+    }
+
+    #[test]
+    fn waiting_rejects_empty_question_and_invalid_ids() {
+        assert!(valid_waiting("b1", "c1", "q1"));
+        assert!(valid_waiting("b1", "c1", "q\n2"));
+        assert!(!valid_waiting("b1", "c1", ""));
+        assert!(!valid_waiting("", "c1", "q1"));
+        assert!(!valid_waiting("b1", "", "q1"));
+        assert!(!valid_waiting("a'b", "c1", "q1"));
+        assert!(!valid_waiting("b1", "c 1", "q1"));
+
+        assert!(waiting("b1", "c1", "", "Title", "Body", true).is_err());
+        assert!(waiting("b1", "c1", "", "Title", "Body", false).is_err());
+        assert!(waiting("", "c1", "q1", "Title", "Body", true).is_err());
+        assert!(waiting("b1", "", "q1", "Title", "Body", true).is_err());
+    }
+
+    #[test]
+    fn completion_invokes_copied_block_once_across_threads_and_on_drop() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let block: RcBlock<dyn Fn() + 'static> = RcBlock::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let c = Completion::from_block(&block);
+        std::thread::spawn(move || c.invoke()).join().unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Dropping without `invoke` (e.g. early return or unwind) still invokes the handler once.
+        let c = Completion::from_block(&block);
+        drop(c);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }
