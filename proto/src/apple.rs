@@ -160,7 +160,11 @@ impl App {
                     "`{name}` must be at most {MAX_FIELD} bytes with no NUL."
                 ));
             }
-            if value.contains(['\n', '\r']) && !MULTILINE.contains(name) {
+            if !MULTILINE.contains(name)
+                && value
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
                 return Err(format!("`{name}` must be one line."));
             }
             if !value.is_empty() {
@@ -233,5 +237,51 @@ mod tests {
                 app.tool
             );
         }
+    }
+
+    #[test]
+    fn single_line_fields_reject_controls_and_unicode_line_breaks_while_multiline_keeps_newlines() {
+        for bad in [
+            "a\u{000B}b",
+            "a\u{000C}b",
+            "a\u{0085}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "a\x1bb",
+            "a\tb",
+        ] {
+            assert!(
+                parse(
+                    "messages",
+                    json!({"action": "send", "to": bad, "text": "hi"})
+                )
+                .is_err(),
+                "{bad:?}"
+            );
+            assert!(
+                parse("mail", json!({"action": "search", "query": bad})).is_err(),
+                "{bad:?}"
+            );
+        }
+        // Multiline fields still allow newlines and tabs.
+        assert!(
+            parse(
+                "messages",
+                json!({"action": "send", "to": "+49", "text": "line 1\n\tline 2"})
+            )
+            .is_ok()
+        );
+        assert!(
+            parse(
+                "mail",
+                json!({
+                    "action": "draft",
+                    "to": "a@example.com",
+                    "subject": "hello",
+                    "body": "first\n\tsecond"
+                })
+            )
+            .is_ok()
+        );
     }
 }
