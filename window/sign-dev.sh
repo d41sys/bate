@@ -17,7 +17,8 @@ for profile in debug release; do
         file=$target/$profile/$program
         [ -f "$file" ] || continue
         # A fixed identifier: the Keychain recognises a program by it and by the certificate.
-        codesign --force --keychain "$keychain" --sign "$cert" --identifier "com.oursnever.bate.$program" "$file"
+        # Hardened runtime keeps DYLD_INSERT_LIBRARIES from injecting code that passes peer verification.
+        codesign --force --options runtime --keychain "$keychain" --sign "$cert" --identifier "com.oursnever.bate.$program" "$file"
         echo "signed $file"
         signed=$((signed + 1))
     done

@@ -1,0 +1,122 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn window_dir() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read_window_file(rel: &str) -> String {
+    let path: PathBuf = window_dir().join(rel);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+#[test]
+fn shell_scripts_pass_sh_syntax_check() {
+    for rel in ["sign-dev.sh", "bundle.sh", "dev-identity.sh"] {
+        let path = window_dir().join(rel);
+        let out = Command::new("sh")
+            .arg("-n")
+            .arg(&path)
+            .output()
+            .unwrap_or_else(|e| panic!("run sh -n {}: {e}", path.display()));
+        assert!(
+            out.status.success(),
+            "sh -n {} failed: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn info_plist_lints_and_declares_tcc_keys() {
+    let plist_path = window_dir().join("bundle/Info.plist");
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("plutil")
+            .arg("-lint")
+            .arg(&plist_path)
+            .output()
+            .unwrap_or_else(|e| panic!("run plutil -lint {}: {e}", plist_path.display()));
+        assert!(
+            out.status.success(),
+            "plutil -lint {} failed: {}{}",
+            plist_path.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    let plist = read_window_file("bundle/Info.plist");
+    for required in [
+        "<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>",
+        "<key>NSAppleEventsUsageDescription</key><string>",
+        "<key>NSMicrophoneUsageDescription</key><string>",
+        "<key>NSSpeechRecognitionUsageDescription</key><string>",
+        "<key>NSLocalNetworkUsageDescription</key><string>",
+    ] {
+        assert!(
+            plist.contains(required),
+            "window/bundle/Info.plist missing {required}"
+        );
+    }
+}
+
+#[test]
+fn sign_dev_enforces_hardened_runtime() {
+    let script = read_window_file("sign-dev.sh");
+    let codesign_line = script
+        .lines()
+        .find(|line| line.trim_start().starts_with("codesign "))
+        .expect("sign-dev.sh must invoke codesign");
+    assert!(
+        codesign_line.contains("--options runtime"),
+        "sign-dev.sh codesign invocation must include --options runtime: {codesign_line}"
+    );
+}
+
+#[test]
+fn dev_identity_hardens_keychain_creation() {
+    let script = read_window_file("dev-identity.sh");
+    for required in [
+        "umask 077",
+        r#"mkdir -p "$(dirname "$keychain")""#,
+        r#"mktemp -d "$(dirname "$keychain")/.bate-dev.XXXXXX""#,
+        r#"chmod 600 "$work/new.keychain-db""#,
+        "trap ",
+    ] {
+        assert!(
+            script.contains(required),
+            "window/dev-identity.sh missing {required}"
+        );
+    }
+}
+
+#[test]
+fn bundle_script_validates_plist_cleans_temps_and_verifies_nested_code() {
+    let script = read_window_file("bundle.sh");
+    assert!(
+        script.contains("with it a program ignores DYLD_INSERT_LIBRARIES"),
+        "window/bundle.sh must state Hardened Runtime semantics accurately"
+    );
+    assert!(
+        !script.contains("without it a program ignores"),
+        "window/bundle.sh must not keep inverted Hardened Runtime comment"
+    );
+    for required in [
+        r"^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$",
+        r"^[0-9]+(\.[0-9]+){0,2}$",
+        r#"trap 'rm -rf -- "${tmp_icon:-}" "${tmp_zip:-}"' EXIT INT TERM"#,
+        r#"plutil -lint "$app/Contents/Info.plist""#,
+        r#""$app/Contents/MacOS/appd""#,
+        r#""$app/Contents/MacOS/agentcore""#,
+        r#""$app/Contents/Helpers/Bate Helper.app""#,
+        r#"codesign --verify --strict "$signed""#,
+    ] {
+        assert!(
+            script.contains(required),
+            "window/bundle.sh missing {required}"
+        );
+    }
+}
