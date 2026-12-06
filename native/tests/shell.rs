@@ -987,13 +987,18 @@ fn the_dock_badge_counts_the_conversations_that_need_the_person() {
         "set once the service has said"
     );
     // A bot asks: the count follows it, and is said once for each change.
-    s.w.service.send(json!({"type": "attention_changed"}));
     say(&mut s.w, "b2", question("q1", "run", "ls -l"));
     settle(&mut s.w.rt, |a| {
-        a.state.idle()
-            && a.shell.notices.badge()
-                == Some(needs_count(a.state.attention.as_deref().unwrap_or(&[])))
+        a.state.idle() && a.shell.notices.badge() == Some(now + 1)
     });
+    // An unchanged refresh does not set the badge again.
+    let asks = requests_of(&s.w.service, "list_attention").len();
+    barrier(&mut s.w);
+    idle(&mut s.w);
+    assert!(
+        requests_of(&s.w.service, "list_attention").len() > asks,
+        "the refresh ran"
+    );
     let badges: Vec<Option<String>> =
         s.w.rt
             .take_app_requests()
@@ -1004,14 +1009,10 @@ fn the_dock_badge_counts_the_conversations_that_need_the_person() {
             })
             .collect();
     let said = |n: usize| (n > 0).then(|| n.to_string());
+    assert!(badges.len() >= 2, "{badges:?}");
     assert_eq!(badges.first(), Some(&said(now)), "{badges:?}");
-    assert_eq!(
-        badges.last(),
-        Some(&said(needs_count(
-            s.w.rt.state().state.attention.as_deref().unwrap_or(&[])
-        ))),
-        "{badges:?}"
-    );
+    assert_eq!(badges.last(), Some(&said(now + 1)), "{badges:?}");
+    assert_eq!(badges, [said(now), said(now + 1)]);
     assert!(
         badges.windows(2).all(|pair| pair[0] != pair[1]),
         "{badges:?}"
