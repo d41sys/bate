@@ -158,8 +158,8 @@ pub fn definitions() -> Value {
         ),
         tool(
             "apply_patch",
-            "Apply a multi-file patch atomically (all files validated before any write). Supports Codex envelope format (*** Begin Patch / *** Add File: / *** Update File: / *** Delete File: / *** Move to: / @@ / *** End Patch) and standard unified diffs (--- a/path / +++ b/path with @@ hunks).",
-            json!({"patch": {"type": "string", "description": "Multi-file patch in Codex envelope format or standard unified diff format"}}),
+            "Apply a multi-file patch atomically (all files validated before any write). Supports envelope patch format (*** Begin Patch / *** Add File: / *** Update File: / *** Delete File: / *** Move to: / @@ / *** End Patch) and standard unified diffs (--- a/path / +++ b/path with @@ hunks).",
+            json!({"patch": {"type": "string", "description": "Multi-file patch in envelope patch format or standard unified diff format"}}),
             &["patch"]
         ),
         tool(
@@ -1444,20 +1444,20 @@ fn parse_patch(patch: &str) -> Result<Vec<PatchOp>, String> {
         || first.starts_with("*** Update File:")
         || first.starts_with("*** Delete File:")
     {
-        parse_codex_patch(&lines)
+        parse_envelope_patch(&lines)
     } else {
         parse_unified_patch(&lines)
     }
 }
 
-fn is_codex_header(line: &str) -> bool {
+fn is_envelope_header(line: &str) -> bool {
     line.trim() == "*** End Patch"
         || line.starts_with("*** Add File:")
         || line.starts_with("*** Update File:")
         || line.starts_with("*** Delete File:")
 }
 
-fn parse_codex_hunk_header(full: &str, after: &str) -> (Option<usize>, Option<String>) {
+fn parse_envelope_hunk_header(full: &str, after: &str) -> (Option<usize>, Option<String>) {
     if let Some(hdr) = parse_unified_hunk_header(full) {
         return (Some(hdr.old_start), hdr.ctx);
     }
@@ -1465,7 +1465,7 @@ fn parse_codex_hunk_header(full: &str, after: &str) -> (Option<usize>, Option<St
     (None, (!hint.is_empty()).then(|| hint.to_owned()))
 }
 
-fn parse_codex_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
+fn parse_envelope_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
     let mut ops = Vec::new();
     let mut i = 0;
     while i < lines.len() && lines[i].trim().is_empty() {
@@ -1491,7 +1491,7 @@ fn parse_codex_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
             i += 1;
             let mut added: Vec<&str> = Vec::new();
             let mut no_eof_nl = false;
-            while i < lines.len() && !is_codex_header(lines[i]) {
+            while i < lines.len() && !is_envelope_header(lines[i]) {
                 let l = lines[i];
                 if l.trim() == "*** End of File" {
                     i += 1;
@@ -1542,7 +1542,7 @@ fn parse_codex_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
             }
             let mut hunks = Vec::new();
             let mut current: Option<PatchHunk> = None;
-            while i < lines.len() && !is_codex_header(lines[i]) {
+            while i < lines.len() && !is_envelope_header(lines[i]) {
                 let l = lines[i];
                 if l.trim() == "*** End of File" || l.starts_with("\\ No newline at end of file") {
                     i += 1;
@@ -1554,7 +1554,7 @@ fn parse_codex_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
                     {
                         hunks.push(h);
                     }
-                    let (old_start, context_hint) = parse_codex_hunk_header(l, after);
+                    let (old_start, context_hint) = parse_envelope_hunk_header(l, after);
                     current = Some(PatchHunk {
                         old_start,
                         context_hint,
@@ -2941,8 +2941,8 @@ mod tests {
     }
 
     #[test]
-    fn apply_patch_codex_multi_file_add_update_move_delete_and_kept_snapshots() {
-        let d = dir("patch-codex").canonicalize().unwrap();
+    fn apply_patch_envelope_multi_file_add_update_move_delete_and_kept_snapshots() {
+        let d = dir("patch-envelope").canonicalize().unwrap();
         fs::write(d.join("a.txt"), "alpha\nbeta\ngamma\n").unwrap();
         fs::write(d.join("old_name.txt"), "line 1\nline 2\n").unwrap();
         fs::write(d.join("remove_me.txt"), "goodbye\n").unwrap();
