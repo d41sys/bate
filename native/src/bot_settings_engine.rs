@@ -144,6 +144,80 @@ pub fn adapter_facts(p: &Preview) -> Vec<String> {
     ]
 }
 
+/// Plain-English notice for an installed agent engine, or `None` for Bate's own engine.
+pub fn acp_engine_notice(engine_id: &str) -> Option<&'static str> {
+    let normalized = engine_id.trim();
+    if normalized.is_empty()
+        || normalized.eq_ignore_ascii_case("bate")
+        || normalized.eq_ignore_ascii_case("builtin")
+        || normalized.eq_ignore_ascii_case("built-in")
+        || normalized.eq_ignore_ascii_case("default")
+        || normalized.eq_ignore_ascii_case("own")
+    {
+        return None;
+    }
+    Some(
+        "This bot uses an installed agent as its engine. Bate still enforces the bot's permissions, sandbox limits, and token limit.",
+    )
+}
+
+/// Renders the installed-agent enforcement notice as a quiet note, or `None` for Bate's own engine.
+pub fn acp_engine_notice_row(k: &Tokens, engine_id: &str) -> Option<V> {
+    acp_engine_notice(engine_id).map(|message| forms::note(k, message))
+}
+
+/// Renders a compact per-bot provider profile selector row when named profiles exist, or `None`
+/// when `profiles` is empty so existing Bot Settings screens stay unchanged.
+pub fn provider_profile_row(
+    cx: Ctx<'_>,
+    profiles: &[crate::settings::ProviderProfile],
+    selected: &str,
+) -> Option<V> {
+    if profiles.is_empty() {
+        return None;
+    }
+    let labels: Vec<(String, String)> = std::iter::once((String::new(), "Default".to_owned()))
+        .chain(profiles.iter().map(|p| {
+            let label = match &p.default_model {
+                Some(model) => format!("{} ({model})", p.name),
+                None => p.name.clone(),
+            };
+            (p.id.clone(), label)
+        }))
+        .collect();
+    let options: Vec<(&str, &str)> = labels
+        .iter()
+        .map(|(v, l)| (v.as_str(), l.as_str()))
+        .collect();
+    let bot_id = cx.bot.id.clone();
+    let picker = cx.select(
+        "provider-profile",
+        "Model server",
+        &options,
+        selected,
+        move |app, value| {
+            let profile = if value.is_empty() {
+                Value::Null
+            } else {
+                json!(value)
+            };
+            run(
+                app,
+                &bot_id,
+                "provider-profile",
+                "set_bot",
+                json!({"bot": bot_id, "provider": profile}),
+            );
+        },
+    );
+    Some(
+        row_of(cx, "Model server")
+            .saved("provider-profile")
+            .failing("provider-profile")
+            .control(picker),
+    )
+}
+
 /// The choice that shows the bot's saved command: Bate's own for none, an installed agent (its
 /// label) for its exact command, else Other. A known agent that is not installed now is Other too.
 pub fn agent_choice(saved: Option<&[String]>, agents: &[Agent]) -> String {
@@ -533,6 +607,12 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
             "Bate looks again each time these settings are opened.",
         ));
     }
+    if let Some(raw) = cx.app.state.pages.get(&cx.key("providers")) {
+        let profiles = crate::settings::parse_provider_profiles(raw);
+        if let Some(row) = provider_profile_row(cx, &profiles, "") {
+            rows.push(row);
+        }
+    }
     Some(forms::group(k, "engine", "Engine", rows))
 }
 
@@ -570,5 +650,46 @@ mod tests {
         assert_eq!(size_text(512), "512 B");
         assert_eq!(size_text(3584), "3.5 KiB");
         assert_eq!(size_text(5 * 1024 * 1024), "5.0 MiB");
+    }
+
+    #[test]
+    fn acp_engine_notice_is_none_for_builtin_and_plain_glossary_text_for_installed_agents() {
+        for builtin in [
+            "", "   ", "bate", "Bate", "default", "builtin", "built-in", "own",
+        ] {
+            assert_eq!(acp_engine_notice(builtin), None, "built-in `{builtin}`");
+            assert!(acp_engine_notice_row(&Tokens::of(weft::Scheme::Light), builtin).is_none());
+        }
+
+        let notice = acp_engine_notice("scout-agent").expect("external engine notice");
+        assert_eq!(acp_engine_notice(OTHER), Some(notice));
+        assert!(acp_engine_notice_row(&Tokens::of(weft::Scheme::Light), "scout-agent").is_some());
+
+        let lower = notice.to_ascii_lowercase();
+        assert!(lower.contains("installed agent"));
+        assert!(lower.contains("permissions"));
+        assert!(lower.contains("sandbox"));
+        assert!(lower.contains("token limit"));
+        for forbidden in [
+            "claude",
+            "codex",
+            "gemini",
+            "openai",
+            "anthropic",
+            "cursor",
+            "copilot",
+            "opencode",
+            "windsurf",
+            "goose",
+            "aider",
+            "harness",
+            "budget",
+            "quota",
+        ] {
+            assert!(
+                !lower.contains(forbidden),
+                "notice must not contain `{forbidden}`: {notice}"
+            );
+        }
     }
 }
