@@ -4694,6 +4694,10 @@ fn a_blocked_tool_is_refused_whatever_else_is_set_and_survives_a_restart_but_not
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
     assert_eq!(
         act(&mut w, &bot, "n3", "connector works__a", None),
         "chose Deny"
@@ -7761,6 +7765,10 @@ fn the_real_engine_asks_for_a_secret_and_the_service_types_it_only_on_its_site_w
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
     w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
     // The person gives two secrets and refuses the third.
     loop {
@@ -7940,6 +7948,10 @@ fn a_secret_goes_only_into_a_password_field_and_a_page_that_unmasks_it_does_not_
     w.ok(
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
     loop {
@@ -15762,6 +15774,10 @@ fn a_device_cannot_add_change_or_clear_a_precheck_or_a_watch_but_can_edit_the_re
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
     let watch = json!({"connector": "works", "tool": "a", "arguments": {}, "every": 5});
     let watched = json!({"name": "Watched", "prompt": "Look.", "enabled": false, "watch": watch});
     let watched = w.ok("set_routine", json!({"bot": bot, "routine": watched}))["routine"].clone();
@@ -15844,6 +15860,10 @@ fn watching_bot(home: &Path, w: &mut Window) -> (String, PathBuf) {
     w.ok(
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     fs::write(folder.join("answer"), "three open").unwrap();
     (bot, folder)
@@ -16013,6 +16033,10 @@ fn a_watch_calls_only_what_the_bot_may_call_without_asking_and_not_while_paused(
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
     w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
+    w.ok(
         "block_tool",
         json!({"bot": bot, "tool": "works__a", "blocked": true}),
     );
@@ -16053,6 +16077,10 @@ fn a_watch_calls_only_what_the_bot_may_call_without_asking_and_not_while_paused(
     w.ok(
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     w.ok(
         "block_tool",
@@ -18499,6 +18527,10 @@ const ANSWERS_LATER: &[&str] = &[
     "check_update",
     "list_models",
     "sign_in_connector",
+    "mcp_call",
+    "preview_plugin",
+    "install_plugin",
+    "call_plugin_tool",
 ];
 
 const WALK_SEED: u64 = 0x2026_0260;

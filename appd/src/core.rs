@@ -4130,11 +4130,19 @@ impl Core {
             "mcp_call" => {
                 let bot = self.bot_of(f)?;
                 let tool = str_field(f, "tool")?.to_owned();
-                let arguments = f
-                    .get("arguments")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
+                let arguments = match f.get("arguments") {
+                    None | Some(Value::Null) => serde_json::Map::new(),
+                    Some(Value::Object(map)) => map.clone(),
+                    Some(_) => {
+                        return Err(("bad_request", "`arguments` must be a JSON object".into()));
+                    }
+                };
+                let known = crate::mcp_bridge::tool_schemas()
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|t| t["name"].as_str() == Some(&tool)));
+                if !known {
+                    return Err(("bad_request", format!("unknown MCP tool `{tool}`")));
+                }
                 let (reply_tx, reply_rx) = std::sync::mpsc::channel();
                 let tx = self.tx.clone();
                 let req_id = id.clone();
