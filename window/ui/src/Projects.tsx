@@ -167,9 +167,24 @@ export function DeleteProject({ project, bots, gone }: { project: Project; bots:
   const [asking, setAsking] = useState(false);
   const [withBots, setWithBots] = useState(false);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const members = bots.filter((b) => b.project?.id === project.id);
   const one = members.length === 1;
+  const open = () => {
+    setWithBots(false);
+    setError("");
+    setAsking(true);
+  };
+  const cancel = () => {
+    if (busy) return;
+    setWithBots(false);
+    setError("");
+    setAsking(false);
+  };
   const remove = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
     try {
       // The bots first: if one cannot go, the project is still there to show why.
       if (withBots) for (const b of members) await request("delete_bot", { bot: b.id });
@@ -177,6 +192,8 @@ export function DeleteProject({ project, bots, gone }: { project: Project; bots:
       gone();
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -191,17 +208,17 @@ export function DeleteProject({ project, bots, gone }: { project: Project; bots:
               title={`Also delete its ${one ? "bot" : `${members.length} bots`} (${members.map(label).join(", ")}) and move ${one ? "its folder" : "their folders"} to the Trash`}
               hint={`Left unticked, ${one ? "it stays" : "they stay"} in no project.`}
             >
-              <input type="checkbox" checked={withBots} onChange={(e) => setWithBots(e.target.checked)} />
+              <input type="checkbox" disabled={busy} checked={withBots} onChange={(e) => setWithBots(e.target.checked)} />
             </Setting>
           )}
           <div className="actions">
-            <button className="danger" onClick={remove}>Delete</button>
-            <button onClick={() => setAsking(false)}>Cancel</button>
+            <button className="danger" disabled={busy} onClick={remove}>Delete</button>
+            <button disabled={busy} onClick={cancel}>Cancel</button>
           </div>
         </>
       ) : (
         <Setting title="Delete this project" hint="Its folder stays.">
-          <button className="danger" onClick={() => setAsking(true)}>Delete this project…</button>
+          <button className="danger" onClick={open}>Delete this project…</button>
         </Setting>
       )}
       {error && <p className="error" role="alert">{error}</p>}

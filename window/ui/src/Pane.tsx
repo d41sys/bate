@@ -57,6 +57,8 @@ export function Pane({ label, title, close, children }: {
           }}
           onPointerMove={(e) => dragging && setWant(innerWidth - e.clientX)}
           onPointerUp={() => setDragging(false)}
+          onPointerCancel={() => setDragging(false)}
+          onLostPointerCapture={() => setDragging(false)}
           onKeyDown={(e) => {
             if (e.key === "ArrowLeft") setWant(width + 24);
             if (e.key === "ArrowRight") setWant(width - 24);
