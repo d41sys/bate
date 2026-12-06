@@ -39,7 +39,9 @@ pub fn world_from(drawn: bool) -> World {
             && !a.state.bots.is_empty()
             && !a.state.projects.is_empty()
             && a.state.attention.is_some()
+            && a.state.idle()
     });
+    rt.finish_rows();
     World { rt, service }
 }
 

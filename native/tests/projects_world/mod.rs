@@ -35,7 +35,9 @@ pub fn start_sized(data: Data, size: (f32, f32)) -> World {
             && !a.state.bots.is_empty()
             && a.state.projects.len() == projects
             && a.state.attention.is_some()
+            && a.state.idle()
     });
+    rt.finish_rows();
     World { rt, service }
 }
 

@@ -34,13 +34,16 @@ pub fn settings(bot: &str) -> World {
             && !a.state.bots.is_empty()
             && !a.state.projects.is_empty()
             && a.state.attention.is_some()
+            && a.state.idle()
     });
+    rt.finish_rows();
     let mut w = World { rt, service };
     let id = bot.to_owned();
     assert!(w.rt.press_key(&format!("bot-{bot}")));
     settle(&mut w.rt, move |a| {
-        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id)
+        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id) && a.state.idle()
     });
+    w.rt.finish_rows();
     go_page(&mut w, SETTINGS_PAGE);
     let id = bot.to_owned();
     settle(&mut w.rt, move |a| {
@@ -114,20 +117,24 @@ pub fn disabled(w: &mut World, key: &str) -> bool {
 
 /// Waits for the service to say the open bot has `holds`, as the window has it.
 pub fn bot_is(w: &mut World, holds: impl Fn(&native::state::Bot) -> bool + 'static) {
-    settle(&mut w.rt, move |a| a.bot().is_some_and(&holds));
+    settle(&mut w.rt, move |a| {
+        a.bot().is_some_and(&holds) && a.state.idle()
+    });
     w.rt.finish_rows();
 }
 
 pub fn saved(w: &mut World, key: &str) {
     let key = key.to_owned();
-    settle(&mut w.rt, move |a| a.state.pages.saves.saved(&key));
+    settle(&mut w.rt, move |a| {
+        a.state.pages.saves.saved(&key) && a.state.idle()
+    });
     w.rt.finish_rows();
 }
 
 pub fn failed(w: &mut World, key: &str) {
     let key = key.to_owned();
     settle(&mut w.rt, move |a| {
-        a.state.pages.saves.error(&key).is_some()
+        a.state.pages.saves.error(&key).is_some() && a.state.idle()
     });
     w.rt.finish_rows();
     assert!(

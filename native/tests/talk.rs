@@ -25,12 +25,13 @@ fn opened_on(data: Data, bot: &str) -> World {
     let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
     let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
     settle(&mut rt, |a| {
-        a.connected() && !a.state.bots.is_empty() && !a.state.projects.is_empty()
+        a.connected() && !a.state.bots.is_empty() && !a.state.projects.is_empty() && a.state.idle()
     });
+    rt.finish_rows();
     assert!(rt.press_key(&format!("bot-{bot}")));
     let id = bot.to_owned();
     settle(&mut rt, move |a| {
-        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id)
+        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id) && a.state.idle()
     });
     rt.finish_rows();
     World { rt, service }
@@ -53,7 +54,7 @@ fn find_for(w: &mut World, words: &str) {
     assert!(w.rt.key_down(&KeyEvent::new("f").cmd()), "⌘F is taken");
     w.rt.finish_rows();
     type_into(w, FIND_INPUT, words);
-    settle(&mut w.rt, |a| a.talk.find.hits.is_some());
+    settle(&mut w.rt, |a| a.talk.find.hits.is_some() && a.state.idle());
     w.rt.finish_rows();
 }
 
@@ -250,7 +251,7 @@ fn a_search_the_service_refuses_is_said_in_the_bar_and_not_in_the_banner() {
     // Typing again asks again, and the words go once it is answered.
     w.service.answer("search", json!({"hits": []}));
     type_into(&mut w, FIND_INPUT, "s");
-    settle(&mut w.rt, |a| a.talk.find.hits.is_some());
+    settle(&mut w.rt, |a| a.talk.find.hits.is_some() && a.state.idle());
     w.rt.finish_rows();
     assert!(!shows(&mut w.rt, "the words are too long"));
     assert_eq!(count(&mut w), "Not found");
@@ -266,7 +267,7 @@ fn done_closes_the_bar_keeps_the_words_and_searches_them_again_when_it_is_opened
     // The item that was shown stays outlined, as on the page.
     assert!(marked(&mut w).is_some());
     assert!(w.rt.key_down(&KeyEvent::new("f").cmd()));
-    settle(&mut w.rt, |a| a.talk.find.hits.is_some());
+    settle(&mut w.rt, |a| a.talk.find.hits.is_some() && a.state.idle());
     w.rt.finish_rows();
     let input = node(&mut w.rt, FIND_INPUT).expect("the box");
     assert_eq!(input["value"], "plum");
@@ -345,7 +346,7 @@ fn a_late_reply_to_an_older_search_is_not_taken() {
         talk::typed(app, "pl");
         talk::typed(app, "plums");
     });
-    settle(&mut w.rt, |a| a.talk.find.hits.is_some());
+    settle(&mut w.rt, |a| a.talk.find.hits.is_some() && a.state.idle());
     w.rt.finish_rows();
     let asked = requests_of(&w.service, "search");
     assert_eq!(asked.len(), 2);
