@@ -925,7 +925,7 @@ done
 
     struct FakeHttpServer {
         url: String,
-        calls: Receiver<(String, Value)>,
+        calls: std::sync::Mutex<Receiver<(String, Value)>>,
         cancels: Receiver<(String, Value)>,
         stop: Arc<AtomicBool>,
     }
@@ -1107,7 +1107,7 @@ done
             });
             Self {
                 url,
-                calls,
+                calls: std::sync::Mutex::new(calls),
                 cancels,
                 stop,
             }
@@ -1297,16 +1297,19 @@ done
         let control = Control::default();
         let mut server = connect_http(http.url.clone(), &dir, &control);
 
-        let calls = http.calls;
-        let control_ref = &control;
         let result = std::thread::scope(|scope| {
-            scope.spawn(move || {
-                let (_, req) = calls.recv_timeout(Duration::from_secs(2)).unwrap();
+            scope.spawn(|| {
+                let (_, req) = http
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap();
                 assert_eq!(
                     req["params"]["_meta"]["progressToken"],
                     format!("bate-{}", req["id"])
                 );
-                control_ref.abort();
+                control.abort();
             });
             server.call("hang", &Map::new(), &control, Duration::from_secs(5))
         });
@@ -1363,7 +1366,12 @@ done
             .unwrap();
         assert_eq!(result["content"][0]["text"], "sse progress done");
 
-        let (_, req) = http.calls.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (_, req) = http
+            .calls
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
         assert_eq!(req["params"]["_meta"]["progressToken"], "bate-3");
     }
 
