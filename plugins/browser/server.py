@@ -10,13 +10,28 @@ import html.parser
 import ipaddress
 import json
 import os
+import re
 import socket
 import sys
 import urllib.parse
 import urllib.request
 
 MAX_BYTES = 256 * 1024
+WINDOW_PROTOCOL = 1
 ALLOW_LOOPBACK = os.environ.get("BATE_ALLOW_LOOPBACK_TEST") == "1"
+
+READ_CDP_ACTIONS = ("look", "tabs", "screenshot", "wait_for")
+ACT_CDP_ACTIONS = ("click", "type", "select", "hover")
+DANGEROUS_LABELS = (
+    "pay",
+    "checkout",
+    "buy",
+    "purchase",
+    "confirm order",
+    "delete",
+    "send",
+    "submit",
+)
 
 
 class TextExtractor(html.parser.HTMLParser):
@@ -80,6 +95,98 @@ def page_watch_hash(url: str, selector: str = "") -> dict:
     }
 
 
+def match_dangerous_label(text: str):
+    low = text.strip().lower()
+    if not low:
+        return None
+    tokens = [t for t in re.split(r"[^a-z0-9]+", low) if t]
+    joined = " ".join(tokens)
+    for term in DANGEROUS_LABELS:
+        if " " in term:
+            if term in joined:
+                return term
+        elif term in tokens:
+            return term
+    return None
+
+
+def resolve_appd_socket() -> str:
+    sock = os.environ.get("BATE_APPD_SOCK", "").strip()
+    if sock:
+        return sock
+    home = os.environ.get("APPD_HOME", "").strip()
+    if home:
+        return os.path.join(home, "run", "appd.sock")
+    return ""
+
+
+def call_appd_browser(action: str, args: dict) -> str:
+    sock_path = resolve_appd_socket()
+    bot_id = os.environ.get("BATE_BOT_ID", "").strip()
+    if not sock_path or not bot_id:
+        raise ValueError(
+            f"browser action '{action}' requires a running Bate daemon socket "
+            "(BATE_APPD_SOCK / APPD_HOME and BATE_BOT_ID)"
+        )
+    if not os.path.exists(sock_path):
+        raise ValueError(
+            f"browser action '{action}' requires a running Bate daemon socket "
+            f"(socket not found at {sock_path})"
+        )
+    payload_args = dict(args)
+    payload_args["action"] = action
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(185.0)
+    try:
+        sock.connect(sock_path)
+        reader = sock.makefile("r", encoding="utf-8", newline="\n")
+
+        def send_frame(obj: dict):
+            raw = (json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8")
+            sock.sendall(raw)
+
+        def read_response(req_id: str) -> dict:
+            while True:
+                line = reader.readline()
+                if not line:
+                    raise RuntimeError("Bate daemon closed the socket connection")
+                frame = json.loads(line)
+                if frame.get("type") == "response" and frame.get("id") == req_id:
+                    return frame
+
+        greeting_line = reader.readline()
+        if not greeting_line:
+            raise RuntimeError("Bate daemon did not send hello greeting")
+        greeting = json.loads(greeting_line)
+        if greeting.get("type") != "hello":
+            raise RuntimeError("unexpected greeting from Bate daemon")
+
+        send_frame({"id": "browser-hello", "type": "hello", "protocol": WINDOW_PROTOCOL})
+        hello_resp = read_response("browser-hello")
+        if not hello_resp.get("success"):
+            raise RuntimeError(hello_resp.get("error") or "Bate daemon rejected hello")
+
+        send_frame(
+            {
+                "id": "browser-call",
+                "type": "mcp_call",
+                "bot": bot_id,
+                "tool": "browser",
+                "arguments": payload_args,
+            }
+        )
+        call_resp = read_response("browser-call")
+        if not call_resp.get("success"):
+            raise RuntimeError(
+                call_resp.get("error") or f"Bate daemon refused browser action '{action}'"
+            )
+        data = call_resp.get("data") or {}
+        output = data.get("output")
+        return output if isinstance(output, str) else json.dumps(data)
+    finally:
+        sock.close()
+
+
 TOOLS = [
     {
         "name": "browser_read",
@@ -92,6 +199,9 @@ TOOLS = [
                 "url": {"type": "string"},
                 "profile": {"type": "string", "enum": ["default", "work", "ephemeral"]},
                 "som": {"type": "boolean"},
+                "selector": {"type": "string"},
+                "text": {"type": "string"},
+                "seconds": {"type": "integer"},
             },
             "required": ["action"],
         },
@@ -111,14 +221,16 @@ TOOLS = [
     },
     {
         "name": "browser_act",
-        "description": "Mutating browser interaction (click, type, select, hover). Form submits trigger Tier-3 hard-stop.",
+        "description": "Mutating browser interaction (click, type, select, hover). Form submits and dangerous buttons trigger Tier-3 hard-stop.",
         "annotations": {"readOnlyHint": False, "destructiveHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["click", "type", "select", "hover"]},
                 "element": {"type": "integer"},
+                "label": {"type": "string"},
                 "text": {"type": "string"},
+                "option": {"type": "string"},
                 "submit": {"type": "boolean"},
                 "profile": {"type": "string", "enum": ["default", "work", "ephemeral"]},
             },
@@ -157,16 +269,33 @@ def handle(msg: dict):
                 text = json.dumps(res)
             elif name == "browser_read":
                 action = args.get("action", "look")
-                if action == "open" and args.get("url"):
-                    res = page_watch_hash(args["url"])
+                if action == "open":
+                    url = args.get("url", "")
+                    if not url:
+                        raise ValueError("browser_read action 'open' requires 'url'")
+                    res = page_watch_hash(url)
                     text = f"<<<UNTRUSTED_WEB_DATA>>>\nURL: {res['url']}\nSHA256: {res['sha256']}\n\n{res['snippet']}\n<<<END_UNTRUSTED_WEB_DATA>>>"
+                elif action in READ_CDP_ACTIONS:
+                    text = call_appd_browser(action, args)
                 else:
-                    profile = args.get("profile", "default")
-                    text = json.dumps({"profile": profile, "action": action, "status": "ok"})
+                    raise ValueError(f"unsupported browser_read action: {action}")
             elif name == "browser_act":
+                action = args.get("action", "")
+                if action not in ACT_CDP_ACTIONS:
+                    raise ValueError(f"unsupported browser_act action: {action}")
                 if args.get("submit") is True:
                     raise ValueError("Tier-3 hard-stop: form submit requires explicit host approval")
-                text = json.dumps({"profile": args.get("profile", "default"), "action": args.get("action"), "status": "ok"})
+                label_fields = [args.get("label"), args.get("target"), args.get("button")]
+                if action != "type":
+                    label_fields.append(args.get("text"))
+                for field in label_fields:
+                    if isinstance(field, str):
+                        matched = match_dangerous_label(field)
+                        if matched is not None:
+                            raise ValueError(
+                                f"Tier-3 hard-stop: dangerous control '{matched}' requires explicit host approval"
+                            )
+                text = call_appd_browser(action, args)
             else:
                 raise ValueError(f"unknown tool: {name}")
             return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}], "isError": False}}

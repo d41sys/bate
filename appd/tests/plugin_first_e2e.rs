@@ -133,6 +133,9 @@ fn mcp_stdio_exchange(dir: &Path, env: &[(&str, &str)], requests: &[Value]) -> V
     let mut cmd = Command::new("python3");
     cmd.arg("server.py")
         .current_dir(dir)
+        .env_remove("BATE_APPD_SOCK")
+        .env_remove("BATE_BOT_ID")
+        .env_remove("APPD_HOME")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -183,8 +186,10 @@ fn all_five_official_plugins_work_end_to_end_over_live_mcp_stdio() {
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
 
-    // 1. Browser plugin: page_watch_hash (deterministic SHA-256) + Tier-3 submit hard-stop.
+    // 1. Browser plugin: page_watch_hash, browser_read(open), explicit error without daemon socket,
+    //    and Tier-3 hard-stops (submit: true and dangerous button labels).
     let url = serve_once("<html><body><h1>Price</h1><p>$42</p></body></html>");
+    let open_url = serve_once("<html><body><h1>Status</h1><p>Green</p></body></html>");
     let replies = mcp_stdio_exchange(
         &plugins.join("browser"),
         &[("BATE_ALLOW_LOOPBACK_TEST", "1")],
@@ -192,7 +197,10 @@ fn all_five_official_plugins_work_end_to_end_over_live_mcp_stdio() {
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"page_watch_hash","arguments":{"url":url}}}),
-            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"browser_act","arguments":{"action":"type","element":1,"text":"x","submit":true}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"browser_read","arguments":{"action":"open","url":open_url}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"browser_read","arguments":{"action":"look"}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"browser_act","arguments":{"action":"type","element":1,"text":"x","submit":true}}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"browser_act","arguments":{"action":"click","element":2,"label":"Confirm Order"}}}),
         ],
     );
     assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 3);
@@ -200,9 +208,26 @@ fn all_five_official_plugins_work_end_to_end_over_live_mcp_stdio() {
         serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(hash_payload["sha256"].as_str().unwrap().len(), 64);
     assert!(hash_payload["snippet"].as_str().unwrap().contains("$42"));
-    assert_eq!(replies[3]["result"]["isError"], true);
+    let opened = replies[3]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(opened.starts_with("<<<UNTRUSTED_WEB_DATA>>>"), "{opened}");
+    assert!(opened.contains("Green"), "{opened}");
+    assert_eq!(replies[4]["result"]["isError"], true);
     assert!(
-        replies[3]["result"]["content"][0]["text"]
+        replies[4]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("requires a running Bate daemon socket")
+    );
+    assert_eq!(replies[5]["result"]["isError"], true);
+    assert!(
+        replies[5]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Tier-3 hard-stop")
+    );
+    assert_eq!(replies[6]["result"]["isError"], true);
+    assert!(
+        replies[6]["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
             .contains("Tier-3 hard-stop")
@@ -494,6 +519,64 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
     );
     assert_eq!(installed["routine"]["name"], "Morning Brief");
     assert_eq!(installed["routine"]["enabled"], true);
+
+    // Installing `research-scout` attaches installed `notes-workspace` with resolved absolute args.
+    c.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "research-scout"}),
+    );
+    let connectors = c.ok("list_connectors", json!({"bot": bot}));
+    let notes_conn = connectors["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cn| cn["name"] == "notes-workspace")
+        .expect("notes-workspace connector attached by recipe");
+    let resolved_arg = notes_conn["transport"]["args"][0].as_str().unwrap();
+    assert!(
+        Path::new(resolved_arg).is_absolute() && resolved_arg.ends_with("server.py"),
+        "relative plugin args must be resolved against plugin.dir: {resolved_arg}"
+    );
+
+    // 7b. Routine.until_ms auto-disables cleanly once expired without firing.
+    let expired = c.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Expired Watch",
+                "prompt": "Check once",
+                "schedule": {
+                    "frequency": "hourly",
+                    "interval": 1,
+                    "time": "09:00",
+                    "timezone": "UTC"
+                },
+                "enabled": true,
+                "untilMs": 1
+            }
+        }),
+    );
+    let expired_id = expired["routine"]["id"].as_str().unwrap().to_owned();
+    let routines = c.ok("list_routines", json!({"bot": bot}));
+    let found = routines["routines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == expired_id)
+        .expect("expired routine present");
+    assert_eq!(
+        found["enabled"], false,
+        "expired untilMs routine must auto-disable: {found}"
+    );
+    assert!(
+        found["nextRunMs"].is_null(),
+        "expired untilMs routine must clear nextRunMs: {found}"
+    );
+    assert!(
+        found["lastRun"].is_null(),
+        "expired untilMs routine must not fire: {found}"
+    );
 
     // 8. Live `appd mcp --bot <id>` stdio MCP sidecar against running daemon!
     let mut mcp = Command::new(appd_bin())

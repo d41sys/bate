@@ -7,7 +7,7 @@
       "description": "Isolated per-bot named sub-profiles (default, work, ephemeral), read/act permission split, Set-of-Mark screenshots, multi-tab, wait_for, and zero-token SHA-256 page_watch_hash.",
       "scope": "bot",
       "bundle": "browser-1.0.0.mcpb",
-      "sha256": "78e8574ba27fff1e971ffe619a14efd04c2d55e3ecf1478093c58a71439ae176",
+      "sha256": "c0e4c3c9b78a5a5db6300d01ef61a8257e4579ae8aabbc625ae50b9928ff08aa",
       "needs": {
         "folders": [],
         "hosts": [],

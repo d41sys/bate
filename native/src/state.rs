@@ -773,8 +773,8 @@ impl State {
         let Some(mut fields) = self.target() else {
             return Vec::new();
         };
-        fields["briefId"] = json!(brief_id);
-        fields["actionId"] = json!(action_id);
+        fields["brief"] = json!(brief_id);
+        fields["action"] = json!(action_id);
         fields["decision"] = json!(decision);
         vec![self.request(Asked::Other, "act_brief", fields)]
     }

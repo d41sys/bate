@@ -402,6 +402,43 @@ pub fn list_installed() -> Vec<InstalledPlugin> {
     out
 }
 
+/// Resolves `plugin.manifest.server.command` against `plugin.dir` when it is a relative path.
+pub fn resolve_server_command(plugin: &InstalledPlugin) -> PathBuf {
+    let cmd_str = &plugin.manifest.server.command;
+    if cmd_str.contains('/') {
+        plugin.dir.join(cmd_str)
+    } else {
+        PathBuf::from(cmd_str)
+    }
+}
+
+/// Resolves `${PLUGIN_DIR}` / `${__dirname}` and relative file arguments (such as `server.py`)
+/// against `plugin.dir` so both `PluginSupervisor` and `Connector` registrations launch cleanly.
+pub fn resolve_server_args(plugin: &InstalledPlugin) -> Vec<String> {
+    let plugin_dir_str = plugin.dir.to_string_lossy();
+    plugin
+        .manifest
+        .server
+        .args
+        .iter()
+        .map(|arg| {
+            let expanded = arg
+                .replace("${PLUGIN_DIR}", &plugin_dir_str)
+                .replace("${__dirname}", &plugin_dir_str);
+            if !expanded.starts_with('-')
+                && !Path::new(&expanded).is_absolute()
+                && !expanded.contains("..")
+            {
+                let candidate = plugin.dir.join(&expanded);
+                if candidate.exists() {
+                    return candidate.to_string_lossy().into_owned();
+                }
+            }
+            expanded
+        })
+        .collect()
+}
+
 /// Running stdio MCP plugin process managed by `PluginSupervisor`.
 struct RunningPlugin {
     child: Child,
@@ -417,34 +454,8 @@ impl RunningPlugin {
         workdir: &Path,
         extra_env: &[(String, String)],
     ) -> Result<Self, String> {
-        let cmd_str = &plugin.manifest.server.command;
-        let program = if cmd_str.contains('/') {
-            plugin.dir.join(cmd_str)
-        } else {
-            PathBuf::from(cmd_str)
-        };
-        let plugin_dir_str = plugin.dir.to_string_lossy();
-        let resolved_args: Vec<String> = plugin
-            .manifest
-            .server
-            .args
-            .iter()
-            .map(|arg| {
-                let expanded = arg
-                    .replace("${PLUGIN_DIR}", &plugin_dir_str)
-                    .replace("${__dirname}", &plugin_dir_str);
-                if !expanded.starts_with('-')
-                    && !Path::new(&expanded).is_absolute()
-                    && !expanded.contains("..")
-                {
-                    let candidate = plugin.dir.join(&expanded);
-                    if candidate.exists() {
-                        return candidate.to_string_lossy().into_owned();
-                    }
-                }
-                expanded
-            })
-            .collect();
+        let program = resolve_server_command(plugin);
+        let resolved_args = resolve_server_args(plugin);
         let mut command = Command::new(&program);
         command
             .args(&resolved_args)

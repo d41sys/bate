@@ -1022,6 +1022,7 @@ impl Core {
             later_due: 0,
         };
         core.start_channels();
+        core.warm_secret_cache();
         core
     }
 
@@ -1376,6 +1377,7 @@ impl Core {
                 // What was not started for want of a secret is started now; a turn that failed
                 // for it is not replayed: the window sends it again.
                 self.start_channels();
+                self.warm_secret_cache();
                 // Asks Tailscale and may make a certificate: not on this thread.
                 let lan = self.lan.clone();
                 thread::spawn(move || lan.resume());
@@ -1892,9 +1894,7 @@ impl Core {
                 self.store
                     .put_secret_scoped(&bot, name, site, profile_scope, value)
                     .map_err(internal)?;
-                let cached = self.secret_cache.entry(bot.clone()).or_default();
-                cached.retain(|(n, _)| n != name);
-                cached.push((name.to_owned(), value.to_owned()));
+                self.cache_secret(&bot, name, value);
                 self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
                 let op = Op::Answer {
                     question: question.into(),
@@ -4210,16 +4210,26 @@ impl Core {
                     .unwrap_or_default();
                 let installed = crate::plugins::read_installed(&plugin_id)
                     .map_err(|e| ("no_such_plugin", e))?;
-                let workdir = match f.get("bot").and_then(Value::as_str) {
+                let bot_opt = f.get("bot").and_then(Value::as_str).map(str::to_owned);
+                let workdir = match &bot_opt {
                     Some(bot) => paths::bot_dir(bot),
                     None => paths::home(),
                 };
+                let mut extra_env = vec![(
+                    "BATE_APPD_SOCK".to_owned(),
+                    paths::socket().to_string_lossy().into_owned(),
+                )];
+                if let Some(bot) = bot_opt {
+                    extra_env.push(("BATE_BOT_ID".to_owned(), bot));
+                }
                 let sup = self.plugins.clone();
                 let tx = self.tx.clone();
                 let req_id = id.clone();
                 std::thread::spawn(move || {
                     let result = match sup.lock() {
-                        Ok(mut s) => s.call_tool(&installed, &workdir, &tool, &arguments, &[]),
+                        Ok(mut s) => {
+                            s.call_tool(&installed, &workdir, &tool, &arguments, &extra_env)
+                        }
                         Err(_) => Err("plugin supervisor lock poisoned".into()),
                     };
                     let _ = tx.send(Msg::PluginToolDone {
@@ -4250,22 +4260,19 @@ impl Core {
                 let mut resolved_plugins = Vec::new();
                 for pid in &recipe.plugins {
                     if let Some(inst) = installed_plugins.iter().find(|p| p.id == *pid) {
-                        let command = if inst.manifest.server.command.contains('/') {
-                            inst.dir
-                                .join(&inst.manifest.server.command)
-                                .to_string_lossy()
-                                .into_owned()
-                        } else {
-                            inst.manifest.server.command.clone()
-                        };
+                        let command = crate::plugins::resolve_server_command(inst)
+                            .to_string_lossy()
+                            .into_owned();
+                        let args = crate::plugins::resolve_server_args(inst);
+                        let mut env = inst.manifest.server.env.clone();
+                        env.entry("BATE_APPD_SOCK".to_owned())
+                            .or_insert_with(|| paths::socket().to_string_lossy().into_owned());
+                        env.entry("BATE_BOT_ID".to_owned())
+                            .or_insert_with(|| bot.clone());
                         let conn = proto::connectors::Connector {
                             name: inst.id.clone(),
                             enabled: true,
-                            transport: proto::connectors::Transport::Stdio {
-                                command,
-                                args: inst.manifest.server.args.clone(),
-                                env: inst.manifest.server.env.clone(),
-                            },
+                            transport: proto::connectors::Transport::Stdio { command, args, env },
                             oauth: false,
                             client_id: None,
                             signed_in: None,
@@ -4345,6 +4352,10 @@ impl Core {
         }
         // Its Chrome closes with the handle.
         self.browsers.remove(bot);
+        self.profile_browsers.retain(|(b, _), _| b.as_str() != bot);
+        self.secret_cache.remove(bot);
+        self.chat_queue.remove(bot);
+        self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
         let project = self.project_of(bot).map_err(internal)?;
         // The database clears its place in the project, and the project's lead if it was.
         self.store.delete_bot(bot).map_err(internal)?;
@@ -8074,14 +8085,44 @@ impl Core {
         Ok(())
     }
 
+    /// Inserts or refreshes a single secret in the in-memory outbound scrubber cache.
+    fn cache_secret(&mut self, bot: &str, name: &str, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        let cached = self.secret_cache.entry(bot.to_owned()).or_default();
+        cached.retain(|(n, _)| n != name);
+        cached.push((name.to_owned(), value.to_owned()));
+    }
+
+    /// Best-effort pre-load of persisted bot secrets from Keychain into `secret_cache`
+    /// (called at startup and after `Msg::KeychainAsked`). Any Keychain prompt or error is skipped
+    /// silently and retried on `Msg::KeychainAsked` or next `secrets_of`.
+    fn warm_secret_cache(&mut self) {
+        let Ok(bots) = self.store.bots() else {
+            return;
+        };
+        for b in bots {
+            let Ok(scoped) = self.store.secrets_scoped(&b.id) else {
+                continue;
+            };
+            for (name, _, _) in scoped {
+                if let Ok(Some(value)) = self.store.secret_value(&b.id, &name) {
+                    self.cache_secret(&b.id, &name, &value);
+                }
+            }
+        }
+    }
+
     /// The bot's secrets with their values, read from the Keychain. A Keychain that cannot be
     /// read now (macOS is asking, or the person refused) is said in plain words: the action is
     /// not done, and the bot is never told that a secret does not exist.
-    fn secrets_of(&self, bot: &str) -> Result<Vec<browser::Secret>, String> {
+    fn secrets_of(&mut self, bot: &str) -> Result<Vec<browser::Secret>, String> {
         let failed = |e| internal(e).1;
         let mut all = Vec::new();
         for (name, site, profile) in self.store.secrets_scoped(bot).map_err(failed)? {
             if let Some(value) = self.store.secret_value(bot, &name).map_err(failed)? {
+                self.cache_secret(bot, &name, &value);
                 all.push(browser::Secret {
                     name,
                     site,
@@ -9018,7 +9059,7 @@ impl Core {
                 summary,
                 actions,
             } => {
-                let card = proto::brief::BriefCard {
+                let mut card = proto::brief::BriefCard {
                     id: id.clone(),
                     bot: bot.to_owned(),
                     conversation: r.conversation.clone(),
@@ -9027,6 +9068,23 @@ impl Core {
                     actions: actions.clone(),
                     at_ms: now_ms(),
                 };
+                if let Some(cached) = self.secret_cache.get(bot)
+                    && !cached.is_empty()
+                {
+                    let pairs: Vec<(&str, &str)> = cached
+                        .iter()
+                        .map(|(n, v)| (n.as_str(), v.as_str()))
+                        .collect();
+                    card.title = proto::secrets::scrub(&card.title, &pairs);
+                    card.summary = proto::secrets::scrub(&card.summary, &pairs);
+                    for action in &mut card.actions {
+                        action.label = proto::secrets::scrub(&action.label, &pairs);
+                        action.preview = proto::secrets::scrub(&action.preview, &pairs);
+                        for val in action.arguments.values_mut() {
+                            proto::secrets::scrub_value(val, &pairs);
+                        }
+                    }
+                }
                 if let Err(e) = self.store.put_brief(&card) {
                     log!("bot {bot}: brief card not stored: {e}");
                 }
@@ -10337,6 +10395,20 @@ impl Core {
         };
         let mut next_due = u64::MAX;
         for (bot, mut r) in all {
+            if r.enabled && r.until_ms.is_some_and(|until| now >= until) {
+                r.enabled = false;
+                r.next_run_ms = None;
+                if let Err(e) = self.store.put_routine(&bot, &r) {
+                    log!("bot {bot}: routine not disabled at until_ms: {e}");
+                }
+                self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
+                continue;
+            }
+            if r.enabled
+                && let Some(until) = r.until_ms
+            {
+                next_due = next_due.min(until);
+            }
             let Some(due) = r.next_run_ms.filter(|_| r.enabled) else {
                 continue;
             };
