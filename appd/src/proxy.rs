@@ -107,7 +107,11 @@ pub fn callback(tx: &Sender<Msg>, query: &str) -> (u16, String) {
             ),
         );
     };
-    match oauth::finish(&pending, &code) {
+    let iss = field("iss");
+    if let Err(e) = oauth::verify_callback_iss(&pending, iss.as_deref()) {
+        return (400, format!("Signing in failed: {e}"));
+    }
+    match oauth::finish(&pending, &code, iss.as_deref()) {
         Ok(tokens) => {
             let _ = tx.send(Msg::Proxy(Ask::Tokens {
                 bot: pending.bot.clone(),

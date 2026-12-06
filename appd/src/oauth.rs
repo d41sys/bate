@@ -20,6 +20,8 @@ pub struct Tokens {
     /// Unix ms after which `access` is no longer sent without renewing it first.
     pub expires_ms: Option<u64>,
     pub token_endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation_endpoint: Option<String>,
     pub client_id: String,
     /// The MCP server's URL, which the tokens are for.
     pub resource: String,
@@ -33,9 +35,12 @@ pub struct Pending {
     pub started_ms: u64,
     verifier: String,
     token_endpoint: String,
+    revocation_endpoint: Option<String>,
     client_id: String,
     redirect: String,
     resource: String,
+    issuer: Option<String>,
+    require_iss: bool,
 }
 
 /// The scheme and the host (no port) of an address. None for one with a user name in it, or
@@ -114,6 +119,129 @@ fn get(url: &str) -> Result<Value, String> {
     json_of(response, url)
 }
 
+/// Extracts `resource_metadata` from a `WWW-Authenticate` header (RFC 9728 §5.1).
+/// Handles case-insensitive scheme and parameter names, quoted strings, and unquoted tokens.
+pub fn parse_www_authenticate_resource_metadata(header: &str) -> Option<String> {
+    let bytes = header.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        // Skip stray quoted strings so parameters inside quotes cannot match.
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && is_token_byte(bytes[i]) {
+            i += 1;
+        }
+        if i == start {
+            i += 1;
+            continue;
+        }
+        let name = &header[start..i];
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        let value = if i < bytes.len() && bytes[i] == b'"' {
+            i += 1;
+            let mut out = Vec::new();
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    out.push(bytes[i + 1]);
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    closed = true;
+                    break;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            if !closed {
+                return None;
+            }
+            String::from_utf8(out).ok()?
+        } else {
+            let vstart = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b',' {
+                i += 1;
+            }
+            header[vstart..i].to_owned()
+        };
+        if name.eq_ignore_ascii_case("resource_metadata") && !value.is_empty() {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn is_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+/// Probes `url` for a `401` response carrying RFC 9728 `WWW-Authenticate` `resource_metadata`.
+fn probe_resource_metadata_url(url: &str) -> Option<String> {
+    let response = agent()
+        .get(url)
+        .header("Accept", "application/json, text/event-stream")
+        .call()
+        .ok()?;
+    if response.status() != 401 {
+        return None;
+    }
+    for value in response.headers().get_all("www-authenticate") {
+        if let Ok(header) = value.to_str()
+            && let Some(meta_url) = parse_www_authenticate_resource_metadata(header)
+            && fit(&meta_url, url)
+        {
+            return Some(meta_url);
+        }
+    }
+    None
+}
+
 /// A field that must be an address fit for secrets.
 fn endpoint(meta: &Value, key: &str, url: &str) -> Result<String, String> {
     match meta[key].as_str() {
@@ -137,13 +265,17 @@ pub fn begin(
         return Err("signing in needs an https address".into());
     }
     let (origin, path) = split(url).ok_or("not a URL")?;
-    // The server says who signs its users in (RFC 9728); an older server does it itself.
-    let resource_meta = get(&format!(
-        "{origin}/.well-known/oauth-protected-resource{path}"
-    ))
-    .or_else(|_| get(&format!("{origin}/.well-known/oauth-protected-resource")));
+    // RFC 9728: check `401 WWW-Authenticate` for `resource_metadata` first, then well-known paths.
+    let resource_meta = probe_resource_metadata_url(url)
+        .and_then(|meta_url| get(&meta_url).ok())
+        .or_else(|| {
+            get(&format!(
+                "{origin}/.well-known/oauth-protected-resource{path}"
+            ))
+            .ok()
+        })
+        .or_else(|| get(&format!("{origin}/.well-known/oauth-protected-resource")).ok());
     let issuer = resource_meta
-        .ok()
         .and_then(|meta| meta["authorization_servers"][0].as_str().map(str::to_owned))
         .unwrap_or_else(|| origin.to_owned());
     if !fit(&issuer, url) {
@@ -157,6 +289,16 @@ pub fn begin(
     .map_err(|e| format!("this server does not say how to sign in: {e}"))?;
     let authorize = endpoint(&meta, "authorization_endpoint", url)?;
     let token_endpoint = endpoint(&meta, "token_endpoint", url)?;
+    let revocation_endpoint = meta["revocation_endpoint"]
+        .as_str()
+        .filter(|ep| fit(ep, url))
+        .map(str::to_owned);
+    let expected_issuer = meta["issuer"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(Some(issuer));
+    let require_iss = meta["authorization_response_iss_parameter_supported"] == true;
     let client_id = match client_id {
         Some(id) => id.to_owned(),
         None => {
@@ -201,9 +343,12 @@ pub fn begin(
         started_ms: now_ms(),
         verifier,
         token_endpoint,
+        revocation_endpoint,
         client_id,
         redirect: redirect.to_owned(),
         resource: url.to_owned(),
+        issuer: expected_issuer,
+        require_iss,
     };
     Ok((address, state, pending))
 }
@@ -215,10 +360,32 @@ pub struct Failed {
     pub why: String,
 }
 
-/// Trades the code the browser came back with for tokens.
-pub fn finish(pending: &Pending, code: &str) -> Result<Tokens, String> {
+/// Verifies the RFC 9207 `iss` callback parameter against the expected authorization server
+/// issuer to defend against OAuth mix-up attacks.
+pub fn verify_callback_iss(pending: &Pending, iss: Option<&str>) -> Result<(), String> {
+    match iss {
+        Some(got) => match pending.issuer.as_deref() {
+            Some(expected) if got == expected => Ok(()),
+            Some(expected) => Err(format!(
+                "sign-in issuer mismatch: expected `{expected}`, got `{got}`"
+            )),
+            None => Err(format!(
+                "unexpected sign-in issuer `{got}` (no issuer recorded)"
+            )),
+        },
+        None if pending.require_iss => {
+            Err("the sign-in server requires an `iss` parameter, but none was returned".into())
+        }
+        None => Ok(()),
+    }
+}
+
+/// Trades the code the browser came back with for tokens, after verifying RFC 9207 `iss`.
+pub fn finish(pending: &Pending, code: &str, iss: Option<&str>) -> Result<Tokens, String> {
+    verify_callback_iss(pending, iss)?;
     let granted = grant(
         &pending.token_endpoint,
+        pending.revocation_endpoint.as_deref(),
         &pending.client_id,
         &pending.resource,
         None,
@@ -240,6 +407,7 @@ pub fn renew(old: &Tokens) -> Result<Tokens, Failed> {
     })?;
     grant(
         &old.token_endpoint,
+        old.revocation_endpoint.as_deref(),
         &old.client_id,
         &old.resource,
         Some(refresh),
@@ -247,8 +415,38 @@ pub fn renew(old: &Tokens) -> Result<Tokens, Failed> {
     )
 }
 
+/// Best-effort RFC 7009 token revocation against the server's `revocation_endpoint`.
+pub fn revoke(tokens: &Tokens) {
+    let Some(endpoint) = tokens.revocation_endpoint.as_deref() else {
+        return;
+    };
+    if !fit(endpoint, &tokens.resource) {
+        return;
+    }
+    let client = agent();
+    let post = |token: &str, hint: &str| {
+        if token.is_empty() {
+            return;
+        }
+        let body = form(&[
+            ("token", token),
+            ("token_type_hint", hint),
+            ("client_id", &tokens.client_id),
+        ]);
+        let _ = client
+            .post(endpoint)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .send(body.as_bytes());
+    };
+    if let Some(refresh) = tokens.refresh.as_deref() {
+        post(refresh, "refresh_token");
+    }
+    post(&tokens.access, "access_token");
+}
+
 fn grant(
     token_endpoint: &str,
+    revocation_endpoint: Option<&str>,
     client_id: &str,
     resource: &str,
     old_refresh: Option<&str>,
@@ -282,6 +480,7 @@ fn grant(
             .as_u64()
             .map(|seconds| now_ms() + seconds.saturating_mul(1000)),
         token_endpoint: token_endpoint.to_owned(),
+        revocation_endpoint: revocation_endpoint.map(str::to_owned),
         client_id: client_id.to_owned(),
         resource: resource.to_owned(),
     })
@@ -411,5 +610,287 @@ mod tests {
         assert_eq!(split("https://a.com"), Some(("https://a.com", "")));
         assert_eq!(form(&[("a b", "c&d=é")]), "a%20b=c%26d%3D%C3%A9");
         assert_eq!(decode("c%26d%3D%C3%A9+x%2"), "c&d=é x%2");
+    }
+
+    #[test]
+    fn www_authenticate_parses_resource_metadata_and_guards_ssrf() {
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(
+                r#"Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource""#
+            ),
+            Some("https://mcp.example.com/.well-known/oauth-protected-resource".into())
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(
+                r#"bearer realm="mcp", RESOURCE_METADATA="https://mcp.example.com/prm", scope="read""#
+            ),
+            Some("https://mcp.example.com/prm".into())
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(
+                r#"Bearer resource_metadata=https://mcp.example.com/prm, realm="x""#
+            ),
+            Some("https://mcp.example.com/prm".into())
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(
+                r#"Bearer resource_metadata = "https://mcp.example.com/prm?a=1&b=2""#
+            ),
+            Some("https://mcp.example.com/prm?a=1&b=2".into())
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(
+                r#"Bearer realm="foo, resource_metadata=\"https://evil.example/\"", resource_metadata="https://real.example/prm""#
+            ),
+            Some("https://real.example/prm".into())
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(
+                r#"Basic dXNlcjpwYXNz==, Bearer resource_metadata="https://mcp.example.com/prm""#
+            ),
+            Some("https://mcp.example.com/prm".into())
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(
+                r#"Bearer x_resource_metadata="https://evil.example/""#
+            ),
+            None
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(r#"Bearer resource_metadata="""#),
+            None
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(
+                r#"Bearer resource_metadata="https://unterminated.example/prm"#
+            ),
+            None
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(r#"Bearer realm="mcp""#),
+            None
+        );
+        // SSRF guard: a remote server may not point resource_metadata at loopback or plain HTTP.
+        let evil = parse_www_authenticate_resource_metadata(
+            r#"Bearer resource_metadata="http://127.0.0.1:8080/prm""#,
+        )
+        .unwrap();
+        assert!(!fit(&evil, "https://mcp.example.com/mcp"));
+        assert!(!fit(
+            "http://mcp.example.com/prm",
+            "https://mcp.example.com/mcp"
+        ));
+        assert!(fit(
+            "https://auth.example.com/prm",
+            "https://mcp.example.com/mcp"
+        ));
+    }
+
+    #[test]
+    fn begin_discovers_resource_metadata_from_401_www_authenticate() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let base = format!("http://{host}");
+        let server_base = base.clone();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let path = first.split(' ').nth(1).unwrap_or("");
+                let (status, extra, body) = match path {
+                    "/mcp" => (
+                        401,
+                        format!(
+                            "www-authenticate: Bearer realm=\"mcp\", resource_metadata=\"{server_base}/custom-prm\"\r\n"
+                        ),
+                        serde_json::json!({"error": "unauthorized"}).to_string(),
+                    ),
+                    "/custom-prm" => (
+                        200,
+                        String::new(),
+                        serde_json::json!({
+                            "authorization_servers": [format!("{server_base}/auth")]
+                        })
+                        .to_string(),
+                    ),
+                    "/.well-known/oauth-authorization-server/auth" => (
+                        200,
+                        String::new(),
+                        serde_json::json!({
+                            "issuer": format!("{server_base}/auth"),
+                            "authorization_endpoint": format!("{server_base}/auth/authorize"),
+                            "token_endpoint": format!("{server_base}/auth/token"),
+                            "revocation_endpoint": format!("{server_base}/auth/revoke"),
+                            "authorization_response_iss_parameter_supported": true,
+                        })
+                        .to_string(),
+                    ),
+                    other => panic!("unexpected discovery path: {other}"),
+                };
+                let _ = write!(
+                    &stream,
+                    "HTTP/1.1 {status} -\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+
+        let (address, _state, pending) = begin(
+            "bot1",
+            "notes",
+            &format!("{base}/mcp"),
+            Some("cid-1"),
+            "http://127.0.0.1:9/oauth/callback",
+        )
+        .unwrap();
+        handle.join().unwrap();
+
+        assert!(address.starts_with(&format!("{base}/auth/authorize?")));
+        assert_eq!(
+            pending.issuer.as_deref(),
+            Some(format!("{base}/auth").as_str())
+        );
+        assert!(pending.require_iss);
+        assert_eq!(
+            pending.revocation_endpoint.as_deref(),
+            Some(format!("{base}/auth/revoke").as_str())
+        );
+    }
+
+    #[test]
+    fn verify_callback_iss_enforces_rfc9207() {
+        let make = |issuer: Option<&str>, require_iss: bool| Pending {
+            bot: "b1".into(),
+            name: "notes".into(),
+            started_ms: 0,
+            verifier: "v".into(),
+            token_endpoint: "http://127.0.0.1:1/token".into(),
+            revocation_endpoint: None,
+            client_id: "cid".into(),
+            redirect: "http://127.0.0.1:9/oauth/callback".into(),
+            resource: "http://127.0.0.1:1/mcp".into(),
+            issuer: issuer.map(str::to_owned),
+            require_iss,
+        };
+
+        let optional = make(Some("https://auth.example.com"), false);
+        assert!(verify_callback_iss(&optional, Some("https://auth.example.com")).is_ok());
+        assert!(verify_callback_iss(&optional, None).is_ok());
+        let err = verify_callback_iss(&optional, Some("https://evil.example.com")).unwrap_err();
+        assert!(err.contains("mismatch"), "{err}");
+        assert!(verify_callback_iss(&optional, Some("")).is_err());
+
+        let required = make(Some("https://auth.example.com"), true);
+        assert!(verify_callback_iss(&required, Some("https://auth.example.com")).is_ok());
+        let missing = verify_callback_iss(&required, None).unwrap_err();
+        assert!(missing.contains("iss"), "{missing}");
+        assert!(verify_callback_iss(&required, Some("https://evil.example.com")).is_err());
+
+        // `finish` enforces `verify_callback_iss` before touching the token endpoint.
+        let finish_err = finish(&required, "code-1", Some("https://evil.example.com")).unwrap_err();
+        assert!(finish_err.contains("mismatch"), "{finish_err}");
+    }
+
+    #[test]
+    fn revoke_posts_rfc7009_form_payloads_to_revocation_endpoint() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let base = format!("http://{host}");
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut length = 0usize;
+                let mut content_type = String::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let lower = line.to_ascii_lowercase();
+                    if let Some((_, val)) = line.split_once(':') {
+                        if lower.starts_with("content-length:") {
+                            length = val.trim().parse().unwrap();
+                        } else if lower.starts_with("content-type:") {
+                            content_type = val.trim().to_owned();
+                        }
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                seen.push((
+                    first.trim().to_owned(),
+                    content_type,
+                    String::from_utf8(body).unwrap(),
+                ));
+                let _ = write!(
+                    &stream,
+                    "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+            }
+            seen
+        });
+
+        let tokens = Tokens {
+            access: "acc-tok".into(),
+            refresh: Some("ref-tok".into()),
+            expires_ms: None,
+            token_endpoint: format!("{base}/token"),
+            revocation_endpoint: Some(format!("{base}/revoke")),
+            client_id: "cid-1".into(),
+            resource: format!("{base}/mcp"),
+        };
+        revoke(&tokens);
+        let seen = handle.join().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].0.starts_with("POST /revoke "));
+        assert_eq!(seen[0].1, "application/x-www-form-urlencoded");
+        assert_eq!(
+            seen[0].2,
+            "token=ref-tok&token_type_hint=refresh_token&client_id=cid-1"
+        );
+        assert!(seen[1].0.starts_with("POST /revoke "));
+        assert_eq!(seen[1].1, "application/x-www-form-urlencoded");
+        assert_eq!(
+            seen[1].2,
+            "token=acc-tok&token_type_hint=access_token&client_id=cid-1"
+        );
+
+        // SSRF guard: remote resource must not revoke against loopback.
+        let ssrf = Tokens {
+            resource: "https://mcp.example.com/mcp".into(),
+            revocation_endpoint: Some("http://127.0.0.1:1/revoke".into()),
+            ..tokens
+        };
+        revoke(&ssrf);
+
+        // Legacy tokens JSON without `revocation_endpoint` still deserializes cleanly.
+        let legacy = r#"{"access":"a","refresh":null,"expires_ms":null,"token_endpoint":"https://x/t","client_id":"c","resource":"https://x/m"}"#;
+        let parsed: Tokens = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.revocation_endpoint, None);
+        assert!(
+            !serde_json::to_string(&parsed)
+                .unwrap()
+                .contains("revocation_endpoint")
+        );
     }
 }
