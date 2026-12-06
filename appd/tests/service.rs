@@ -1702,7 +1702,7 @@ fn plant_old_secrets(home: &Path) {
          INSERT INTO chatgpt VALUES (1, 'h', 'c', '{}', '{}', 0);
          INSERT INTO connectors VALUES ('b1', 'notes', '{connector}');
          INSERT INTO oauth VALUES ('b1', 'notes', 'k1', '{tokens}');
-         INSERT INTO channels VALUES ('b1', 'telegram', '{}');",
+         INSERT INTO channels(bot, kind, token) VALUES ('b1', 'telegram', '{}');",
         OLD_SECRETS[0], OLD_SECRETS[1], OLD_SECRETS[2], OLD_SECRETS[4],
     ))
     .unwrap();
