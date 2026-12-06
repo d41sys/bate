@@ -104,6 +104,7 @@ fn usage(usage: &Value) -> Option<Tokens> {
     (input.is_some() || output.is_some()).then(|| Tokens {
         input: input.unwrap_or(0),
         cached: usage["cachedReadTokens"].as_u64().unwrap_or(0),
+        cache_write: usage["cachedWriteTokens"].as_u64().unwrap_or(0),
         output: output.unwrap_or(0),
     })
 }
