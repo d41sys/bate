@@ -5,6 +5,7 @@ use proto::permissions::Kind;
 use proto::{Engine, Event, Op, Tokens, TurnEnd};
 use serde_json::{Value, json};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -12,11 +13,14 @@ use std::process::Command;
 /// sent goes to `agent.log` in its folder. Prompts: `use a tool` asks for permission (request
 /// id 900) and goes on when answered (when the request is called off, it ends its turn as if
 /// done, leaving the call unfinished); `make a plan` sends a plan and then an emptied one;
-/// `hang` works until cancelled; `stop early` runs out of tokens; `count tokens` says what it used; `die` exits; anything else
+/// `stream tool` sends `in_progress` tool output before completing; `hang` works until cancelled;
+/// `stop early` runs out of tokens; `count tokens` says what it used; `die` exits; anything else
 /// is answered with a thought and two pieces of text.
 /// With a file `signed-out` in the folder, no conversation is opened; with `no-load`, none is
-/// reopened; with `slow-load`, reopening takes a while.
+/// reopened; with `slow-load`, reopening takes a while; with `ignore-cancel`, `session/cancel`
+/// is ignored.
 const AGENT: &str = r#"#!/bin/sh
+echo $$ > agent.pid
 say() { printf '%s\n' "$1"; }
 result() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
 update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":$1}}"; }
@@ -52,6 +56,18 @@ while IFS= read -r line; do
           update '{"sessionUpdate":"plan","entries":[{"content":"Read the file","priority":"high","status":"completed"},{"content":"Fix it","priority":"medium","status":"in_progress"},{"content":"Test it","priority":"low","status":"pending"}]}'
           update '{"sessionUpdate":"plan","entries":[]}'
           result "$id" '{"stopReason":"end_turn"}' ;;
+        *'stream tool'*)
+          update '{"sessionUpdate":"tool_call","toolCallId":"t2","title":"Stream build","kind":"execute","status":"pending"}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t2","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"step 1"}}]}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t2","content":[{"type":"content","content":{"type":"text","text":"step 2"}}]}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t2","status":"completed"}'
+          update '{"sessionUpdate":"tool_call","toolCallId":"t3","title":"Incremental","kind":"execute","status":"pending"}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t3","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"part a"}}]}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t3","status":"completed","content":[{"type":"content","content":{"type":"text","text":"part b"}}]}'
+          update '{"sessionUpdate":"tool_call","toolCallId":"t4","title":"Edit file","kind":"edit","status":"pending"}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t4","status":"in_progress","content":[{"type":"diff","path":"src/lib.rs","oldText":"old\n","newText":"new\n"}]}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t4","status":"completed"}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
         *'hang'*) chunk agent_message_chunk "working" ;;
         *'stop early'*) result "$id" '{"stopReason":"max_tokens"}' ;;
         *'count tokens'*) result "$id" '{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":20,"cachedReadTokens":40}}' ;;
@@ -64,7 +80,10 @@ while IFS= read -r line; do
           chunk agent_message_chunk " there"
           result "$id" '{"stopReason":"end_turn"}' ;;
       esac ;;
-    *'"method":"session/cancel"'*) result "$prompt" '{"stopReason":"cancelled"}' ;;
+    *'"method":"session/cancel"'*)
+      if [ ! -e ignore-cancel ]; then
+        result "$prompt" '{"stopReason":"cancelled"}'
+      fi ;;
     '{"id":900,'*)
       case "$line" in
         *'"optionId":"yes"'*)
@@ -95,6 +114,10 @@ impl Bridge {
     }
 
     fn start_in(name: &str, prepare: impl FnOnce(&Path)) -> Bridge {
+        Bridge::start_with(name, &[], prepare)
+    }
+
+    fn start_with(name: &str, env: &[(&str, &str)], prepare: impl FnOnce(&Path)) -> Bridge {
         let dir = std::env::temp_dir().join(format!("bate-acp-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -103,6 +126,7 @@ impl Bridge {
         let mut command = Command::new(env!("CARGO_BIN_EXE_agentcore"));
         command
             .args(["acp", "/bin/sh", "agent.sh"])
+            .envs(env.iter().copied())
             .current_dir(&dir);
         let mut bridge = Bridge {
             engine: Engine::run(command).unwrap(),
@@ -601,4 +625,73 @@ fn a_conversation_the_agent_cannot_reopen_leaves_no_conversation_open() {
         .unwrap();
     assert!(error.contains("no conversation is open"), "{error}");
     assert!(!bridge.log().contains("session/prompt"), "{}", bridge.log());
+}
+
+#[test]
+fn in_progress_tool_output_accumulates_into_tool_end() {
+    let mut bridge = Bridge::start("stream-tool");
+    bridge.prompt("stream tool");
+    let events = bridge.rest();
+    let ends: Vec<(&str, &str, bool)> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } => Some((call.as_str(), output.as_str(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            ("t2", "step 1\nstep 2", false),
+            ("t3", "part a\npart b", false),
+            (
+                "t4",
+                "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,1 @@\n-old\n+new",
+                false,
+            ),
+        ],
+        "{events:?}"
+    );
+    assert_eq!(events.last(), Some(&end(TurnEnd::Done, None)));
+}
+
+#[test]
+fn abort_escalates_when_agent_ignores_cancellation() {
+    let mut bridge =
+        Bridge::start_with("cancel-timeout", &[("BATE_ACP_CANCEL_MS", "150")], |dir| {
+            fs::write(dir.join("ignore-cancel"), "").unwrap()
+        });
+    bridge.prompt("hang");
+    assert_eq!(bridge.next(), text("working"));
+    let agent_pid: libc::pid_t = fs::read_to_string(bridge.dir.join("agent.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    assert_eq!(bridge.request(Op::Abort), None);
+    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+    assert_eq!(bridge.engine.output.recv().unwrap(), None);
+    let status = bridge.engine.child.wait().unwrap();
+    assert!(status.success(), "{status}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "elapsed={:?}",
+        started.elapsed()
+    );
+
+    let mut stderr = String::new();
+    bridge.engine.stderr.read_to_string(&mut stderr).unwrap();
+    assert!(
+        stderr.contains("the agent did not answer cancellation in time"),
+        "{stderr}"
+    );
+    // The hung agent process was killed and reaped before `agentcore` exited.
+    assert_eq!(unsafe { libc::kill(agent_pid, 0) }, -1);
 }

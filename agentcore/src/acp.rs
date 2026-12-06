@@ -4,7 +4,7 @@
 //! agent's standard input and output. The agent keeps its own model, login and tools; this
 //! only translates.
 
-use crate::tools::OUTPUT_CAP;
+use crate::tools::{OUTPUT_CAP, kill_group};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{APPROVE, DENY, Kind};
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
@@ -12,15 +12,27 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::io::Read;
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// The ACP version this program speaks.
 const ACP: u64 = 1;
 /// Most bytes of one line from the agent.
 const MAX_LINE: usize = MAX_EVENT_FRAME;
+/// Context lines kept above and below a unified diff hunk.
+const DIFF_CONTEXT: usize = 3;
+/// Marker appended when a unified diff exceeds `OUTPUT_CAP`.
+const DIFF_CUT: &str = "\n[diff cut at 64 KiB]";
+/// Marker appended when tool output exceeds `OUTPUT_CAP`.
+const OUTPUT_CUT: &str = "\n[output cut at 64 KiB]";
+/// Default wait for an agent to answer `session/cancel` before escalating.
+const DEFAULT_CANCEL_MS: u64 = 5_000;
+const MIN_CANCEL_MS: u64 = 50;
+const MAX_CANCEL_MS: u64 = 60_000;
 
 enum Input {
     Op(Request),
@@ -70,10 +82,14 @@ struct Bridge {
     questions: u64,
     /// Tool calls shown as started.
     started: Vec<String>,
+    /// Output streamed while a tool call is still in progress, keyed by `toolCallId`.
+    in_progress_output: HashMap<String, String>,
     /// Plans shown, to give each an id of its own.
     plans: u64,
     /// The turn was aborted: however the agent ends it, it ends `aborted`.
     aborted: bool,
+    /// Deadline for the agent to finish an aborted turn before we escalate.
+    cancel_deadline: Option<Instant>,
 }
 
 /// The agent's process, so that it is not left running when this one ends.
@@ -86,8 +102,7 @@ fn out(event: &Event) {
         eprintln!("cannot send an event: {e}");
         let pid = AGENT_PID.load(Ordering::SeqCst);
         if pid > 0 {
-            // SAFETY: a plain signal to our own child.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            kill_group(pid);
         }
         // The service stdout pipe is gone; abort immediately after killing the child agent.
         #[allow(clippy::disallowed_methods)]
@@ -115,6 +130,190 @@ fn respond(id: String, result: Result<(), String>) {
     });
 }
 
+fn parse_cancel_timeout(raw: Option<&str>) -> Duration {
+    let ms = raw
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|ms| ms.clamp(MIN_CANCEL_MS, MAX_CANCEL_MS))
+        .unwrap_or(DEFAULT_CANCEL_MS);
+    Duration::from_millis(ms)
+}
+
+fn cancel_timeout() -> Duration {
+    parse_cancel_timeout(std::env::var("BATE_ACP_CANCEL_MS").ok().as_deref())
+}
+
+fn cap_output(output: &mut String) {
+    if output.len() > OUTPUT_CAP {
+        output.truncate(output.floor_char_boundary(OUTPUT_CAP));
+        output.push_str(OUTPUT_CUT);
+    }
+}
+
+fn append_streamed(buf: &mut String, chunk: &str) {
+    if chunk.is_empty() || buf.len() > OUTPUT_CAP {
+        return;
+    }
+    if !buf.is_empty() {
+        buf.push('\n');
+    }
+    let room = OUTPUT_CAP.saturating_sub(buf.len());
+    if chunk.len() <= room {
+        buf.push_str(chunk);
+    } else {
+        // Keep at most one character past `OUTPUT_CAP` so `cap_output` truncates at the exact
+        // UTF-8 boundary without buffering unbounded input.
+        let end = chunk.ceil_char_boundary(room + 1);
+        buf.push_str(&chunk[..end]);
+    }
+}
+
+/// Appends `prefix` + `line` (preceded by `\n` when `out` is non-empty) while staying within
+/// `OUTPUT_CAP`. Returns `false` once the diff had to be cut and the marker was added.
+fn push_diff_line(out: &mut String, prefix: &str, line: &str) -> bool {
+    let limit = OUTPUT_CAP - DIFF_CUT.len();
+    let sep = usize::from(!out.is_empty());
+    let needed = sep + prefix.len() + line.len();
+    if out.len() + needed <= limit {
+        if sep == 1 {
+            out.push('\n');
+        }
+        out.push_str(prefix);
+        out.push_str(line);
+        return true;
+    }
+    let mut room = limit.saturating_sub(out.len());
+    if sep == 1 && room > 0 {
+        out.push('\n');
+        room -= 1;
+    }
+    if prefix.len() <= room {
+        out.push_str(prefix);
+        room -= prefix.len();
+        let take = line.floor_char_boundary(room);
+        out.push_str(&line[..take]);
+    }
+    out.push_str(DIFF_CUT);
+    false
+}
+
+fn render_diff(path: &str, old_text: Option<&str>, new_text: Option<&str>) -> String {
+    let old_header = match old_text {
+        Some(_) => format!("--- a/{path}"),
+        None => "--- /dev/null".to_owned(),
+    };
+    let new_header = match new_text {
+        Some(_) => format!("+++ b/{path}"),
+        None => "+++ /dev/null".to_owned(),
+    };
+
+    let old_lines: Vec<&str> = old_text.map(|s| s.lines().collect()).unwrap_or_default();
+    let new_lines: Vec<&str> = new_text.map(|s| s.lines().collect()).unwrap_or_default();
+
+    let mut out = String::new();
+    if !push_diff_line(&mut out, "", &old_header) || !push_diff_line(&mut out, "", &new_header) {
+        return out;
+    }
+
+    let min_len = old_lines.len().min(new_lines.len());
+    let mut prefix = 0;
+    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    let remaining = (old_lines.len() - prefix).min(new_lines.len() - prefix);
+    while suffix < remaining
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_change_end = old_lines.len() - suffix;
+    let new_change_end = new_lines.len() - suffix;
+    if prefix == old_change_end && prefix == new_change_end {
+        return out;
+    }
+
+    let ctx_before = prefix.min(DIFF_CONTEXT);
+    let ctx_after = suffix.min(DIFF_CONTEXT);
+    let start = prefix - ctx_before;
+    let old_end = old_change_end + ctx_after;
+    let new_end = new_change_end + ctx_after;
+
+    let old_len = old_end - start;
+    let new_len = new_end - start;
+    let old_start = if old_len == 0 { 0 } else { start + 1 };
+    let new_start = if new_len == 0 { 0 } else { start + 1 };
+    let hunk = format!("@@ -{old_start},{old_len} +{new_start},{new_len} @@");
+    if !push_diff_line(&mut out, "", &hunk) {
+        return out;
+    }
+
+    for line in &old_lines[start..prefix] {
+        if !push_diff_line(&mut out, " ", line) {
+            return out;
+        }
+    }
+    for line in &old_lines[prefix..old_change_end] {
+        if !push_diff_line(&mut out, "-", line) {
+            return out;
+        }
+    }
+    for line in &new_lines[prefix..new_change_end] {
+        if !push_diff_line(&mut out, "+", line) {
+            return out;
+        }
+    }
+    for line in &old_lines[old_change_end..old_end] {
+        if !push_diff_line(&mut out, " ", line) {
+            return out;
+        }
+    }
+    out
+}
+
+fn render_resource_link(content: &Value) -> String {
+    let uri = content["uri"].as_str().unwrap_or("");
+    let name = content["name"]
+        .as_str()
+        .or_else(|| content["title"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let desc = content["description"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 120 && !s.contains('\n'));
+    let label = match (name, uri.is_empty()) {
+        (Some(name), false) => format!("{name} ({uri})"),
+        (Some(name), true) => name.to_owned(),
+        (None, false) => uri.to_owned(),
+        (None, true) => "unnamed".to_owned(),
+    };
+    match desc {
+        Some(desc) => format!("[resource_link: {label} - {desc}]"),
+        None => format!("[resource_link: {label}]"),
+    }
+}
+
+fn render_resource(content: &Value) -> String {
+    let res = &content["resource"];
+    let uri = res["uri"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown");
+    let mime = res["mimeType"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|m| format!(" ({m})"))
+        .unwrap_or_default();
+    if let Some(text) = res["text"].as_str() {
+        format!("[resource: {uri}{mime}]\n{text}")
+    } else if res["blob"].as_str().is_some() {
+        format!("[resource: {uri}{mime}, binary blob]")
+    } else {
+        format!("[resource: {uri}]")
+    }
+}
+
 /// The text in one ACP content block, or in a list of a tool call's content.
 fn text_of(content: &Value) -> String {
     match content {
@@ -126,13 +325,41 @@ fn text_of(content: &Value) -> String {
                 .collect();
             parts.join("\n")
         }
-        _ if content["type"] == "text" => content["text"].as_str().unwrap_or("").to_owned(),
-        // A tool call wraps its content once more.
-        _ if content["type"] == "content" => text_of(&content["content"]),
-        _ if content["type"] == "diff" => {
-            format!("changed {}", content["path"].as_str().unwrap_or("a file"))
-        }
-        _ => String::new(),
+        _ => match content["type"].as_str() {
+            Some("text") => content["text"].as_str().unwrap_or("").to_owned(),
+            // A tool call wraps its content once more.
+            Some("content") => text_of(&content["content"]),
+            Some("diff") => {
+                let path = content["path"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("a file");
+                let old_text = content["oldText"].as_str();
+                let new_text = content["newText"].as_str();
+                if old_text.is_none() && new_text.is_none() {
+                    format!("changed {path}")
+                } else {
+                    render_diff(path, old_text, new_text)
+                }
+            }
+            Some("resource_link") => render_resource_link(content),
+            Some("resource") => render_resource(content),
+            Some("terminal") => {
+                let id = content["terminalId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unknown");
+                format!("[terminal: {id}]")
+            }
+            Some("image") => {
+                let mime = content["mimeType"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unknown");
+                format!("[image: {mime}]")
+            }
+            _ => String::new(),
+        },
     }
 }
 
@@ -257,12 +484,14 @@ impl Bridge {
                     Err(e) => respond(id, Err(e)),
                 }
             }
-            // shortcut: the turn ends when the agent answers the cancellation, as ACP requires of
-            // it; an agent that never does keeps the bot busy until its engine is stopped.
+            // Send `session/cancel` and arm a deadline so an agent that ignores it cannot wedge
+            // the turn indefinitely.
             Op::Abort => {
                 respond(id, Ok(()));
                 if self.turn {
                     self.aborted = true;
+                    self.cancel_deadline
+                        .get_or_insert_with(|| Instant::now() + cancel_timeout());
                     self.close_permissions();
                     let params = json!({"sessionId": self.session});
                     self.send(
@@ -351,6 +580,8 @@ impl Bridge {
         self.close_permissions();
         self.turn = false;
         self.aborted = false;
+        self.cancel_deadline = None;
+        self.in_progress_output.clear();
         // A call the agent never finished is shown as ended with the turn.
         for call in std::mem::take(&mut self.started) {
             out(&Event::ToolEnd {
@@ -501,33 +732,53 @@ impl Bridge {
             Some("agent_thought_chunk") => out(&Event::Thinking { delta: delta() }),
             Some("tool_call") => self.start_tool(update),
             Some("tool_call_update") => {
-                let failed = update["status"] == "failed";
-                if !(failed || update["status"] == "completed") {
-                    return;
-                }
-                // Some agents report a call only when it is over.
-                self.start_tool(update);
                 let Some(id) = update["toolCallId"].as_str() else {
                     return;
                 };
-                let mut output = text_of(&update["content"]);
-                if output.is_empty() && !update["rawOutput"].is_null() {
-                    output = match &update["rawOutput"] {
-                        Value::String(text) => text.clone(),
-                        other => other.to_string(),
-                    };
+                let status = update["status"].as_str();
+                match status {
+                    Some("completed" | "failed") => {
+                        let failed = status == Some("failed");
+                        // Some agents report a call only when it is over.
+                        self.start_tool(update);
+                        let streamed = self.in_progress_output.remove(id).unwrap_or_default();
+                        let mut output = text_of(&update["content"]);
+                        if !streamed.is_empty() {
+                            if output.is_empty() {
+                                output = streamed;
+                            } else if !output.starts_with(&streamed) {
+                                let mut combined = streamed;
+                                append_streamed(&mut combined, &output);
+                                output = combined;
+                            }
+                        }
+                        if output.is_empty() && !update["rawOutput"].is_null() {
+                            output = match &update["rawOutput"] {
+                                Value::String(text) => text.clone(),
+                                other => other.to_string(),
+                            };
+                        }
+                        cap_output(&mut output);
+                        self.started.retain(|started| started != id);
+                        out(&Event::ToolEnd {
+                            call: id.to_owned(),
+                            output,
+                            is_error: failed,
+                            undo: None,
+                        });
+                    }
+                    _ if status == Some("in_progress")
+                        || (status.is_none()
+                            && self.started.iter().any(|started| started == id)) =>
+                    {
+                        let chunk = text_of(&update["content"]);
+                        if !chunk.is_empty() {
+                            let buf = self.in_progress_output.entry(id.to_owned()).or_default();
+                            append_streamed(buf, &chunk);
+                        }
+                    }
+                    _ => {}
                 }
-                if output.len() > OUTPUT_CAP {
-                    output.truncate(output.floor_char_boundary(OUTPUT_CAP));
-                    output.push_str("\n[output cut at 64 KiB]");
-                }
-                self.started.retain(|started| started != id);
-                out(&Event::ToolEnd {
-                    call: id.to_owned(),
-                    output,
-                    is_error: failed,
-                    undo: None,
-                });
             }
             // The agent's plan, shown as the `plan` tool of Bate's own engine is: a call whose
             // arguments are the steps.
@@ -615,6 +866,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         .stdout(Stdio::piped())
         // The agent's own diagnostics go where ours go: into the service's log.
         .stderr(Stdio::inherit())
+        .process_group(0)
         .spawn()?;
     AGENT_PID.store(child.id() as i32, Ordering::SeqCst);
     let agent = child.stdin.take().expect("piped");
@@ -672,8 +924,10 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         permissions: HashMap::new(),
         questions: 0,
         started: Vec::new(),
+        in_progress_output: HashMap::new(),
         plans: 0,
         aborted: false,
+        cancel_deadline: None,
     };
     Ok((child, bridge, rx))
 }
@@ -697,7 +951,29 @@ pub fn run(args: &[String]) -> i32 {
     let params = json!({"protocolVersion": ACP, "clientCapabilities": caps});
     bridge.request("initialize", params, Asked::Initialize);
     let mut code = 0;
-    for input in inputs {
+    loop {
+        let next = match bridge.cancel_deadline {
+            None => inputs.recv().ok(),
+            Some(deadline) => match deadline
+                .checked_duration_since(Instant::now())
+                .map(|remaining| inputs.recv_timeout(remaining))
+            {
+                Some(Ok(input)) => Some(input),
+                Some(Err(RecvTimeoutError::Disconnected)) => None,
+                None | Some(Err(RecvTimeoutError::Timeout)) => {
+                    if bridge.turn && bridge.aborted {
+                        eprintln!("the agent did not answer cancellation in time");
+                        bridge.end_turn(TurnEnd::Aborted, None);
+                        break;
+                    }
+                    bridge.cancel_deadline = None;
+                    continue;
+                }
+            },
+        };
+        let Some(input) = next else {
+            break;
+        };
         match input {
             Input::Op(Request { id, op: Op::Stop }) => {
                 respond(id, Ok(()));
@@ -722,7 +998,195 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
     }
+    kill_group(child.id() as i32);
     let _ = child.kill();
     let _ = child.wait();
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_renders_unified_hunk_with_context() {
+        let content = json!({
+            "type": "diff",
+            "path": "src/lib.rs",
+            "oldText": "1\n2\n3\n4\n5\n6\n7\n8\n9",
+            "newText": "1\n2\n3\n4\nFIVE\n6\n7\n8\n9",
+        });
+        assert_eq!(
+            text_of(&content),
+            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+FIVE\n 6\n 7\n 8"
+        );
+    }
+
+    #[test]
+    fn diff_renders_file_creation_and_deletion() {
+        let added = json!({
+            "type": "diff",
+            "path": "new.txt",
+            "newText": "hello\nworld",
+        });
+        assert_eq!(
+            text_of(&added),
+            "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+hello\n+world"
+        );
+
+        let deleted = json!({
+            "type": "diff",
+            "path": "old.txt",
+            "oldText": "gone\nsoon",
+        });
+        assert_eq!(
+            text_of(&deleted),
+            "--- a/old.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-gone\n-soon"
+        );
+    }
+
+    #[test]
+    fn diff_without_text_falls_back_to_changed_path() {
+        assert_eq!(
+            text_of(&json!({"type": "diff", "path": "src/main.rs"})),
+            "changed src/main.rs"
+        );
+        assert_eq!(text_of(&json!({"type": "diff"})), "changed a file");
+    }
+
+    #[test]
+    fn diff_is_bounded_at_output_cap_on_utf8_boundary() {
+        let line = "🦀".repeat(50);
+        let big = vec![line.as_str(); 500].join("\n");
+        let rendered = text_of(&json!({
+            "type": "diff",
+            "path": "huge.txt",
+            "newText": big,
+        }));
+        assert!(rendered.len() <= OUTPUT_CAP, "len={}", rendered.len());
+        assert!(rendered.starts_with("--- /dev/null\n+++ b/huge.txt\n"));
+        assert!(rendered.ends_with(DIFF_CUT));
+    }
+
+    #[test]
+    fn resource_link_formats_name_uri_and_short_description() {
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource_link",
+                "name": "README.md",
+                "uri": "file:///repo/README.md",
+            })),
+            "[resource_link: README.md (file:///repo/README.md)]"
+        );
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource_link",
+                "uri": "file:///repo/README.md",
+            })),
+            "[resource_link: file:///repo/README.md]"
+        );
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource_link",
+                "name": "README.md",
+                "uri": "file:///repo/README.md",
+                "description": "Project overview",
+            })),
+            "[resource_link: README.md (file:///repo/README.md) - Project overview]"
+        );
+    }
+
+    #[test]
+    fn resource_formats_embedded_text_blob_and_bare() {
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource",
+                "resource": {
+                    "uri": "file:///a.rs",
+                    "mimeType": "text/x-rust",
+                    "text": "fn main() {}",
+                },
+            })),
+            "[resource: file:///a.rs (text/x-rust)]\nfn main() {}"
+        );
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource",
+                "resource": {
+                    "uri": "file:///a.rs",
+                    "text": "plain",
+                },
+            })),
+            "[resource: file:///a.rs]\nplain"
+        );
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource",
+                "resource": {
+                    "uri": "file:///img.png",
+                    "mimeType": "image/png",
+                    "blob": "iVBORw0KGgo=",
+                },
+            })),
+            "[resource: file:///img.png (image/png), binary blob]"
+        );
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource",
+                "resource": {
+                    "uri": "file:///empty",
+                },
+            })),
+            "[resource: file:///empty]"
+        );
+    }
+
+    #[test]
+    fn terminal_and_image_format_tags() {
+        assert_eq!(
+            text_of(&json!({"type": "terminal", "terminalId": "term-7"})),
+            "[terminal: term-7]"
+        );
+        assert_eq!(
+            text_of(&json!({"type": "image", "mimeType": "image/png"})),
+            "[image: image/png]"
+        );
+    }
+
+    #[test]
+    fn append_streamed_bounds_memory_and_truncates_utf8() {
+        let mut buf = String::new();
+        let chunk = "é".repeat(OUTPUT_CAP / 2);
+        append_streamed(&mut buf, &chunk);
+        append_streamed(&mut buf, "overflow");
+        assert!(buf.len() > OUTPUT_CAP);
+        assert!(buf.len() <= OUTPUT_CAP + 8);
+        cap_output(&mut buf);
+        assert!(buf.ends_with(OUTPUT_CUT));
+        assert!(buf.len() <= OUTPUT_CAP + OUTPUT_CUT.len());
+    }
+
+    #[test]
+    fn cancel_timeout_parses_defaults_and_clamps() {
+        assert_eq!(
+            parse_cancel_timeout(None),
+            Duration::from_millis(DEFAULT_CANCEL_MS)
+        );
+        assert_eq!(
+            parse_cancel_timeout(Some("10")),
+            Duration::from_millis(MIN_CANCEL_MS)
+        );
+        assert_eq!(
+            parse_cancel_timeout(Some("150")),
+            Duration::from_millis(150)
+        );
+        assert_eq!(
+            parse_cancel_timeout(Some("999999")),
+            Duration::from_millis(MAX_CANCEL_MS)
+        );
+        assert_eq!(
+            parse_cancel_timeout(Some("not-a-number")),
+            Duration::from_millis(DEFAULT_CANCEL_MS)
+        );
+    }
 }
