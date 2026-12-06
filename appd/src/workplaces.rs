@@ -41,7 +41,8 @@ const DOWNLOADED_FILES: usize = 100_000;
 const DOWNLOADED_DEPTH: usize = 32;
 /// The most one download may be, and the stated size cannot be more.
 const LARGEST_DOWNLOAD: u64 = 16 << 30;
-/// Pre-extraction caps on unpacked archive entries and total uncompressed bytes.
+/// Pre-extraction caps on unpacked catalog package entries and total uncompressed bytes.
+/// External tool downloads in `fetch_all` use `DOWNLOADED_FILES` and `LARGEST_DOWNLOAD`.
 const MAX_UNPACKED_ENTRIES: usize = 5_000;
 const MAX_UNPACKED_BYTES: u64 = 512 << 20;
 
@@ -629,13 +630,17 @@ fn fetch_all(
             ));
         }
         if let Some(kind) = &d.unpack {
-            unpack(kind, &archive, &dest)?;
+            unpack_with_limits(kind, &archive, &dest, DOWNLOADED_FILES, LARGEST_DOWNLOAD)?;
             fs::remove_file(&archive).map_err(|e| format!("cannot remove the archive: {e}"))?;
         }
         before += d.size;
         report(before, total);
     }
     Ok(())
+}
+
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn parse_listing_size(kind: &str, detail: &str) -> Result<u64, String> {
@@ -646,13 +651,21 @@ fn parse_listing_size(kind: &str, detail: &str) -> Result<u64, String> {
         // Info-ZIP `unzip -Zs`: `<mode> <ver> <os> <size> <attr> <method> <date> <time> <name>`
         parts.nth(2).ok_or_else(bad)?
     } else {
-        // macOS BSD `tar -tvzf`: `<mode> <nlink> <user> <group> <size> <mon> <day> <time/yr> <name>`
-        // GNU `tar -tvzf`:       `<mode> <user/group> <size> <date> <time> <name>`
+        // macOS BSD `tar --numeric-owner -tvzf`: `<mode> <nlink> <uid> <gid> <size> <mon> <day> <time/yr> <name>`
+        // GNU `tar --numeric-owner -tvzf`:       `<mode> <uid>/<gid> <size> <date> <time> <name>`
         let second = parts.next().ok_or_else(bad)?;
-        if second.contains('/') {
+        if let Some((uid, gid)) = second.split_once('/') {
+            if !is_digits(uid) || !is_digits(gid) {
+                return Err(bad());
+            }
             parts.next().ok_or_else(bad)?
-        } else if second.bytes().all(|b| b.is_ascii_digit()) {
-            parts.nth(2).ok_or_else(bad)?
+        } else if is_digits(second) {
+            let uid = parts.next().ok_or_else(bad)?;
+            let gid = parts.next().ok_or_else(bad)?;
+            if !is_digits(uid) || !is_digits(gid) {
+                return Err(bad());
+            }
+            parts.next().ok_or_else(bad)?
         } else {
             return Err(bad());
         }
@@ -752,15 +765,15 @@ fn unpack_with_limits(
     let (tool, names, long, extract) = if kind == "zip" {
         (
             "/usr/bin/unzip",
-            [o("-Z1"), a],
-            [o("-Zs"), a],
+            vec![o("-Z1"), a],
+            vec![o("-Zs"), a],
             vec![o("-q"), a, o("-d"), d],
         )
     } else {
         (
             "/usr/bin/tar",
-            [o("-tzf"), a],
-            [o("-tvzf"), a],
+            vec![o("-tzf"), a],
+            vec![o("--numeric-owner"), o("-tvzf"), a],
             vec![o("-xzf"), a, o("-C"), d],
         )
     };
@@ -933,15 +946,15 @@ mod tests {
         let bsd_names = "roles/\nsub dir/hello world.txt\nworkplace.json\n";
         let bsd_long = "\
 drwxr-xr-x  0 0      0           0 Jan  1  1970 roles/
--rw-r--r--  0 d41sy  staff    1024 Dec  6 18:12 sub dir/hello world.txt
+-rw-r--r--  0 501    20       1024 Dec  6 18:12 sub dir/hello world.txt
 -rw-r--r--  0 0      0         512 Jan  1  1970 workplace.json
 ";
         check_archive_listing("tar.gz", bsd_names, bsd_long, 3, 1536).unwrap();
 
         let gnu_names = "dir/\ndir/file.txt\n";
         let gnu_long = "\
-drwxr-xr-x root/root         0 2026-12-06 18:12 dir/
--rw-r--r-- root/root      2048 2026-12-06 18:12 dir/file.txt
+drwxr-xr-x 0/0         0 2026-12-06 18:12 dir/
+-rw-r--r-- 1000/1000 2048 2026-12-06 18:12 dir/file.txt
 ";
         check_archive_listing("tar.gz", gnu_names, gnu_long, 2, 2048).unwrap();
 
@@ -1052,6 +1065,14 @@ Zip file size: 100 bytes, number of entries: 2
                 "tar.gz",
                 "-rw-r--r--  0 0 0 notanumber Jan  1  1970 a.txt\n",
             ),
+            (
+                "tar.gz",
+                "-rw-r--r--  0 a b 0  y     1000000 Jan  1  1970 a.txt\n",
+            ),
+            (
+                "tar.gz",
+                "-rw-r--r-- u/g 0 1000000 2026-12-06 18:12 a.txt\n",
+            ),
             ("tar.gz", "-rw-r--r--  0 0\n"),
             ("tar.gz", "-rw-r--r--  weird 0 0 10 Jan  1  1970 a.txt\n"),
             (
@@ -1101,6 +1122,68 @@ Zip file size: 100 bytes, number of entries: 2
         unpack_with_limits("tar.gz", &tgz, &dest_ok, 10, 8192).unwrap();
         assert_eq!(fs::read(dest_ok.join("one.bin")).unwrap().len(), 2048);
         assert_eq!(fs::read(dest_ok.join("two.bin")).unwrap().len(), 2048);
+
+        // A crafted ustar header whose uname contains whitespace ("a b 0") must not spoof
+        // size=0 under `--numeric-owner`.
+        let mut tar_bytes = vec![0u8; 512 + 2048 + 1024];
+        tar_bytes[0..8].copy_from_slice(b"bomb.bin");
+        tar_bytes[100..108].copy_from_slice(b"0000644\0");
+        tar_bytes[108..116].copy_from_slice(b"0000000\0");
+        tar_bytes[116..124].copy_from_slice(b"0000000\0");
+        tar_bytes[124..136].copy_from_slice(b"00000004000\0"); // 2048 bytes in octal
+        tar_bytes[136..148].copy_from_slice(b"00000000000\0");
+        tar_bytes[148..156].copy_from_slice(b"        ");
+        tar_bytes[156] = b'0';
+        tar_bytes[257..263].copy_from_slice(b"ustar\0");
+        tar_bytes[263..265].copy_from_slice(b"00");
+        tar_bytes[265..270].copy_from_slice(b"a b 0");
+        tar_bytes[297..298].copy_from_slice(b"y");
+        let chksum: u32 = tar_bytes[..512].iter().map(|&b| u32::from(b)).sum();
+        let chksum_str = format!("{chksum:06o}\0 ");
+        tar_bytes[148..156].copy_from_slice(chksum_str.as_bytes());
+        let raw_tar = root.join("spoof.tar");
+        fs::write(&raw_tar, &tar_bytes).unwrap();
+        let gz_out = Command::new("gzip")
+            .arg("-c")
+            .arg(&raw_tar)
+            .output()
+            .unwrap();
+        assert!(gz_out.status.success());
+        let spoof_tgz = root.join("spoof.tar.gz");
+        fs::write(&spoof_tgz, &gz_out.stdout).unwrap();
+        let dest_spoof = root.join("out-spoof");
+        fs::create_dir(&dest_spoof).unwrap();
+        let err = unpack_with_limits("tar.gz", &spoof_tgz, &dest_spoof, 10, 1024).unwrap_err();
+        assert!(err.contains("bytes"), "{err}");
+        assert!(fs::read_dir(&dest_spoof).unwrap().next().is_none());
+
+        // Download limits accommodate large external toolchains (>512 MiB, >5k entries) while
+        // catalog `unpack` caps remain strict.
+        let big_zip_names = "tool/bin\n";
+        let big_zip_long = "\
+Archive:  /tmp/tool.zip
+Zip file size: 600000000 bytes, number of entries: 1
+-rw-r--r--  3.0 unx 700000000 bx defN 26-Dec-06 18:12 tool/bin
+1 file, 700000000 bytes uncompressed, 600000000 bytes compressed:  14.3%
+";
+        assert!(
+            check_archive_listing(
+                "zip",
+                big_zip_names,
+                big_zip_long,
+                MAX_UNPACKED_ENTRIES,
+                MAX_UNPACKED_BYTES,
+            )
+            .is_err()
+        );
+        check_archive_listing(
+            "zip",
+            big_zip_names,
+            big_zip_long,
+            DOWNLOADED_FILES,
+            LARGEST_DOWNLOAD,
+        )
+        .unwrap();
 
         fs::remove_dir_all(&root).unwrap();
     }
