@@ -1297,14 +1297,16 @@ done
         let control = Control::default();
         let mut server = connect_http(http.url.clone(), &dir, &control);
 
+        let calls = http.calls;
+        let control_ref = &control;
         let result = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let (_, req) = http.calls.recv_timeout(Duration::from_secs(2)).unwrap();
+            scope.spawn(move || {
+                let (_, req) = calls.recv_timeout(Duration::from_secs(2)).unwrap();
                 assert_eq!(
                     req["params"]["_meta"]["progressToken"],
                     format!("bate-{}", req["id"])
                 );
-                control.abort();
+                control_ref.abort();
             });
             server.call("hang", &Map::new(), &control, Duration::from_secs(5))
         });
