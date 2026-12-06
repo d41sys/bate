@@ -18,6 +18,7 @@ pub struct Agent {
     max_redirects: u32,
 }
 
+#[derive(Debug)]
 struct ParsedUrl {
     https: bool,
     host: String,
