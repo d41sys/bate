@@ -29,6 +29,10 @@ test("parseEnvLines rejects malformed names, missing separators, control charact
   assert.equal(parseEnvLines("A=ok\x1fbad").ok, false);
   assert.equal(parseEnvLines("A=ok\x7fbad").ok, false);
   assert.equal(parseEnvLines("A=ok\rbad").ok, false);
+  assert.equal(parseEnvLines("__proto__=polluted").ok, false);
+  assert.equal(parseEnvLines("__PROTO__=polluted").ok, false);
+  assert.equal(parseEnvLines("constructor=polluted").ok, false);
+  assert.equal(parseEnvLines("prototype=polluted").ok, false);
 });
 
 test("parseHeaderLines accepts RFC 9110 token names with colon or equals separators", () => {
@@ -58,6 +62,10 @@ test("parseHeaderLines rejects invalid RFC 9110 names, empty values, control cha
   assert.equal(parseHeaderLines("X-CR: a\rb").ok, false);
   assert.equal(parseHeaderLines("X-Del: a\x7fb").ok, false);
   assert.equal(parseHeaderLines("X-Region: one\nx-region: two").ok, false);
+  assert.equal(parseHeaderLines("__proto__: polluted").ok, false);
+  assert.equal(parseHeaderLines("__PROTO__: polluted").ok, false);
+  assert.equal(parseHeaderLines("Constructor: polluted").ok, false);
+  assert.equal(parseHeaderLines("prototype: polluted").ok, false);
 });
 
 test("formatKvLines sorts keys and joins with the requested separator", () => {

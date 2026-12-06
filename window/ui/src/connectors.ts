@@ -24,6 +24,7 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // RFC 9110 Section 5.6.2 HTTP token characters (`tchar`).
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const CONTROL_CHAR = /[\x00-\x1f\x7f]/;
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 /** Parses `KEY=VALUE` lines for a stdio connector's environment. */
 export function parseEnvLines(text: string): KvParseResult {
@@ -41,7 +42,7 @@ export function parseEnvLines(text: string): KvParseResult {
       return { ok: false, error: `Line ${i + 1}: use KEY=VALUE.` };
     }
     const key = line.slice(0, eq).trim();
-    if (!ENV_KEY.test(key)) {
+    if (!ENV_KEY.test(key) || FORBIDDEN_KEYS.has(key.toLowerCase())) {
       return { ok: false, error: `Line ${i + 1}: invalid environment variable name "${key}".` };
     }
     if (seen.has(key)) {
@@ -69,7 +70,7 @@ export function parseHeaderLines(text: string): KvParseResult {
       return { ok: false, error: `Line ${i + 1}: use Header-Name: value.` };
     }
     const name = line.slice(0, sep).trim();
-    if (!HEADER_NAME.test(name)) {
+    if (!HEADER_NAME.test(name) || FORBIDDEN_KEYS.has(name.toLowerCase())) {
       return { ok: false, error: `Line ${i + 1}: invalid header name "${name}".` };
     }
     const value = line.slice(sep + 1).trim();
