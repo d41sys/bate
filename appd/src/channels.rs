@@ -790,7 +790,7 @@ pub fn fetch_attachments(
                         }
                     };
                     let filename = format!("{}-{display_name}", sys::random_hex(4));
-                    match save_inbox_file(&inbox, &filename, &bytes) {
+                    match save_inbox_file(&bot, &inbox, &filename, &bytes) {
                         Ok(path) => {
                             let transcript = if att.voice {
                                 transcribe_voice_bytes(&display_name, &bytes)
@@ -819,14 +819,19 @@ pub fn fetch_attachments(
     });
 }
 
-fn save_inbox_file(inbox: &sys::Dir, filename: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+fn save_inbox_file(
+    bot: &str,
+    inbox: &sys::Dir,
+    filename: &str,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
     let mut out = inbox.create(filename)?;
     if let Err(e) = out.write_all(bytes) {
         // A partial file must not keep the name.
         let _ = inbox.remove(filename);
         return Err(e);
     }
-    Ok(PathBuf::from(format!("inbox/{filename}")))
+    Ok(paths::bot_dir(bot).join("inbox").join(filename))
 }
 
 /// Removes a temporary file when dropped so transcription scratch files never linger.
@@ -1159,10 +1164,11 @@ mod tests {
         // Positive check: a real bot folder creates `inbox/` and writes `0600` files via `dir.create`.
         let ok_bot = root.0.join("bots").join("b2");
         fs::create_dir_all(&ok_bot).unwrap();
-        let inbox = crate::memory::made(ok_bot.to_str().unwrap(), "inbox").unwrap();
-        let rel = save_inbox_file(&inbox, "abcd-note.txt", b"hello").unwrap();
-        assert_eq!(rel, PathBuf::from("inbox/abcd-note.txt"));
-        let full = ok_bot.join(&rel);
+        let ok_bot_arg = ok_bot.to_str().unwrap();
+        let inbox = crate::memory::made(ok_bot_arg, "inbox").unwrap();
+        let full = save_inbox_file(ok_bot_arg, &inbox, "abcd-note.txt", b"hello").unwrap();
+        assert!(full.is_absolute());
+        assert_eq!(full, ok_bot.join("inbox").join("abcd-note.txt"));
         assert_eq!(fs::read(&full).unwrap(), b"hello");
         assert_eq!(
             fs::metadata(&full).unwrap().permissions().mode() & 0o777,
