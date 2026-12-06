@@ -4,9 +4,42 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
+
+_TRIAL_NUM_RE = re.compile(r"^t?(\d+)$")
+
+
+def _safe_int(val: Any) -> int:
+    if isinstance(val, bool) or val is None:
+        return 0
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        return int(val) if math.isfinite(val) else 0
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return 0
+        try:
+            return int(s)
+        except ValueError:
+            try:
+                f = float(s)
+                return int(f) if math.isfinite(f) else 0
+            except ValueError:
+                return 0
+    return 0
+
+
+def _trial_sort_key(identifier: str) -> tuple[int, int, str]:
+    suffix = identifier.rsplit("::", 1)[-1]
+    m = _TRIAL_NUM_RE.match(suffix)
+    if m:
+        return (0, int(m.group(1)), identifier)
+    return (1, 0, identifier)
 
 
 def parse_trace(trace_path: Path) -> dict[str, Any]:
@@ -35,23 +68,27 @@ def parse_trace(trace_path: Path) -> dict[str, Any]:
         }
 
     call_sigs: list[tuple[str, str, bool]] = []
-    for raw in trace_path.read_text(encoding="utf-8").splitlines():
+    for raw in trace_path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not raw.strip():
             continue
         try:
             ev = json.loads(raw)
         except json.JSONDecodeError:
             continue
+        if not isinstance(ev, dict):
+            continue
         et = ev.get("type")
         if et == "tool_start":
             tool_calls.append(ev)
         elif et == "tool_end":
-            tool_results[str(ev.get("call", ""))] = ev
+            cid = ev.get("call")
+            if isinstance(cid, str) and cid:
+                tool_results[cid] = ev
         elif et == "usage":
-            tokens_in += int(ev.get("input", 0) or 0)
-            tokens_out += int(ev.get("output", 0) or 0)
+            tokens_in += _safe_int(ev.get("input", 0))
+            tokens_out += _safe_int(ev.get("output", 0))
         elif et == "context":
-            used = int(ev.get("used", 0) or 0)
+            used = _safe_int(ev.get("used", 0))
             if last_context_used > 0 and used < last_context_used * 0.7:
                 compactions += 1
             last_context_used = used
@@ -64,10 +101,13 @@ def parse_trace(trace_path: Path) -> dict[str, Any]:
     tool_errors = 0
     run_calls = 0
     for tc in tool_calls:
-        cid = str(tc.get("call", ""))
+        raw_cid = tc.get("call")
+        cid = raw_cid if isinstance(raw_cid, str) and raw_cid else None
         tname = str(tc.get("tool", ""))
-        args = tc.get("args") or {}
-        res = tool_results.get(cid, {})
+        args = tc.get("args")
+        if args is None:
+            args = {}
+        res = tool_results.get(cid, {}) if cid is not None else {}
         is_err = bool(res.get("isError"))
         if tname == "run":
             run_calls += 1
@@ -136,9 +176,19 @@ def classify_failure(result: dict[str, Any], traj: dict[str, Any]) -> str:
 def enrich_run(run_dir: Path) -> dict[str, Any]:
     """Analyze every trial under `run_dir`, export `results.jsonl` (evalkit format) and `summary.md`."""
     trial_rows: list[dict[str, Any]] = []
-    for res_file in sorted(run_dir.glob("**/result.json")):
+    res_files = sorted(
+        run_dir.glob("**/result.json"),
+        key=lambda p: (p.parent.parent.name, _trial_sort_key(p.parent.name), str(p)),
+    )
+    for res_file in res_files:
         res = json.loads(res_file.read_text(encoding="utf-8"))
-        trace_path = Path(res.get("trace_path", res_file.parent / "trace.jsonl"))
+        default_trace = res_file.parent / "trace.jsonl"
+        raw_trace = res.get("trace_path")
+        if isinstance(raw_trace, str) and raw_trace.strip():
+            candidate = Path(raw_trace)
+            trace_path = candidate if candidate.exists() else default_trace
+        else:
+            trace_path = default_trace
         traj = parse_trace(trace_path)
         mode = classify_failure(res, traj)
         row = {
@@ -247,12 +297,38 @@ def enrich_run(run_dir: Path) -> dict[str, Any]:
 
 def _exact_sign_pvalue(wins: int, losses: int) -> float:
     """Two-sided exact binomial sign test p-value (McNemar exact for paired binary outcomes)."""
+    if wins < 0 or losses < 0:
+        raise ValueError("wins and losses must be non-negative")
     n = wins + losses
     if n == 0:
         return 1.0
     k = min(wins, losses)
-    tail = sum(math.comb(n, i) for i in range(k + 1)) / (2**n)
-    return min(1.0, 2.0 * tail)
+    log_n_fact = math.lgamma(n + 1)
+    ln2 = math.log(2.0)
+    log2_terms = [
+        (log_n_fact - math.lgamma(i + 1) - math.lgamma(n - i + 1)) / ln2 - n
+        for i in range(k + 1)
+    ]
+    max_log2 = max(log2_terms)
+    two_sided = (2.0 ** (max_log2 + 1.0)) * sum(2.0 ** (lt - max_log2) for lt in log2_terms)
+    return min(1.0, two_sided)
+
+
+def _pair_task_trials(
+    ra: list[dict[str, Any]], rb: list[dict[str, Any]]
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    a_ids = [r.get("example_id") for r in ra]
+    b_ids = [r.get("example_id") for r in rb]
+    a_valid = all(isinstance(eid, str) and eid for eid in a_ids) and len(set(a_ids)) == len(ra)
+    b_valid = all(isinstance(eid, str) and eid for eid in b_ids) and len(set(b_ids)) == len(rb)
+    if a_valid and b_valid:
+        a_by_id = {r["example_id"]: r for r in ra}
+        b_by_id = {r["example_id"]: r for r in rb}
+        shared_ids = sorted(set(a_by_id) & set(b_by_id), key=_trial_sort_key)
+        return [(a_by_id[eid], b_by_id[eid]) for eid in shared_ids]
+    sa = sorted(ra, key=lambda r: _trial_sort_key(str(r.get("example_id", ""))))
+    sb = sorted(rb, key=lambda r: _trial_sort_key(str(r.get("example_id", ""))))
+    return list(zip(sa, sb))
 
 
 def compare_runs(dir_a: Path, dir_b: Path) -> str:
@@ -261,7 +337,7 @@ def compare_runs(dir_a: Path, dir_b: Path) -> str:
         if not (d / "results.jsonl").exists():
             enrich_run(d)
         grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for line in (d / "results.jsonl").read_text(encoding="utf-8").splitlines():
+        for line in (d / "results.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
             if not line.strip():
                 continue
             r = json.loads(line)
@@ -279,37 +355,44 @@ def compare_runs(dir_a: Path, dir_b: Path) -> str:
     a_tok = b_tok = 0
     a_tools = b_tools = 0
     a_ms = b_ms = 0
+    matched_tasks = 0
     diffs: list[str] = []
     for tid in shared:
-        ra, rb = a_map[tid], b_map[tid]
-        m = min(len(ra), len(rb))
-        sa = sum(r["score"] for r in ra[:m])
-        sb = sum(r["score"] for r in rb[:m])
+        pairs = _pair_task_trials(a_map[tid], b_map[tid])
+        if not pairs:
+            continue
+        matched_tasks += 1
+        m = len(pairs)
+        sa = sum(a_row["score"] for a_row, _ in pairs)
+        sb = sum(b_row["score"] for _, b_row in pairs)
         a_pass += int(sa)
         b_pass += int(sb)
         n_pairs += m
-        a_tok += sum(r["tokens_in"] + r["tokens_out"] for r in ra[:m])
-        b_tok += sum(r["tokens_in"] + r["tokens_out"] for r in rb[:m])
-        a_tools += sum(r["tool_calls"] for r in ra[:m])
-        b_tools += sum(r["tool_calls"] for r in rb[:m])
-        a_ms += sum(r["latency_ms"] for r in ra[:m])
-        b_ms += sum(r["latency_ms"] for r in rb[:m])
-        for i in range(m):
-            if rb[i]["score"] > ra[i]["score"]:
+        a_tok += sum(a_row["tokens_in"] + a_row["tokens_out"] for a_row, _ in pairs)
+        b_tok += sum(b_row["tokens_in"] + b_row["tokens_out"] for _, b_row in pairs)
+        a_tools += sum(a_row["tool_calls"] for a_row, _ in pairs)
+        b_tools += sum(b_row["tool_calls"] for _, b_row in pairs)
+        a_ms += sum(a_row["latency_ms"] for a_row, _ in pairs)
+        b_ms += sum(b_row["latency_ms"] for _, b_row in pairs)
+        for a_row, b_row in pairs:
+            if b_row["score"] > a_row["score"]:
                 wins += 1
-            elif rb[i]["score"] < ra[i]["score"]:
+            elif b_row["score"] < a_row["score"]:
                 losses += 1
             else:
                 ties += 1
         if sa != sb:
             diffs.append(f"| {tid} | {int(sa)}/{m} | {int(sb)}/{m} | {int(sb - sa):+d} |")
 
+    if n_pairs == 0:
+        return "No overlapping trials between the two runs."
+
     pval = _exact_sign_pvalue(wins, losses)
-    delta = (b_pass - a_pass) / n_pairs if n_pairs else 0.0
+    delta = (b_pass - a_pass) / n_pairs
     lines = [
         f"# Paired A/B Comparison: `{dir_b.name}` (B) vs `{dir_a.name}` (A)",
         "",
-        f"- **Shared paired trials**: {n_pairs} across {len(shared)} tasks",
+        f"- **Shared paired trials**: {n_pairs} across {matched_tasks} tasks",
         f"- **Pass rate**: A = {a_pass}/{n_pairs} ({a_pass/n_pairs*100:.1f}%) → B = {b_pass}/{n_pairs} ({b_pass/n_pairs*100:.1f}%), **Δ = {delta*100:+.1f} pp**",
         f"- **Paired outcomes**: {wins} wins / {losses} losses / {ties} ties (exact McNemar two-sided **p = {pval:.4f}**)",
         f"- **Avg tools/trial**: A = {a_tools/n_pairs:.1f} → B = {b_tools/n_pairs:.1f}",

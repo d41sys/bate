@@ -33,12 +33,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -46,6 +48,102 @@ from analyze import compare_runs, enrich_run, leaderboard
 from driver import run_trial
 from gateway import GatewayServer, _default_target, send_ctl
 from tasks import all_tasks
+
+
+_SPEC_LABEL_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _validate_spec_label(label: str) -> str:
+    if not label or label in (".", "..") or not _SPEC_LABEL_RE.fullmatch(label):
+        raise ValueError(
+            f"invalid spec label `{label}` (must match ^[A-Za-z0-9._-]+$ and not be `.` or `..`)"
+        )
+    return label
+
+
+def _parse_bind(bind: str) -> tuple[str, int]:
+    if not bind:
+        raise ValueError("expected host:port or [ipv6]:port")
+    if bind.startswith("["):
+        end = bind.find("]")
+        if end == -1 or end + 1 >= len(bind) or bind[end + 1] != ":":
+            raise ValueError("expected [ipv6]:port")
+        host = bind[1:end]
+        port_s = bind[end + 2 :]
+        if not host:
+            raise ValueError("empty IPv6 host")
+    else:
+        if bind.count(":") != 1:
+            raise ValueError("expected host:port (use [ipv6]:port for IPv6)")
+        host, port_s = bind.split(":", 1)
+        host = host or "127.0.0.1"
+    if not port_s or not (port_s.isascii() and port_s.isdigit()):
+        raise ValueError(f"invalid port `{port_s}`")
+    port = int(port_s)
+    if not (0 <= port <= 65535):
+        raise ValueError(f"port {port} out of range 0..65535")
+    return host, port
+
+
+def _parse_url_spec(raw: str) -> tuple[str, str]:
+    if not raw:
+        raise ValueError("missing URL in url: spec")
+    scheme_end = raw.find("://")
+    if scheme_end == -1:
+        raise ValueError("url: spec must include http:// or https:// scheme")
+    scheme = raw[:scheme_end].lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"unsupported URL scheme `{scheme}`")
+    auth_start = scheme_end + 3
+    auth_end = len(raw)
+    for sep in ("/", "?", "#"):
+        idx = raw.find(sep, auth_start)
+        if idx != -1 and idx < auth_end:
+            auth_end = idx
+
+    authority = raw[auth_start:auth_end]
+    tail = raw[auth_end:]
+    model = "default"
+    if "@" in tail:
+        tail_url, model_part = tail.rsplit("@", 1)
+        if not model_part:
+            raise ValueError("missing model name after `@` in url: spec")
+        url = raw[:auth_end] + tail_url
+        model = model_part
+    elif authority.count("@") >= 2:
+        auth_url, model_part = authority.rsplit("@", 1)
+        if not model_part:
+            raise ValueError("missing model name after `@` in url: spec")
+        url = raw[:auth_start] + auth_url
+        model = model_part
+    else:
+        url = raw
+
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"invalid URL `{url}`")
+    _ = parsed.port
+    return url, model
+
+
+def _parse_command(raw: str, label: str) -> list[str]:
+    try:
+        parts = shlex.split(raw)
+    except ValueError as exc:
+        raise ValueError(f"invalid {label} command: {exc}") from exc
+    if not parts:
+        raise ValueError(f"{label} command must not be empty")
+    return parts
+
+
+def _validate_run_params(k: int, steps: int, timeout: int) -> str | None:
+    if k < 1:
+        return f"--k must be >= 1 (got {k})"
+    if steps < 1:
+        return f"--steps must be >= 1 (got {steps})"
+    if timeout < 1:
+        return f"--timeout must be >= 1 (got {timeout})"
+    return None
 
 
 def _default_engine() -> Path:
@@ -119,9 +217,11 @@ def _cmd_gateway(argv: list[str]) -> int:
 
     args = gp.parse_args(argv)
     if args.action == "serve":
-        host, _, port_s = args.bind.rpartition(":")
-        host = host or "127.0.0.1"
-        port = int(port_s) if port_s else 4100
+        try:
+            host, port = _parse_bind(args.bind)
+        except ValueError as exc:
+            print(f"invalid --bind `{args.bind}`: {exc}", file=sys.stderr)
+            return 2
         target = _default_target(args.backend, upstream=args.upstream, api_key=args.api_key)
         gw = GatewayServer(
             host=host,
@@ -140,7 +240,15 @@ def _cmd_gateway(argv: list[str]) -> int:
 
     payload: dict[str, Any] = {"cmd": args.cmd}
     if args.cmd == "dump" and args.rest:
-        payload["limit"] = int(args.rest[0])
+        try:
+            limit = int(args.rest[0])
+        except ValueError:
+            print(f"invalid dump limit `{args.rest[0]}` (expected positive integer)", file=sys.stderr)
+            return 2
+        if limit < 1:
+            print(f"invalid dump limit `{args.rest[0]}` (must be >= 1)", file=sys.stderr)
+            return 2
+        payload["limit"] = limit
     elif args.cmd == "route":
         if len(args.rest) < 2:
             print("Usage: gateway ctl route <prefix> <backend> [upstream] [model_override]", file=sys.stderr)
@@ -334,7 +442,7 @@ def _cmd_matrix(argv: list[str]) -> int:
         "--spec",
         action="append",
         required=True,
-        help="Backend spec `<label>=<mode>` where mode is `mock`, `cli:<kind>`, `acp:<cmd>`, `url:<url>:<model>`, or `gateway:<backend>:<model>`.",
+        help="Backend spec `<label>=<mode>` where mode is `mock`, `cli:<kind>`, `acp:<cmd>`, `url:<url>[@<model>]`, or `gateway:<backend>[:<model>]`.",
     )
     mp.add_argument("--engine", type=Path, default=_default_engine())
     mp.add_argument("--tasks", default=None)
@@ -344,25 +452,30 @@ def _cmd_matrix(argv: list[str]) -> int:
     mp.add_argument("--out", type=Path, default=Path("evals/runs/matrix"))
     args = mp.parse_args(argv)
 
-    tasks = all_tasks()
-    if args.tasks:
-        wanted = {x.strip() for x in args.tasks.split(",") if x.strip()}
-        tasks = [t for t in tasks if t.id in wanted or t.category in wanted]
-    if not args.engine.exists():
-        print(f"agentcore binary not found at {args.engine}", file=sys.stderr)
+    param_err = _validate_run_params(args.k, args.steps, args.timeout)
+    if param_err:
+        print(param_err, file=sys.stderr)
         return 2
 
-    root = args.out.resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    completed: list[tuple[str, Path]] = []
+    tasks = all_tasks()
+    if args.tasks is not None:
+        wanted = {x.strip() for x in args.tasks.split(",") if x.strip()}
+        tasks = [t for t in tasks if t.id in wanted or t.category in wanted]
+        if not tasks:
+            print(f"No tasks matched {wanted}", file=sys.stderr)
+            return 2
 
+    parsed_specs: list[tuple[str, str, dict[str, Any]]] = []
     for raw in args.spec:
         if "=" not in raw:
             print(f"invalid --spec `{raw}` (expected label=mode)", file=sys.stderr)
             return 2
         label, spec = raw.split("=", 1)
-        run_dir = root / label
-        print(f"\n=== Running backend `{label}` ({spec}) ===", flush=True)
+        try:
+            _validate_spec_label(label)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         kwargs: dict[str, Any] = dict(
             engine=args.engine,
             url=None,
@@ -380,38 +493,55 @@ def _cmd_matrix(argv: list[str]) -> int:
             cli_cmd=None,
             gateway_backend=None,
         )
-        if spec == "mock":
-            kwargs["mock"] = True
-        elif spec.startswith("cli+gw:"):
-            parts = spec[7:].split("@")
-            kwargs["cli_cmd"] = shlex.split(parts[0])
-            kwargs["gateway_backend"] = parts[1] if len(parts) >= 2 and parts[1] else "omp"
-            if len(parts) >= 3 and parts[2]:
-                kwargs["model"] = parts[2]
-        elif spec.startswith("acp+gw:"):
-            parts = spec[7:].split("@")
-            kwargs["acp_cmd"] = shlex.split(parts[0])
-            kwargs["gateway_backend"] = parts[1] if len(parts) >= 2 and parts[1] else "omp"
-            if len(parts) >= 3 and parts[2]:
-                kwargs["model"] = parts[2]
-        elif spec.startswith("cli:"):
-            kwargs["cli_cmd"] = shlex.split(spec[4:])
-        elif spec.startswith("acp:"):
-            kwargs["acp_cmd"] = shlex.split(spec[4:])
-        elif spec.startswith("gateway:"):
-            rest = spec[8:].split(":", 1)
-            kwargs["gateway_backend"] = rest[0]
-            if len(rest) == 2 and rest[1]:
-                kwargs["model"] = rest[1]
-        elif spec.startswith("url:"):
-            rest = spec[4:].rsplit("@", 1)
-            kwargs["url"] = rest[0]
-            if len(rest) == 2:
-                kwargs["model"] = rest[1]
-        else:
-            print(f"unknown spec mode `{spec}`", file=sys.stderr)
+        try:
+            if spec == "mock":
+                kwargs["mock"] = True
+            elif spec.startswith("cli+gw:"):
+                parts = spec[7:].split("@")
+                kwargs["cli_cmd"] = _parse_command(parts[0], "cli+gw:")
+                kwargs["gateway_backend"] = parts[1] if len(parts) >= 2 and parts[1] else "omp"
+                if len(parts) >= 3 and parts[2]:
+                    kwargs["model"] = parts[2]
+            elif spec.startswith("acp+gw:"):
+                parts = spec[7:].split("@")
+                kwargs["acp_cmd"] = _parse_command(parts[0], "acp+gw:")
+                kwargs["gateway_backend"] = parts[1] if len(parts) >= 2 and parts[1] else "omp"
+                if len(parts) >= 3 and parts[2]:
+                    kwargs["model"] = parts[2]
+            elif spec.startswith("cli:"):
+                kwargs["cli_cmd"] = _parse_command(spec[4:], "cli:")
+            elif spec.startswith("acp:"):
+                kwargs["acp_cmd"] = _parse_command(spec[4:], "acp:")
+            elif spec.startswith("gateway:"):
+                rest = spec[8:].split(":", 1)
+                if not rest[0]:
+                    raise ValueError("missing backend in gateway: spec")
+                kwargs["gateway_backend"] = rest[0]
+                if len(rest) == 2 and rest[1]:
+                    kwargs["model"] = rest[1]
+            elif spec.startswith("url:"):
+                url, model = _parse_url_spec(spec[4:])
+                kwargs["url"] = url
+                kwargs["model"] = model
+            else:
+                print(f"unknown spec mode `{spec}`", file=sys.stderr)
+                return 2
+        except ValueError as exc:
+            print(f"invalid --spec `{raw}`: {exc}", file=sys.stderr)
             return 2
+        parsed_specs.append((label, spec, kwargs))
 
+    if not args.engine.exists():
+        print(f"agentcore binary not found at {args.engine}", file=sys.stderr)
+        return 2
+
+    root = args.out.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    completed: list[tuple[str, Path]] = []
+
+    for label, spec, kwargs in parsed_specs:
+        run_dir = root / label
+        print(f"\n=== Running backend `{label}` ({spec}) ===", flush=True)
         _run_suite(tasks, run_dir, **kwargs)
         completed.append((label, run_dir))
 
@@ -421,33 +551,34 @@ def _cmd_matrix(argv: list[str]) -> int:
     return 0
 
 
-def main() -> int:
-    if len(sys.argv) >= 2:
-        cmd = sys.argv[1]
+def main(argv: list[str] | None = None) -> int:
+    args_in = sys.argv[1:] if argv is None else argv
+    if args_in:
+        cmd = args_in[0]
         if cmd == "discover":
             return _cmd_discover()
         if cmd == "gateway":
-            return _cmd_gateway(sys.argv[2:])
+            return _cmd_gateway(args_in[1:])
         if cmd == "matrix":
-            return _cmd_matrix(sys.argv[2:])
+            return _cmd_matrix(args_in[1:])
         if cmd == "analyze":
-            if len(sys.argv) < 3:
+            if len(args_in) < 2:
                 print("Usage: run.py analyze <run_dir>", file=sys.stderr)
                 return 2
-            rep = enrich_run(Path(sys.argv[2]))
+            rep = enrich_run(Path(args_in[1]))
             print(rep["summary_md"])
             return 0
         if cmd == "compare":
-            if len(sys.argv) < 4:
+            if len(args_in) < 3:
                 print("Usage: run.py compare <run_a_dir> <run_b_dir>", file=sys.stderr)
                 return 2
-            print(compare_runs(Path(sys.argv[2]), Path(sys.argv[3])))
+            print(compare_runs(Path(args_in[1]), Path(args_in[2])))
             return 0
         if cmd == "leaderboard":
-            if len(sys.argv) < 3:
+            if len(args_in) < 2:
                 print("Usage: run.py leaderboard <run_dir> [<run_dir>...]", file=sys.stderr)
                 return 2
-            dirs = [(Path(d).name, Path(d)) for d in sys.argv[2:]]
+            dirs = [(Path(d).name, Path(d)) for d in args_in[1:]]
             print(leaderboard(dirs))
             return 0
 
@@ -483,7 +614,7 @@ def main() -> int:
     p.add_argument("--context", type=int, default=None, help="Override context window tokens.")
     p.add_argument("--check", action="store_true", help="Enable Bate's check-before-finish pass.")
     p.add_argument("--out", type=Path, default=Path("evals/runs/latest"), help="Output directory.")
-    args = p.parse_args()
+    args = p.parse_args(args_in)
 
     tasks = all_tasks()
     if args.list:
@@ -491,23 +622,36 @@ def main() -> int:
             print(f"{t.id:<26} [{t.category:<15}] {t.description}")
         return 0
 
-    if args.tasks:
+    param_err = _validate_run_params(args.k, args.steps, args.timeout)
+    if param_err:
+        print(param_err, file=sys.stderr)
+        return 2
+
+    if args.tasks is not None:
         wanted = {x.strip() for x in args.tasks.split(",") if x.strip()}
         tasks = [t for t in tasks if t.id in wanted or t.category in wanted]
         if not tasks:
             print(f"No tasks matched {wanted}", file=sys.stderr)
             return 2
 
-    if not args.engine.exists():
-        print(f"agentcore binary not found at {args.engine} (build with `cargo build -p agentcore`)", file=sys.stderr)
+    acp_cmd: list[str] | None = None
+    cli_cmd: list[str] | None = None
+    try:
+        if args.acp is not None:
+            acp_cmd = _parse_command(args.acp, "--acp")
+        if args.cli is not None:
+            cli_cmd = _parse_command(args.cli, "--cli")
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
         return 2
 
-    if not any([args.mock, args.url, args.acp, args.cli, args.gateway]):
+    if not any([args.mock, args.url, acp_cmd, cli_cmd, args.gateway]):
         print("Pass --mock, --url <endpoint>, --gateway <backend>, --cli <kind>, or --acp '<command>'", file=sys.stderr)
         return 2
 
-    acp_cmd = shlex.split(args.acp) if args.acp else None
-    cli_cmd = shlex.split(args.cli) if args.cli else None
+    if not args.engine.exists():
+        print(f"agentcore binary not found at {args.engine} (build with `cargo build -p agentcore`)", file=sys.stderr)
+        return 2
     report = _run_suite(
         tasks,
         args.out.resolve(),
