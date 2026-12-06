@@ -3188,7 +3188,7 @@ fn a_database_at_version_1_moves_to_conversations_and_every_row_is_found_after()
             .map(|v| format!("{v:?}"))
             .unwrap()
     };
-    assert_eq!(one("PRAGMA user_version"), "Integer(2)");
+    assert_eq!(one("PRAGMA user_version"), "Integer(3)");
     assert_eq!(
         one("SELECT session FROM conversations WHERE bot = 'b1'"),
         "Text(\"sess-1\")"
@@ -13655,7 +13655,7 @@ fn a_database_from_before_foreign_keys_is_moved_once_and_all_of_it_is_found_afte
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let broken: i64 = db
         .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
             r.get(0)
@@ -20530,4 +20530,134 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
     eventually("loopback bridge port closed", || {
         TcpStream::connect(("127.0.0.1", port)).is_err()
     });
+}
+
+#[test]
+fn reusing_a_nonce_with_different_prompt_text_returns_nonce_conflict() {
+    let home = home("ledger-conflict");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // First prompt succeeds and finishes.
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n1", "text": "say one"})
+        ),
+        json!({})
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Replaying the same nonce with identical text is idempotent.
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n1", "text": "say one"})
+        ),
+        json!({"duplicate": true})
+    );
+
+    // Reusing the same nonce with different text fails with `nonce_conflict` and sends no turn.
+    let id = w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "say two"}),
+    );
+    let conflict = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(conflict["success"], false, "{conflict}");
+    assert_eq!(conflict["code"], "nonce_conflict", "{conflict}");
+    assert_eq!(prompts_received(&home, &bot, "n1"), 1);
+
+    // The bot remains healthy and accepts a fresh nonce.
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n2", "text": "say two"})
+        ),
+        json!({})
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(prompts_received(&home, &bot, "n2"), 1);
+
+    // Hold the bot occupied with an unanswered prompt (`sending`) and queue another prompt.
+    w.send("prompt", json!({"bot": bot, "nonce": "n3", "text": "hang"}));
+    eventually("the engine to receive n3", || {
+        prompts_received(&home, &bot, "n3") == 1
+    });
+    assert_eq!(
+        w.ok("prompt", json!({"bot": bot, "nonce": "n3", "text": "hang"})),
+        json!({"duplicate": true})
+    );
+    let id = w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "n3", "text": "say clash"}),
+    );
+    let sending_conflict = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(sending_conflict["success"], false, "{sending_conflict}");
+    assert_eq!(
+        sending_conflict["code"], "nonce_conflict",
+        "{sending_conflict}"
+    );
+
+    // Queued prompts also detect same-nonce different-text conflicts without corrupting the queue.
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n4", "text": "say queued"})
+        ),
+        json!({"queued": true})
+    );
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n4", "text": "say queued"})
+        ),
+        json!({"duplicate": true, "queued": true})
+    );
+    let id = w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "n4", "text": "say different"}),
+    );
+    let queued_conflict = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(queued_conflict["success"], false, "{queued_conflict}");
+    assert_eq!(
+        queued_conflict["code"], "nonce_conflict",
+        "{queued_conflict}"
+    );
+
+    // Across a crash, `n3` becomes `uncertain` (still conflicting on different text) and `n4`
+    // drains with its original text.
+    service.kill();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    assert_eq!(
+        w.ok("prompt", json!({"bot": bot, "nonce": "n3", "text": "hang"})),
+        json!({"duplicate": true, "uncertain": true})
+    );
+    let id = w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "n3", "text": "say after crash"}),
+    );
+    let uncertain_conflict = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(uncertain_conflict["success"], false, "{uncertain_conflict}");
+    assert_eq!(
+        uncertain_conflict["code"], "nonce_conflict",
+        "{uncertain_conflict}"
+    );
+    eventually(
+        "the queued prompt n4 to finish with its original text",
+        || {
+            w.ok("open_bot", json!({"bot": bot}))["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| {
+                    e["entry"]["type"] == "prompt"
+                        && e["entry"]["nonce"] == "n4"
+                        && e["entry"]["text"] == "say queued"
+                })
+        },
+    );
+    assert_eq!(prompts_received(&home, &bot, "n3"), 1);
+    assert_eq!(prompts_received(&home, &bot, "n4"), 1);
 }
