@@ -2,17 +2,18 @@
 //! only by the service. Each change is its own committed transaction, so a
 //! row is on disk before the service acts on it.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::keychain;
 use crate::oauth::Tokens;
 use crate::sys::{log, random_hex};
-use proto::connectors::Connector;
+use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, Kind, Level};
 use proto::projects::Project;
 use proto::routines::{Routine, RoutineRun};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub type Result<T, E = rusqlite::Error> = std::result::Result<T, E>;
@@ -880,6 +881,74 @@ fn secret_account(bot: &str, name: &str) -> String {
     format!("secret:{bot}:{name}")
 }
 
+/// Which secret map of a connector's `Transport` is kept in the Keychain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ConnectorSecret {
+    Env,
+    Headers,
+}
+
+/// On-disk JSON shape in `connectors.connector`. Plaintext `env`/`headers` are scrubbed to empty
+/// maps once kept in the Keychain, and `keychain_secret` records which account to hydrate from.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredConnector {
+    #[serde(flatten)]
+    connector: Connector,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keychain_secret: Option<ConnectorSecret>,
+}
+
+/// On-disk JSON shape in `routines.routine`. Plaintext `hook_token` is scrubbed to `None` once
+/// kept in the Keychain; `hook_token_hash` (SHA-256 hex) lets `POST /hooks/<token>` match without
+/// scanning the Keychain or keeping raw tokens in `app.db`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredRoutine {
+    #[serde(flatten)]
+    routine: Routine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hook_token_hash: Option<String>,
+}
+
+fn connector_secret_account(bot: &str, name: &str, kind: ConnectorSecret) -> String {
+    match kind {
+        ConnectorSecret::Env => keychain::connector_env_account(bot, name),
+        ConnectorSecret::Headers => keychain::connector_headers_account(bot, name),
+    }
+}
+
+fn connector_secret_map(c: &Connector) -> (ConnectorSecret, &BTreeMap<String, String>) {
+    match &c.transport {
+        Transport::Stdio { env, .. } => (ConnectorSecret::Env, env),
+        Transport::Http { headers, .. } => (ConnectorSecret::Headers, headers),
+    }
+}
+
+fn connector_secret_map_mut(c: &mut Connector) -> (ConnectorSecret, &mut BTreeMap<String, String>) {
+    match &mut c.transport {
+        Transport::Stdio { env, .. } => (ConnectorSecret::Env, env),
+        Transport::Http { headers, .. } => (ConnectorSecret::Headers, headers),
+    }
+}
+
+fn token_hash(token: &str) -> String {
+    crate::download::hex(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref())
+}
+
+fn hashes_equal(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn kc<T>(r: keychain::Result<T>) -> Result<T> {
     // No error variant fits better: this one only carries the keychain's error on, for
     // `core::internal` to find.
@@ -957,6 +1026,52 @@ fn move_secrets(db: &Connection) -> Result<()> {
         let (bot, kind, token): (String, String, String) = row?;
         let blank = "UPDATE channels SET token = '' WHERE bot = ?1 AND kind = ?2";
         found.push((channel_account(&bot, &kind), token, blank, vec![bot, kind]));
+    }
+    let mut stmt = db.prepare("SELECT bot, name, connector FROM connectors")?;
+    for row in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))? {
+        let (bot, name, text): (String, String, String) = row?;
+        let Ok(mut stored) = serde_json::from_str::<StoredConnector>(&text) else {
+            continue;
+        };
+        let (kind, map) = connector_secret_map_mut(&mut stored.connector);
+        if map.is_empty() {
+            continue;
+        }
+        let payload = json(map);
+        map.clear();
+        let replacement = json(&StoredConnector {
+            connector: stored.connector,
+            keychain_secret: Some(kind),
+        });
+        let blank = "UPDATE connectors SET connector = ?1 WHERE bot = ?2 AND name = ?3";
+        found.push((
+            connector_secret_account(&bot, &name, kind),
+            payload,
+            blank,
+            vec![replacement, bot, name],
+        ));
+    }
+    let mut stmt = db.prepare("SELECT bot, id, routine FROM routines")?;
+    for row in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))? {
+        let (bot, id, text): (String, String, String) = row?;
+        let Ok(mut stored) = serde_json::from_str::<StoredRoutine>(&text) else {
+            continue;
+        };
+        let Some(tok) = stored.routine.hook_token.take().filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let hash = token_hash(&tok);
+        let replacement = json(&StoredRoutine {
+            routine: stored.routine,
+            hook_token_hash: Some(hash),
+        });
+        let blank = "UPDATE routines SET routine = ?1 WHERE bot = ?2 AND id = ?3";
+        found.push((
+            keychain::routine_hook_token_account(&bot, &id),
+            tok,
+            blank,
+            vec![replacement, bot, id],
+        ));
     }
     found.retain(|(_, secret, ..)| !secret.is_empty());
     let moved = !found.is_empty();
@@ -1544,6 +1659,34 @@ impl Store {
                 .collect::<Result<_>>()?;
             for name in names {
                 kc(keychain::delete(&account(bot, &name)))?;
+            }
+        }
+        let connectors: Vec<(String, StoredConnector)> = {
+            let mut stmt = self
+                .0
+                .prepare("SELECT name, connector FROM connectors WHERE bot = ?1")?;
+            stmt.query_map([bot], |r| Ok((r.get(0)?, parse(r.get(1)?)?)))?
+                .collect::<Result<_>>()?
+        };
+        for (name, stored) in connectors {
+            if let Some(kind) = stored.keychain_secret {
+                kc(keychain::delete(&connector_secret_account(
+                    bot, &name, kind,
+                )))?;
+            }
+        }
+        let routines: Vec<(String, StoredRoutine)> = {
+            let mut stmt = self
+                .0
+                .prepare("SELECT id, routine FROM routines WHERE bot = ?1")?;
+            stmt.query_map([bot], |r| Ok((r.get(0)?, parse(r.get(1)?)?)))?
+                .collect::<Result<_>>()?
+        };
+        for (id, stored) in routines {
+            if stored.hook_token_hash.is_some() || stored.routine.webhook {
+                kc(keychain::delete(&keychain::routine_hook_token_account(
+                    bot, &id,
+                )))?;
             }
         }
         self.0
@@ -2334,32 +2477,196 @@ impl Store {
             .map(drop)
     }
 
+    fn migrate_routine_token(&self, bot: &str, stored: &mut StoredRoutine) -> bool {
+        let Some(tok) = stored.routine.hook_token.clone().filter(|t| !t.is_empty()) else {
+            return false;
+        };
+        let Some(id) = stored.routine.id.clone() else {
+            return false;
+        };
+        let account = keychain::routine_hook_token_account(bot, &id);
+        let kept = keychain::put(&account, &tok).and_then(|()| keychain::get(&account));
+        if !matches!(kept, Ok(Some(back)) if back == tok) {
+            return false;
+        }
+        let hash = token_hash(&tok);
+        let mut scrubbed = stored.routine.clone();
+        scrubbed.hook_token = None;
+        let replacement = StoredRoutine {
+            routine: scrubbed,
+            hook_token_hash: Some(hash.clone()),
+        };
+        if self
+            .0
+            .execute(
+                "UPDATE routines SET routine = ?3 WHERE bot = ?1 AND id = ?2",
+                params![bot, id, json(&replacement)],
+            )
+            .is_ok()
+        {
+            stored.hook_token_hash = Some(hash);
+            return true;
+        }
+        false
+    }
+
     pub fn routines(&self, bot: &str) -> Result<Vec<Routine>> {
+        let rows: Vec<StoredRoutine> = {
+            let mut stmt = self
+                .0
+                .prepare_cached("SELECT routine FROM routines WHERE bot = ?1")?;
+            stmt.query_map([bot], |r| parse(r.get(0)?))?
+                .collect::<Result<_>>()?
+        };
+        let mut migrated = false;
+        let mut out = Vec::with_capacity(rows.len());
+        for mut stored in rows {
+            if stored
+                .routine
+                .hook_token
+                .as_deref()
+                .is_some_and(|t| !t.is_empty())
+            {
+                migrated |= self.migrate_routine_token(bot, &mut stored);
+            } else if stored.routine.webhook
+                && let Some(id) = stored.routine.id.as_deref()
+            {
+                let account = keychain::routine_hook_token_account(bot, id);
+                stored.routine.hook_token = kc(keychain::get(&account))?.filter(|t| !t.is_empty());
+            }
+            out.push(stored.routine);
+        }
+        if migrated {
+            let _ = self
+                .0
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
+        Ok(out)
+    }
+
+    /// Like `routines`, without reading webhook tokens from the Keychain.
+    pub fn routines_without_tokens(&self, bot: &str) -> Result<Vec<Routine>> {
         let mut stmt = self
             .0
             .prepare_cached("SELECT routine FROM routines WHERE bot = ?1")?;
-        stmt.query_map([bot], |r| parse(r.get(0)?))?.collect()
+        stmt.query_map([bot], |r| Ok(parse::<StoredRoutine>(r.get(0)?)?.routine))?
+            .collect()
     }
 
+    /// Every routine across all bots, without reading webhook tokens from the Keychain.
     pub fn all_routines(&self) -> Result<Vec<(String, Routine)>> {
         let mut stmt = self.0.prepare_cached("SELECT bot, routine FROM routines")?;
-        stmt.query_map([], |r| Ok((r.get(0)?, parse(r.get(1)?)?)))?
-            .collect()
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, parse::<StoredRoutine>(r.get(1)?)?.routine))
+        })?
+        .collect()
+    }
+
+    /// Finds the enabled webhook routine whose token matches `token`, using constant-time SHA-256
+    /// comparison without reading the Keychain per request.
+    pub fn routine_by_hook_token(&self, token: &str) -> Result<Option<(String, Routine)>> {
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let want = token_hash(token);
+        let rows: Vec<(String, StoredRoutine)> = {
+            let mut stmt = self.0.prepare_cached("SELECT bot, routine FROM routines")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, parse(r.get(1)?)?)))?
+                .collect::<Result<_>>()?
+        };
+        for (bot, mut stored) in rows {
+            if !stored.routine.enabled || !stored.routine.webhook {
+                continue;
+            }
+            if let Some(legacy) = stored
+                .routine
+                .hook_token
+                .as_deref()
+                .filter(|t| !t.is_empty())
+            {
+                if hashes_equal(&token_hash(legacy), &want) {
+                    if self.migrate_routine_token(&bot, &mut stored) {
+                        let _ = self
+                            .0
+                            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+                    }
+                    return Ok(Some((bot, stored.routine)));
+                }
+                continue;
+            }
+            if let Some(hash) = stored.hook_token_hash.as_deref()
+                && hashes_equal(hash, &want)
+            {
+                return Ok(Some((bot, stored.routine)));
+            }
+        }
+        Ok(None)
     }
 
     /// Creates or replaces by `routine.id`, which must be set.
     pub fn put_routine(&self, bot: &str, routine: &Routine) -> Result<()> {
         let id = routine.id.as_deref().expect("stored routines have an id");
+        let old: Option<StoredRoutine> = self
+            .0
+            .query_row(
+                "SELECT routine FROM routines WHERE bot = ?1 AND id = ?2",
+                [bot, id],
+                |r| parse(r.get(0)?),
+            )
+            .optional()?;
+        let mut stored_routine = routine.clone();
+        let hook_token_hash = if routine.webhook {
+            if let Some(tok) = routine.hook_token.as_deref().filter(|t| !t.is_empty()) {
+                let hash = token_hash(tok);
+                let kept = keep(&keychain::routine_hook_token_account(bot, id), tok)?;
+                stored_routine.hook_token = kept;
+                Some(hash)
+            } else {
+                stored_routine.hook_token = old.as_ref().and_then(|o| o.routine.hook_token.clone());
+                old.and_then(|o| o.hook_token_hash)
+            }
+        } else {
+            if old
+                .as_ref()
+                .is_some_and(|o| o.hook_token_hash.is_some() || o.routine.webhook)
+            {
+                keep(&keychain::routine_hook_token_account(bot, id), "")?;
+            }
+            stored_routine.hook_token = None;
+            None
+        };
+        let stored = StoredRoutine {
+            routine: stored_routine,
+            hook_token_hash,
+        };
         self.0
             .execute(
                 "INSERT OR REPLACE INTO routines(bot, id, routine) VALUES (?1, ?2, ?3)",
-                params![bot, id, json(routine)],
+                params![bot, id, json(&stored)],
             )
             .map(drop)
     }
 
-    /// Deletes a routine and its past runs.
+    /// Deletes a routine and its past runs, and forgets any webhook token in the Keychain.
     pub fn delete_routine(&self, bot: &str, id: &str) -> Result<bool> {
+        let row: Option<String> = self
+            .0
+            .query_row(
+                "SELECT routine FROM routines WHERE bot = ?1 AND id = ?2",
+                [bot, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = row else {
+            return Ok(false);
+        };
+        if let Ok(stored) = parse::<StoredRoutine>(raw)
+            && (stored.hook_token_hash.is_some() || stored.routine.webhook)
+        {
+            kc(keychain::delete(&keychain::routine_hook_token_account(
+                bot, id,
+            )))?;
+        }
         self.0.execute(
             "DELETE FROM routine_runs WHERE bot = ?1 AND routine = ?2",
             [bot, id],
@@ -2712,18 +3019,124 @@ impl Store {
         Ok(forever + here + read)
     }
 
+    fn migrate_connector_secret(&self, bot: &str, c: &Connector) -> bool {
+        let (kind, map) = connector_secret_map(c);
+        if map.is_empty() {
+            return false;
+        }
+        let payload = json(map);
+        let account = connector_secret_account(bot, &c.name, kind);
+        let kept = keychain::put(&account, &payload).and_then(|()| keychain::get(&account));
+        if !matches!(kept, Ok(Some(back)) if back == payload) {
+            return false;
+        }
+        let mut scrubbed = c.clone();
+        connector_secret_map_mut(&mut scrubbed).1.clear();
+        let replacement = StoredConnector {
+            connector: scrubbed,
+            keychain_secret: Some(kind),
+        };
+        self.0
+            .execute(
+                "UPDATE connectors SET connector = ?3 WHERE bot = ?1 AND name = ?2",
+                params![bot, c.name, json(&replacement)],
+            )
+            .is_ok()
+    }
+
     pub fn connectors(&self, bot: &str) -> Result<Vec<Connector>> {
+        let rows: Vec<StoredConnector> = {
+            let mut stmt = self
+                .0
+                .prepare_cached("SELECT connector FROM connectors WHERE bot = ?1 ORDER BY name")?;
+            stmt.query_map([bot], |r| parse(r.get(0)?))?
+                .collect::<Result<_>>()?
+        };
+        let mut migrated = false;
+        let mut out = Vec::with_capacity(rows.len());
+        for mut stored in rows {
+            let (kind, is_inline) = {
+                let (kind, map) = connector_secret_map(&stored.connector);
+                (kind, !map.is_empty())
+            };
+            if is_inline {
+                migrated |= self.migrate_connector_secret(bot, &stored.connector);
+            } else if stored.keychain_secret == Some(kind) {
+                let account = connector_secret_account(bot, &stored.connector.name, kind);
+                if let Some(raw) = kc(keychain::get(&account))?
+                    && !raw.is_empty()
+                {
+                    let hydrated: BTreeMap<String, String> = parse(raw)?;
+                    *connector_secret_map_mut(&mut stored.connector).1 = hydrated;
+                }
+            }
+            out.push(stored.connector);
+        }
+        if migrated {
+            let _ = self
+                .0
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
+        Ok(out)
+    }
+
+    /// Like `connectors`, without reading `env`/`headers` from the Keychain.
+    pub fn connectors_without_secrets(&self, bot: &str) -> Result<Vec<Connector>> {
         let mut stmt = self
             .0
             .prepare_cached("SELECT connector FROM connectors WHERE bot = ?1 ORDER BY name")?;
-        stmt.query_map([bot], |r| parse(r.get(0)?))?.collect()
+        stmt.query_map(
+            [bot],
+            |r| Ok(parse::<StoredConnector>(r.get(0)?)?.connector),
+        )?
+        .collect()
     }
 
     pub fn put_connector(&self, bot: &str, c: &Connector) -> Result<()> {
+        let old_kind: Option<ConnectorSecret> = self
+            .0
+            .query_row(
+                "SELECT connector FROM connectors WHERE bot = ?1 AND name = ?2",
+                [bot, &c.name],
+                |r| parse::<StoredConnector>(r.get(0)?),
+            )
+            .optional()?
+            .and_then(|s| s.keychain_secret);
+        let (new_kind, map) = connector_secret_map(c);
+        if let Some(prev) = old_kind
+            && prev != new_kind
+        {
+            keep(&connector_secret_account(bot, &c.name, prev), "")?;
+        }
+        let stored = if !map.is_empty() {
+            let payload = json(map);
+            let kept = keep(&connector_secret_account(bot, &c.name, new_kind), &payload)?;
+            if kept.is_none() {
+                let mut scrubbed = c.clone();
+                connector_secret_map_mut(&mut scrubbed).1.clear();
+                StoredConnector {
+                    connector: scrubbed,
+                    keychain_secret: Some(new_kind),
+                }
+            } else {
+                StoredConnector {
+                    connector: c.clone(),
+                    keychain_secret: old_kind.filter(|&k| k == new_kind),
+                }
+            }
+        } else {
+            if old_kind == Some(new_kind) {
+                keep(&connector_secret_account(bot, &c.name, new_kind), "")?;
+            }
+            StoredConnector {
+                connector: c.clone(),
+                keychain_secret: None,
+            }
+        };
         self.0
             .execute(
                 "INSERT OR REPLACE INTO connectors(bot, name, connector) VALUES (?1, ?2, ?3)",
-                params![bot, c.name, json(c)],
+                params![bot, c.name, json(&stored)],
             )
             .map(drop)
     }
@@ -3046,6 +3459,22 @@ impl Store {
     }
 
     pub fn delete_connector(&self, bot: &str, name: &str) -> Result<bool> {
+        let row: Option<String> = self
+            .0
+            .query_row(
+                "SELECT connector FROM connectors WHERE bot = ?1 AND name = ?2",
+                [bot, name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = row else {
+            return Ok(false);
+        };
+        if let Ok(stored) = parse::<StoredConnector>(raw)
+            && let Some(kind) = stored.keychain_secret
+        {
+            kc(keychain::delete(&connector_secret_account(bot, name, kind)))?;
+        }
         Ok(self.0.execute(
             "DELETE FROM connectors WHERE bot = ?1 AND name = ?2",
             [bot, name],
@@ -3215,6 +3644,63 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn stored_connector_and_routine_shapes_scrub_secrets_and_match_hashes() {
+        let tok_a = format!("{}{}", "tok_", "a".repeat(24));
+        let tok_b = format!("{}{}", "tok_", "b".repeat(24));
+        let hash_a = token_hash(&tok_a);
+        let hash_b = token_hash(&tok_b);
+        assert_eq!(hash_a.len(), 64);
+        assert!(hash_a.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(hashes_equal(&hash_a, &token_hash(&tok_a)));
+        assert!(!hashes_equal(&hash_a, &hash_b));
+
+        // Legacy connector JSON without keychainSecret deserializes cleanly.
+        let env_val = format!("{}{}", "env_", "z".repeat(20));
+        let legacy_conn = serde_json::json!({
+            "name": "cli",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "npx", "args": [], "env": {"KEY": env_val}},
+        })
+        .to_string();
+        let parsed: StoredConnector = parse(legacy_conn).unwrap();
+        assert_eq!(parsed.keychain_secret, None);
+        assert_eq!(connector_secret_map(&parsed.connector).1["KEY"], env_val);
+
+        // Scrubbed connector JSON holds zero secret values and records keychainSecret.
+        let mut scrubbed = parsed.connector.clone();
+        connector_secret_map_mut(&mut scrubbed).1.clear();
+        let serialized = json(&StoredConnector {
+            connector: scrubbed,
+            keychain_secret: Some(ConnectorSecret::Env),
+        });
+        assert!(!serialized.contains(&env_val));
+        let round: StoredConnector = parse(serialized).unwrap();
+        assert_eq!(round.keychain_secret, Some(ConnectorSecret::Env));
+        assert!(connector_secret_map(&round.connector).1.is_empty());
+
+        // Scrubbed routine JSON holds hookTokenHash and zero raw hookToken.
+        let routine = Routine {
+            id: Some("abcd1234".into()),
+            name: "Hook".into(),
+            prompt: "Run.".into(),
+            enabled: true,
+            webhook: true,
+            hook_token: None,
+            ..Routine::default()
+        };
+        let stored_r = json(&StoredRoutine {
+            routine,
+            hook_token_hash: Some(hash_a.clone()),
+        });
+        assert!(!stored_r.contains(&tok_a));
+        assert!(!stored_r.contains("hookToken\""));
+        let round_r: StoredRoutine = parse(stored_r).unwrap();
+        assert_eq!(round_r.hook_token_hash.as_deref(), Some(hash_a.as_str()));
+        assert_eq!(round_r.routine.hook_token, None);
+        assert!(round_r.routine.webhook);
+    }
 
     #[test]
     fn a_snippet_is_cut_around_the_words_even_when_lower_case_is_longer() {

@@ -20531,3 +20531,540 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
         TcpStream::connect(("127.0.0.1", port)).is_err()
     });
 }
+
+#[test]
+fn connector_secrets_and_routine_hook_tokens_live_in_keychain_and_never_in_app_db() {
+    let home = home("keychain-conn-hook");
+    let trash = home.join("trash");
+    fs::create_dir(&trash).unwrap();
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env("APPD_TRASH", &trash);
+        })
+    };
+    let post = |url: &str, body: &str| {
+        let head = format!("content-length: {}\r\n", body.len());
+        http(url, "POST", None, &head, body)
+    };
+
+    let service = start();
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let env_secret = made_up("stdio-env");
+    let hdr_secret = made_up("http-hdr");
+    let env_secret_2 = made_up("stdio-env-2");
+
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {
+            "name": "cli",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "my-cli", "args": [], "env": {"API_KEY": env_secret}}
+        }}),
+    );
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {
+            "name": "web",
+            "enabled": true,
+            "transport": {"type": "http", "url": "https://api.example.com/mcp", "headers": {"Authorization": format!("Bearer {hdr_secret}")}}
+        }}),
+    );
+    let routine = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {
+            "name": "Hook",
+            "prompt": "Handle event.",
+            "enabled": true,
+            "webhook": true
+        }}),
+    )["routine"]
+        .clone();
+    let rid = routine["id"].as_str().unwrap().to_owned();
+    let hook_token = routine["hookToken"].as_str().unwrap().to_owned();
+    let hook_url = routine["hookUrl"].as_str().unwrap().to_owned();
+
+    // Raw app.db + WAL hold zero plaintext connector env/headers or routine hook_token.
+    for secret in [&env_secret, &hdr_secret, &hook_token] {
+        assert!(!db_holds(&home, secret), "{secret} leaked into app.db");
+    }
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let cli_raw: Value = serde_json::from_str(
+        &db.query_row(
+            "SELECT connector FROM connectors WHERE bot = ?1 AND name = 'cli'",
+            [&bot],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cli_raw["transport"]["env"], json!({}));
+    assert_eq!(cli_raw["keychainSecret"], "env");
+    let web_raw: Value = serde_json::from_str(
+        &db.query_row(
+            "SELECT connector FROM connectors WHERE bot = ?1 AND name = 'web'",
+            [&bot],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(web_raw["transport"]["headers"], json!({}));
+    assert_eq!(web_raw["keychainSecret"], "headers");
+    let routine_raw: Value = serde_json::from_str(
+        &db.query_row(
+            "SELECT routine FROM routines WHERE bot = ?1 AND id = ?2",
+            [&bot, &rid],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(routine_raw["webhook"], true);
+    assert!(routine_raw.get("hookToken").is_none(), "{routine_raw}");
+    let stored_hash = routine_raw["hookTokenHash"].as_str().unwrap();
+    assert_eq!(stored_hash.len(), 64);
+    assert_ne!(stored_hash, hook_token);
+    drop(db);
+
+    // Keychain holds the three scoped items.
+    let items = keychain_items(&home);
+    assert!(
+        items.contains(&format!("connector:{bot}:cli:env")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("connector:{bot}:web:headers")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("routine:{bot}:{rid}:hook_token")),
+        "{items}"
+    );
+
+    // Runtime hydration: list_connectors, list_routines, POST /hooks/<token>, and engine input.
+    let listed_conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    assert_eq!(listed_conns[0]["transport"]["env"]["API_KEY"], env_secret);
+    assert_eq!(
+        listed_conns[1]["transport"]["headers"]["Authorization"],
+        format!("Bearer {hdr_secret}")
+    );
+    let listed_routines = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(listed_routines[0]["hookToken"], hook_token);
+    assert_eq!(listed_routines[0]["hookUrl"], hook_url);
+
+    assert_eq!(post(&hook_url, "payload-1"), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let engine_in = input_of(&home, &bot);
+    assert!(engine_in.contains(&env_secret), "{engine_in}");
+    assert!(engine_in.contains(&hdr_secret), "{engine_in}");
+    assert!(engine_in.contains("payload-1"), "{engine_in}");
+
+    // Restart: everything still loads cleanly from the Keychain alone.
+    drop((w, service));
+    let _service = start();
+    let mut w = Window::connect(&home);
+    let listed_conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    assert_eq!(listed_conns[0]["transport"]["env"]["API_KEY"], env_secret);
+    assert_eq!(
+        listed_conns[1]["transport"]["headers"]["Authorization"],
+        format!("Bearer {hdr_secret}")
+    );
+    let listed_routines = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(listed_routines[0]["hookToken"], hook_token);
+    let new_hook_url = listed_routines[0]["hookUrl"].as_str().unwrap().to_owned();
+    assert_eq!(post(&new_hook_url, "payload-2"), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Emptying connector env removes its Keychain item.
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {
+            "name": "cli",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "my-cli", "args": [], "env": {}}
+        }}),
+    );
+    assert!(
+        !keychain_items(&home).contains(&format!("connector:{bot}:cli:env")),
+        "emptied env item should be deleted"
+    );
+
+    // Switching connector transport from HTTP to Stdio removes :headers and creates :env.
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {
+            "name": "web",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "my-web", "args": [], "env": {"K": env_secret_2}}
+        }}),
+    );
+    let items = keychain_items(&home);
+    assert!(
+        !items.contains(&format!("connector:{bot}:web:headers")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("connector:{bot}:web:env")),
+        "{items}"
+    );
+
+    // Turning webhook off removes its Keychain item and rejects the old URL.
+    w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {
+            "id": rid,
+            "name": "Hook",
+            "prompt": "Handle event.",
+            "enabled": true,
+            "schedule": {"frequency": "daily", "time": "09:00"},
+            "webhook": false
+        }}),
+    );
+    assert!(
+        !keychain_items(&home).contains(&format!("routine:{bot}:{rid}:hook_token")),
+        "turning webhook off should delete Keychain item"
+    );
+    assert_eq!(post(&new_hook_url, "after-off"), 404);
+
+    // Explicit delete_connector and delete_routine remove Keychain items.
+    let r2 = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {
+            "name": "Temp",
+            "prompt": "Temp.",
+            "enabled": true,
+            "webhook": true
+        }}),
+    )["routine"]
+        .clone();
+    let rid2 = r2["id"].as_str().unwrap().to_owned();
+    assert!(keychain_items(&home).contains(&format!("routine:{bot}:{rid2}:hook_token")));
+    w.ok("delete_connector", json!({"bot": bot, "name": "web"}));
+    w.ok("delete_routine", json!({"bot": bot, "routineId": rid2}));
+    let items = keychain_items(&home);
+    assert!(
+        !items.contains(&format!("connector:{bot}:web:env")),
+        "{items}"
+    );
+    assert!(
+        !items.contains(&format!("routine:{bot}:{rid2}:hook_token")),
+        "{items}"
+    );
+
+    // Deleting a bot cleans up all of its connector and routine Keychain items.
+    let bot2 = w.create_bot();
+    w.ok(
+        "set_connector",
+        json!({"bot": bot2, "connector": {
+            "name": "c1",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "my-cli", "args": [], "env": {"K": env_secret}}
+        }}),
+    );
+    w.ok(
+        "set_connector",
+        json!({"bot": bot2, "connector": {
+            "name": "c2",
+            "enabled": true,
+            "transport": {"type": "http", "url": "https://api.example.com/mcp", "headers": {"X-Key": hdr_secret}}
+        }}),
+    );
+    let r3 = w.ok(
+        "set_routine",
+        json!({"bot": bot2, "routine": {
+            "name": "Bot2Hook",
+            "prompt": "Run.",
+            "enabled": true,
+            "webhook": true
+        }}),
+    )["routine"]
+        .clone();
+    let rid3 = r3["id"].as_str().unwrap().to_owned();
+    let items = keychain_items(&home);
+    assert!(items.contains(&format!("connector:{bot2}:c1:env")));
+    assert!(items.contains(&format!("connector:{bot2}:c2:headers")));
+    assert!(items.contains(&format!("routine:{bot2}:{rid3}:hook_token")));
+
+    w.ok("delete_bot", json!({"bot": bot2}));
+    let items = keychain_items(&home);
+    assert!(!items.contains(&format!("connector:{bot2}:")), "{items}");
+    assert!(!items.contains(&format!("routine:{bot2}:")), "{items}");
+}
+
+#[test]
+fn legacy_connector_secrets_and_routine_hook_tokens_migrate_to_keychain_and_scrub_app_db() {
+    let home = home("keychain-conn-hook-migrate");
+    let start = |keychain: PathBuf| {
+        Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env("APPD_KEYCHAIN", keychain);
+        })
+    };
+    let post = |url: &str, body: &str| {
+        let head = format!("content-length: {}\r\n", body.len());
+        http(url, "POST", None, &head, body)
+    };
+
+    // Bootstrap schema and create a bot so conversations exist cleanly.
+    let service = start(home.join("keychain"));
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    drop((w, service));
+
+    let legacy_env = made_up("legacy-env");
+    let legacy_hdr = made_up("legacy-hdr");
+    let legacy_tok = format!("{}{}", "legtok", made_up("hook").replace('-', ""));
+    let legacy_stdio = json!({
+        "name": "cli",
+        "enabled": true,
+        "transport": {"type": "stdio", "command": "my-cli", "args": [], "env": {"TOKEN": legacy_env}}
+    });
+    let legacy_http = json!({
+        "name": "web",
+        "enabled": true,
+        "transport": {"type": "http", "url": "https://api.example.com/mcp", "headers": {"Authorization": format!("Bearer {legacy_hdr}")}}
+    });
+    let legacy_routine = json!({
+        "id": "aabbccdd",
+        "name": "LegacyHook",
+        "prompt": "Run legacy.",
+        "enabled": true,
+        "webhook": true,
+        "hookToken": legacy_tok
+    });
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT INTO connectors(bot, name, connector) VALUES (?1, 'cli', ?2)",
+        rusqlite::params![&bot, legacy_stdio.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO connectors(bot, name, connector) VALUES (?1, 'web', ?2)",
+        rusqlite::params![&bot, legacy_http.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO routines(bot, id, routine) VALUES (?1, 'aabbccdd', ?2)",
+        rusqlite::params![&bot, legacy_routine.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    for secret in [&legacy_env, &legacy_hdr, &legacy_tok] {
+        assert!(db_holds(&home, secret), "{secret} was not planted");
+    }
+
+    // With an unavailable Keychain, legacy secrets stay in app.db and keep working.
+    let service = start(home.join("fake-engine/keychain"));
+    let mut w = Window::connect(&home);
+    let conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    assert_eq!(conns[0]["transport"]["env"]["TOKEN"], legacy_env);
+    assert_eq!(
+        conns[1]["transport"]["headers"]["Authorization"],
+        format!("Bearer {legacy_hdr}")
+    );
+    let routines = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(routines[0]["hookToken"], legacy_tok);
+    let url = routines[0]["hookUrl"].as_str().unwrap().to_owned();
+    assert_eq!(post(&url, "broken-kc"), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    for secret in [&legacy_env, &legacy_hdr, &legacy_tok] {
+        assert!(
+            db_holds(&home, secret),
+            "{secret} was lost while Keychain was unavailable"
+        );
+    }
+    drop((w, service));
+
+    // With a working Keychain, startup migrates and scrubs all three secrets.
+    let service = start(home.join("keychain"));
+    let mut w = Window::connect(&home);
+    for secret in [&legacy_env, &legacy_hdr, &legacy_tok] {
+        assert!(!db_holds(&home, secret), "{secret} is still in app.db");
+    }
+    let items = keychain_items(&home);
+    assert!(
+        items.contains(&format!("connector:{bot}:cli:env")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("connector:{bot}:web:headers")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("routine:{bot}:aabbccdd:hook_token")),
+        "{items}"
+    );
+    let conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    assert_eq!(conns[0]["transport"]["env"]["TOKEN"], legacy_env);
+    assert_eq!(
+        conns[1]["transport"]["headers"]["Authorization"],
+        format!("Bearer {legacy_hdr}")
+    );
+    let routines = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(routines[0]["hookToken"], legacy_tok);
+    let url = routines[0]["hookUrl"].as_str().unwrap().to_owned();
+    assert_eq!(post(&url, "migrated"), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Live read-back migration: plaintext rows inserted after startup migrate on first read/hook.
+    let live_env = made_up("live-env");
+    let live_tok = format!("{}{}", "livetok", made_up("hook").replace('-', ""));
+    let live_conn = json!({
+        "name": "live",
+        "enabled": true,
+        "transport": {"type": "stdio", "command": "live-cli", "args": [], "env": {"KEY": live_env}}
+    });
+    let live_routine = json!({
+        "id": "11223344",
+        "name": "LiveHook",
+        "prompt": "Run live.",
+        "enabled": true,
+        "webhook": true,
+        "hookToken": live_tok
+    });
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT INTO connectors(bot, name, connector) VALUES (?1, 'live', ?2)",
+        rusqlite::params![&bot, live_conn.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO routines(bot, id, routine) VALUES (?1, '11223344', ?2)",
+        rusqlite::params![&bot, live_routine.to_string()],
+    )
+    .unwrap();
+    drop(db);
+
+    let conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    let live = conns
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "live")
+        .unwrap();
+    assert_eq!(live["transport"]["env"]["KEY"], live_env);
+
+    let base = url.rsplit_once("/hooks/").unwrap().0;
+    assert_eq!(post(&format!("{base}/hooks/{live_tok}"), "live-hit"), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let live_conn_row: String = db
+        .query_row(
+            "SELECT connector FROM connectors WHERE bot = ?1 AND name = 'live'",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let live_routine_row: String = db
+        .query_row(
+            "SELECT routine FROM routines WHERE bot = ?1 AND id = '11223344'",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(db);
+    assert!(!live_conn_row.contains(&live_env), "{live_conn_row}");
+    assert!(!live_routine_row.contains(&live_tok), "{live_routine_row}");
+    let items = keychain_items(&home);
+    assert!(
+        items.contains(&format!("connector:{bot}:live:env")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("routine:{bot}:11223344:hook_token")),
+        "{items}"
+    );
+
+    // Idempotent across another restart.
+    drop((w, service));
+    let _service = start(home.join("keychain"));
+    let mut w = Window::connect(&home);
+    let routines = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(routines.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn connector_and_routine_secrets_macos_would_ask_about_do_not_block_the_service() {
+    let home = home("keychain-asks-conn-hook");
+    let _service = start_asking(&home, |_| {});
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let env_secret = made_up("ask-env");
+
+    // Store a connector secret in the Keychain, then require macOS to ask about it.
+    let conn_account = format!("connector:{bot}:cli:env");
+    say_yes(&home, &format!("oauth:{bot}:cli"));
+    say_yes(&home, &conn_account);
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {
+            "name": "cli",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "my-cli", "args": [], "env": {"TOKEN": env_secret}}
+        }}),
+    );
+    assert!(!db_holds(&home, &env_secret));
+    forget_yes(&home, &conn_account);
+
+    // list_connectors returns keychain_waiting immediately; the core stays responsive.
+    assert_eq!(
+        refused(&mut w, "list_connectors", json!({"bot": bot})),
+        "keychain_waiting"
+    );
+    assert_eq!(
+        w.ok("list_bots", json!({}))["bots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    eventually("connector ask child", || asked(&home, &conn_account) == 1);
+    say_yes(&home, &conn_account);
+    w.wait_for(|f| f["type"] == "keychain_changed");
+    let conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    assert_eq!(conns[0]["transport"]["env"]["TOKEN"], env_secret);
+
+    // Create a webhook routine, move its token to Keychain on read-back, then require asking.
+    let routine = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {
+            "name": "AskHook",
+            "prompt": "Run ask.",
+            "enabled": true,
+            "webhook": true
+        }}),
+    )["routine"]
+        .clone();
+    let rid = routine["id"].as_str().unwrap().to_owned();
+    let hook_token = routine["hookToken"].as_str().unwrap().to_owned();
+    let hook_url = routine["hookUrl"].as_str().unwrap().to_owned();
+    let hook_account = format!("routine:{bot}:{rid}:hook_token");
+    say_yes(&home, &hook_account);
+    let listed = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(listed[0]["hookToken"], hook_token);
+    assert!(!db_holds(&home, &hook_token));
+    assert!(keychain_items(&home).contains(&hook_account));
+    forget_yes(&home, &hook_account);
+
+    // list_routines fails non-blockingly while asking; POST /hooks/<token> still works via hash!
+    assert_eq!(
+        refused(&mut w, "list_routines", json!({"bot": bot})),
+        "keychain_waiting"
+    );
+    eventually("routine ask child", || asked(&home, &hook_account) == 1);
+    assert_eq!(
+        http(&hook_url, "POST", None, "content-length: 4\r\n", "ping"),
+        202
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Once approved, list_routines returns the hydrated hook token and URL.
+    say_yes(&home, &hook_account);
+    w.wait_for(|f| f["type"] == "keychain_changed");
+    let listed = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(listed[0]["hookToken"], hook_token);
+    assert_eq!(listed[0]["hookUrl"], hook_url);
+}

@@ -934,7 +934,7 @@ impl Core {
             // Whoever holds the port instead is handed the token of every request meant for
             // us. New tokens make those worthless.
             for (bot, mut r) in store.all_routines().unwrap_or_default() {
-                if r.hook_token.is_some() {
+                if r.webhook || r.hook_token.is_some() {
                     r.hook_token = Some(sys::random_hex(16));
                     if let Err(e) = store.put_routine(&bot, &r) {
                         log!("bot {bot}: webhook token not renewed: {e}");
@@ -1107,7 +1107,7 @@ impl Core {
                     .is_some_and(|r| r.generation == generation);
                 let known = self
                     .store
-                    .connectors(&bot)
+                    .connectors_without_secrets(&bot)
                     .is_ok_and(|all| all.iter().any(|c| c.name == name));
                 if current && known {
                     self.report_connector(&bot, name, ConnectorReport::Failed(why));
@@ -2159,7 +2159,7 @@ impl Core {
             "run_routine" => {
                 let bot = self.bot_of(f)?;
                 let rid = str_field(f, "routineId")?;
-                let routine = (self.store.routines(&bot).map_err(internal)?)
+                let routine = (self.store.routines_without_tokens(&bot).map_err(internal)?)
                     .into_iter()
                     .find(|r| r.id.as_deref() == Some(rid))
                     .ok_or(("no_such_routine", "no such routine".into()))?;
@@ -2182,7 +2182,7 @@ impl Core {
             "list_routine_runs" => {
                 let bot = self.bot_of(f)?;
                 let id = str_field(f, "routineId")?;
-                let routines = self.store.routines(&bot).map_err(internal)?;
+                let routines = self.store.routines_without_tokens(&bot).map_err(internal)?;
                 if !routines.iter().any(|r| r.id.as_deref() == Some(id)) {
                     return Err(("no_such_routine", "no such routine".into()));
                 }
@@ -3057,7 +3057,10 @@ impl Core {
                 let blocked = field::<bool>(f, "blocked")?;
                 // Only a tool of a connector the bot has can be blocked; one that is gone can be unblocked.
                 if blocked {
-                    let own = self.store.connectors(&bot).map_err(internal)?;
+                    let own = self
+                        .store
+                        .connectors_without_secrets(&bot)
+                        .map_err(internal)?;
                     let project = self.project_of(&bot).map_err(internal)?;
                     let project = project.as_ref().and_then(|p| p.connector_name());
                     let known = tool
@@ -6016,7 +6019,7 @@ impl Core {
     fn routine_delivery(&self, bot: &str, routine_id: &str) -> Option<(&'static str, String)> {
         let routine = self
             .store
-            .routines(bot)
+            .routines_without_tokens(bot)
             .ok()?
             .into_iter()
             .find(|r| r.id.as_deref() == Some(routine_id))?;
@@ -7408,7 +7411,10 @@ impl Core {
 
     /// The connector `name` of `bot` and its address, if it is one that signs in.
     fn oauth_connector(&self, bot: &str, name: &str) -> Result<(Connector, String), Refusal> {
-        let all = self.store.connectors(bot).map_err(internal)?;
+        let all = self
+            .store
+            .connectors_without_secrets(bot)
+            .map_err(internal)?;
         let Some(c) = all.into_iter().find(|c| c.name == name) else {
             return Err(("no_such_connector", "no such connector".into()));
         };
@@ -7587,7 +7593,7 @@ impl Core {
                     up.socket.is_some()
                         || self
                             .store
-                            .connectors(&up.bot)
+                            .connectors_without_secrets(&up.bot)
                             .is_ok_and(|all| all.iter().any(|c| c.name == up.name && c.enabled))
                 }));
             }
@@ -7944,7 +7950,7 @@ impl Core {
             // Not for the transcript. Only a connector the bot still has is kept.
             let known = self
                 .store
-                .connectors(bot)
+                .connectors_without_secrets(bot)
                 .is_ok_and(|all| all.iter().any(|c| c.name == *name));
             if known {
                 // The server's mark can change between loads: a tool that lost it asks again.
@@ -9268,7 +9274,7 @@ impl Core {
 
     /// The first enabled connector that needs a sign-in the bot does not have, or cannot renew.
     fn signed_out(&self, bot: &str) -> Option<String> {
-        let all = self.store.connectors(bot).ok()?;
+        let all = self.store.connectors_without_secrets(bot).ok()?;
         all.into_iter()
             .filter(|c| c.enabled && c.oauth)
             .find(|c| match self.store.tokens(bot, &c.name) {
@@ -9360,10 +9366,7 @@ impl Core {
     /// A webhook was called: sends the routine with that token, with the request's data
     /// below its prompt. The answer is for whoever called.
     fn run_hook(&mut self, token: &str, data: &str) -> hooks::Answer {
-        let found = self.store.all_routines().map(|all| {
-            all.into_iter()
-                .find(|(_, r)| r.enabled && r.hook_token.as_deref() == Some(token))
-        });
+        let found = self.store.routine_by_hook_token(token);
         let (bot, r) = match found {
             Ok(Some(found)) => found,
             // An unknown token and a routine that is off look the same from outside.
@@ -9567,7 +9570,7 @@ impl Core {
     /// `/run <name>` came from a paired chat: starts the routine of that name, if it may be
     /// started so; if not, says which may.
     fn run_from_chat(&mut self, bot: &str, kind: &'static str, chat: &str, name: &str, data: &str) {
-        let mut allowed: Vec<Routine> = match self.store.routines(bot) {
+        let mut allowed: Vec<Routine> = match self.store.routines_without_tokens(bot) {
             Ok(all) => all.into_iter().filter(|r| r.enabled && r.chat).collect(),
             Err(e) => return log!("bot {bot}: routines not read: {e}"),
         };
@@ -9704,7 +9707,7 @@ impl Core {
 
     /// Marks the newest run of routine `id` with how its turn ended.
     fn routine_ended(&mut self, bot: &str, id: &str, outcome: RunOutcome, error: String) {
-        let Ok(routines) = self.store.routines(bot) else {
+        let Ok(routines) = self.store.routines_without_tokens(bot) else {
             return;
         };
         let Some(mut r) = routines.into_iter().find(|r| r.id.as_deref() == Some(id)) else {
@@ -9721,7 +9724,7 @@ impl Core {
 
     /// Adds the tokens of the turn that just ended to the newest run of routine `id`.
     fn routine_tokens(&mut self, bot: &str, id: &str, used: proto::Tokens) {
-        let Ok(routines) = self.store.routines(bot) else {
+        let Ok(routines) = self.store.routines_without_tokens(bot) else {
             return;
         };
         let Some(mut r) = routines.into_iter().find(|r| r.id.as_deref() == Some(id)) else {
@@ -9807,7 +9810,7 @@ impl Core {
         if self.store.agent(bot).map_err(unread)?.is_some() {
             return Err("a bot on an installed agent runs its connectors itself: the service cannot call one for it".into());
         }
-        let connectors = self.store.connectors(bot).map_err(unread)?;
+        let connectors = self.store.connectors_without_secrets(bot).map_err(unread)?;
         if !connectors
             .iter()
             .any(|c| c.name == w.connector && c.enabled)
@@ -9917,7 +9920,7 @@ impl Core {
     /// The first answer is only kept. A later one that is not the one kept starts the routine,
     /// once, with the answer in front of its prompt; an error never does.
     fn on_watched(&mut self, bot: &str, id: &str, watch: &Watch, result: Result<String, String>) {
-        let Ok(routines) = self.store.routines(bot) else {
+        let Ok(routines) = self.store.routines_without_tokens(bot) else {
             return;
         };
         let Some(mut r) = routines.into_iter().find(|r| r.id.as_deref() == Some(id)) else {
