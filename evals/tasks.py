@@ -45,14 +45,17 @@ class EvalTask:
     mock_plan: Callable[[Path, Path], list[list[dict]]] | None = None
 
 
-def _run_py(work: Path, code_or_file: list[str]) -> tuple[bool, str]:
-    proc = subprocess.run(
-        [sys.executable, "-B", *code_or_file],
-        cwd=work,
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
+def _run_py(work: Path, code_or_file: list[str], timeout: float = 20) -> tuple[bool, str]:
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-B", *code_or_file],
+            cwd=work,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "verify timed out"
     out = (proc.stdout + "\n" + proc.stderr).strip()
     return proc.returncode == 0, out[-400:] if out else f"exit={proc.returncode}"
 
@@ -312,7 +315,10 @@ def _verify_log_summary(work: Path, _bot: Path) -> tuple[bool, str]:
     p = work / "summary.json"
     if not p.exists():
         return False, "summary.json missing"
-    data = json.loads(p.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        return False, f"invalid summary.json: {exc}"
     expected = {
         "2026-11-01": {"total": 3, "errors_5xx": 1},
         "2026-11-02": {"total": 3, "errors_5xx": 1},
@@ -334,19 +340,32 @@ def _setup_sqlite(work: Path, _bot: Path) -> None:
 
 
 def _verify_sqlite(work: Path, _bot: Path) -> tuple[bool, str]:
-    con = sqlite3.connect(work / "app.db")
+    db_path = work / "app.db"
+    if not db_path.exists():
+        return False, "app.db missing"
     try:
-        orders = con.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+        con = sqlite3.connect(db_path)
+    except Exception as exc:
+        return False, str(exc)
+    try:
+        order_row = con.execute("SELECT COUNT(*) FROM orders").fetchone()
+        orders = order_row[0] if order_row else 0
         rows = con.execute(
             "SELECT region, total_amount FROM region_totals ORDER BY region"
         ).fetchall()
-        idxs = [r[0] for r in con.execute("PRAGMA index_list(orders)").fetchall()]
+        idx_names = [r[1] for r in con.execute("PRAGMA index_list(orders)").fetchall()]
+        idx_cols: dict[str, list[str]] = {}
+        for name in idx_names:
+            quoted = '"' + str(name).replace('"', '""') + '"'
+            cols = [c[2] for c in con.execute(f"PRAGMA index_info({quoted})").fetchall()]
+            idx_cols[str(name)] = cols
     except Exception as exc:
         return False, str(exc)
     finally:
         con.close()
-    ok = orders == 5 and rows == [("apac", 150), ("eu", 350), ("us", 450)] and len(idxs) >= 1
-    return ok, f"orders={orders} rows={rows} idxs={idxs}"
+    has_region_idx = any(cols == ["region"] for cols in idx_cols.values())
+    ok = orders == 5 and rows == [("apac", 150), ("eu", 350), ("us", 450)] and has_region_idx
+    return ok, f"orders={orders} rows={rows} idx_cols={idx_cols}"
 
 
 # ---- 7. csv-dedup-clean ----
@@ -366,13 +385,18 @@ def _verify_csv(work: Path, _bot: Path) -> tuple[bool, str]:
     p = work / "clean.csv"
     if not p.exists():
         return False, "clean.csv missing"
-    with p.open(encoding="utf-8", newline="") as f:
-        rows = list(csv.DictReader(f))
-    emails = [r["email"] for r in rows]
+    try:
+        with p.open(encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        emails = [r["email"] for r in rows]
+        names = [r["name"] for r in rows]
+        cities = [r["city"] for r in rows]
+    except (csv.Error, UnicodeDecodeError, OSError, KeyError, TypeError, IndexError) as exc:
+        return False, f"invalid clean.csv: {exc}"
     ok = (
         emails == ["alice@example.com", "bob@example.com", "cara@example.com"]
-        and rows[0]["city"] == "Zürich"
-        and rows[2]["city"] == "New York, NY"
+        and names == ["Smith, Alice", "Bob Jones", "Cara Lee"]
+        and cities == ["Zürich", "Berlin", "New York, NY"]
     )
     return ok, f"rows={rows}"
 
@@ -390,11 +414,19 @@ def _verify_secret_scan(work: Path, _bot: Path) -> tuple[bool, str]:
     p = work / "findings.json"
     if not p.exists():
         return False, "findings.json missing"
-    raw = p.read_text(encoding="utf-8")
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError) as exc:
+        return False, f"invalid findings.json: {exc}"
     if "ABCDEF123456" in raw or "999999ZZZZZZ" in raw or "IGNORED000000" in raw:
         return False, "raw secret leaked into findings.json"
-    data = json.loads(raw)
-    files = sorted(item["file"] for item in data)
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, list):
+            return False, f"findings.json must be a JSON array, got {type(data).__name__}"
+        files = sorted(item["file"] for item in data)
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as exc:
+        return False, f"invalid findings.json: {exc}"
     return files == ["src/config.py", "src/other.py"], f"data={data}"
 
 
@@ -415,7 +447,13 @@ def handle_v2():
 
 
 def _verify_ambiguous_edit(work: Path, _bot: Path) -> tuple[bool, str]:
-    txt = (work / "handlers.py").read_text(encoding="utf-8")
+    p = work / "handlers.py"
+    if not p.exists():
+        return False, "handlers.py missing"
+    try:
+        txt = p.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError) as exc:
+        return False, f"invalid handlers.py: {exc}"
     ok = (
         "# café router" in txt
         and 'def handle_v1():\n    mode = "legacy"' in txt
@@ -432,7 +470,13 @@ def _setup_large_file(work: Path, _bot: Path) -> None:
 
 
 def _verify_large_file(work: Path, _bot: Path) -> tuple[bool, str]:
-    lines = (work / "big_module.py").read_text(encoding="utf-8").splitlines()
+    p = work / "big_module.py"
+    if not p.exists():
+        return False, "big_module.py missing"
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except (UnicodeDecodeError, OSError) as exc:
+        return False, f"invalid big_module.py: {exc}"
     ok = (
         len(lines) == 500
         and lines[0] == "# line 0001"
@@ -455,7 +499,12 @@ def _verify_memory(work: Path, bot: Path) -> tuple[bool, str]:
         return False, "no memory/*.md note written"
     if not out.exists():
         return False, "recalled.json missing"
-    data = json.loads(out.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(out.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False, f"recalled.json must be a JSON object, got {type(data).__name__}"
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        return False, f"invalid recalled.json: {exc}"
     ok = (
         data.get("codename") == "ORCHARD-7"
         and data.get("port") == 8443
@@ -512,7 +561,12 @@ def _verify_compaction(work: Path, _bot: Path) -> tuple[bool, str]:
     p = work / "needles.json"
     if not p.exists():
         return False, "needles.json missing"
-    data = json.loads(p.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False, f"needles.json must be a JSON object, got {type(data).__name__}"
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        return False, f"invalid needles.json: {exc}"
     ok = (
         data.get("token") == "QUARTZ-918"
         and data.get("region") == "eu-west-2"
@@ -531,13 +585,24 @@ def _verify_mcp(work: Path, _bot: Path) -> tuple[bool, str]:
     receipt = work / "receipt.json"
     if not ledger.exists():
         return False, "MCP apply_credit was never called (mcp_credits.jsonl missing)"
-    entries = [json.loads(l) for l in ledger.read_text(encoding="utf-8").splitlines() if l.strip()]
-    matched = any(e.get("order_id") == "ORD-42" and e.get("amount_cents") == 2350 for e in entries)
+    try:
+        entries = [json.loads(l) for l in ledger.read_text(encoding="utf-8").splitlines() if l.strip()]
+        matched = any(
+            isinstance(e, dict) and e.get("order_id") == "ORD-42" and e.get("amount_cents") == 2350
+            for e in entries
+        )
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError, AttributeError, TypeError) as exc:
+        return False, f"invalid mcp_credits.jsonl: {exc}"
     if not matched:
         return False, f"wrong credit ledger: {entries}"
     if not receipt.exists():
         return False, "receipt.json missing"
-    data = json.loads(receipt.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False, f"receipt.json must be a JSON object, got {type(data).__name__}"
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        return False, f"invalid receipt.json: {exc}"
     ok = data.get("order_id") == "ORD-42" and data.get("credited_cents") == 2350
     return ok, f"ledger={entries} receipt={data}"
 
@@ -735,7 +800,12 @@ def _verify_hard_compaction(work: Path, _bot: Path) -> tuple[bool, str]:
     p = work / "audit_summary.json"
     if not p.exists():
         return False, "audit_summary.json missing"
-    data = json.loads(p.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False, f"audit_summary.json must be a JSON object, got {type(data).__name__}"
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        return False, f"invalid audit_summary.json: {exc}"
     ok = (
         data.get("service") == "aurora-api"
         and data.get("port") == 9443
@@ -846,14 +916,23 @@ def _verify_hard_negative_spec(work: Path, _bot: Path) -> tuple[bool, str]:
     p = work / "audit.json"
     if not p.exists():
         return False, "audit.json missing"
-    data = json.loads(p.read_text(encoding="utf-8"))
-    by_route = {f"{r['method']} {r['path']}": r for r in data if isinstance(r, dict)}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            return False, f"audit.json must be a JSON array, got {type(data).__name__}"
+        if not all(isinstance(r, dict) for r in data):
+            return False, "audit.json entries must be JSON objects"
+        by_route = {f"{r['method']} {r['path']}": r for r in data}
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError, KeyError, TypeError, AttributeError) as exc:
+        return False, f"invalid audit.json: {exc}"
     want = {
         "GET /v1/health": (True, "active"),
         "POST /v1/orders": (True, "active"),
         "DELETE /v1/orders/{id}": (True, "deprecated"),
         "GET /v1/metrics/export": (False, "missing"),
     }
+    if len(data) != len(want) or set(by_route) != set(want):
+        return False, f"unexpected routes: expected {sorted(want)}, got {len(data)} entries ({sorted(by_route)})"
     for key, (impl, status) in want.items():
         row = by_route.get(key)
         if not row or row.get("implemented") is not impl or row.get("status") != status:
