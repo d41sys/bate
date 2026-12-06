@@ -19,6 +19,7 @@ use std::time::Duration;
 const TABLE: &str = "application/vnd.bate.table+json";
 const TREE: &str = "application/vnd.bate.tree+json";
 const CODE: &str = "application/vnd.bate.code+json";
+const BRIEF: &str = "application/vnd.bate.brief+json";
 
 /// Most surfaces listed for a project, and most pages of the program's list that are read.
 const MAX_SURFACES: usize = 100;
@@ -371,6 +372,7 @@ fn kind_of(mime: &str) -> Option<&'static str> {
         TABLE => Some("table"),
         TREE => Some("tree"),
         CODE => Some("code"),
+        BRIEF => Some("brief"),
         _ => None,
     }
 }
@@ -413,6 +415,7 @@ fn cut_part(kind: &str, doc: &Value, offset: usize, limit: usize) -> Answered {
     let key = match kind {
         "table" => "rows",
         "tree" => "nodes",
+        "brief" => "actions",
         _ => "lines",
     };
     let all = doc[key]

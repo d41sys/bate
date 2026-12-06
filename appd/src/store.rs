@@ -321,6 +321,10 @@ CREATE TABLE IF NOT EXISTS skills_off(bot TEXT NOT NULL REFERENCES bots(id) ON D
 CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER);
 CREATE TABLE IF NOT EXISTS models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
 CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS brief_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
+CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
@@ -378,6 +382,8 @@ const BOT_TABLES: &[&str] = &[
     "profiles",
     "models",
     "fallback_models",
+    "fast_models",
+    "brief_cards",
     "step_limits",
     "web_search",
     "checks",
@@ -1151,6 +1157,133 @@ impl Store {
                 params![bot, model],
             )
             .map(drop)
+    }
+
+    /// Optional Fast-slot model for `bot` (used for auto-compaction, summaries, and read-only `fan_out`).
+    pub fn fast_model(&self, bot: &str) -> Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT model FROM fast_models WHERE bot = ?1",
+                [bot],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    pub fn set_fast_model(&self, bot: &str, model: &str) -> Result<()> {
+        if model.is_empty() {
+            return self
+                .0
+                .execute("DELETE FROM fast_models WHERE bot = ?1", [bot])
+                .map(drop);
+        }
+        self.0
+            .execute(
+                "INSERT INTO fast_models(bot, model) VALUES (?1, ?2) \
+                 ON CONFLICT(bot) DO UPDATE SET model = ?2",
+                params![bot, model],
+            )
+            .map(drop)
+    }
+
+    /// Stores or replaces an Actionable Brief Card for `bot`.
+    pub fn put_brief(&self, card: &proto::brief::BriefCard) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(id) DO UPDATE SET card = ?4, at = ?5",
+                params![card.id, card.bot, card.conversation, json(card), card.at_ms],
+            )
+            .map(drop)
+    }
+
+    /// Lists Actionable Brief Cards for `bot`, newest first (capped at 100).
+    pub fn list_briefs(&self, bot: &str) -> Result<Vec<proto::brief::BriefCard>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT card FROM brief_cards WHERE bot = ?1 ORDER BY at DESC LIMIT 100",
+        )?;
+        stmt.query_map([bot], |r| parse(r.get(0)?))?.collect()
+    }
+
+    /// Fetches a single Brief Card by id for `bot`.
+    pub fn brief(&self, bot: &str, id: &str) -> Result<Option<proto::brief::BriefCard>> {
+        self.0
+            .query_row(
+                "SELECT card FROM brief_cards WHERE bot = ?1 AND id = ?2",
+                [bot, id],
+                |r| parse(r.get(0)?),
+            )
+            .optional()
+    }
+
+    /// Notification policy (`approvals_only` + quiet hours `22:00-08:00` by default).
+    pub fn notification_policy(&self) -> Result<crate::notify::Policy> {
+        let row: Option<(String, String, String)> = self
+            .0
+            .query_row(
+                "SELECT level, quiet_start, quiet_end FROM notification_prefs WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((level, quiet_start, quiet_end)) => crate::notify::Policy {
+                level: crate::notify::NotificationLevel::parse(&level).unwrap_or_default(),
+                quiet_start,
+                quiet_end,
+            },
+            None => crate::notify::Policy::default(),
+        })
+    }
+
+    pub fn set_notification_policy(&self, policy: &crate::notify::Policy) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO notification_prefs(id, level, quiet_start, quiet_end) VALUES (1, ?1, ?2, ?3) \
+                 ON CONFLICT(id) DO UPDATE SET level = ?1, quiet_start = ?2, quiet_end = ?3",
+                params![
+                    policy.level.as_str(),
+                    policy.quiet_start,
+                    policy.quiet_end
+                ],
+            )
+            .map(drop)
+    }
+
+    /// Redacts transcript entries of `bot` containing `query` (case-insensitive) for
+    /// "Forget about..." privacy controls; returns the number of entries redacted.
+    pub fn forget_transcript(&self, bot: &str, query: &str, dry_run: bool) -> Result<usize> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Ok(0);
+        }
+        let mut stmt = self.0.prepare(
+            "SELECT t.seq, t.entry FROM transcript t \
+             JOIN conversations c ON c.id = t.conversation \
+             WHERE c.bot = ?1",
+        )?;
+        let rows: Vec<(i64, String)> = stmt
+            .query_map([bot], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        let mut matched = Vec::new();
+        for (seq, entry) in rows {
+            if entry.to_ascii_lowercase().contains(&q) {
+                matched.push(seq);
+            }
+        }
+        if !dry_run && !matched.is_empty() {
+            let tx = self.0.unchecked_transaction()?;
+            let redacted = serde_json::json!({"type": "text", "delta": "[forgotten by user]"}).to_string();
+            for seq in &matched {
+                tx.execute(
+                    "UPDATE transcript SET entry = ?1 WHERE seq = ?2",
+                    params![redacted, seq],
+                )?;
+                tx.execute("DELETE FROM search_items WHERE seq = ?1", [seq])?;
+            }
+            tx.commit()?;
+        }
+        Ok(matched.len())
     }
 
     /// The tool rounds a turn of `bot` may take; `None`: the default.
@@ -3422,6 +3555,18 @@ mod tests {
             store.set_ledger(id, "n", Ledger::Sent, 1).unwrap();
             store.set_model(id, "m", None).unwrap();
             store.set_fallback_model(id, "fallback-m").unwrap();
+            store.set_fast_model(id, "fast-m").unwrap();
+            store
+                .put_brief(&proto::brief::BriefCard {
+                    id: format!("brief-{id}"),
+                    bot: id.into(),
+                    conversation: conversation[id].clone(),
+                    title: "T".into(),
+                    summary: "S".into(),
+                    actions: vec![],
+                    at_ms: 1,
+                })
+                .unwrap();
             store.set_blocked(id, "web__x", true).unwrap();
             let used = proto::Tokens {
                 input: 1,

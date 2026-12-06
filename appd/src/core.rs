@@ -234,6 +234,12 @@ pub enum Msg {
     },
     /// A tool call arriving over a bot's per-session loopback MCP bridge.
     McpBridgeCall(BridgeCall),
+    /// Async completion of an `appd mcp --bot <id>` (`mcp_call`) daemon request.
+    McpCliReplied {
+        client: u64,
+        id: Value,
+        result: Result<String, String>,
+    },
     /// An async loopback MCP bridge tool call finished off the core's thread.
     McpBridgeDone {
         bot: String,
@@ -674,6 +680,8 @@ struct Running {
     /// Set when the engine's model request was refused for the bot's token limit, with the
     /// reason: the turn then ends as `limit`, not as an error.
     limited: Option<String>,
+    /// Set when the bot explicitly exited a proactive run via `nothing_to_report`.
+    silent: Option<String>,
     /// Who checks the running turn's answer, as set by the last `token` request that was for a
     /// check; taken by the answer to it.
     checking: Option<Checking>,
@@ -1154,6 +1162,12 @@ impl Core {
                 });
             }
             Msg::McpBridgeCall(call) => self.on_mcp_bridge_call(call),
+            Msg::McpCliReplied { client, id, result } => {
+                let mapped = result
+                    .map(|output| json!({"output": output}))
+                    .map_err(|err| ("mcp_failed", err));
+                self.reply(client, &id, "mcp_call", mapped);
+            }
             Msg::McpBridgeDone {
                 bot,
                 generation,
@@ -1162,7 +1176,9 @@ impl Core {
                 result,
                 reply,
             } => {
-                if self.engines.get(&bot).map(|r| r.generation) != Some(generation) {
+                if generation != 0
+                    && self.engines.get(&bot).map(|r| r.generation) != Some(generation)
+                {
                     let _ = reply.send(Err("the bot stopped".into()));
                     return;
                 }
@@ -3283,6 +3299,19 @@ impl Core {
                         Some(m)
                     }
                 };
+                let fast_model = match f.get("fastModel") {
+                    None => None,
+                    Some(Value::Null) => Some(""),
+                    Some(v) => {
+                        let m = v
+                            .as_str()
+                            .ok_or_else(|| bad("`fastModel` must be a string"))?;
+                        if !m.is_empty() {
+                            check_model(m, None).map_err(bad)?;
+                        }
+                        Some(m)
+                    }
+                };
                 let check = match f.get("check").filter(|v| !v.is_null()) {
                     None => None,
                     Some(v) => Some(match v.as_str() {
@@ -3369,6 +3398,18 @@ impl Core {
                             &bot,
                             Op::FallbackModel {
                                 model: fb.to_owned(),
+                            },
+                            Waiter::Quiet,
+                        )?;
+                    }
+                }
+                if let Some(fast) = fast_model {
+                    self.store.set_fast_model(&bot, fast).map_err(internal)?;
+                    if self.engines.contains_key(&bot) {
+                        self.send_op(
+                            &bot,
+                            Op::FastModel {
+                                model: fast.to_owned(),
                             },
                             Waiter::Quiet,
                         )?;
@@ -3903,6 +3944,175 @@ impl Core {
                 self.connectors_changed(&bot);
                 Ok(Some(json!({})))
             }
+            "list_briefs" => {
+                let bot = self.bot_of(f)?;
+                let briefs = self.store.list_briefs(&bot).map_err(internal)?;
+                Ok(Some(json!({"briefs": briefs})))
+            }
+            "act_brief" => {
+                let bot = self.bot_of(f)?;
+                let brief_id = str_field(f, "brief")?;
+                let action_id = str_field(f, "action")?;
+                let decision = str_field(f, "decision")?;
+                if !matches!(decision, "approve" | "edit" | "dismiss") {
+                    return Err(bad("`decision` must be `approve`, `edit`, or `dismiss`"));
+                }
+                let mut card = self
+                    .store
+                    .brief(&bot, brief_id)
+                    .map_err(internal)?
+                    .ok_or(("no_such_brief", format!("no brief `{brief_id}`")))?;
+                let act = card
+                    .actions
+                    .iter_mut()
+                    .find(|a| a.id == action_id)
+                    .ok_or(("no_such_action", format!("no action `{action_id}`")))?;
+                if act.status != proto::brief::ActionStatus::Pending {
+                    return Err(bad("this brief action has already been settled"));
+                }
+                if decision == "dismiss" {
+                    act.status = proto::brief::ActionStatus::Dismissed;
+                    self.store.put_brief(&card).map_err(internal)?;
+                    self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
+                    return Ok(Some(json!({"card": card})));
+                }
+                if decision == "edit"
+                    && let Some(edits) = f.get("arguments").and_then(Value::as_object)
+                {
+                    for (k, v) in edits {
+                        act.arguments.insert(k.clone(), v.clone());
+                    }
+                }
+                act.status = proto::brief::ActionStatus::Approved;
+                let tool = act.tool.clone();
+                let args = act.arguments.clone();
+                self.store.put_brief(&card).map_err(internal)?;
+                self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
+                // Dispatch the approved action through the standard MCP bridge audit & permission gate
+                // if it matches a built-in bridge tool; otherwise return the approved payload.
+                let dispatched = matches!(
+                    tool.as_str(),
+                    "browser" | "apple" | "desktop" | "memory_write" | "message_bot"
+                );
+                if dispatched {
+                    let (reply_tx, _reply_rx) = std::sync::mpsc::channel();
+                    self.on_mcp_bridge_call(BridgeCall {
+                        bot: bot.clone(),
+                        generation: 0,
+                        tool,
+                        arguments: args,
+                        reply: reply_tx,
+                    });
+                }
+                Ok(Some(json!({"card": card, "dispatched": dispatched})))
+            }
+            "forget_memory" => {
+                let bot = self.bot_of(f)?;
+                let query = str_field(f, "text")?.trim();
+                if query.is_empty() || query.len() > 200 {
+                    return Err(bad("`text` must be 1 to 200 bytes"));
+                }
+                let dry_run = f
+                    .get("dryRun")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let place = memory::Place::bot(&bot);
+                let matched_notes = memory::matching(&place, query)
+                    .map_err(|e| ("internal", e.to_string()))?;
+                if !dry_run {
+                    for name in &matched_notes {
+                        if let Ok(Some(before)) = memory::current(&place, name) {
+                            let copy = Kept {
+                                id: format!("forget-{}", sys::random_hex(6)),
+                                bot: Some(bot.clone()),
+                                conversation: String::new(),
+                                path: place.path(name),
+                                earlier: Some(before),
+                                after: None,
+                                who: "user",
+                                at: now_ms(),
+                                undone: false,
+                            };
+                            let _ = self.store.keep(Owner::Bot(&bot), &copy);
+                        }
+                        let _ = memory::delete(&place, name);
+                        let _ = self.store.delete_memory_entry(Owner::Bot(&bot), name);
+                    }
+                    if !matched_notes.is_empty() {
+                        self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
+                    }
+                }
+                let redacted_transcripts = self
+                    .store
+                    .forget_transcript(&bot, query, dry_run)
+                    .map_err(internal)?;
+                Ok(Some(json!({
+                    "removedNotes": matched_notes,
+                    "redactedTranscripts": redacted_transcripts,
+                    "dryRun": dry_run,
+                })))
+            }
+            "get_notifications" => {
+                let policy = self.store.notification_policy().map_err(internal)?;
+                Ok(Some(json!(policy)))
+            }
+            "set_notifications" => {
+                let mut policy = self.store.notification_policy().map_err(internal)?;
+                if let Some(level) = f.get("level").and_then(Value::as_str) {
+                    policy.level = crate::notify::NotificationLevel::parse(level).map_err(bad)?;
+                }
+                if let Some(start) = f.get("quietStart").and_then(Value::as_str) {
+                    if !start.is_empty() {
+                        crate::notify::parse_hhmm(start).map_err(bad)?;
+                    }
+                    policy.quiet_start = start.to_owned();
+                }
+                if let Some(end) = f.get("quietEnd").and_then(Value::as_str) {
+                    if !end.is_empty() {
+                        crate::notify::parse_hhmm(end).map_err(bad)?;
+                    }
+                    policy.quiet_end = end.to_owned();
+                }
+                self.store
+                    .set_notification_policy(&policy)
+                    .map_err(internal)?;
+                Ok(Some(json!(policy)))
+            }
+            "mcp_tools" => {
+                let _bot = self.bot_of(f)?;
+                Ok(Some(json!({"tools": crate::mcp_bridge::tool_schemas()})))
+            }
+            "mcp_call" => {
+                let bot = self.bot_of(f)?;
+                let tool = str_field(f, "tool")?.to_owned();
+                let arguments = f
+                    .get("arguments")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+                let tx = self.tx.clone();
+                let req_id = id.clone();
+                std::thread::spawn(move || {
+                    let result = match reply_rx.recv_timeout(Duration::from_secs(180)) {
+                        Ok(res) => res,
+                        Err(_) => Err("MCP tool call timed out waiting for approval or result".into()),
+                    };
+                    let _ = tx.send(Msg::McpCliReplied {
+                        client,
+                        id: req_id,
+                        result,
+                    });
+                });
+                self.on_mcp_bridge_call(BridgeCall {
+                    bot,
+                    generation: 0,
+                    tool,
+                    arguments,
+                    reply: reply_tx,
+                });
+                Ok(None)
+            }
             _ => Err(("unknown_command", format!("unknown command `{command}`"))),
         }
     }
@@ -4027,6 +4237,9 @@ impl Core {
         }
         if let Ok(Some(fallback)) = self.store.fallback_model(bot) {
             row["fallbackModel"] = json!(fallback);
+        }
+        if let Ok(Some(fast)) = self.store.fast_model(bot) {
+            row["fastModel"] = json!(fast);
         }
         if let Ok(Some(project)) = self.project_of(bot) {
             row["project"] = json!({"id": project.id, "name": project.name});
@@ -4269,6 +4482,7 @@ impl Core {
         let web_search = self.web_search_on(bot).map_err(internal)?;
         let model = self.store.model(bot).map_err(internal)?;
         let fallback_model = self.store.fallback_model(bot).map_err(internal)?;
+        let fast_model = self.store.fast_model(bot).map_err(internal)?;
         let whole_disk = self.store.whole_disk(bot).map_err(internal)?;
         let agent = self.store.agent(bot).map_err(internal)?;
         if agent.is_some() && !whole_disk {
@@ -4413,6 +4627,7 @@ impl Core {
                 call: None,
                 routine: None,
                 limited: None,
+                silent: None,
                 checking: None,
                 used: None,
                 later: None,
@@ -4447,6 +4662,9 @@ impl Core {
         }
         if let Some(model) = fallback_model {
             self.send_op(bot, Op::FallbackModel { model }, Waiter::Quiet)?;
+        }
+        if let Some(model) = fast_model {
+            self.send_op(bot, Op::FastModel { model }, Waiter::Quiet)?;
         }
         if !skill_folders.is_empty() {
             self.send_op(
@@ -6786,14 +7004,25 @@ impl Core {
     /// MCP bridge through Bate's permissions, `Needs you` approval cards, pause/token limits, and
     /// transcript audit trail.
     fn on_mcp_bridge_call(&mut self, call: BridgeCall) {
-        let Some(conversation) = self
-            .engines
-            .get(&call.bot)
-            .filter(|r| r.generation == call.generation)
-            .map(|r| r.conversation.clone())
-        else {
-            let _ = call.reply.send(Err("the bot stopped".into()));
-            return;
+        let conversation = if call.generation == 0 {
+            match self.store.current_conversation(&call.bot) {
+                Ok(c) => c,
+                Err(_) => {
+                    let _ = call.reply.send(Err("no such bot".into()));
+                    return;
+                }
+            }
+        } else {
+            let Some(c) = self
+                .engines
+                .get(&call.bot)
+                .filter(|r| r.generation == call.generation)
+                .map(|r| r.conversation.clone())
+            else {
+                let _ = call.reply.send(Err("the bot stopped".into()));
+                return;
+            };
+            c
         };
         if self.is_paused(&call.bot) {
             let _ = call.reply.send(Err("the bot is paused".into()));
@@ -6811,7 +7040,7 @@ impl Core {
                     return;
                 }
             };
-        let decision = self.decide_alone(&call.bot, kind, &target, Some(&conversation));
+        let decision = self.decide_alone_with_title(&call.bot, kind, &target, &title, Some(&conversation));
         match decision {
             Some(DENY) => {
                 let call_id = format!("mcp-{}", sys::random_hex(6));
@@ -8375,6 +8604,7 @@ impl Core {
                 r.busy = matches!(ev, Event::TurnStart { .. });
                 if r.busy {
                     r.limited = None;
+                    r.silent = None;
                     r.used = None;
                 }
                 if let Some(browsing) = r.browsing.take() {
@@ -8387,6 +8617,7 @@ impl Core {
                 }
                 let answered = if r.busy { None } else { r.call.take() };
                 let routine = if r.busy { None } else { r.routine.take() };
+                let silent = if r.busy { None } else { r.silent.take() };
                 let used = if r.busy { None } else { r.used.take() };
                 if !r.busy {
                     r.later = None;
@@ -8440,22 +8671,57 @@ impl Core {
                             ..
                         }
                     ) {
-                        let summary = ended.as_ref().map(|(s, _)| s.as_str()).unwrap_or("");
-                        self.lan.notify_push(crate::push::payload_for_done(
-                            &self.name_of(bot),
-                            summary,
-                        ));
-                        self.deliver_routine_reply(
-                            bot,
-                            id,
-                            summary,
-                            already_sent_to
-                                .as_ref()
-                                .map(|(kind, chat)| (*kind, chat.as_str())),
-                        );
+                        if let Some(reason) = silent {
+                            self.routine_ended(bot, id, RunOutcome::Silent, reason);
+                        } else {
+                            let summary = ended.as_ref().map(|(s, _)| s.as_str()).unwrap_or("");
+                            let policy = self.store.notification_policy().unwrap_or_default();
+                            if crate::notify::should_notify(
+                                &policy,
+                                crate::notify::EventKind::Brief,
+                                false,
+                                crate::notify::local_minutes_now(now_ms()),
+                            ) {
+                                self.lan.notify_push(crate::push::payload_for_done(
+                                    &self.name_of(bot),
+                                    summary,
+                                ));
+                            }
+                            self.deliver_routine_reply(
+                                bot,
+                                id,
+                                summary,
+                                already_sent_to
+                                    .as_ref()
+                                    .map(|(kind, chat)| (*kind, chat.as_str())),
+                            );
+                        }
                     }
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
+            }
+            Event::BriefCard {
+                id,
+                title,
+                summary,
+                actions,
+            } => {
+                let card = proto::brief::BriefCard {
+                    id: id.clone(),
+                    bot: bot.to_owned(),
+                    conversation: r.conversation.clone(),
+                    title: title.clone(),
+                    summary: summary.clone(),
+                    actions: actions.clone(),
+                    at_ms: now_ms(),
+                };
+                if let Err(e) = self.store.put_brief(&card) {
+                    log!("bot {bot}: brief card not stored: {e}");
+                }
+                self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
+            }
+            Event::Silent { reason } => {
+                r.silent = Some(reason.clone());
             }
             Event::Steered { text } => {
                 if let Some(i) = r.steered.iter().position(|t| t == text) {
