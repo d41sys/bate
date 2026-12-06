@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 pub const OUTPUT_CAP: usize = 64 << 10;
 /// Most bytes written to a spill file when `run` or `web_fetch` output exceeds `OUTPUT_CAP`.
 const SPILL_CAP: usize = 16 << 20;
-/// Most bytes of an image file `read` will encode for multimodal vision models.
-const IMAGE_CAP: u64 = 5 << 20;
+/// Most bytes of an image `read` or an MCP tool will pass to multimodal vision models.
+pub const IMAGE_CAP: u64 = 5 << 20;
 /// Most text one `read` returns.
 const READ_CAP: usize = 256 << 10;
 const READ_LINES: usize = 2000;
@@ -41,7 +41,7 @@ pub struct Control {
     pub question: Mutex<Option<String>>,
     /// What the last `write` or `edit` that changed a file kept of it; the turn takes it.
     pub kept: Mutex<Option<Kept>>,
-    /// An image loaded by `read`, for the turn to attach as multimodal content for the model.
+    /// An image loaded by `read` or an MCP tool, for the turn to attach as multimodal content for the model.
     pub image: Mutex<Option<ImageData>>,
 }
 
