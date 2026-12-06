@@ -448,6 +448,16 @@ class TestLiveServer(unittest.TestCase):
         self.assertIn("src/app.py", node_map)
         self.assertEqual(node_map["src/app.py"]["depth"], 1)
 
+        # Reading code-review://diff BEFORE view_diff must skip untracked symlinks escaping the repo
+        # (escape_link -> /etc/passwd sorts ahead of notes.txt/src/app.py in changed_paths).
+        pre_diff_resp, _ = self.rpc("resources/read", {"uri": "code-review://diff"})
+        pre_diff_content = pre_diff_resp["result"]["contents"][0]
+        self.assertEqual(pre_diff_content["mimeType"], "application/vnd.bate.code+json")
+        pre_diff_doc = json.loads(pre_diff_content["text"])
+        pre_joined = "\n".join(pre_diff_doc["lines"])
+        self.assertNotIn("escape_link", pre_joined)
+        self.assertNotIn("root:", pre_joined)
+
         # Select src/app.py via view_diff and read Code surface
         sel_res = self.call_tool("view_diff", {"uri": "code-review://changes", "target": "src/app.py"})
         self.assertFalse(sel_res.get("isError", False))

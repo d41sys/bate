@@ -15,6 +15,7 @@ import json
 import os
 import queue
 import socketserver
+import stat
 import subprocess
 import sys
 import tempfile
@@ -242,12 +243,25 @@ def parse_numstat_z(stdout: str) -> dict[str, dict]:
 
 
 def read_untracked_preview(project_folder: str, rel_path: str) -> tuple[str, bool]:
-    """Returns a diff-style bounded preview for an untracked regular file."""
+    """Returns a diff-style bounded preview for an untracked regular file inside project_folder."""
+    try:
+        rel_path = validate_rel_path(rel_path, project_folder)
+    except Failed:
+        return "", False
     full_path = os.path.join(project_folder, *rel_path.split("/"))
-    if not os.path.isfile(full_path):
+    if os.path.islink(full_path):
+        return "", False
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(full_path, flags)
+    except OSError:
         return "", False
     try:
-        with open(full_path, "rb") as f:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return "", False
+        with os.fdopen(fd, "rb") as f:
             raw = f.read(MAX_DIFF_BYTES + 1)
     except OSError as exc:
         return f"--- /dev/null\n+++ b/{rel_path}\n(cannot read file: {exc})", False
@@ -722,12 +736,27 @@ class CodeReviewServer:
             "actions": [{"tool": "refresh", "label": "Refresh"}],
         }
 
+    def _safe_diff_target(self, candidate: str | None) -> str | None:
+        if not candidate:
+            return None
+        try:
+            rel = validate_rel_path(candidate, self.project_folder)
+        except Failed:
+            return None
+        full = os.path.join(self.project_folder, *rel.split("/"))
+        if os.path.islink(full):
+            return None
+        return rel
+
     def _render_diff_code(self, part: dict) -> dict:
         changes = self._collect_changes()
         changed_paths = [c["path"] for c in changes]
-        target = self.selected_file
+        target = self._safe_diff_target(self.selected_file)
         if target is None or target not in changed_paths:
-            target = changed_paths[0] if changed_paths else None
+            target = next(
+                (safe for p in changed_paths if (safe := self._safe_diff_target(p)) is not None),
+                None,
+            )
 
         if target is None:
             return {
