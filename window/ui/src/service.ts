@@ -101,6 +101,15 @@ export const startDictation = () => invoke("start_dictation");
 /** What the shell says of starting the service with the app, if macOS wants the user's approval (the shell's). */
 export const serviceNote = () => invoke("service_note") as Promise<string | null>;
 
+/** The version built into Bate's own window, or `null` outside the desktop shell. */
+export const windowVersion = (): Promise<string | null> =>
+  inShell
+    ? (invoke("window_version") as Promise<string | null>).then(
+        (v) => (typeof v === "string" ? v : null),
+        () => null,
+      )
+    : Promise.resolve(null);
+
 /** The Dock icon's badge: how many bots wait for the person; 0 clears it (the shell's). */
 export const setBadge = (count: number) => invoke("set_badge", { count }) as Promise<void>;
 

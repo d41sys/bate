@@ -70,6 +70,18 @@ fn service_note(note: State<'_, Note>) -> Option<String> {
     note.get()
 }
 
+/// The version built into this window shell, so the page can notice if the service is on another.
+#[tauri::command]
+fn window_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// Returns the per-bot session nonce for `botfile://` frames, generating one on first request.
+#[tauri::command]
+fn botfile_nonce(nonces: State<'_, files::NonceStore>, bot: String) -> Result<String, String> {
+    nonces.nonce_for(&bot)
+}
+
 #[tauri::command]
 fn new_window(app: AppHandle) -> Result<(), String> {
     open_window(&app).map_err(|e| e.to_string())
@@ -339,12 +351,15 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(Bridges::default())
         .manage(Note::default())
+        .manage(files::NonceStore::default())
         .invoke_handler(tauri::generate_handler![
             send,
             recv,
             new_window,
             start_dictation,
             service_note,
+            window_version,
+            botfile_nonce,
             set_badge,
             notify_waiting,
             pick_path,
@@ -352,8 +367,17 @@ fn main() {
             hide_quick,
             open_in_bate
         ])
-        .register_uri_scheme_protocol("botfile", |_, request| {
-            files::serve(&proto::paths::home(), &request.uri().to_string())
+        .register_uri_scheme_protocol("botfile", |ctx, request| {
+            let url = request.uri().to_string();
+            let scoped = Url::parse(&url)
+                .ok()
+                .is_some_and(|parsed| parsed.query_pairs().any(|(key, _)| key == "nonce"));
+            if scoped {
+                let nonces = ctx.app_handle().state::<files::NonceStore>();
+                files::serve_scoped(&proto::paths::home(), &url, &nonces, &[])
+            } else {
+                files::serve(&proto::paths::home(), &url)
+            }
         })
         .menu(menu)
         .on_menu_event(|app, event| chosen(app, event.id().as_ref()))
