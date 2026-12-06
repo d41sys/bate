@@ -14,8 +14,12 @@ use std::time::{Duration, Instant};
 const VERSION: &str = "2025-06-18";
 /// Longest wait for `initialize` and `tools/list`.
 const SETUP: Duration = Duration::from_secs(30);
-/// Longest wait for one tool call.
+/// Longest wait for one tool call without progress notifications.
 const CALL: Duration = Duration::from_secs(120);
+/// Hard ceiling for a tool call extended by `notifications/progress`.
+const MAX_CALL_DEADLINE: Duration = Duration::from_secs(600);
+/// Short timeout for best-effort HTTP `notifications/cancelled` delivery.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Largest HTTP reply read.
 const MAX_REPLY: u64 = 64 << 20;
 /// How often a wait for a server looks for `abort`.
@@ -274,12 +278,14 @@ impl Server {
         let hello = json!({"protocolVersion": VERSION, "capabilities": {},
             "clientInfo": {"name": "bate", "version": env!("CARGO_PKG_VERSION")}});
         server.request("initialize", hello, SETUP, control)?;
-        server.send(
-            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-            None,
-            SETUP,
-            control,
-        )?;
+        server
+            .send(
+                &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                None,
+                Budget::fixed(SETUP),
+                control,
+            )
+            .map_err(|err| err.into_message("notifications/initialized", SETUP, SETUP))?;
         let mut cursor = None;
         // At most 50 pages: a server that always names a next page must not hold the turn.
         'pages: for _ in 0..50 {
@@ -344,22 +350,61 @@ impl Server {
         Ok(server)
     }
 
+    /// Best-effort MCP `notifications/cancelled` for an aborted or timed-out request.
+    fn send_cancelled(&mut self, id: u64, reason: &str) {
+        let message = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {
+                "requestId": id,
+                "reason": reason,
+            }
+        });
+        match &mut self.link {
+            Link::Stdio { stdin, .. } => {
+                if let Ok(mut line) = serde_json::to_vec(&message) {
+                    line.push(b'\n');
+                    let _ = stdin.write_all(&line);
+                    let _ = stdin.flush();
+                }
+            }
+            Link::Http {
+                agent,
+                url,
+                headers,
+                session,
+            } => {
+                let post = Post {
+                    agent: agent.clone(),
+                    url: url.clone(),
+                    headers: headers.clone(),
+                    session: session.clone(),
+                    timeout: CANCEL_TIMEOUT,
+                };
+                std::thread::spawn(move || {
+                    let _ = post.send(&message, None, None);
+                });
+            }
+        }
+    }
+
     /// Sends `message`. With `want`, the reply to that request id comes back over HTTP; over stdio
     /// replies arrive on `messages`.
     fn send(
         &mut self,
         message: &Value,
         want: Option<u64>,
-        timeout: Duration,
+        budget: Budget<'_>,
         control: &Control,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Option<Value>, WaitError> {
         match &mut self.link {
             Link::Stdio { stdin, .. } => {
-                let mut line = serde_json::to_vec(message).map_err(|e| e.to_string())?;
+                let mut line =
+                    serde_json::to_vec(message).map_err(|e| WaitError::Other(e.to_string()))?;
                 line.push(b'\n');
                 stdin
                     .write_all(&line)
-                    .map_err(|e| format!("the server stopped: {e}"))?;
+                    .map_err(|e| WaitError::Other(format!("the server stopped: {e}")))?;
                 Ok(None)
             }
             Link::Http {
@@ -368,36 +413,101 @@ impl Server {
                 headers,
                 session,
             } => {
-                // On its own thread, so `abort` does not wait for the server. A request given up
-                // on ends by itself at `timeout`.
-                let (tx, result) = mpsc::channel();
+                // On its own thread, so `abort` does not wait for the server. The HTTP client's
+                // timeout sits slightly past `hard_timeout` so our deadline check fires first and
+                // emits `notifications/cancelled`, while any abandoned request still cleans up.
+                let (tx, events) = mpsc::channel();
                 let post = Post {
                     agent: agent.clone(),
                     url: url.clone(),
                     headers: headers.clone(),
                     session: session.clone(),
-                    timeout,
+                    timeout: budget.hard_timeout.saturating_add(Duration::from_secs(1)),
                 };
                 let message = message.clone();
-                std::thread::spawn(move || tx.send(post.send(&message, want)));
+                let progress_token = budget.progress_token.map(str::to_owned);
+                std::thread::spawn(move || {
+                    let progress = progress_token.as_deref().map(|token| (token, &tx));
+                    let done = post.send(&message, want, progress);
+                    let _ = tx.send(HttpEvent::Done(done));
+                });
+                let start = Instant::now();
+                let hard_deadline = start + budget.hard_timeout;
+                let mut deadline = start + budget.timeout;
                 loop {
-                    match result.recv_timeout(POLL) {
-                        Ok(result) => {
-                            let (id, reply) = result?;
+                    if control.aborted() {
+                        return Err(WaitError::Aborted);
+                    }
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(WaitError::TimedOut {
+                            hit_ceiling: deadline >= hard_deadline
+                                && budget.hard_timeout > budget.timeout,
+                        });
+                    }
+                    let wait = POLL.min(deadline - now);
+                    match events.recv_timeout(wait) {
+                        Ok(HttpEvent::Progress) => {
+                            deadline = (Instant::now() + budget.timeout).min(hard_deadline);
+                        }
+                        Ok(HttpEvent::Done(result)) => {
+                            let (id, reply) = result.map_err(WaitError::Other)?;
                             if id.is_some() {
                                 *session = id;
                             }
                             return Ok(reply);
                         }
-                        Err(RecvTimeoutError::Timeout) if control.aborted() => {
-                            return Err(ABORTED.into());
-                        }
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => {
-                            return Err(format!("the request to {} was lost", origin(url)));
+                            return Err(WaitError::Other(format!(
+                                "the request to {} was lost",
+                                origin(url)
+                            )));
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Waits for the stdio reply to request `id`, extending the deadline on matching progress.
+    fn wait_stdio(
+        &self,
+        id: u64,
+        budget: Budget<'_>,
+        control: &Control,
+    ) -> Result<Value, WaitError> {
+        let Link::Stdio { messages, .. } = &self.link else {
+            unreachable!("HTTP replies at once")
+        };
+        let start = Instant::now();
+        let hard_deadline = start + budget.hard_timeout;
+        let mut deadline = start + budget.timeout;
+        loop {
+            if control.aborted() {
+                return Err(WaitError::Aborted);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(WaitError::TimedOut {
+                    hit_ceiling: deadline >= hard_deadline && budget.hard_timeout > budget.timeout,
+                });
+            }
+            let wait = POLL.min(deadline - now);
+            match messages.recv_timeout(wait) {
+                Ok(message) if is_reply(&message, id) => return Ok(message),
+                // Notifications, requests to us (we offer no capabilities), replies to calls given up on.
+                Ok(message) => {
+                    if let Some(token) = budget.progress_token
+                        && is_matching_progress(&message, token)
+                    {
+                        deadline = (Instant::now() + budget.timeout).min(hard_deadline);
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(WaitError::Other("the server stopped".into()));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
             }
         }
     }
@@ -410,33 +520,45 @@ impl Server {
         timeout: Duration,
         control: &Control,
     ) -> Result<Value, String> {
+        self.request_with_progress(method, params, timeout, None, control)
+    }
+
+    /// One request with optional `_meta.progressToken` deadline extension capped at `max_deadline`.
+    fn request_with_progress(
+        &mut self,
+        method: &str,
+        mut params: Value,
+        timeout: Duration,
+        max_deadline: Option<Duration>,
+        control: &Control,
+    ) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
+        let progress_token = max_deadline.map(|_| format!("bate-{id}"));
+        if let (Some(token), Some(obj)) = (&progress_token, params.as_object_mut()) {
+            obj.insert("_meta".into(), json!({"progressToken": token}));
+        }
+        let hard_timeout = max_deadline.map_or(timeout, |cap| cap.max(timeout));
+        let budget = Budget {
+            timeout,
+            hard_timeout,
+            progress_token: progress_token.as_deref(),
+        };
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        let mut reply = match self.send(&message, Some(id), timeout, control)? {
-            Some(reply) => reply,
-            None => {
-                let Link::Stdio { messages, .. } = &self.link else {
-                    unreachable!("HTTP replies at once")
-                };
-                let deadline = Instant::now() + timeout;
-                loop {
-                    match messages.recv_timeout(POLL) {
-                        Ok(message) if is_reply(&message, id) => break message,
-                        // Notifications, requests to us (we offer no capabilities), replies to calls given up on.
-                        Ok(_) => {}
-                        Err(RecvTimeoutError::Disconnected) => {
-                            return Err("the server stopped".into());
-                        }
-                        Err(RecvTimeoutError::Timeout) if control.aborted() => {
-                            return Err(ABORTED.into());
-                        }
-                        Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
-                            return Err(format!("no reply to {method} in {} s", timeout.as_secs()));
-                        }
-                        Err(RecvTimeoutError::Timeout) => {}
-                    }
+        let outcome = match self.send(&message, Some(id), budget, control) {
+            Ok(Some(reply)) => Ok(reply),
+            Ok(None) => self.wait_stdio(id, budget, control),
+            Err(err) => Err(err),
+        };
+        let mut reply = match outcome {
+            Ok(reply) => reply,
+            Err(err) => {
+                match &err {
+                    WaitError::Aborted => self.send_cancelled(id, "aborted by user"),
+                    WaitError::TimedOut { .. } => self.send_cancelled(id, "request timed out"),
+                    WaitError::Other(_) => {}
                 }
+                return Err(err.into_message(method, timeout, hard_timeout));
             }
         };
         if let Some(error) = reply.get("error") {
@@ -454,10 +576,11 @@ impl Server {
         control: &Control,
         timeout: Duration,
     ) -> Result<String, String> {
-        let result = self.request(
+        let result = self.request_with_progress(
             "tools/call",
             json!({"name": name, "arguments": args}),
             timeout,
+            Some(MAX_CALL_DEADLINE),
             control,
         )?;
         let mut text = String::new();
@@ -485,6 +608,48 @@ impl Server {
     }
 }
 
+/// Idle timeout, hard ceiling, and optional progress token for one request.
+#[derive(Clone, Copy)]
+struct Budget<'a> {
+    timeout: Duration,
+    hard_timeout: Duration,
+    progress_token: Option<&'a str>,
+}
+
+impl Budget<'_> {
+    fn fixed(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            hard_timeout: timeout,
+            progress_token: None,
+        }
+    }
+}
+
+enum HttpEvent {
+    Progress,
+    Done(Result<(Option<String>, Option<Value>), String>),
+}
+
+enum WaitError {
+    Aborted,
+    TimedOut { hit_ceiling: bool },
+    Other(String),
+}
+
+impl WaitError {
+    fn into_message(self, method: &str, timeout: Duration, hard_timeout: Duration) -> String {
+        match self {
+            Self::Aborted => ABORTED.into(),
+            Self::TimedOut { hit_ceiling } => {
+                let limit = if hit_ceiling { hard_timeout } else { timeout };
+                format!("no reply to {method} in {} s", limit.as_secs())
+            }
+            Self::Other(msg) => msg,
+        }
+    }
+}
+
 /// One HTTP POST to a server, with everything it needs owned so that it can run on its own thread.
 struct Post {
     agent: ureq::Agent,
@@ -500,6 +665,7 @@ impl Post {
         &self,
         message: &Value,
         want: Option<u64>,
+        progress: Option<(&str, &mpsc::Sender<HttpEvent>)>,
     ) -> Result<(Option<String>, Option<Value>), String> {
         // In errors, which the model reads, the server is named without its path: that may
         // hold a secret (a key in the address).
@@ -558,10 +724,16 @@ impl Post {
                 continue;
             }
             if text.is_empty() {
-                if let Ok(message) = serde_json::from_str::<Value>(&data)
-                    && is_reply(&message, id)
-                {
-                    return Ok((session, Some(message)));
+                if let Ok(message) = serde_json::from_str::<Value>(&data) {
+                    if is_reply(&message, id) {
+                        return Ok((session, Some(message)));
+                    }
+                    if let Some((token, tx)) = progress
+                        && is_matching_progress(&message, token)
+                        && tx.send(HttpEvent::Progress).is_err()
+                    {
+                        return Err(format!("{url} stream cancelled"));
+                    }
                 }
                 data.clear();
             }
@@ -584,9 +756,378 @@ fn is_reply(message: &Value, id: u64) -> bool {
     message["id"] == id && message.get("method").is_none()
 }
 
+/// Whether `message` is a `notifications/progress` frame for `token`.
+fn is_matching_progress(message: &Value, token: &str) -> bool {
+    message["method"] == "notifications/progress"
+        && message["params"]["progressToken"].as_str() == Some(token)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::net::{TcpListener, TcpStream};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    static NEXT_TEST_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let n = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("bate-mcp-{label}-{}-{n}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const FAKE_STDIO_MCP: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  tok=$(printf '%s' "$line" | sed -n 's/.*"progressToken":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}}\n' "$id"
+      ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"hang","inputSchema":{"type":"object"}},{"name":"progress_ok","inputSchema":{"type":"object"}},{"name":"progress_wrong","inputSchema":{"type":"object"}},{"name":"progress_forever","inputSchema":{"type":"object"}}]}}\n' "$id"
+      ;;
+    *'"method":"notifications/cancelled"'*)
+      printf '%s\n' "$line" >> cancelled.log
+      ;;
+    *'"method":"tools/call"'*)
+      printf '%s\n' "$line" >> calls.log
+      case "$line" in
+        *'"name":"hang"'*)
+          ;;
+        *'"name":"progress_ok"'*)
+          (
+            sleep 0.12
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":1,"total":3}}\n' "$tok"
+            sleep 0.12
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":2,"total":3}}\n' "$tok"
+            sleep 0.12
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":3,"total":3}}\n' "$tok"
+            sleep 0.12
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"finished with progress"}]}}\n' "$id"
+          ) &
+          ;;
+        *'"name":"progress_wrong"'*)
+          (
+            sleep 0.08
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"forged-token","progress":1}}\n'
+            sleep 0.08
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"forged-token","progress":2}}\n'
+            sleep 0.08
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"forged-token","progress":3}}\n'
+            sleep 0.36
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"too late"}]}}\n' "$id"
+          ) &
+          ;;
+        *'"name":"progress_forever"'*)
+          (
+            i=0
+            while [ "$i" -lt 60 ]; do
+              sleep 0.06
+              printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":%s}}\n' "$tok" "$i"
+              i=$((i + 1))
+            done
+          ) &
+          ;;
+      esac
+      ;;
+  esac
+done
+"#;
+
+    fn connect_fake_stdio(dir: &TestDir, control: &Control) -> Server {
+        let script = dir.path().join("fake-mcp");
+        fs::write(&script, FAKE_STDIO_MCP).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let connector = Connector {
+            name: "fake".into(),
+            enabled: true,
+            transport: Transport::Stdio {
+                command: script.to_str().unwrap().into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+        };
+        Server::connect(&connector, dir.path(), control).unwrap()
+    }
+
+    fn wait_for_json_line(path: &Path) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Ok(text) = fs::read_to_string(path)
+                && let Some((line, _)) = text.split_once('\n')
+                && let Ok(value) = serde_json::from_str::<Value>(line)
+            {
+                return value;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!("timed out waiting for a JSON line in {}", path.display());
+    }
+
+    fn read_http_request(stream: &TcpStream) -> Option<(String, Value)> {
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+            let lower = line.to_ascii_lowercase();
+            if let Some(value) = lower.strip_prefix("content-length:") {
+                length = value.trim().parse().ok()?;
+            }
+            head.push_str(&lower);
+        }
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body).ok()?;
+        let json = serde_json::from_slice(&body).ok()?;
+        Some((head, json))
+    }
+
+    fn write_http_json(stream: &mut TcpStream, status: &str, extra: &str, body: &str) {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.flush();
+    }
+
+    struct FakeHttpServer {
+        url: String,
+        calls: Receiver<(String, Value)>,
+        cancels: Receiver<(String, Value)>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Drop for FakeHttpServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl FakeHttpServer {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+            let (call_tx, calls) = mpsc::channel();
+            let (cancel_tx, cancels) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_loop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else {
+                        break;
+                    };
+                    let call_tx = call_tx.clone();
+                    let cancel_tx = cancel_tx.clone();
+                    let stop = Arc::clone(&stop_loop);
+                    std::thread::spawn(move || {
+                        let Some((head, body)) = read_http_request(&stream) else {
+                            return;
+                        };
+                        let id = body["id"].clone();
+                        let reply = |result: Value| {
+                            json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+                        };
+                        match body["method"].as_str().unwrap_or("") {
+                            "initialize" => {
+                                let payload = reply(json!({
+                                    "protocolVersion": VERSION,
+                                    "capabilities": {"tools": {}},
+                                    "serverInfo": {"name": "web", "version": "1"}
+                                }));
+                                write_http_json(
+                                    &mut stream,
+                                    "200 OK",
+                                    "mcp-session-id: sess-42\r\n",
+                                    &payload,
+                                );
+                            }
+                            "tools/list" => {
+                                let payload = reply(json!({
+                                    "tools": [
+                                        {"name": "hang", "inputSchema": {"type": "object"}},
+                                        {"name": "progress_ok", "inputSchema": {"type": "object"}},
+                                        {"name": "progress_wrong", "inputSchema": {"type": "object"}},
+                                        {"name": "progress_forever", "inputSchema": {"type": "object"}}
+                                    ]
+                                }));
+                                write_http_json(&mut stream, "200 OK", "", &payload);
+                            }
+                            "notifications/cancelled" => {
+                                let _ = cancel_tx.send((head, body));
+                                stop.store(true, Ordering::SeqCst);
+                                write_http_json(&mut stream, "202 Accepted", "", "");
+                            }
+                            "tools/call" => {
+                                let name = body["params"]["name"].as_str().unwrap_or("").to_owned();
+                                let token = body["params"]["_meta"]["progressToken"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .to_owned();
+                                let _ = call_tx.send((head, body));
+                                let sse_head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                                if stream.write_all(sse_head.as_bytes()).is_err()
+                                    || stream.flush().is_err()
+                                {
+                                    return;
+                                }
+                                match name.as_str() {
+                                    "hang" => {
+                                        let deadline = Instant::now() + Duration::from_secs(5);
+                                        while !stop.load(Ordering::SeqCst)
+                                            && Instant::now() < deadline
+                                        {
+                                            std::thread::sleep(Duration::from_millis(20));
+                                        }
+                                    }
+                                    "progress_ok" => {
+                                        for step in 1..=3 {
+                                            std::thread::sleep(Duration::from_millis(120));
+                                            let event = format!(
+                                                "data: {}\n\n",
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "method": "notifications/progress",
+                                                    "params": {
+                                                        "progressToken": token,
+                                                        "progress": step,
+                                                        "total": 3
+                                                    }
+                                                })
+                                            );
+                                            if stream.write_all(event.as_bytes()).is_err()
+                                                || stream.flush().is_err()
+                                            {
+                                                return;
+                                            }
+                                        }
+                                        std::thread::sleep(Duration::from_millis(120));
+                                        let done = format!(
+                                            "data: {}\n\n",
+                                            reply(json!({
+                                                "content": [{"type": "text", "text": "sse progress done"}]
+                                            }))
+                                        );
+                                        let _ = stream.write_all(done.as_bytes());
+                                        let _ = stream.flush();
+                                    }
+                                    "progress_wrong" => {
+                                        for step in 1..=3 {
+                                            std::thread::sleep(Duration::from_millis(80));
+                                            let event = format!(
+                                                "data: {}\n\n",
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "method": "notifications/progress",
+                                                    "params": {
+                                                        "progressToken": "forged-token",
+                                                        "progress": step
+                                                    }
+                                                })
+                                            );
+                                            if stream.write_all(event.as_bytes()).is_err()
+                                                || stream.flush().is_err()
+                                            {
+                                                return;
+                                            }
+                                        }
+                                        std::thread::sleep(Duration::from_millis(360));
+                                        let done = format!(
+                                            "data: {}\n\n",
+                                            reply(json!({
+                                                "content": [{"type": "text", "text": "too late"}]
+                                            }))
+                                        );
+                                        let _ = stream.write_all(done.as_bytes());
+                                        let _ = stream.flush();
+                                    }
+                                    "progress_forever" => {
+                                        for step in 0..60 {
+                                            if stop.load(Ordering::SeqCst) {
+                                                return;
+                                            }
+                                            std::thread::sleep(Duration::from_millis(60));
+                                            let event = format!(
+                                                "data: {}\n\n",
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "method": "notifications/progress",
+                                                    "params": {
+                                                        "progressToken": token,
+                                                        "progress": step
+                                                    }
+                                                })
+                                            );
+                                            if stream.write_all(event.as_bytes()).is_err()
+                                                || stream.flush().is_err()
+                                            {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            _ => write_http_json(&mut stream, "202 Accepted", "", ""),
+                        }
+                    });
+                }
+            });
+            Self {
+                url,
+                calls,
+                cancels,
+                stop,
+            }
+        }
+    }
+
+    fn connect_http(url: String, dir: &TestDir, control: &Control) -> Server {
+        let connector = Connector {
+            name: "web".into(),
+            enabled: true,
+            transport: Transport::Http {
+                url,
+                headers: BTreeMap::from([("X-Test".to_owned(), "hdr-value".to_owned())]),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+        };
+        Server::connect(&connector, dir.path(), control).unwrap()
+    }
 
     #[test]
     fn an_error_names_the_server_without_the_path_of_its_address() {
@@ -598,8 +1139,283 @@ mod tests {
             session: None,
             timeout: Duration::from_secs(5),
         };
-        let error = post.send(&serde_json::json!({}), None).unwrap_err();
+        let error = post.send(&serde_json::json!({}), None, None).unwrap_err();
         assert!(error.contains("http://127.0.0.1:1:"), "{error}");
         assert!(!error.contains("s3cret"), "{error}");
+    }
+
+    #[test]
+    fn matching_progress_requires_method_and_exact_string_token() {
+        let valid = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {"progressToken": "bate-3", "progress": 1, "total": 4}
+        });
+        assert!(is_matching_progress(&valid, "bate-3"));
+        assert!(!is_matching_progress(&valid, "bate-4"));
+
+        let numeric_token = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {"progressToken": 3, "progress": 1}
+        });
+        assert!(!is_matching_progress(&numeric_token, "3"));
+
+        let wrong_method = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/message",
+            "params": {"progressToken": "bate-3"}
+        });
+        assert!(!is_matching_progress(&wrong_method, "bate-3"));
+
+        let missing_params = json!({"jsonrpc": "2.0", "method": "notifications/progress"});
+        assert!(!is_matching_progress(&missing_params, "bate-3"));
+    }
+
+    #[test]
+    fn stdio_sends_cancelled_on_abort() {
+        let dir = TestDir::new("stdio-abort");
+        let control = Control::default();
+        let mut server = connect_fake_stdio(&dir, &control);
+        let calls_log = dir.path().join("calls.log");
+
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let req = wait_for_json_line(&calls_log);
+                assert_eq!(
+                    req["params"]["_meta"]["progressToken"],
+                    format!("bate-{}", req["id"])
+                );
+                control.abort();
+            });
+            server.call("hang", &Map::new(), &control, Duration::from_secs(5))
+        });
+
+        assert_eq!(result.unwrap_err(), ABORTED);
+        let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
+        assert_eq!(cancelled["jsonrpc"], "2.0");
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "aborted by user");
+    }
+
+    #[test]
+    fn stdio_sends_cancelled_on_timeout() {
+        let dir = TestDir::new("stdio-timeout");
+        let control = Control::default();
+        let mut server = connect_fake_stdio(&dir, &control);
+
+        let err = server
+            .call("hang", &Map::new(), &control, Duration::from_millis(180))
+            .unwrap_err();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+
+        let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
+        assert_eq!(cancelled["jsonrpc"], "2.0");
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn stdio_valid_progress_extends_deadline() {
+        let dir = TestDir::new("stdio-progress-ok");
+        let control = Control::default();
+        let mut server = connect_fake_stdio(&dir, &control);
+
+        let result = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_ok", "arguments": {}}),
+                Duration::from_millis(300),
+                Some(Duration::from_millis(2000)),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(result["content"][0]["text"], "finished with progress");
+
+        let req = wait_for_json_line(&dir.path().join("calls.log"));
+        assert_eq!(req["params"]["_meta"]["progressToken"], "bate-3");
+    }
+
+    #[test]
+    fn stdio_wrong_progress_token_does_not_extend_deadline() {
+        let dir = TestDir::new("stdio-progress-wrong");
+        let control = Control::default();
+        let mut server = connect_fake_stdio(&dir, &control);
+
+        let err = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_wrong", "arguments": {}}),
+                Duration::from_millis(240),
+                Some(Duration::from_millis(2000)),
+                &control,
+            )
+            .unwrap_err();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+
+        let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn stdio_continuous_progress_stops_at_hard_ceiling() {
+        let dir = TestDir::new("stdio-progress-ceiling");
+        let control = Control::default();
+        let mut server = connect_fake_stdio(&dir, &control);
+
+        let started = Instant::now();
+        let err = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_forever", "arguments": {}}),
+                Duration::from_millis(250),
+                Some(Duration::from_millis(550)),
+                &control,
+            )
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+        assert!(
+            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_secs(2),
+            "expected hard ceiling near 550ms, elapsed={elapsed:?}"
+        );
+
+        let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn http_sends_cancelled_on_abort_with_session_and_headers() {
+        let dir = TestDir::new("http-abort");
+        let http = FakeHttpServer::start();
+        let control = Control::default();
+        let mut server = connect_http(http.url.clone(), &dir, &control);
+
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (_, req) = http.calls.recv_timeout(Duration::from_secs(2)).unwrap();
+                assert_eq!(
+                    req["params"]["_meta"]["progressToken"],
+                    format!("bate-{}", req["id"])
+                );
+                control.abort();
+            });
+            server.call("hang", &Map::new(), &control, Duration::from_secs(5))
+        });
+
+        assert_eq!(result.unwrap_err(), ABORTED);
+        let (head, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(head.contains("mcp-session-id: sess-42"), "{head}");
+        assert!(head.contains("x-test: hdr-value"), "{head}");
+        assert!(
+            head.contains(&format!("mcp-protocol-version: {VERSION}")),
+            "{head}"
+        );
+        assert_eq!(cancelled["jsonrpc"], "2.0");
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "aborted by user");
+    }
+
+    #[test]
+    fn http_sends_cancelled_on_timeout() {
+        let dir = TestDir::new("http-timeout");
+        let http = FakeHttpServer::start();
+        let control = Control::default();
+        let mut server = connect_http(http.url.clone(), &dir, &control);
+
+        let err = server
+            .call("hang", &Map::new(), &control, Duration::from_millis(180))
+            .unwrap_err();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+
+        let (head, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(head.contains("mcp-session-id: sess-42"), "{head}");
+        assert_eq!(cancelled["jsonrpc"], "2.0");
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn http_sse_valid_progress_extends_deadline() {
+        let dir = TestDir::new("http-sse-progress-ok");
+        let http = FakeHttpServer::start();
+        let control = Control::default();
+        let mut server = connect_http(http.url.clone(), &dir, &control);
+
+        let result = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_ok", "arguments": {}}),
+                Duration::from_millis(300),
+                Some(Duration::from_millis(2000)),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(result["content"][0]["text"], "sse progress done");
+
+        let (_, req) = http.calls.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(req["params"]["_meta"]["progressToken"], "bate-3");
+    }
+
+    #[test]
+    fn http_sse_wrong_token_does_not_extend_deadline() {
+        let dir = TestDir::new("http-sse-progress-wrong");
+        let http = FakeHttpServer::start();
+        let control = Control::default();
+        let mut server = connect_http(http.url.clone(), &dir, &control);
+
+        let err = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_wrong", "arguments": {}}),
+                Duration::from_millis(240),
+                Some(Duration::from_millis(2000)),
+                &control,
+            )
+            .unwrap_err();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+
+        let (_, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn http_sse_continuous_progress_stops_at_hard_ceiling() {
+        let dir = TestDir::new("http-sse-progress-ceiling");
+        let http = FakeHttpServer::start();
+        let control = Control::default();
+        let mut server = connect_http(http.url.clone(), &dir, &control);
+
+        let started = Instant::now();
+        let err = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_forever", "arguments": {}}),
+                Duration::from_millis(250),
+                Some(Duration::from_millis(550)),
+                &control,
+            )
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+        assert!(
+            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_secs(2),
+            "expected hard ceiling near 550ms, elapsed={elapsed:?}"
+        );
+
+        let (_, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
     }
 }
