@@ -59,7 +59,7 @@ pub enum Ask {
         name: String,
         resource: String,
         after: Option<String>,
-        tokens: Option<Tokens>,
+        tokens: Option<Box<Tokens>>,
     },
 }
 
@@ -75,7 +75,7 @@ fn keep(tx: &Sender<Msg>, up: &Upstream, old: &Tokens, tokens: Option<Tokens>) {
         name: up.name.clone(),
         resource: up.url.clone(),
         after: Some(old.access.clone()),
-        tokens,
+        tokens: tokens.map(Box::new),
     }));
 }
 
@@ -118,7 +118,7 @@ pub fn callback(tx: &Sender<Msg>, query: &str) -> (u16, String) {
                 name: pending.name.clone(),
                 resource: tokens.resource.clone(),
                 after: None,
-                tokens: Some(tokens),
+                tokens: Some(Box::new(tokens)),
             }));
             (
                 200,
