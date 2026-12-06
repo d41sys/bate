@@ -6517,7 +6517,7 @@ fn a_connector_that_signs_in_is_reached_through_the_service_which_adds_the_token
         raw_http(
             local_host,
             &format!(
-                "POST /{local_path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\nmcp-session-id: s0\r\ncookie: no\r\ncontent-length: {}\r\n\r\n{body}",
+                "POST /{local_path} HTTP/1.1\r\nhost: {local_host}\r\ncontent-type: application/json\r\nmcp-session-id: s0\r\ncookie: no\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
             ),
         )
@@ -6564,7 +6564,9 @@ fn a_connector_that_signs_in_is_reached_through_the_service_which_adds_the_token
     let come_back = |state: &str| {
         raw_http(
             local_host,
-            &format!("GET /oauth/callback?code=the-code&state={state} HTTP/1.1\r\nhost: x\r\n\r\n"),
+            &format!(
+                "GET /oauth/callback?code=the-code&state={state} HTTP/1.1\r\nhost: {local_host}\r\n\r\n"
+            ),
         )
     };
     assert!(come_back("0000").starts_with("HTTP/1.1 400"));
@@ -10975,7 +10977,7 @@ fn a_project_connector_runs_once_and_every_bot_of_the_project_shares_it() {
         raw_http(
             host,
             &format!(
-                "POST /{path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                "POST /{path} HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
             ),
         )
@@ -11332,7 +11334,7 @@ fn a_workplace_that_is_on_runs_as_the_projects_connector_and_gives_its_skills_an
         let answer = raw_http(
             host,
             &format!(
-                "POST /{path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                "POST /{path} HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
             ),
         );
@@ -11378,7 +11380,7 @@ fn call_tool(url: &str, name: &str, arguments: Value) -> Value {
     let answer = raw_http(
         host,
         &format!(
-            "POST /{path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            "POST /{path} HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
             body.len()
         ),
     );
