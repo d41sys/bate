@@ -3599,7 +3599,7 @@ impl Core {
                     .store
                     .provider_profile(id)
                     .map_err(internal)?
-                    .ok_or_else(|| internal("saved provider profile missing"))?;
+                    .ok_or_else(|| ("internal", "saved provider profile missing".into()))?;
                 Ok(Some(json!({"provider": provider})))
             }
             "delete_provider_profile" => {
