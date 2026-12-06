@@ -338,7 +338,8 @@ pub fn run(
             cmd.arg("-c")
                 .arg(text("command")?)
                 .current_dir(dir)
-                .env_remove(crate::model::KEY);
+                .env_remove(crate::model::KEY)
+                .env_remove(crate::model::FALLBACK_KEY);
             match capture(cmd, Duration::from_secs(secs), control, true)? {
                 (out, Some(0)) => Ok(out),
                 (out, Some(code)) => Err(format!("{out}\nexit code {code}")),

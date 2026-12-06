@@ -1,7 +1,10 @@
 //! One turn: model call, tool calls, model call, … until the model stops calling tools.
 
 use crate::mcp::Servers;
-use crate::model::{Api, Ask, Call, Delta, Provider, RETRIES, Reply, millis};
+use crate::model::{
+    Api, Ask, Call, CircuitBreaker, Delta, Fail, FallbackPolicy, Provider, RETRIES, Reply, Route,
+    millis,
+};
 use crate::session::Session;
 use crate::tools::{self, Control, lock};
 use crate::{Out, Work};
@@ -12,9 +15,9 @@ use proto::{CheckResult, Event, TurnEnd};
 use serde_json::{Map, Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct Turn {
@@ -32,6 +35,8 @@ pub struct Turn {
     pub fallback_model: Option<String>,
     /// Latched once this turn switches to `fallback_model` so later rounds do not re-hit a dead primary.
     pub used_fallback: AtomicBool,
+    /// Optional cross-provider failover policy and shared cooldown circuit breaker.
+    pub fallback: Option<(FallbackPolicy, Arc<Mutex<CircuitBreaker>>)>,
     /// `BATE_MODEL_CONTEXT`: the model's context size in tokens. It goes before the size that
     /// comes with the `token` answer; with neither, `CONTEXT`. Compaction starts at four
     /// fifths of it.
@@ -582,6 +587,15 @@ fn verdict(reply: &str) -> Result<(bool, String), String> {
 }
 
 impl Turn {
+    /// Configures cross-provider failover and shares `breaker` across turns.
+    pub fn set_fallback_policy(
+        &mut self,
+        policy: FallbackPolicy,
+        breaker: Arc<Mutex<CircuitBreaker>>,
+    ) {
+        self.fallback = Some((policy, breaker));
+    }
+
     /// The model's size in tokens: what the person set, else what the token said, else `CONTEXT`.
     fn window(&self, holds: Option<usize>) -> usize {
         self.context.or(holds).unwrap_or(CONTEXT)
@@ -1060,8 +1074,9 @@ impl Turn {
         self.stream_until(self.control.aborted_flag(), url, key, api, ask, on)
     }
 
-    /// `stream` that gives up when `abort` is set. On an eligible primary failure before any
-    /// output was streamed, switches to `fallback_model` for the rest of this turn.
+    /// `stream` that gives up when `abort` is set. When a cross-provider `FallbackPolicy` is
+    /// configured, routes through its `CircuitBreaker`; otherwise preserves same-provider
+    /// `fallback_model` switching for the rest of this turn.
     fn stream_until(
         &self,
         abort: &AtomicBool,
@@ -1071,9 +1086,13 @@ impl Turn {
         ask: &Ask,
         mut on: impl FnMut(Delta),
     ) -> Result<Reply, String> {
-        let mut call_stream = |ask: &Ask| -> Result<Reply, crate::model::Fail> {
+        let mut call_endpoint = |ep_url: &str,
+                                 ep_key: Option<&str>,
+                                 ep_api: Api,
+                                 ep_ask: &Ask|
+         -> Result<Reply, Fail> {
             self.provider
-                .stream(url, key, api, ask, abort, |d| match d {
+                .stream(ep_url, ep_key, ep_api, ep_ask, abort, |d| match d {
                     Delta::Retry { .. } => self.out.send(&event(d)),
                     // The provider ran it: shown like a tool call of ours, done at once.
                     Delta::Search { id, query, failed } => {
@@ -1094,43 +1113,104 @@ impl Turn {
                     d => on(d),
                 })
         };
-        let fallback = self.fallback_model.as_deref().filter(|m| !m.is_empty());
-        let using_fallback = self.used_fallback.load(Ordering::Relaxed);
-        let effective = if using_fallback && let Some(fb) = fallback {
-            Ask {
-                model: fb,
-                effort: None,
-                ..*ask
-            }
-        } else {
-            Ask { ..*ask }
-        };
-        let mut reply = match call_stream(&effective) {
-            Ok(reply) => reply,
-            Err(fail)
-                if fail.fallback_eligible
-                    && !fail.streamed
-                    && !abort.load(Ordering::SeqCst)
-                    && !using_fallback =>
-            {
-                if let Some(fb) = fallback.filter(|fb| *fb != ask.model) {
-                    self.used_fallback.store(true, Ordering::Relaxed);
+        let mut reply = if let Some((policy, breaker)) = &self.fallback {
+            let route = lock(breaker).route_at(Instant::now());
+            match route {
+                Route::Fallback => {
                     self.out.send(&Event::Fallback {
                         from: ask.model.to_owned(),
-                        to: fb.to_owned(),
-                        error: fail.why,
+                        to: policy.target.model.clone(),
+                        error: "primary circuit breaker open; routing to fallback provider".into(),
                     });
                     let backup = Ask {
-                        model: fb,
+                        model: &policy.target.model,
                         effort: None,
                         ..*ask
                     };
-                    call_stream(&backup).map_err(|f| f.why)?
-                } else {
-                    return Err(fail.why);
+                    call_endpoint(
+                        &policy.target.url,
+                        policy.target.api_key.as_deref(),
+                        policy.target.effective_api(),
+                        &backup,
+                    )
+                    .map_err(|f| f.why)?
                 }
+                Route::Primary | Route::PrimaryProbe => match call_endpoint(url, key, api, ask) {
+                    Ok(reply) => {
+                        if !reply.aborted {
+                            lock(breaker).record_primary_success();
+                        }
+                        reply
+                    }
+                    Err(fail) => {
+                        if abort.load(Ordering::SeqCst) {
+                            return Err(fail.why);
+                        }
+                        let eligible = policy.matches(&fail);
+                        lock(breaker).record_primary_failure_at(Instant::now(), eligible);
+                        if eligible {
+                            self.out.send(&Event::Fallback {
+                                from: ask.model.to_owned(),
+                                to: policy.target.model.clone(),
+                                error: fail.why,
+                            });
+                            let backup = Ask {
+                                model: &policy.target.model,
+                                effort: None,
+                                ..*ask
+                            };
+                            call_endpoint(
+                                &policy.target.url,
+                                policy.target.api_key.as_deref(),
+                                policy.target.effective_api(),
+                                &backup,
+                            )
+                            .map_err(|f| f.why)?
+                        } else {
+                            return Err(fail.why);
+                        }
+                    }
+                },
             }
-            Err(fail) => return Err(fail.why),
+        } else {
+            let fallback = self.fallback_model.as_deref().filter(|m| !m.is_empty());
+            let using_fallback = self.used_fallback.load(Ordering::Relaxed);
+            let effective = if using_fallback && let Some(fb) = fallback {
+                Ask {
+                    model: fb,
+                    effort: None,
+                    ..*ask
+                }
+            } else {
+                Ask { ..*ask }
+            };
+            match call_endpoint(url, key, api, &effective) {
+                Ok(reply) => reply,
+                Err(fail)
+                    if fail.fallback_eligible
+                        && !fail.streamed
+                        && !abort.load(Ordering::SeqCst)
+                        && !using_fallback =>
+                {
+                    if let Some(fb) = fallback.filter(|fb| *fb != ask.model) {
+                        self.used_fallback.store(true, Ordering::Relaxed);
+                        self.out.send(&Event::Fallback {
+                            from: ask.model.to_owned(),
+                            to: fb.to_owned(),
+                            error: fail.why,
+                        });
+                        let backup = Ask {
+                            model: fb,
+                            effort: None,
+                            ..*ask
+                        };
+                        call_endpoint(url, key, api, &backup).map_err(|f| f.why)?
+                    } else {
+                        return Err(fail.why);
+                    }
+                }
+                Err(fail) => return Err(fail.why),
+            }
         };
         // A call given up on has no `usage` to wait for.
         if !reply.aborted {

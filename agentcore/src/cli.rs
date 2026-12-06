@@ -628,6 +628,8 @@ struct TurnParams {
 fn spawn_cli_turn(p: &TurnParams) -> io::Result<Child> {
     let mut cmd = Command::new(&p.program);
     cmd.current_dir(&p.work)
+        .env_remove(crate::model::KEY)
+        .env_remove(crate::model::FALLBACK_KEY)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
