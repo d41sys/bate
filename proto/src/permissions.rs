@@ -69,9 +69,12 @@ impl Kind {
         match self {
             Kind::Read | Kind::BrowserRead => Tier::AutoAllow,
             Kind::AppleChange | Kind::HardStop => Tier::HardStop,
-            Kind::Write | Kind::Run | Kind::Connector | Kind::Desktop | Kind::AppleRead | Kind::BrowserAct => {
-                Tier::AskOnce
-            }
+            Kind::Write
+            | Kind::Run
+            | Kind::Connector
+            | Kind::Desktop
+            | Kind::AppleRead
+            | Kind::BrowserAct => Tier::AskOnce,
         }
     }
 

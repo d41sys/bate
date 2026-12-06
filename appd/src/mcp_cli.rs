@@ -33,7 +33,8 @@ impl DaemonClient {
             next_id: 1,
         };
         // Read server greeting `{"type":"hello",...}`
-        let hello: Option<Value> = proto::read_frame(&mut client.reader, MAX_EVENT_FRAME, &mut client.buf)?;
+        let hello: Option<Value> =
+            proto::read_frame(&mut client.reader, MAX_EVENT_FRAME, &mut client.buf)?;
         if hello.as_ref().and_then(|v| v["type"].as_str()) != Some("hello") {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -66,9 +67,7 @@ impl DaemonClient {
                 if frame["success"] == true {
                     return Ok(frame["data"].clone());
                 }
-                let err = frame["error"]
-                    .as_str()
-                    .unwrap_or("request refused by appd");
+                let err = frame["error"].as_str().unwrap_or("request refused by appd");
                 return Err(io::Error::other(err));
             }
         }

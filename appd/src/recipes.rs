@@ -71,7 +71,9 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
         } else if indent == 2 && sec == Section::WatchArgs {
             sec = Section::Watch;
         }
-        if sec == Section::Plugins && let Some(item) = trimmed.strip_prefix("- ") {
+        if sec == Section::Plugins
+            && let Some(item) = trimmed.strip_prefix("- ")
+        {
             let val = unquote(item.trim());
             if !val.is_empty() {
                 plugins.push(val);

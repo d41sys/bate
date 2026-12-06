@@ -239,8 +239,8 @@ fn refused(folder: &Path, user: Option<&Path>, app: &Path) -> Option<&'static st
 }
 
 /// Cross-platform Linux Landlock LSM policy builder for headless Linux deployments (ABI v4+:
-/// filesystem path jail + TCP connect/bind port restriction matching macOS Seatbelt's `PROFILE`
-/// + `NETWORK` rules). On Linux kernels >= 5.13/6.7 this builds the exact ruleset applied in
+/// filesystem path jail and TCP connect/bind port restriction matching macOS Seatbelt's `PROFILE`
+/// and `NETWORK` rules). On Linux kernels >= 5.13/6.7 this builds the exact ruleset applied in
 /// `pre_exec`; on macOS it is validated and tested alongside `sandbox-exec`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LandlockPolicy {
@@ -320,8 +320,20 @@ impl LandlockPolicy {
         use std::os::unix::ffi::OsStrExt;
         // Linux Landlock ABI v4 constants (uapi/linux/landlock.h).
         const LANDLOCK_ACCESS_FS_READ: u64 = (1 << 1) | (1 << 2) | (1 << 3);
-        const LANDLOCK_ACCESS_FS_WRITE: u64 =
-            (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13);
+        const LANDLOCK_ACCESS_FS_WRITE: u64 = (1 << 0)
+            | (1 << 1)
+            | (1 << 2)
+            | (1 << 3)
+            | (1 << 4)
+            | (1 << 5)
+            | (1 << 6)
+            | (1 << 7)
+            | (1 << 8)
+            | (1 << 9)
+            | (1 << 10)
+            | (1 << 11)
+            | (1 << 12)
+            | (1 << 13);
         const LANDLOCK_ACCESS_NET_BIND_TCP: u64 = 1 << 0;
         const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
         const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
@@ -502,10 +514,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_sandbox_exec_blocks_reading_and_writing_outside_workspace_and_direct_network() {
-        let root = std::env::temp_dir().join(format!(
-            "bate-sandbox-escape-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("bate-sandbox-escape-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let bot_dir = root.join("bot");
         let outside_dir = root.join("outside");
@@ -523,7 +533,11 @@ mod tests {
             .args(["-c", &format!("cat '{}'", inside_file.display())])
             .output()
             .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert_eq!(String::from_utf8_lossy(&out.stdout), "OK_INSIDE");
 
         // 2. Reading outside workspace is denied by Seatbelt.
@@ -546,7 +560,10 @@ mod tests {
             .args(["-c", &format!("echo pwn > '{}'", escaped_file.display())])
             .output()
             .unwrap();
-        assert!(!out.status.success(), "sandbox must block writing outside workspace");
+        assert!(
+            !out.status.success(),
+            "sandbox must block writing outside workspace"
+        );
         assert!(!escaped_file.exists());
 
         // 4. Direct outbound TCP (bypassing egress proxy) is denied by Seatbelt NETWORK profile.

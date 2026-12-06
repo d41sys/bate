@@ -1168,11 +1168,9 @@ impl Store {
     /// Optional Fast-slot model for `bot` (used for auto-compaction, summaries, and read-only `fan_out`).
     pub fn fast_model(&self, bot: &str) -> Result<Option<String>> {
         self.0
-            .query_row(
-                "SELECT model FROM fast_models WHERE bot = ?1",
-                [bot],
-                |r| r.get(0),
-            )
+            .query_row("SELECT model FROM fast_models WHERE bot = ?1", [bot], |r| {
+                r.get(0)
+            })
             .optional()
     }
 
@@ -1279,7 +1277,8 @@ impl Store {
         }
         if !dry_run && !matched.is_empty() {
             let tx = self.0.unchecked_transaction()?;
-            let redacted = serde_json::json!({"type": "text", "delta": "[forgotten by user]"}).to_string();
+            let redacted =
+                serde_json::json!({"type": "text", "delta": "[forgotten by user]"}).to_string();
             for seq in &matched {
                 tx.execute(
                     "UPDATE transcript SET entry = ?1 WHERE seq = ?2",

@@ -31,9 +31,9 @@ impl NotificationLevel {
             "approvals_only" => Ok(NotificationLevel::ApprovalsOnly),
             "briefs_and_approvals" => Ok(NotificationLevel::BriefsAndApprovals),
             "silent" => Ok(NotificationLevel::Silent),
-            _ => Err(
-                "`level` must be `approvals_only`, `briefs_and_approvals`, or `silent`".into(),
-            ),
+            _ => {
+                Err("`level` must be `approvals_only`, `briefs_and_approvals`, or `silent`".into())
+            }
         }
     }
 }
@@ -129,7 +129,8 @@ pub fn should_notify(
 
 /// Current local minutes since midnight (`0..1440`) using system timezone.
 pub fn local_minutes_now(now_ms: u64) -> u16 {
-    let ts = jiff::Timestamp::from_millisecond(now_ms as i64).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    let ts =
+        jiff::Timestamp::from_millisecond(now_ms as i64).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
     let dt = ts.to_zoned(jiff::tz::TimeZone::system());
     u16::from(dt.hour() as u8) * 60 + u16::from(dt.minute() as u8)
 }
@@ -158,7 +159,12 @@ mod tests {
 
         // Quiet hours suppress notifications across midnight.
         assert!(!should_notify(&p, EventKind::Approval, false, late_night));
-        assert!(!should_notify(&p, EventKind::Approval, false, early_morning));
+        assert!(!should_notify(
+            &p,
+            EventKind::Approval,
+            false,
+            early_morning
+        ));
 
         // briefs_and_approvals lets briefs through outside quiet hours.
         let p2 = Policy {

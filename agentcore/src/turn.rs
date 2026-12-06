@@ -1878,9 +1878,9 @@ impl Turn {
                 .into_iter()
                 .enumerate()
                 .map(|(idx, h)| {
-                    h.join().unwrap_or_else(|_| {
-                        json!({"index": idx, "ok": false, "error": "worker panicked"})
-                    })
+                    h.join().unwrap_or_else(
+                        |_| json!({"index": idx, "ok": false, "error": "worker panicked"}),
+                    )
                 })
                 .collect()
         });
@@ -2007,8 +2007,8 @@ impl Turn {
             .get("actions")
             .cloned()
             .unwrap_or_else(|| Value::Array(Vec::new()));
-        let actions: Vec<proto::brief::BriefAction> = serde_json::from_value(actions_val)
-            .map_err(|e| format!("invalid `actions`: {e}"))?;
+        let actions: Vec<proto::brief::BriefAction> =
+            serde_json::from_value(actions_val).map_err(|e| format!("invalid `actions`: {e}"))?;
         proto::brief::validate(&title, &summary, &actions)?;
         static BRIEF_N: AtomicU64 = AtomicU64::new(0);
         let id = format!("brief-{}", BRIEF_N.fetch_add(1, Ordering::Relaxed) + 1);

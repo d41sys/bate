@@ -201,8 +201,12 @@ pub fn unpack_mcpb(archive: &Path, dest: &Path) -> Result<PluginManifest, String
         }
         let p = Path::new(entry);
         if p.is_absolute()
-            || p.components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            || p.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
         {
             return Err(format!("unsafe path inside .mcpb bundle: {entry}"));
         }
@@ -408,7 +412,11 @@ struct RunningPlugin {
 }
 
 impl RunningPlugin {
-    fn spawn(plugin: &InstalledPlugin, workdir: &Path, extra_env: &[(String, String)]) -> Result<Self, String> {
+    fn spawn(
+        plugin: &InstalledPlugin,
+        workdir: &Path,
+        extra_env: &[(String, String)],
+    ) -> Result<Self, String> {
         let cmd_str = &plugin.manifest.server.command;
         let program = if cmd_str.contains('/') {
             plugin.dir.join(cmd_str)
@@ -448,9 +456,13 @@ impl RunningPlugin {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("cannot start plugin `{}` ({}): {e}", plugin.id, program.display()))?;
+        let mut child = command.spawn().map_err(|e| {
+            format!(
+                "cannot start plugin `{}` ({}): {e}",
+                plugin.id,
+                program.display()
+            )
+        })?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let (tx, replies) = mpsc::channel();
@@ -522,7 +534,9 @@ impl RunningPlugin {
                     return Ok(val["result"].clone());
                 }
                 Ok(_) => {}
-                Err(RecvTimeoutError::Timeout) => return Err(format!("plugin timed out on {method}")),
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(format!("plugin timed out on {method}"));
+                }
                 Err(RecvTimeoutError::Disconnected) => return Err("plugin process exited".into()),
             }
         }
@@ -582,10 +596,7 @@ impl PluginSupervisor {
         extra_env: &[(String, String)],
     ) -> Result<Value, String> {
         let proc = self.ensure_running(plugin, workdir, extra_env)?;
-        proc.request(
-            "tools/call",
-            json!({"name": tool, "arguments": arguments}),
-        )
+        proc.request("tools/call", json!({"name": tool, "arguments": arguments}))
     }
 
     fn ensure_running(

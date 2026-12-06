@@ -1082,8 +1082,7 @@ fn imessage(mut r: Reader) {
     while !r.stopped() {
         let conn = rusqlite::Connection::open_with_flags(
             &db_path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         );
         let conn = match conn {
             Ok(c) => {

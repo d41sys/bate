@@ -1640,10 +1640,7 @@ done
     assert!(names.contains(&"load_tool_schema".to_owned()));
     let reqs = model.requests();
     let sys = reqs[0]["messages"][0]["content"].as_str().unwrap();
-    let catalog_count = sys
-        .lines()
-        .filter(|l| l.starts_with("- fake__t"))
-        .count();
+    let catalog_count = sys.lines().filter(|l| l.starts_with("- fake__t")).count();
     assert_eq!(catalog_count, 128);
     assert!(sys.contains("- fake__t127:") && !sys.contains("- fake__t128:"));
 }
@@ -2891,9 +2888,25 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
     assert_eq!(
         offered,
         json!([
-            "open", "look", "click", "type", "scroll", "press", "select", "back", "forward",
-            "reload", "wait", "wait_for", "screenshot", "tabs", "open_tab", "switch_tab",
-            "close_tab", "hover", "page_watch_hash"
+            "open",
+            "look",
+            "click",
+            "type",
+            "scroll",
+            "press",
+            "select",
+            "back",
+            "forward",
+            "reload",
+            "wait",
+            "wait_for",
+            "screenshot",
+            "tabs",
+            "open_tab",
+            "switch_tab",
+            "close_tab",
+            "hover",
+            "page_watch_hash"
         ])
     );
 }
@@ -4948,7 +4961,10 @@ fn auto_compaction_triggers_at_70_percent_and_uses_fast_slot() {
 
     let reqs = model.requests();
     assert_eq!(reqs.len(), 5, "compaction must trigger at 72% (>70%)");
-    assert_eq!(reqs[3]["model"], "fast-mini", "compaction must use Fast slot");
+    assert_eq!(
+        reqs[3]["model"], "fast-mini",
+        "compaction must use Fast slot"
+    );
     assert!(sent(&model, 3).contains("Summarise"));
     assert!(!sent(&model, 4).contains("Q1-old"));
 }
@@ -5126,4 +5142,3 @@ done
         "{events:?}"
     );
 }
-

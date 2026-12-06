@@ -4060,13 +4060,10 @@ impl Core {
                 if query.is_empty() || query.len() > 200 {
                     return Err(bad("`text` must be 1 to 200 bytes"));
                 }
-                let dry_run = f
-                    .get("dryRun")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let dry_run = f.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
                 let place = memory::Place::bot(&bot);
-                let matched_notes = memory::matching(&place, query)
-                    .map_err(|e| ("internal", e.to_string()))?;
+                let matched_notes =
+                    memory::matching(&place, query).map_err(|e| ("internal", e.to_string()))?;
                 if !dry_run {
                     for name in &matched_notes {
                         if let Ok(Some(before)) = memory::current(&place, name) {
@@ -4144,7 +4141,9 @@ impl Core {
                 std::thread::spawn(move || {
                     let result = match reply_rx.recv_timeout(Duration::from_secs(180)) {
                         Ok(res) => res,
-                        Err(_) => Err("MCP tool call timed out waiting for approval or result".into()),
+                        Err(_) => {
+                            Err("MCP tool call timed out waiting for approval or result".into())
+                        }
                     };
                     let _ = tx.send(Msg::McpCliReplied {
                         client,
@@ -4178,8 +4177,7 @@ impl Core {
                 let path = std::path::PathBuf::from(str_field(f, "path")?);
                 let sha256 = f.get("sha256").and_then(Value::as_str).map(str::to_owned);
                 self.reply_later(client, id, "preview_plugin", move || {
-                    let diff =
-                        crate::plugins::preview(&path, sha256.as_deref()).map_err(bad)?;
+                    let diff = crate::plugins::preview(&path, sha256.as_deref()).map_err(bad)?;
                     Ok(json!(diff))
                 });
                 Ok(None)
@@ -4274,8 +4272,8 @@ impl Core {
                 routine.id = Some(sys::random_hex(4));
                 let now = now_ms();
                 if let Some(raw_s) = &routine.schedule {
-                    let s = crate::schedule::normalize(raw_s)
-                        .map_err(|e| ("invalid_routine", e))?;
+                    let s =
+                        crate::schedule::normalize(raw_s).map_err(|e| ("invalid_routine", e))?;
                     let anchor = crate::schedule::anchor_today(&s, now)
                         .map_err(|e| ("invalid_routine", e))?;
                     routine.next_run_ms = crate::schedule::Slots::new(&s, &anchor)
@@ -4284,9 +4282,7 @@ impl Core {
                     routine.anchor = Some(anchor);
                     routine.schedule = Some(s);
                 }
-                self.store
-                    .put_routine(&bot, &routine)
-                    .map_err(internal)?;
+                self.store.put_routine(&bot, &routine).map_err(internal)?;
                 self.next_due = 0;
                 self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
                 self.connectors_changed(&bot);
@@ -6064,10 +6060,8 @@ impl Core {
                 text,
             }) = first
             else {
-                if let Some((kind, chat, text)) = self
-                    .chat_queue
-                    .get_mut(bot)
-                    .and_then(|q| q.pop_front())
+                if let Some((kind, chat, text)) =
+                    self.chat_queue.get_mut(bot).and_then(|q| q.pop_front())
                 {
                     self.send_chat_prompt(bot, kind, &chat, text);
                     return;
@@ -7209,7 +7203,10 @@ impl Core {
                 let (kind, target) = if is_read {
                     (Kind::BrowserRead, format!("browser_read:{action}"))
                 } else if submit {
-                    (Kind::BrowserAct, format!("browser_act:submit:true:{action}"))
+                    (
+                        Kind::BrowserAct,
+                        format!("browser_act:submit:true:{action}"),
+                    )
                 } else {
                     (Kind::BrowserAct, format!("browser_act:{action}"))
                 };
@@ -7316,7 +7313,8 @@ impl Core {
                     return;
                 }
             };
-        let decision = self.decide_alone_with_title(&call.bot, kind, &target, &title, Some(&conversation));
+        let decision =
+            self.decide_alone_with_title(&call.bot, kind, &target, &title, Some(&conversation));
         match decision {
             Some(DENY) => {
                 let call_id = format!("mcp-{}", sys::random_hex(6));
@@ -7415,9 +7413,7 @@ impl Core {
                 format!("question `{question}` is not open"),
             ));
         }
-        if saves
-            && self.is_hard_stop_action(bot, pending.kind, &pending.target, "")
-        {
+        if saves && self.is_hard_stop_action(bot, pending.kind, &pending.target, "") {
             return Err(bad(
                 "this action is a Tier-3 hard-stop and is asked about every time",
             ));
@@ -9105,17 +9101,10 @@ impl Core {
                             );
                         }
                         let is_tier3 = kind_opt.is_some_and(|k| {
-                            self.is_hard_stop_action(
-                                bot,
-                                k,
-                                target.as_deref().unwrap_or(""),
-                                title,
-                            )
+                            self.is_hard_stop_action(bot, k, target.as_deref().unwrap_or(""), title)
                         });
                         if is_tier3 {
-                            card.push_str(
-                                "\n(Tier-3 hard-stop: approve on your Mac.)",
-                            );
+                            card.push_str("\n(Tier-3 hard-stop: approve on your Mac.)");
                             self.say(bot, kind, &chat, &card);
                         } else {
                             let short_code = sys::random_hex(2);

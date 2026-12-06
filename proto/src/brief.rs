@@ -66,14 +66,10 @@ pub struct BriefCard {
 /// Validates title, summary, and actions of a Brief card before emitting or storing.
 pub fn validate(title: &str, summary: &str, actions: &[BriefAction]) -> Result<(), String> {
     if title.trim().is_empty() || title.chars().count() > MAX_LABEL {
-        return Err(format!(
-            "`title` must be 1 to {MAX_LABEL} characters"
-        ));
+        return Err(format!("`title` must be 1 to {MAX_LABEL} characters"));
     }
     if summary.trim().is_empty() || summary.chars().count() > MAX_PREVIEW {
-        return Err(format!(
-            "`summary` must be 1 to {MAX_PREVIEW} characters"
-        ));
+        return Err(format!("`summary` must be 1 to {MAX_PREVIEW} characters"));
     }
     if actions.len() > MAX_ACTIONS {
         return Err(format!("at most {MAX_ACTIONS} actions per brief card"));
@@ -83,7 +79,9 @@ pub fn validate(title: &str, summary: &str, actions: &[BriefAction]) -> Result<(
             return Err(format!("action[{i}].id must be 1 to 64 characters"));
         }
         if a.label.trim().is_empty() || a.label.chars().count() > MAX_LABEL {
-            return Err(format!("action[{i}].label must be 1 to {MAX_LABEL} characters"));
+            return Err(format!(
+                "action[{i}].label must be 1 to {MAX_LABEL} characters"
+            ));
         }
         if a.preview.chars().count() > MAX_PREVIEW {
             return Err(format!(

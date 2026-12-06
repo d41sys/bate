@@ -735,7 +735,11 @@ impl Browser {
             if self.profile_name == "ephemeral" {
                 let _ = std::fs::remove_dir_all(&self.profile);
             }
-            crate::sys::log!("bot {}: browser hibernated ({})", self.bot, self.profile_name);
+            crate::sys::log!(
+                "bot {}: browser hibernated ({})",
+                self.bot,
+                self.profile_name
+            );
         }
     }
 
@@ -1782,7 +1786,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(json!({"action": "page_watch_hash", "url": "https://example.com", "selector": ".price"})),
+            parse(
+                json!({"action": "page_watch_hash", "url": "https://example.com", "selector": ".price"})
+            ),
             Ok(Action::PageWatchHash {
                 url: "https://example.com".into(),
                 selector: Some(".price".into())

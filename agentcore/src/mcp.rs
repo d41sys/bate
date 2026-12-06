@@ -78,6 +78,9 @@ impl Drop for Link {
     }
 }
 
+/// `(connector_name, tool_names, read_only_tools, destructive_tools)` reported after sync.
+pub type SyncedConnector = (String, Vec<String>, Vec<String>, Vec<String>);
+
 impl Servers {
     /// Makes the running servers match `connectors`: stops those removed, changed or disabled, and
     /// starts the new enabled ones. A connector that fails is reported on stderr (the service log);
@@ -87,7 +90,7 @@ impl Servers {
         connectors: &[Connector],
         dir: &Path,
         control: &Control,
-    ) -> Vec<(String, Vec<String>, Vec<String>, Vec<String>)> {
+    ) -> Vec<SyncedConnector> {
         // A server that has stopped is forgotten here, so it is started again below.
         self.0.retain_mut(|(known, server)| {
             connectors.contains(known) && server.as_mut().is_none_or(Server::alive)
@@ -168,8 +171,7 @@ impl Servers {
     ) -> impl Iterator<Item = &'a Value> + 'a {
         self.tools()
             .filter(move |(_, t)| {
-                !blocked.contains(&t.exposed)
-                    && hydrated.is_none_or(|set| set.contains(&t.exposed))
+                !blocked.contains(&t.exposed) && hydrated.is_none_or(|set| set.contains(&t.exposed))
             })
             .map(|(_, t)| &t.definition)
     }

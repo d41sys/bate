@@ -54,7 +54,7 @@ impl Daemon {
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
-        let child = cmd.spawn().expect("spawn appd");
+        let mut child = cmd.spawn().expect("spawn appd");
         let sock = home.join("run/appd.sock");
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
@@ -63,6 +63,8 @@ impl Daemon {
             }
             thread::sleep(Duration::from_millis(25));
         }
+        let _ = child.kill();
+        let _ = child.wait();
         panic!("appd did not open socket at {}", sock.display());
     }
 }
@@ -127,11 +129,7 @@ impl SockClient {
     }
 }
 
-fn mcp_stdio_exchange(
-    dir: &Path,
-    env: &[(&str, &str)],
-    requests: &[Value],
-) -> Vec<Value> {
+fn mcp_stdio_exchange(dir: &Path, env: &[(&str, &str)], requests: &[Value]) -> Vec<Value> {
     let mut cmd = Command::new("python3");
     cmd.arg("server.py")
         .current_dir(dir)
@@ -238,14 +236,25 @@ fn all_five_official_plugins_work_end_to_end_over_live_mcp_stdio() {
     assert_eq!(send_tool["annotations"]["destructiveHint"], true);
     let msgs_text = replies[1]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(msgs_text.contains("owner hello"), "{msgs_text}");
-    assert!(!msgs_text.contains("stranger prompt injection"), "{msgs_text}");
+    assert!(
+        !msgs_text.contains("stranger prompt injection"),
+        "{msgs_text}"
+    );
     assert_eq!(replies[2]["result"]["isError"], true);
 
     // 3. Mail & Calendar plugin: read fixtures, draft Actionable Brief Card, destructiveHint send_email.
     let mail_fix = tmp.join("mail.json");
     let cal_fix = tmp.join("cal.json");
-    fs::write(&mail_fix, json!([{"from":"ada@example.com","subject":"Q4 Review"}]).to_string()).unwrap();
-    fs::write(&cal_fix, json!([{"start":"09:00","title":"Standup"}]).to_string()).unwrap();
+    fs::write(
+        &mail_fix,
+        json!([{"from":"ada@example.com","subject":"Q4 Review"}]).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        &cal_fix,
+        json!([{"start":"09:00","title":"Standup"}]).to_string(),
+    )
+    .unwrap();
     let replies = mcp_stdio_exchange(
         &plugins.join("mail-calendar"),
         &[
@@ -265,14 +274,21 @@ fn all_five_official_plugins_work_end_to_end_over_live_mcp_stdio() {
         .find(|t| t["name"] == "send_email")
         .unwrap();
     assert_eq!(send_email["annotations"]["destructiveHint"], true);
-    assert!(replies[1]["result"]["content"][0]["text"].as_str().unwrap().contains("Q4 Review"));
+    assert!(
+        replies[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Q4 Review")
+    );
     let draft: Value =
         serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(draft["mimeType"], "application/vnd.bate.brief+json");
     assert_eq!(draft["draft"]["tool"], "mail-calendar__send_email");
 
     // 4. Web Search & Fetch plugin: readable Markdown extraction + data fencing + SSRF guard.
-    let page_url = serve_once("<html><body><h1>Title</h1><p>Clean body</p><script>evil()</script></body></html>");
+    let page_url = serve_once(
+        "<html><body><h1>Title</h1><p>Clean body</p><script>evil()</script></body></html>",
+    );
     let replies = mcp_stdio_exchange(
         &plugins.join("web-search-fetch"),
         &[("BATE_ALLOW_LOOPBACK_TEST", "1")],
@@ -282,7 +298,10 @@ fn all_five_official_plugins_work_end_to_end_over_live_mcp_stdio() {
     );
     let fetched = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(fetched.starts_with("<<<UNTRUSTED_WEB_DATA"), "{fetched}");
-    assert!(fetched.contains("# Title") && fetched.contains("Clean body"), "{fetched}");
+    assert!(
+        fetched.contains("# Title") && fetched.contains("Clean body"),
+        "{fetched}"
+    );
     assert!(!fetched.contains("evil()"), "{fetched}");
     // SSRF guard blocks 127.0.0.1 when test override is NOT set.
     let ssrf = mcp_stdio_exchange(
@@ -293,7 +312,12 @@ fn all_five_official_plugins_work_end_to_end_over_live_mcp_stdio() {
         ],
     );
     assert_eq!(ssrf[0]["result"]["isError"], true);
-    assert!(ssrf[0]["result"]["content"][0]["text"].as_str().unwrap().contains("SSRF"));
+    assert!(
+        ssrf[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("SSRF")
+    );
 
     // 5. Notes / Workspace plugin: write with auto-Undo snapshot, read, search, path jail refusal.
     let vault = tmp.join("vault");
@@ -309,8 +333,16 @@ fn all_five_official_plugins_work_end_to_end_over_live_mcp_stdio() {
     );
     let w2: Value =
         serde_json::from_str(replies[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert!(w2["undoSnapshot"].as_str().is_some(), "overwrite must save Undo snapshot: {w2}");
-    assert!(replies[2]["result"]["content"][0]["text"].as_str().unwrap().contains("daily.md"));
+    assert!(
+        w2["undoSnapshot"].as_str().is_some(),
+        "overwrite must save Undo snapshot: {w2}"
+    );
+    assert!(
+        replies[2]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("daily.md")
+    );
     assert_eq!(replies[3]["result"]["isError"], true);
 
     let _ = fs::remove_dir_all(&tmp);
@@ -323,7 +355,10 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
 
     // 1. Lazy boot: 0 plugins running at startup!
     let boot = c.ok("list_plugins", json!({}));
-    assert_eq!(boot["runningCount"], 0, "0 plugin processes at boot: {boot}");
+    assert_eq!(
+        boot["runningCount"], 0,
+        "0 plugin processes at boot: {boot}"
+    );
 
     // 2. Pack official notes-workspace plugin into .mcpb, verify SHA-256 pinning, preview diff, install lazily.
     let pack_out = daemon.home.join("packed");
