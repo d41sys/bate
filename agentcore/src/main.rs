@@ -6,6 +6,7 @@ mod cli;
 mod mcp;
 mod memory;
 mod model;
+mod schema;
 mod session;
 mod skills;
 mod tools;

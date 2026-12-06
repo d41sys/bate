@@ -12,9 +12,9 @@ use proto::{CheckResult, Event, TurnEnd};
 use serde_json::{Map, Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 pub struct Turn {
@@ -162,6 +162,53 @@ const REQUEST_SECRET: &str = "request_secret";
 /// The tool that sets the bot a later turn in this conversation; the service stores it.
 const CHECK_BACK: &str = "check_back";
 
+/// The JSON Schema for `browser`'s parameters.
+fn browser_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        json!({"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["open", "look", "click", "type", "scroll", "press", "select", "back", "forward", "reload", "wait"]},
+            "url": {"type": "string", "description": "For `open`: an http or https address"},
+            "element": {"type": "integer", "description": "For `click`, `type` and `select`, and optionally `press`: the element's number"},
+            "text": {"type": "string", "description": "For `type`: what to put in the field"},
+            "secret": {"type": "string", "description": "For `type`, instead of `text`: the name of a secret the person gave you with request_secret; the service types its value, and only on the site it was saved for, and only into a password field (shown as `password field`; never a text field, a text area or an editable page). You never see it, and it is hidden if the page shows it back."},
+            "submit": {"type": "boolean", "description": "For `type`: send the form afterwards"},
+            "direction": {"type": "string", "enum": ["up", "down"], "description": "For `scroll`"},
+            "key": {"type": "string", "enum": ["Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown"], "description": "For `press`"},
+            "option": {"type": "string", "description": "For `select`: the option's visible text"},
+            "seconds": {"type": "integer", "minimum": 1, "maximum": 10, "description": "For `wait`"}},
+            "required": ["action"]})
+    })
+}
+
+/// The JSON Schema for `desktop`'s parameters.
+fn desktop_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        json!({"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["apps", "look", "screenshot", "press", "set_value", "type"]},
+            "app": {"type": "string", "description": "The app's name, as `apps` lists it (all but `apps`)"},
+            "window": {"type": "integer", "description": "A window id from `apps` (default: the app's front window)"},
+            "element": {"type": "integer", "description": "For `press` and `set_value`, and optionally `type`: the element's number"},
+            "text": {"type": "string", "description": "For `type`"},
+            "value": {"type": "string", "description": "For `set_value`"}},
+            "required": ["action"]})
+    })
+}
+
+/// Validates `args` against `schema` before asking for approval or invoking the tool.
+fn validate_args(tool: &str, schema: &Value, args: &Map<String, Value>) -> Result<(), String> {
+    let errors = crate::schema::validate(schema, &Value::Object(args.clone()));
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Invalid arguments for `{tool}`: {}",
+            errors.join("; ")
+        ))
+    }
+}
+
 /// The engine's own tools, then the connectors', then `agent` while `depth` allows one more,
 /// `message_bot` when there is a bot to message and `check_back` when the service offers it.
 fn tool_list(
@@ -176,18 +223,7 @@ fn tool_list(
         list.extend(mcp.definitions(blocked).cloned());
         list.push(json!({"type": "function", "function": {"name": BROWSER,
             "description": "Use your own web browser, which the user can watch. `open` a web address, `look` at the page, `click` or `type` into one of the numbered elements that every result lists, `scroll` up or down by one screen, `press` a key (optionally on an element), `select` an option of a dropdown element by its text, go `back` or `forward`, `reload` the page, or `wait` a few seconds for a slow page. Each result is the page as it is after the action: its title, address, text and elements. If the user takes the browser over, you wait until they hand it back.",
-            "parameters": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["open", "look", "click", "type", "scroll", "press", "select", "back", "forward", "reload", "wait"]},
-                "url": {"type": "string", "description": "For `open`: an http or https address"},
-                "element": {"type": "integer", "description": "For `click`, `type` and `select`, and optionally `press`: the element's number"},
-                "text": {"type": "string", "description": "For `type`: what to put in the field"},
-                "secret": {"type": "string", "description": "For `type`, instead of `text`: the name of a secret the person gave you with request_secret; the service types its value, and only on the site it was saved for, and only into a password field (shown as `password field`; never a text field, a text area or an editable page). You never see it, and it is hidden if the page shows it back."},
-                "submit": {"type": "boolean", "description": "For `type`: send the form afterwards"},
-                "direction": {"type": "string", "enum": ["up", "down"], "description": "For `scroll`"},
-                "key": {"type": "string", "enum": ["Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown"], "description": "For `press`"},
-                "option": {"type": "string", "description": "For `select`: the option's visible text"},
-                "seconds": {"type": "integer", "minimum": 1, "maximum": 10, "description": "For `wait`"}},
-                "required": ["action"]}}}));
+            "parameters": browser_schema()}}));
         list.push(json!({"type": "function", "function": {"name": REQUEST_SECRET,
             "description": "Ask the person for a secret, such as a password, to use on one site. They type it in a card; it goes to the Keychain and you never see it. You are told only whether it was saved. Then use the browser's `type` with `secret` set to the name. Ask only when a page needs a sign-in that you cannot do otherwise.",
             "parameters": {"type": "object", "properties": {
@@ -197,14 +233,7 @@ fn tool_list(
                 "required": ["name", "site", "why"]}}}));
         list.push(json!({"type": "function", "function": {"name": DESKTOP,
             "description": "See and control other apps on this Mac without taking the focus from the user. `apps` lists the apps and their windows (window ids). `look` reads a window as a tree of numbered elements; `press` or `set_value` act on an element by its number from the latest `look` of that window, and `type` types text into an element or into whatever has the focus. `screenshot` saves a picture of a window in your folder and gives its path. Look again after any action: the numbers change. If the user lacks a macOS permission, the result says which.",
-            "parameters": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["apps", "look", "screenshot", "press", "set_value", "type"]},
-                "app": {"type": "string", "description": "The app's name, as `apps` lists it (all but `apps`)"},
-                "window": {"type": "integer", "description": "A window id from `apps` (default: the app's front window)"},
-                "element": {"type": "integer", "description": "For `press` and `set_value`, and optionally `type`: the element's number"},
-                "text": {"type": "string", "description": "For `type`"},
-                "value": {"type": "string", "description": "For `set_value`"}},
-                "required": ["action"]}}}));
+            "parameters": desktop_schema()}}));
         list.extend(proto::apple::APPS.iter().map(apple_tool));
         if peers {
             list.push(json!({"type": "function", "function": {"name": MESSAGE,
@@ -1439,6 +1468,13 @@ impl Turn {
         if connector.is_some() && self.blocked_tools.iter().any(|b| b == tool) {
             return Err("This tool is blocked: the user does not allow it.".into());
         }
+        let schema = match &connector {
+            Some(_) => mcp.schema(tool),
+            None => tools::schema(tool),
+        };
+        if let Some(schema) = schema {
+            validate_args(tool, schema, args)?;
+        }
         let action = match &connector {
             Some(title) => Some((Kind::Connector, tool.to_owned(), title.clone())),
             None => tools::action(tool, args),
@@ -1502,6 +1538,7 @@ impl Turn {
                 ));
             }
         };
+        validate_args(BROWSER, browser_schema(), args)?;
         self.allowed(Kind::Connector, BROWSER.to_owned(), title)?;
         let id = self.wait_on("b");
         self.out.send(&Event::Browser {
@@ -1544,6 +1581,7 @@ impl Turn {
         if action != "apps" && app.trim().is_empty() {
             return Err("`app` must be the name of an app, as `apps` lists it.".into());
         }
+        validate_args(DESKTOP, desktop_schema(), args)?;
         // The whole action is the target, never cut: a grant is for exactly this, and the user
         // reads all of it.
         self.allowed(Kind::Desktop, what.clone(), format!("Desktop: {what}"))?;
