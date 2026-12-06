@@ -57,6 +57,37 @@ pub struct Version {
     pub by: String,
 }
 
+/// One recorded thumbnail frame in a bot's visual step audit filmstrip.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepFrame {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine_id: Option<String>,
+    pub step_index: u32,
+    pub label: String,
+    pub mime: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub at_ms: u64,
+}
+
+fn step_frame_row(r: &rusqlite::Row) -> Result<StepFrame> {
+    Ok(StepFrame {
+        id: r.get(0)?,
+        conversation: r.get(1)?,
+        routine_id: r.get(2)?,
+        step_index: r.get(3)?,
+        label: r.get(4)?,
+        mime: r.get(5)?,
+        bytes: r.get(6)?,
+        sha256: r.get(7)?,
+        at_ms: r.get(8)?,
+    })
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRow {
@@ -351,6 +382,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(name, text, content='me
 CREATE TRIGGER IF NOT EXISTS memory_index_ai AFTER INSERT ON memory_index BEGIN INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
 CREATE TRIGGER IF NOT EXISTS memory_index_ad AFTER DELETE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); END;
 CREATE TRIGGER IF NOT EXISTS memory_index_au AFTER UPDATE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
+CREATE TABLE IF NOT EXISTS step_frames(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, routine_id TEXT, step_index INTEGER NOT NULL, label TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS step_frames_bot_at ON step_frames(bot, at DESC, id DESC);
 ";
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
@@ -388,6 +421,7 @@ const BOT_TABLES: &[&str] = &[
     "token_limits",
     "secrets",
     "later",
+    "step_frames",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -3211,6 +3245,104 @@ impl Store {
         }
         Ok(())
     }
+
+    /// Stores metadata for one recorded thumbnail frame in `step_frames`.
+    pub fn insert_step_frame(&self, bot: &str, frame: &StepFrame, filename: &str) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO step_frames(id, bot, conversation, routine_id, step_index, label, mime, bytes, sha256, filename, at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    frame.id,
+                    bot,
+                    frame.conversation,
+                    frame.routine_id,
+                    frame.step_index,
+                    frame.label,
+                    frame.mime,
+                    frame.bytes,
+                    frame.sha256,
+                    filename,
+                    frame.at_ms,
+                ],
+            )
+            .map(drop)
+    }
+
+    /// Lists recorded thumbnail frames for `bot`, newest first, optionally filtered by
+    /// `conversation` and/or `routine_id`. `limit` is clamped to at most 200.
+    pub fn list_step_frames(
+        &self,
+        bot: &str,
+        conversation: Option<&str>,
+        routine_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<StepFrame>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let capped = limit.min(200) as i64;
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, conversation, routine_id, step_index, label, mime, bytes, sha256, at \
+             FROM step_frames \
+             WHERE bot = ?1 \
+               AND (?2 IS NULL OR conversation = ?2) \
+               AND (?3 IS NULL OR routine_id = ?3) \
+             ORDER BY at DESC, id DESC \
+             LIMIT ?4",
+        )?;
+        stmt.query_map(
+            params![bot, conversation, routine_id, capped],
+            step_frame_row,
+        )?
+        .collect()
+    }
+
+    /// Returns metadata and relative filename for one step frame of `bot`.
+    pub fn step_frame_file(&self, bot: &str, id: &str) -> Result<Option<(StepFrame, String)>> {
+        self.0
+            .query_row(
+                "SELECT id, conversation, routine_id, step_index, label, mime, bytes, sha256, at, filename \
+                 FROM step_frames \
+                 WHERE bot = ?1 AND id = ?2",
+                [bot, id],
+                |r| Ok((step_frame_row(r)?, r.get(9)?)),
+            )
+            .optional()
+    }
+
+    /// Evicts oldest step frames for `bot` (by `(at ASC, id ASC)`) until retained bytes are at
+    /// most `max_bytes`, returning the evicted filenames so the caller can unlink them on disk.
+    pub fn prune_step_frames(&self, bot: &str, max_bytes: u64) -> Result<Vec<String>> {
+        let tx = self.0.unchecked_transaction()?;
+        let mut total: u64 = tx.query_row(
+            "SELECT COALESCE(SUM(bytes), 0) FROM step_frames WHERE bot = ?1",
+            [bot],
+            |r| r.get(0),
+        )?;
+        if total <= max_bytes {
+            tx.commit()?;
+            return Ok(Vec::new());
+        }
+        let mut stmt = tx.prepare(
+            "SELECT id, bytes, filename FROM step_frames WHERE bot = ?1 ORDER BY at ASC, id ASC",
+        )?;
+        let rows: Vec<(String, u64, String)> = stmt
+            .query_map([bot], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_>>()?;
+        drop(stmt);
+        let mut evicted = Vec::new();
+        for (id, bytes, filename) in rows {
+            if total <= max_bytes {
+                break;
+            }
+            tx.execute("DELETE FROM step_frames WHERE id = ?1", [&id])?;
+            total = total.saturating_sub(bytes);
+            evicted.push(filename);
+        }
+        tx.commit()?;
+        Ok(evicted)
+    }
 }
 
 #[cfg(test)]
@@ -3430,6 +3562,23 @@ mod tests {
                     },
                 )
                 .unwrap();
+            store
+                .insert_step_frame(
+                    id,
+                    &StepFrame {
+                        id: format!("sf_{id}"),
+                        conversation: Some(conversation[id].clone()),
+                        routine_id: None,
+                        step_index: 0,
+                        label: "Step 0".into(),
+                        mime: "image/png".into(),
+                        bytes: 16,
+                        sha256: "0".repeat(64),
+                        at_ms: 1,
+                    },
+                    &format!("sf_{id}.png"),
+                )
+                .unwrap();
         }
         store
             .put_mail(NewMail {
@@ -3470,6 +3619,7 @@ mod tests {
             assert_eq!(count(&store, table, "bot", "a"), 0, "{table}");
         }
         assert_eq!(count(&store, "conversations", "bot", "a"), 0);
+        assert_eq!(count(&store, "step_frames", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
         // Made after version 1, so not among the tables a version 1 database moves.
@@ -3889,6 +4039,72 @@ mod tests {
                 [],
             )
             .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn step_frames_list_filter_and_prune_oldest_first_per_bot() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-step-frames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bo", 1).unwrap();
+
+        let make = |id: &str, conv: Option<&str>, routine: Option<&str>, bytes: u64, at_ms: u64| {
+            StepFrame {
+                id: id.into(),
+                conversation: conv.map(str::to_owned),
+                routine_id: routine.map(str::to_owned),
+                step_index: 0,
+                label: format!("Step {id}"),
+                mime: "image/png".into(),
+                bytes,
+                sha256: "a".repeat(64),
+                at_ms,
+            }
+        };
+        store
+            .insert_step_frame("a", &make("f1", Some("c1"), None, 40, 10), "f1.png")
+            .unwrap();
+        store
+            .insert_step_frame("a", &make("f2", Some("c1"), Some("r1"), 40, 20), "f2.png")
+            .unwrap();
+        store
+            .insert_step_frame("a", &make("f3", Some("c2"), Some("r1"), 40, 30), "f3.png")
+            .unwrap();
+        store
+            .insert_step_frame("b", &make("fb", Some("cb"), None, 50, 5), "fb.png")
+            .unwrap();
+
+        let all = store.list_step_frames("a", None, None, 50).unwrap();
+        assert_eq!(
+            all.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["f3", "f2", "f1"]
+        );
+        let by_conv = store.list_step_frames("a", Some("c1"), None, 50).unwrap();
+        assert_eq!(
+            by_conv.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["f2", "f1"]
+        );
+        let by_routine = store.list_step_frames("a", None, Some("r1"), 1).unwrap();
+        assert_eq!(
+            by_routine.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["f3"]
+        );
+
+        let evicted = store.prune_step_frames("a", 80).unwrap();
+        assert_eq!(evicted, ["f1.png"]);
+        assert!(store.step_frame_file("a", "f1").unwrap().is_none());
+        assert_eq!(
+            store.step_frame_file("a", "f2").unwrap().unwrap().1,
+            "f2.png"
+        );
+        assert_eq!(
+            store.list_step_frames("b", None, None, 50).unwrap().len(),
+            1
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
