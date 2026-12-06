@@ -489,6 +489,7 @@ fn the_bots_connectors_are_given_to_the_agent() {
         oauth: false,
         client_id: None,
         signed_in: None,
+        tool_filter: None,
     };
     let connectors = vec![
         make("notes", true, stdio.clone()),

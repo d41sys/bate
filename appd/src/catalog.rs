@@ -248,6 +248,7 @@ impl ConnectorEntry {
             oauth: self.oauth,
             client_id: None,
             signed_in: None,
+            tool_filter: None,
         }
     }
 }

@@ -7397,6 +7397,7 @@ impl Core {
                 oauth: false,
                 client_id: None,
                 signed_in: None,
+                tool_filter: None,
             });
         }
         if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
