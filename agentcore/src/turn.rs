@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,8 @@ pub struct Turn {
     pub fallback_model: Option<String>,
     /// Latched once this turn switches to `fallback_model` so later rounds do not re-hit a dead primary.
     pub used_fallback: AtomicBool,
+    /// Sub-agents started so far in this turn (shared across nested sub-agents).
+    pub subagents_spawned: AtomicUsize,
     /// `BATE_MODEL_CONTEXT`: the model's context size in tokens. It goes before the size that
     /// comes with the `token` answer; with neither, `CONTEXT`. Compaction starts at four
     /// fifths of it.
@@ -145,6 +147,8 @@ const CHECKER: &str = "You check another assistant's answer. You are given what 
 
 /// How deep sub-agents nest: one at this depth cannot start another.
 pub const MAX_DEPTH: usize = 5;
+/// Most sub-agents one turn (including nested sub-agents) may start.
+pub const MAX_SUBAGENTS: usize = 8;
 /// The tool that starts a sub-agent.
 const AGENT: &str = "agent";
 const SUB_AGENT: &str = "\n\nYou are a sub-agent: another agent handed you the one task below and \
@@ -950,17 +954,22 @@ impl Turn {
             Err(out) => (out, true),
         };
         let image = lock(&self.control.image).take();
-        // The copy goes before the result, which names it.
-        let undo = lock(&self.control.kept).take().and_then(|k| {
-            let id = crate::session::new_id().ok()?;
-            self.out.send(&Event::Kept {
-                id: id.clone(),
-                path: k.path,
-                earlier: k.earlier,
-                after: k.after,
-            });
-            Some(id)
-        });
+        // The copies go before the result, which names the first (for single-file tools, the only one).
+        let kept_list = std::mem::take(&mut *lock(&self.control.kept));
+        let mut undo = None;
+        for k in kept_list {
+            if let Ok(id) = crate::session::new_id() {
+                self.out.send(&Event::Kept {
+                    id: id.clone(),
+                    path: k.path,
+                    earlier: k.earlier,
+                    after: k.after,
+                });
+                if undo.is_none() {
+                    undo = Some(id);
+                }
+            }
+        }
         self.out.send(&Event::ToolEnd {
             call: id,
             output: output.clone(),
@@ -1405,10 +1414,22 @@ impl Turn {
                     "Not started: sub-agents nest at most {MAX_DEPTH} deep."
                 ));
             }
-            return match args.get("task").and_then(Value::as_str) {
-                Some(task) if !task.trim().is_empty() => self.sub_agent(mcp, task, depth + 1),
-                _ => Err("`task` must say what the sub-agent is to do.".into()),
+            let task = match args.get("task").and_then(Value::as_str) {
+                Some(task) if !task.trim().is_empty() => task,
+                _ => return Err("`task` must say what the sub-agent is to do.".into()),
             };
+            if self
+                .subagents_spawned
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                    (n < MAX_SUBAGENTS).then_some(n + 1)
+                })
+                .is_err()
+            {
+                return Err(format!(
+                    "Not started: at most {MAX_SUBAGENTS} sub-agents may run in one turn."
+                ));
+            }
+            return self.sub_agent(mcp, task, depth + 1);
         }
         if tool == MESSAGE && !self.peers.is_empty() {
             return self.message(args);
