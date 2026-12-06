@@ -168,6 +168,42 @@ pub struct Secret {
     pub site: String,
 }
 
+/// Risk cues carried by an approval question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiskCue {
+    Destructive,
+    External,
+}
+
+impl RiskCue {
+    pub const fn label(self) -> &'static str {
+        match self {
+            RiskCue::Destructive => "Destructive",
+            RiskCue::External => "External",
+        }
+    }
+}
+
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    haystack.to_ascii_lowercase().contains(needle)
+}
+
+/// Detects `[destructive]` and `[external]` risk cues in a question's title or target
+/// (case-insensitive, deduplicated, in stable order).
+pub fn approval_risk_cues(title: &str, target: Option<&str>) -> Vec<RiskCue> {
+    let has = |marker: &str| {
+        contains_ascii_ci(title, marker) || target.is_some_and(|t| contains_ascii_ci(t, marker))
+    };
+    let mut cues = Vec::new();
+    if has("[destructive]") {
+        cues.push(RiskCue::Destructive);
+    }
+    if has("[external]") {
+        cues.push(RiskCue::External);
+    }
+    cues
+}
+
 /// `failed`: the bot goes on with the notes; `not_passed`: the last check allowed found something; `not_checked`: it could not be made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1949,5 +1985,47 @@ mod tests {
         assert_eq!(q.asked_by, Some(vec!["a1".to_string()]));
         assert_eq!(q.folder, None);
         assert_eq!(build(&rows), vec![]);
+    }
+
+    #[test]
+    fn approval_risk_cues_detects_markers_case_insensitively_in_stable_order() {
+        assert_eq!(
+            approval_risk_cues("Run a command", Some("ls -la notes")),
+            Vec::new()
+        );
+        assert_eq!(approval_risk_cues("Read README.md", None), Vec::new());
+
+        assert_eq!(
+            approval_risk_cues("[destructive] Delete branch", None),
+            vec![RiskCue::Destructive]
+        );
+        assert_eq!(
+            approval_risk_cues("[external] Send HTTP request", None),
+            vec![RiskCue::External]
+        );
+        assert_eq!(
+            approval_risk_cues(
+                "[EXTERNAL] [Destructive] Purge remote bucket",
+                Some("delete_bucket")
+            ),
+            vec![RiskCue::Destructive, RiskCue::External]
+        );
+        assert_eq!(
+            approval_risk_cues("Run tool", Some("drop_table [DESTRUCTIVE]")),
+            vec![RiskCue::Destructive]
+        );
+        assert_eq!(
+            approval_risk_cues(
+                "[external] Sync records",
+                Some("overwrite [destructive] [EXTERNAL]")
+            ),
+            vec![RiskCue::Destructive, RiskCue::External]
+        );
+        assert_eq!(
+            approval_risk_cues("[destructive] [DESTRUCTIVE] Wipe cache", None),
+            vec![RiskCue::Destructive]
+        );
+        assert_eq!(RiskCue::Destructive.label(), "Destructive");
+        assert_eq!(RiskCue::External.label(), "External");
     }
 }
