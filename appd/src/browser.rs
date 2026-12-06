@@ -310,20 +310,11 @@ fn percent(value: &str, form: bool) -> String {
 // shortcut: other forms (base64, a value split by markup) are not recognised; upgrade if a
 // page is seen to show one back.
 pub fn redact(text: &str, secrets: &[Secret]) -> String {
-    let mut longest_first: Vec<&Secret> = secrets.iter().filter(|s| !s.value.is_empty()).collect();
-    longest_first.sort_by_key(|s| std::cmp::Reverse(s.value.len()));
-    let mut text = text.to_owned();
-    for s in longest_first {
-        let marker = proto::secrets::marker(&s.name);
-        for form in [
-            s.value.clone(),
-            percent(&s.value, true),
-            percent(&s.value, false),
-        ] {
-            text = text.replace(&form, &marker);
-        }
-    }
-    text
+    let pairs: Vec<(&str, &str)> = secrets
+        .iter()
+        .map(|s| (s.name.as_str(), s.value.as_str()))
+        .collect();
+    proto::secrets::scrub(text, &pairs)
 }
 
 /// One action, and whom to tell what came of it.

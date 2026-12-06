@@ -411,11 +411,14 @@ impl Engine {
                     let (out, inputs) = (self.out.clone(), self.inputs.clone());
                     let (connectors, dir) = (self.connectors.clone(), self.dir.clone());
                     thread::spawn(move || {
-                        for (name, names, read_only) in mcp.sync(&connectors, &dir, &control) {
+                        for (name, names, read_only, destructive) in
+                            mcp.sync(&connectors, &dir, &control)
+                        {
                             out.send(&Event::ConnectorLoaded {
                                 name,
                                 names,
                                 read_only,
+                                destructive,
                             });
                         }
                         let mut events = Vec::new();

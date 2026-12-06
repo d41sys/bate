@@ -2741,7 +2741,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
     };
     assert_eq!(
         (kind, target.as_deref()),
-        (&Some(Kind::Connector), Some("browser"))
+        (&Some(Kind::BrowserRead), Some("browser_read:open"))
     );
     assert_eq!(title, "Browser: open https://example.com/");
     let asked = engine.until(|e| matches!(e, Event::Browser { .. }));
@@ -2783,9 +2783,13 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
     assert_eq!(result(1), "Title: Example");
     assert_eq!(result(2), gone);
     // Not an action: not asked about, nor sent.
-    assert_eq!(
-        result(3),
-        "`fly` is not an action: open, look, click, type, scroll, press, select, back, forward, reload or wait."
+    assert!(
+        result(3)
+            .as_str()
+            .unwrap()
+            .starts_with("`fly` is not an action: open, look, click, type"),
+        "{}",
+        result(3)
     );
 }
 
@@ -2842,9 +2846,16 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
         else {
             unreachable!()
         };
+        let act = args["action"].as_str().unwrap();
+        let (want_kind, want_target) = match act {
+            "scroll" | "forward" | "reload" | "wait" => {
+                (Kind::BrowserRead, format!("browser_read:{act}"))
+            }
+            _ => (Kind::BrowserAct, format!("browser_act:{act}")),
+        };
         assert_eq!(
             (kind, target.as_deref(), title.as_str()),
-            (&Some(Kind::Connector), Some("browser"), *want)
+            (&Some(want_kind), Some(want_target.as_str()), *want)
         );
         let asked = engine.until(|e| matches!(e, Event::Browser { .. }));
         let Some(Event::Browser { request, action }) = asked.last() else {

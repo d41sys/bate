@@ -305,7 +305,7 @@ CREATE TABLE IF NOT EXISTS permissions(bot TEXT NOT NULL REFERENCES bots(id) ON 
 CREATE TABLE IF NOT EXISTS grants(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, kind, target));
 CREATE TABLE IF NOT EXISTS conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(conversation, kind, target));
 CREATE TABLE IF NOT EXISTS usage(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, day TEXT NOT NULL, conversation TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, day, conversation));
-CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, day INTEGER, month INTEGER, everything INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, day INTEGER, month INTEGER, everything INTEGER NOT NULL DEFAULT 0, daily_spend_cents INTEGER DEFAULT 200);
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, PRIMARY KEY(bot, id));
@@ -500,6 +500,12 @@ fn migrate(conn: &Connection) -> Result<()> {
         ] {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
         }
+    }
+    if !has_column(&tx, "token_limits", "daily_spend_cents")? {
+        tx.execute(
+            "ALTER TABLE token_limits ADD COLUMN daily_spend_cents INTEGER DEFAULT 200",
+            [],
+        )?;
     }
     if let Some(version) = old {
         copy_old(&tx, "bots", "1")?;
@@ -844,13 +850,25 @@ fn snippet(text: &str, needle: &str) -> Option<String> {
     Some(shown.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// What a bot may use, in tokens; a missing number is no limit. `everything`: the person's own
-/// work is stopped too, not only unattended work.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a bot may use, in tokens and daily USD cents; a missing number is no limit.
+/// `everything`: the person's own work is stopped too, not only unattended work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TokenLimit {
     pub day: Option<u64>,
     pub month: Option<u64>,
     pub everything: bool,
+    pub daily_spend_cents: Option<u64>,
+}
+
+impl Default for TokenLimit {
+    fn default() -> Self {
+        Self {
+            day: None,
+            month: None,
+            everything: false,
+            daily_spend_cents: Some(crate::tokens::DEFAULT_DAILY_SPEND_CENTS),
+        }
+    }
 }
 
 fn json<T: Serialize>(v: &T) -> String {
@@ -1284,18 +1302,19 @@ impl Store {
         )
     }
 
-    /// The token limit of `bot`; none unless set.
+    /// The token and daily spend limit of `bot`; defaults to $2.00/day spend cap unless changed.
     pub fn token_limit(&self, bot: &str) -> Result<TokenLimit> {
         let row = self
             .0
             .query_row(
-                "SELECT day, month, everything FROM token_limits WHERE bot = ?1",
+                "SELECT day, month, everything, daily_spend_cents FROM token_limits WHERE bot = ?1",
                 [bot],
                 |r| {
                     Ok(TokenLimit {
                         day: r.get(0)?,
                         month: r.get(1)?,
                         everything: r.get(2)?,
+                        daily_spend_cents: r.get(3)?,
                     })
                 },
             )
@@ -1306,9 +1325,16 @@ impl Store {
     pub fn set_token_limit(&self, bot: &str, limit: &TokenLimit) -> Result<()> {
         self.0
             .execute(
-                "INSERT INTO token_limits(bot, day, month, everything) VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT(bot) DO UPDATE SET day = ?2, month = ?3, everything = ?4",
-                params![bot, limit.day, limit.month, limit.everything],
+                "INSERT INTO token_limits(bot, day, month, everything, daily_spend_cents) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(bot) DO UPDATE SET day = ?2, month = ?3, everything = ?4, daily_spend_cents = ?5",
+                params![
+                    bot,
+                    limit.day,
+                    limit.month,
+                    limit.everything,
+                    limit.daily_spend_cents
+                ],
             )
             .map(drop)
     }

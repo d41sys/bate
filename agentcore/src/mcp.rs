@@ -45,6 +45,10 @@ struct Tool {
     exposed: String,
     /// The server marks it read-only (`annotations.readOnlyHint`): its claim, not checked.
     read_only: bool,
+    /// The server marks it destructive (`annotations.destructiveHint`): triggers Tier-3 hard-stop.
+    destructive: bool,
+    /// One-line summary for deferred schema catalogs.
+    summary: String,
     /// In the OpenAI function-calling shape.
     definition: Value,
 }
@@ -77,14 +81,13 @@ impl Drop for Link {
 impl Servers {
     /// Makes the running servers match `connectors`: stops those removed, changed or disabled, and
     /// starts the new enabled ones. A connector that fails is reported on stderr (the service log);
-    /// the ones that loaded are returned with the model's names for their tools, and those of them
-    /// the server marks read-only, for the service to be told.
+    /// the ones that loaded are returned with `(connector, tool_names, read_only, destructive)`.
     pub fn sync(
         &mut self,
         connectors: &[Connector],
         dir: &Path,
         control: &Control,
-    ) -> Vec<(String, Vec<String>, Vec<String>)> {
+    ) -> Vec<(String, Vec<String>, Vec<String>, Vec<String>)> {
         // A server that has stopped is forgotten here, so it is started again below.
         self.0.retain_mut(|(known, server)| {
             connectors.contains(known) && server.as_mut().is_none_or(Server::alive)
@@ -133,7 +136,13 @@ impl Servers {
                     .filter(|t| t.read_only)
                     .map(|t| t.exposed.clone())
                     .collect();
-                loaded.push((connector.name.clone(), names, read_only));
+                let destructive = server
+                    .tools
+                    .iter()
+                    .filter(|t| t.destructive)
+                    .map(|t| t.exposed.clone())
+                    .collect();
+                loaded.push((connector.name.clone(), names, read_only, destructive));
             }
             let server = server
                 .map_err(|e| eprintln!("connector {}: {e}", connector.name))
@@ -328,9 +337,17 @@ impl Server {
                 }
                 let description = tool["description"].as_str().unwrap_or("");
                 let description = &description[..description.floor_char_boundary(MAX_DESCRIPTION)];
+                let summary_raw = description
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim();
+                let summary = summary_raw[..summary_raw.floor_char_boundary(120)].to_owned();
                 server.tools.push(Tool {
                     name: name.to_owned(),
                     read_only: tool["annotations"]["readOnlyHint"] == true,
+                    destructive: tool["annotations"]["destructiveHint"] == true,
+                    summary,
                     definition: json!({"type": "function", "function":
                         {"name": exposed, "description": description, "parameters": parameters}}),
                     exposed,

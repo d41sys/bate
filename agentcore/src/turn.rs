@@ -630,11 +630,14 @@ impl Turn {
         // Whether the conversation was already summarised for the model call that comes next.
         let mut shrunk = false;
         let system = self.system();
-        for (name, names, read_only) in mcp.sync(&self.connectors, &self.dir, &self.control) {
+        for (name, names, read_only, destructive) in
+            mcp.sync(&self.connectors, &self.dir, &self.control)
+        {
             self.out.send(&Event::ConnectorLoaded {
                 name,
                 names,
                 read_only,
+                destructive,
             });
         }
         let tools = self.tools(mcp, 0);
@@ -1452,8 +1455,10 @@ impl Turn {
         }
     }
 
-    /// One action in the bot's browser, which the service runs. Asked about like a connector's
-    /// tool: once for the browser, whatever the action.
+    /// One action in the bot's browser, which the service runs.
+    /// Split into `Kind::BrowserRead` (Tier 1, auto-allowed by default) and `Kind::BrowserAct`
+    /// (Tier 2, ask once / remember Always), with `submit: true` and high-risk targets caught by
+    /// Tier-3 hard-stops in the service.
     fn browse(&self, args: &Map<String, Value>) -> Result<String, String> {
         let arg = |key: &str| {
             args.get(key).map_or(String::new(), |v| match v {
@@ -1461,8 +1466,23 @@ impl Turn {
                 other => other.to_string(),
             })
         };
+        let action_name = arg("action");
+        let is_read = matches!(
+            action_name.as_str(),
+            "open"
+                | "look"
+                | "back"
+                | "forward"
+                | "reload"
+                | "scroll"
+                | "wait"
+                | "wait_for"
+                | "screenshot"
+                | "tabs"
+                | "page_watch_hash"
+        );
         // What the card says is all of what the page will be given: nothing is cut.
-        let title = match arg("action").as_str() {
+        let title = match action_name.as_str() {
             "open" => format!("Browser: open {}", arg("url")),
             "look" => "Browser: look at the page".to_owned(),
             "click" => format!("Browser: click element {}", arg("element")),
@@ -1496,13 +1516,32 @@ impl Turn {
                 arg("element")
             ),
             "wait" => format!("Browser: wait {} seconds", arg("seconds")),
+            "wait_for" => format!("Browser: wait for {}", arg("selector")),
+            "screenshot" => "Browser: capture screenshot".to_owned(),
+            "tabs" => "Browser: list tabs".to_owned(),
+            "open_tab" => format!("Browser: open tab {}", arg("url")),
+            "switch_tab" => format!("Browser: switch to tab {}", arg("tab")),
+            "close_tab" => format!("Browser: close tab {}", arg("tab")),
+            "hover" => format!("Browser: hover element {}", arg("element")),
+            "page_watch_hash" => format!("Browser: watch hash {}", arg("url")),
             other => {
                 return Err(format!(
-                    "`{other}` is not an action: open, look, click, type, scroll, press, select, back, forward, reload or wait."
+                    "`{other}` is not an action: open, look, click, type, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash."
                 ));
             }
         };
-        self.allowed(Kind::Connector, BROWSER.to_owned(), title)?;
+        let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+        let (kind, target) = if is_read {
+            (Kind::BrowserRead, format!("browser_read:{action_name}"))
+        } else if submit {
+            (
+                Kind::BrowserAct,
+                format!("browser_act:submit:true:{action_name}"),
+            )
+        } else {
+            (Kind::BrowserAct, format!("browser_act:{action_name}"))
+        };
+        self.allowed(kind, target, title)?;
         let id = self.wait_on("b");
         self.out.send(&Event::Browser {
             request: id.clone(),

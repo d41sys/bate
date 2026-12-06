@@ -893,6 +893,9 @@ pub struct Core {
     /// What each bot's engine last said of a connector, by bot and name: that it loaded, or why it
     /// did not. Cleared when the connector changes and when the bot's engine starts.
     connector_reports: HashMap<String, HashMap<String, ConnectorReport>>,
+    /// In-memory cache of known bot secrets `(name, value)` used by the outbound secret scrubber
+    /// without touching the Keychain synchronously on `Core::run`.
+    secret_cache: HashMap<String, Vec<(String, String)>>,
     /// Engine request ids and engine generations.
     counter: u64,
     /// Earliest `nextRunMs` of any enabled routine; 0 forces a recheck.
@@ -984,6 +987,7 @@ impl Core {
             workplaces_off: HashMap::new(),
             project_restarts: HashSet::new(),
             connector_reports: HashMap::new(),
+            secret_cache: HashMap::new(),
             counter: 0,
             next_due: 0,
             later_due: 0,
@@ -1596,7 +1600,18 @@ impl Core {
     }
 
     /// Appends an entry to the conversation's transcript and sends it to the windows.
-    fn record(&mut self, bot: &str, conversation: &str, entry: Value) {
+    /// Every entry passes through the outbound secret scrubber so no known bot secret can ever
+    /// appear in transcripts, logs, or window frames.
+    fn record(&mut self, bot: &str, conversation: &str, mut entry: Value) {
+        if let Some(cached) = self.secret_cache.get(bot)
+            && !cached.is_empty()
+        {
+            let pairs: Vec<(&str, &str)> = cached
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_str()))
+                .collect();
+            proto::secrets::scrub_value(&mut entry, &pairs);
+        }
         let at = now_ms();
         match self.store.append(conversation, at, &entry) {
             Ok(seq) => self.broadcast(&json!({
@@ -1762,9 +1777,10 @@ impl Core {
                     let (kind, target) = action.ok_or(bad(format!(
                         "`{choice}` is only for a question about an action"
                     )))?;
-                    if kind.always_asks() {
+                    let title = asked["title"].as_str().unwrap_or("");
+                    if self.is_hard_stop_action(&bot, kind, target, title) {
                         return Err(bad(
-                            "a send or change in an Apple app is asked about every time",
+                            "this action is a Tier-3 hard-stop and is asked about every time",
                         ));
                     }
                     Some((kind, target.to_owned(), choice == CONVERSATION))
@@ -1818,6 +1834,9 @@ impl Core {
                 self.store
                     .put_secret(&bot, name, site, value)
                     .map_err(internal)?;
+                let cached = self.secret_cache.entry(bot.clone()).or_default();
+                cached.retain(|(n, _)| n != name);
+                cached.push((name.to_owned(), value.to_owned()));
                 self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
                 let op = Op::Answer {
                     question: question.into(),
@@ -1848,6 +1867,9 @@ impl Core {
                 let name = str_field(f, "name")?;
                 if !self.store.delete_secret(&bot, name).map_err(internal)? {
                     return Err(("no_such_secret", format!("no secret named `{name}`")));
+                }
+                if let Some(cached) = self.secret_cache.get_mut(&bot) {
+                    cached.retain(|(n, _)| n != name);
                 }
                 self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
                 Ok(Some(json!({})))
@@ -1923,6 +1945,12 @@ impl Core {
                     Ok::<_, Refusal>(tally)
                 };
                 let limit = self.store.token_limit(&bot).map_err(internal)?;
+                let (today_tokens, _) = self
+                    .store
+                    .usage(&bot, &today, &today, None)
+                    .map_err(internal)?;
+                let today_cents = tokens::spend_cents(today_tokens);
+                let exceeded = tokens::spend_reached(&limit, today_tokens).is_some();
                 let mut data = json!({
                     "today": tally(&today, &today, None)?,
                     "month": tally(&first, &today, None)?,
@@ -1930,6 +1958,12 @@ impl Core {
                         "day": limit.day,
                         "month": limit.month,
                         "stops": if limit.everything { "everything" } else { "unattended" },
+                    },
+                    "spend": {
+                        "todayCents": today_cents,
+                        "dailyCapCents": limit.daily_spend_cents,
+                        "defaultCapCents": tokens::DEFAULT_DAILY_SPEND_CENTS,
+                        "exceeded": exceeded,
                     },
                 });
                 if matches!(f.get("conversation"), Some(v) if !v.is_null()) {
@@ -1954,6 +1988,19 @@ impl Core {
                 };
                 limit.day = number("day", limit.day)?;
                 limit.month = number("month", limit.month)?;
+                limit.daily_spend_cents = match f.get("dailySpendCents") {
+                    None => limit.daily_spend_cents,
+                    Some(Value::Null) => None,
+                    Some(v) => match v.as_u64() {
+                        Some(n) if (1..=tokens::MAX_SPEND_CENTS).contains(&n) => Some(n),
+                        _ => {
+                            return Err(bad(format!(
+                                "`dailySpendCents` must be a whole number of USD cents, 1 to {}, or null",
+                                tokens::MAX_SPEND_CENTS
+                            )));
+                        }
+                    },
+                };
                 limit.everything = match f.get("stops").map(Value::as_str) {
                     None => limit.everything,
                     Some(Some("unattended")) => false,
@@ -3673,11 +3720,18 @@ impl Core {
                         let mut shown = json!(c);
                         match reports.and_then(|m| m.get(&c.name)) {
                             Some(ConnectorReport::Failed(why)) => shown["error"] = json!(why),
-                            Some(ConnectorReport::Loaded { names, read_only }) => {
+                            Some(ConnectorReport::Loaded {
+                                names,
+                                read_only,
+                                destructive,
+                            }) => {
                                 shown["tools"] = json!(names.len());
                                 shown["toolNames"] = json!(names);
                                 if !read_only.is_empty() {
                                     shown["readOnly"] = json!(read_only);
+                                }
+                                if !destructive.is_empty() {
+                                    shown["destructive"] = json!(destructive);
                                 }
                                 // Marked, not seen by the person yet, and not blocked.
                                 let fresh: Vec<_> = read_only
@@ -6640,11 +6694,32 @@ impl Core {
             "browser" => {
                 browser::Action::parse(arguments)?;
                 let action = arg_str("action").unwrap_or("act");
-                Ok((
-                    Kind::Connector,
-                    "browser".into(),
-                    format!("Browser: {action}"),
-                ))
+                let is_read = matches!(
+                    action,
+                    "open"
+                        | "look"
+                        | "back"
+                        | "forward"
+                        | "reload"
+                        | "scroll"
+                        | "wait"
+                        | "wait_for"
+                        | "screenshot"
+                        | "tabs"
+                        | "page_watch_hash"
+                );
+                let submit = arguments
+                    .get("submit")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let (kind, target) = if is_read {
+                    (Kind::BrowserRead, format!("browser_read:{action}"))
+                } else if submit {
+                    (Kind::BrowserAct, format!("browser_act:submit:true:{action}"))
+                } else {
+                    (Kind::BrowserAct, format!("browser_act:{action}"))
+                };
+                Ok((kind, target, format!("Browser: {action}")))
             }
             "apple" => {
                 let apple_tool = arg_str("tool").ok_or("`tool` is required")?;
@@ -6835,9 +6910,11 @@ impl Core {
                 format!("question `{question}` is not open"),
             ));
         }
-        if saves && pending.kind.always_asks() {
+        if saves
+            && self.is_hard_stop_action(bot, pending.kind, &pending.target, "")
+        {
             return Err(bad(
-                "a send or change in an Apple app is asked about every time",
+                "this action is a Tier-3 hard-stop and is asked about every time",
             ));
         }
         let pending = self.mcp_pending.remove(question).expect("checked above");
@@ -7939,6 +8016,7 @@ impl Core {
             name,
             names,
             read_only,
+            destructive,
         } = &ev
         {
             // Not for the transcript. Only a connector the bot still has is kept.
@@ -7958,6 +8036,7 @@ impl Core {
                 let report = ConnectorReport::Loaded {
                     names: names.clone(),
                     read_only: read_only.clone(),
+                    destructive: destructive.clone(),
                 };
                 self.report_connector(bot, name.clone(), report);
             }
@@ -8109,6 +8188,7 @@ impl Core {
         }
         if let Event::Question {
             question,
+            title,
             options,
             kind: Some(kind),
             target,
@@ -8117,7 +8197,8 @@ impl Core {
         {
             // Decided here, on what the engine is about to run. Only what is left goes to the user.
             let target = target.get_or_insert_default();
-            if let Some(choice) = self.decide(bot, *kind, target) {
+            let hard_stop = self.is_hard_stop_action(bot, *kind, target, title);
+            if let Some(choice) = self.decide_with_title(bot, *kind, target, title) {
                 let op = Op::Answer {
                     question: question.clone(),
                     choice: choice.into(),
@@ -8127,12 +8208,12 @@ impl Core {
                 }
                 return;
             }
-            // A send or change shows its card every time: there is no `Always` for it. Nor is
+            // A Tier-3 hard-stop shows its card every time: there is no `Always` for it. Nor is
             // there for work another bot asked for: that is answered once. A routine's run
             // is not in a conversation the person is in, so it has no grant for one either.
             let held = self.askers(bot).map_or(true, |askers| !askers.is_empty());
             let routine = self.engines.get(bot).is_some_and(|r| r.routine.is_some());
-            let choices: &[&str] = if kind.always_asks() || held {
+            let choices: &[&str] = if hard_stop || held {
                 &[APPROVE, DENY]
             } else if routine {
                 &[APPROVE, ALWAYS, DENY]
@@ -8551,10 +8632,31 @@ impl Core {
         }
     }
 
+    /// True when the action is a Tier-3 hard-stop: either statically classified by
+    /// `proto::permissions::is_hard_stop` or marked `destructiveHint: true` by an MCP server.
+    fn is_hard_stop_action(&self, bot: &str, kind: Kind, target: &str, title: &str) -> bool {
+        if proto::permissions::is_hard_stop(kind, target, title) {
+            return true;
+        }
+        kind == Kind::Connector
+            && self
+                .connector_reports
+                .get(bot)
+                .into_iter()
+                .flat_map(|m| m.values())
+                .any(|r| r.destructive().iter().any(|t| t == target))
+    }
+
     /// The service's own answer to "may this action run", or `None` when the user must be asked.
     /// Work another bot asked for is held to every bot that asked: it is refused if any of them
     /// (or the working bot) refuses it, and runs unasked only if all of them would run it unasked.
-    fn decide(&self, bot: &str, kind: Kind, target: &str) -> Option<&'static str> {
+    fn decide_with_title(
+        &self,
+        bot: &str,
+        kind: Kind,
+        target: &str,
+        title: &str,
+    ) -> Option<&'static str> {
         let askers = match self.askers(bot) {
             Ok(askers) => askers,
             // A store that cannot be read must not allow anything: the user is asked.
@@ -8563,7 +8665,7 @@ impl Core {
                 return None;
             }
         };
-        self.decide_for(bot, &askers, kind, target)
+        self.decide_for_with_title(bot, &askers, kind, target, title)
     }
 
     /// `decide` for the work `bot` does for `askers`, nearest first.
@@ -8574,6 +8676,17 @@ impl Core {
         kind: Kind,
         target: &str,
     ) -> Option<&'static str> {
+        self.decide_for_with_title(bot, askers, kind, target, "")
+    }
+
+    fn decide_for_with_title(
+        &self,
+        bot: &str,
+        askers: &[String],
+        kind: Kind,
+        target: &str,
+        title: &str,
+    ) -> Option<&'static str> {
         // A grant for one conversation holds in that conversation, for the person's own work in
         // it: not for work another bot asked for, and not in a routine's run.
         let conversation = self
@@ -8583,7 +8696,7 @@ impl Core {
             .map(|r| r.conversation.as_str());
         let mut choice = Some(APPROVE);
         for who in std::iter::once(bot).chain(askers.iter().map(String::as_str)) {
-            match self.decide_alone(who, kind, target, conversation) {
+            match self.decide_alone_with_title(who, kind, target, title, conversation) {
                 Some(DENY) => return Some(DENY),
                 Some(_) => {}
                 None => choice = None,
@@ -8600,14 +8713,26 @@ impl Core {
         target: &str,
         conversation: Option<&str>,
     ) -> Option<&'static str> {
+        self.decide_alone_with_title(bot, kind, target, "", conversation)
+    }
+
+    fn decide_alone_with_title(
+        &self,
+        bot: &str,
+        kind: Kind,
+        target: &str,
+        title: &str,
+        conversation: Option<&str>,
+    ) -> Option<&'static str> {
+        let hard_stop = self.is_hard_stop_action(bot, kind, target, title);
         let known = self.store.level(bot, kind).and_then(|level| {
             let blocked = kind == Kind::Connector && self.store.is_blocked(bot, target)?;
             Ok(match level {
                 // A blocked tool is refused whatever the level and whatever was granted.
                 _ if blocked => Some(DENY),
                 Level::Never => Some(DENY),
-                // Whatever the level says, such an action is shown to the user every time.
-                _ if kind.always_asks() => None,
+                // Tier-3 hard-stops ALWAYS ask, overriding Level::Always and any grants.
+                _ if hard_stop => None,
                 Level::Always => Some(APPROVE),
                 Level::ReadOnly
                     if kind == Kind::Connector && self.store.is_confirmed_read(bot, target)? =>
@@ -9765,8 +9890,8 @@ impl Core {
         })
     }
 
-    /// Why `bot` may not make a model request now, if it used up its token limit and the limit
-    /// holds this work: unattended work (`unattended`), or all work when the limit says so.
+    /// Why `bot` may not make a model request now, if it used up its token limit or daily USD
+    /// spend cap. Daily spend cap hard-stops all turns once exceeded.
     fn token_stop(&self, bot: &str, unattended: bool) -> Option<String> {
         let limit = match self.store.token_limit(bot) {
             Ok(limit) => limit,
@@ -9775,18 +9900,28 @@ impl Core {
                 return None;
             }
         };
+        let (today, first) = tokens::days(now_ms(), &TimeZone::system());
+        let today_usage = match self.store.usage(bot, &today, &today, None) {
+            Ok((used, _)) => used,
+            Err(e) => {
+                log!("bot {bot}: tokens used not read: {e}");
+                return None;
+            }
+        };
+        if let Some(why) = tokens::spend_reached(&limit, today_usage) {
+            return Some(why);
+        }
         if (limit.day.is_none() && limit.month.is_none()) || !(unattended || limit.everything) {
             return None;
         }
-        let (today, first) = tokens::days(now_ms(), &TimeZone::system());
-        let used = |from: &str| match self.store.usage(bot, from, &today, None) {
+        let month_total = match self.store.usage(bot, &first, &today, None) {
             Ok((used, _)) => used.total(),
             Err(e) => {
                 log!("bot {bot}: tokens used not read: {e}");
                 0
             }
         };
-        tokens::reached(&limit, used(&today), used(&first))
+        tokens::reached(&limit, today_usage.total(), month_total)
     }
 
     /// Stores a routine whose `last_run` was just set, adds that run to its history (or puts it
@@ -10531,10 +10666,11 @@ fn hold_ms(failures: u32) -> u64 {
 
 /// What a bot's engine said of a connector (`Event::ConnectorLoaded`, or a line on standard error).
 enum ConnectorReport {
-    /// The tools it has, by the model's name, and those of them the server marks read-only.
+    /// The tools it has, by the model's name, those marked read-only, and those marked destructive.
     Loaded {
         names: Vec<String>,
         read_only: Vec<String>,
+        destructive: Vec<String>,
     },
     Failed(String),
 }
@@ -10543,6 +10679,13 @@ impl ConnectorReport {
     fn read_only(&self) -> &[String] {
         match self {
             ConnectorReport::Loaded { read_only, .. } => read_only,
+            ConnectorReport::Failed(_) => &[],
+        }
+    }
+
+    fn destructive(&self) -> &[String] {
+        match self {
+            ConnectorReport::Loaded { destructive, .. } => destructive,
             ConnectorReport::Failed(_) => &[],
         }
     }

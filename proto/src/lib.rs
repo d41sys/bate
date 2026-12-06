@@ -315,6 +315,8 @@ pub enum Event {
         names: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         read_only: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        destructive: Vec<String>,
     },
     /// What the open `call_tool` request got: the tool's answer, cut at 64 KiB. Sent before the
     /// request's response, and only when the call went through. Not part of the transcript.

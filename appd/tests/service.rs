@@ -4134,7 +4134,8 @@ fn an_always_answer_is_remembered_for_exactly_that_action_until_it_is_removed() 
     assert_eq!(
         permissions(&mut w),
         json!({"levels": {"read": "always", "write": "ask", "run": "ask", "connector": "ask",
-            "desktop": "ask", "apple_read": "ask", "apple_change": "ask"},
+            "desktop": "ask", "apple_read": "ask", "apple_change": "ask",
+            "browser_read": "always", "browser_act": "ask", "hard_stop": "ask"},
             "grants": [], "conversationGrants": [], "blocked": []})
     );
 
@@ -4220,7 +4221,8 @@ fn a_level_of_always_or_never_is_answered_by_the_service_without_asking() {
     assert_eq!(
         w.ok("get_permissions", json!({"bot": bot}))["levels"],
         json!({"read": "never", "write": "ask", "run": "always", "connector": "ask",
-            "desktop": "ask", "apple_read": "ask", "apple_change": "ask"})
+            "desktop": "ask", "apple_read": "ask", "apple_change": "ask",
+            "browser_read": "always", "browser_act": "ask", "hard_stop": "ask"})
     );
 
     // Never beats a remembered answer.
@@ -7785,6 +7787,14 @@ fn the_real_engine_asks_for_a_secret_and_the_service_types_it_only_on_its_site_w
                 "answer",
                 json!({"bot": bot, "question": question, "choice": "Deny"}),
             ),
+            None if entry["kind"] == "browser_act" => {
+                // `submit: true` is a Tier-3 hard-stop: NEVER offers Always or Conversation.
+                assert_eq!(entry["options"], json!(["Approve", "Deny"]), "{f}");
+                w.send(
+                    "answer",
+                    json!({"bot": bot, "question": question, "choice": "Approve"}),
+                )
+            }
             _ => panic!("a question nobody expected: {f}"),
         };
     }

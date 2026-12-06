@@ -150,6 +150,8 @@ pub fn command(
     };
     // Without one, the program again: the sandbox needs a value, and that is let through anyway.
     let read = read.map_or(Ok(program.clone()), Path::canonicalize)?;
+    let policy = LandlockPolicy::for_bot(&program, &folder, work, Some(&read), egress);
+    policy.validate(&app).map_err(io::Error::other)?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
     let profile = match egress {
         Some(_) => [PROFILE, NETWORK].concat(),
@@ -236,6 +238,203 @@ fn refused(folder: &Path, user: Option<&Path>, app: &Path) -> Option<&'static st
     }
 }
 
+/// Cross-platform Linux Landlock LSM policy builder for headless Linux deployments (ABI v4+:
+/// filesystem path jail + TCP connect/bind port restriction matching macOS Seatbelt's `PROFILE`
+/// + `NETWORK` rules). On Linux kernels >= 5.13/6.7 this builds the exact ruleset applied in
+/// `pre_exec`; on macOS it is validated and tested alongside `sandbox-exec`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandlockPolicy {
+    pub read_only_paths: Vec<PathBuf>,
+    pub read_write_paths: Vec<PathBuf>,
+    pub allowed_tcp_connect_ports: Vec<u16>,
+    pub deny_network_bind: bool,
+    pub timeout_secs: u64,
+    pub max_output_bytes: usize,
+}
+
+impl LandlockPolicy {
+    /// Builds a Landlock policy equivalent to `PROFILE` (+ `NETWORK` when `egress` is set).
+    pub fn for_bot(
+        program: &Path,
+        folder: &Path,
+        work: &Path,
+        extra_read: Option<&Path>,
+        egress: Option<&Egress>,
+    ) -> Self {
+        let mut read_only = vec![
+            PathBuf::from("/usr"),
+            PathBuf::from("/bin"),
+            PathBuf::from("/lib"),
+            PathBuf::from("/lib64"),
+            PathBuf::from("/etc/ssl"),
+            PathBuf::from("/etc/resolv.conf"),
+            program.to_path_buf(),
+        ];
+        if let Some(read) = extra_read {
+            read_only.push(read.to_path_buf());
+        }
+        let mut read_write = vec![folder.to_path_buf()];
+        if work != folder {
+            read_write.push(work.to_path_buf());
+        }
+        let mut ports = Vec::new();
+        if let Some(e) = egress {
+            ports.push(e.proxy);
+            if let Some(service) = e.service {
+                ports.push(service);
+            }
+            if let Some(bridge) = e.bridge {
+                ports.push(bridge);
+            }
+            ports.sort_unstable();
+            ports.dedup();
+        }
+        Self {
+            read_only_paths: read_only,
+            read_write_paths: read_write,
+            allowed_tcp_connect_ports: ports,
+            deny_network_bind: egress.is_some(),
+            timeout_secs: 120,
+            max_output_bytes: 64 * 1024,
+        }
+    }
+
+    /// Validates that no read-write path grants access to filesystem roots or `app_home`.
+    pub fn validate(&self, app_home: &Path) -> Result<(), String> {
+        for path in &self.read_write_paths {
+            if path.parent().is_none() {
+                return Err("Landlock read-write root `/` is forbidden".into());
+            }
+            if app_home.starts_with(path) {
+                return Err("Landlock read-write path cannot enclose app data home".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies the Landlock ruleset to the calling process on Linux (`PR_SET_NO_NEW_PRIVS` +
+    /// `landlock_create_ruleset` / `landlock_add_rule` / `landlock_restrict_self`).
+    #[cfg(target_os = "linux")]
+    pub fn apply_current_process(&self) -> io::Result<()> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        // Linux Landlock ABI v4 constants (uapi/linux/landlock.h).
+        const LANDLOCK_ACCESS_FS_READ: u64 = (1 << 1) | (1 << 2) | (1 << 3);
+        const LANDLOCK_ACCESS_FS_WRITE: u64 =
+            (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13);
+        const LANDLOCK_ACCESS_NET_BIND_TCP: u64 = 1 << 0;
+        const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
+        const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
+        const LANDLOCK_RULE_NET_PORT: u32 = 2;
+
+        #[repr(C)]
+        struct RulesetAttr {
+            handled_access_fs: u64,
+            handled_access_net: u64,
+        }
+        #[repr(C, packed)]
+        struct PathBeneathAttr {
+            allowed_access: u64,
+            parent_fd: i32,
+        }
+        #[repr(C)]
+        struct NetPortAttr {
+            allowed_access: u64,
+            port: u64,
+        }
+
+        // SAFETY: prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) is required by Landlock.
+        if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let handled_net = if self.deny_network_bind {
+            LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP
+        } else {
+            0
+        };
+        let attr = RulesetAttr {
+            handled_access_fs: LANDLOCK_ACCESS_FS_WRITE,
+            handled_access_net: handled_net,
+        };
+        // SAFETY: syscall with valid RulesetAttr pointer and size.
+        let ruleset_fd = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                &attr as *const RulesetAttr,
+                std::mem::size_of::<RulesetAttr>(),
+                0u32,
+            )
+        } as i32;
+        if ruleset_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let add_path = |path: &Path, access: u64| -> io::Result<()> {
+            let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+                return Ok(());
+            };
+            // SAFETY: open with O_PATH | O_CLOEXEC.
+            let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+            if fd < 0 {
+                return Ok(());
+            }
+            let rule = PathBeneathAttr {
+                allowed_access: access,
+                parent_fd: fd,
+            };
+            // SAFETY: valid ruleset_fd and PathBeneathAttr pointer.
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_landlock_add_rule,
+                    ruleset_fd,
+                    LANDLOCK_RULE_PATH_BENEATH,
+                    &rule as *const PathBeneathAttr,
+                    0u32,
+                )
+            };
+            unsafe { libc::close(fd) };
+            if rc != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        };
+        for p in &self.read_only_paths {
+            add_path(p, LANDLOCK_ACCESS_FS_READ)?;
+        }
+        for p in &self.read_write_paths {
+            add_path(p, LANDLOCK_ACCESS_FS_WRITE)?;
+        }
+        if handled_net != 0 {
+            for &port in &self.allowed_tcp_connect_ports {
+                let rule = NetPortAttr {
+                    allowed_access: LANDLOCK_ACCESS_NET_CONNECT_TCP,
+                    port: u64::from(port),
+                };
+                // SAFETY: valid ruleset_fd and NetPortAttr pointer.
+                let rc = unsafe {
+                    libc::syscall(
+                        libc::SYS_landlock_add_rule,
+                        ruleset_fd,
+                        LANDLOCK_RULE_NET_PORT,
+                        &rule as *const NetPortAttr,
+                        0u32,
+                    )
+                };
+                if rc != 0 {
+                    unsafe { libc::close(ruleset_fd) };
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
+        // SAFETY: restrict current thread with prepared ruleset_fd.
+        let rc = unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset_fd, 0u32) };
+        unsafe { libc::close(ruleset_fd) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +466,113 @@ mod tests {
         }
         // With no home known, the whole disk is still refused.
         assert!(super::refused(Path::new("/"), None, &app).is_some());
+    }
+
+    #[test]
+    fn landlock_policy_jails_paths_and_ports() {
+        let app = Path::new("/home/bot/.local/share/bate");
+        let folder = app.join("bots/b1");
+        let work = Path::new("/home/bot/project");
+        let egress = Egress {
+            proxy: 41000,
+            service: Some(41001),
+            bridge: Some(41002),
+            key: "k1",
+        };
+        let policy = LandlockPolicy::for_bot(
+            Path::new("/usr/local/bin/agentcore"),
+            &folder,
+            work,
+            Some(Path::new("/home/bot/workplace")),
+            Some(&egress),
+        );
+        assert!(policy.validate(app).is_ok());
+        assert!(policy.deny_network_bind);
+        assert_eq!(policy.allowed_tcp_connect_ports, vec![41000, 41001, 41002]);
+        assert!(policy.read_write_paths.contains(&folder));
+        assert!(policy.read_write_paths.contains(&work.to_path_buf()));
+
+        let bad = LandlockPolicy {
+            read_write_paths: vec![PathBuf::from("/")],
+            ..policy.clone()
+        };
+        assert!(bad.validate(app).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sandbox_exec_blocks_reading_and_writing_outside_workspace_and_direct_network() {
+        let root = std::env::temp_dir().join(format!(
+            "bate-sandbox-escape-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let bot_dir = root.join("bot");
+        let outside_dir = root.join("outside");
+        fs::create_dir_all(&bot_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        let outside_secret = outside_dir.join("secret.txt");
+        fs::write(&outside_secret, "TOP_SECRET_VALUE").unwrap();
+        let inside_file = bot_dir.join("allowed.txt");
+        fs::write(&inside_file, "OK_INSIDE").unwrap();
+
+        let sh = Path::new("/bin/sh");
+        // 1. Reading inside workspace succeeds.
+        let mut cmd = command(sh, &bot_dir, &bot_dir, None, false, None).unwrap();
+        let out = cmd
+            .args(["-c", &format!("cat '{}'", inside_file.display())])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "OK_INSIDE");
+
+        // 2. Reading outside workspace is denied by Seatbelt.
+        let mut cmd = command(sh, &bot_dir, &bot_dir, None, false, None).unwrap();
+        let out = cmd
+            .args(["-c", &format!("cat '{}'", outside_secret.display())])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "sandbox must block reading outside workspace: stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("TOP_SECRET_VALUE"));
+
+        // 3. Writing outside workspace is denied by Seatbelt.
+        let escaped_file = outside_dir.join("escaped.txt");
+        let mut cmd = command(sh, &bot_dir, &bot_dir, None, false, None).unwrap();
+        let out = cmd
+            .args(["-c", &format!("echo pwn > '{}'", escaped_file.display())])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "sandbox must block writing outside workspace");
+        assert!(!escaped_file.exists());
+
+        // 4. Direct outbound TCP (bypassing egress proxy) is denied by Seatbelt NETWORK profile.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let blocked_port = listener.local_addr().unwrap().port();
+        let egress = Egress {
+            proxy: 1,
+            service: None,
+            bridge: None,
+            key: "testkey",
+        };
+        let mut cmd = command(sh, &bot_dir, &bot_dir, None, false, Some(&egress)).unwrap();
+        let out = cmd
+            .args([
+                "-c",
+                &format!(
+                    "/usr/bin/python3 -c \"import socket; s=socket.create_connection(('127.0.0.1', {blocked_port}), 2)\""
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "sandbox with egress must block direct TCP to non-proxy port {blocked_port}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
