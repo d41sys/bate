@@ -177,9 +177,33 @@ fn anthropic_done(line: &str) -> bool {
     kind.is_some_and(|k| matches!(&*k.kind, "message_stop" | "error"))
 }
 
+/// Whether a saved message's reasoning/thinking metadata belongs to `target_model` (or came from a
+/// legacy session before `reasoning_model` was stamped).
+fn reasoning_matches_model(m: &Value, target_model: &str) -> bool {
+    match m.get("reasoning_model") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_str() == Some(target_model),
+    }
+}
+
+/// Whether one Anthropic thinking block is structurally valid to replay on `/v1/messages`.
+fn valid_anthropic_thinking_block(tb: &Value) -> bool {
+    match tb["type"].as_str() {
+        Some("thinking") => {
+            tb["thinking"].is_string() && tb["signature"].as_str().is_some_and(|s| !s.is_empty())
+        }
+        Some("redacted_thinking") => tb["data"].as_str().is_some_and(|d| !d.is_empty()),
+        _ => false,
+    }
+}
+
 /// Convert chat-shaped messages into Anthropic Messages format (strictly alternating user/assistant,
 /// consecutive tool outputs grouped into a single user message with `tool_result` blocks).
-fn anthropic_messages<'a>(messages: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+fn anthropic_messages<'a>(
+    messages: impl Iterator<Item = &'a Value>,
+    target_model: &str,
+    replay_thinking: bool,
+) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let push_blocks = |out: &mut Vec<Value>, role: &str, mut blocks: Vec<Value>| {
         if blocks.is_empty() {
@@ -228,8 +252,12 @@ fn anthropic_messages<'a>(messages: impl Iterator<Item = &'a Value>) -> Vec<Valu
             }
             "assistant" => {
                 let mut blocks = Vec::new();
-                for tb in m["thinking_blocks"].as_array().into_iter().flatten() {
-                    blocks.push(tb.clone());
+                if replay_thinking
+                    && reasoning_matches_model(m, target_model)
+                    && let Some(tbs) = m["thinking_blocks"].as_array()
+                    && tbs.iter().all(valid_anthropic_thinking_block)
+                {
+                    blocks.extend_from_slice(tbs);
                 }
                 if let Some(t) = m["content"].as_str().filter(|t| !t.is_empty()) {
                     blocks.push(json!({"type": "text", "text": t}));
@@ -287,7 +315,11 @@ fn anthropic_body(ask: &Ask) -> Value {
         _ => None,
     };
     let max_tokens = budget.map_or(8192, |b| b + 8192);
-    let mut messages = anthropic_messages(ask.messages.iter().chain(ask.last));
+    let mut messages = anthropic_messages(
+        ask.messages.iter().chain(ask.last),
+        ask.model,
+        budget.is_some(),
+    );
     // 3rd prompt cache breakpoint on the conversation tail (system + tools + latest message).
     // Anthropic forbids `cache_control` on thinking blocks, so mark the last non-thinking block.
     if let Some(last_msg) = messages.last_mut()
@@ -344,7 +376,8 @@ fn anthropic_body(ask: &Ask) -> Value {
 }
 
 /// Build Chat Completions `messages`, stripping internal metadata fields (`reasoning_items`,
-/// `thinking_blocks`, `images`) and attaching tool-result images as a follow-up user vision turn.
+/// `thinking_blocks`, `reasoning_model`, `images`) and attaching tool-result images as a follow-up
+/// user vision turn.
 fn chat_messages<'a>(system: &Value, messages: impl Iterator<Item = &'a Value>) -> Vec<Value> {
     let mut out = vec![system.clone()];
     let mut pending_images: Vec<Value> = Vec::new();
@@ -395,11 +428,13 @@ fn chat_messages<'a>(system: &Value, messages: impl Iterator<Item = &'a Value>) 
         }
         let has_internal = m.get("reasoning_items").is_some()
             || m.get("thinking_blocks").is_some()
+            || m.get("reasoning_model").is_some()
             || m.get("images").is_some();
         if has_internal && let Some(obj) = m.as_object() {
             let mut clean = obj.clone();
             clean.remove("reasoning_items");
             clean.remove("thinking_blocks");
+            clean.remove("reasoning_model");
             clean.remove("images");
             out.push(Value::Object(clean));
         } else {
@@ -411,8 +446,8 @@ fn chat_messages<'a>(system: &Value, messages: impl Iterator<Item = &'a Value>) 
 }
 
 /// The chat-shaped conversation as Responses input items, replaying encrypted reasoning items
-/// and multimodal tool-result images.
-fn input<'a>(messages: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+/// for `target_model` and multimodal tool-result images.
+fn input<'a>(messages: impl Iterator<Item = &'a Value>, target_model: &str) -> Vec<Value> {
     let mut items = Vec::new();
     for m in messages {
         let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
@@ -442,8 +477,10 @@ fn input<'a>(messages: impl Iterator<Item = &'a Value>) -> Vec<Value> {
                 }));
             }
             "assistant" => {
-                for ri in m["reasoning_items"].as_array().into_iter().flatten() {
-                    items.push(ri.clone());
+                if reasoning_matches_model(m, target_model)
+                    && let Some(ris) = m["reasoning_items"].as_array()
+                {
+                    items.extend_from_slice(ris);
                 }
                 if m["content"].as_str().is_some_and(|t| !t.is_empty()) {
                     items.push(json!({"role": "assistant", "content": m["content"]}));
@@ -486,7 +523,7 @@ fn responses_body(ask: &Ask, search: bool) -> Value {
     let mut body = json!({
         "model": ask.model,
         "instructions": ask.system,
-        "input": input(ask.messages.iter().chain(ask.last)),
+        "input": input(ask.messages.iter().chain(ask.last), ask.model),
         "store": false,
         "stream": true,
     });
@@ -565,6 +602,8 @@ pub struct Reply {
     pub reasoning_items: Vec<Value>,
     /// Anthropic signed `thinking` / `redacted_thinking` blocks to replay on subsequent rounds.
     pub thinking_blocks: Vec<Value>,
+    /// The model name that produced this reply, used to scope reasoning/thinking replay.
+    pub model: String,
     /// The turn was aborted mid-stream; `text` holds what arrived, `calls` is empty.
     pub aborted: bool,
     /// What the server said the request used; `None` when it said nothing.
@@ -753,7 +792,10 @@ impl Provider {
                     fail.streamed = streamed;
                     return Err(fail);
                 }
-                Ok(reply) => return Ok(reply),
+                Ok(mut reply) => {
+                    reply.model = ask.model.to_owned();
+                    return Ok(reply);
+                }
             };
             let wait = fail.wait.map_or_else(
                 || jitter(self.wait * 2u32.pow(retries)),
@@ -768,6 +810,7 @@ impl Provider {
             });
             if !pause(wait, abort) {
                 return Ok(Reply {
+                    model: ask.model.to_owned(),
                     aborted: true,
                     ..Reply::default()
                 });
@@ -1486,7 +1529,7 @@ mod tests {
             json!({"role": "tool", "tool_call_id": "c1", "content": "alpha"}),
             json!({"role": "tool", "tool_call_id": "c2", "content": "beta"}),
         ];
-        let out = anthropic_messages(msgs.iter());
+        let out = anthropic_messages(msgs.iter(), "claude-sonnet-4-5", false);
         assert_eq!(out.len(), 3);
         assert_eq!(out[2]["role"], "user");
         assert_eq!(out[2]["content"].as_array().unwrap().len(), 2);
@@ -1542,7 +1585,7 @@ mod tests {
         );
 
         // Responses API emits `input_text` + `input_image` directly inside `function_call_output`.
-        let resp_out = input(msgs.iter());
+        let resp_out = input(msgs.iter(), "gpt-5");
         assert_eq!(resp_out[0]["type"], "function_call_output");
         assert_eq!(resp_out[0]["output"][0]["type"], "input_text");
         assert_eq!(resp_out[0]["output"][1]["type"], "input_image");
@@ -1552,11 +1595,254 @@ mod tests {
         );
 
         // Anthropic Messages emits `text` + `image` base64 source directly inside `tool_result`.
-        let anth_out = anthropic_messages(msgs.iter());
+        let anth_out = anthropic_messages(msgs.iter(), "claude-sonnet-4-5", false);
         let tr = &anth_out[0]["content"][0];
         assert_eq!(tr["type"], "tool_result");
         assert_eq!(tr["content"][1]["type"], "image");
         assert_eq!(tr["content"][1]["source"]["media_type"], "image/png");
         assert_eq!(tr["content"][1]["source"]["data"], "iVBORw==");
+    }
+
+    #[test]
+    fn anthropic_body_replays_valid_thinking_for_same_model_and_legacy_sessions_only() {
+        let tools = json!([]);
+        let valid_tb = json!({"type": "thinking", "thinking": "plan", "signature": "sig_1"});
+        let redacted_tb = json!({"type": "redacted_thinking", "data": "REDACT_1"});
+        let msgs = [
+            json!({"role": "user", "content": "q1"}),
+            json!({
+                "role": "assistant",
+                "content": "a1",
+                "thinking_blocks": [valid_tb, redacted_tb],
+                "reasoning_model": "claude-sonnet-4-5"
+            }),
+            json!({"role": "user", "content": "q2"}),
+            json!({
+                "role": "assistant",
+                "content": "a2",
+                "thinking_blocks": [{"type": "thinking", "thinking": "legacy", "signature": "sig_legacy"}]
+            }),
+            json!({"role": "user", "content": "q3"}),
+        ];
+
+        let make_ask = |model: &'static str, effort: Option<&'static str>| Ask {
+            model,
+            effort,
+            system: "sys",
+            messages: &msgs,
+            last: None,
+            tools: &tools,
+            web_search: false,
+            cache_key: None,
+        };
+
+        // Same model with active effort replays both same-model and legacy thinking blocks.
+        let same = anthropic_body(&make_ask("claude-sonnet-4-5", Some("medium")));
+        assert_eq!(same["thinking"]["budget_tokens"], 4096);
+        assert_eq!(
+            same["messages"][1]["content"],
+            json!([
+                {"type": "thinking", "thinking": "plan", "signature": "sig_1"},
+                {"type": "redacted_thinking", "data": "REDACT_1"},
+                {"type": "text", "text": "a1"}
+            ])
+        );
+        assert_eq!(
+            same["messages"][3]["content"],
+            json!([
+                {"type": "thinking", "thinking": "legacy", "signature": "sig_legacy"},
+                {"type": "text", "text": "a2"}
+            ])
+        );
+
+        // Switching to a different model strips stamped foreign thinking blocks while keeping
+        // legacy (unstamped) thinking blocks and preserving assistant text.
+        let other = anthropic_body(&make_ask("claude-opus-4-1", Some("medium")));
+        assert_eq!(
+            other["messages"][1]["content"],
+            json!([{"type": "text", "text": "a1"}])
+        );
+        assert_eq!(
+            other["messages"][3]["content"],
+            json!([
+                {"type": "thinking", "thinking": "legacy", "signature": "sig_legacy"},
+                {"type": "text", "text": "a2"}
+            ])
+        );
+
+        // With effort disabled (`None` or `"off"`), thinking blocks are stripped and `thinking` is omitted.
+        for effort in [None, Some("off"), Some("none")] {
+            let no_effort = anthropic_body(&make_ask("claude-sonnet-4-5", effort));
+            assert!(no_effort.get("thinking").is_none());
+            assert_eq!(
+                no_effort["messages"][1]["content"],
+                json!([{"type": "text", "text": "a1"}])
+            );
+            assert_eq!(
+                no_effort["messages"][3]["content"],
+                json!([{"type": "text", "text": "a2"}])
+            );
+        }
+
+        // An assistant turn containing only stripped thinking blocks is not emitted as an empty turn.
+        let thinking_only = [
+            json!({"role": "user", "content": "q1"}),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "thinking_blocks": [{"type": "thinking", "thinking": "only", "signature": "sig_only"}],
+                "reasoning_model": "claude-sonnet-4-5"
+            }),
+            json!({"role": "user", "content": "q2"}),
+        ];
+        let stripped_only = anthropic_body(&Ask {
+            model: "claude-opus-4-1",
+            effort: Some("medium"),
+            system: "sys",
+            messages: &thinking_only,
+            last: None,
+            tools: &tools,
+            web_search: false,
+            cache_key: None,
+        });
+        assert_eq!(stripped_only["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(stripped_only["messages"][0]["role"], "user");
+    }
+
+    #[test]
+    fn anthropic_body_strips_unsigned_or_malformed_thinking_blocks() {
+        let tools = json!([]);
+        let cases = [
+            json!([{"type": "thinking", "thinking": "empty sig", "signature": ""}]),
+            json!([{"type": "thinking", "thinking": "missing sig"}]),
+            json!([
+                {"type": "thinking", "thinking": "ok", "signature": "sig_1"},
+                {"type": "thinking", "thinking": "broken", "signature": ""}
+            ]),
+            json!([{"type": "redacted_thinking", "data": ""}]),
+            json!([{"type": "unknown", "data": "x"}]),
+        ];
+        for tb in cases {
+            let msgs = [
+                json!({"role": "user", "content": "q"}),
+                json!({
+                    "role": "assistant",
+                    "content": "answer",
+                    "thinking_blocks": tb,
+                    "reasoning_model": "claude-sonnet-4-5"
+                }),
+                json!({"role": "user", "content": "next"}),
+            ];
+            let body = anthropic_body(&Ask {
+                model: "claude-sonnet-4-5",
+                effort: Some("medium"),
+                system: "sys",
+                messages: &msgs,
+                last: None,
+                tools: &tools,
+                web_search: false,
+                cache_key: None,
+            });
+            assert_eq!(
+                body["messages"][1]["content"],
+                json!([{"type": "text", "text": "answer"}])
+            );
+        }
+    }
+
+    #[test]
+    fn responses_body_scopes_reasoning_items_by_model_and_allows_legacy_sessions() {
+        let tools = json!([]);
+        let call = json!({
+            "id": "fc_1",
+            "type": "function",
+            "function": {"name": "read", "arguments": "{\"path\":\"a.txt\"}"}
+        });
+        let msgs = [
+            json!({"role": "user", "content": "read a.txt"}),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [call],
+                "reasoning_items": [{"type": "reasoning", "id": "rs_1", "encrypted_content": "ENC_1"}],
+                "reasoning_model": "gpt-5.6-luna"
+            }),
+            json!({"role": "tool", "tool_call_id": "fc_1", "content": "alpha"}),
+            json!({
+                "role": "assistant",
+                "content": "legacy reply",
+                "reasoning_items": [{"type": "reasoning", "id": "rs_old", "encrypted_content": "ENC_OLD"}]
+            }),
+            json!({"role": "user", "content": "next"}),
+        ];
+
+        // Same model replays both stamped and legacy reasoning items.
+        let same = responses_body(
+            &Ask {
+                model: "gpt-5.6-luna",
+                effort: Some("medium"),
+                system: "sys",
+                messages: &msgs,
+                last: None,
+                tools: &tools,
+                web_search: false,
+                cache_key: None,
+            },
+            false,
+        );
+        let same_input = same["input"].as_array().unwrap();
+        assert!(same_input.iter().any(|i| i["id"] == "rs_1"));
+        assert!(same_input.iter().any(|i| i["id"] == "rs_old"));
+
+        // Different model strips foreign `rs_1`, keeps legacy `rs_old`, and keeps `function_call`.
+        let other = responses_body(
+            &Ask {
+                model: "gpt-5.6-mini",
+                effort: Some("medium"),
+                system: "sys",
+                messages: &msgs,
+                last: None,
+                tools: &tools,
+                web_search: false,
+                cache_key: None,
+            },
+            false,
+        );
+        let other_input = other["input"].as_array().unwrap();
+        assert!(!other_input.iter().any(|i| i["id"] == "rs_1"));
+        assert!(other_input.iter().any(|i| i["id"] == "rs_old"));
+        assert!(
+            other_input
+                .iter()
+                .any(|i| i["type"] == "function_call" && i["call_id"] == "fc_1")
+        );
+    }
+
+    #[test]
+    fn chat_messages_strips_reasoning_model_and_other_internal_fields() {
+        let sys = json!({"role": "system", "content": "sys"});
+        let msgs = [
+            json!({
+                "role": "assistant",
+                "content": "hello",
+                "reasoning_items": [{"type": "reasoning", "encrypted_content": "ENC"}],
+                "thinking_blocks": [{"type": "thinking", "thinking": "t", "signature": "s"}],
+                "reasoning_model": "claude-sonnet-4-5"
+            }),
+            json!({
+                "role": "assistant",
+                "content": "only model tag",
+                "reasoning_model": "gpt-5"
+            }),
+        ];
+        let out = chat_messages(&sys, msgs.iter());
+        assert_eq!(out.len(), 3);
+        for m in &out[1..] {
+            assert!(m.get("reasoning_items").is_none());
+            assert!(m.get("thinking_blocks").is_none());
+            assert!(m.get("reasoning_model").is_none());
+        }
+        assert_eq!(out[1]["content"], "hello");
+        assert_eq!(out[2]["content"], "only model tag");
     }
 }
