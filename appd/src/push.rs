@@ -15,6 +15,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,6 +23,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const KEYCHAIN_ACCOUNT: &str = "vapid.key";
 const MAX_SUBSCRIPTIONS: usize = 32;
 const MAX_BODY_CHARS: usize = 120;
+const RECORD_SIZE: u32 = 4096;
+/// RFC 8188 §2.2 / RFC 8291 §4: a single record of size `rs = 4096` carries plaintext plus the
+/// 1-byte `0x02` final-record delimiter and the 16-byte AES-128-GCM authentication tag.
+const MAX_PLAINTEXT_BYTES: usize = RECORD_SIZE as usize - 1 - 16;
 
 /// One paired device's Web Push subscription.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,13 +114,16 @@ impl Push {
                 return;
             };
             let plain = payload.to_string().into_bytes();
-            let agent = ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(10)))
-                .http_status_as_error(false)
-                .build()
-                .new_agent();
+            let allow_local = allow_localhost();
+            let agent = push_agent(allow_local);
             let mut expired = Vec::new();
             for sub in subs {
+                if let Err(e) =
+                    validate_subscription_with(&sub.endpoint, &sub.p256dh, &sub.auth, allow_local)
+                {
+                    log!("web push skipped for {}: {e}", sub.device);
+                    continue;
+                }
                 match send_one(&agent, &pair, &sub, &plain) {
                     Ok(status) if status == 404 || status == 410 => {
                         expired.push((sub.device, sub.endpoint));
@@ -178,12 +186,172 @@ fn clip(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn allow_localhost() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        std::env::var("APPD_PUSH_ALLOW_LOCALHOST").as_deref() == Ok("1")
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
+fn push_agent(allow_local: bool) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .https_only(!allow_local)
+        .build()
+        .new_agent()
+}
+
+fn extract_host(authority: &str) -> Result<&str, String> {
+    if authority.is_empty() {
+        return Err("empty endpoint host".into());
+    }
+    if authority.contains('@') {
+        return Err("endpoint must not contain userinfo".into());
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']').ok_or("malformed IPv6 endpoint host")?;
+        if host.is_empty() {
+            return Err("empty endpoint host".into());
+        }
+        if let Some(port) = after.strip_prefix(':') {
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return Err("invalid endpoint port".into());
+            }
+        } else if !after.is_empty() {
+            return Err("malformed endpoint authority".into());
+        }
+        return Ok(host);
+    }
+    if authority.contains(']') {
+        return Err("malformed endpoint host".into());
+    }
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return Err("invalid endpoint port".into());
+            }
+            h
+        }
+        None => authority,
+    };
+    if host.is_empty() {
+        return Err("empty endpoint host".into());
+    }
+    Ok(host)
+}
+
+fn is_non_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    a == 0
+        || a == 10
+        || (a == 100 && (64..=127).contains(&b))
+        || a == 127
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (b == 18 || b == 19))
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || a >= 240
+}
+
+fn is_non_public_ipv6(ip: Ipv6Addr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return true;
+    }
+    if let Some(v4) = ip.to_ipv4()
+        && is_non_public_ipv4(v4)
+    {
+        return true;
+    }
+    let seg0 = ip.segments()[0];
+    // fc00::/7 (ULA), fe80::/10 (link-local), fec0::/10 (deprecated site-local).
+    (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xffc0) == 0xfec0
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let norm = host.trim_end_matches('.').to_ascii_lowercase();
+    if norm == "localhost" {
+        return true;
+    }
+    if let Ok(v4) = norm.parse::<Ipv4Addr>() {
+        return v4.is_loopback();
+    }
+    if let Ok(v6) = norm.parse::<Ipv6Addr>() {
+        return v6.is_loopback() || v6.to_ipv4().is_some_and(Ipv4Addr::is_loopback);
+    }
+    false
+}
+
+fn is_forbidden_host(host: &str) -> bool {
+    if host.is_empty() || host.contains('\\') || host.contains('%') {
+        return true;
+    }
+    let norm = host.trim_end_matches('.').to_ascii_lowercase();
+    if norm.is_empty() {
+        return true;
+    }
+    if let Ok(v4) = norm.parse::<Ipv4Addr>() {
+        return is_non_public_ipv4(v4);
+    }
+    if let Ok(v6) = norm.parse::<Ipv6Addr>() {
+        return is_non_public_ipv6(v6);
+    }
+    if norm == "localhost"
+        || norm.ends_with(".localhost")
+        || norm.ends_with(".local")
+        || norm.ends_with(".internal")
+        || !norm.contains('.')
+    {
+        return true;
+    }
+    // Reject numeric-looking last labels (catches octal/hex/short IPv4 like 127.1 or 0177.0.0.1).
+    norm.rsplit('.')
+        .next()
+        .is_none_or(|tld| tld.is_empty() || tld.as_bytes()[0].is_ascii_digit())
+}
+
 fn validate_subscription(endpoint: &str, p256dh: &str, auth: &str) -> Result<(), String> {
-    let allow_local = std::env::var("APPD_PUSH_ALLOW_LOCALHOST").as_deref() == Ok("1");
-    let valid_scheme = endpoint.starts_with("https://")
-        || (allow_local && endpoint.starts_with("http://127.0.0.1:"));
-    if !valid_scheme || endpoint.len() > 2048 || endpoint.chars().any(char::is_whitespace) {
+    validate_subscription_with(endpoint, p256dh, auth, allow_localhost())
+}
+
+fn validate_subscription_with(
+    endpoint: &str,
+    p256dh: &str,
+    auth: &str,
+    allow_local: bool,
+) -> Result<(), String> {
+    if endpoint.len() > 2048
+        || endpoint.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || endpoint.chars().any(char::is_whitespace)
+    {
+        return Err("push endpoint must be a valid https URL".into());
+    }
+    let (is_http, rest) = if let Some(r) = endpoint.strip_prefix("https://") {
+        (false, r)
+    } else if let Some(r) = endpoint.strip_prefix("http://")
+        && allow_local
+    {
+        (true, r)
+    } else {
         return Err("push endpoint must be an https URL".into());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = extract_host(authority)?;
+    if is_http {
+        if !is_loopback_host(host) {
+            return Err("push endpoint must be an https URL".into());
+        }
+    } else if is_forbidden_host(host) && !(allow_local && is_loopback_host(host)) {
+        return Err("push endpoint host is not allowed".into());
     }
     let pub_bytes = b64url_decode(p256dh).ok_or("invalid p256dh key")?;
     if pub_bytes.len() != 65 || pub_bytes[0] != 0x04 {
@@ -226,11 +394,12 @@ fn load_or_create_vapid_key() -> Result<EcdsaKeyPair, String> {
 
 fn endpoint_origin(endpoint: &str) -> Result<String, String> {
     let (scheme, rest) = endpoint.split_once("://").ok_or("bad endpoint URL")?;
-    let host_port = rest.split('/').next().ok_or("bad endpoint host")?;
-    if host_port.is_empty() {
-        return Err("empty endpoint host".into());
+    if scheme.is_empty() {
+        return Err("bad endpoint URL".into());
     }
-    Ok(format!("{scheme}://{host_port}"))
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    extract_host(authority)?;
+    Ok(format!("{scheme}://{authority}"))
 }
 
 /// Builds an RFC 8292 VAPID `Authorization` header (`vapid t=<jwt>, k=<pub>`).
@@ -267,6 +436,11 @@ impl hkdf::KeyType for Len {
 
 /// Encrypts `plaintext` according to RFC 8291 (`aes128gcm` content coding).
 fn encrypt_rfc8291(p256dh: &[u8], auth_secret: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    if plaintext.len() > MAX_PLAINTEXT_BYTES {
+        return Err(format!(
+            "push payload exceeds {MAX_PLAINTEXT_BYTES}-byte RFC 8291 record limit"
+        ));
+    }
     let rng = SystemRandom::new();
     let mut salt = [0u8; 16];
     rng.fill(&mut salt).map_err(|_| "rng failed")?;
@@ -321,7 +495,7 @@ fn encrypt_rfc8291(p256dh: &[u8], auth_secret: &[u8], plaintext: &[u8]) -> Resul
     // RFC 8188 header: salt(16) || rs(4, BE=4096) || idlen(1=65) || keyid(65) || ciphertext.
     let mut out = Vec::with_capacity(16 + 4 + 1 + as_pub_bytes.len() + buf.len());
     out.extend_from_slice(&salt);
-    out.extend_from_slice(&4096u32.to_be_bytes());
+    out.extend_from_slice(&RECORD_SIZE.to_be_bytes());
     out.push(as_pub_bytes.len() as u8);
     out.extend_from_slice(as_pub_bytes);
     out.extend_from_slice(&buf);
@@ -469,9 +643,185 @@ mod tests {
         let p256dh = b64url_encode(ua_key.compute_public_key().unwrap().as_ref());
         let auth = b64url_encode(&[1u8; 16]);
 
-        assert!(validate_subscription("https://push.example.net/1", &p256dh, &auth).is_ok());
-        assert!(validate_subscription("http://evil.example.net/1", &p256dh, &auth).is_err());
-        assert!(validate_subscription("https://push.example.net/1", "short", &auth).is_err());
-        assert!(validate_subscription("https://push.example.net/1", &p256dh, "short").is_err());
+        assert!(
+            validate_subscription_with("https://push.example.net/1", &p256dh, &auth, false).is_ok()
+        );
+        assert!(
+            validate_subscription_with("http://evil.example.net/1", &p256dh, &auth, false).is_err()
+        );
+        assert!(
+            validate_subscription_with("https://push.example.net/1", "short", &auth, false)
+                .is_err()
+        );
+        assert!(
+            validate_subscription_with("https://push.example.net/1", &p256dh, "short", false)
+                .is_err()
+        );
+
+        // SSRF / non-public / userinfo / control-character rejections (CWE-918).
+        for bad in [
+            "https://127.0.0.1/sub",
+            "https://127.0.0.1:8443/sub",
+            "https://localhost/sub",
+            "https://foo.localhost/sub",
+            "https://printer.local/sub",
+            "https://metadata.google.internal/sub",
+            "https://0.0.0.0/sub",
+            "https://10.0.0.1/sub",
+            "https://100.64.0.1/sub",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://172.16.0.1/sub",
+            "https://192.168.1.1/sub",
+            "https://[::1]/sub",
+            "https://[::]/sub",
+            "https://[fc00::1]/sub",
+            "https://[fd12:3456::1]/sub",
+            "https://[fe80::1]/sub",
+            "https://[fec0::1]/sub",
+            "https://[::ffff:127.0.0.1]/sub",
+            "https://[::ffff:169.254.169.254]/sub",
+            "https://127.1/sub",
+            "https://0177.0.0.1/sub",
+            "https://2130706433/sub",
+            "https://user:pass@push.example.net/sub",
+            "https:///sub",
+            "https://:443/sub",
+            "https://push.example.net/sub\r\nX-Evil: 1",
+            "https://push.example.net/sub\x7f",
+            "http://127.0.0.1:8080/sub",
+        ] {
+            assert!(
+                validate_subscription_with(bad, &p256dh, &auth, false).is_err(),
+                "should reject {bad}"
+            );
+        }
+
+        // Debug allow_local permits loopback HTTP only, never private/non-loopback hosts.
+        assert!(
+            validate_subscription_with("http://127.0.0.1:9999/push", &p256dh, &auth, true).is_ok()
+        );
+        assert!(
+            validate_subscription_with("http://169.254.169.254/push", &p256dh, &auth, true)
+                .is_err()
+        );
+        assert!(
+            validate_subscription_with("http://evil.example.net/push", &p256dh, &auth, true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn endpoint_origin_handles_query_fragment_and_rejects_userinfo() {
+        assert_eq!(
+            endpoint_origin("https://push.example.net?foo=bar").unwrap(),
+            "https://push.example.net"
+        );
+        assert_eq!(
+            endpoint_origin("https://push.example.net#frag").unwrap(),
+            "https://push.example.net"
+        );
+        assert_eq!(
+            endpoint_origin("https://push.example.net:8443/sub?a=1#b").unwrap(),
+            "https://push.example.net:8443"
+        );
+        assert!(endpoint_origin("https://user@push.example.net/sub").is_err());
+        assert!(endpoint_origin("https:///sub").is_err());
+        assert!(endpoint_origin("https://:443/sub").is_err());
+    }
+
+    #[test]
+    fn encrypt_rfc8291_enforces_single_record_plaintext_bound() {
+        let rng = SystemRandom::new();
+        let ua_key = EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
+        let ua_pub = ua_key.compute_public_key().unwrap();
+        let auth = [7u8; 16];
+
+        assert!(encrypt_rfc8291(ua_pub.as_ref(), &auth, &[b'a'; 4079]).is_ok());
+        assert!(encrypt_rfc8291(ua_pub.as_ref(), &auth, &[b'a'; 4080]).is_err());
+    }
+
+    #[test]
+    fn push_agent_blocks_redirects_and_enforces_https_only() {
+        use std::io::{ErrorKind, Read, Write};
+        use std::net::TcpListener;
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let ua_key = EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
+        let p256dh = b64url_encode(ua_key.compute_public_key().unwrap().as_ref());
+        let auth = b64url_encode(&[9u8; 16]);
+
+        // Server B is the redirect target and must never receive a connection.
+        let listener_b = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener_b.set_nonblocking(true).unwrap();
+        let port_b = listener_b.local_addr().unwrap().port();
+
+        // Server A responds with 307 Temporary Redirect to Server B.
+        let listener_a = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port_a = listener_a.local_addr().unwrap().port();
+        let server_a = std::thread::spawn(move || {
+            let (mut stream, _) = listener_a.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut req = Vec::new();
+            let mut buf = [0u8; 1024];
+            let mut header_end = None;
+            while header_end.is_none() {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                header_end = req.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+            }
+            if let Some(end) = header_end {
+                let head = String::from_utf8_lossy(&req[..end]);
+                let content_len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                let mut have = req.len() - end;
+                while have < content_len {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    have += n;
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{port_b}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            let _ = stream.flush();
+        });
+
+        let sub = Subscription {
+            device: "dev1".into(),
+            endpoint: format!("http://127.0.0.1:{port_a}/push"),
+            p256dh,
+            auth,
+        };
+
+        // Outside debug localhost mode, push_agent(false) refuses plaintext HTTP outright.
+        assert!(send_one(&push_agent(false), &pair, &sub, br#"{"title":"Bate"}"#).is_err());
+
+        // With allow_local = true, push_agent(true) posts to server A and never follows the 307.
+        let status = send_one(&push_agent(true), &pair, &sub, br#"{"title":"Bate"}"#).unwrap();
+        assert_eq!(status, 307);
+        server_a.join().unwrap();
+
+        match listener_b.accept() {
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            other => panic!("redirect target server B should never be hit, got: {other:?}"),
+        }
     }
 }
