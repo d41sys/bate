@@ -608,7 +608,9 @@ fn is_valid_tool_byte(b: u8) -> bool {
 
 /// Maps `(connector, name)` to a deterministic model function name of `1..=64` ASCII bytes in
 /// `[A-Za-z0-9_-]`. Valid names up to 64 bytes pass through as `{connector}__{name}` verbatim;
-/// invalid or longer names are sanitized, clamped, and disambiguated with an 8-hex SHA-256 suffix.
+/// invalid or longer names are sanitized, clamped, and disambiguated with an 8-hex SHA-256 suffix
+/// while preserving the `{connector}__` prefix so grant revocation, blocking, and UI attribution
+/// remain intact.
 pub(crate) fn sanitize_exposed_name(connector: &str, name: &str) -> String {
     let raw = format!("{connector}__{name}");
     if !raw.is_empty() && raw.len() <= MAX_EXPOSED_NAME && raw.bytes().all(is_valid_tool_byte) {
@@ -616,24 +618,9 @@ pub(crate) fn sanitize_exposed_name(connector: &str, name: &str) -> String {
     }
     let hash = proto::undo::digest(format!("{connector}\0{name}").as_bytes());
     let suffix = &hash[..8];
-    let max_prefix = MAX_EXPOSED_NAME - 9;
-    let mut sanitized: String = raw
-        .bytes()
-        .map(|b| {
-            if is_valid_tool_byte(b) {
-                b as char
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if sanitized.len() > max_prefix {
-        sanitized.truncate(max_prefix);
-    }
-    let trimmed = sanitized.trim_end_matches('_');
-    let prefix = if trimmed.is_empty() {
-        let fallback: String = connector
-            .bytes()
+    let sanitize_bytes = |s: &str, max: usize| -> String {
+        s.bytes()
+            .take(max)
             .map(|b| {
                 if is_valid_tool_byte(b) {
                     b as char
@@ -641,16 +628,35 @@ pub(crate) fn sanitize_exposed_name(connector: &str, name: &str) -> String {
                     '_'
                 }
             })
-            .take(max_prefix)
-            .collect();
+            .collect()
+    };
+    if !connector.is_empty()
+        && connector.bytes().all(is_valid_tool_byte)
+        && connector.len() + 2 + suffix.len() <= MAX_EXPOSED_NAME
+    {
+        let prefix_len = connector.len() + 2;
+        let name_budget = MAX_EXPOSED_NAME.saturating_sub(prefix_len + suffix.len() + 1);
+        let sanitized_name = sanitize_bytes(name, name_budget);
+        let trimmed = sanitized_name.trim_end_matches('_');
+        return if trimmed.is_empty() {
+            format!("{connector}__{suffix}")
+        } else {
+            format!("{connector}__{trimmed}_{suffix}")
+        };
+    }
+    let max_prefix = MAX_EXPOSED_NAME - (suffix.len() + 1);
+    let sanitized = sanitize_bytes(&raw, max_prefix);
+    let trimmed = sanitized.trim_end_matches('_');
+    let prefix = if trimmed.is_empty() {
+        let fallback = sanitize_bytes(connector, max_prefix);
         let fallback_trimmed = fallback.trim_end_matches('_');
         if fallback_trimmed.is_empty() {
-            "tool".to_owned()
+            "tool"
         } else {
-            fallback_trimmed.to_owned()
+            fallback_trimmed
         }
     } else {
-        trimmed.to_owned()
+        trimmed
     };
     format!("{prefix}_{suffix}")
 }
@@ -804,9 +810,21 @@ mod tests {
         let unicode = sanitize_exposed_name("srv", "日本語");
         assert!(!unicode.is_empty() && unicode.len() <= 64, "{unicode}");
         assert!(unicode.bytes().all(is_valid_tool_byte), "{unicode}");
-        assert!(unicode.starts_with("srv_"), "{unicode}");
+        assert!(unicode.starts_with("srv__"), "{unicode}");
 
-        let all_bad = sanitize_exposed_name("___", "...");
+        let punct = sanitize_exposed_name("srv", "...");
+        assert!(punct.starts_with("srv__"), "{punct}");
+        assert_ne!(unicode, punct);
+
+        let long_conn = "a".repeat(40);
+        let long_unicode = sanitize_exposed_name(&long_conn, "日本語日本語日本語");
+        assert!(long_unicode.len() <= 64, "{long_unicode}");
+        assert!(
+            long_unicode.starts_with(&format!("{long_conn}__")),
+            "{long_unicode}"
+        );
+
+        let all_bad = sanitize_exposed_name("!!!", "...");
         assert!(all_bad.starts_with("tool_"), "{all_bad}");
         assert!(all_bad.bytes().all(is_valid_tool_byte), "{all_bad}");
     }
