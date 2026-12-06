@@ -651,12 +651,12 @@ pub(crate) fn sanitize_exposed_name(connector: &str, name: &str) -> String {
         let fallback = sanitize_bytes(connector, max_prefix);
         let fallback_trimmed = fallback.trim_end_matches('_');
         if fallback_trimmed.is_empty() {
-            "tool"
+            "tool".to_owned()
         } else {
-            fallback_trimmed
+            fallback_trimmed.to_owned()
         }
     } else {
-        trimmed
+        trimmed.to_owned()
     };
     format!("{prefix}_{suffix}")
 }
