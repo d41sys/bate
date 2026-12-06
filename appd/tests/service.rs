@@ -8646,7 +8646,7 @@ fn a_bot_is_messaged_from_telegram_once_the_sender_has_paired_with_a_code() {
     // A turn that waits for the user sends an inline approval card in the chat.
     telegram.say(7, "ask");
     assert!(telegram.heard(7, 5).contains("Needs you"));
-    // The bot is busy with that turn: a second message is not queued behind it.
+    // The bot is busy with that turn: a second message is queued and answered once the turn finishes.
     telegram.say(7, "and another");
     assert!(telegram.heard(7, 6).contains("busy"));
     let question = w.ok("open_bot", json!({"bot": bot}))["questions"][0]["question"].clone();
@@ -8655,6 +8655,7 @@ fn a_bot_is_messaged_from_telegram_once_the_sender_has_paired_with_a_code() {
         json!({"bot": bot, "question": question, "choice": "Approve"}),
     );
     assert_eq!(telegram.heard(7, 7), "chose Approve");
+    assert_eq!(telegram.heard(7, 8), "hello");
 
     // Forgotten in the window: the chat is a stranger again.
     w.ok(
@@ -8662,7 +8663,7 @@ fn a_bot_is_messaged_from_telegram_once_the_sender_has_paired_with_a_code() {
         json!({"bot": bot, "kind": "telegram", "chat": "7"}),
     );
     telegram.say(7, "still there?");
-    assert!(telegram.heard(7, 8).contains("private"));
+    assert!(telegram.heard(7, 9).contains("private"));
 
     // Without its token the channel is gone, with its chats.
     let mut without = on.clone();

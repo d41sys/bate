@@ -123,6 +123,26 @@ pub fn command(
     whole_disk: bool,
     egress: Option<&Egress>,
 ) -> io::Result<Command> {
+    command_with_app(
+        program,
+        folder,
+        work,
+        &paths::home(),
+        read,
+        whole_disk,
+        egress,
+    )
+}
+
+fn command_with_app(
+    program: &Path,
+    folder: &Path,
+    work: &Path,
+    app_home: &Path,
+    read: Option<&Path>,
+    whole_disk: bool,
+    egress: Option<&Egress>,
+) -> io::Result<Command> {
     if whole_disk {
         if egress.is_some() {
             return Err(io::Error::other(
@@ -136,7 +156,7 @@ pub fn command(
     // The system compares real paths: a link in any of these would make the rule miss. `work`
     // was checked and canonicalized by the service before this call.
     let (program, folder) = (program.canonicalize()?, folder.canonicalize()?);
-    let app = paths::home().canonicalize()?;
+    let app = app_home.canonicalize()?;
     let tmp = folder.join(".tmp");
     // The bot may have left a link there; the service must not follow it out of the folder.
     if fs::symlink_metadata(&tmp).is_ok_and(|meta| !meta.is_dir()) {
@@ -518,9 +538,14 @@ mod tests {
             std::env::temp_dir().join(format!("bate-sandbox-escape-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let bot_dir = root.join("bot");
+        let app_dir = root.join("app");
         let outside_dir = root.join("outside");
         fs::create_dir_all(&bot_dir).unwrap();
+        fs::create_dir_all(&app_dir).unwrap();
         fs::create_dir_all(&outside_dir).unwrap();
+        let bot_dir = bot_dir.canonicalize().unwrap();
+        let app_dir = app_dir.canonicalize().unwrap();
+        let outside_dir = outside_dir.canonicalize().unwrap();
         let outside_secret = outside_dir.join("secret.txt");
         fs::write(&outside_secret, "TOP_SECRET_VALUE").unwrap();
         let inside_file = bot_dir.join("allowed.txt");
@@ -528,7 +553,8 @@ mod tests {
 
         let sh = Path::new("/bin/sh");
         // 1. Reading inside workspace succeeds.
-        let mut cmd = command(sh, &bot_dir, &bot_dir, None, false, None).unwrap();
+        let mut cmd =
+            command_with_app(sh, &bot_dir, &bot_dir, &app_dir, None, false, None).unwrap();
         let out = cmd
             .args(["-c", &format!("cat '{}'", inside_file.display())])
             .output()
@@ -541,7 +567,8 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "OK_INSIDE");
 
         // 2. Reading outside workspace is denied by Seatbelt.
-        let mut cmd = command(sh, &bot_dir, &bot_dir, None, false, None).unwrap();
+        let mut cmd =
+            command_with_app(sh, &bot_dir, &bot_dir, &app_dir, None, false, None).unwrap();
         let out = cmd
             .args(["-c", &format!("cat '{}'", outside_secret.display())])
             .output()
@@ -555,7 +582,8 @@ mod tests {
 
         // 3. Writing outside workspace is denied by Seatbelt.
         let escaped_file = outside_dir.join("escaped.txt");
-        let mut cmd = command(sh, &bot_dir, &bot_dir, None, false, None).unwrap();
+        let mut cmd =
+            command_with_app(sh, &bot_dir, &bot_dir, &app_dir, None, false, None).unwrap();
         let out = cmd
             .args(["-c", &format!("echo pwn > '{}'", escaped_file.display())])
             .output()
@@ -575,7 +603,8 @@ mod tests {
             bridge: None,
             key: "testkey",
         };
-        let mut cmd = command(sh, &bot_dir, &bot_dir, None, false, Some(&egress)).unwrap();
+        let mut cmd =
+            command_with_app(sh, &bot_dir, &bot_dir, &app_dir, None, false, Some(&egress)).unwrap();
         let out = cmd
             .args([
                 "-c",
