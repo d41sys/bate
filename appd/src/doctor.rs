@@ -1,0 +1,812 @@
+//! Read-only CLI diagnostics (`appd status` and `appd doctor`).
+//!
+//! Never spawns the service, modifies state, reads the Keychain, or prints any secret value.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use proto::{MAX_EVENT_FRAME, MAX_WINDOW_FRAME, WINDOW_PROTOCOL, read_frame, write_frame};
+use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::{desktop, paths};
+
+/// Read and write timeout for probing the live service socket.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Upper bound on interleaved frames skipped while waiting for one response.
+const MAX_PROBE_FRAMES: usize = 64;
+
+/// Information gathered from a live `appd` instance over its Unix socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveStatus {
+    pub pid: Option<u64>,
+    pub version: Option<String>,
+    pub bots: usize,
+    pub running_bots: usize,
+}
+
+/// Output of `appd status [--json]`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusReport {
+    pub running: bool,
+    pub home: String,
+    pub socket: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u64>,
+    pub version: Option<String>,
+    pub bots: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_bots: Option<usize>,
+    pub detail: String,
+}
+
+/// Severity of one diagnostic check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckStatus {
+    Ok,
+    Warn,
+    Fail,
+}
+
+/// Result of one `appd doctor` check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Check {
+    pub name: &'static str,
+    pub status: CheckStatus,
+    pub detail: String,
+}
+
+/// Output of `appd doctor [--json]`.
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorReport {
+    pub healthy: bool,
+    pub checks: Vec<Check>,
+}
+
+/// Connects to `socket` with a bounded timeout, completes the `hello` handshake,
+/// queries `list_bots` (and best-effort `get_update` for the running version),
+/// and closes cleanly without spawning anything.
+pub fn probe_socket(socket: &Path) -> Result<LiveStatus, String> {
+    let mut writer = UnixStream::connect(socket).map_err(|e| e.to_string())?;
+    writer
+        .set_read_timeout(Some(PROBE_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+    writer
+        .set_write_timeout(Some(PROBE_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+    let reader_stream = writer.try_clone().map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(reader_stream);
+    let mut buf = Vec::new();
+
+    let greeting: Value = read_frame(&mut reader, MAX_EVENT_FRAME, &mut buf)
+        .map_err(|e| format!("failed to read greeting: {e}"))?
+        .ok_or_else(|| "socket closed before greeting".to_owned())?;
+    if greeting.get("type").and_then(Value::as_str) != Some("hello") {
+        return Err("unexpected greeting frame".to_owned());
+    }
+    let pid = greeting.get("pid").and_then(Value::as_u64);
+
+    let _ = rpc(
+        &mut writer,
+        &mut reader,
+        &mut buf,
+        "1",
+        &json!({"id": "1", "type": "hello", "protocol": WINDOW_PROTOCOL}),
+    )?;
+
+    let bots_data = rpc(
+        &mut writer,
+        &mut reader,
+        &mut buf,
+        "2",
+        &json!({"id": "2", "type": "list_bots"}),
+    )?;
+    let bot_list = bots_data
+        .get("bots")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "missing bots list in response".to_owned())?;
+    let bots = bot_list.len();
+    let running_bots = bot_list
+        .iter()
+        .filter(|b| b.get("running").and_then(Value::as_bool) == Some(true))
+        .count();
+
+    let version = rpc(
+        &mut writer,
+        &mut reader,
+        &mut buf,
+        "3",
+        &json!({"id": "3", "type": "get_update"}),
+    )
+    .ok()
+    .and_then(|data| {
+        data.get("current")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+
+    Ok(LiveStatus {
+        pid,
+        version,
+        bots,
+        running_bots,
+    })
+}
+
+fn rpc(
+    writer: &mut UnixStream,
+    reader: &mut BufReader<UnixStream>,
+    buf: &mut Vec<u8>,
+    id: &str,
+    request: &Value,
+) -> Result<Value, String> {
+    write_frame(writer, request, MAX_WINDOW_FRAME).map_err(|e| format!("write failed: {e}"))?;
+    for _ in 0..MAX_PROBE_FRAMES {
+        let Some(frame) = read_frame::<Value>(reader, MAX_EVENT_FRAME, buf)
+            .map_err(|e| format!("read failed: {e}"))?
+        else {
+            return Err("socket closed before response".to_owned());
+        };
+        if frame.get("type").and_then(Value::as_str) == Some("response")
+            && frame.get("id").and_then(Value::as_str) == Some(id)
+        {
+            if frame.get("success").and_then(Value::as_bool) == Some(true) {
+                return Ok(frame.get("data").cloned().unwrap_or(Value::Null));
+            }
+            let err = frame
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("request failed");
+            return Err(err.to_owned());
+        }
+    }
+    Err("too many frames before response".to_owned())
+}
+
+/// Runs `appd status [--json]` and prints the result to stdout.
+pub fn status(json_output: bool) -> io::Result<()> {
+    let report = collect_status(&paths::home(), &paths::socket());
+    write_status(&mut io::stdout().lock(), &report, json_output)
+}
+
+/// Runs `appd doctor [--json]`, prints the report to stdout, and returns
+/// `Ok(true)` when zero checks failed or `Ok(false)` if any check failed.
+pub fn doctor(json_output: bool) -> io::Result<bool> {
+    let explicit_engine = std::env::var_os("APPD_ENGINE").is_some_and(|v| !v.is_empty());
+    let path_env = std::env::var_os("PATH");
+    let report = collect_doctor(
+        &paths::home(),
+        &paths::run_dir(),
+        &paths::logs(),
+        &paths::socket(),
+        &paths::db(),
+        &proto::engine_program(),
+        !explicit_engine,
+        path_env.as_deref(),
+        &desktop::exe(),
+    );
+    write_doctor(&mut io::stdout().lock(), &report, json_output)?;
+    Ok(report.healthy)
+}
+
+fn collect_status(home: &Path, socket: &Path) -> StatusReport {
+    match probe_socket(socket) {
+        Ok(live) => {
+            let detail = format_live_detail(&live);
+            StatusReport {
+                running: true,
+                home: home.display().to_string(),
+                socket: socket.display().to_string(),
+                pid: live.pid,
+                version: live.version,
+                bots: Some(live.bots),
+                running_bots: Some(live.running_bots),
+                detail,
+            }
+        }
+        Err(why) => {
+            let detail = if !home.exists() {
+                "data directory does not exist yet".to_owned()
+            } else if !socket.exists() {
+                "socket not found".to_owned()
+            } else {
+                format!("socket unreachable: {why}")
+            };
+            StatusReport {
+                running: false,
+                home: home.display().to_string(),
+                socket: socket.display().to_string(),
+                pid: None,
+                version: None,
+                bots: None,
+                running_bots: None,
+                detail,
+            }
+        }
+    }
+}
+
+fn format_live_detail(live: &LiveStatus) -> String {
+    let mut parts = Vec::new();
+    if let Some(version) = &live.version {
+        parts.push(format!("version {version}"));
+    }
+    if let Some(pid) = live.pid {
+        parts.push(format!("pid {pid}"));
+    }
+    let word = if live.bots == 1 { "bot" } else { "bots" };
+    if live.running_bots > 0 {
+        parts.push(format!(
+            "{} {word}, {} active",
+            live.bots, live.running_bots
+        ));
+    } else {
+        parts.push(format!("{} {word}", live.bots));
+    }
+    parts.join(", ")
+}
+
+fn write_status(out: &mut impl Write, report: &StatusReport, json_output: bool) -> io::Result<()> {
+    if json_output {
+        let pretty = serde_json::to_string_pretty(report).map_err(io::Error::other)?;
+        writeln!(out, "{pretty}")?;
+    } else {
+        let state = if report.running { "running" } else { "stopped" };
+        writeln!(out, "status: {state} ({})", report.detail)?;
+        writeln!(out, "home:   {}", report.home)?;
+        writeln!(out, "socket: {}", report.socket)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_doctor(
+    home: &Path,
+    run: &Path,
+    logs: &Path,
+    socket: &Path,
+    db: &Path,
+    engine: &Path,
+    allow_engine_path_fallback: bool,
+    path_env: Option<&OsStr>,
+    helper_exe: &Path,
+) -> DoctorReport {
+    let checks = vec![
+        check_home_dir(home, run, logs),
+        check_socket(socket),
+        check_database(db),
+        check_engine(engine, allow_engine_path_fallback, path_env),
+        check_helper(helper_exe),
+        check_logs(logs),
+    ];
+    let healthy = !checks.iter().any(|c| c.status == CheckStatus::Fail);
+    DoctorReport { healthy, checks }
+}
+
+fn write_doctor(out: &mut impl Write, report: &DoctorReport, json_output: bool) -> io::Result<()> {
+    if json_output {
+        let pretty = serde_json::to_string_pretty(report).map_err(io::Error::other)?;
+        writeln!(out, "{pretty}")?;
+    } else {
+        for check in &report.checks {
+            let tag = match check.status {
+                CheckStatus::Ok => "[OK]",
+                CheckStatus::Warn => "[WARN]",
+                CheckStatus::Fail => "[FAIL]",
+            };
+            writeln!(out, "{tag:<6} {}: {}", check.name, check.detail)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_private_dir(path: &Path) -> Result<u32, (CheckStatus, String)> {
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err((
+                CheckStatus::Warn,
+                format!("{} does not exist yet", path.display()),
+            ));
+        }
+        Err(e) => return Err((CheckStatus::Fail, format!("{}: {e}", path.display()))),
+    };
+    if !meta.is_dir() {
+        return Err((
+            CheckStatus::Fail,
+            format!("{} is not a directory", path.display()),
+        ));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err((
+            CheckStatus::Fail,
+            format!("{} has mode {mode:04o} (expected 0700)", path.display()),
+        ));
+    }
+    Ok(mode)
+}
+
+fn check_home_dir(home: &Path, run: &Path, logs: &Path) -> Check {
+    let mode = match check_private_dir(home) {
+        Ok(mode) => mode,
+        Err((status, detail)) => {
+            return Check {
+                name: "home_dir",
+                status,
+                detail,
+            };
+        }
+    };
+    for sub in [run, logs] {
+        if let Err((CheckStatus::Fail, detail)) = check_private_dir(sub) {
+            return Check {
+                name: "home_dir",
+                status: CheckStatus::Fail,
+                detail,
+            };
+        }
+    }
+    Check {
+        name: "home_dir",
+        status: CheckStatus::Ok,
+        detail: format!("{} (mode {mode:04o})", home.display()),
+    }
+}
+
+fn check_socket(socket: &Path) -> Check {
+    let meta = match fs::metadata(socket) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Check {
+                name: "socket",
+                status: CheckStatus::Warn,
+                detail: format!("{} not found (service stopped)", socket.display()),
+            };
+        }
+        Err(e) => {
+            return Check {
+                name: "socket",
+                status: CheckStatus::Fail,
+                detail: format!("{}: {e}", socket.display()),
+            };
+        }
+    };
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Check {
+            name: "socket",
+            status: CheckStatus::Fail,
+            detail: format!("{} has mode {mode:04o} (expected 0600)", socket.display()),
+        };
+    }
+    match probe_socket(socket) {
+        Ok(live) => Check {
+            name: "socket",
+            status: CheckStatus::Ok,
+            detail: format!(
+                "{} responsive (mode {mode:04o}, {})",
+                socket.display(),
+                format_live_detail(&live)
+            ),
+        },
+        Err(why) => Check {
+            name: "socket",
+            status: CheckStatus::Warn,
+            detail: format!(
+                "{} present (mode {mode:04o}) but unreachable ({why})",
+                socket.display()
+            ),
+        },
+    }
+}
+
+fn check_database(db: &Path) -> Check {
+    let meta = match fs::metadata(db) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Check {
+                name: "database",
+                status: CheckStatus::Warn,
+                detail: format!("{} not created yet", db.display()),
+            };
+        }
+        Err(e) => {
+            return Check {
+                name: "database",
+                status: CheckStatus::Fail,
+                detail: format!("{}: {e}", db.display()),
+            };
+        }
+    };
+    if !meta.is_file() {
+        return Check {
+            name: "database",
+            status: CheckStatus::Fail,
+            detail: format!("{} is not a regular file", db.display()),
+        };
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Check {
+            name: "database",
+            status: CheckStatus::Fail,
+            detail: format!("{} has mode {mode:04o} (expected 0600)", db.display()),
+        };
+    }
+    match quick_check_db(db) {
+        Ok(()) => Check {
+            name: "database",
+            status: CheckStatus::Ok,
+            detail: format!(
+                "{} ok (mode {mode:04o}, {} bytes)",
+                db.display(),
+                meta.len()
+            ),
+        },
+        Err(why) => Check {
+            name: "database",
+            status: CheckStatus::Fail,
+            detail: format!("{} failed quick_check: {why}", db.display()),
+        },
+    }
+}
+
+fn quick_check_db(db: &Path) -> Result<(), String> {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    conn.busy_timeout(PROBE_TIMEOUT)
+        .map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("PRAGMA quick_check")
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .map_err(|e| e.to_string())?;
+    if rows.len() == 1 && rows[0] == "ok" {
+        Ok(())
+    } else if rows.is_empty() {
+        Err("empty result".to_owned())
+    } else {
+        Err(rows.into_iter().take(5).collect::<Vec<_>>().join("; "))
+    }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn resolve_executable(
+    program: &Path,
+    allow_path_fallback: bool,
+    path_env: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let has_dir = program.components().count() > 1;
+    if has_dir && is_executable_file(program) {
+        return Some(program.to_path_buf());
+    }
+    if has_dir && !allow_path_fallback {
+        return None;
+    }
+    let name = program.file_name()?;
+    let path_env = path_env?;
+    for dir in std::env::split_paths(path_env) {
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn check_engine(program: &Path, allow_path_fallback: bool, path_env: Option<&OsStr>) -> Check {
+    match resolve_executable(program, allow_path_fallback, path_env) {
+        Some(found) => Check {
+            name: "engine",
+            status: CheckStatus::Ok,
+            detail: format!("{} found", found.display()),
+        },
+        None => Check {
+            name: "engine",
+            status: CheckStatus::Warn,
+            detail: format!("{} not found or not executable", program.display()),
+        },
+    }
+}
+
+fn check_helper(helper_exe: &Path) -> Check {
+    let shown = if helper_exe.ends_with("Bate Helper.app/Contents/MacOS/bate-helper") {
+        desktop::app(helper_exe)
+    } else {
+        helper_exe
+    };
+    if helper_exe.exists() {
+        Check {
+            name: "helper",
+            status: CheckStatus::Ok,
+            detail: format!("{} installed", shown.display()),
+        }
+    } else {
+        Check {
+            name: "helper",
+            status: CheckStatus::Warn,
+            detail: format!("{} not installed", shown.display()),
+        }
+    }
+}
+
+fn check_logs(logs_dir: &Path) -> Check {
+    let dir_meta = match fs::metadata(logs_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Check {
+                name: "logs",
+                status: CheckStatus::Warn,
+                detail: format!("{} does not exist yet", logs_dir.display()),
+            };
+        }
+        Err(e) => {
+            return Check {
+                name: "logs",
+                status: CheckStatus::Fail,
+                detail: format!("{}: {e}", logs_dir.display()),
+            };
+        }
+    };
+    if !dir_meta.is_dir() {
+        return Check {
+            name: "logs",
+            status: CheckStatus::Fail,
+            detail: format!("{} is not a directory", logs_dir.display()),
+        };
+    }
+    let log_file = logs_dir.join("appd.log");
+    let meta = match fs::metadata(&log_file) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Check {
+                name: "logs",
+                status: CheckStatus::Warn,
+                detail: format!("{} not created yet", log_file.display()),
+            };
+        }
+        Err(e) => {
+            return Check {
+                name: "logs",
+                status: CheckStatus::Fail,
+                detail: format!("{}: {e}", log_file.display()),
+            };
+        }
+    };
+    let current = meta.len();
+    let total: u64 = fs::read_dir(logs_dir).map_or(current, |entries| {
+        entries
+            .flatten()
+            .filter_map(|e| e.metadata().ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .sum()
+    });
+    let detail = if total > current {
+        format!(
+            "{} ({current} bytes; {total} bytes total)",
+            log_file.display()
+        )
+    } else {
+        format!("{} ({current} bytes)", log_file.display())
+    };
+    Check {
+        name: "logs",
+        status: CheckStatus::Ok,
+        detail,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("appd-d-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn home_dir_permissions_check_accepts_0700_and_rejects_0755() {
+        let dir = TempDir::new("home-modes");
+        let missing = dir.path().join("missing");
+        let run = missing.join("run");
+        let logs = missing.join("logs");
+        assert_eq!(
+            check_home_dir(&missing, &run, &logs).status,
+            CheckStatus::Warn
+        );
+
+        let home = dir.path().join("home");
+        fs::create_dir(&home).unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap();
+        let bad = check_home_dir(&home, &home.join("run"), &home.join("logs"));
+        assert_eq!(bad.status, CheckStatus::Fail);
+        assert!(bad.detail.contains("0755"), "{}", bad.detail);
+
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+        let ok = check_home_dir(&home, &home.join("run"), &home.join("logs"));
+        assert_eq!(ok.status, CheckStatus::Ok);
+        assert!(ok.detail.contains("0700"), "{}", ok.detail);
+
+        // An overly permissive run/ subdirectory also fails the home_dir check.
+        let run_dir = home.join("run");
+        fs::create_dir(&run_dir).unwrap();
+        fs::set_permissions(&run_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            check_home_dir(&home, &run_dir, &home.join("logs")).status,
+            CheckStatus::Fail
+        );
+    }
+
+    #[test]
+    fn socket_permissions_check_rejects_0644_and_warns_when_stale_0600() {
+        let dir = TempDir::new("sock-modes");
+        let sock = dir.path().join("appd.sock");
+        assert_eq!(check_socket(&sock).status, CheckStatus::Warn);
+
+        let listener = UnixListener::bind(&sock).unwrap();
+        drop(listener);
+
+        fs::set_permissions(&sock, fs::Permissions::from_mode(0o644)).unwrap();
+        let bad = check_socket(&sock);
+        assert_eq!(bad.status, CheckStatus::Fail);
+        assert!(bad.detail.contains("0644"), "{}", bad.detail);
+
+        fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)).unwrap();
+        let stale = check_socket(&sock);
+        assert_eq!(stale.status, CheckStatus::Warn);
+        assert!(stale.detail.contains("0600"), "{}", stale.detail);
+    }
+
+    #[test]
+    fn database_check_verifies_mode_and_quick_check() {
+        let dir = TempDir::new("db-check");
+        let db = dir.path().join("app.db");
+        assert_eq!(check_database(&db).status, CheckStatus::Warn);
+
+        // Healthy SQLite database with overly permissive 0644 mode fails.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);")
+                .unwrap();
+        }
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).unwrap();
+        let bad_mode = check_database(&db);
+        assert_eq!(bad_mode.status, CheckStatus::Fail);
+        assert!(bad_mode.detail.contains("0644"), "{}", bad_mode.detail);
+
+        // Tightening to 0600 makes quick_check succeed.
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+        let ok = check_database(&db);
+        assert_eq!(ok.status, CheckStatus::Ok, "{}", ok.detail);
+        assert!(ok.detail.contains("0600"), "{}", ok.detail);
+
+        // Corrupted database fails quick_check even with 0600 permissions.
+        let corrupt = dir.path().join("corrupt.db");
+        fs::write(&corrupt, b"not a valid sqlite database header").unwrap();
+        fs::set_permissions(&corrupt, fs::Permissions::from_mode(0o600)).unwrap();
+        let bad_db = check_database(&corrupt);
+        assert_eq!(bad_db.status, CheckStatus::Fail);
+        assert!(bad_db.detail.contains("quick_check"), "{}", bad_db.detail);
+    }
+
+    #[test]
+    fn engine_helper_and_logs_checks_report_expected_states() {
+        let dir = TempDir::new("misc");
+
+        let engine = dir.path().join("agentcore");
+        assert_eq!(check_engine(&engine, false, None).status, CheckStatus::Warn);
+        fs::write(&engine, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(check_engine(&engine, false, None).status, CheckStatus::Warn);
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(check_engine(&engine, false, None).status, CheckStatus::Ok);
+        // PATH lookup resolves a bare program name.
+        assert_eq!(
+            check_engine(Path::new("agentcore"), false, Some(dir.path().as_os_str())).status,
+            CheckStatus::Ok
+        );
+
+        let helper = dir
+            .path()
+            .join("Bate Helper.app/Contents/MacOS/bate-helper");
+        assert_eq!(check_helper(&helper).status, CheckStatus::Warn);
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        fs::write(&helper, "").unwrap();
+        assert_eq!(check_helper(&helper).status, CheckStatus::Ok);
+
+        let logs = dir.path().join("logs");
+        assert_eq!(check_logs(&logs).status, CheckStatus::Warn);
+        fs::create_dir(&logs).unwrap();
+        assert_eq!(check_logs(&logs).status, CheckStatus::Warn);
+        fs::write(logs.join("appd.log"), "hello log\n").unwrap();
+        let log_ok = check_logs(&logs);
+        assert_eq!(log_ok.status, CheckStatus::Ok);
+        assert!(log_ok.detail.contains("10 bytes"), "{}", log_ok.detail);
+    }
+
+    #[test]
+    fn json_report_formatting_produces_valid_schema() {
+        let status_report = StatusReport {
+            running: true,
+            home: "/tmp/bate".to_owned(),
+            socket: "/tmp/bate/run/appd.sock".to_owned(),
+            pid: Some(42),
+            version: Some("0.1.0".to_owned()),
+            bots: Some(2),
+            running_bots: Some(1),
+            detail: "version 0.1.0, pid 42, 2 bots, 1 active".to_owned(),
+        };
+        let mut out = Vec::new();
+        write_status(&mut out, &status_report, true).unwrap();
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["running"], true);
+        assert_eq!(parsed["pid"], 42);
+        assert_eq!(parsed["version"], "0.1.0");
+        assert_eq!(parsed["bots"], 2);
+        assert_eq!(parsed["runningBots"], 1);
+
+        let doctor_report = DoctorReport {
+            healthy: false,
+            checks: vec![
+                Check {
+                    name: "home_dir",
+                    status: CheckStatus::Ok,
+                    detail: "/tmp/bate (mode 0700)".to_owned(),
+                },
+                Check {
+                    name: "database",
+                    status: CheckStatus::Fail,
+                    detail: "bad mode".to_owned(),
+                },
+            ],
+        };
+        let mut out = Vec::new();
+        write_doctor(&mut out, &doctor_report, true).unwrap();
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["healthy"], false);
+        assert_eq!(parsed["checks"][0]["name"], "home_dir");
+        assert_eq!(parsed["checks"][0]["status"], "ok");
+        assert_eq!(parsed["checks"][1]["name"], "database");
+        assert_eq!(parsed["checks"][1]["status"], "fail");
+
+        let mut text = Vec::new();
+        write_doctor(&mut text, &doctor_report, false).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("[OK]"), "{text}");
+        assert!(text.contains("[FAIL]"), "{text}");
+    }
+}

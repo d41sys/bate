@@ -20531,3 +20531,162 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
         TcpStream::connect(("127.0.0.1", port)).is_err()
     });
 }
+
+#[test]
+fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
+    let home = home("status-doctor");
+    let fake_engine = home.join("fake-engine");
+    let missing_helper = home.join("no-helper");
+    let run_cli = |target_home: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_appd"))
+            .args(args)
+            .env("APPD_HOME", target_home)
+            .env("APPD_ENGINE", &fake_engine)
+            .env("APPD_HELPER", &missing_helper)
+            .env("APPD_KEYCHAIN", home.join("keychain"))
+            .output()
+            .unwrap()
+    };
+
+    // Unknown or extra flags exit with status 2 and print usage.
+    let bad_args: &[&[&str]] = &[
+        &["status", "--unknown"],
+        &["status", "--json", "extra"],
+        &["doctor", "--unknown"],
+        &["doctor", "--json", "extra"],
+    ];
+    for bad in bad_args {
+        let out = run_cli(&home, bad);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("usage:"),
+            "{bad:?}"
+        );
+    }
+
+    let check_status = |doc: &Value, name: &str| -> String {
+        doc["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap()["status"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    // Stopped, brand-new APPD_HOME: status reports stopped (exit 0) and doctor reports healthy
+    // with warnings (exit 0).
+    let fresh = home.join("fresh");
+    let out = run_cli(&fresh, &["status", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let stopped: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(stopped["running"], false);
+    assert_eq!(stopped["version"], Value::Null);
+    assert_eq!(stopped["bots"], Value::Null);
+
+    let out = run_cli(&fresh, &["doctor", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["healthy"], true);
+    let names: Vec<&str> = doc["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["home_dir", "socket", "database", "engine", "helper", "logs"]
+    );
+    assert_eq!(check_status(&doc, "home_dir"), "warn");
+    assert_eq!(check_status(&doc, "socket"), "warn");
+    assert_eq!(check_status(&doc, "database"), "warn");
+    assert_eq!(check_status(&doc, "engine"), "ok");
+    assert_eq!(check_status(&doc, "helper"), "warn");
+    assert_eq!(check_status(&doc, "logs"), "warn");
+
+    // Overly permissive APPD_HOME (0755) fails doctor with a non-zero exit status.
+    fs::set_permissions(&*home, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = run_cli(&home, &["doctor", "--json"]);
+    assert!(!out.status.success());
+    let bad_doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(bad_doc["healthy"], false);
+    assert_eq!(check_status(&bad_doc, "home_dir"), "fail");
+
+    // Start the real service (tightens home to 0700, socket and app.db to 0600), create a bot,
+    // and store a made-up secret to prove neither subcommand leaks it.
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let _bot = w.create_bot();
+    let synthetic_secret = ["sk", "bate", "diag", "never", "print", "524"].join("-");
+    w.ok(
+        "set_provider",
+        json!({"url": "http://127.0.0.1:9/v1", "key": synthetic_secret}),
+    );
+
+    let out = run_cli(&home, &["status", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stdout.contains(&synthetic_secret) && !stderr.contains(&synthetic_secret),
+        "secret leaked in status --json"
+    );
+    let live: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(live["running"], true);
+    assert_eq!(live["bots"], 1);
+    assert_eq!(live["version"], env!("CARGO_PKG_VERSION"));
+    assert!(live["pid"].as_u64().is_some(), "{live}");
+
+    let out = run_cli(&home, &["status"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("status: running"), "{text}");
+    assert!(text.contains("1 bot"), "{text}");
+    assert!(!text.contains(&synthetic_secret), "secret leaked in status");
+
+    let out = run_cli(&home, &["doctor", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stdout.contains(&synthetic_secret) && !stderr.contains(&synthetic_secret),
+        "secret leaked in doctor --json"
+    );
+    let live_doc: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(live_doc["healthy"], true, "{live_doc}");
+    assert_eq!(check_status(&live_doc, "home_dir"), "ok");
+    assert_eq!(check_status(&live_doc, "socket"), "ok");
+    assert_eq!(check_status(&live_doc, "database"), "ok");
+    assert_eq!(check_status(&live_doc, "engine"), "ok");
+    assert_eq!(check_status(&live_doc, "helper"), "warn");
+    assert_eq!(check_status(&live_doc, "logs"), "ok");
+
+    let out = run_cli(&home, &["doctor"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("[OK]"), "{text}");
+    assert!(!text.contains("[FAIL]"), "{text}");
+    assert!(!text.contains(&synthetic_secret), "secret leaked in doctor");
+
+    // After the service stops, status reports stopped and doctor warns on the stale socket
+    // while home_dir, database and logs stay ok.
+    drop(w);
+    service.kill();
+
+    let out = run_cli(&home, &["status", "--json"]);
+    assert!(out.status.success());
+    let after: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(after["running"], false);
+
+    let out = run_cli(&home, &["doctor", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let after_doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(after_doc["healthy"], true, "{after_doc}");
+    assert_eq!(check_status(&after_doc, "home_dir"), "ok");
+    assert_eq!(check_status(&after_doc, "socket"), "warn");
+    assert_eq!(check_status(&after_doc, "database"), "ok");
+    assert_eq!(check_status(&after_doc, "logs"), "ok");
+}
