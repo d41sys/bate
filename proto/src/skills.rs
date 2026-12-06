@@ -41,7 +41,7 @@ pub fn parse(text: &str) -> Result<Skill, String> {
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
-        let value = value.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+        let value = unquote(value);
         match key.trim() {
             "name" => name = Some(value.to_owned()),
             "description" => description = Some(value.to_owned()),
@@ -72,6 +72,18 @@ pub fn parse(text: &str) -> Result<Skill, String> {
         description,
         author,
     })
+}
+
+/// Strips at most one matching outer pair of double or single quotes from a front-matter value.
+fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    s.strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .or_else(|| {
+            s.strip_prefix('\'')
+                .and_then(|inner| inner.strip_suffix('\''))
+        })
+        .map_or(s, str::trim)
 }
 
 /// A control character, or a line or paragraph separator: nothing that could pass for another line.
@@ -179,5 +191,28 @@ mod tests {
             "x".repeat(MAX_DESCRIPTION + 1)
         );
         assert!(parse(&long).is_err());
+    }
+
+    #[test]
+    fn unquoting_preserves_trailing_and_mismatched_quotes() {
+        let skill =
+            parse("---\nname: quote-test\ndescription: Use 'foo'\nauthor: O'Brien'\n---\nBody\n")
+                .unwrap();
+        assert_eq!(skill.description, "Use 'foo'");
+        assert_eq!(skill.author.as_deref(), Some("O'Brien'"));
+
+        let mismatched =
+            parse("---\nname: quote-test\ndescription: \"foo'\nauthor: 'bar\"\n---\nBody\n")
+                .unwrap();
+        assert_eq!(mismatched.description, "\"foo'");
+        assert_eq!(mismatched.author.as_deref(), Some("'bar\""));
+
+        let matched = parse(
+            "---\nname: 'quote-test'\ndescription: \"Use 'foo'\"\nauthor: ' O'Brien '\n---\nBody\n",
+        )
+        .unwrap();
+        assert_eq!(matched.name, "quote-test");
+        assert_eq!(matched.description, "Use 'foo'");
+        assert_eq!(matched.author.as_deref(), Some("O'Brien"));
     }
 }
