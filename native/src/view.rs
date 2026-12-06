@@ -504,6 +504,8 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                         .radius(RADIUS_PILL)
                         .fill(k.fill())
                         .hover_fill(k.fill_hover())
+                        .shadow(weft::Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+                        .pressed_scale(0.98)
                         .animate(Motion::ease(FAST))
                         .cursor(Cursor::Pointer)
                         .focusable()
@@ -1680,7 +1682,7 @@ pub(crate) fn round(
     } else {
         k.bg_soft_3
     };
-    row()
+    let b = row()
         .key(key)
         .role(Role::Button)
         .label(label)
@@ -1688,12 +1690,18 @@ pub(crate) fn round(
         .shrink(0.0)
         .radius(RADIUS_PILL)
         .fill(fill)
-        .hover_fill(hover)
+        .hover_fill(if disabled { fill } else { hover })
         .animate(Motion::ease(FAST))
-        .cursor(Cursor::Pointer)
+        .cursor(if disabled {
+            Cursor::NotAllowed
+        } else {
+            Cursor::Pointer
+        })
         .focusable()
         .focus_ring(k.accent)
         .disabled(disabled)
+        .opacity(if disabled { 0.65 } else { 1.0 })
         .center()
-        .child(sign_icon(glyph, ink))
+        .child(sign_icon(glyph, ink));
+    if disabled { b } else { b.pressed_scale(0.96) }
 }

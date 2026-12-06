@@ -7,11 +7,14 @@
 //! a field until it is saved, so a screen holds no state of its own for either).
 
 use crate::app::App;
-use crate::controls::{kit_cx, kit_cx_small, mono, words};
+use crate::controls::{self, kit_cx, kit_cx_small, mono, words};
 use crate::tokens::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use weft::{Align, Cx, El, Role, col, row, text, text_area, text_field, wrap_row};
+use weft::{
+    Align, Color, Cursor, Cx, El, Justify, Role, Shadow, col, row, text, text_area, text_field,
+    wrap_row,
+};
 use weft_kit::{Button, ButtonSize, ButtonVariant, Select, Switch, SwitchSize};
 
 type V = El<App>;
@@ -98,6 +101,32 @@ pub fn action(
     } else {
         (CONTROL_H, SPACE_3)
     };
+    // A disabled primary button uses muted ink on a neutral surface with a hairline edge
+    // (never faded white-on-grey, which loses contrast in light mode).
+    if kind == Kind::Primary && !enabled {
+        let (size, leading) = if small {
+            (SIZE_SMALL, LEADING_SMALL)
+        } else {
+            (SIZE_UI, LEADING)
+        };
+        return controls::button(k, key.into(), words_of, true)
+            .opacity(1.0)
+            .cursor(Cursor::NotAllowed)
+            .h(height)
+            .pad_xy(pad, 0.0)
+            .radius(RADIUS_M)
+            .fill(k.tile_fill())
+            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+            .justify(Justify::Center)
+            .child(
+                text(words_of)
+                    .max_lines(1)
+                    .font_size(size)
+                    .line_height(leading)
+                    .weight(500)
+                    .color(k.fg_muted),
+            );
+    }
     let build = |cx: &Cx| {
         Button::new(key.into(), words_of)
             .variant(variant)
@@ -291,11 +320,13 @@ pub fn bare_switch(
     .size(SWITCH_W, SWITCH_H)
 }
 
-/// The look of a text field and a text area: a grey fill with no edge, the ring where the words go.
+/// The look of a text field and a text area: a neutral Zinc fill with a crisp 1 px hairline edge
+/// and a clear focus ring.
 fn fielded(field: V, k: &Tokens) -> V {
     field
         .radius(RADIUS_M)
         .fill(k.bg_field)
+        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
         .font_size(SIZE_UI)
         .line_height(LEADING)
         .color(k.fg)
@@ -462,16 +493,16 @@ fn dropdown(
             sel.option(name)
         };
     }
-    let trigger = sel.build(ui).h(CONTROL_H).radius(RADIUS_M);
+    let trigger = sel
+        .build(ui)
+        .h(CONTROL_H)
+        .radius(RADIUS_M)
+        .border(0.0, Color::TRANSPARENT)
+        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border));
     if field || open {
-        trigger
-            .fill(k.bg_field)
-            .border(0.0, weft::Color::TRANSPARENT)
+        trigger.fill(k.bg_field)
     } else {
-        trigger
-            .fill(weft::Color::TRANSPARENT)
-            .hover_fill(k.bg_field)
-            .border(0.0, weft::Color::TRANSPARENT)
+        trigger.fill(k.bg_raised).hover_fill(k.bg_field)
     }
 }
 
@@ -566,7 +597,7 @@ pub fn list_row(k: &Tokens, what: &str, hint: Option<&str>, buttons: Vec<V>) -> 
         .child(actions(buttons))
 }
 
-/// `.rows li`: a tile of its own, a step up from the page.
+/// `.rows li`: a tile of its own, a step up from the page, framed by a hairline Zinc border.
 pub fn tile(k: &Tokens, content: Vec<V>) -> V {
     col()
         .min_h(ROW_H_L)
@@ -574,6 +605,7 @@ pub fn tile(k: &Tokens, content: Vec<V>) -> V {
         .gap(SPACE_1)
         .radius(RADIUS_M)
         .fill(k.bg_soft)
+        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
         .children(content)
 }
 

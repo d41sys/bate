@@ -307,39 +307,40 @@ generic @0,0,1000,760
        generic @288,720,680,8
   generic @992,8,8,744
  generic #sheet-scrim @0,0,1000,760 ovl
-  dialog #sheet-panel @140,231,720,298 lb="Remove tracker"
-   generic #sheet-body @140,231,720,244 sc=0,0,0,0 end
-    generic @164,231,672,244
-     generic @164,231,672,24
-     heading #sheet-title @164,255,672,18 t="Remove tracker"
-     generic @164,273,672,8
-     text @164,281,672,36 t="This removes the connector from each bot ticked: its saved address, headers and environment, the sign-in if it has one, and the Always answers given for its tools. The server or program itself is not touched."
-     generic @164,317,672,12
-     group @164,329,672,134 lb="Remove from"
-      heading @164,329,672,16 t="Remove from"
-      generic @164,345,672,92
-       checkbox #sheet-who-b1 @164,353,672,36 lb="Maple" ck foc tab
-        generic @172,361.5,20,19
-         generic @176,364.5,13,13
-          image @177,365.5,11,11 deco
-        generic @200,361,20,20
-         text @204.63,363.5,10.74,15 t="M"
-        generic @228,362,600,18
-         text @228,362,600,18 t="Maple"
-       checkbox #sheet-who-b5 @164,393,672,36 lb="Wren" ck tab
-        generic @172,401.5,20,19
-         generic @176,404.5,13,13
-          image @177,405.5,11,11 deco
-        generic @200,401,20,20
-         text @204.04,403.5,11.93,15 t="W"
-        generic @228,402,600,18
-         text @228,402,600,18 t="Wren"
-      generic @164,437,672,26
-       button #sheet-all @164,437,84.38,26 lb="Select none" tab
-        text @172,442.5,68.38,15 t="Select none"
-     generic @164,463,672,12
-   generic #sheet-actions @140,475,720,54
-    button #sheet-go @164,483,73.3,30 lb="Remove" tab
-     text @176,490,49.3,16 t="Remove"
-    button #sheet-cancel @245.3,483,66.58,30 lb="Cancel" tab
-     text @257.3,489,42.58,18 t="Cancel"
+  dialog #sheet-panel @140,224.5,720,311 lb="Remove tracker"
+   generic #sheet-body @140,224.5,720,256 sc=0,0,0,0 end
+    generic @164,224.5,672,244
+     generic @164,224.5,672,24
+     heading #sheet-title @164,248.5,672,18 t="Remove tracker"
+     generic @164,266.5,672,8
+     text @164,274.5,672,36 t="This removes the connector from each bot ticked: its saved address, headers and environment, the sign-in if it has one, and the Always answers given for its tools. The server or program itself is not touched."
+     generic @164,310.5,672,12
+     group @164,322.5,672,134 lb="Remove from"
+      heading @164,322.5,672,16 t="Remove from"
+      generic @164,338.5,672,92
+       checkbox #sheet-who-b1 @164,346.5,672,36 lb="Maple" ck foc tab
+        generic @172,355,20,19
+         generic @176,358,13,13
+          image @177,359,11,11 deco
+        generic @200,354.5,20,20
+         text @204.63,357,10.74,15 t="M"
+        generic @228,355.5,600,18
+         text @228,355.5,600,18 t="Maple"
+       checkbox #sheet-who-b5 @164,386.5,672,36 lb="Wren" ck tab
+        generic @172,395,20,19
+         generic @176,398,13,13
+          image @177,399,11,11 deco
+        generic @200,394.5,20,20
+         text @204.04,397,11.93,15 t="W"
+        generic @228,395.5,600,18
+         text @228,395.5,600,18 t="Wren"
+      generic @164,430.5,672,26
+       button #sheet-all @164,430.5,84.38,26 lb="Select none" tab
+        text @172,436,68.38,15 t="Select none"
+     generic @164,456.5,672,12
+   generic @140,480.5,720,1
+   generic #sheet-actions @140,481.5,720,54
+    button #sheet-go @164,489.5,73.3,30 lb="Remove" tab
+     text @176,496.5,49.3,16 t="Remove"
+    button #sheet-cancel @245.3,489.5,66.58,30 lb="Cancel" tab
+     text @257.3,495.5,42.58,18 t="Cancel"

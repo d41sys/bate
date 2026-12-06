@@ -308,7 +308,7 @@ generic @0,0,1000,760
   generic @992,8,8,744
  generic #sheet-scrim @0,0,1000,760 ovl
   dialog #sheet-panel @140,16,720,728 lb="New connector"
-   generic #sheet-body @140,16,720,674 sc=0,0,0,220
+   generic #sheet-body @140,16,720,673 sc=0,0,0,233
     generic @164,16,672,894
      generic @164,16,672,24
      heading #sheet-title @164,40,672,18 t="New connector"
@@ -402,8 +402,9 @@ generic @0,0,1000,760
        button #sheet-all @164,872,69.01,26 lb="Select all" tab
         text @172,877.5,53.01,15 t="Select all"
      generic @164,898,672,12
+   generic @140,689,720,1
    generic #sheet-actions @140,690,720,54
     button #sheet-go @164,698,48.75,30 lb="Add" dis
-     text @176,705,24.75,16 t="Add" dis
+     text @176,704,24.75,18 t="Add" dis
     button #sheet-cancel @220.75,698,66.58,30 lb="Cancel" tab
      text @232.75,704,42.58,18 t="Cancel"

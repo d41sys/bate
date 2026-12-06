@@ -21,7 +21,7 @@ use crate::view::avatar;
 use crate::{connectors, skills, workplaces};
 use serde_json::Value;
 use std::collections::VecDeque;
-use weft::{Align, Cx, El, Placement, Role, Scheme, col, el, rich, row, span};
+use weft::{Align, Cx, El, Placement, Role, Scheme, Shadow, col, el, rich, row, span};
 
 type V = El<App>;
 
@@ -422,24 +422,32 @@ fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
 }
 
 /// `.sheet > form button`: the one action a form is for, powered by [`weft_kit::Button`]
-/// (`ButtonVariant::Primary`, with `.danger(c.danger)` for removals).
+/// (`ButtonVariant::Primary`, with `.danger(c.danger)` for removals). When disabled, uses legible
+/// muted ink on a neutral surface with a hairline border (never faded white-on-grey).
 fn action_button(k: &Tokens, c: &Content, enabled: bool) -> V {
-    let b = crate::controls::kit_cx(k.scheme, |cx| {
+    if !enabled {
+        return crate::controls::button(k, "sheet-go".to_owned(), &c.action, true)
+            .opacity(1.0)
+            .cursor(weft::Cursor::NotAllowed)
+            .h(CONTROL_H)
+            .pad_xy(SPACE_3, 0.0)
+            .radius(RADIUS_M)
+            .fill(k.tile_fill())
+            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+            .justify(weft::Justify::Center)
+            .child(words(&c.action, SIZE_UI, LEADING, k.fg_muted).weight(500));
+    }
+    crate::controls::kit_cx(k.scheme, |cx| {
         weft_kit::Button::new("sheet-go", &c.action)
             .variant(weft_kit::ButtonVariant::Primary)
             .size(weft_kit::ButtonSize::Medium)
             .danger(c.danger)
-            .disabled(!enabled)
             .build(cx)
     })
     .h(CONTROL_H)
     .pad_xy(SPACE_3, 0.0)
-    .radius(RADIUS_M);
-    if enabled {
-        b.on_press(go)
-    } else {
-        b.opacity(1.0).fill(k.tile_fill())
-    }
+    .radius(RADIUS_M)
+    .on_press(go)
 }
 
 fn small_button(k: &Tokens, key: &str, label: &str, on_press: impl Fn(&mut App) + 'static) -> V {
@@ -552,10 +560,16 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
                 .key("sheet-body")
                 .scroll_y()
                 .shrink(1.0)
-                .max_h(room - actions_h)
-                .pad_xy(SPACE_5, 0.0)
+                .max_h(room - actions_h - 1.0)
+                .pad_edges(weft::Edges {
+                    top: 0.0,
+                    right: SPACE_5,
+                    bottom: SPACE_3,
+                    left: SPACE_5,
+                })
                 .child(flow.col()),
         )
+        .child(el().h(1.0).w_full().shrink(0.0).fill(k.border))
         .child(
             row()
                 .key("sheet-actions")

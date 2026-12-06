@@ -235,93 +235,94 @@ generic @0,0,1000,760
        generic @288,720,680,8
   generic @992,8,8,744
  generic #sheet-scrim @0,0,1000,760 ovl
-  dialog #sheet-panel @140,49,720,662 lb="Install pruning-guide"
-   generic #sheet-body @140,49,720,608 sc=0,0,0,0 end
-    generic @164,49,672,608
-     generic @164,49,672,24
-     heading #sheet-title @164,73,672,18 t="Install pruning-guide"
-     generic @164,91,672,8
-     text @164,99,672,18 t="Explains when and how to prune each kind of tree."
-     generic @164,117,672,12
-     heading @164,129,672,18 t="Made by"
-     generic @164,147,672,8
-     text @164,155,672,18 t="Maple's copy. Bate cannot tell who made it."
-     generic @164,173,672,8
-     text @164,181,672,18 t="By Orchard Society (not checked)"
-     generic @164,199,672,12
-     heading @164,211,672,18 t="What it is"
-     generic @164,229,672,4
-     generic @164,233,672,36
-      generic @164,233,672,18
-       text @164,233,16,18 t="•"
-       text @180,233,656,18 t="3 files and folders, 2.3 KiB"
-      generic @164,251,672,18
-       text @164,251,16,18 t="•"
-       text @180,251,656,18 t="Instructions in SKILL.md, and the files they refer to."
-     generic @164,269,672,12
-     heading @164,281,672,18 t="What it may do"
-     generic @164,299,672,4
-     generic @164,303,672,36
-      generic @164,303,672,18
-       text @164,303,16,18 t="•"
-       text @180,303,656,18 t="It does nothing by itself: the bot reads it when a task fits, and may use the files in it."
-      generic @164,321,672,18
-       text @164,321,16,18 t="•"
-       text @180,321,656,18 t="Each command or file access the bot makes for it is asked about under that bot's permissions."
-     generic @164,339,672,12
-     group @164,351,672,294 lb="Install for"
-      heading @164,351,672,16 t="Install for"
-      generic @164,367,672,252
-       checkbox #sheet-who-b1 @164,375,672,36 lb="Maple" ck=false foc tab
-        generic @172,383.5,20,19
-         generic @176,386.5,13,13
-        generic @200,383,20,20
-         text @204.63,385.5,10.74,15 t="M"
-        generic @228,376,600,34
-         text @228,376,600,18 t="Maple"
-         text @228,394,600,16 t="Has it already: this replaces it"
-       checkbox #sheet-who-b2 @164,415,672,36 lb="Quill" ck=false tab
-        generic @172,423.5,20,19
-         generic @176,426.5,13,13
-        generic @200,423,20,20
-         text @205.31,425.5,9.37,15 t="Q"
-        generic @228,416,600,34
-         text @228,416,600,18 t="Quill"
-         text @228,434,600,16 t="Has it already: this replaces it"
-       checkbox #sheet-who-b3 @164,455,672,36 lb="Bram" ck=false tab
-        generic @172,463.5,20,19
-         generic @176,466.5,13,13
-        generic @200,463,20,20
-         text @205.92,465.5,8.16,15 t="B"
-        generic @228,464,600,18
-         text @228,464,600,18 t="Bram"
-       checkbox #sheet-who-b4 @164,495,672,36 lb="Moss" ck=false tab
-        generic @172,503.5,20,19
-         generic @176,506.5,13,13
-        generic @200,503,20,20
-         text @204.63,505.5,10.74,15 t="M"
-        generic @228,504,600,18
-         text @228,504,600,18 t="Moss"
-       checkbox #sheet-who-b5 @164,535,672,36 lb="Wren" ck=false tab
-        generic @172,543.5,20,19
-         generic @176,546.5,13,13
-        generic @200,543,20,20
-         text @204.04,545.5,11.93,15 t="W"
-        generic @228,544,600,18
-         text @228,544,600,18 t="Wren"
-       checkbox #sheet-who-b6 @164,575,672,36 lb="Sedge" ck=false tab
-        generic @172,583.5,20,19
-         generic @176,586.5,13,13
-        generic @200,583,20,20
-         text @206.03,585.5,7.93,15 t="S"
-        generic @228,584,600,18
-         text @228,584,600,18 t="Sedge"
-      generic @164,619,672,26
-       button #sheet-all @164,619,69.01,26 lb="Select all" tab
-        text @172,624.5,53.01,15 t="Select all"
-     generic @164,645,672,12
-   generic #sheet-actions @140,657,720,54
-    button #sheet-go @164,665,61.23,30 lb="Install" dis
-     text @176,672,37.23,16 t="Install" dis
-    button #sheet-cancel @233.23,665,66.58,30 lb="Cancel" tab
-     text @245.23,671,42.58,18 t="Cancel"
+  dialog #sheet-panel @140,42.5,720,675 lb="Install pruning-guide"
+   generic #sheet-body @140,42.5,720,620 sc=0,0,0,0 end
+    generic @164,42.5,672,608
+     generic @164,42.5,672,24
+     heading #sheet-title @164,66.5,672,18 t="Install pruning-guide"
+     generic @164,84.5,672,8
+     text @164,92.5,672,18 t="Explains when and how to prune each kind of tree."
+     generic @164,110.5,672,12
+     heading @164,122.5,672,18 t="Made by"
+     generic @164,140.5,672,8
+     text @164,148.5,672,18 t="Maple's copy. Bate cannot tell who made it."
+     generic @164,166.5,672,8
+     text @164,174.5,672,18 t="By Orchard Society (not checked)"
+     generic @164,192.5,672,12
+     heading @164,204.5,672,18 t="What it is"
+     generic @164,222.5,672,4
+     generic @164,226.5,672,36
+      generic @164,226.5,672,18
+       text @164,226.5,16,18 t="•"
+       text @180,226.5,656,18 t="3 files and folders, 2.3 KiB"
+      generic @164,244.5,672,18
+       text @164,244.5,16,18 t="•"
+       text @180,244.5,656,18 t="Instructions in SKILL.md, and the files they refer to."
+     generic @164,262.5,672,12
+     heading @164,274.5,672,18 t="What it may do"
+     generic @164,292.5,672,4
+     generic @164,296.5,672,36
+      generic @164,296.5,672,18
+       text @164,296.5,16,18 t="•"
+       text @180,296.5,656,18 t="It does nothing by itself: the bot reads it when a task fits, and may use the files in it."
+      generic @164,314.5,672,18
+       text @164,314.5,16,18 t="•"
+       text @180,314.5,656,18 t="Each command or file access the bot makes for it is asked about under that bot's permissions."
+     generic @164,332.5,672,12
+     group @164,344.5,672,294 lb="Install for"
+      heading @164,344.5,672,16 t="Install for"
+      generic @164,360.5,672,252
+       checkbox #sheet-who-b1 @164,368.5,672,36 lb="Maple" ck=false foc tab
+        generic @172,377,20,19
+         generic @176,380,13,13
+        generic @200,376.5,20,20
+         text @204.63,379,10.74,15 t="M"
+        generic @228,369.5,600,34
+         text @228,369.5,600,18 t="Maple"
+         text @228,387.5,600,16 t="Has it already: this replaces it"
+       checkbox #sheet-who-b2 @164,408.5,672,36 lb="Quill" ck=false tab
+        generic @172,417,20,19
+         generic @176,420,13,13
+        generic @200,416.5,20,20
+         text @205.31,419,9.37,15 t="Q"
+        generic @228,409.5,600,34
+         text @228,409.5,600,18 t="Quill"
+         text @228,427.5,600,16 t="Has it already: this replaces it"
+       checkbox #sheet-who-b3 @164,448.5,672,36 lb="Bram" ck=false tab
+        generic @172,457,20,19
+         generic @176,460,13,13
+        generic @200,456.5,20,20
+         text @205.92,459,8.16,15 t="B"
+        generic @228,457.5,600,18
+         text @228,457.5,600,18 t="Bram"
+       checkbox #sheet-who-b4 @164,488.5,672,36 lb="Moss" ck=false tab
+        generic @172,497,20,19
+         generic @176,500,13,13
+        generic @200,496.5,20,20
+         text @204.63,499,10.74,15 t="M"
+        generic @228,497.5,600,18
+         text @228,497.5,600,18 t="Moss"
+       checkbox #sheet-who-b5 @164,528.5,672,36 lb="Wren" ck=false tab
+        generic @172,537,20,19
+         generic @176,540,13,13
+        generic @200,536.5,20,20
+         text @204.04,539,11.93,15 t="W"
+        generic @228,537.5,600,18
+         text @228,537.5,600,18 t="Wren"
+       checkbox #sheet-who-b6 @164,568.5,672,36 lb="Sedge" ck=false tab
+        generic @172,577,20,19
+         generic @176,580,13,13
+        generic @200,576.5,20,20
+         text @206.03,579,7.93,15 t="S"
+        generic @228,577.5,600,18
+         text @228,577.5,600,18 t="Sedge"
+      generic @164,612.5,672,26
+       button #sheet-all @164,612.5,69.01,26 lb="Select all" tab
+        text @172,618,53.01,15 t="Select all"
+     generic @164,638.5,672,12
+   generic @140,662.5,720,1
+   generic #sheet-actions @140,663.5,720,54
+    button #sheet-go @164,671.5,61.23,30 lb="Install" dis
+     text @176,677.5,37.23,18 t="Install" dis
+    button #sheet-cancel @233.23,671.5,66.58,30 lb="Cancel" tab
+     text @245.23,677.5,42.58,18 t="Cancel"

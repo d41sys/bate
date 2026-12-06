@@ -859,17 +859,17 @@ function Run({ parts, live, bot, changes, chosen, setFold }: { parts: Part[]; li
       <details className="run" open={open}>
         {/* The click is the person's choice; left to the element, the fold the chat does itself would count as one. */}
         <summary onClick={(e) => { e.preventDefault(); setFold(!open); }}>
-          <span className={running ? "dot going" : failed ? "dot bad" : "dot"} aria-hidden="true" />
+          <span className={running ? "step-state going" : failed ? "step-state bad" : "step-state"} aria-hidden="true" />
           {text}
           {failed > 0 && <span className="error">, {failed} failed</span>}
         </summary>
         <ul>
           {parts.map((part) =>
             part.kind === "thinking" ? (
-              <li key={part.id} className="thought"><span className="dot" aria-hidden="true" /><p>{part.text}</p></li>
+              <li key={part.id} className="thought"><span className="step-state" aria-hidden="true" /><p>{part.text}</p></li>
             ) : (
               <li key={part.id}>
-                <span className={part.isError ? "dot bad" : live && part.output === undefined ? "dot going" : "dot"} aria-hidden="true" />
+                <span className={part.isError ? "step-state bad" : live && part.output === undefined ? "step-state going" : "step-state"} aria-hidden="true" />
                 <details>
                   <summary>
                     <code>{aim(part)}</code>

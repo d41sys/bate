@@ -239,39 +239,40 @@ generic @0,0,1000,760
        generic @288,720,680,8
   generic @992,8,8,744
  generic #sheet-scrim @0,0,1000,760 ovl
-  dialog #sheet-panel @140,206,720,348 lb="Update field-notes to 1.3.0"
-   generic #sheet-body @140,206,720,294 sc=0,0,0,0 end
-    generic @164,206,672,294
-     generic @164,206,672,24
-     heading #sheet-title @164,230,672,18 t="Update field-notes to 1.3.0"
-     generic @164,248,672,8
-     text @164,256,672,18 t="Keeps field notes and answers questions about them."
-     generic @164,274,672,12
-     heading @164,286,672,18 t="Made by"
-     generic @164,304,672,8
-     text @164,312,672,36 t="Bate's catalog, a list in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash."
-     generic @164,348,672,8
-     text @164,356,672,18 t="By Orchard Society (not checked)"
-     generic @164,374,672,12
-     heading @164,386,672,18 t="What it is"
-     generic @164,404,672,4
-     generic @164,408,672,36
-      generic @164,408,672,18
-       text @164,408,16,18 t="•"
-       text @180,408,656,18 t="Archive of 87.9 KiB, pinned by its hash"
-      generic @164,426,672,18
-       text @164,426,16,18 t="•"
-       text @180,426,656,18 t="Installed now: 1.2.0. What follows is only what it newly needs."
-     generic @164,444,672,12
-     heading @164,456,672,18 t="What it may do"
-     generic @164,474,672,4
-     generic @164,478,672,18
-      generic @164,478,672,18
-       text @164,478,16,18 t="•"
-       text @180,478,656,18 t="Nothing it did not need already."
-     generic @164,496,672,4
-   generic #sheet-actions @140,500,720,54
-    button #sheet-go @164,508,69.31,30 lb="Update" foc tab
-     text @176,515,45.31,16 t="Update"
-    button #sheet-cancel @241.31,508,66.58,30 lb="Cancel" tab
-     text @253.31,514,42.58,18 t="Cancel"
+  dialog #sheet-panel @140,199.5,720,361 lb="Update field-notes to 1.3.0"
+   generic #sheet-body @140,199.5,720,306 sc=0,0,0,0 end
+    generic @164,199.5,672,294
+     generic @164,199.5,672,24
+     heading #sheet-title @164,223.5,672,18 t="Update field-notes to 1.3.0"
+     generic @164,241.5,672,8
+     text @164,249.5,672,18 t="Keeps field notes and answers questions about them."
+     generic @164,267.5,672,12
+     heading @164,279.5,672,18 t="Made by"
+     generic @164,297.5,672,8
+     text @164,305.5,672,36 t="Bate's catalog, a list in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash."
+     generic @164,341.5,672,8
+     text @164,349.5,672,18 t="By Orchard Society (not checked)"
+     generic @164,367.5,672,12
+     heading @164,379.5,672,18 t="What it is"
+     generic @164,397.5,672,4
+     generic @164,401.5,672,36
+      generic @164,401.5,672,18
+       text @164,401.5,16,18 t="•"
+       text @180,401.5,656,18 t="Archive of 87.9 KiB, pinned by its hash"
+      generic @164,419.5,672,18
+       text @164,419.5,16,18 t="•"
+       text @180,419.5,656,18 t="Installed now: 1.2.0. What follows is only what it newly needs."
+     generic @164,437.5,672,12
+     heading @164,449.5,672,18 t="What it may do"
+     generic @164,467.5,672,4
+     generic @164,471.5,672,18
+      generic @164,471.5,672,18
+       text @164,471.5,16,18 t="•"
+       text @180,471.5,656,18 t="Nothing it did not need already."
+     generic @164,489.5,672,4
+   generic @140,505.5,720,1
+   generic #sheet-actions @140,506.5,720,54
+    button #sheet-go @164,514.5,69.31,30 lb="Update" foc tab
+     text @176,521.5,45.31,16 t="Update"
+    button #sheet-cancel @241.31,514.5,66.58,30 lb="Cancel" tab
+     text @253.31,520.5,42.58,18 t="Cancel"
