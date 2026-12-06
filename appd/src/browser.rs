@@ -17,7 +17,40 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Default browser idle hibernation timeout: 10 minutes. Override via `BATE_IDLE_HIBERNATE_MS`
+/// in tests.
+pub const DEFAULT_IDLE_HIBERNATE_MS: u64 = 10 * 60 * 1000;
+
+/// Returns the effective idle hibernation timeout (from `BATE_IDLE_HIBERNATE_MS` if set).
+pub fn idle_hibernate_duration() -> Duration {
+    std::env::var("BATE_IDLE_HIBERNATE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&ms| ms >= 50)
+        .map(Duration::from_millis)
+        .unwrap_or_else(|| Duration::from_millis(DEFAULT_IDLE_HIBERNATE_MS))
+}
+
+/// Validates a named browser sub-profile (`default`, `work`, `ephemeral`, or plain 1..=32 char id).
+pub fn profile_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Resolves the Chrome `--user-data-dir` path for `(bot, profile_name)` under `browsers/`.
+/// `"default"` maps to `browsers/<bot>` for backwards compatibility.
+pub fn profile_dir(base_dir: &Path, bot: &str, profile_name: &str) -> PathBuf {
+    if profile_name.is_empty() || profile_name == "default" {
+        base_dir.join(bot)
+    } else {
+        base_dir.join(format!("{bot}--{profile_name}"))
+    }
+}
 
 /// How long Chrome may take over one DevTools call.
 const CALL: Duration = Duration::from_secs(30);
@@ -178,10 +211,40 @@ pub enum Action {
         option: String,
     },
     Wait(u64),
+    /// Event-driven wait for a CSS selector or visible text substring (1..=10s).
+    WaitFor {
+        selector: Option<String>,
+        text: Option<String>,
+        seconds: u64,
+    },
+    /// Captures a viewport screenshot (optionally with numbered Set-of-Mark overlays).
+    Screenshot {
+        som: bool,
+    },
+    /// Lists open page tabs.
+    Tabs,
+    /// Opens a new tab at `url` and focuses it.
+    OpenTab(String),
+    /// Switches to 1-based tab index.
+    SwitchTab(u32),
+    /// Closes 1-based tab index.
+    CloseTab(u32),
+    /// Hovers over numbered element `n`.
+    Hover(u32),
+    /// Zero-token SHA-256 Page Watch hash for `url` (+ optional CSS selector).
+    PageWatchHash {
+        url: String,
+        selector: Option<String>,
+    },
 }
 
 impl Action {
     pub fn parse(args: &Map<String, Value>) -> Result<Action, String> {
+        if let Some(p) = args.get("profile").and_then(Value::as_str)
+            && !profile_name_ok(p)
+        {
+            return Err("`profile` must be 1 to 32 letters, digits, `-` or `_`".into());
+        }
         let element = || match args.get("element").and_then(Value::as_u64) {
             Some(n @ 1..=10_000) => Ok(n as u32),
             _ => Err("`element` must be the number of an element on the page".to_owned()),
@@ -253,7 +316,71 @@ impl Action {
                 Some(seconds @ 1..=10) => Ok(Action::Wait(seconds)),
                 _ => Err("`seconds` must be a whole number from 1 to 10".into()),
             },
-            _ => Err("`action` must be open, look, click, type, scroll, press, select, back, forward, reload or wait".into()),
+            Some("wait_for") => {
+                let selector = args
+                    .get("selector")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let text = args
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if selector.is_none() && text.is_none() {
+                    return Err("`wait_for` requires `selector` or `text`".into());
+                }
+                let seconds = args
+                    .get("seconds")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5)
+                    .clamp(1, 10);
+                Ok(Action::WaitFor {
+                    selector,
+                    text,
+                    seconds,
+                })
+            }
+            Some("screenshot") => {
+                let som = args.get("som").and_then(Value::as_bool).unwrap_or(false);
+                Ok(Action::Screenshot { som })
+            }
+            Some("tabs") => Ok(Action::Tabs),
+            Some("open_tab") => {
+                let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
+                if !web(url) {
+                    return Err("`url` must be an http or https address".into());
+                }
+                Ok(Action::OpenTab(url.to_owned()))
+            }
+            Some("switch_tab") => match args.get("tab").and_then(Value::as_u64) {
+                Some(n @ 1..=100) => Ok(Action::SwitchTab(n as u32)),
+                _ => Err("`tab` must be a 1-based tab number".into()),
+            },
+            Some("close_tab") => match args.get("tab").and_then(Value::as_u64) {
+                Some(n @ 1..=100) => Ok(Action::CloseTab(n as u32)),
+                _ => Err("`tab` must be a 1-based tab number".into()),
+            },
+            Some("hover") => Ok(Action::Hover(element()?)),
+            Some("page_watch_hash") => {
+                let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
+                if !web(url) {
+                    return Err("`url` must be an http or https address".into());
+                }
+                let selector = args
+                    .get("selector")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                Ok(Action::PageWatchHash {
+                    url: url.to_owned(),
+                    selector,
+                })
+            }
+            _ => Err("`action` must be open, look, click, type, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash".into()),
         }
     }
 }
@@ -285,6 +412,8 @@ pub struct Secret {
     pub name: String,
     /// The host it may be typed on.
     pub site: String,
+    /// Optional sub-profile scope (`""` = any profile; `"work"` = only the `work` profile).
+    pub profile: String,
     pub value: String,
 }
 
@@ -356,15 +485,22 @@ impl Handle {
         let taken = Arc::new(AtomicBool::new(false));
         let recording = Arc::new(AtomicBool::new(false));
         let steps = Arc::new(Mutex::new(Vec::new()));
+        let profile_name = profile
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|s| s.split_once("--").map(|(_, p)| p.to_owned()))
+            .unwrap_or_else(|| "default".to_owned());
         let mut browser = Browser {
             bot: bot.to_owned(),
             profile,
+            profile_name,
             tx,
             taken: taken.clone(),
             recording: recording.clone(),
             steps: steps.clone(),
             proxy,
             chrome: None,
+            last_used: Instant::now(),
         };
         thread::spawn(move || browser.serve(jobs));
         Handle {
@@ -531,40 +667,75 @@ struct Chrome {
 struct Browser {
     bot: String,
     profile: PathBuf,
+    profile_name: String,
     tx: Sender<Msg>,
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
     proxy: Option<u16>,
     chrome: Option<Chrome>,
+    last_used: Instant,
 }
 
 impl Browser {
     fn serve(&mut self, jobs: Receiver<Work>) {
         let mut waiting: Option<Job> = None;
-        for work in jobs {
-            match work {
-                Work::Act(job) if self.taken.load(Ordering::SeqCst) => {
+        let idle_limit = idle_hibernate_duration();
+        loop {
+            match jobs.recv_timeout(Duration::from_millis(500)) {
+                Ok(Work::Act(job)) if self.taken.load(Ordering::SeqCst) => {
                     // The user has the browser: this waits. A newer action replaces an older
                     // one, whose turn has ended.
                     waiting = Some(job);
                     continue;
                 }
-                Work::Act(job) => self.run(job),
-                Work::HandBack => {
+                Ok(Work::Act(job)) => {
+                    self.last_used = Instant::now();
+                    self.run(job);
+                }
+                Ok(Work::HandBack) => {
+                    self.last_used = Instant::now();
                     if let Some(job) = waiting.take() {
                         self.run(job);
                     }
                 }
-                Work::StartRecording { url, reply } => {
+                Ok(Work::StartRecording { url, reply }) => {
+                    self.last_used = Instant::now();
                     let result = self.begin_recording(url.as_deref());
                     let _ = reply.send(result);
                 }
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.chrome.is_some()
+                        && waiting.is_none()
+                        && !self.taken.load(Ordering::SeqCst)
+                        && !self.recording.load(Ordering::SeqCst)
+                        && self.last_used.elapsed() >= idle_limit
+                    {
+                        self.hibernate();
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
             }
         }
+        self.hibernate();
+    }
+
+    /// Persists open tab URLs and shuts down idle Chrome cleanly (wiping ephemeral profiles).
+    fn hibernate(&mut self) {
         if let Some(mut chrome) = self.chrome.take() {
+            if self.profile_name != "ephemeral"
+                && let Ok(tabs) = chrome.list_tab_urls()
+                && !tabs.is_empty()
+            {
+                let tabs_file = self.profile.with_extension("tabs.json");
+                let _ = std::fs::write(&tabs_file, json!({"tabs": tabs}).to_string());
+            }
             let _ = chrome.child.kill();
             let _ = chrome.child.wait();
+            if self.profile_name == "ephemeral" {
+                let _ = std::fs::remove_dir_all(&self.profile);
+            }
+            crate::sys::log!("bot {}: browser hibernated ({})", self.bot, self.profile_name);
         }
     }
 
@@ -640,7 +811,7 @@ impl Browser {
                 chrome.page()?
             }
         };
-        chrome.act(&page, action, secrets)
+        chrome.act(&page, action, secrets, &self.profile_name)
     }
 
     fn launch(&self) -> Result<Chrome, String> {
@@ -956,7 +1127,27 @@ impl Chrome {
         }
     }
 
-    fn act(&mut self, page: &str, action: &Action, secrets: &[Secret]) -> Result<String, String> {
+    fn list_tab_urls(&mut self) -> Result<Vec<(String, String, String)>, String> {
+        let targets = self.call(None, "Target.getTargets", json!({}))?;
+        let mut tabs = Vec::new();
+        for t in targets["targetInfos"].as_array().into_iter().flatten() {
+            if t["type"] == "page" {
+                let id = t["targetId"].as_str().unwrap_or("").to_owned();
+                let url = t["url"].as_str().unwrap_or("").to_owned();
+                let title = t["title"].as_str().unwrap_or("").to_owned();
+                tabs.push((id, title, url));
+            }
+        }
+        Ok(tabs)
+    }
+
+    fn act(
+        &mut self,
+        page: &str,
+        action: &Action,
+        secrets: &[Secret],
+        active_profile: &str,
+    ) -> Result<String, String> {
         match action {
             Action::Open(url) => {
                 let went = self.call(Some(page), "Page.navigate", json!({"url": url}))?;
@@ -989,6 +1180,12 @@ impl Chrome {
                         let secret = secrets.iter().find(|s| s.name == *name).ok_or_else(|| {
                             format!("You have no secret named {name}. Ask the person for it with request_secret.")
                         })?;
+                        if !secret.profile.is_empty() && secret.profile != active_profile {
+                            return Err(format!(
+                                "Nothing was typed: secret `{name}` is scoped to browser profile `{}` (active profile is `{active_profile}`).",
+                                secret.profile
+                            ));
+                        }
                         let host = serde_json::to_string(&secret.site).expect("a string");
                         let guard = format!(
                             "location.hostname === {host} && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')"
@@ -1073,6 +1270,185 @@ impl Chrome {
                 thread::sleep(Duration::from_millis(300));
             }
             Action::Wait(seconds) => thread::sleep(Duration::from_secs(*seconds)),
+            Action::WaitFor {
+                selector,
+                text,
+                seconds,
+            } => {
+                let deadline = Instant::now() + Duration::from_secs(*seconds);
+                let sel_js = serde_json::to_string(selector.as_deref().unwrap_or("")).unwrap();
+                let txt_js = serde_json::to_string(text.as_deref().unwrap_or("")).unwrap();
+                let mut found = false;
+                while Instant::now() < deadline {
+                    let ok = self.eval(
+                        page,
+                        &format!(
+                            "(() => {{ const s = {sel_js}; const t = {txt_js}; if (s && !document.querySelector(s)) return false; if (t && !(document.body && document.body.innerText.includes(t))) return false; return true; }})()"
+                        ),
+                    )?;
+                    if ok == true {
+                        found = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(150));
+                }
+                if !found {
+                    return Err(format!("timed out after {seconds}s waiting for condition"));
+                }
+            }
+            Action::Hover(n) => {
+                let pos = self.eval(
+                    page,
+                    &format!(
+                        "(() => {{ const e = (window.__bate || [])[{n} - 1]; if (!e || !e.isConnected) return null; e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); return {{x: r.left + r.width / 2, y: r.top + r.height / 2}}; }})()"
+                    ),
+                )?;
+                let (Some(x), Some(y)) = (pos["x"].as_f64(), pos["y"].as_f64()) else {
+                    return Err(gone(*n));
+                };
+                self.acting.store(true, Ordering::SeqCst);
+                let _ = self.call(
+                    Some(page),
+                    "Input.dispatchMouseEvent",
+                    json!({"type": "mouseMoved", "x": x, "y": y}),
+                );
+                self.acting.store(false, Ordering::SeqCst);
+                self.frame(page)?;
+            }
+            Action::Tabs => {
+                let tabs = self.list_tab_urls()?;
+                let mut out = String::from("Tabs:\n");
+                for (i, (_, title, url)) in tabs.iter().enumerate() {
+                    out.push_str(&format!("[{}] {} — {}\n", i + 1, title, url));
+                }
+                return Ok(out.trim_end().to_owned());
+            }
+            Action::OpenTab(url) => {
+                let made = self.call(None, "Target.createTarget", json!({"url": url}))?;
+                let target = made["targetId"]
+                    .as_str()
+                    .ok_or("could not open tab")?
+                    .to_owned();
+                let attached = self.call(
+                    None,
+                    "Target.attachToTarget",
+                    json!({"targetId": target, "flatten": true}),
+                )?;
+                let new_page = attached["sessionId"]
+                    .as_str()
+                    .ok_or("could not attach new tab")?
+                    .to_owned();
+                self.call(Some(&new_page), "Page.enable", json!({}))?;
+                self.call(Some(&new_page), "Runtime.enable", json!({}))?;
+                self.page = Some(new_page.clone());
+                self.settle(&new_page);
+                return self.look(&new_page);
+            }
+            Action::SwitchTab(idx) => {
+                let tabs = self.list_tab_urls()?;
+                let Some((target, _, _)) = tabs.get((*idx as usize).saturating_sub(1)) else {
+                    return Err(format!("there is no tab {idx} ({} tabs open)", tabs.len()));
+                };
+                let _ = self.call(None, "Target.activateTarget", json!({"targetId": target}));
+                let attached = self.call(
+                    None,
+                    "Target.attachToTarget",
+                    json!({"targetId": target, "flatten": true}),
+                )?;
+                let new_page = attached["sessionId"]
+                    .as_str()
+                    .ok_or("could not switch tab")?
+                    .to_owned();
+                self.call(Some(&new_page), "Page.enable", json!({}))?;
+                self.call(Some(&new_page), "Runtime.enable", json!({}))?;
+                self.page = Some(new_page.clone());
+                return self.look(&new_page);
+            }
+            Action::CloseTab(idx) => {
+                let tabs = self.list_tab_urls()?;
+                let Some((target, _, _)) = tabs.get((*idx as usize).saturating_sub(1)) else {
+                    return Err(format!("there is no tab {idx} ({} tabs open)", tabs.len()));
+                };
+                self.call(None, "Target.closeTarget", json!({"targetId": target}))?;
+                self.page = None;
+                return Ok(format!("Closed tab {idx}."));
+            }
+            Action::Screenshot { som } => {
+                // Ensure `window.__bate` is populated and optionally paint Set-of-Mark overlays.
+                let _ = self.look(page);
+                if *som {
+                    let _ = self.eval(
+                        page,
+                        r#"(() => {
+                          const root = document.createElement('div');
+                          root.id = '__bate_som_overlay';
+                          root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+                          (window.__bate || []).forEach((el, i) => {
+                            const r = el.getBoundingClientRect();
+                            if (r.width <= 0 || r.height <= 0) return;
+                            const box = document.createElement('div');
+                            box.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border:2px solid #ef4444;box-sizing:border-box;`;
+                            const tag = document.createElement('span');
+                            tag.textContent = String(i + 1);
+                            tag.style.cssText = 'position:absolute;top:-14px;left:-2px;background:#ef4444;color:#fff;font:bold 11px monospace;padding:0 3px;line-height:13px;';
+                            box.appendChild(tag);
+                            root.appendChild(box);
+                          });
+                          document.documentElement.appendChild(root);
+                        })()"#,
+                    );
+                }
+                let shot = self.call(
+                    Some(page),
+                    "Page.captureScreenshot",
+                    json!({"format": "jpeg", "quality": 70}),
+                );
+                if *som {
+                    let _ = self.eval(
+                        page,
+                        "(() => { const r = document.getElementById('__bate_som_overlay'); if (r) r.remove(); })()",
+                    );
+                }
+                let data = shot?["data"]
+                    .as_str()
+                    .ok_or("Chrome returned no screenshot data")?
+                    .to_owned();
+                return Ok(json!({
+                    "mimeType": "image/jpeg",
+                    "som": *som,
+                    "bytesBase64": data.len(),
+                    "data": data,
+                })
+                .to_string());
+            }
+            Action::PageWatchHash { url, selector } => {
+                let went = self.call(Some(page), "Page.navigate", json!({"url": url}))?;
+                if let Some(error) = went["errorText"].as_str().filter(|e| !e.is_empty()) {
+                    return Err(format!("{url} did not open: {error}"));
+                }
+                self.settle(page);
+                let sel = serde_json::to_string(selector.as_deref().unwrap_or("")).unwrap();
+                let extracted = self.eval(
+                    page,
+                    &format!(
+                        "(() => {{ const s = {sel}; const node = s ? document.querySelector(s) : document.body; return node ? String(node.innerText || '').trim() : ''; }})()"
+                    ),
+                )?;
+                let text = extracted.as_str().unwrap_or("");
+                let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+                let mut hex = String::with_capacity(64);
+                for b in digest.as_ref() {
+                    hex.push_str(&format!("{b:02x}"));
+                }
+                let snippet: String = text.chars().take(400).collect();
+                return Ok(json!({
+                    "sha256": hex,
+                    "url": url,
+                    "selector": selector,
+                    "snippet": snippet,
+                })
+                .to_string());
+            }
         }
         self.settle(page);
         self.look(page)
@@ -1280,6 +1656,7 @@ mod tests {
         let secret = |name: &str, value: &str| Secret {
             name: name.into(),
             site: "example.com".into(),
+            profile: String::new(),
             value: value.into(),
         };
         let secrets = [secret("pin", "1234"), secret("shop", "p a&ss!1")];
@@ -1300,11 +1677,13 @@ mod tests {
             Secret {
                 name: "shop_login".into(),
                 site: "shop.example.com".into(),
+                profile: String::new(),
                 value: "s3cr3t-pass!".into(),
             },
             Secret {
                 name: "api_key".into(),
                 site: "api.example.com".into(),
+                profile: String::new(),
                 value: "tok-998877".into(),
             },
         ];
@@ -1368,5 +1747,56 @@ mod tests {
         assert!(!md.contains("s3cr3t-pass!"), "{md}");
         assert!(!md.contains("tok-998877"), "{md}");
         assert!(!md.contains("should-never-appear"), "{md}");
+    }
+
+    #[test]
+    fn sub_profiles_multi_tab_som_and_page_watch_hash_parse_cleanly() {
+        let parse = |value: Value| Action::parse(&args(value));
+        assert_eq!(parse(json!({"action": "tabs"})), Ok(Action::Tabs));
+        assert_eq!(
+            parse(json!({"action": "open_tab", "url": "https://example.com", "profile": "work"})),
+            Ok(Action::OpenTab("https://example.com".into()))
+        );
+        assert_eq!(
+            parse(json!({"action": "switch_tab", "tab": 2})),
+            Ok(Action::SwitchTab(2))
+        );
+        assert_eq!(
+            parse(json!({"action": "close_tab", "tab": 1})),
+            Ok(Action::CloseTab(1))
+        );
+        assert_eq!(
+            parse(json!({"action": "hover", "element": 3})),
+            Ok(Action::Hover(3))
+        );
+        assert_eq!(
+            parse(json!({"action": "screenshot", "som": true})),
+            Ok(Action::Screenshot { som: true })
+        );
+        assert_eq!(
+            parse(json!({"action": "wait_for", "selector": "#done", "seconds": 4})),
+            Ok(Action::WaitFor {
+                selector: Some("#done".into()),
+                text: None,
+                seconds: 4
+            })
+        );
+        assert_eq!(
+            parse(json!({"action": "page_watch_hash", "url": "https://example.com", "selector": ".price"})),
+            Ok(Action::PageWatchHash {
+                url: "https://example.com".into(),
+                selector: Some(".price".into())
+            })
+        );
+        // Invalid sub-profile names rejected.
+        assert!(parse(json!({"action": "tabs", "profile": "../escape"})).is_err());
+        assert_eq!(
+            profile_dir(Path::new("/b"), "bot1", "default"),
+            PathBuf::from("/b/bot1")
+        );
+        assert_eq!(
+            profile_dir(Path::new("/b"), "bot1", "work"),
+            PathBuf::from("/b/bot1--work")
+        );
     }
 }

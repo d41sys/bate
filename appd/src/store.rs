@@ -312,7 +312,7 @@ CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DEL
 CREATE TABLE IF NOT EXISTS routine_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, run TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_runs_of ON routine_runs(bot, routine, seq);
 CREATE TABLE IF NOT EXISTS oauth(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, tokens TEXT, PRIMARY KEY(bot, name));
-CREATE TABLE IF NOT EXISTS secrets(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, site TEXT NOT NULL, PRIMARY KEY(bot, name));
+CREATE TABLE IF NOT EXISTS secrets(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, site TEXT NOT NULL, profile TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, project TEXT NOT NULL, lead TEXT REFERENCES bots(id) ON DELETE SET NULL);
 CREATE TABLE IF NOT EXISTS workplaces(name TEXT PRIMARY KEY, version TEXT NOT NULL, fingerprint TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workplace_archives(name TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
@@ -510,6 +510,12 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !has_column(&tx, "token_limits", "daily_spend_cents")? {
         tx.execute(
             "ALTER TABLE token_limits ADD COLUMN daily_spend_cents INTEGER DEFAULT 200",
+            [],
+        )?;
+    }
+    if !has_column(&tx, "secrets", "profile")? {
+        tx.execute(
+            "ALTER TABLE secrets ADD COLUMN profile TEXT NOT NULL DEFAULT ''",
             [],
         )?;
     }
@@ -3134,12 +3140,12 @@ impl Store {
             .map(drop)
     }
 
-    /// What the bot has been given a secret for: the name and the host. Never the value.
-    pub fn secrets(&self, bot: &str) -> Result<Vec<(String, String)>> {
-        let mut stmt = self
-            .0
-            .prepare_cached("SELECT name, site FROM secrets WHERE bot = ?1 ORDER BY name")?;
-        stmt.query_map([bot], |r| Ok((r.get(0)?, r.get(1)?)))?
+    /// What the bot has been given a secret for: `(name, site, profile)`. Never the value.
+    pub fn secrets_scoped(&self, bot: &str) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT name, site, profile FROM secrets WHERE bot = ?1 ORDER BY name",
+        )?;
+        stmt.query_map([bot], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect()
     }
 
@@ -3148,16 +3154,21 @@ impl Store {
         kc(keychain::get(&secret_account(bot, name)))
     }
 
-    /// Keeps a secret the person typed, for `site`, and forgets an earlier one of that name.
-    /// The value goes to the Keychain and nowhere else: unlike `keep`, a Keychain that refuses
-    /// it fails the call, since a value in `app.db` is what this must never be.
-    pub fn put_secret(&self, bot: &str, name: &str, site: &str, value: &str) -> Result<()> {
+    /// Keeps a secret the person typed, for `(site, profile?)`, and forgets an earlier one of that name.
+    pub fn put_secret_scoped(
+        &self,
+        bot: &str,
+        name: &str,
+        site: &str,
+        profile: &str,
+        value: &str,
+    ) -> Result<()> {
         kc(keychain::put(&secret_account(bot, name), value))?;
         self.0
             .execute(
-                "INSERT INTO secrets(bot, name, site) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(bot, name) DO UPDATE SET site = ?3",
-                [bot, name, site],
+                "INSERT INTO secrets(bot, name, site, profile) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(bot, name) DO UPDATE SET site = ?3, profile = ?4",
+                [bot, name, site, profile],
             )
             .map(drop)
     }

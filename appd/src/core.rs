@@ -884,8 +884,15 @@ pub struct Core {
     chat_codes: HashMap<Channel, channels::Code>,
     /// Sign-ins the browser has not come back from, by the `state` given to it.
     sign_ins: HashMap<String, oauth::Pending>,
-    /// Each bot's browser, from its first use on.
+    /// Each bot's default browser, from its first use on.
     browsers: HashMap<String, browser::Handle>,
+    /// Named browser sub-profiles (`work`, `ephemeral`, etc.) keyed by `(bot, profile_name)`.
+    profile_browsers: HashMap<(String, String), browser::Handle>,
+    /// Queued incoming channel messages waiting for a busy bot to finish its active turn.
+    chat_queue: HashMap<String, std::collections::VecDeque<(&'static str, String, String)>>,
+    /// Short approval codes for remote Tier-2 channel approvals (`code -> (bot, conversation, question)`).
+    /// Tier-3 hard-stops and Secrets NEVER receive remote codes (Mac-only).
+    remote_codes: HashMap<String, (String, String, String)>,
     /// The helper app that sees and controls other apps for the bots.
     desktop: desktop::Link,
     store: Store,
@@ -986,6 +993,9 @@ impl Core {
             server_models: None,
             chatgpt_signing: None,
             browsers: HashMap::new(),
+            profile_browsers: HashMap::new(),
+            chat_queue: HashMap::new(),
+            remote_codes: HashMap::new(),
             desktop: desktop::Link::start(tx.clone()),
             store,
             tx,
@@ -1847,8 +1857,16 @@ impl Core {
                         proto::secrets::MAX_VALUE
                     )));
                 }
+                let profile_scope = f
+                    .get("profile")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if !profile_scope.is_empty() && !browser::profile_name_ok(profile_scope) {
+                    return Err(bad("`profile` must be 1 to 32 letters, digits, `-` or `_`"));
+                }
                 self.store
-                    .put_secret(&bot, name, site, value)
+                    .put_secret_scoped(&bot, name, site, profile_scope, value)
                     .map_err(internal)?;
                 let cached = self.secret_cache.entry(bot.clone()).or_default();
                 cached.retain(|(n, _)| n != name);
@@ -1872,9 +1890,15 @@ impl Core {
             }
             "list_secrets" => {
                 let bot = self.bot_of(f)?;
-                let secrets: Vec<Value> = (self.store.secrets(&bot).map_err(internal)?)
+                let secrets: Vec<Value> = (self.store.secrets_scoped(&bot).map_err(internal)?)
                     .into_iter()
-                    .map(|(name, site)| json!({"name": name, "site": site}))
+                    .map(|(name, site, profile)| {
+                        if profile.is_empty() {
+                            json!({"name": name, "site": site})
+                        } else {
+                            json!({"name": name, "site": site, "profile": profile})
+                        }
+                    })
                     .collect();
                 Ok(Some(json!({"secrets": secrets})))
             }
@@ -5881,6 +5905,14 @@ impl Core {
                 text,
             }) = first
             else {
+                if let Some((kind, chat, text)) = self
+                    .chat_queue
+                    .get_mut(bot)
+                    .and_then(|q| q.pop_front())
+                {
+                    self.send_chat_prompt(bot, kind, &chat, text);
+                    return;
+                }
                 self.deliver_mail(bot);
                 self.start_later(bot);
                 return;
@@ -6295,6 +6327,7 @@ impl Core {
         let kind = match routine.deliver_channel.as_deref()? {
             "telegram" => "telegram",
             "discord" => "discord",
+            "imessage" => "imessage",
             _ => return None,
         };
         let chat = routine.deliver_chat?;
@@ -6412,13 +6445,97 @@ impl Core {
                 "The bot is paused. Write again when it is resumed.",
             );
         }
-        // One at a time, as for a webhook: whoever wrote should hear it now.
+        // Remote Tier-2 short-code approval (`approve <code>` / `deny <code>`).
+        // Tier-3 hard-stops and Secrets NEVER have remote codes and remain strictly Mac-only.
+        let trimmed = text.trim();
+        let mut parts = trimmed.split_whitespace();
+        if let (Some(verb), Some(code), None) = (parts.next(), parts.next(), parts.next())
+            && (verb.eq_ignore_ascii_case("approve") || verb.eq_ignore_ascii_case("deny"))
+        {
+            let choice = if verb.eq_ignore_ascii_case("approve") {
+                APPROVE
+            } else {
+                DENY
+            };
+            let lookup = code.to_ascii_lowercase();
+            if let Some((qbot, qconv, qid)) = self.remote_codes.get(&lookup).cloned()
+                && qbot == bot
+            {
+                self.remote_codes.remove(&lookup);
+                let open = self.store.questions(&qconv).unwrap_or_default();
+                if let Some(asked) = open.iter().find(|q| q["question"] == qid) {
+                    let is_secret = asked.get("secret").is_some();
+                    let is_tier3 = serde_json::from_value::<Kind>(asked["kind"].clone())
+                        .ok()
+                        .is_some_and(|k| {
+                            self.is_hard_stop_action(
+                                bot,
+                                k,
+                                asked["target"].as_str().unwrap_or(""),
+                                asked["title"].as_str().unwrap_or(""),
+                            )
+                        });
+                    if is_secret || is_tier3 {
+                        return self.say(
+                            bot,
+                            kind,
+                            chat,
+                            "Tier-3 hard-stops and Secrets can only be approved on your Mac.",
+                        );
+                    }
+                    let op = Op::Answer {
+                        question: qid.clone(),
+                        choice: choice.into(),
+                    };
+                    let ok = self.send_op(bot, op, Waiter::Decision).is_ok();
+                    if ok {
+                        let _ = self.store.take_question(&qconv, &qid);
+                        self.broadcast(&json!({
+                            "type": "question_closed",
+                            "bot": bot,
+                            "conversation": qconv,
+                            "question": qid,
+                        }));
+                        return self.say(
+                            bot,
+                            kind,
+                            chat,
+                            if choice == APPROVE {
+                                "Approved remotely (once)."
+                            } else {
+                                "Denied remotely."
+                            },
+                        );
+                    }
+                }
+                return self.say(bot, kind, chat, "That approval code has expired.");
+            }
+        }
+        // Queue incoming messages when the bot is busy instead of dropping them.
         if !paused && !self.free(bot) {
+            if run.is_some() || !attachments.is_empty() {
+                return self.say(
+                    bot,
+                    kind,
+                    chat,
+                    "The bot is busy. Write again when it is done.",
+                );
+            }
+            let q = self.chat_queue.entry(bot.to_owned()).or_default();
+            if q.len() >= 20 {
+                return self.say(
+                    bot,
+                    kind,
+                    chat,
+                    "The bot is busy and its queue is full. Write again when it is done.",
+                );
+            }
+            q.push_back((kind, chat.to_owned(), text.to_owned()));
             return self.say(
                 bot,
                 kind,
                 chat,
-                "The bot is busy. Write again when it is done.",
+                "The bot is busy; queued your message and will reply when done.",
             );
         }
         if let Some(name) = run {
@@ -7733,9 +7850,19 @@ impl Core {
         if !self.engines.contains_key(bot) {
             return;
         }
+        let profile_name = action
+            .get("profile")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .unwrap_or("default")
+            .to_owned();
         let prepared = browser::Action::parse(action).and_then(|action| {
             let secrets = self.secrets_of(bot)?;
-            self.start_browser(bot)?;
+            if profile_name == "default" {
+                self.start_browser(bot)?;
+            } else {
+                self.start_browser_profile(bot, &profile_name)?;
+            }
             Ok((action, secrets))
         });
         let (action, secrets) = match prepared {
@@ -7758,7 +7885,12 @@ impl Core {
             old.store(true, Ordering::SeqCst);
         }
         let generation = r.generation;
-        self.browsers[bot].act(browser::Job {
+        let handle = if profile_name == "default" {
+            &self.browsers[bot]
+        } else {
+            &self.profile_browsers[&(bot.to_owned(), profile_name)]
+        };
+        handle.act(browser::Job {
             request,
             generation,
             action,
@@ -7767,15 +7899,32 @@ impl Core {
         });
     }
 
+    fn start_browser_profile(&mut self, bot: &str, profile_name: &str) -> Result<(), String> {
+        let key = (bot.to_owned(), profile_name.to_owned());
+        if self.profile_browsers.contains_key(&key) {
+            return Ok(());
+        }
+        let dir = browser::profile_dir(&paths::home().join("browsers"), bot, profile_name);
+        let proxy = self.browser_proxies.get(bot).copied();
+        let handle = browser::Handle::start(bot, dir, self.tx.clone(), proxy);
+        self.profile_browsers.insert(key, handle);
+        Ok(())
+    }
+
     /// The bot's secrets with their values, read from the Keychain. A Keychain that cannot be
     /// read now (macOS is asking, or the person refused) is said in plain words: the action is
     /// not done, and the bot is never told that a secret does not exist.
     fn secrets_of(&self, bot: &str) -> Result<Vec<browser::Secret>, String> {
         let failed = |e| internal(e).1;
         let mut all = Vec::new();
-        for (name, site) in self.store.secrets(bot).map_err(failed)? {
+        for (name, site, profile) in self.store.secrets_scoped(bot).map_err(failed)? {
             if let Some(value) = self.store.secret_value(bot, &name).map_err(failed)? {
-                all.push(browser::Secret { name, site, value });
+                all.push(browser::Secret {
+                    name,
+                    site,
+                    profile,
+                    value,
+                });
             }
         }
         Ok(all)
@@ -8741,9 +8890,9 @@ impl Core {
                 question,
                 title,
                 options,
+                kind: kind_opt,
                 target,
                 secret,
-                ..
             } => {
                 if let Some(typing) = r.typing.take() {
                     typing.store(true, Ordering::SeqCst);
@@ -8796,7 +8945,30 @@ impl Core {
                                 "\n(Hidden or reordering characters are shown in brackets.)",
                             );
                         }
-                        self.ask_chat(bot, kind, &chat, question, &card);
+                        let is_tier3 = kind_opt.is_some_and(|k| {
+                            self.is_hard_stop_action(
+                                bot,
+                                k,
+                                target.as_deref().unwrap_or(""),
+                                title,
+                            )
+                        });
+                        if is_tier3 {
+                            card.push_str(
+                                "\n(Tier-3 hard-stop: approve on your Mac.)",
+                            );
+                            self.say(bot, kind, &chat, &card);
+                        } else {
+                            let short_code = sys::random_hex(2);
+                            self.remote_codes.insert(
+                                short_code.clone(),
+                                (bot.to_owned(), conversation.clone(), question.clone()),
+                            );
+                            card.push_str(&format!(
+                                "\nReply \"approve {short_code}\" or \"deny {short_code}\"."
+                            ));
+                            self.ask_chat(bot, kind, &chat, question, &card);
+                        }
                     } else {
                         let note = format!(
                             "The bot waits for your answer in Bate: {}",

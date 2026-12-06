@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use tungstenite::Message;
 use tungstenite::stream::MaybeTlsStream;
 
-pub const KINDS: [&str; 2] = ["telegram", "discord"];
+pub const KINDS: [&str; 3] = ["telegram", "discord", "imessage"];
 
 const TELEGRAM: (&str, &str) = ("BATE_TELEGRAM_API", "https://api.telegram.org");
 const DISCORD: (&str, &str) = ("BATE_DISCORD_API", "https://discord.com/api/v10");
@@ -202,6 +202,7 @@ pub fn start(bot: &str, kind: &'static str, token: &str, tx: Sender<Msg>) -> Arc
     };
     thread::spawn(move || match kind {
         "telegram" => telegram(reader),
+        "imessage" => imessage(reader),
         _ => discord(reader),
     });
     stop
@@ -582,6 +583,13 @@ pub fn send_question(kind: &'static str, token: &str, chat: &str, question_id: &
     }
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
+        if kind == "imessage" {
+            if let Err(e) = send_imessage(&chat, &piece) {
+                log!("imessage: approval prompt not sent: {e}");
+            }
+            SENDING.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
         let agent = agent(Duration::from_secs(30));
         let approve_id = format!("approve:{question_id}");
         let deny_id = format!("deny:{question_id}");
@@ -653,6 +661,10 @@ pub fn answer_callback(
     );
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
+        if kind == "imessage" {
+            SENDING.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
         let agent = agent(Duration::from_secs(15));
         let sent = if kind == "telegram" {
             agent
@@ -695,6 +707,9 @@ pub fn answer_callback(
 /// safety cap elapses). Runs off `Core::run`.
 pub fn start_typing(kind: &'static str, token: &str, chat: &str) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
+    if kind == "imessage" {
+        return stop;
+    }
     let flag = stop.clone();
     let (token, chat) = (token.to_owned(), chat.to_owned());
     thread::spawn(move || {
@@ -1002,6 +1017,13 @@ fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>) {
             if n > 0 {
                 thread::sleep(Duration::from_secs(1));
             }
+            if kind == "imessage" {
+                if let Err(e) = send_imessage(chat, &piece) {
+                    log!("imessage: a message was not sent: {e}");
+                    return;
+                }
+                continue;
+            }
             let sent = if kind == "telegram" {
                 let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
                 agent
@@ -1029,5 +1051,136 @@ fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>) {
                 return;
             }
         }
+    }
+}
+
+/// Polls macOS Messages (`~/Library/Messages/chat.db` or `$BATE_IMESSAGE_DB`) read-only for
+/// new incoming messages matching the owner-only allowlist stored in `r.token` (comma-separated
+/// phone numbers / Apple IDs, e.g. `+15551234567,owner@icloud.com`).
+fn imessage(mut r: Reader) {
+    let allowed: Vec<String> = r
+        .token
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if allowed.is_empty() {
+        r.state(Some(
+            "imessage requires at least one allowlisted owner handle (phone or email)".into(),
+        ));
+        r.wait_for_stop();
+        return;
+    }
+    let db_path = std::env::var_os("BATE_IMESSAGE_DB")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var_os("HOME").unwrap_or_default();
+            PathBuf::from(home).join("Library/Messages/chat.db")
+        });
+    let mut last_rowid: i64 = -1;
+    while !r.stopped() {
+        let conn = rusqlite::Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        let conn = match conn {
+            Ok(c) => {
+                r.state(None);
+                c
+            }
+            Err(e) => {
+                r.state(Some(format!(
+                    "cannot read Messages database ({}): grant Full Disk Access or check path",
+                    e
+                )));
+                r.pause();
+                continue;
+            }
+        };
+        if last_rowid < 0 {
+            last_rowid = conn
+                .query_row("SELECT COALESCE(MAX(ROWID), 0) FROM message", [], |row| {
+                    row.get(0)
+                })
+                .unwrap_or(0);
+        }
+        let query = "SELECT m.ROWID, COALESCE(h.id, ''), COALESCE(m.text, '') \
+                     FROM message m LEFT JOIN handle h ON m.handle_id = h.ROWID \
+                     WHERE m.ROWID > ?1 AND m.is_from_me = 0 \
+                     ORDER BY m.ROWID ASC LIMIT 25";
+        if let Ok(mut stmt) = conn.prepare(query)
+            && let Ok(rows) = stmt.query_map([last_rowid], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+        {
+            for row in rows.flatten() {
+                let (rowid, handle, text) = row;
+                last_rowid = last_rowid.max(rowid);
+                let normalized = handle.trim().to_ascii_lowercase();
+                // Owner-only allowlist enforced before any event reaches Core.
+                if !allowed.iter().any(|a| a == &normalized) {
+                    continue;
+                }
+                if text.trim().is_empty() {
+                    continue;
+                }
+                r.note(Note::Message {
+                    chat: handle.clone(),
+                    name: handle,
+                    text,
+                    attachments: Vec::new(),
+                });
+            }
+        }
+        for _ in 0..10 {
+            if r.stopped() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// Sends an iMessage via `BATE_IMESSAGE_SEND_CMD` (for deterministic tests) or macOS `osascript`
+/// passing recipient and body strictly as argv parameters (zero AppleScript injection).
+fn send_imessage(chat: &str, text: &str) -> Result<(), String> {
+    if let Ok(cmd) = std::env::var("BATE_IMESSAGE_SEND_CMD")
+        && !cmd.trim().is_empty()
+    {
+        let status = Command::new(cmd.trim())
+            .args([chat, text])
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|e| format!("send command failed: {e}"))?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(format!("send command exited with {status}"))
+        };
+    }
+    const SCRIPT: &str = r#"on run argv
+  set targetBuddy to item 1 of argv
+  set msgBody to item 2 of argv
+  tell application "Messages"
+    set targetService to 1st account whose service type = iMessage
+    set targetHandle to participant targetBuddy of targetService
+    send msgBody to targetHandle
+  end tell
+end run"#;
+    let out = Command::new("/usr/bin/osascript")
+        .args(["-e", SCRIPT, "--", chat, text])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("osascript failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
     }
 }
