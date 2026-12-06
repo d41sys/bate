@@ -11,6 +11,8 @@ fn one() -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Frequency {
+    /// Runs once at `run_at_ms`, then never repeats.
+    Once,
     /// Every `interval` minutes of real time, from `time` on the anchor date.
     Minutes,
     /// Every `interval` hours of real time, from `time` on the anchor date.
@@ -52,11 +54,15 @@ pub struct Schedule {
     /// Yearly only, 1 to 12. Missing: the anchor's month.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub month: Option<u32>,
-    /// 24 h `HH:MM`, local to `timezone`.
+    /// 24 h `HH:MM`, local to `timezone`. May be omitted or empty for `once` (derived from `run_at_ms`).
+    #[serde(default)]
     pub time: String,
     /// IANA name. Missing in `set_routine`: the Mac's zone; the service always stores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
+    /// `once` only: Unix milliseconds when the one-shot routine runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,4 +230,308 @@ pub struct Routine {
     /// Output only: what the service saw at the last check of `watch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<Check>,
+}
+
+/// A declarative routine proposal drafted by a bot for the person to inspect and confirm.
+/// Carrying this shape creates nothing by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineProposal {
+    pub name: String,
+    pub prompt: String,
+    pub schedule: Schedule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+}
+
+fn is_valid_hhmm(text: &str) -> bool {
+    let Some((h, m)) = text.split_once(':') else {
+        return false;
+    };
+    if h.len() != 2 || m.len() != 2 {
+        return false;
+    }
+    if !h.bytes().all(|b| b.is_ascii_digit()) || !m.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Ok(hour) = h.parse::<u8>() else {
+        return false;
+    };
+    let Ok(min) = m.parse::<u8>() else {
+        return false;
+    };
+    hour < 24 && min < 60
+}
+
+/// Checks a declarative `RoutineProposal` before rendering it as a proposal card.
+pub fn validate_proposal(p: &RoutineProposal) -> Result<(), String> {
+    let name = p.name.trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        return Err("`name` must be 1 to 80 characters".into());
+    }
+    if name.contains('\n') || name.contains('\r') {
+        return Err("`name` must be a single line".into());
+    }
+    let prompt = p.prompt.trim();
+    if prompt.is_empty() || prompt.chars().count() > 8000 {
+        return Err("`prompt` must be 1 to 8000 characters".into());
+    }
+    match p.schedule.frequency {
+        Frequency::Once => {
+            if p.schedule.run_at_ms.is_none_or(|ms| ms == 0) {
+                return Err("`schedule.runAtMs` must be greater than 0 for `once`".into());
+            }
+            let time = p.schedule.time.trim();
+            if !time.is_empty() && !is_valid_hhmm(time) {
+                return Err("`schedule.time` must be 24 h `HH:MM`".into());
+            }
+        }
+        freq => {
+            let allowed = match freq {
+                Frequency::Minutes => 5..=1440,
+                _ => 1..=99,
+            };
+            if !allowed.contains(&p.schedule.interval) {
+                return Err(format!(
+                    "`schedule.interval` must be {} to {}",
+                    allowed.start(),
+                    allowed.end()
+                ));
+            }
+            if !is_valid_hhmm(&p.schedule.time) {
+                return Err("`schedule.time` must be 24 h `HH:MM`".into());
+            }
+            if p.schedule.month_day.is_some_and(|d| !(1..=31).contains(&d)) {
+                return Err("`schedule.monthDay` must be 1 to 31".into());
+            }
+            if p.schedule.month.is_some_and(|m| !(1..=12).contains(&m)) {
+                return Err("`schedule.month` must be 1 to 12".into());
+            }
+        }
+    }
+    if p.precheck
+        .as_deref()
+        .is_some_and(|c| c.trim().chars().count() > 2000)
+    {
+        return Err("`precheck` must be at most 2000 characters".into());
+    }
+    if p.rationale
+        .as_deref()
+        .is_some_and(|r| r.trim().chars().count() > 500)
+    {
+        return Err("`rationale` must be at most 500 characters".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recurring_schedule(frequency: Frequency) -> Schedule {
+        Schedule {
+            frequency,
+            interval: if frequency == Frequency::Minutes {
+                15
+            } else {
+                1
+            },
+            days_of_week: Vec::new(),
+            month_day: None,
+            month: None,
+            time: "09:00".into(),
+            timezone: Some("UTC".into()),
+            run_at_ms: None,
+        }
+    }
+
+    fn once_schedule(run_at_ms: Option<u64>) -> Schedule {
+        Schedule {
+            frequency: Frequency::Once,
+            interval: 1,
+            days_of_week: Vec::new(),
+            month_day: None,
+            month: None,
+            time: String::new(),
+            timezone: Some("UTC".into()),
+            run_at_ms,
+        }
+    }
+
+    fn sample_proposal(schedule: Schedule) -> RoutineProposal {
+        RoutineProposal {
+            name: "Morning check".into(),
+            prompt: "Summarize overnight updates.".into(),
+            schedule,
+            precheck: None,
+            rationale: Some("Keeps the morning brief automatic.".into()),
+        }
+    }
+
+    #[test]
+    fn once_schedule_round_trips_and_stays_backward_compatible() {
+        let once = once_schedule(Some(1_767_261_600_000));
+        let raw = serde_json::to_value(&once).unwrap();
+        assert_eq!(raw["frequency"], "once");
+        assert_eq!(raw["runAtMs"], 1_767_261_600_000_u64);
+        assert_eq!(serde_json::from_value::<Schedule>(raw).unwrap(), once);
+
+        // Omitting `time` and `interval` works for one-shot schedules.
+        let minimal: Schedule =
+            serde_json::from_str(r#"{"frequency":"once","runAtMs":1767261600000}"#).unwrap();
+        assert_eq!(minimal.frequency, Frequency::Once);
+        assert_eq!(minimal.interval, 1);
+        assert_eq!(minimal.time, "");
+        assert_eq!(minimal.run_at_ms, Some(1_767_261_600_000));
+
+        // Existing recurring JSON without `runAtMs` deserializes cleanly and omits `runAtMs` on write.
+        let legacy: Schedule = serde_json::from_str(
+            r#"{"frequency":"daily","interval":1,"time":"09:00","timezone":"UTC"}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.run_at_ms, None);
+        let written = serde_json::to_value(&legacy).unwrap();
+        assert!(written.get("runAtMs").is_none());
+    }
+
+    #[test]
+    fn proposal_round_trips_and_validates_valid_inputs() {
+        let once = sample_proposal(once_schedule(Some(1_767_261_600_000)));
+        assert!(validate_proposal(&once).is_ok());
+        let encoded = serde_json::to_string(&once).unwrap();
+        assert_eq!(
+            serde_json::from_str::<RoutineProposal>(&encoded).unwrap(),
+            once
+        );
+
+        let mut once_with_time = sample_proposal(once_schedule(Some(1_767_261_600_000)));
+        once_with_time.schedule.time = "14:30".into();
+        assert!(validate_proposal(&once_with_time).is_ok());
+
+        let mut daily = sample_proposal(recurring_schedule(Frequency::Daily));
+        daily.precheck = Some("test -f ready.flag".into());
+        assert!(validate_proposal(&daily).is_ok());
+
+        let minutes = sample_proposal(recurring_schedule(Frequency::Minutes));
+        assert!(validate_proposal(&minutes).is_ok());
+    }
+
+    #[test]
+    fn validate_proposal_rejects_invalid_fields() {
+        let mut bad_name = sample_proposal(recurring_schedule(Frequency::Daily));
+        bad_name.name = "   ".into();
+        assert!(validate_proposal(&bad_name).unwrap_err().contains("name"));
+
+        bad_name.name = "a".repeat(81);
+        assert!(validate_proposal(&bad_name).unwrap_err().contains("name"));
+
+        bad_name.name = "line1\nline2".into();
+        assert!(
+            validate_proposal(&bad_name)
+                .unwrap_err()
+                .contains("single line")
+        );
+
+        bad_name.name = "line1\rline2".into();
+        assert!(
+            validate_proposal(&bad_name)
+                .unwrap_err()
+                .contains("single line")
+        );
+
+        let mut bad_prompt = sample_proposal(recurring_schedule(Frequency::Daily));
+        bad_prompt.prompt = " \t ".into();
+        assert!(
+            validate_proposal(&bad_prompt)
+                .unwrap_err()
+                .contains("prompt")
+        );
+
+        bad_prompt.prompt = "x".repeat(8001);
+        assert!(
+            validate_proposal(&bad_prompt)
+                .unwrap_err()
+                .contains("prompt")
+        );
+
+        let missing_run_at = sample_proposal(once_schedule(None));
+        assert!(
+            validate_proposal(&missing_run_at)
+                .unwrap_err()
+                .contains("runAtMs")
+        );
+
+        let zero_run_at = sample_proposal(once_schedule(Some(0)));
+        assert!(
+            validate_proposal(&zero_run_at)
+                .unwrap_err()
+                .contains("runAtMs")
+        );
+
+        let mut bad_once_time = sample_proposal(once_schedule(Some(1_767_261_600_000)));
+        bad_once_time.schedule.time = "25:00".into();
+        assert!(
+            validate_proposal(&bad_once_time)
+                .unwrap_err()
+                .contains("schedule.time")
+        );
+
+        let mut bad_interval = sample_proposal(recurring_schedule(Frequency::Daily));
+        bad_interval.schedule.interval = 0;
+        assert!(
+            validate_proposal(&bad_interval)
+                .unwrap_err()
+                .contains("schedule.interval")
+        );
+
+        let mut bad_minutes = sample_proposal(recurring_schedule(Frequency::Minutes));
+        bad_minutes.schedule.interval = 4;
+        assert!(
+            validate_proposal(&bad_minutes)
+                .unwrap_err()
+                .contains("schedule.interval")
+        );
+
+        let mut bad_time = sample_proposal(recurring_schedule(Frequency::Daily));
+        bad_time.schedule.time = "9:00".into();
+        assert!(
+            validate_proposal(&bad_time)
+                .unwrap_err()
+                .contains("schedule.time")
+        );
+
+        let mut bad_day = sample_proposal(recurring_schedule(Frequency::Monthly));
+        bad_day.schedule.month_day = Some(32);
+        assert!(
+            validate_proposal(&bad_day)
+                .unwrap_err()
+                .contains("schedule.monthDay")
+        );
+
+        let mut bad_month = sample_proposal(recurring_schedule(Frequency::Yearly));
+        bad_month.schedule.month = Some(13);
+        assert!(
+            validate_proposal(&bad_month)
+                .unwrap_err()
+                .contains("schedule.month")
+        );
+
+        let mut bad_precheck = sample_proposal(recurring_schedule(Frequency::Daily));
+        bad_precheck.precheck = Some("p".repeat(2001));
+        assert!(
+            validate_proposal(&bad_precheck)
+                .unwrap_err()
+                .contains("precheck")
+        );
+
+        let mut bad_rationale = sample_proposal(recurring_schedule(Frequency::Daily));
+        bad_rationale.rationale = Some("r".repeat(501));
+        assert!(
+            validate_proposal(&bad_rationale)
+                .unwrap_err()
+                .contains("rationale")
+        );
+    }
 }
