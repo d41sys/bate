@@ -60,13 +60,15 @@ pub fn read(path: &Path) -> Result<Role, String> {
         .regular(name)
         .map_err(|e| fail(format!("cannot open it: {e}")))?
         .ok_or_else(|| fail("there is no such plain file".into()))?;
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     file.take(MAX_FILE + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| fail(format!("cannot read it as text: {e}")))?;
-    if text.len() as u64 > MAX_FILE {
+        .read_to_end(&mut bytes)
+        .map_err(|e| fail(format!("cannot read it: {e}")))?;
+    if bytes.len() as u64 > MAX_FILE {
         return Err(fail("it is larger than 64 KiB".into()));
     }
+    let text =
+        String::from_utf8(bytes).map_err(|e| fail(format!("cannot read it as text: {e}")))?;
     let mut role = parse(&text).map_err(fail)?;
     role.path = path.to_owned();
     Ok(role)
@@ -80,6 +82,18 @@ fn reach(level: Level) -> u8 {
         Level::ReadOnly => 2,
         Level::Always => 3,
     }
+}
+
+/// Strips at most one matching outer pair of double or single quotes from a front-matter value.
+fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    s.strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .or_else(|| {
+            s.strip_prefix('\'')
+                .and_then(|inner| inner.strip_suffix('\''))
+        })
+        .map_or(s, str::trim)
 }
 
 // shortcut: one-line `key: value` front matter, as in a skill's; use a YAML parser when a role needs more.
@@ -124,15 +138,25 @@ fn parse(text: &str) -> Result<Role, String> {
             return Err(format!("`{line}` is not `key: value`"));
         };
         let key = key.trim();
-        let value = value.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+        let value = unquote(value);
         if seen.contains(&key) {
             return Err(format!("`{key}` is given twice"));
         }
         seen.push(key);
         match key {
             "name" => role.name = value.to_owned(),
-            "model" => role.model = Some(value.to_owned()),
-            "effort" => role.effort = Some(value.to_owned()),
+            "model" => {
+                if value.is_empty() {
+                    return Err("`model` must not be empty".into());
+                }
+                role.model = Some(value.to_owned());
+            }
+            "effort" => {
+                if value.is_empty() {
+                    return Err("`effort` must not be empty".into());
+                }
+                role.effort = Some(value.to_owned());
+            }
             "skills" => {
                 for skill in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                     proto::skills::check_name(skill)?;
@@ -167,6 +191,13 @@ fn parse(text: &str) -> Result<Role, String> {
     }
     if role.name.is_empty() || role.name.chars().count() > 80 {
         return Err("`name` must be 1 to 80 characters".into());
+    }
+    if role
+        .name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err("`name` must not contain control characters".into());
     }
     Ok(role)
 }
@@ -225,5 +256,102 @@ mod tests {
         assert!(lead.levels.is_empty() && lead.raises.is_empty() && lead.skills.is_empty());
         assert!(lead.instructions.contains("`check`"));
         assert!(shipped("nobody").is_err());
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("appd-roles-{label}-{}", crate::sys::random_hex(4)));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn read_checks_64_kib_limit_before_utf8_decoding() {
+        let dir = TempDir::new("utf8-limit");
+
+        // A valid UTF-8 file larger than 64 KiB whose multi-byte char straddles byte 65537.
+        let prefix = "---\nname: A\n---\n";
+        let max_file = MAX_FILE as usize;
+        let pad_len = max_file - prefix.len();
+        let mut content = String::with_capacity(max_file + 2);
+        content.push_str(prefix);
+        content.push_str(&"a".repeat(pad_len));
+        content.push('é');
+        assert_eq!(content.len(), max_file + 2);
+        let big = dir.0.join("big.md");
+        std::fs::write(&big, &content).unwrap();
+        let err = read(&big).unwrap_err();
+        assert!(err.contains("larger than 64 KiB"), "{err}");
+
+        // Invalid UTF-8 within 64 KiB still reports a text decoding error.
+        let invalid = dir.0.join("invalid.md");
+        std::fs::write(&invalid, b"---\nname: A\n---\n\xff\xfe").unwrap();
+        let err = read(&invalid).unwrap_err();
+        assert!(err.contains("cannot read it as text"), "{err}");
+    }
+
+    #[test]
+    fn name_control_chars_and_empty_model_or_effort_are_rejected() {
+        for bad_name in [
+            "Bad\rName",
+            "Bad\x1bName",
+            "Bad\u{2028}Name",
+            "Bad\u{2029}Name",
+            "\x1b",
+        ] {
+            let text = format!("---\nname: {bad_name}\n---\n");
+            let err = parse(&text).unwrap_err();
+            assert!(err.contains("control"), "{bad_name:?}: {err}");
+        }
+
+        for (text, key) in [
+            ("---\nname: A\nmodel:\n---\n", "`model`"),
+            ("---\nname: A\nmodel:   \n---\n", "`model`"),
+            ("---\nname: A\nmodel: \"\"\n---\n", "`model`"),
+            ("---\nname: A\nmodel: '  '\n---\n", "`model`"),
+            ("---\nname: A\neffort:\n---\n", "`effort`"),
+            ("---\nname: A\neffort: \"\"\n---\n", "`effort`"),
+            ("---\nname: A\neffort: ''\n---\n", "`effort`"),
+        ] {
+            let err = parse(text).unwrap_err();
+            assert!(
+                err.contains(key) && err.contains("empty"),
+                "{text:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn unquote_strips_only_a_matching_outer_pair() {
+        assert_eq!(unquote("plain"), "plain");
+        assert_eq!(unquote(" \"Reviewer\" "), "Reviewer");
+        assert_eq!(unquote(" ' Reviewer ' "), "Reviewer");
+        assert_eq!(unquote("Use 'foo'"), "Use 'foo'");
+        assert_eq!(unquote("O'Brien'"), "O'Brien'");
+        assert_eq!(unquote("\"foo'"), "\"foo'");
+        assert_eq!(unquote("'foo\""), "'foo\"");
+        assert_eq!(unquote("\""), "\"");
+        assert_eq!(unquote("'"), "'");
+        assert_eq!(unquote("\"\""), "");
+        assert_eq!(unquote("''"), "");
+        assert_eq!(unquote("\"\"nested\"\""), "\"nested\"");
+
+        let role = parse("---\nname: O'Brien'\nmodel: \"gpt-5\"\neffort: 'high'\n---\n").unwrap();
+        assert_eq!(role.name, "O'Brien'");
+        assert_eq!(role.model.as_deref(), Some("gpt-5"));
+        assert_eq!(role.effort.as_deref(), Some("high"));
+
+        let mismatched = parse("---\nname: \"foo'\n---\n").unwrap();
+        assert_eq!(mismatched.name, "\"foo'");
     }
 }
