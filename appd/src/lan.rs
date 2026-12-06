@@ -125,6 +125,39 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Constant-time byte-slice equality (no early exit on mismatching bytes).
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+/// Whether an `Origin` header value (`https://host[:port]`) matches the request `Host` header.
+fn origin_matches_host(origin: &str, host: &str) -> bool {
+    let Some((scheme, authority)) = origin.trim().split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("https")
+        || authority.is_empty()
+        || authority
+            .bytes()
+            .any(|b| b.is_ascii_control() || matches!(b, b'/' | b'?' | b'#' | b'@' | b' ' | b'\t'))
+    {
+        return false;
+    }
+    let host = host.trim();
+    fn strip_443(h: &str) -> &str {
+        h.strip_suffix(":443").unwrap_or(h)
+    }
+    let (origin_host, req_host) = (strip_443(authority), strip_443(host));
+    !origin_host.is_empty() && !req_host.is_empty() && origin_host.eq_ignore_ascii_case(req_host)
+}
+
 impl Lan {
     /// Loads the paired devices, and serves if the user left it on.
     pub fn start() -> Arc<Lan> {
@@ -397,6 +430,30 @@ impl Lan {
         if (r.method != "POST" && !is_get_ok) || r.header("x-bate") != Some("1") {
             return Answer::error(403, "not from Bate's page");
         }
+        if r.headers
+            .iter()
+            .any(|(n, v)| n == "sec-fetch-site" && v.trim().eq_ignore_ascii_case("cross-site"))
+        {
+            return Answer::error(403, "cross-site request refused");
+        }
+        let mut hosts = r
+            .headers
+            .iter()
+            .filter(|(n, _)| n == "host")
+            .map(|(_, v)| v.as_str());
+        let first_host = hosts.next();
+        let single_host = if hosts.next().is_none() {
+            first_host
+        } else {
+            None
+        };
+        if r.headers
+            .iter()
+            .filter(|(n, _)| n == "origin")
+            .any(|(_, origin)| !single_host.is_some_and(|host| origin_matches_host(origin, host)))
+        {
+            return Answer::error(403, "origin mismatch");
+        }
         if r.path == "/api/pair" {
             return self.pair(r);
         }
@@ -460,7 +517,13 @@ impl Lan {
             .find_map(|c| c.trim().strip_prefix(&format!("{COOKIE}=")))?;
         let hash = hex(&sha256(token.as_bytes()));
         let mut state = lock(&self.0);
-        let device = state.devices.iter_mut().find(|d| d.hash == hash)?;
+        let mut matched = None;
+        for (idx, d) in state.devices.iter().enumerate() {
+            if constant_time_eq(d.hash.as_bytes(), hash.as_bytes()) && matched.is_none() {
+                matched = Some(idx);
+            }
+        }
+        let device = &mut state.devices[matched?];
         device.last_seen = now_ms();
         Some(device.id.clone())
     }
@@ -483,14 +546,7 @@ impl Lan {
             return Answer::error(403, "no pairing code is open: make one in the window");
         };
         // Compared whole, so the time taken tells nothing.
-        let same = code.code.len() == given.len()
-            && code
-                .code
-                .bytes()
-                .zip(given.bytes())
-                .fold(0, |d, (a, b)| d | (a ^ b))
-                == 0;
-        if !same {
+        if !constant_time_eq(code.code.as_bytes(), given.as_bytes()) {
             code.tries += 1;
             if code.tries >= CODE_TRIES {
                 state.code = None;
@@ -986,7 +1042,9 @@ impl Answer {
     fn send(&self, out: &mut impl Write) -> io::Result<()> {
         let mut head = format!(
             "HTTP/1.1 {} -\r\ncontent-length: {}\r\nconnection: close\r\ncache-control: no-store\r\n\
-             x-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\nx-frame-options: DENY\r\n",
+             x-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\nx-frame-options: DENY\r\n\
+             cross-origin-opener-policy: same-origin\r\ncross-origin-resource-policy: same-origin\r\n\
+             permissions-policy: camera=(), geolocation=()\r\n",
             self.status,
             self.body.len()
         );
@@ -1232,5 +1290,160 @@ mod tests {
             None
         );
         assert_eq!(magic_dns("not json"), None);
+    }
+
+    fn test_lan(devices: Vec<Device>) -> Lan {
+        let state = State {
+            devices,
+            ..State::default()
+        };
+        Lan(Mutex::new(state), Mutex::new(None), Arc::default())
+    }
+
+    fn api_request(method: &str, path: &str, extra_headers: &[(&str, &str)]) -> Request {
+        let mut headers = vec![("x-bate".to_owned(), "1".to_owned())];
+        headers.extend(
+            extra_headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+        );
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: String::new(),
+            headers,
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn api_enforces_fetch_metadata_sec_fetch_site() {
+        let lan = test_lan(Vec::new());
+        let cross_site = api_request("POST", "/api/session", &[("sec-fetch-site", "cross-site")]);
+        assert_eq!(lan.answer(&cross_site).status, 403);
+
+        let cross_site_upper = api_request(
+            "GET",
+            "/api/push/key",
+            &[("sec-fetch-site", " Cross-Site ")],
+        );
+        assert_eq!(lan.answer(&cross_site_upper).status, 403);
+
+        // Same-origin passes the CSRF check and proceeds to device cookie auth (401).
+        let same_origin = api_request("POST", "/api/session", &[("sec-fetch-site", "same-origin")]);
+        assert_eq!(lan.answer(&same_origin).status, 401);
+
+        // Native/CLI callers that omit Sec-Fetch-Site and Origin still reach device auth.
+        let omitted = api_request("POST", "/api/session", &[]);
+        assert_eq!(lan.answer(&omitted).status, 401);
+    }
+
+    #[test]
+    fn api_enforces_origin_matches_host() {
+        let lan = test_lan(Vec::new());
+        let mismatched = api_request(
+            "POST",
+            "/api/session",
+            &[
+                ("host", "192.168.1.10:47822"),
+                ("origin", "https://evil.example"),
+            ],
+        );
+        assert_eq!(lan.answer(&mismatched).status, 403);
+
+        let wrong_scheme = api_request(
+            "POST",
+            "/api/session",
+            &[
+                ("host", "192.168.1.10:47822"),
+                ("origin", "http://192.168.1.10:47822"),
+            ],
+        );
+        assert_eq!(lan.answer(&wrong_scheme).status, 403);
+
+        let null_origin = api_request(
+            "POST",
+            "/api/session",
+            &[("host", "192.168.1.10:47822"), ("origin", "null")],
+        );
+        assert_eq!(lan.answer(&null_origin).status, 403);
+
+        let missing_host = api_request(
+            "POST",
+            "/api/session",
+            &[("origin", "https://192.168.1.10:47822")],
+        );
+        assert_eq!(lan.answer(&missing_host).status, 403);
+
+        let matching = api_request(
+            "POST",
+            "/api/session",
+            &[
+                ("host", "192.168.1.10:47822"),
+                ("origin", "https://192.168.1.10:47822"),
+            ],
+        );
+        assert_eq!(lan.answer(&matching).status, 401);
+
+        let case_and_default_port = api_request(
+            "POST",
+            "/api/session",
+            &[("host", "MAC.LOCAL"), ("origin", "https://mac.local:443")],
+        );
+        assert_eq!(lan.answer(&case_and_default_port).status, 401);
+    }
+
+    #[test]
+    fn device_matching_uses_constant_time_comparison() {
+        assert!(constant_time_eq(b"abcdef", b"abcdef"));
+        assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
+        assert!(!constant_time_eq(b"abcdef", b"abcde"));
+        assert!(constant_time_eq(b"", b""));
+
+        let cookie_one = "device-cookie-alpha";
+        let cookie_two = "device-cookie-beta";
+        let lan = test_lan(vec![
+            Device {
+                id: "dev-1".into(),
+                name: "Phone".into(),
+                hash: hex(&sha256(cookie_one.as_bytes())),
+                created_at: 1,
+                last_seen: 1,
+            },
+            Device {
+                id: "dev-2".into(),
+                name: "Tablet".into(),
+                hash: hex(&sha256(cookie_two.as_bytes())),
+                created_at: 2,
+                last_seen: 2,
+            },
+        ]);
+
+        let valid = api_request(
+            "POST",
+            "/api/session",
+            &[("cookie", &format!("other=1; {COOKIE}={cookie_two}"))],
+        );
+        assert_eq!(lan.device(&valid).as_deref(), Some("dev-2"));
+
+        let invalid = api_request(
+            "POST",
+            "/api/session",
+            &[("cookie", &format!("{COOKIE}=wrong-cookie"))],
+        );
+        assert_eq!(lan.device(&invalid), None);
+    }
+
+    #[test]
+    fn answer_send_emits_isolation_and_permissions_headers() {
+        let mut out = Vec::new();
+        Answer::json(200, &json!({"ok": true}))
+            .send(&mut out)
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("cross-origin-opener-policy: same-origin\r\n"));
+        assert!(text.contains("cross-origin-resource-policy: same-origin\r\n"));
+        assert!(text.contains("permissions-policy: camera=(), geolocation=()\r\n"));
+        assert!(!text.contains("microphone"));
     }
 }

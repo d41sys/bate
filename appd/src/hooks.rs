@@ -56,6 +56,41 @@ impl Request {
     }
 }
 
+/// Whether an HTTP `Host` header names a loopback host (`127.0.0.1`, `localhost`, or `[::1]`)
+/// with an optional valid port (`1..=65535`).
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    let (name, port) = if let Some(rest) = host.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if after.is_empty() {
+            (addr, None)
+        } else if let Some(port) = after.strip_prefix(':') {
+            (addr, Some(port))
+        } else {
+            return false;
+        }
+    } else if let Some((addr, port)) = host.split_once(':') {
+        (addr, Some(port))
+    } else {
+        (host, None)
+    };
+    if let Some(port) = port {
+        let valid_port = !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|p| p > 0);
+        if !valid_port {
+            return false;
+        }
+    }
+    if host.starts_with('[') {
+        name == "::1"
+    } else {
+        name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
+    }
+}
+
 /// Starts listening and returns the port.
 pub fn start(tx: Sender<Msg>) -> io::Result<u16> {
     let port = match std::env::var("APPD_HOOK_PORT") {
@@ -109,7 +144,9 @@ fn serve(stream: &TcpStream, tx: &Sender<Msg>) -> Result<(), Answer> {
         );
         let _ = write!(
             &*stream,
-            "HTTP/1.1 {status} -\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+            "HTTP/1.1 {status} -\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\n\
+             content-security-policy: default-src 'none'\r\nreferrer-policy: no-referrer\r\n\
+             cache-control: no-store\r\nx-content-type-options: nosniff\r\nconnection: close\r\n\r\n{page}",
             page.len()
         );
         Ok(())
@@ -171,9 +208,14 @@ fn request(stream: &TcpStream) -> Result<Request, Answer> {
         .read_line(&mut line)
         .map_err(|_| bad("bad request"))?;
     let mut parts = line.split_whitespace();
-    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let (method, target, version) = (
+        parts.next().unwrap_or(""),
+        parts.next().unwrap_or(""),
+        parts.next().unwrap_or(""),
+    );
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut length = 0usize;
+    let mut host = None;
     let mut headers = Vec::new();
     loop {
         let mut header = String::new();
@@ -198,9 +240,21 @@ fn request(stream: &TcpStream) -> Result<Request, Answer> {
             // A web page that learnt an address here must not be able to use it: browsers say
             // where a request comes from, other callers have no reason to.
             "origin" => return Err((403, "not from a web page".into())),
+            "host" => {
+                if host.is_some() {
+                    return Err(bad("duplicate host header"));
+                }
+                host = Some(value.to_owned());
+            }
             _ => {}
         }
         headers.push((name, value.to_owned()));
+    }
+    match host.as_deref() {
+        Some(h) if is_loopback_host(h) => {}
+        Some(_) => return Err((403, "loopback host required".into())),
+        None if version == "HTTP/1.0" => {}
+        None => return Err(bad("missing host header")),
     }
     let most = match path.starts_with("/mcp/") {
         true => MAX_MCP_BODY,
@@ -243,4 +297,103 @@ pub fn respond(mut stream: &TcpStream, status: u16, line: &str) -> io::Result<()
         "HTTP/1.1 {status} {line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip(raw_request: &str) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            if let Err((status, line)) = serve(&stream, &tx) {
+                let _ = respond(&stream, status, &line);
+            }
+            finish(&stream);
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.write_all(raw_request.as_bytes()).unwrap();
+        let _ = client.shutdown(Shutdown::Write);
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        server.join().unwrap();
+        response
+    }
+
+    #[test]
+    fn loopback_host_helper_validates_loopback_and_ports() {
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.0.0.1:1234"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("LOCALHOST:47821"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("[::1]:65535"));
+
+        assert!(!is_loopback_host(""));
+        assert!(!is_loopback_host("evil.com"));
+        assert!(!is_loopback_host("evil.com:1234"));
+        assert!(!is_loopback_host("localhost.evil.com"));
+        assert!(!is_loopback_host("127.0.0.1:0"));
+        assert!(!is_loopback_host("127.0.0.1:65536"));
+        assert!(!is_loopback_host("127.0.0.1:+80"));
+        assert!(!is_loopback_host("127.0.0.1:"));
+        assert!(!is_loopback_host("::1"));
+        assert!(!is_loopback_host("[127.0.0.1]"));
+        assert!(!is_loopback_host("[::1]:0"));
+        assert!(!is_loopback_host("[::1]extra"));
+    }
+
+    #[test]
+    fn enforces_loopback_host_header_on_requests() {
+        let evil = round_trip("GET /unknown HTTP/1.1\r\nHost: evil.com\r\n\r\n");
+        assert!(evil.starts_with("HTTP/1.1 403 "), "{evil}");
+
+        let ok_v4 = round_trip("GET /unknown HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n");
+        assert!(ok_v4.starts_with("HTTP/1.1 404 "), "{ok_v4}");
+
+        let ok_name = round_trip("GET /unknown HTTP/1.1\r\nHost: LOCALHOST:1234\r\n\r\n");
+        assert!(ok_name.starts_with("HTTP/1.1 404 "), "{ok_name}");
+
+        let ok_v6 = round_trip("GET /unknown HTTP/1.1\r\nHost: [::1]:1234\r\n\r\n");
+        assert!(ok_v6.starts_with("HTTP/1.1 404 "), "{ok_v6}");
+
+        let missing_http11 = round_trip("GET /unknown HTTP/1.1\r\n\r\n");
+        assert!(
+            missing_http11.starts_with("HTTP/1.1 400 "),
+            "{missing_http11}"
+        );
+
+        let missing_http10 = round_trip("GET /unknown HTTP/1.0\r\n\r\n");
+        assert!(
+            missing_http10.starts_with("HTTP/1.1 404 "),
+            "{missing_http10}"
+        );
+
+        let dup_host = round_trip(
+            "GET /unknown HTTP/1.1\r\nHost: 127.0.0.1:1234\r\nHost: 127.0.0.1:1234\r\n\r\n",
+        );
+        assert!(dup_host.starts_with("HTTP/1.1 400 "), "{dup_host}");
+    }
+
+    #[test]
+    fn oauth_callback_emits_hardening_headers() {
+        let resp =
+            round_trip("GET /oauth/callback?state=none HTTP/1.1\r\nHost: 127.0.0.1:47821\r\n\r\n");
+        assert!(resp.starts_with("HTTP/1.1 400 "), "{resp}");
+        let lower = resp.to_ascii_lowercase();
+        assert!(
+            lower.contains("content-security-policy: default-src 'none'\r\n"),
+            "{resp}"
+        );
+        assert!(lower.contains("referrer-policy: no-referrer\r\n"), "{resp}");
+        assert!(lower.contains("cache-control: no-store\r\n"), "{resp}");
+        assert!(
+            lower.contains("x-content-type-options: nosniff\r\n"),
+            "{resp}"
+        );
+    }
 }
