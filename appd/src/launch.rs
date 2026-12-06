@@ -6,9 +6,10 @@
 //! A custom `$APPD_HOME` gets its own label (suffixed with a hash of the path)
 //! and keeps its plist in `<home>/run/`, so test homes never touch the real agent.
 
+use std::ffi::{CStr, OsStr};
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -49,15 +50,74 @@ fn label_for(custom_home: Option<&Path>) -> String {
     }
 }
 
-pub fn plist_path() -> PathBuf {
-    let file = format!("{}.plist", label());
-    if custom_home().is_some() {
-        return paths::run_dir().join(file);
-    }
-    let user = std::env::var_os("HOME")
+/// The user's real home folder: `$HOME` when set and absolute, else the passwd entry for this
+/// UID (`getpwuid_r`). Never falls back to `/tmp` or a relative path.
+fn user_home() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    user.join("Library/LaunchAgents").join(file)
+        .filter(|p| p.is_absolute())
+    {
+        return Some(home);
+    }
+    passwd_home()
+}
+
+fn passwd_home() -> Option<PathBuf> {
+    // SAFETY: `getuid` cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let mut buf_len = 1024usize;
+    loop {
+        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut buf = vec![0u8; buf_len];
+        let mut result = std::ptr::null_mut();
+        // SAFETY: `pwd`, `buf`, and `result` are valid for the duration of the call.
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                pwd.as_mut_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE && buf_len < 65_536 {
+            buf_len *= 2;
+            continue;
+        }
+        if rc != 0 || result.is_null() {
+            return None;
+        }
+        // SAFETY: `getpwuid_r` succeeded with non-null `result`, initializing `pwd` and `pw_dir`.
+        let dir = unsafe { (*result).pw_dir };
+        if dir.is_null() {
+            return None;
+        }
+        // SAFETY: `pw_dir` is a valid NUL-terminated string inside `buf`.
+        let bytes = unsafe { CStr::from_ptr(dir) }.to_bytes();
+        let path = PathBuf::from(OsStr::from_bytes(bytes));
+        return path.is_absolute().then_some(path);
+    }
+}
+
+fn plist_path_for(custom: Option<&Path>, home: Option<&Path>) -> io::Result<PathBuf> {
+    let file = format!("{}.plist", label_for(custom));
+    if custom.is_some() {
+        return Ok(paths::run_dir().join(file));
+    }
+    let user = home
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| io::Error::other("cannot determine user home directory"))?;
+    Ok(user.join("Library/LaunchAgents").join(file))
+}
+
+fn plist_path_checked() -> io::Result<PathBuf> {
+    let custom = custom_home();
+    let home = user_home();
+    plist_path_for(custom.as_deref(), home.as_deref())
+}
+
+pub fn plist_path() -> PathBuf {
+    plist_path_checked().unwrap_or_default()
 }
 
 /// The job description for running `appd` at `appd` with data in `home`.
@@ -142,7 +202,7 @@ pub fn ensure(appd: &Path) -> io::Result<()> {
         })
         .collect();
     let wanted = render(&label(), appd, &paths::home(), &pass);
-    let path = plist_path();
+    let path = plist_path_checked()?;
     let target = service_target();
     let loaded = launchctl(&["print", &target]).is_ok();
     if loaded && fs::read_to_string(&path).is_ok_and(|current| current == wanted) {
@@ -152,14 +212,16 @@ pub fn ensure(appd: &Path) -> io::Result<()> {
         launchctl(&["bootout", &target])?;
     }
     sys::create_private_dir(&paths::logs())?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("plist.tmp");
-    fs::write(&tmp, &wanted)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("plist path has no parent directory"))?;
+    let file_name = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| io::Error::other("plist path has no file name"))?;
+    fs::create_dir_all(dir)?;
     // launchd refuses a plist that others can write.
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))?;
-    fs::rename(&tmp, &path)?;
+    sys::Dir::open(dir)?.put(file_name, wanted.as_bytes(), Some(0o644))?;
     let domain = domain();
     let path = path.to_string_lossy();
     // `bootout` returns before launchd has fully let go of the label, so only then
@@ -185,7 +247,7 @@ pub fn remove() -> io::Result<bool> {
     if loaded {
         launchctl(&["bootout", &target])?;
     }
-    let had_file = match fs::remove_file(plist_path()) {
+    let had_file = match fs::remove_file(plist_path_checked()?) {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(e),
@@ -206,7 +268,13 @@ fn service_target() -> String {
 /// starts has no grant for these folders, so it cannot even load an
 /// executable stored in one.
 fn protected_folder(path: &Path) -> Option<&'static str> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let home = user_home()?;
+    protected_folder_in(path, &home)
+}
+
+fn protected_folder_in(path: &Path, home: &Path) -> Option<&'static str> {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
     [
         "Desktop",
         "Documents",
@@ -218,10 +286,16 @@ fn protected_folder(path: &Path) -> Option<&'static str> {
 }
 
 fn launchctl(args: &[&str]) -> io::Result<()> {
-    let out = Command::new("/bin/launchctl")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()?;
+    let child = {
+        let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        Command::new("/bin/launchctl")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?
+    };
+    let out = child.wait_with_output()?;
     if out.status.success() {
         return Ok(());
     }
@@ -246,6 +320,8 @@ fn xml(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(ch),
+            c if c < '\u{20}' || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
             _ => out.push(ch),
         }
     }
@@ -298,5 +374,50 @@ mod tests {
         );
         assert!(plist.contains("<string>/Apps/R&amp;D &lt;x&gt;/appd</string>"));
         assert!(plist.contains("<key>APPD_ENGINE</key><string>/e&amp;e</string>"));
+    }
+
+    #[test]
+    fn xml_strips_illegal_control_chars_and_keeps_whitespace() {
+        let input = "a\0b\x01c\x07d\x08e\tf\ng\x0bh\x0ci\rj\x1bk\x1fl\u{FFFE}m\u{FFFF}n<&>\"'";
+        assert_eq!(xml(input), "abcde\tf\nghi\rjklmn&lt;&amp;&gt;&quot;&apos;");
+    }
+
+    #[test]
+    fn protected_folder_matches_through_symlinked_home() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("bate-launch-test-{}", sys::random_hex(8)));
+        let real_home = root.join("real-home");
+        let link_home = root.join("link-home");
+        let desktop = real_home.join("Desktop");
+        let apps = real_home.join("Applications");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&apps).unwrap();
+        let appd_desktop = desktop.join("appd");
+        let appd_apps = apps.join("appd");
+        fs::write(&appd_desktop, b"").unwrap();
+        fs::write(&appd_apps, b"").unwrap();
+        symlink(&real_home, &link_home).unwrap();
+
+        let canonical_desktop = fs::canonicalize(&appd_desktop).unwrap();
+        let canonical_apps = fs::canonicalize(&appd_apps).unwrap();
+        assert_eq!(
+            protected_folder_in(&canonical_desktop, &link_home),
+            Some("Desktop")
+        );
+        assert_eq!(protected_folder_in(&canonical_apps, &link_home), None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plist_path_rejects_missing_or_relative_home() {
+        assert!(plist_path_for(None, None).is_err());
+        assert!(plist_path_for(None, Some(Path::new(""))).is_err());
+        assert!(plist_path_for(None, Some(Path::new("relative/home"))).is_err());
+        assert_eq!(
+            plist_path_for(None, Some(Path::new("/Users/ada"))).unwrap(),
+            PathBuf::from("/Users/ada/Library/LaunchAgents/com.oursnever.bate.appd.plist")
+        );
     }
 }

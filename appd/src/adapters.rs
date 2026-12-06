@@ -13,16 +13,24 @@ use crate::{login_path, paths, project_server, skills, sys, workplaces};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Marks a finished install: what is in the folder, written last.
 const MARK: &str = "adapter.json";
 /// Install scripts: what a package manager would run and this never does.
 const SCRIPTS: [&str; 3] = ["preinstall", "install", "postinstall"];
+/// How long `node --version` may take before its process group is killed.
+const NODE_WAIT: Duration = Duration::from_secs(5);
+/// The most output read from `node --version`.
+const MAX_NODE_OUTPUT: u64 = 4096;
 
 fn failed(e: impl std::fmt::Display) -> Refusal {
     ("adapter_failed", e.to_string())
@@ -77,21 +85,73 @@ fn runtime(least: u32) -> Result<(PathBuf, String), String> {
     let node = project_server::on_path_in(path, "node").ok_or(
         "Node.js is not installed: there is no `node` on the PATH Bate starts agents with",
     )?;
-    let child = {
+    let said = node_version(&node, path, least, NODE_WAIT)?;
+    Ok((node, said))
+}
+
+fn node_version(node: &Path, path: &OsStr, least: u32, wait: Duration) -> Result<String, String> {
+    let mut command = Command::new(node);
+    command
+        .arg("--version")
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut child = {
         let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
-        Command::new(&node)
-            .arg("--version")
-            .env("PATH", path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+        command
             .spawn()
             .map_err(|e| format!("cannot run {}: {e}", node.display()))?
     };
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("cannot run {}: {e}", node.display()))?;
-    let said = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.take(MAX_NODE_OUTPUT).read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
+    let deadline = Instant::now() + wait;
+    let out = rx.recv_timeout(wait);
+    let status = if out.is_ok() {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break None;
+                    }
+                    thread::sleep(remaining.min(Duration::from_millis(10)));
+                }
+                Err(_) => break None,
+            }
+        }
+    } else {
+        None
+    };
+    let (out, status) = match (out, status) {
+        (Ok(out), Some(status)) => (out, status),
+        _ => {
+            if let Ok(pgid) = libc::pid_t::try_from(child.id())
+                && pgid > 0
+            {
+                // SAFETY: `child` has not been reaped yet, so `pgid` is still its own PGID from
+                // `process_group(0)`.
+                unsafe { libc::killpg(pgid, libc::SIGKILL) };
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{} did not answer in time", node.display()));
+        }
+    };
+    if !status.success() {
+        return Err(format!(
+            "{} failed while checking its version ({status})",
+            node.display()
+        ));
+    }
+    let said = String::from_utf8_lossy(&out).trim().to_owned();
     let major = said
         .strip_prefix('v')
         .and_then(|v| v.split('.').next()?.parse::<u32>().ok());
@@ -104,7 +164,7 @@ fn runtime(least: u32) -> Result<(PathBuf, String), String> {
             "Node.js {least} or newer is needed, and {} is {said}",
             node.display()
         )),
-        Some(_) => Ok((node, said)),
+        Some(_) => Ok(said),
     }
 }
 
@@ -210,13 +270,20 @@ impl Built {
     }
 }
 
+/// Orders packages shallowest-first so a parent folder (e.g. `node_modules/a`) is always
+/// unpacked before a nested one (`node_modules/a/node_modules/b`).
+fn sort_by_depth(packages: &mut [&Package]) {
+    packages.sort_by_key(|p| Path::new(&p.path).components().count());
+}
+
 /// Downloads every package of `entry` for this Mac, checks each against its pin and builds the
 /// adapter in a folder of the staging area. Refused, with nothing left, when `node` is missing or
 /// too old, a download is not what the list pins, a package has an install script or needs a
 /// package the list does not pin. Slow: on a thread of its own.
 pub fn build(entry: &AdapterEntry) -> Result<Built, Refusal> {
     runtime(entry.node).map_err(|why| ("no_runtime", why))?;
-    let packages = wanted(entry);
+    let mut packages = wanted(entry);
+    sort_by_depth(&mut packages);
     let names: HashSet<&str> = packages.iter().map(|p| folder_name(&p.path)).collect();
     let tree = skills::staging().map_err(failed)?;
     let made = (|| {
@@ -257,6 +324,14 @@ fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+fn write_wrapper(bin_dir: &Path, name: &str, target: &Path) -> io::Result<()> {
+    let script = format!(
+        "#!/bin/sh\nexec node -- {} \"$@\"\n",
+        quoted(&target.to_string_lossy())
+    );
+    sys::Dir::open(bin_dir)?.put(name, script.as_bytes(), Some(0o700))
+}
+
 /// Puts the finished copy in place of the one installed (if any), and writes the script that
 /// starts it. Quick: no download, only moves.
 pub fn put(built: Built) -> io::Result<()> {
@@ -279,19 +354,7 @@ pub fn put(built: Built) -> io::Result<()> {
         return Err(e);
     }
     skills::discard(old);
-    let script = format!(
-        "#!/bin/sh\nexec node {} \"$@\"\n",
-        quoted(&dest.join(&built.bin).to_string_lossy())
-    );
-    let temp = bin_dir.join(format!(".{}.new", built.name));
-    let _ = fs::remove_file(&temp);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o755)
-        .open(&temp)?;
-    file.write_all(script.as_bytes())?;
-    fs::rename(&temp, bin_dir.join(&built.name))
+    write_wrapper(&bin_dir, &built.name, &dest.join(&built.bin))
 }
 
 /// Deletes Bate's copy of `name`; false when there was none. The person's own copy on their
@@ -327,5 +390,111 @@ mod tests {
     fn a_package_is_asked_for_by_its_folders_name() {
         assert_eq!(folder_name("node_modules/@a/b"), "@a/b");
         assert_eq!(folder_name("node_modules/x/node_modules/y"), "y");
+    }
+
+    #[test]
+    fn nested_packages_are_sorted_parent_first() {
+        let pkg = |path: &str| Package {
+            path: path.to_owned(),
+            name: folder_name(path).to_owned(),
+            version: "1.0.0".to_owned(),
+            url: "https://example.com/p.tgz".to_owned(),
+            size: 1,
+            sha256: "0".repeat(64),
+            cpu: None,
+        };
+        let list = [
+            pkg("node_modules/a/node_modules/b/node_modules/c"),
+            pkg("node_modules/a/node_modules/b"),
+            pkg("node_modules/@scope/x/node_modules/y"),
+            pkg("node_modules/a"),
+            pkg("node_modules/@scope/x"),
+        ];
+        let mut refs: Vec<&Package> = list.iter().collect();
+        sort_by_depth(&mut refs);
+        let paths: Vec<&str> = refs.iter().map(|p| p.path.as_str()).collect();
+        let pos = |p: &str| paths.iter().position(|&x| x == p).unwrap();
+        assert!(pos("node_modules/a") < pos("node_modules/a/node_modules/b"));
+        assert!(
+            pos("node_modules/a/node_modules/b")
+                < pos("node_modules/a/node_modules/b/node_modules/c")
+        );
+        assert!(pos("node_modules/@scope/x") < pos("node_modules/@scope/x/node_modules/y"));
+    }
+
+    #[test]
+    fn node_version_rejects_nonzero_exit_and_times_out_hanging_node() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("bate-adapter-node-{}", sys::random_hex(8)));
+        fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, body: &str| {
+            let p = dir.join(name);
+            fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+
+        let failing = make("node-fail", "echo v22.1.0\nexit 1");
+        let err = node_version(
+            &failing,
+            OsStr::new("/usr/bin:/bin"),
+            22,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(err.contains("failed"), "{err}");
+
+        let hanging = make("node-hang", "/bin/sleep 60");
+        let started = Instant::now();
+        let err = node_version(
+            &hanging,
+            OsStr::new("/usr/bin:/bin"),
+            22,
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(err.contains("in time"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        let good = make("node-good", "echo v22.4.0");
+        assert_eq!(
+            node_version(
+                &good,
+                OsStr::new("/usr/bin:/bin"),
+                22,
+                Duration::from_secs(5)
+            ),
+            Ok("v22.4.0".to_owned())
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_wrapper_writes_0700_script_with_double_dash_atomically() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = std::env::temp_dir().join(format!("bate-adapter-wrapper-{}", sys::random_hex(8)));
+        let bin_dir = dir.join(".bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let decoy = dir.join("decoy");
+        fs::write(&decoy, "keep").unwrap();
+        let wrapper = bin_dir.join("codex-acp");
+        symlink(&decoy, &wrapper).unwrap();
+
+        let target = Path::new("/tmp/agents/codex-acp/node_modules/pkg/index.js");
+        write_wrapper(&bin_dir, "codex-acp", target).unwrap();
+
+        let meta = fs::symlink_metadata(&wrapper).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::read_to_string(&wrapper).unwrap(),
+            "#!/bin/sh\nexec node -- '/tmp/agents/codex-acp/node_modules/pkg/index.js' \"$@\"\n"
+        );
+        assert_eq!(fs::read_to_string(&decoy).unwrap(), "keep");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
