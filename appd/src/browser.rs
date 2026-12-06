@@ -7,9 +7,10 @@
 use crate::core::Msg;
 use crate::sys::now_ms;
 use serde_json::{Map, Value, json};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::{FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -523,6 +524,116 @@ fn redact_step_value(value: &str, secrets: &[Secret]) -> String {
     out
 }
 
+/// Tracks the attached page's `WORLD` isolated execution context across CDP events so
+/// `window.__bate` and `window.__bateSecret` stay in one persistent isolated world per
+/// document, unreachable by untrusted page scripts.
+#[derive(Default)]
+struct WorldState {
+    session: Option<String>,
+    main_frame: Option<String>,
+    context_id: Option<i64>,
+}
+
+impl WorldState {
+    fn reset(&mut self, session: Option<String>) {
+        self.session = session;
+        self.main_frame = None;
+        self.context_id = None;
+    }
+
+    fn matches_session(&self, message: &Value) -> bool {
+        let Some(expected) = self.session.as_deref() else {
+            return false;
+        };
+        message
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s == expected)
+    }
+
+    fn on_event(&mut self, message: &Value) {
+        if !self.matches_session(message) {
+            return;
+        }
+        match message["method"].as_str() {
+            Some("Runtime.executionContextsCleared") => {
+                self.context_id = None;
+            }
+            Some("Runtime.executionContextDestroyed") => {
+                if let Some(id) = message["params"]["executionContextId"].as_i64()
+                    && self.context_id == Some(id)
+                {
+                    self.context_id = None;
+                }
+            }
+            Some("Runtime.executionContextCreated") => {
+                let ctx = &message["params"]["context"];
+                let is_world = ctx["name"].as_str() == Some(WORLD);
+                let is_isolated = ctx["auxData"]["isDefault"].as_bool() == Some(false);
+                let same_frame = self
+                    .main_frame
+                    .as_deref()
+                    .is_some_and(|frame| ctx["auxData"]["frameId"].as_str() == Some(frame));
+                if is_world
+                    && is_isolated
+                    && same_frame
+                    && let Some(id) = ctx["id"].as_i64()
+                {
+                    self.context_id = Some(id);
+                }
+            }
+            Some("Page.frameNavigated") => {
+                let frame = &message["params"]["frame"];
+                if frame.get("parentId").is_none_or(Value::is_null)
+                    && let Some(id) = frame["id"].as_str()
+                    && self.main_frame.as_deref() != Some(id)
+                {
+                    self.main_frame = Some(id.to_owned());
+                    self.context_id = None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Command-line arguments for launching Chrome with `profile` and optional egress `proxy` port.
+fn chrome_args(profile: &Path, proxy: Option<u16>) -> Vec<OsString> {
+    let mut user_data_dir = OsString::from("--user-data-dir=");
+    user_data_dir.push(profile.as_os_str());
+    let mut args = vec![
+        user_data_dir,
+        OsString::from("--remote-debugging-pipe"),
+        OsString::from("--no-first-run"),
+        OsString::from("--no-default-browser-check"),
+    ];
+    // A bot with a network limit: every request of the browser goes to the proxy that holds
+    // it to the bot's hosts (`<-loopback>`: this Mac's own addresses too, which Chrome
+    // would otherwise reach direct), system DNS is disabled so AsyncDNS/prefetch cannot leak
+    // hostnames outside the proxy, and no peer-to-peer way round it.
+    if let Some(port) = proxy {
+        args.extend([
+            OsString::from(format!("--proxy-server=http://127.0.0.1:{port}")),
+            OsString::from("--proxy-bypass-list=<-loopback>"),
+            OsString::from("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"),
+            OsString::from("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"),
+        ]);
+    }
+    args.push(OsString::from("about:blank"));
+    args
+}
+
+/// Ends `child` and every descendant in its process group (when spawned with `.process_group(0)`).
+fn kill_process_group(child: &mut Child) {
+    // Only while it is not reaped: then its process group is still its own.
+    if matches!(child.try_wait(), Ok(None)) {
+        // SAFETY: a signal to the group of a child that is still ours.
+        unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// A running Chrome, and the page it is driven on.
 struct Chrome {
     child: Child,
@@ -533,8 +644,16 @@ struct Chrome {
     next: u64,
     /// The page's DevTools session, once attached.
     page: Option<String>,
+    /// Cached `WORLD` isolated execution context for `page`, updated by the reader thread.
+    world: Arc<Mutex<WorldState>>,
     /// Set while the service itself presses a key: Chrome makes that a person's input.
     acting: Arc<AtomicBool>,
+}
+
+impl Drop for Chrome {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 struct Browser {
@@ -572,8 +691,7 @@ impl Browser {
             }
         }
         if let Some(mut chrome) = self.chrome.take() {
-            let _ = chrome.child.kill();
-            let _ = chrome.child.wait();
+            chrome.stop();
         }
     }
 
@@ -587,8 +705,7 @@ impl Browser {
             .as_ref()
             .is_some_and(|c| c.gone.load(Ordering::SeqCst));
         if gone && let Some(mut chrome) = self.chrome.take() {
-            let _ = chrome.child.kill();
-            let _ = chrome.child.wait();
+            chrome.stop();
         }
         if self.chrome.is_none() {
             self.chrome = Some(self.launch()?);
@@ -597,7 +714,7 @@ impl Browser {
         let page = match chrome.page() {
             Ok(page) => page,
             Err(_) => {
-                chrome.page = None;
+                chrome.reset_page();
                 chrome.page()?
             }
         };
@@ -634,8 +751,7 @@ impl Browser {
             .as_ref()
             .is_some_and(|c| c.gone.load(Ordering::SeqCst));
         if gone && let Some(mut chrome) = self.chrome.take() {
-            let _ = chrome.child.kill();
-            let _ = chrome.child.wait();
+            chrome.stop();
         }
         if self.chrome.is_none() {
             self.chrome = Some(self.launch()?);
@@ -645,7 +761,7 @@ impl Browser {
         let page = match chrome.page() {
             Ok(page) => page,
             Err(_) => {
-                chrome.page = None;
+                chrome.reset_page();
                 chrome.page()?
             }
         };
@@ -656,7 +772,7 @@ impl Browser {
         let program = program().ok_or(
             "No Chrome or Chromium is installed in /Applications, so there is no browser. Bate does not install one.",
         )?;
-        std::fs::create_dir_all(&self.profile)
+        crate::sys::create_private_dir(&self.profile)
             .map_err(|e| format!("cannot make the browser's folder: {e}"))?;
         // Until Chrome has its ends and they are closed here, no other program may start:
         // it would keep them, and with them the whole browser.
@@ -665,28 +781,14 @@ impl Browser {
         let (from_chrome, chrome_out) = pipe().map_err(|e| e.to_string())?;
         let mut command = Command::new(&program);
         command
-            .arg(format!("--user-data-dir={}", self.profile.display()))
-            .args([
-                "--remote-debugging-pipe",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "about:blank",
-            ])
+            .args(chrome_args(&self.profile, self.proxy))
+            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // A bot with a network limit: every request of the browser goes to the proxy that holds
-        // it to the bot's hosts (`<-loopback>`: this Mac's own addresses too, which Chrome
-        // would otherwise reach direct), and no peer-to-peer way round it.
-        if let Some(port) = self.proxy {
-            command.args([
-                format!("--proxy-server=http://127.0.0.1:{port}"),
-                "--proxy-bypass-list=<-loopback>".to_owned(),
-                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_owned(),
-            ]);
-        }
-        let (fd_in, fd_out) = (chrome_in, chrome_out);
-        // SAFETY: only async-signal-safe calls between fork and exec.
+        let (fd_in, fd_out) = (chrome_in.as_raw_fd(), chrome_out.as_raw_fd());
+        // SAFETY: only async-signal-safe calls between fork and exec; `chrome_in` and
+        // `chrome_out` remain open in the parent until `command.spawn()` returns.
         unsafe {
             command.pre_exec(move || {
                 // Chrome reads its commands on 3 and writes on 4. Copied high first, so
@@ -704,27 +806,78 @@ impl Browser {
             });
         }
         let spawned = command.spawn();
-        // SAFETY: the child's ends, which this process no longer needs.
-        unsafe {
-            libc::close(fd_in);
-            libc::close(fd_out);
-        }
+        // Close the child's ends before releasing `SPAWN` so no other spawn can observe them.
+        drop(chrome_in);
+        drop(chrome_out);
         drop(spawning);
         let child = spawned.map_err(|e| format!("cannot start {}: {e}", program.display()))?;
-        // SAFETY: fresh descriptors from `pipe`, owned from here on.
-        let (to, from) = unsafe { (File::from_raw_fd(to_chrome), File::from_raw_fd(from_chrome)) };
-        let (replies_tx, replies) = mpsc::channel();
-        let gone = Arc::new(AtomicBool::new(false));
-        let acting = Arc::new(AtomicBool::new(false));
-        let (taken, recording, steps, tx, bot, ended, quiet) = (
+        let (to, from) = (File::from(to_chrome), File::from(from_chrome));
+        let mut chrome = Chrome::from_pipes(
+            child,
+            to,
+            from,
             self.taken.clone(),
             self.recording.clone(),
             self.steps.clone(),
             self.tx.clone(),
             self.bot.clone(),
-            gone.clone(),
-            acting.clone(),
         );
+        // No downloads: Chrome is not kept to the bot's folder, and would write wherever the
+        // folder's links point.
+        let kept = chrome.call(
+            None,
+            "Browser.setDownloadBehavior",
+            json!({"behavior": "deny"}),
+        );
+        if let Err(e) = kept {
+            chrome.stop();
+            return Err(format!("the browser did not start: {e}"));
+        }
+        Ok(chrome)
+    }
+}
+
+/// A pipe whose ends are closed in any program this one starts.
+fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    // SAFETY: `fds` has room for the two descriptors.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fresh descriptors just made by `pipe`; wrapped immediately so any early exit
+    // closes them automatically.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    for fd in [read.as_raw_fd(), write.as_raw_fd()] {
+        // SAFETY: descriptor owned above.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    // Read end, write end.
+    Ok((read, write))
+}
+
+fn gone(n: u32) -> String {
+    format!("There is no element {n} on the page now: look again.")
+}
+
+impl Chrome {
+    #[allow(clippy::too_many_arguments)]
+    fn from_pipes(
+        child: Child,
+        to: File,
+        from: File,
+        taken: Arc<AtomicBool>,
+        recording: Arc<AtomicBool>,
+        steps: Arc<Mutex<Vec<RecordedStep>>>,
+        tx: Sender<Msg>,
+        bot: String,
+    ) -> Chrome {
+        let (replies_tx, replies) = mpsc::channel();
+        let gone = Arc::new(AtomicBool::new(false));
+        let acting = Arc::new(AtomicBool::new(false));
+        let world = Arc::new(Mutex::new(WorldState::default()));
+        let (ended, quiet, world_events) = (gone.clone(), acting.clone(), world.clone());
         thread::spawn(move || {
             let mut reader = BufReader::new(from);
             let mut message = Vec::new();
@@ -773,56 +926,44 @@ impl Browser {
                     } else if !quiet.load(Ordering::SeqCst) && !taken.swap(true, Ordering::SeqCst) {
                         let _ = tx.send(Msg::BrowserTaken { bot: bot.clone() });
                     }
-                } else if message.get("id").is_some() && replies_tx.send(message).is_err() {
-                    return;
+                } else if message.get("id").is_some() {
+                    if replies_tx.send(message).is_err() {
+                        return;
+                    }
+                } else {
+                    world_events
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .on_event(&message);
                 }
             }
         });
-        let mut chrome = Chrome {
+        Chrome {
             child,
             to,
             replies,
             gone,
             next: 0,
             page: None,
+            world,
             acting,
-        };
-        // No downloads: Chrome is not kept to the bot's folder, and would write wherever the
-        // folder's links point.
-        let kept = chrome.call(
-            None,
-            "Browser.setDownloadBehavior",
-            json!({"behavior": "deny"}),
-        );
-        if let Err(e) = kept {
-            let _ = chrome.child.kill();
-            let _ = chrome.child.wait();
-            return Err(format!("the browser did not start: {e}"));
         }
-        Ok(chrome)
     }
-}
 
-/// A pipe whose ends are closed in any program this one starts.
-fn pipe() -> io::Result<(RawFd, RawFd)> {
-    let mut fds = [0; 2];
-    // SAFETY: `fds` has room for the two descriptors.
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
+    /// Ends Chrome and every helper/renderer child in its process group.
+    fn stop(&mut self) {
+        kill_process_group(&mut self.child);
     }
-    for fd in fds {
-        // SAFETY: descriptors just made.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+
+    /// Clears the attached page session and its cached isolated world so `page()` reattaches.
+    fn reset_page(&mut self) {
+        self.page = None;
+        self.world
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset(None);
     }
-    // Read end, write end.
-    Ok((fds[0], fds[1]))
-}
 
-fn gone(n: u32) -> String {
-    format!("There is no element {n} on the page now: look again.")
-}
-
-impl Chrome {
     /// One DevTools call; `session`: on that page, else on the browser.
     fn call(
         &mut self,
@@ -867,7 +1008,7 @@ impl Chrome {
         if let Some(page) = &self.page {
             // Still there?
             let page = page.clone();
-            self.call(Some(&page), "Runtime.evaluate", json!({"expression": "1"}))?;
+            self.eval(&page, "1")?;
             return Ok(page);
         }
         let targets = self.call(None, "Target.getTargets", json!({}))?;
@@ -895,6 +1036,10 @@ impl Chrome {
             .as_str()
             .ok_or("the page could not be used")?
             .to_owned();
+        self.world
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset(Some(page.clone()));
         let session = Some(page.as_str());
         self.call(session, "Page.enable", json!({}))?;
         // Without it, the page's calls of the binding are not reported.
@@ -910,14 +1055,7 @@ impl Chrome {
             json!({"source": WATCH, "worldName": WORLD}),
         )?;
         // The page already open gets it too.
-        let tree = self.call(session, "Page.getFrameTree", json!({}))?;
-        let frame = tree["frameTree"]["frame"]["id"].clone();
-        let world = self.call(
-            session,
-            "Page.createIsolatedWorld",
-            json!({"frameId": frame, "worldName": WORLD}),
-        )?;
-        let context = world["executionContextId"].clone();
+        let context = self.world_context(&page)?;
         self.call(
             session,
             "Runtime.evaluate",
@@ -927,13 +1065,92 @@ impl Chrome {
         Ok(page)
     }
 
-    /// Runs `script` in the page; gives what it returns.
+    /// Resolves the main frame's `WORLD` isolated-world `contextId`, creating it lazily once per
+    /// document if no `Runtime.executionContextCreated` event has populated it yet.
+    fn world_context(&mut self, page: &str) -> Result<i64, String> {
+        {
+            let world = self.world.lock().unwrap_or_else(|e| e.into_inner());
+            if world.session.as_deref() == Some(page)
+                && let Some(id) = world.context_id
+            {
+                return Ok(id);
+            }
+        }
+        let tree = self.call(Some(page), "Page.getFrameTree", json!({}))?;
+        let frame = tree["frameTree"]["frame"]["id"]
+            .as_str()
+            .ok_or("the page has no main frame")?
+            .to_owned();
+        {
+            let mut world = self.world.lock().unwrap_or_else(|e| e.into_inner());
+            if world.session.as_deref() == Some(page) {
+                if world.main_frame.as_deref() != Some(frame.as_str()) {
+                    world.main_frame = Some(frame.clone());
+                    world.context_id = None;
+                } else if let Some(id) = world.context_id {
+                    return Ok(id);
+                }
+            }
+        }
+        let created = self.call(
+            Some(page),
+            "Page.createIsolatedWorld",
+            json!({"frameId": frame, "worldName": WORLD, "grantUniveralAccess": false}),
+        )?;
+        let context_id = created["executionContextId"]
+            .as_i64()
+            .ok_or("the page did not return an isolated world")?;
+        let mut world = self.world.lock().unwrap_or_else(|e| e.into_inner());
+        if world.session.as_deref() == Some(page) {
+            world.main_frame = Some(frame);
+            world.context_id = Some(context_id);
+        }
+        Ok(context_id)
+    }
+
+    fn invalidate_world(&self, page: &str, context_id: i64) {
+        let mut world = self.world.lock().unwrap_or_else(|e| e.into_inner());
+        if world.session.as_deref() == Some(page) && world.context_id == Some(context_id) {
+            world.context_id = None;
+        }
+    }
+
+    /// Runs `script` in the page's isolated world (`WORLD`); gives what it returns.
     fn eval(&mut self, page: &str, script: &str) -> Result<Value, String> {
-        let result = self.call(
+        let mut context_id = self.world_context(page)?;
+        let result = match self.call(
             Some(page),
             "Runtime.evaluate",
-            json!({"expression": script, "returnByValue": true, "awaitPromise": true}),
-        )?;
+            json!({
+                "expression": script,
+                "contextId": context_id,
+                "returnByValue": true,
+                "awaitPromise": true,
+            }),
+        ) {
+            Ok(result) => result,
+            Err(err) if err.contains("Cannot find context") => {
+                // Navigation raced with the cached context before evaluation began: re-resolve once.
+                self.invalidate_world(page, context_id);
+                context_id = self.world_context(page)?;
+                self.call(
+                    Some(page),
+                    "Runtime.evaluate",
+                    json!({
+                        "expression": script,
+                        "contextId": context_id,
+                        "returnByValue": true,
+                        "awaitPromise": true,
+                    }),
+                )?
+            }
+            Err(err) => {
+                if err.contains("Execution context was destroyed") {
+                    self.invalidate_world(page, context_id);
+                }
+                return Err(err);
+            }
+        };
         if let Some(e) = result.get("exceptionDetails") {
             let why = e["exception"]["description"]
                 .as_str()
@@ -1377,5 +1594,343 @@ mod tests {
         assert!(!md.contains("s3cr3t-pass!"), "{md}");
         assert!(!md.contains("tok-998877"), "{md}");
         assert!(!md.contains("should-never-appear"), "{md}");
+    }
+
+    #[test]
+    fn chrome_args_blocks_dns_leak_only_when_proxied() {
+        let dir = Path::new("/tmp/bate-profile");
+        let plain: Vec<String> = chrome_args(dir, None)
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(plain.contains(&"--user-data-dir=/tmp/bate-profile".to_owned()));
+        assert!(plain.contains(&"--remote-debugging-pipe".to_owned()));
+        assert!(plain.contains(&"--no-first-run".to_owned()));
+        assert!(plain.contains(&"--no-default-browser-check".to_owned()));
+        assert_eq!(plain.last().map(String::as_str), Some("about:blank"));
+        assert!(!plain.iter().any(|a| a.starts_with("--proxy-server=")));
+        assert!(
+            !plain
+                .iter()
+                .any(|a| a.starts_with("--host-resolver-rules="))
+        );
+
+        let proxied: Vec<String> = chrome_args(dir, Some(43210))
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(proxied.contains(&"--proxy-server=http://127.0.0.1:43210".to_owned()));
+        assert!(proxied.contains(&"--proxy-bypass-list=<-loopback>".to_owned()));
+        assert!(
+            proxied
+                .contains(&"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1".to_owned())
+        );
+        assert!(
+            proxied
+                .contains(&"--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_owned())
+        );
+        assert_eq!(proxied.last().map(String::as_str), Some("about:blank"));
+    }
+
+    #[test]
+    fn pipe_returns_cloexec_owned_fds_that_close_on_drop() {
+        let (read_fd, write_fd) = pipe().unwrap();
+        // SAFETY: descriptors are owned and open.
+        let read_flags = unsafe { libc::fcntl(read_fd.as_raw_fd(), libc::F_GETFD) };
+        let write_flags = unsafe { libc::fcntl(write_fd.as_raw_fd(), libc::F_GETFD) };
+        assert!(read_flags >= 0 && (read_flags & libc::FD_CLOEXEC) != 0);
+        assert!(write_flags >= 0 && (write_flags & libc::FD_CLOEXEC) != 0);
+
+        let mut reader = File::from(read_fd);
+        let mut writer = File::from(write_fd);
+        writer.write_all(b"ok").unwrap();
+        drop(writer);
+
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, b"ok");
+
+        // Dropping an `OwnedFd` write end without converting to `File` closes the FD immediately.
+        let (read_fd2, write_fd2) = pipe().unwrap();
+        let mut reader2 = File::from(read_fd2);
+        drop(write_fd2);
+        let mut byte = [0u8; 1];
+        assert_eq!(reader2.read(&mut byte).unwrap(), 0);
+    }
+
+    #[test]
+    fn profile_dir_is_created_with_mode_0700() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "bate-browser-profile-{}",
+            crate::sys::random_hex(8)
+        ));
+        let dir = profile(&root, "bot-a");
+        crate::sys::create_private_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+
+        // Existing looser permissions are tightened back to 0700.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::sys::create_private_dir(&dir).unwrap();
+        let tightened = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(tightened, 0o700);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn world_state_tracks_main_frame_isolated_world_only() {
+        let mut state = WorldState::default();
+        state.reset(Some("s1".into()));
+        state.main_frame = Some("f1".into());
+
+        // Main world, wrong session, and subframe isolated worlds are ignored.
+        for ignored in [
+            json!({
+                "method": "Runtime.executionContextCreated",
+                "sessionId": "s1",
+                "params": {"context": {"id": 1, "name": "", "auxData": {"isDefault": true, "frameId": "f1"}}}
+            }),
+            json!({
+                "method": "Runtime.executionContextCreated",
+                "sessionId": "s2",
+                "params": {"context": {"id": 2, "name": WORLD, "auxData": {"isDefault": false, "frameId": "f1"}}}
+            }),
+            json!({
+                "method": "Runtime.executionContextCreated",
+                "sessionId": "s1",
+                "params": {"context": {"id": 3, "name": WORLD, "auxData": {"isDefault": false, "frameId": "iframe-1"}}}
+            }),
+        ] {
+            state.on_event(&ignored);
+            assert_eq!(state.context_id, None, "{ignored}");
+        }
+
+        // Main-frame `WORLD` isolated world is cached.
+        state.on_event(&json!({
+            "method": "Runtime.executionContextCreated",
+            "sessionId": "s1",
+            "params": {"context": {"id": 7, "name": WORLD, "auxData": {"isDefault": false, "frameId": "f1"}}}
+        }));
+        assert_eq!(state.context_id, Some(7));
+
+        // Destroying another context leaves the cached one intact.
+        state.on_event(&json!({
+            "method": "Runtime.executionContextDestroyed",
+            "sessionId": "s1",
+            "params": {"executionContextId": 99}
+        }));
+        assert_eq!(state.context_id, Some(7));
+
+        // Destroying the cached context clears it.
+        state.on_event(&json!({
+            "method": "Runtime.executionContextDestroyed",
+            "sessionId": "s1",
+            "params": {"executionContextId": 7}
+        }));
+        assert_eq!(state.context_id, None);
+
+        // `executionContextsCleared` clears a newer cached context.
+        state.on_event(&json!({
+            "method": "Runtime.executionContextCreated",
+            "sessionId": "s1",
+            "params": {"context": {"id": 11, "name": WORLD, "auxData": {"isDefault": false, "frameId": "f1"}}}
+        }));
+        assert_eq!(state.context_id, Some(11));
+        state.on_event(&json!({
+            "method": "Runtime.executionContextsCleared",
+            "sessionId": "s1",
+            "params": {}
+        }));
+        assert_eq!(state.context_id, None);
+
+        // Subframe navigation does not replace `main_frame`, main-frame navigation updates it.
+        state.context_id = Some(15);
+        state.on_event(&json!({
+            "method": "Page.frameNavigated",
+            "sessionId": "s1",
+            "params": {"frame": {"id": "iframe-2", "parentId": "f1"}}
+        }));
+        assert_eq!(state.main_frame.as_deref(), Some("f1"));
+        assert_eq!(state.context_id, Some(15));
+
+        state.on_event(&json!({
+            "method": "Page.frameNavigated",
+            "sessionId": "s1",
+            "params": {"frame": {"id": "f2"}}
+        }));
+        assert_eq!(state.main_frame.as_deref(), Some("f2"));
+        assert_eq!(state.context_id, None);
+    }
+
+    #[test]
+    fn eval_reuses_isolated_world_tracks_navigation_and_retries_stale_context() {
+        let (mock_in, to_chrome) = pipe().unwrap();
+        let (from_chrome, mock_out) = pipe().unwrap();
+        let child = Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut chrome = Chrome::from_pipes(
+            child,
+            File::from(to_chrome),
+            File::from(from_chrome),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(Vec::new())),
+            tx,
+            "bot".into(),
+        );
+
+        let mock = thread::spawn(move || {
+            let mut reader = BufReader::new(File::from(mock_in));
+            let mut writer = File::from(mock_out);
+            let mut send = |value: Value| {
+                let mut bytes = value.to_string().into_bytes();
+                bytes.push(0);
+                writer.write_all(&bytes).unwrap();
+            };
+            let mut log = Vec::new();
+            let mut next_world = 10_i64;
+            let mut stale_once = true;
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(0, &mut buf) {
+                    Ok(n) if n > 0 && buf.last() == Some(&0) => {}
+                    _ => break,
+                }
+                let msg: Value = serde_json::from_slice(&buf[..buf.len() - 1]).unwrap();
+                log.push(msg.clone());
+                let id = msg["id"].clone();
+                match msg["method"].as_str() {
+                    Some("Target.getTargets") => {
+                        send(
+                            json!({"id": id, "result": {"targetInfos": [{"targetId": "t1", "type": "page"}]}}),
+                        );
+                    }
+                    Some("Target.attachToTarget") => {
+                        send(json!({"id": id, "result": {"sessionId": "s1"}}));
+                    }
+                    Some("Page.getFrameTree") => {
+                        send(json!({"id": id, "result": {"frameTree": {"frame": {"id": "f1"}}}}));
+                    }
+                    Some("Page.createIsolatedWorld") => {
+                        let ctx = next_world;
+                        next_world += 10;
+                        send(json!({"id": id, "result": {"executionContextId": ctx}}));
+                    }
+                    Some("Page.navigate") => {
+                        send(json!({
+                            "method": "Runtime.executionContextsCleared",
+                            "sessionId": "s1",
+                            "params": {}
+                        }));
+                        send(json!({
+                            "method": "Runtime.executionContextCreated",
+                            "sessionId": "s1",
+                            "params": {"context": {"id": 42, "name": WORLD, "auxData": {"isDefault": false, "frameId": "f1"}}}
+                        }));
+                        send(json!({"id": id, "result": {}}));
+                    }
+                    Some("Runtime.evaluate") => {
+                        let expr = msg["params"]["expression"].as_str().unwrap_or("");
+                        let ctx = msg["params"]["contextId"].as_i64();
+                        if expr == "stale" && ctx == Some(42) && stale_once {
+                            stale_once = false;
+                            send(
+                                json!({"id": id, "error": {"message": "Cannot find context with specified id"}}),
+                            );
+                        } else {
+                            send(json!({"id": id, "result": {"result": {"value": ctx}}}));
+                        }
+                    }
+                    _ => {
+                        send(json!({"id": id, "result": {}}));
+                    }
+                }
+            }
+            log
+        });
+
+        let page = chrome.page().unwrap();
+        assert_eq!(page, "s1");
+
+        // Two consecutive `eval()` calls reuse the same isolated world (`10`) without recreating it.
+        assert_eq!(chrome.eval(&page, "first").unwrap(), json!(10));
+        assert_eq!(chrome.eval(&page, "second").unwrap(), json!(10));
+
+        // Navigation updates the cached world via CDP events (`42`) without `createIsolatedWorld`.
+        chrome
+            .call(
+                Some(&page),
+                "Page.navigate",
+                json!({"url": "https://example.com"}),
+            )
+            .unwrap();
+        assert_eq!(chrome.eval(&page, "after-nav").unwrap(), json!(42));
+
+        // A stale context race (`Cannot find context`) invalidates, re-resolves (`20`), and retries.
+        assert_eq!(chrome.eval(&page, "stale").unwrap(), json!(20));
+        assert_eq!(chrome.eval(&page, "after-retry").unwrap(), json!(20));
+
+        drop(chrome);
+        let log = mock.join().unwrap();
+        let created: Vec<&Value> = log
+            .iter()
+            .filter(|m| m["method"] == "Page.createIsolatedWorld")
+            .collect();
+        assert_eq!(created.len(), 2, "{created:?}");
+        for req in &created {
+            assert_eq!(req["params"]["frameId"], "f1");
+            assert_eq!(req["params"]["worldName"], WORLD);
+            assert_eq!(req["params"]["grantUniveralAccess"], false);
+        }
+        // Every `Runtime.evaluate` call carried an explicit isolated-world `contextId`.
+        for eval_req in log.iter().filter(|m| m["method"] == "Runtime.evaluate") {
+            assert!(
+                eval_req["params"]["contextId"].as_i64().is_some(),
+                "missing contextId: {eval_req}"
+            );
+        }
+    }
+
+    #[test]
+    fn kill_process_group_terminates_descendant_processes() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let grandchild: libc::pid_t = line.trim().parse().unwrap();
+        assert!(grandchild > 0);
+        // SAFETY: signal 0 only checks whether `grandchild` exists.
+        assert_eq!(unsafe { libc::kill(grandchild, 0) }, 0);
+
+        kill_process_group(&mut child);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        // SAFETY: signal 0 only checks whether `grandchild` still exists.
+        while unsafe { libc::kill(grandchild, 0) } == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "descendant process {grandchild} survived kill_process_group"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
