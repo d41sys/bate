@@ -286,7 +286,7 @@ fn is_loopback_host(host: &str) -> bool {
         return v4.is_loopback();
     }
     if let Ok(v6) = norm.parse::<Ipv6Addr>() {
-        return v6.is_loopback() || v6.to_ipv4().is_some_and(Ipv4Addr::is_loopback);
+        return v6.is_loopback() || v6.to_ipv4().is_some_and(|v4| v4.is_loopback());
     }
     false
 }
