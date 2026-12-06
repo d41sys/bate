@@ -4134,7 +4134,8 @@ fn an_always_answer_is_remembered_for_exactly_that_action_until_it_is_removed() 
     assert_eq!(
         permissions(&mut w),
         json!({"levels": {"read": "always", "write": "ask", "run": "ask", "connector": "ask",
-            "desktop": "ask", "apple_read": "ask", "apple_change": "ask"},
+            "desktop": "ask", "apple_read": "ask", "apple_change": "ask",
+            "browser_read": "always", "browser_act": "ask", "hard_stop": "ask"},
             "grants": [], "conversationGrants": [], "blocked": []})
     );
 
@@ -4220,7 +4221,8 @@ fn a_level_of_always_or_never_is_answered_by_the_service_without_asking() {
     assert_eq!(
         w.ok("get_permissions", json!({"bot": bot}))["levels"],
         json!({"read": "never", "write": "ask", "run": "always", "connector": "ask",
-            "desktop": "ask", "apple_read": "ask", "apple_change": "ask"})
+            "desktop": "ask", "apple_read": "ask", "apple_change": "ask",
+            "browser_read": "always", "browser_act": "ask", "hard_stop": "ask"})
     );
 
     // Never beats a remembered answer.
@@ -4691,6 +4693,10 @@ fn a_blocked_tool_is_refused_whatever_else_is_set_and_survives_a_restart_but_not
     w.ok(
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     assert_eq!(
         act(&mut w, &bot, "n3", "connector works__a", None),
@@ -7759,6 +7765,10 @@ fn the_real_engine_asks_for_a_secret_and_the_service_types_it_only_on_its_site_w
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
     w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
     // The person gives two secrets and refuses the third.
     loop {
@@ -7785,6 +7795,14 @@ fn the_real_engine_asks_for_a_secret_and_the_service_types_it_only_on_its_site_w
                 "answer",
                 json!({"bot": bot, "question": question, "choice": "Deny"}),
             ),
+            None if entry["kind"] == "browser_act" => {
+                // `submit: true` is a Tier-3 hard-stop: NEVER offers Always or Conversation.
+                assert_eq!(entry["options"], json!(["Approve", "Deny"]), "{f}");
+                w.send(
+                    "answer",
+                    json!({"bot": bot, "question": question, "choice": "Approve"}),
+                )
+            }
             _ => panic!("a question nobody expected: {f}"),
         };
     }
@@ -7930,6 +7948,10 @@ fn a_secret_goes_only_into_a_password_field_and_a_page_that_unmasks_it_does_not_
     w.ok(
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
     loop {
@@ -8636,7 +8658,7 @@ fn a_bot_is_messaged_from_telegram_once_the_sender_has_paired_with_a_code() {
     // A turn that waits for the user sends an inline approval card in the chat.
     telegram.say(7, "ask");
     assert!(telegram.heard(7, 5).contains("Needs you"));
-    // The bot is busy with that turn: a second message is not queued behind it.
+    // The bot is busy with that turn: a second message is queued and answered once the turn finishes.
     telegram.say(7, "and another");
     assert!(telegram.heard(7, 6).contains("busy"));
     let question = w.ok("open_bot", json!({"bot": bot}))["questions"][0]["question"].clone();
@@ -8645,6 +8667,7 @@ fn a_bot_is_messaged_from_telegram_once_the_sender_has_paired_with_a_code() {
         json!({"bot": bot, "question": question, "choice": "Approve"}),
     );
     assert_eq!(telegram.heard(7, 7), "chose Approve");
+    assert_eq!(telegram.heard(7, 8), "hello");
 
     // Forgotten in the window: the chat is a stranger again.
     w.ok(
@@ -8652,7 +8675,7 @@ fn a_bot_is_messaged_from_telegram_once_the_sender_has_paired_with_a_code() {
         json!({"bot": bot, "kind": "telegram", "chat": "7"}),
     );
     telegram.say(7, "still there?");
-    assert!(telegram.heard(7, 8).contains("private"));
+    assert!(telegram.heard(7, 9).contains("private"));
 
     // Without its token the channel is gone, with its chats.
     let mut without = on.clone();
@@ -15751,6 +15774,10 @@ fn a_device_cannot_add_change_or_clear_a_precheck_or_a_watch_but_can_edit_the_re
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
     let watch = json!({"connector": "works", "tool": "a", "arguments": {}, "every": 5});
     let watched = json!({"name": "Watched", "prompt": "Look.", "enabled": false, "watch": watch});
     let watched = w.ok("set_routine", json!({"bot": bot, "routine": watched}))["routine"].clone();
@@ -15833,6 +15860,10 @@ fn watching_bot(home: &Path, w: &mut Window) -> (String, PathBuf) {
     w.ok(
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     fs::write(folder.join("answer"), "three open").unwrap();
     (bot, folder)
@@ -16002,6 +16033,10 @@ fn a_watch_calls_only_what_the_bot_may_call_without_asking_and_not_while_paused(
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
     w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
+    w.ok(
         "block_tool",
         json!({"bot": bot, "tool": "works__a", "blocked": true}),
     );
@@ -16042,6 +16077,10 @@ fn a_watch_calls_only_what_the_bot_may_call_without_asking_and_not_while_paused(
     w.ok(
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     w.ok(
         "block_tool",
@@ -18488,6 +18527,10 @@ const ANSWERS_LATER: &[&str] = &[
     "check_update",
     "list_models",
     "sign_in_connector",
+    "mcp_call",
+    "preview_plugin",
+    "install_plugin",
+    "call_plugin_tool",
 ];
 
 const WALK_SEED: u64 = 0x2026_0260;

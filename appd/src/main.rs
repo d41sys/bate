@@ -26,13 +26,17 @@ mod log;
 mod login_item;
 mod login_path;
 mod mcp_bridge;
+mod mcp_cli;
 mod memory;
+mod notify;
 mod oauth;
 mod paths;
+mod plugins;
 mod precheck;
 mod project_server;
 mod proxy;
 mod push;
+mod recipes;
 mod report;
 mod roles;
 mod schedule;
@@ -66,7 +70,9 @@ const USAGE: &str = "usage:
   appd update keygen
                     print a new key for signing releases (a private and a public half)
   appd update sign <archive> <version> [url]
-                    print the signed feed.json for a release archive; the private key is in $BATE_UPDATE_KEY";
+                    print the signed feed.json for a release archive; the private key is in $BATE_UPDATE_KEY
+  appd mcp --bot <id>
+                    expose a bot's sandboxed browser and tools as a local stdio MCP server";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -83,6 +89,13 @@ fn main() -> ExitCode {
         },
         (Some("update"), Some("keygen")) => update::keygen(),
         (Some("update"), Some("sign")) => update::sign(args.next(), args.next(), args.next()),
+        (Some("mcp"), Some("--bot")) => match args.next() {
+            Some(bot) => mcp_cli::run(&bot),
+            None => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
         (Some("launch"), _) => launch::start(),
         (Some("unregister"), _) => launch::stop().map(|removed| {
             if !removed {
