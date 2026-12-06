@@ -489,7 +489,8 @@ fn fuzz_appd_socket_frames_paths_and_hooks_http_parser() {
             if rng.next_usize(5) == 0 {
                 raw.push(rng.next_byte());
             } else {
-                raw.extend_from_slice(*rng.pick(HTTP_PARTS));
+                let part = *rng.pick(HTTP_PARTS);
+                raw.extend_from_slice(part);
             }
         }
         if let Some(code) = send_raw_http(hook_port, &raw) {
