@@ -28,8 +28,12 @@ pub const MAX_PART: usize = 500;
 const PART: usize = 100;
 /// Most bytes of text in one part: items are left out from the one that goes over.
 const MAX_PART_BYTES: usize = 512 * 1024;
+/// Most bytes of an HTTP response head from the program.
+const MAX_HEAD: usize = 64 * 1024;
 /// Most bytes of an answer of the program that are read.
 const MAX_ANSWER: u64 = 16 << 20;
+/// Most bytes of one server-sent event (line or accumulated data) from the program.
+const MAX_EVENT: usize = 1024 * 1024;
 /// Longest cell, label and line, in bytes; the rest is cut.
 const MAX_CELL: usize = 1000;
 const MAX_LINE: usize = 2000;
@@ -113,9 +117,21 @@ impl Link {
             .and_then(|()| stream.write_all(body))
             .map_err(down)?;
         let mut reader = BufReader::new(stream);
-        let mut status = String::new();
-        reader.read_line(&mut status).map_err(down)?;
+        let mut remaining = MAX_HEAD;
+        let status = match read_line_capped(&mut reader, remaining).map_err(down)? {
+            ReadLine::Line(line) if line.ends_with('\n') => {
+                remaining -= line.len();
+                line
+            }
+            ReadLine::TooLong => {
+                return Err("the program's response headers are too large".into());
+            }
+            ReadLine::Eof | ReadLine::Line(_) => {
+                return Err("the program did not answer in HTTP".into());
+            }
+        };
         let code = status
+            .trim_end()
             .split(' ')
             .nth(1)
             .and_then(|c| c.parse().ok())
@@ -126,15 +142,34 @@ impl Link {
             stream: false,
         };
         loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).map_err(down)?;
-            let Some((name, value)) = line.trim_end().split_once(':') else {
+            let line = match read_line_capped(&mut reader, remaining).map_err(down)? {
+                ReadLine::Line(line) if line.ends_with('\n') => {
+                    remaining -= line.len();
+                    line
+                }
+                ReadLine::TooLong => {
+                    return Err("the program's response headers are too large".into());
+                }
+                ReadLine::Eof | ReadLine::Line(_) => {
+                    return Err("the program ended its headers early".into());
+                }
+            };
+            let trimmed = line.trim_end();
+            if trimmed.is_empty() {
                 break;
+            }
+            let Some((name, value)) = trimmed.split_once(':') else {
+                return Err("the program sent a malformed header".into());
             };
             let value = value.trim();
             match name.to_ascii_lowercase().as_str() {
                 "mcp-session-id" => answer.session = Some(value.to_owned()),
-                "content-type" => answer.stream = value.starts_with("text/event-stream"),
+                "content-type" => {
+                    answer.stream = value
+                        .split(';')
+                        .next()
+                        .is_some_and(|m| m.trim().eq_ignore_ascii_case("text/event-stream"));
+                }
                 _ => {}
             }
         }
@@ -146,12 +181,12 @@ impl Link {
     fn rpc(&self, session: Option<&str>, method: &str, params: Value) -> Answered {
         let body = json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params});
         let (mut reader, head) = self.send("POST", session, body.to_string().as_bytes())?;
+        if !(200..300).contains(&head.status) {
+            return Err(format!("the program answered {}", head.status));
+        }
         let mut text = String::new();
         let read = (&mut reader).take(MAX_ANSWER).read_to_string(&mut text);
         read.map_err(|e| format!("the program's answer is not text: {e}"))?;
-        if head.status >= 300 {
-            return Err(format!("the program answered {}", head.status));
-        }
         let reply = if head.stream {
             events(&text)
                 .into_iter()
@@ -177,14 +212,27 @@ impl Link {
                 "clientInfo": {"name": "bate", "version": env!("CARGO_PKG_VERSION")},
             }});
             let (mut reader, head) = self.send("POST", None, init.to_string().as_bytes())?;
+            if !(200..300).contains(&head.status) {
+                return Err(format!("the program answered {}", head.status));
+            }
             let mut text = String::new();
             let read = (&mut reader).take(MAX_ANSWER).read_to_string(&mut text);
             read.map_err(|e| format!("the program's answer is not text: {e}"))?;
-            let reply = if head.stream {
-                events(&text).into_iter().next().unwrap_or(Value::Null)
+            let reply: Value = if head.stream {
+                events(&text)
+                    .into_iter()
+                    .find(|m| m.get("id") == Some(&json!(1)))
+                    .ok_or("the program's answer holds no reply")?
             } else {
-                serde_json::from_str(&text).unwrap_or(Value::Null)
+                serde_json::from_str(&text).map_err(|e| format!("the program's answer: {e}"))?
             };
+            if let Some(error) = reply.get("error") {
+                let why = error.get("message").and_then(Value::as_str);
+                return Err(why.unwrap_or("the program refused").to_owned());
+            }
+            if !reply.get("result").is_some_and(Value::is_object) {
+                return Err("the program's initialize answer has no result".into());
+            }
             let caps = &reply["result"]["capabilities"]["resources"];
             let session = Session {
                 id: head.session,
@@ -192,7 +240,11 @@ impl Link {
                 subscribe: caps["subscribe"] == json!(true),
             };
             let done = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-            self.send("POST", session.id.as_deref(), done.to_string().as_bytes())?;
+            let (_, done_head) =
+                self.send("POST", session.id.as_deref(), done.to_string().as_bytes())?;
+            if !(200..300).contains(&done_head.status) {
+                return Err(format!("the program answered {}", done_head.status));
+            }
             state.session = Some(session);
         }
         let s = state.session.as_ref().expect("just made");
@@ -243,8 +295,10 @@ impl Link {
     /// than `MAX_PART`): the program is asked for that part and cannot make it larger. Also
     /// subscribes to the surface's changes, once.
     pub fn read(&self, uri: &str, offset: Option<u64>, limit: Option<u64>) -> Answered {
-        let offset = offset.map_or(0, |o| o as usize);
-        let limit = limit.map_or(PART, |l| l as usize).clamp(1, MAX_PART);
+        let offset = offset.map_or(0, |o| usize::try_from(o).unwrap_or(usize::MAX));
+        let limit = limit
+            .map_or(PART, |l| usize::try_from(l).unwrap_or(usize::MAX))
+            .clamp(1, MAX_PART);
         let part = json!({"bate/part": {"offset": offset, "limit": limit}});
         let read = self.call("resources/read", json!({"uri": uri, "_meta": part}))?;
         let content = &read["contents"][0];
@@ -307,22 +361,37 @@ impl Link {
         thread::spawn(move || link.stream(&id, generation, &tx));
     }
 
-    /// Ends when the program cannot be reached or offers no stream.
+    /// Ends when the program cannot be reached, offers no stream, or sends an oversized event.
     fn stream(&self, id: &str, generation: u64, tx: &Sender<Msg>) {
         loop {
             let Ok((session, ..)) = self.session() else {
                 return;
             };
-            let Ok((reader, head)) = self.send("GET", session.as_deref(), &[]) else {
+            let Ok((mut reader, head)) = self.send("GET", session.as_deref(), &[]) else {
                 return;
             };
             if head.status != 200 || !head.stream {
                 return;
             }
             let mut data = String::new();
-            for line in reader.lines().map_while(Result::ok) {
+            loop {
+                let raw = match read_line_capped(&mut reader, MAX_EVENT) {
+                    Ok(ReadLine::Line(line)) => line,
+                    Ok(ReadLine::Eof) | Err(_) => break,
+                    Ok(ReadLine::TooLong) => return,
+                };
+                let line = raw.strip_suffix('\n').unwrap_or(&raw);
+                let line = line.strip_suffix('\r').unwrap_or(line);
                 if let Some(rest) = line.strip_prefix("data:") {
-                    data.push_str(rest.trim_start());
+                    let value = rest.strip_prefix(' ').unwrap_or(rest);
+                    let extra = value.len() + usize::from(!data.is_empty());
+                    if data.len().saturating_add(extra) > MAX_EVENT {
+                        return;
+                    }
+                    if !data.is_empty() {
+                        data.push('\n');
+                    }
+                    data.push_str(value);
                 } else if line.is_empty() && !data.is_empty() {
                     let news = news_of(&std::mem::take(&mut data));
                     let (id, generation) = (id.to_owned(), generation);
@@ -345,6 +414,46 @@ impl Link {
     }
 }
 
+enum ReadLine {
+    Line(String),
+    Eof,
+    TooLong,
+}
+
+fn read_line_capped(reader: &mut impl BufRead, max: usize) -> std::io::Result<ReadLine> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(ReadLine::Eof);
+            }
+            let text = String::from_utf8(buf)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            return Ok(ReadLine::Line(text));
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len().saturating_add(take) > max {
+                reader.consume(take);
+                return Ok(ReadLine::TooLong);
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            let text = String::from_utf8(buf)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            return Ok(ReadLine::Line(text));
+        }
+        let len = available.len();
+        if buf.len().saturating_add(len) > max {
+            reader.consume(len);
+            return Ok(ReadLine::TooLong);
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
+
 struct Head {
     status: u16,
     session: Option<String>,
@@ -358,7 +467,10 @@ fn events(text: &str) -> Vec<Value> {
     let mut data = String::new();
     for line in text.lines().chain(std::iter::once("")) {
         if let Some(rest) = line.strip_prefix("data:") {
-            data.push_str(rest.trim_start());
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
         } else if line.is_empty() && !data.is_empty() {
             out.extend(serde_json::from_str(&std::mem::take(&mut data)));
         }
@@ -419,16 +531,18 @@ fn cut_part(kind: &str, doc: &Value, offset: usize, limit: usize) -> Answered {
         .as_array()
         .ok_or_else(|| format!("the content has no list `{key}`"))?;
     let (first, skip) = match doc["offset"].as_u64() {
-        Some(o) => (o as usize, 0),
+        Some(o) => (usize::try_from(o).unwrap_or(usize::MAX), 0),
         None => (offset.min(all.len()), offset.min(all.len())),
     };
     let mut bytes = 0;
     let mut items = Vec::new();
     for (i, v) in all.iter().skip(skip).take(limit).enumerate() {
-        let n = first + i;
+        let n = first.saturating_add(i);
         let item = match kind {
             "table" => {
-                let id = v["id"].as_str().map_or(n.to_string(), |s| cut(s, 200));
+                let id = v["id"]
+                    .as_str()
+                    .map_or_else(|| n.to_string(), |s| cut(s, 200));
                 let cells: Vec<String> = v["cells"]
                     .as_array()
                     .into_iter()
@@ -440,7 +554,9 @@ fn cut_part(kind: &str, doc: &Value, offset: usize, limit: usize) -> Answered {
                 json!({"id": id, "cells": cells})
             }
             "tree" => {
-                let id = v["id"].as_str().map_or(n.to_string(), |s| cut(s, 200));
+                let id = v["id"]
+                    .as_str()
+                    .map_or_else(|| n.to_string(), |s| cut(s, 200));
                 let label = text(&v["label"], MAX_CELL);
                 bytes += label.len();
                 let depth = v["depth"].as_u64().unwrap_or(0).min(MAX_DEPTH);
@@ -460,11 +576,13 @@ fn cut_part(kind: &str, doc: &Value, offset: usize, limit: usize) -> Answered {
     }
     let total = doc["total"]
         .as_u64()
-        .map_or(first + all.len() - skip, |t| t as usize);
+        .map_or(first.saturating_add(all.len().saturating_sub(skip)), |t| {
+            usize::try_from(t).unwrap_or(usize::MAX)
+        });
     let mut out = json!({
         "kind": kind,
         "offset": first,
-        "total": total.max(first + items.len()),
+        "total": total.max(first.saturating_add(items.len())),
         key: items,
     });
     match kind {
@@ -544,5 +662,183 @@ mod tests {
     #[test]
     fn a_list_that_is_not_there_is_refused() {
         assert!(cut_part("tree", &json!({"rows": []}), 0, 10).is_err());
+    }
+
+    #[test]
+    fn cut_part_handles_u64_max_offset_without_overflow() {
+        let code = json!({"lines": ["a", "b"], "offset": u64::MAX});
+        let part = cut_part("code", &code, 0, 10).unwrap();
+        assert_eq!(part["offset"], json!(u64::MAX));
+        assert_eq!(part["total"], json!(u64::MAX));
+        assert_eq!(part["lines"], json!(["a", "b"]));
+
+        let table = json!({
+            "columns": ["c"],
+            "rows": [{"cells": ["x"]}, {"cells": ["y"]}],
+            "offset": u64::MAX,
+        });
+        let part = cut_part("table", &table, 0, 10).unwrap();
+        assert_eq!(part["offset"], json!(u64::MAX));
+        assert_eq!(part["total"], json!(u64::MAX));
+        assert_eq!(part["rows"].as_array().unwrap().len(), 2);
+    }
+
+    struct TempSocket(PathBuf);
+
+    impl TempSocket {
+        fn bind(tag: &str) -> (TempSocket, std::os::unix::net::UnixListener) {
+            let path = std::env::temp_dir().join(format!("s-{}-{tag}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            (TempSocket(path), listener)
+        }
+    }
+
+    impl Drop for TempSocket {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn drain_http_request(stream: &std::os::unix::net::UnixStream) {
+        let mut reader = BufReader::new(stream);
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim_end().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.trim_end().split_once(':')
+                && name.trim().eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        if length > 0 {
+            let mut body = vec![0u8; length];
+            let _ = reader.read_exact(&mut body);
+        }
+    }
+
+    #[test]
+    fn send_rejects_oversized_response_headers() {
+        let (sock, listener) = TempSocket::bind("head");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            drain_http_request(&stream);
+            let pad = "a".repeat(MAX_HEAD + 1024);
+            let _ = write!(stream, "HTTP/1.0 200 OK\r\nX-Pad: {pad}\r\n\r\n");
+        });
+        let link = Link::new(sock.0.clone());
+        let err = link.send("GET", None, &[]).err().expect("oversized head");
+        assert!(err.contains("too large"), "{err}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stream_aborts_on_oversized_sse_event_and_joins_multiline_data() {
+        let (sock, listener) = TempSocket::bind("sse");
+        let server = thread::spawn(move || {
+            // 1. initialize
+            {
+                let (mut s1, _) = listener.accept().unwrap();
+                drain_http_request(&s1);
+                let init = json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"capabilities": {"resources": {"subscribe": true}}},
+                })
+                .to_string();
+                write!(
+                    s1,
+                    "HTTP/1.0 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{init}",
+                    init.len()
+                )
+                .unwrap();
+            }
+            // 2. notifications/initialized
+            {
+                let (mut s2, _) = listener.accept().unwrap();
+                drain_http_request(&s2);
+                write!(s2, "HTTP/1.0 202 Accepted\r\ncontent-length: 0\r\n\r\n").unwrap();
+            }
+            // 3. GET SSE: one valid multiline event, then an oversized event.
+            {
+                let (mut s3, _) = listener.accept().unwrap();
+                drain_http_request(&s3);
+                let big = "x".repeat(MAX_EVENT + 1024);
+                let _ = write!(
+                    s3,
+                    "HTTP/1.0 200 OK\r\ncontent-type: text/event-stream\r\n\r\n\
+                     data: {{\"method\":\"notifications/resources/updated\",\n\
+                     data: \"params\":{{\"uri\":\"demo://one\"}}}}\n\n\
+                     data: {big}\n\n"
+                );
+            }
+        });
+        let link = Link::new(sock.0.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        link.stream("proj-1", 7, &tx);
+        match rx.try_recv().unwrap() {
+            Msg::SurfaceNews {
+                id,
+                generation,
+                uri,
+            } => {
+                assert_eq!(id, "proj-1");
+                assert_eq!(generation, 7);
+                assert_eq!(uri.as_deref(), Some("demo://one"));
+            }
+            _ => panic!("expected SurfaceNews"),
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn session_recovers_after_transient_503() {
+        let (sock, listener) = TempSocket::bind("503");
+        let server = thread::spawn(move || {
+            // 1. transient 503 on initialize
+            {
+                let (mut s1, _) = listener.accept().unwrap();
+                drain_http_request(&s1);
+                write!(
+                    s1,
+                    "HTTP/1.0 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n"
+                )
+                .unwrap();
+            }
+            // 2. subsequent initialize succeeds
+            {
+                let (mut s2, _) = listener.accept().unwrap();
+                drain_http_request(&s2);
+                let init = json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"capabilities": {"resources": {"subscribe": true}}},
+                })
+                .to_string();
+                write!(
+                    s2,
+                    "HTTP/1.0 200 OK\r\nmcp-session-id: s-42\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{init}",
+                    init.len()
+                )
+                .unwrap();
+            }
+            // 3. notifications/initialized
+            {
+                let (mut s3, _) = listener.accept().unwrap();
+                drain_http_request(&s3);
+                write!(s3, "HTTP/1.0 202 Accepted\r\ncontent-length: 0\r\n\r\n").unwrap();
+            }
+        });
+        let link = Link::new(sock.0.clone());
+        let err = link.session().unwrap_err();
+        assert!(err.contains("503"), "{err}");
+        let (session_id, resources, subscribe) = link.session().unwrap();
+        assert_eq!(session_id.as_deref(), Some("s-42"));
+        assert!(resources);
+        assert!(subscribe);
+        server.join().unwrap();
     }
 }
