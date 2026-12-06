@@ -15,8 +15,8 @@ use crate::tokens::*;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use weft::{
-    Align, Color, ColorExt, Cx, El, Justify, Role, Shadow, Span, Track, col, el, rich, row, span,
-    text, wrap_row,
+    Align, Color, Cx, El, Justify, Role, Shadow, Span, Track, col, el, rich, row, span, text,
+    wrap_row,
 };
 
 type V = El<App>;

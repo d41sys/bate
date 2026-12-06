@@ -9,7 +9,7 @@ use crate::state::Bot;
 use crate::tokens::*;
 use crate::view::column_in;
 use serde_json::json;
-use weft::{Align, ColorExt, El, Justify, Role, Shadow, col, row, text};
+use weft::{Align, El, Justify, Role, Shadow, col, row, text};
 
 type V = El<App>;
 
