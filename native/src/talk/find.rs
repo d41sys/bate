@@ -184,17 +184,17 @@ fn show_read(app: &mut App, act: &mut Act, seq: i64) {
 
 /// A search hit of another place (the palette's): `conversation` of `bot` is opened and the item
 /// that has `seq` is shown in it, older pages read to reach it; at once when that conversation is
-/// the one shown.
+/// already loaded.
 pub fn reach(app: &mut App, act: &mut Act, bot: &str, conversation: &str, seq: i64) {
-    let shown = app.state.loaded
-        && app.screen == Screen::Chat
+    let loaded_here = app.state.loaded
         && app
             .state
             .open
             .as_ref()
             .is_some_and(|o| o.bot == bot && o.conversation.as_deref() == Some(conversation));
     app.open_conversation(bot, conversation);
-    if shown {
+    if loaded_here {
+        app.to_end = false;
         show(app, act, seq);
     } else {
         app.talk.find.jump = Some(seq);
@@ -374,4 +374,46 @@ pub fn bar(app: &App, k: &Tokens) -> Option<V> {
         ));
     }
     Some(bar)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::Bridge;
+    use crate::fixture::{Data, Fixture};
+    use crate::window::{runtime, settle};
+    use crate::zone::Zone;
+
+    #[test]
+    fn reach_from_another_screen_jumps_immediately_to_already_loaded_conversation() {
+        let service = Fixture::start(Data::sample());
+        let app = App::new(
+            Bridge::start(service.socket().to_path_buf()),
+            Zone::Fixed(0),
+            Some(crate::app::picture_now()),
+            Some("b1"),
+        );
+        let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+        settle(&mut rt, |a| {
+            a.state.loaded
+                && a.state
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.bot == "b1" && o.conversation.as_deref() == Some("c-b1"))
+                && !a.shown.is_empty()
+        });
+        let target_id = rt.state().shown[0].id();
+
+        rt.update(|app, _| app.go(Screen::Settings));
+        assert_eq!(rt.state().screen, Screen::Settings);
+        assert!(rt.state().state.loaded);
+
+        rt.update(|app, act| reach(app, act, "b1", "c-b1", target_id));
+        assert_eq!(rt.state().screen, Screen::Chat);
+        assert!(!rt.state().to_end);
+        assert_eq!(rt.state().talk.find.jump, None);
+        assert_eq!(rt.state().talk.find.marked, Some(target_id));
+
+        rt.state().bridge().stop();
+    }
 }

@@ -344,18 +344,43 @@ pub fn after(app: &mut App) {
                 parsed.insert(path.clone(), same.cloned().unwrap_or_else(|| Rc::new(rows)));
             }
         }
-        let page = &mut app.changes;
-        // Lines that are other lines than what was measured are measured again: the list is built
-        // afresh. A file that comes for the first time, or again with the same lines, changes
-        // nothing.
-        let replaced = page
-            .parsed
-            .iter()
-            .any(|(p, old)| parsed.get(p).is_none_or(|new| !Rc::ptr_eq(old, new)));
-        page.parsed = parsed;
-        page.seen = taken;
-        if replaced {
-            page.epoch += 1;
+        let stale: Vec<String> = {
+            let page = &mut app.changes;
+            // Lines that are other lines than what was measured are measured again: the list is built
+            // afresh. A file that comes for the first time, or again with the same lines, changes
+            // nothing.
+            let replaced = page
+                .parsed
+                .iter()
+                .any(|(p, old)| parsed.get(p).is_none_or(|new| !Rc::ptr_eq(old, new)));
+            let unchanged = |path: &str| {
+                matches!(
+                    (page.parsed.get(path), parsed.get(path)),
+                    (Some(old), Some(new)) if Rc::ptr_eq(old, new)
+                )
+            };
+            let stale: Vec<String> = page
+                .composing
+                .keys()
+                .filter(|p| !unchanged(p.as_str()))
+                .cloned()
+                .collect();
+            let drop_drag = page.drag.as_ref().is_some_and(|d| !unchanged(&d.path));
+            if drop_drag {
+                page.drag = None;
+            }
+            for p in &stale {
+                page.composing.remove(p);
+            }
+            page.parsed = parsed;
+            page.seen = taken;
+            if replaced || !stale.is_empty() {
+                page.epoch += 1;
+            }
+            stale
+        };
+        for path in stale {
+            app.forms.forget(&format!("{COMPOSE}{path}"));
         }
     }
     let wanted: Vec<String> = paths
@@ -1176,8 +1201,36 @@ fn pick(app: &mut App, act: &mut Act, path: &str, from: usize, to: usize, anchor
     act.scroll_into_view(format!("compose-{path}"));
 }
 
+/// Widens `range` by one row up or down within `rows`, when that adjacent row is a line.
+fn widened(rows: &[Row], range: Range, up: bool) -> Option<(usize, usize)> {
+    let last = rows.len().checked_sub(1)?;
+    let (low, high) = (
+        range.from.min(range.to).min(last),
+        range.from.max(range.to).min(last),
+    );
+    if up {
+        let prev = low.checked_sub(1)?;
+        rows.get(prev)
+            .is_some_and(Row::is_line)
+            .then_some((prev, high))
+    } else {
+        let next = high.checked_add(1).filter(|&next| next < rows.len())?;
+        rows.get(next)
+            .is_some_and(Row::is_line)
+            .then_some((low, next))
+    }
+}
+
 /// `tr.compose`: the box a comment is written in, under the lines it is about.
 fn compose(app: &App, k: &Tokens, path: &str, rows: &Rc<Vec<Row>>, range: Range) -> V {
+    let Some(last) = rows.len().checked_sub(1) else {
+        return el().h(0.0);
+    };
+    let range = Range {
+        from: range.from.min(range.to).min(last),
+        to: range.from.max(range.to).min(last),
+        anchor: range.anchor.min(last),
+    };
     let key = format!("{COMPOSE}{path}");
     let typed = app.forms.value(&key, "").to_owned();
     let about = diff::comment_on(String::new(), path, rows, range.from, range.to, "");
@@ -1201,8 +1254,16 @@ fn compose(app: &App, k: &Tokens, path: &str, rows: &Rc<Vec<Row>>, range: Range)
             .pad_xy(SPACE_3, SPACE_2)
             .focus_ring(k.accent)
     };
-    let above = range.from > 0 && rows[range.from - 1].is_line();
-    let below = range.to + 1 < rows.len() && rows[range.to + 1].is_line();
+    let above = range
+        .from
+        .checked_sub(1)
+        .and_then(|i| rows.get(i))
+        .is_some_and(Row::is_line);
+    let below = range
+        .to
+        .checked_add(1)
+        .and_then(|i| rows.get(i))
+        .is_some_and(Row::is_line);
     let add = {
         let (fill, ink) = if ready {
             (k.ink, k.on_ink)
@@ -1238,13 +1299,13 @@ fn compose(app: &App, k: &Tokens, path: &str, rows: &Rc<Vec<Row>>, range: Range)
         let b = controls::small(k, key, label, label, !enabled);
         if enabled {
             b.on_press_with(move |app: &mut App, act: &mut Act| {
-                let r = app.changes.composing.get(&path).copied().unwrap_or(range);
-                let (from, to) = if up {
-                    (r.from - 1, r.to)
-                } else {
-                    (r.from, r.to + 1)
-                };
-                pick(app, act, &path, from, to, r.anchor);
+                let next = app.changes.parsed.get(&path).and_then(|rows| {
+                    let r = app.changes.composing.get(&path).copied().unwrap_or(range);
+                    widened(rows, r, up).map(|(from, to)| (from, to, r.anchor))
+                });
+                if let Some((from, to, anchor)) = next {
+                    pick(app, act, &path, from, to, anchor);
+                }
             })
         } else {
             b
@@ -1601,5 +1662,231 @@ mod tests {
             cut_middle("abcdefghij", 4),
             ("abcdef".to_owned(), "ghij".to_owned())
         );
+    }
+
+    #[test]
+    fn widened_guards_underflow_hunk_headers_and_end_of_diff() {
+        let rows = diff::parse("@@ -1,2 +1,2 @@\n-old\n+new\n");
+        assert_eq!(
+            widened(
+                &[],
+                Range {
+                    from: 0,
+                    to: 0,
+                    anchor: 0
+                },
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            widened(
+                &rows,
+                Range {
+                    from: 0,
+                    to: 0,
+                    anchor: 0
+                },
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            widened(
+                &rows,
+                Range {
+                    from: 1,
+                    to: 1,
+                    anchor: 1
+                },
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            widened(
+                &rows,
+                Range {
+                    from: 2,
+                    to: 2,
+                    anchor: 2
+                },
+                true
+            ),
+            Some((1, 2))
+        );
+        assert_eq!(
+            widened(
+                &rows,
+                Range {
+                    from: 1,
+                    to: 1,
+                    anchor: 1
+                },
+                false
+            ),
+            Some((1, 2))
+        );
+        assert_eq!(
+            widened(
+                &rows,
+                Range {
+                    from: 1,
+                    to: 2,
+                    anchor: 1
+                },
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            widened(
+                &rows,
+                Range {
+                    from: 10,
+                    to: 20,
+                    anchor: 10
+                },
+                false
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn compose_clamps_out_of_bounds_ranges_and_handles_empty_diffs_without_panicking() {
+        let app = App::new(
+            crate::bridge::Bridge::start(PathBuf::new()),
+            crate::zone::Zone::Fixed(0),
+            Some(0),
+            None,
+        );
+        let k = Tokens::of(weft::Scheme::Light);
+        let empty = Rc::new(Vec::new());
+        let _ = compose(
+            &app,
+            &k,
+            "a.rs",
+            &empty,
+            Range {
+                from: 5,
+                to: 10,
+                anchor: 5,
+            },
+        );
+        let rows = Rc::new(diff::parse("@@ -1,1 +1,1 @@\n+only\n"));
+        let _ = compose(
+            &app,
+            &k,
+            "a.rs",
+            &rows,
+            Range {
+                from: 99,
+                to: 120,
+                anchor: 99,
+            },
+        );
+        let _ = compose(
+            &app,
+            &k,
+            "a.rs",
+            &rows,
+            Range {
+                from: 5,
+                to: 1,
+                anchor: 5,
+            },
+        );
+        app.bridge().stop();
+    }
+
+    #[test]
+    fn after_prunes_composing_and_draft_text_when_a_diff_changes_or_disappears() {
+        let mut app = App::new(
+            crate::bridge::Bridge::start(PathBuf::new()),
+            crate::zone::Zone::Fixed(0),
+            Some(0),
+            None,
+        );
+        app.changes.open = Some(Subject {
+            bot: "b1".into(),
+            conversation: Some("c1".into()),
+        });
+        app.changes.asked.insert("a.rs".into());
+        app.changes.asked.insert("b.rs".into());
+        app.state.pages.asked(LIST, 1);
+        assert!(app.state.pages.take(
+            LIST,
+            1,
+            Ok(json!({"files": [
+                {"path": "a.rs", "status": "modified"},
+                {"path": "b.rs", "status": "modified"}
+            ]})),
+        ));
+        app.state.pages.asked("changes:file:a.rs", 2);
+        assert!(app.state.pages.take(
+            "changes:file:a.rs",
+            2,
+            Ok(json!({"kind": "text", "diff": "@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n"})),
+        ));
+        app.state.pages.asked("changes:file:b.rs", 3);
+        assert!(app.state.pages.take(
+            "changes:file:b.rs",
+            3,
+            Ok(json!({"kind": "text", "diff": "@@ -1,1 +1,1 @@\n+keep\n"})),
+        ));
+        after(&mut app);
+
+        app.changes.composing.insert(
+            "a.rs".into(),
+            Range {
+                from: 3,
+                to: 4,
+                anchor: 3,
+            },
+        );
+        app.forms.set("changes:compose:a.rs", "draft a");
+        app.changes.composing.insert(
+            "b.rs".into(),
+            Range {
+                from: 1,
+                to: 1,
+                anchor: 1,
+            },
+        );
+        app.forms.set("changes:compose:b.rs", "draft b");
+
+        // Shrinking a.rs drops its composing state and draft, while leaving unchanged b.rs alone.
+        app.state.pages.asked("changes:file:a.rs", 4);
+        assert!(app.state.pages.take(
+            "changes:file:a.rs",
+            4,
+            Ok(json!({"kind": "text", "diff": "@@ -1,1 +1,1 @@\n+x\n"})),
+        ));
+        after(&mut app);
+        assert!(!app.changes.composing.contains_key("a.rs"));
+        assert_eq!(app.forms.typed("changes:compose:a.rs"), None);
+        assert_eq!(
+            app.changes.composing.get("b.rs"),
+            Some(&Range {
+                from: 1,
+                to: 1,
+                anchor: 1
+            })
+        );
+        assert_eq!(app.forms.typed("changes:compose:b.rs"), Some("draft b"));
+
+        // Removing b.rs from the list drops its composing state and draft as well.
+        app.state.pages.asked(LIST, 5);
+        assert!(app.state.pages.take(
+            LIST,
+            5,
+            Ok(json!({"files": [{"path": "a.rs", "status": "modified"}]})),
+        ));
+        after(&mut app);
+        assert!(!app.changes.composing.contains_key("b.rs"));
+        assert_eq!(app.forms.typed("changes:compose:b.rs"), None);
+
+        app.bridge().stop();
     }
 }
