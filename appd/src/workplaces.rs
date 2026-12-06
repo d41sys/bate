@@ -41,6 +41,9 @@ const DOWNLOADED_FILES: usize = 100_000;
 const DOWNLOADED_DEPTH: usize = 32;
 /// The most one download may be, and the stated size cannot be more.
 const LARGEST_DOWNLOAD: u64 = 16 << 30;
+/// Pre-extraction caps on unpacked archive entries and total uncompressed bytes.
+const MAX_UNPACKED_ENTRIES: usize = 5_000;
+const MAX_UNPACKED_BYTES: u64 = 512 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -635,13 +638,115 @@ fn fetch_all(
     Ok(())
 }
 
+fn parse_listing_size(kind: &str, detail: &str) -> Result<u64, String> {
+    let bad = || format!("cannot read entry size from archive listing: {detail:?}");
+    let mut parts = detail.split_whitespace();
+    let _mode = parts.next().ok_or_else(bad)?;
+    let size_str = if kind == "zip" {
+        // Info-ZIP `unzip -Zs`: `<mode> <ver> <os> <size> <attr> <method> <date> <time> <name>`
+        parts.nth(2).ok_or_else(bad)?
+    } else {
+        // macOS BSD `tar -tvzf`: `<mode> <nlink> <user> <group> <size> <mon> <day> <time/yr> <name>`
+        // GNU `tar -tvzf`:       `<mode> <user/group> <size> <date> <time> <name>`
+        let second = parts.next().ok_or_else(bad)?;
+        if second.contains('/') {
+            parts.next().ok_or_else(bad)?
+        } else if second.bytes().all(|b| b.is_ascii_digit()) {
+            parts.nth(2).ok_or_else(bad)?
+        } else {
+            return Err(bad());
+        }
+    };
+    size_str.parse::<u64>().map_err(|_| bad())
+}
+
+/// Validates an archive's name listing (`names`) and verbose listing (`long`) before any entry is
+/// extracted: rejects empty or mismatched listings, entry counts above `max_entries`, unsafe paths
+/// (absolute, `..`, backslashes, control characters, excessive depth), non-regular/non-directory
+/// entries (links, devices, pipes, sockets, unknown), unparseable sizes, and total unpacked bytes
+/// above `max_bytes`.
+fn check_archive_listing(
+    kind: &str,
+    names: &str,
+    long: &str,
+    max_entries: usize,
+    max_bytes: u64,
+) -> Result<(), String> {
+    let name_lines: Vec<&str> = names.lines().collect();
+    // `-` a file, `d` a folder; a link shows as `l` or `h`, a device or pipe as another. Of
+    // `unzip -Zs` the entries are the lines that start with a kind (not its header or totals).
+    let detail_lines: Vec<&str> = (long.lines())
+        .filter(|l| kind != "zip" || l.starts_with(['-', 'd', 'l', 'h', 'b', 'c', 'p', 's', '?']))
+        .collect();
+    if name_lines.is_empty() {
+        return Err("the archive is empty".into());
+    }
+    if name_lines.len() != detail_lines.len() {
+        return Err("the archive has a listing that cannot be read".into());
+    }
+    if name_lines.len() > max_entries {
+        return Err(format!(
+            "the archive has {} entries, more than the limit of {max_entries}",
+            name_lines.len()
+        ));
+    }
+    let mut total_bytes: u64 = 0;
+    for (name, detail) in name_lines.into_iter().zip(detail_lines) {
+        if name.is_empty() || name.contains('\\') || name.chars().any(char::is_control) {
+            return Err(format!(
+                "the archive has {name:?}, which is outside its folder"
+            ));
+        }
+        let path = Path::new(name);
+        let inside =
+            (path.components()).all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+        if !inside {
+            return Err(format!(
+                "the archive has {name:?}, which is outside its folder"
+            ));
+        }
+        if path.components().count() > DOWNLOADED_DEPTH {
+            return Err(format!("the archive has {name:?}, which is too deep"));
+        }
+        if !detail.starts_with(['-', 'd']) {
+            return Err(format!(
+                "the archive has {name:?}, which is not a plain file or folder"
+            ));
+        }
+        let size = parse_listing_size(kind, detail)?;
+        total_bytes = total_bytes
+            .checked_add(size)
+            .ok_or_else(|| format!("the archive unpacks to more than {max_bytes} bytes"))?;
+        if total_bytes > max_bytes {
+            return Err(format!(
+                "the archive unpacks to more than {max_bytes} bytes"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Unpacks the archive at `archive` (`kind`: a `.tar.gz` with `/usr/bin/tar`, a `.zip` with
 /// `/usr/bin/unzip`) into the folder `dest`, once the listing shows that every entry is a plain
-/// file or folder and stays inside `dest`: no absolute path, no `..`, no link, device or other
-/// special file.
-// shortcut: the unpacked size is not capped (the hash pins the archive, and its maker is the
-// workplace's, who also supplies the program); cap it if archives from others are ever taken.
+/// file or folder, stays inside `dest`, and fits within `MAX_UNPACKED_ENTRIES` and
+/// `MAX_UNPACKED_BYTES`: no absolute path, no `..`, no link, device or other special file.
 pub fn unpack(kind: &str, archive: &Path, dest: &Path) -> Result<(), String> {
+    unpack_with_limits(
+        kind,
+        archive,
+        dest,
+        MAX_UNPACKED_ENTRIES,
+        MAX_UNPACKED_BYTES,
+    )
+}
+
+fn unpack_with_limits(
+    kind: &str,
+    archive: &Path,
+    dest: &Path,
+    max_entries: usize,
+    max_bytes: u64,
+) -> Result<(), String> {
     let (a, d) = (archive.as_os_str(), dest.as_os_str());
     let o = |s: &'static str| OsStr::new(s);
     let (tool, names, long, extract) = if kind == "zip" {
@@ -671,38 +776,8 @@ pub fn unpack(kind: &str, archive: &Path, dest: &Path) -> Result<(), String> {
         String::from_utf8(out.stdout)
             .map_err(|_| "the archive has names that are not text".to_owned())
     };
-    let (names, kinds) = (run(&names)?, run(&long)?);
-    // `-` a file, `d` a folder; a link shows as `l` or `h`, a device or pipe as another. Of
-    // `unzip -Zs` the entries are the lines that start with a kind (not its header or totals).
-    let kinds: Vec<&str> = (kinds.lines())
-        .filter(|l| kind != "zip" || l.starts_with(['-', 'd', 'l', 'b', 'c', 'p', 's', '?']))
-        .collect();
-    if names.lines().count() != kinds.len()
-        || names.lines().count() > LIMITS.files + DOWNLOADED_FILES
-    {
-        return Err(format!(
-            "the archive has more than {} files and folders, or a listing that cannot be read",
-            LIMITS.files + DOWNLOADED_FILES
-        ));
-    }
-    for (name, kind) in names.lines().zip(kinds) {
-        let path = Path::new(name);
-        let inside =
-            (path.components()).all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-        if name.is_empty() || !inside {
-            return Err(format!(
-                "the archive has {name:?}, which is outside its folder"
-            ));
-        }
-        if path.components().count() > DOWNLOADED_DEPTH {
-            return Err(format!("the archive has {name:?}, which is too deep"));
-        }
-        if !kind.starts_with(['-', 'd']) {
-            return Err(format!(
-                "the archive has {name:?}, which is not a plain file or folder"
-            ));
-        }
-    }
+    let (names, long) = (run(&names)?, run(&long)?);
+    check_archive_listing(kind, &names, &long, max_entries, max_bytes)?;
     run(&extract).map(drop)
 }
 
@@ -850,6 +925,183 @@ mod tests {
         assert!(!root.join("escape").exists());
         let err = unpack("zip", &root.join("in/x.txt"), &root).unwrap_err();
         assert!(err.contains("cannot unpack"), "{err}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn archive_listing_accepts_valid_tar_and_zip_listings() {
+        let bsd_names = "roles/\nsub dir/hello world.txt\nworkplace.json\n";
+        let bsd_long = "\
+drwxr-xr-x  0 0      0           0 Jan  1  1970 roles/
+-rw-r--r--  0 d41sy  staff    1024 Dec  6 18:12 sub dir/hello world.txt
+-rw-r--r--  0 0      0         512 Jan  1  1970 workplace.json
+";
+        check_archive_listing("tar.gz", bsd_names, bsd_long, 3, 1536).unwrap();
+
+        let gnu_names = "dir/\ndir/file.txt\n";
+        let gnu_long = "\
+drwxr-xr-x root/root         0 2026-12-06 18:12 dir/
+-rw-r--r-- root/root      2048 2026-12-06 18:12 dir/file.txt
+";
+        check_archive_listing("tar.gz", gnu_names, gnu_long, 2, 2048).unwrap();
+
+        let zip_names = "bin/\nbin/run\nsub dir/hello world.txt\n";
+        let zip_long = "\
+Archive:  /tmp/test.zip
+Zip file size: 512 bytes, number of entries: 3
+drwxr-xr-x  3.0 unx        0 bx stor 26-Dec-06 18:12 bin/
+-rwxr-xr-x  3.0 unx      100 tx defN 26-Dec-06 18:12 bin/run
+-rw-r--r--  3.0 unx     1900 tx defN 26-Dec-06 18:12 sub dir/hello world.txt
+3 files, 2000 bytes uncompressed, 250 bytes compressed:  87.5%
+";
+        check_archive_listing("zip", zip_names, zip_long, 3, 2000).unwrap();
+    }
+
+    #[test]
+    fn archive_listing_rejects_entry_count_and_byte_caps() {
+        let names = "a.txt\nb.txt\nc.txt\n";
+        let long = "\
+-rw-r--r--  0 0      0         100 Jan  1  1970 a.txt
+-rw-r--r--  0 0      0         100 Jan  1  1970 b.txt
+-rw-r--r--  0 0      0         100 Jan  1  1970 c.txt
+";
+        let err = check_archive_listing("tar.gz", names, long, 2, 1024).unwrap_err();
+        assert!(err.contains("entries"), "{err}");
+
+        let bomb_tar_names = "bomb.bin\n";
+        let bomb_tar_long = "-rw-r--r--  0 0      0   536870913 Jan  1  1970 bomb.bin\n";
+        let err = check_archive_listing(
+            "tar.gz",
+            bomb_tar_names,
+            bomb_tar_long,
+            MAX_UNPACKED_ENTRIES,
+            MAX_UNPACKED_BYTES,
+        )
+        .unwrap_err();
+        assert!(err.contains("bytes"), "{err}");
+
+        let bomb_zip_names = "a.bin\nb.bin\n";
+        let bomb_zip_long = "\
+Archive:  /tmp/bomb.zip
+Zip file size: 100 bytes, number of entries: 2
+-rw-r--r--  3.0 unx 300000000 bx defN 26-Dec-06 18:12 a.bin
+-rw-r--r--  3.0 unx 300000000 bx defN 26-Dec-06 18:12 b.bin
+2 files, 600000000 bytes uncompressed, 100 bytes compressed:  99.9%
+";
+        let err = check_archive_listing(
+            "zip",
+            bomb_zip_names,
+            bomb_zip_long,
+            MAX_UNPACKED_ENTRIES,
+            MAX_UNPACKED_BYTES,
+        )
+        .unwrap_err();
+        assert!(err.contains("bytes"), "{err}");
+
+        // Overflow via checked_add fails closed.
+        let overflow_names = "a.bin\nb.bin\n";
+        let overflow_long = format!(
+            "-rw-r--r--  0 0 0 {} Jan  1  1970 a.bin\n-rw-r--r--  0 0 0 1 Jan  1  1970 b.bin\n",
+            u64::MAX
+        );
+        assert!(
+            check_archive_listing("tar.gz", overflow_names, &overflow_long, 10, u64::MAX).is_err()
+        );
+
+        // Empty and mismatched listings fail closed.
+        assert!(check_archive_listing("tar.gz", "", "", 10, 1024).is_err());
+        assert!(
+            check_archive_listing("tar.gz", "a.txt\nb.txt\n", bomb_tar_long, 10, u64::MAX).is_err()
+        );
+    }
+
+    #[test]
+    fn archive_listing_rejects_unsafe_types_paths_and_unparseable_sizes() {
+        for (label, detail) in [
+            (
+                "symlink",
+                "lrwxr-xr-x  0 0 0 0 Jan  1  1970 x -> /etc/passwd\n",
+            ),
+            ("hardlink", "hrw-r--r--  0 0 0 0 Jan  1  1970 x link to y\n"),
+            ("block", "brw-r--r--  0 0 0 1, 0 Jan  1  1970 x\n"),
+            ("char", "crw-r--r--  0 0 0 1, 3 Jan  1  1970 x\n"),
+            ("pipe", "prw-r--r--  0 0 0 0 Jan  1  1970 x\n"),
+            ("socket", "srw-r--r--  0 0 0 0 Jan  1  1970 x\n"),
+            ("unknown", "?rw-r--r--  0 0 0 0 Jan  1  1970 x\n"),
+        ] {
+            let err = check_archive_listing("tar.gz", "x\n", detail, 10, 1024).unwrap_err();
+            assert!(err.contains("not a plain file"), "{label}: {err}");
+        }
+
+        let plain = "-rw-r--r--  0 0 0 10 Jan  1  1970 x\n";
+        for bad_name in [
+            "/abs/file",
+            "../escape",
+            "a/../../escape",
+            "a\\b",
+            "a\0b",
+            "a\x1bb",
+        ] {
+            let names = format!("{bad_name}\n");
+            let err = check_archive_listing("tar.gz", &names, plain, 10, 1024).unwrap_err();
+            assert!(err.contains("outside its folder"), "{bad_name:?}: {err}");
+        }
+
+        for (kind, bad_detail) in [
+            (
+                "tar.gz",
+                "-rw-r--r--  0 0 0 notanumber Jan  1  1970 a.txt\n",
+            ),
+            ("tar.gz", "-rw-r--r--  0 0\n"),
+            ("tar.gz", "-rw-r--r--  weird 0 0 10 Jan  1  1970 a.txt\n"),
+            (
+                "zip",
+                "-rw-r--r--  3.0 unx nope tx defN 26-Dec-06 18:12 a.txt\n",
+            ),
+            ("zip", "-rw-r--r--  3.0 unx\n"),
+        ] {
+            let err = check_archive_listing(kind, "a.txt\n", bad_detail, 10, 1024).unwrap_err();
+            assert!(err.contains("entry size"), "{kind} / {bad_detail:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn unpack_enforces_entry_and_byte_caps_before_extraction() {
+        let root = std::env::temp_dir().join(format!("appd-{}-tar-caps", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let inside = root.join("in");
+        fs::create_dir_all(&inside).unwrap();
+        fs::write(inside.join("one.bin"), [b'a'; 2048]).unwrap();
+        fs::write(inside.join("two.bin"), [b'b'; 2048]).unwrap();
+        let tgz = root.join("sample.tar.gz");
+        let done = Command::new("/usr/bin/tar")
+            .arg("-czf")
+            .arg(&tgz)
+            .arg("-C")
+            .arg(&inside)
+            .args(["one.bin", "two.bin"])
+            .status()
+            .unwrap();
+        assert!(done.success());
+
+        let dest_bytes = root.join("out-bytes");
+        fs::create_dir(&dest_bytes).unwrap();
+        let err = unpack_with_limits("tar.gz", &tgz, &dest_bytes, 100, 1024).unwrap_err();
+        assert!(err.contains("bytes"), "{err}");
+        assert!(fs::read_dir(&dest_bytes).unwrap().next().is_none());
+
+        let dest_entries = root.join("out-entries");
+        fs::create_dir(&dest_entries).unwrap();
+        let err = unpack_with_limits("tar.gz", &tgz, &dest_entries, 1, 1024 * 1024).unwrap_err();
+        assert!(err.contains("entries"), "{err}");
+        assert!(fs::read_dir(&dest_entries).unwrap().next().is_none());
+
+        let dest_ok = root.join("out-ok");
+        fs::create_dir(&dest_ok).unwrap();
+        unpack_with_limits("tar.gz", &tgz, &dest_ok, 10, 8192).unwrap();
+        assert_eq!(fs::read(dest_ok.join("one.bin")).unwrap().len(), 2048);
+        assert_eq!(fs::read(dest_ok.join("two.bin")).unwrap().len(), 2048);
+
         fs::remove_dir_all(&root).unwrap();
     }
 }
