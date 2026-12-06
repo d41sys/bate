@@ -196,14 +196,22 @@ fn tool_list(
                 "why": {"type": "string", "description": "What it is for, in a sentence the person reads"}},
                 "required": ["name", "site", "why"]}}}));
         list.push(json!({"type": "function", "function": {"name": DESKTOP,
-            "description": "See and control other apps on this Mac without taking the focus from the user. `apps` lists the apps and their windows (window ids). `look` reads a window as a tree of numbered elements; `press` or `set_value` act on an element by its number from the latest `look` of that window, and `type` types text into an element or into whatever has the focus. `screenshot` saves a picture of a window in your folder and gives its path. Look again after any action: the numbers change. If the user lacks a macOS permission, the result says which.",
+            "description": "See and control other apps on this Mac. `apps` lists the apps and their windows (window ids). `look` reads a window as a tree of numbered elements; `press` or `set_value` act on an element by its number from the latest `look` of that window, and `type` types paced text into an element or into whatever has the focus without taking focus. `key_chord` focuses the app/window and presses a key with optional modifiers; `menu` triggers a menu bar item by label path (e.g. `[\"File\", \"Save\"]`); `scroll` scrolls a window or element by pixel deltas (`dx`, `dy`); `click` clicks or double-clicks at window-relative `(x, y)` coordinates. `screenshot` saves a picture of a window in your folder and gives its path. Look again after any action: the numbers change. If the user lacks a macOS permission, the result says which.",
             "parameters": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["apps", "look", "screenshot", "press", "set_value", "type"]},
+                "action": {"type": "string", "enum": ["apps", "look", "screenshot", "press", "set_value", "type", "key_chord", "menu", "scroll", "click"]},
                 "app": {"type": "string", "description": "The app's name, as `apps` lists it (all but `apps`)"},
                 "window": {"type": "integer", "description": "A window id from `apps` (default: the app's front window)"},
-                "element": {"type": "integer", "description": "For `press` and `set_value`, and optionally `type`: the element's number"},
+                "element": {"type": "integer", "description": "For `press` and `set_value`, and optionally `type` and `scroll`: the element's number"},
                 "text": {"type": "string", "description": "For `type`"},
-                "value": {"type": "string", "description": "For `set_value`"}},
+                "value": {"type": "string", "description": "For `set_value`"},
+                "key": {"type": "string", "description": "For `key_chord`: named key (`return`, `tab`, `space`, `escape`, `delete`, `forward_delete`, `up`/`down`/`left`/`right`, `home`, `end`, `page_up`, `page_down`, `f1`-`f12`) or single ASCII letter/digit/punctuation"},
+                "modifiers": {"type": "array", "items": {"type": "string", "enum": ["command", "shift", "option", "control"]}, "description": "For `key_chord`: optional modifier keys"},
+                "path": {"type": "array", "items": {"type": "string"}, "description": "For `menu`: 1 to 5 menu bar item labels, e.g. `[\"File\", \"Save\"]`"},
+                "dx": {"type": "integer", "description": "For `scroll`: horizontal pixel delta (-2000 to 2000)"},
+                "dy": {"type": "integer", "description": "For `scroll`: vertical pixel delta (-2000 to 2000)"},
+                "x": {"type": "number", "description": "For `click`: window-relative horizontal coordinate (>= 0)"},
+                "y": {"type": "number", "description": "For `click`: window-relative vertical coordinate (>= 0)"},
+                "double": {"type": "boolean", "description": "For `click`: set true to double-click"}},
                 "required": ["action"]}}}));
         list.extend(proto::apple::APPS.iter().map(apple_tool));
         if peers {
@@ -1524,6 +1532,21 @@ impl Turn {
             })
         };
         let (action, app) = (arg("action"), arg("app"));
+        if matches!(
+            action.as_str(),
+            "look"
+                | "screenshot"
+                | "press"
+                | "set_value"
+                | "type"
+                | "key_chord"
+                | "menu"
+                | "scroll"
+                | "click"
+        ) && app.trim().is_empty()
+        {
+            return Err("`app` must be the name of an app, as `apps` lists it.".into());
+        }
         let what = match action.as_str() {
             "apps" => "list the apps and windows".to_owned(),
             "look" => format!("look at {app}"),
@@ -1535,15 +1558,134 @@ impl Turn {
                 arg("value")
             ),
             "type" => format!("type into {app}: {}", arg("text")),
+            "key_chord" => {
+                let raw_key = arg("key");
+                if raw_key.chars().any(char::is_control) {
+                    return Err("`key` cannot contain control characters.".into());
+                }
+                let key = raw_key.trim().to_ascii_lowercase();
+                if key.is_empty() {
+                    return Err("`key` is required for `key_chord`.".into());
+                }
+                let mut parts: Vec<&str> = Vec::new();
+                match args.get("modifiers") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::Array(mods)) => {
+                        if mods.len() > 4 {
+                            return Err("at most 4 modifiers may be combined.".into());
+                        }
+                        for m in mods {
+                            let Some(s) = m.as_str() else {
+                                return Err(
+                                    "`modifiers` must be strings: command, shift, option or control."
+                                        .into(),
+                                );
+                            };
+                            let label = match s {
+                                "command" | "cmd" | "meta" => "cmd",
+                                "shift" => "shift",
+                                "option" | "alt" | "opt" => "option",
+                                "control" | "ctrl" => "ctrl",
+                                other => {
+                                    return Err(format!(
+                                        "`{other}` is not a modifier: command, shift, option or control."
+                                    ));
+                                }
+                            };
+                            if parts.contains(&label) {
+                                return Err(format!("duplicate modifier `{label}`."));
+                            }
+                            parts.push(label);
+                        }
+                    }
+                    Some(_) => {
+                        return Err(
+                            "`modifiers` must be a list of modifiers: command, shift, option or control."
+                                .into(),
+                        );
+                    }
+                }
+                parts.push(&key);
+                format!("press {} in {app}", parts.join("+"))
+            }
+            "menu" => {
+                let Some(segments) = args.get("path").and_then(Value::as_array) else {
+                    return Err("`path` must be a list of 1 to 5 menu labels.".into());
+                };
+                if segments.is_empty() || segments.len() > 5 {
+                    return Err("`path` must contain between 1 and 5 menu labels.".into());
+                }
+                let mut labels = Vec::with_capacity(segments.len());
+                for seg in segments {
+                    let Some(s) = seg.as_str() else {
+                        return Err("each menu label must be text.".into());
+                    };
+                    if s.chars().any(char::is_control) {
+                        return Err("menu labels cannot contain control characters.".into());
+                    }
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() || trimmed.chars().count() > 120 {
+                        return Err("each menu label must be 1 to 120 characters.".into());
+                    }
+                    labels.push(trimmed);
+                }
+                format!("menu {} in {app}", labels.join(" > "))
+            }
+            "scroll" => {
+                let dx = args
+                    .get("dx")
+                    .and_then(Value::as_i64)
+                    .ok_or("`dx` must be an integer from -2000 to 2000.")?;
+                let dy = args
+                    .get("dy")
+                    .and_then(Value::as_i64)
+                    .ok_or("`dy` must be an integer from -2000 to 2000.")?;
+                if !(-2000..=2000).contains(&dx)
+                    || !(-2000..=2000).contains(&dy)
+                    || (dx == 0 && dy == 0)
+                {
+                    return Err(
+                        "`dx` and `dy` must be between -2000 and 2000 and not both 0.".into(),
+                    );
+                }
+                match args.get("element") {
+                    None | Some(Value::Null) => format!("scroll {app} (dx={dx}, dy={dy})"),
+                    Some(_) => format!(
+                        "scroll element {} in {app} (dx={dx}, dy={dy})",
+                        arg("element")
+                    ),
+                }
+            }
+            "click" => {
+                let x = args
+                    .get("x")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && (0.0..=16_384.0).contains(v))
+                    .ok_or("`x` must be a finite number from 0 to 16384.")?;
+                let y = args
+                    .get("y")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && (0.0..=16_384.0).contains(v))
+                    .ok_or("`y` must be a finite number from 0 to 16384.")?;
+                let x = if x == 0.0 { 0.0 } else { x };
+                let y = if y == 0.0 { 0.0 } else { y };
+                let double = match args.get("double") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err("`double` must be true or false.".into()),
+                };
+                if double {
+                    format!("double-click ({x}, {y}) in {app}")
+                } else {
+                    format!("click ({x}, {y}) in {app}")
+                }
+            }
             other => {
                 return Err(format!(
-                    "`{other}` is not an action: apps, look, screenshot, press, set_value or type."
+                    "`{other}` is not an action: apps, look, screenshot, press, set_value, type, key_chord, menu, scroll or click."
                 ));
             }
         };
-        if action != "apps" && app.trim().is_empty() {
-            return Err("`app` must be the name of an app, as `apps` lists it.".into());
-        }
         // The whole action is the target, never cut: a grant is for exactly this, and the user
         // reads all of it.
         self.allowed(Kind::Desktop, what.clone(), format!("Desktop: {what}"))?;
