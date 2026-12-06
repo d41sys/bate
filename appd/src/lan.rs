@@ -151,7 +151,9 @@ fn origin_matches_host(origin: &str, host: &str) -> bool {
         return false;
     }
     let host = host.trim();
-    let strip_443 = |h: &str| h.strip_suffix(":443").unwrap_or(h);
+    fn strip_443(h: &str) -> &str {
+        h.strip_suffix(":443").unwrap_or(h)
+    }
     let (origin_host, req_host) = (strip_443(authority), strip_443(host));
     !origin_host.is_empty() && !req_host.is_empty() && origin_host.eq_ignore_ascii_case(req_host)
 }
