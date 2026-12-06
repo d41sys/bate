@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { madeBy } from "./addons.ts";
 import { botFileLines } from "./botFile.ts";
 import { Choose } from "./ProjectDialog.tsx";
@@ -13,22 +13,57 @@ export function NewBot({ opened, report }: { opened: (bot: string) => void; repo
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
   const [avatar, setAvatar] = useState("");
+  const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [importError, setImportError] = useState("");
   /** The file chosen and what it holds, shown before anything is made; the import must be of this very file. */
   const [asked, setAsked] = useState<{ path: string; preview: BotFilePreview }>();
-  const look = (path: string) =>
-    request<BotFilePreview>("preview_bot_file", { path }).then((preview) => (setAsked({ path, preview }), setImportError("")), (e: Error) => setImportError(e.message));
+  const creatingRef = useRef(false);
+  const latest = useRef(0);
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+  const look = (path: string) => {
+    const mine = ++latest.current;
+    return request<BotFilePreview>("preview_bot_file", { path }).then(
+      (preview) => {
+        if (gone.current || mine !== latest.current) return;
+        setAsked({ path, preview });
+        setImportError("");
+      },
+      (e: Error) => {
+        if (gone.current || mine !== latest.current) return;
+        setImportError(e.message);
+      },
+    );
+  };
   const create = async () => {
+    if (creatingRef.current || !name.trim()) return;
+    creatingRef.current = true;
+    setCreating(true);
+    setError("");
     let bot: Bot;
     try {
       bot = (await request<{ bot: Bot }>("create_bot", { name: name.trim() })).bot;
     } catch (e) {
-      return setError((e as Error).message);
+      creatingRef.current = false;
+      if (!gone.current) {
+        setCreating(false);
+        setError((e as Error).message);
+      }
+      return;
     }
     // The bot exists now: if its purpose cannot be saved, it opens all the same, and Settings has the rest.
     if (purpose.trim() || avatar.trim()) await request("set_bot", { bot: bot.id, instructions: purpose.trim(), avatar: avatar.trim() }).catch((e: Error) => report(e.message));
-    opened(bot.id);
+    creatingRef.current = false;
+    if (!gone.current) {
+      setCreating(false);
+      opened(bot.id);
+    }
   };
   return (
     <section className="fields stack">
@@ -59,7 +94,7 @@ export function NewBot({ opened, report }: { opened: (bot: string) => void; repo
           <textarea maxLength={8000} rows={3} placeholder="What this bot is for and how it should answer" value={purpose} onChange={(e) => setPurpose(e.target.value)} />
         </label>
         <div className="field">Icon <IconPicker value={avatar} name={name} onChange={setAvatar} /></div>
-        <button disabled={!name.trim()}>Create</button>
+        <button disabled={creating || !name.trim()}>Create</button>
         {error && <p className="error" role="alert">{error}</p>}
       </form>
       {inShell && (

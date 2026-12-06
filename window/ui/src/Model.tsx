@@ -20,26 +20,57 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
   const [onPlan, setOnPlan] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const chip = useRef<HTMLButtonElement>(null);
-  const loadModels = () =>
+  const gone = useRef(false);
+  const latestModels = useRef(0);
+  const loadModels = () => {
+    const mine = ++latestModels.current;
     void request<{ models: string[] }>("list_models").then(
-      (d) => { setServerModels(d.models); setListError(""); },
-      (e: Error) => setListError(e.message),
+      (d) => {
+        if (gone.current || mine !== latestModels.current) return;
+        setServerModels(d.models);
+        setListError("");
+      },
+      (e: Error) => {
+        if (gone.current || mine !== latestModels.current) return;
+        setListError(e.message);
+      },
     );
+  };
   // Again when the sign-in changes: the list is the plan's then, or the model server's.
   useEffect(() => {
+    gone.current = false;
     loadModels();
-    return listen((frame) => {
+    const stop = listen((frame) => {
       if (frame.type === "chatgpt_changed") loadModels();
     });
+    return () => {
+      gone.current = true;
+      stop();
+    };
   }, []);
   // Only Bate's own window may read the sign-in, as in Settings.
   useEffect(() => {
     if (!inShell) return;
-    const load = () => request<{ signedIn: boolean }>("get_chatgpt").then((c) => setOnPlan(c.signedIn), () => {});
+    let cancelled = false;
+    let latest = 0;
+    const load = () => {
+      const mine = ++latest;
+      request<{ signedIn: boolean }>("get_chatgpt").then(
+        (c) => {
+          if (cancelled || mine !== latest) return;
+          setOnPlan(c.signedIn);
+        },
+        () => {},
+      );
+    };
     load();
-    return listen((frame) => {
+    const stop = listen((frame) => {
       if (frame.type === "chatgpt_changed") load();
     });
+    return () => {
+      cancelled = true;
+      stop();
+    };
   }, []);
   // While open: a click outside, or Esc, closes it. Esc is taken here so that it does not also stop the bot.
   useEffect(() => {

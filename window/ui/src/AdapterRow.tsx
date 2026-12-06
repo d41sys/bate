@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { adapterFacts, type Adapter, type AdapterPreview } from "./agents.ts";
 import { BrandGlyph } from "./BrandIcon.tsx";
 import { Setting } from "./Form.tsx";
@@ -11,14 +11,32 @@ export function AdapterRow({ label, adapter, reload }: { label: string; adapter:
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const gone = useRef(false);
+  const latest = useRef(0);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
   // `checking`: only a newer version is worth a sheet; else the row says it is up to date.
   const look = (checking: boolean) => {
+    const mine = ++latest.current;
     setError("");
     setNote("");
     setBusy(true);
     request<AdapterPreview>("preview_agent", { name: adapter.name }).then(
-      (preview) => (setBusy(false), checking && !preview.update ? setNote(`Up to date: version ${preview.version} is the newest listed.`) : setAsk({ preview })),
-      (e: Error) => (setBusy(false), setError(e.message)),
+      (preview) => {
+        if (gone.current || mine !== latest.current) return;
+        setBusy(false);
+        if (checking && !preview.update) setNote(`Up to date: version ${preview.version} is the newest listed.`);
+        else setAsk({ preview });
+      },
+      (e: Error) => {
+        if (gone.current || mine !== latest.current) return;
+        setBusy(false);
+        setError(e.message);
+      },
     );
   };
   const done = () => void reload();

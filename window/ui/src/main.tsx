@@ -33,6 +33,7 @@ import { NewBot } from "./NewBot.tsx";
 import { LATER } from "./firstRun.ts";
 import { Palette, type Choice } from "./Palette.tsx";
 import { RowMenu } from "./RowMenu.tsx";
+import { reorderIds, safeBrowserUrl } from "./uiSafety.ts";
 import "./highlight.css";
 import { Blocks, Folder, Inbox, Plus, Settings as Gear, type SolarIcon, SquarePen } from "./icons.ts";
 import "./style.css";
@@ -153,12 +154,16 @@ function App() {
 
   // Puts `moved` where `onto` is; the service keeps the order.
   const reorder = (moved: string, onto: string) => {
-    const ids = bots.map((b) => b.id);
-    ids.splice(ids.indexOf(moved), 1);
-    // Down: after `onto`; up: before it. Both are `onto`'s old place.
-    ids.splice(bots.findIndex((b) => b.id === onto), 0, moved);
+    const ids = reorderIds(bots.map((b) => b.id), moved, onto);
+    if (!ids) return;
+    const byId = new Map(bots.map((b) => [b.id, b] as const));
+    const ordered = ids.flatMap((id) => {
+      const b = byId.get(id);
+      return b ? [b] : [];
+    });
+    if (ordered.length !== bots.length) return;
     // At once, so a quick second move starts from this order.
-    setBots(ids.map((id) => bots.find((b) => b.id === id)!));
+    setBots(ordered);
     request("order_bots", { bots: ids }).catch((e: Error) => setError(e.message));
   };
   const move = (id: string, by: number) => {
@@ -304,6 +309,7 @@ function App() {
       className="bot"
       draggable
       onDragStart={() => setDragged(b.id)}
+      onDragEnd={() => setDragged(undefined)}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -573,7 +579,8 @@ addEventListener("click", (e) => {
   const link = (e.target as Element).closest?.("a[target=_blank]");
   if (link instanceof HTMLAnchorElement && link.href) {
     e.preventDefault();
-    openInBrowser(link.href);
+    const safe = safeBrowserUrl(link.href);
+    if (safe) openInBrowser(safe);
   }
 });
 

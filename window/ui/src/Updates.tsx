@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Group, Problem, Setting, useSaves } from "./Form.tsx";
 import { inShell, listen, request } from "./service.ts";
 
@@ -8,10 +8,29 @@ type Update = { state: "off" | "current" | "checking" | "ready" | "waiting" | "e
 export function Updates() {
   const [update, setUpdate] = useState<Update>();
   const { run, fail, error } = useSaves();
-  const load = () => request<Update>("get_update").then(setUpdate, (e: Error) => fail("load", e.message));
+  const gone = useRef(false);
+  const latest = useRef(0);
+  const load = () => {
+    const mine = ++latest.current;
+    return request<Update>("get_update").then(
+      (u) => {
+        if (gone.current || mine !== latest.current) return;
+        setUpdate(u);
+      },
+      (e: Error) => {
+        if (gone.current || mine !== latest.current) return;
+        fail("load", e.message);
+      },
+    );
+  };
   useEffect(() => {
+    gone.current = false;
     void load();
-    return listen((frame) => frame.type === "update_changed" && void load());
+    const stop = listen((frame) => frame.type === "update_changed" && void load());
+    return () => {
+      gone.current = true;
+      stop();
+    };
   }, []);
   const act = (p: Promise<unknown>) => run("update", p).then(load);
   const ready = update?.available && (update.state === "ready" || update.state === "waiting");

@@ -8,10 +8,28 @@ type Helper = { installed: boolean; path: string; connected: boolean; accessibil
 export function Helper() {
   const [helper, setHelper] = useState<Helper>();
   const { run, fail, error } = useSaves();
-  const load = () => request<Helper>("get_helper").then(setHelper, (e: Error) => fail("load", e.message));
   useEffect(() => {
+    let gone = false;
+    let latest = 0;
+    const load = () => {
+      const mine = ++latest;
+      return request<Helper>("get_helper").then(
+        (h) => {
+          if (gone || mine !== latest) return;
+          setHelper(h);
+        },
+        (e: Error) => {
+          if (gone || mine !== latest) return;
+          fail("load", e.message);
+        },
+      );
+    };
     void load();
-    return listen((frame) => frame.type === "helper_changed" && void load());
+    const stop = listen((frame) => frame.type === "helper_changed" && void load());
+    return () => {
+      gone = true;
+      stop();
+    };
   }, []);
   const open = (pane: "accessibility" | "screen_recording" | "full_disk_access") => run(pane, request("open_helper_settings", { pane }));
   // Unknown until the helper runs: it starts when a bot first uses it, or when a button below is pressed.
