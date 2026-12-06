@@ -18,18 +18,21 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
+use tungstenite::protocol::{Role, WebSocketConfig};
+use tungstenite::{Message, WebSocket};
 
 /// The port when `APPD_LAN_PORT` does not name another (0: any free one).
 const DEFAULT_PORT: u16 = 47822;
 const CODE_LIFE: Duration = Duration::from_secs(5 * 60);
 const CODE_TRIES: u8 = 5;
-// shortcut: long-poll over HTTPS, upgrade to WebSocket if latency requires it
+/// How long a WebSocket relay waits for a client frame before draining service lines.
+const WS_POLL: Duration = Duration::from_millis(25);
 /// How long a page's `recv` waits for a line.
 const POLL: Duration = Duration::from_secs(25);
 /// A page that has not asked for lines this long is gone.
@@ -349,17 +352,305 @@ impl Lan {
         tcp.set_nonblocking(false)?;
         tcp.set_write_timeout(Some(Duration::from_secs(10)))?;
         let tls = ServerConnection::new(config).map_err(io::Error::other)?;
-        let mut stream = StreamOwned::new(tls, Timed(tcp, Instant::now() + REQUEST));
-        let answer = match read(&mut stream) {
-            Ok(request) if on.load(Ordering::Relaxed) => self.answer(&request),
+        let stream = StreamOwned::new(tls, Timed(tcp, Instant::now() + REQUEST));
+        self.serve_stream(stream, &paths::socket(), on)
+    }
+
+    fn serve_stream<S: LanTransport>(
+        &self,
+        mut stream: S,
+        socket_path: &Path,
+        on: &AtomicBool,
+    ) -> io::Result<()> {
+        let (request, leftover) = match read(&mut stream) {
+            Ok(pair) if on.load(Ordering::Relaxed) => pair,
             Ok(_) => return Ok(()),
-            Err(answer) => answer,
+            Err(answer) => {
+                answer.send(&mut stream)?;
+                stream.finish();
+                return Ok(());
+            }
         };
+        if request.path == "/ws" {
+            return self.serve_ws(&request, leftover, stream, socket_path, on);
+        }
+        let answer = self.answer(&request);
         answer.send(&mut stream)?;
-        stream.conn.send_close_notify();
-        let _ = stream.flush();
+        stream.finish();
         Ok(())
     }
+
+    fn has_device(&self, id: &str) -> bool {
+        lock(&self.0).devices.iter().any(|d| d.id == id)
+    }
+
+    fn touch_device(&self, id: &str) {
+        let mut state = lock(&self.0);
+        if let Some(device) = state.devices.iter_mut().find(|d| d.id == id) {
+            device.last_seen = now_ms();
+        }
+    }
+
+    fn check_ws_upgrade(&self, r: &Request) -> Result<(String, String), Answer> {
+        if r.method != "GET" {
+            return Err(Answer::error(405, "use GET"));
+        }
+        let Some(device) = self.device(r) else {
+            return Err(Answer::error(401, "pair this device first"));
+        };
+        if !is_same_origin_ws(r) {
+            return Err(Answer::error(403, "not from Bate's page"));
+        }
+        let Some(key) = ws_upgrade_key(r) else {
+            return Err(Answer::error(400, "invalid websocket upgrade"));
+        };
+        let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+        Ok((device, accept))
+    }
+
+    fn serve_ws<S: LanTransport>(
+        &self,
+        request: &Request,
+        leftover: Vec<u8>,
+        mut stream: S,
+        socket_path: &Path,
+        on: &AtomicBool,
+    ) -> io::Result<()> {
+        let (device, accept) = match self.check_ws_upgrade(request) {
+            Ok(ok) => ok,
+            Err(answer) => {
+                answer.send(&mut stream)?;
+                stream.finish();
+                return Ok(());
+            }
+        };
+        let mut service = match UnixStream::connect(socket_path) {
+            Ok(s) => s,
+            Err(e) => {
+                Answer::error(503, &format!("the service is not there: {e}")).send(&mut stream)?;
+                stream.finish();
+                return Ok(());
+            }
+        };
+        let reader = match service.try_clone() {
+            Ok(r) => r,
+            Err(_) => {
+                let _ = service.shutdown(Shutdown::Both);
+                Answer::error(500, "no connection").send(&mut stream)?;
+                stream.finish();
+                return Ok(());
+            }
+        };
+        let head = format!(
+            "HTTP/1.1 101 Switching Protocols\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes())?;
+        stream.flush()?;
+
+        let upgraded = stream.into_upgraded(WS_POLL)?;
+        let ws_config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_WINDOW_FRAME))
+            .max_frame_size(Some(MAX_WINDOW_FRAME));
+        let mut ws = if leftover.is_empty() {
+            WebSocket::from_raw_socket(upgraded, Role::Server, Some(ws_config))
+        } else {
+            WebSocket::from_partially_read(upgraded, leftover, Role::Server, Some(ws_config))
+        };
+
+        let (tx, rx) = mpsc::channel::<String>();
+        let reader_thread = thread::spawn(move || {
+            for line in BufReader::new(reader).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+
+        'relay: loop {
+            if !on.load(Ordering::Relaxed) || !self.has_device(&device) {
+                let _ = ws.close(None);
+                break;
+            }
+            loop {
+                match rx.try_recv() {
+                    Ok(line) => {
+                        if ws.send(Message::text(line)).is_err() {
+                            break 'relay;
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let _ = ws.close(None);
+                        break 'relay;
+                    }
+                }
+            }
+            match ws.read() {
+                Ok(Message::Text(text)) => {
+                    self.touch_device(&device);
+                    if text.len() > MAX_WINDOW_FRAME {
+                        let _ = ws.close(None);
+                        break;
+                    }
+                    match filter_lan_frame(text.as_bytes()) {
+                        LanFrame::Forward(bytes) => {
+                            if service
+                                .write_all(&bytes)
+                                .and_then(|()| service.write_all(b"\n"))
+                                .is_err()
+                            {
+                                let _ = ws.close(None);
+                                break;
+                            }
+                        }
+                        LanFrame::Refused(error) => {
+                            if ws.send(Message::text(error)).is_err() {
+                                break;
+                            }
+                        }
+                        LanFrame::Invalid(msg) => {
+                            let error = json!({
+                                "type": "response",
+                                "id": Value::Null,
+                                "success": false,
+                                "code": "invalid",
+                                "error": msg
+                            });
+                            if ws.send(Message::text(error.to_string())).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(Message::Ping(_)) => {
+                    self.touch_device(&device);
+                    if ws.flush().is_err() {
+                        break;
+                    }
+                }
+                Ok(Message::Pong(_) | Message::Binary(_) | Message::Frame(_)) => {}
+                Ok(Message::Close(_)) => {
+                    let _ = ws.flush();
+                    break;
+                }
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(tungstenite::Error::Capacity(_)) => {
+                    let _ = ws.close(None);
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+
+        let _ = service.shutdown(Shutdown::Both);
+        drop(rx);
+        let _ = reader_thread.join();
+        let mut upgraded = ws.into_inner();
+        S::finish_upgraded(&mut upgraded);
+        Ok(())
+    }
+}
+
+/// Connection transport before and after a WebSocket upgrade.
+trait LanTransport: Read + Write {
+    type Upgraded: Read + Write;
+
+    fn finish(&mut self);
+    fn into_upgraded(self, poll: Duration) -> io::Result<Self::Upgraded>;
+    fn finish_upgraded(stream: &mut Self::Upgraded);
+}
+
+impl LanTransport for StreamOwned<ServerConnection, Timed> {
+    type Upgraded = StreamOwned<ServerConnection, TcpStream>;
+
+    fn finish(&mut self) {
+        self.conn.send_close_notify();
+        let _ = self.flush();
+    }
+
+    fn into_upgraded(self, poll: Duration) -> io::Result<Self::Upgraded> {
+        let (conn, timed) = self.into_parts();
+        timed.0.set_read_timeout(Some(poll))?;
+        Ok(StreamOwned::new(conn, timed.0))
+    }
+
+    fn finish_upgraded(stream: &mut Self::Upgraded) {
+        stream.conn.send_close_notify();
+        let _ = stream.flush();
+    }
+}
+
+fn single_header<'a>(r: &'a Request, name: &str) -> Option<&'a str> {
+    let mut iter = r
+        .headers
+        .iter()
+        .filter_map(|(n, v)| (n == name).then_some(v.trim()));
+    let first = iter.next()?;
+    iter.next().is_none().then_some(first)
+}
+
+/// Same-origin check for WebSocket upgrades: requires `Origin: https://<host>` matching `Host`
+/// case-insensitively and rejects cross-site or same-site `Sec-Fetch-Site`.
+fn is_same_origin_ws(r: &Request) -> bool {
+    if r.headers.iter().any(|(name, value)| {
+        name == "sec-fetch-site"
+            && (value.trim().eq_ignore_ascii_case("cross-site")
+                || value.trim().eq_ignore_ascii_case("same-site"))
+    }) {
+        return false;
+    }
+    let Some(host) = single_header(r, "host").filter(|h| !h.is_empty()) else {
+        return false;
+    };
+    if host
+        .bytes()
+        .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b' ' | b'\t'))
+    {
+        return false;
+    }
+    let Some(origin) = single_header(r, "origin") else {
+        return false;
+    };
+    let Some((scheme, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("https")
+        || authority.is_empty()
+        || authority
+            .bytes()
+            .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b' ' | b'\t'))
+    {
+        return false;
+    }
+    let norm = |h: &str| h.strip_suffix(":443").unwrap_or(h);
+    norm(authority).eq_ignore_ascii_case(norm(host))
+}
+
+/// Validates RFC 6455 upgrade headers and returns the non-empty `Sec-WebSocket-Key`.
+fn ws_upgrade_key(r: &Request) -> Option<&str> {
+    let has_upgrade = r.headers.iter().any(|(name, value)| {
+        name == "upgrade"
+            && value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("websocket"))
+    });
+    let has_connection = r.headers.iter().any(|(name, value)| {
+        name == "connection"
+            && value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+    });
+    let version_ok = single_header(r, "sec-websocket-version") == Some("13");
+    let key = single_header(r, "sec-websocket-key").filter(|k| !k.is_empty())?;
+    (has_upgrade && has_connection && version_ok).then_some(key)
 }
 
 /// The connection with one deadline for all that is read of it, however slowly the bytes come:
@@ -629,9 +920,15 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "delete_connector",
 ];
 
-fn send(s: &Session, body: &[u8]) -> Answer {
+enum LanFrame {
+    Forward(Vec<u8>),
+    Refused(String),
+    Invalid(&'static str),
+}
+
+fn filter_lan_frame(body: &[u8]) -> LanFrame {
     if body.contains(&b'\n') || body.contains(&b'\r') {
-        return Answer::error(400, "one line, with no line break");
+        return LanFrame::Invalid("one line, with no line break");
     }
     let mut frame = serde_json::from_slice::<Value>(body).ok();
     if let Some(f) = &frame
@@ -646,7 +943,9 @@ fn send(s: &Session, body: &[u8]) -> Answer {
                     .any(|k| f.pointer(&format!("/routine/{k}")).is_some())
             // The person at the window decides whether answers are checked: a device cannot turn it off.
             || cmd == "set_bot"
-                && ["check", "checkModel", "checkBot"].iter().any(|k| f.get(*k).is_some()))
+                && ["check", "checkModel", "checkBot"]
+                    .iter()
+                    .any(|k| f.get(*k).is_some()))
     {
         let id = f.get("id").cloned().unwrap_or(Value::Null);
         let error = json!({
@@ -657,24 +956,34 @@ fn send(s: &Session, body: &[u8]) -> Answer {
             "code": "forbidden",
             "error": "only Bate's own window can do this"
         });
-        let _ = s.tx.send(error.to_string());
-        return Answer::json(200, &json!({}));
+        return LanFrame::Refused(error.to_string());
     }
     // The rest of a routine may be edited: the precheck and the watch stay as they are. The frame is
     // sent as parsed here, so the service reads what was checked.
-    let kept;
-    let body = match &mut frame {
+    let bytes = match &mut frame {
         Some(f) if f.get("type").and_then(Value::as_str) == Some("set_routine") => {
             f["keepPrecheck"] = Value::Bool(true);
-            kept = f.to_string();
-            kept.as_bytes()
+            f.to_string().into_bytes()
         }
-        _ => body,
+        _ => body.to_vec(),
     };
-    let mut to = lock(&s.to);
-    match to.write_all(body).and_then(|()| to.write_all(b"\n")) {
-        Ok(()) => Answer::json(200, &json!({})),
-        Err(e) => Answer::error(410, &format!("not sent: {e}")),
+    LanFrame::Forward(bytes)
+}
+
+fn send(s: &Session, body: &[u8]) -> Answer {
+    match filter_lan_frame(body) {
+        LanFrame::Invalid(msg) => Answer::error(400, msg),
+        LanFrame::Refused(error) => {
+            let _ = s.tx.send(error);
+            Answer::json(200, &json!({}))
+        }
+        LanFrame::Forward(bytes) => {
+            let mut to = lock(&s.to);
+            match to.write_all(&bytes).and_then(|()| to.write_all(b"\n")) {
+                Ok(()) => Answer::json(200, &json!({})),
+                Err(e) => Answer::error(410, &format!("not sent: {e}")),
+            }
+        }
     }
 }
 
@@ -999,8 +1308,9 @@ impl Answer {
     }
 }
 
-/// One request, read whole; an error is the answer to send instead.
-fn read(stream: &mut impl Read) -> Result<Request, Answer> {
+/// One request, read whole, plus any bytes buffered after an empty-body request head
+/// (such as pipelined WebSocket frames); an error is the answer to send instead.
+fn read(stream: &mut impl Read) -> Result<(Request, Vec<u8>), Answer> {
     let bad = |line: &str| Answer::error(400, line);
     let mut reader = BufReader::new(stream.take(MAX_HEAD));
     let mut line = String::new();
@@ -1038,21 +1348,29 @@ fn read(stream: &mut impl Read) -> Result<Request, Answer> {
         return Err(Answer::error(413, "too long"));
     }
     let mut body = reader.buffer().to_vec();
-    body.truncate(length);
-    let mut rest = vec![0; length - body.len()];
-    reader
-        .into_inner()
-        .into_inner()
-        .read_exact(&mut rest)
-        .map_err(|_| bad("the data is shorter than its content-length"))?;
-    body.extend(rest);
-    Ok(Request {
-        method: method.to_owned(),
-        path: path.to_owned(),
-        query: query.to_owned(),
-        headers,
-        body,
-    })
+    let leftover = if length == 0 {
+        std::mem::take(&mut body)
+    } else {
+        body.truncate(length);
+        let mut rest = vec![0; length - body.len()];
+        reader
+            .into_inner()
+            .into_inner()
+            .read_exact(&mut rest)
+            .map_err(|_| bad("the data is shorter than its content-length"))?;
+        body.extend(rest);
+        Vec::new()
+    };
+    Ok((
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: query.to_owned(),
+            headers,
+            body,
+        },
+        leftover,
+    ))
 }
 
 #[cfg(test)]
@@ -1232,5 +1550,321 @@ mod tests {
             None
         );
         assert_eq!(magic_dns("not json"), None);
+    }
+
+    impl LanTransport for TcpStream {
+        type Upgraded = TcpStream;
+
+        fn finish(&mut self) {
+            let _ = self.flush();
+        }
+
+        fn into_upgraded(self, poll: Duration) -> io::Result<Self::Upgraded> {
+            self.set_read_timeout(Some(poll))?;
+            Ok(self)
+        }
+
+        fn finish_upgraded(stream: &mut Self::Upgraded) {
+            let _ = stream.flush();
+        }
+    }
+
+    struct TempSocket(PathBuf);
+
+    impl TempSocket {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("bate-ws-{}-{n}-{label}.sock", std::process::id()));
+            let _ = fs::remove_file(&path);
+            Self(path)
+        }
+    }
+
+    impl Drop for TempSocket {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    fn lan_with_device(id: &str, cookie: &str) -> Arc<Lan> {
+        let state = State {
+            devices: vec![Device {
+                id: id.to_owned(),
+                name: "Test device".into(),
+                hash: hex(&sha256(cookie.as_bytes())),
+                created_at: 0,
+                last_seen: 0,
+            }],
+            ..State::default()
+        };
+        Arc::new(Lan(
+            Mutex::new(state),
+            Mutex::new(None),
+            Arc::new(Push::default()),
+        ))
+    }
+
+    fn read_http_head(stream: &mut TcpStream) -> (String, Vec<u8>) {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut chunk).unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let rest = buf.split_off(pos + 4);
+                return (String::from_utf8(buf).unwrap(), rest);
+            }
+        }
+        (String::from_utf8(buf).unwrap(), Vec::new())
+    }
+
+    fn ws_status(lan: &Arc<Lan>, raw_request: &str) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sock = TempSocket::new("status");
+        let sock_path = sock.0.clone();
+        let lan = lan.clone();
+        let server = thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let on = AtomicBool::new(true);
+            lan.serve_stream(tcp, &sock_path, &on)
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client.write_all(raw_request.as_bytes()).unwrap();
+        client.flush().unwrap();
+        let (head, _) = read_http_head(&mut client);
+        server.join().unwrap().unwrap();
+        head.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    fn sample_ws_key() -> String {
+        // RFC 6455 section 1.3 example key, built at runtime.
+        ["dGhlIHNhbX", "BsZSBub25jZQ=="].concat()
+    }
+
+    #[test]
+    fn ws_rejects_unauthenticated_upgrades() {
+        let cookie = format!("paired-device-{}", std::process::id());
+        let lan = lan_with_device("dev1", &cookie);
+        let key = sample_ws_key();
+        let no_cookie = format!(
+            "GET /ws HTTP/1.1\r\n\
+             Host: 127.0.0.1:47822\r\n\
+             Origin: https://127.0.0.1:47822\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: {key}\r\n\r\n"
+        );
+        assert_eq!(ws_status(&lan, &no_cookie), 401);
+
+        let wrong_cookie = format!(
+            "GET /ws HTTP/1.1\r\n\
+             Host: 127.0.0.1:47822\r\n\
+             Origin: https://127.0.0.1:47822\r\n\
+             Cookie: {COOKIE}=not-paired\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: {key}\r\n\r\n"
+        );
+        assert_eq!(ws_status(&lan, &wrong_cookie), 401);
+    }
+
+    #[test]
+    fn ws_rejects_cross_site_and_missing_origin() {
+        let cookie = format!("paired-origin-{}", std::process::id());
+        let lan = lan_with_device("dev2", &cookie);
+        let key = sample_ws_key();
+
+        let cross_origin = format!(
+            "GET /ws HTTP/1.1\r\n\
+             Host: 127.0.0.1:47822\r\n\
+             Origin: https://other.example:47822\r\n\
+             Cookie: {COOKIE}={cookie}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: {key}\r\n\r\n"
+        );
+        assert_eq!(ws_status(&lan, &cross_origin), 403);
+
+        let cross_site_fetch = format!(
+            "GET /ws HTTP/1.1\r\n\
+             Host: 127.0.0.1:47822\r\n\
+             Origin: https://127.0.0.1:47822\r\n\
+             Sec-Fetch-Site: cross-site\r\n\
+             Cookie: {COOKIE}={cookie}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: {key}\r\n\r\n"
+        );
+        assert_eq!(ws_status(&lan, &cross_site_fetch), 403);
+
+        let missing_origin = format!(
+            "GET /ws HTTP/1.1\r\n\
+             Host: 127.0.0.1:47822\r\n\
+             Cookie: {COOKIE}={cookie}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: {key}\r\n\r\n"
+        );
+        assert_eq!(ws_status(&lan, &missing_origin), 403);
+
+        let missing_key = format!(
+            "GET /ws HTTP/1.1\r\n\
+             Host: 127.0.0.1:47822\r\n\
+             Origin: https://127.0.0.1:47822\r\n\
+             Cookie: {COOKIE}={cookie}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\n\r\n"
+        );
+        assert_eq!(ws_status(&lan, &missing_key), 400);
+    }
+
+    #[test]
+    fn ws_handshakes_relays_allowed_and_refuses_disallowed_commands() {
+        use std::os::unix::net::UnixListener;
+
+        let cookie = format!("paired-relay-{}", std::process::id());
+        let lan = lan_with_device("dev3", &cookie);
+        let sock = TempSocket::new("relay");
+        let unix_listener = UnixListener::bind(&sock.0).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_bg = seen.clone();
+        let service_thread = thread::spawn(move || {
+            let (mut conn, _) = unix_listener.accept().unwrap();
+            let reader = conn.try_clone().unwrap();
+            for line in BufReader::new(reader).lines() {
+                let Ok(line) = line else { break };
+                seen_bg.lock().unwrap().push(line.clone());
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let reply = json!({
+                    "type": "response",
+                    "id": req["id"],
+                    "command": req["type"],
+                    "success": true,
+                    "data": {"echo": true}
+                });
+                writeln!(conn, "{reply}").unwrap();
+                conn.flush().unwrap();
+            }
+        });
+
+        let tcp_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = tcp_listener.local_addr().unwrap();
+        let sock_path = sock.0.clone();
+        let lan_bg = lan.clone();
+        let server_thread = thread::spawn(move || {
+            let (tcp, _) = tcp_listener.accept().unwrap();
+            let on = AtomicBool::new(true);
+            lan_bg.serve_stream(tcp, &sock_path, &on)
+        });
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let key = sample_ws_key();
+        let req = format!(
+            "GET /ws HTTP/1.1\r\n\
+             Host: {addr}\r\n\
+             Origin: https://{addr}\r\n\
+             Sec-Fetch-Site: same-origin\r\n\
+             Cookie: {COOKIE}={cookie}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: keep-alive, Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: {key}\r\n\r\n"
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        client.flush().unwrap();
+
+        let (head, leftover) = read_http_head(&mut client);
+        assert!(
+            head.starts_with("HTTP/1.1 101 Switching Protocols\r\n"),
+            "unexpected response head: {head}"
+        );
+        let expected_accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+        assert!(
+            head.contains(&format!("Sec-WebSocket-Accept: {expected_accept}\r\n")),
+            "missing expected Sec-WebSocket-Accept in: {head}"
+        );
+
+        let mut ws = if leftover.is_empty() {
+            WebSocket::from_raw_socket(client, Role::Client, None)
+        } else {
+            WebSocket::from_partially_read(client, leftover, Role::Client, None)
+        };
+
+        ws.send(Message::text(r#"{"id":"1","type":"hello"}"#))
+            .unwrap();
+        let Message::Text(reply) = ws.read().unwrap() else {
+            panic!("expected text response for allowed command");
+        };
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["id"], "1");
+        assert_eq!(reply["command"], "hello");
+        assert_eq!(reply["success"], true);
+        assert_eq!(reply["data"]["echo"], true);
+
+        ws.send(Message::text(r#"{"id":"2","type":"set_lan","on":false}"#))
+            .unwrap();
+        let Message::Text(refused) = ws.read().unwrap() else {
+            panic!("expected text error response for refused command");
+        };
+        let refused: Value = serde_json::from_str(&refused).unwrap();
+        assert_eq!(refused["id"], "2");
+        assert_eq!(refused["command"], "set_lan");
+        assert_eq!(refused["success"], false);
+        assert_eq!(refused["code"], "forbidden");
+
+        ws.send(Message::Ping(tungstenite::Bytes::from_static(b"ping")))
+            .unwrap();
+        let Message::Pong(pong) = ws.read().unwrap() else {
+            panic!("expected pong frame");
+        };
+        assert_eq!(pong.as_ref(), b"ping");
+
+        ws.close(None).unwrap();
+        loop {
+            match ws.read() {
+                Ok(Message::Close(_)) | Err(tungstenite::Error::ConnectionClosed) => break,
+                Ok(_) => {}
+                Err(e) => panic!("unexpected error closing websocket: {e}"),
+            }
+        }
+        drop(ws);
+
+        server_thread.join().unwrap().unwrap();
+        service_thread.join().unwrap();
+
+        let forwarded = seen.lock().unwrap();
+        assert_eq!(forwarded.len(), 1);
+        assert!(forwarded[0].contains("\"hello\""));
     }
 }

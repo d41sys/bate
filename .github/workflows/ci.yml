@@ -13,9 +13,9 @@ jobs:
   check:
     runs-on: macos-latest # the service is macOS-only (launchd); the toolchain comes from rust-toolchain.toml
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # The window's page is built first: the shell takes its files in at compile time.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - run: npm ci && npm run build && npm test
@@ -28,7 +28,7 @@ jobs:
   engine-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: cargo build -p agentcore --locked
 
   # A `v*` tag publishes `Bate.app` as a GitHub release, signed ad hoc (a Developer ID signature
@@ -41,8 +41,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       # The tag is the version the running programs report; if the two differ, an updated
@@ -81,7 +81,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: |
           rest=${GITHUB_REF_NAME#wp-}
           name=${rest%-v*}
