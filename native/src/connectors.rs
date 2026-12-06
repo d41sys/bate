@@ -295,8 +295,10 @@ impl Form {
             !self.command.trim().is_empty()
         } else {
             let url = self.url.trim();
-            url.split_once("://")
-                .is_some_and(|(scheme, rest)| !scheme.is_empty() && !rest.is_empty())
+            url.split_once("://").is_some_and(|(scheme, rest)| {
+                (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+                    && !rest.is_empty()
+            })
         };
         named && reached
     }
@@ -1029,7 +1031,7 @@ fn read_from(k: &Tokens, name: &str, home: &str) -> V {
     .font_size(SIZE_SMALL)
     .line_height(LEADING_SMALL)
     .selectable()
-    .on_link(|_: &mut App, act, url| act.open_url(url))
+    .on_link(|_: &mut App, act, url| crate::app::open_link(act, url))
 }
 
 /// What failed on this page: a change a row made, the list of a bot that would not load, the
@@ -1044,4 +1046,44 @@ fn page_error(app: &App, k: &Tokens) -> Option<V> {
         .or_else(|| catalog::failure(app, "connectors"))
         .or_else(|| lists(app).1.error)?;
     Some(addons::error_line(k, &message).key("addons-error"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn http_form(url: &str) -> Form {
+        Form {
+            name: "my_connector".to_owned(),
+            stdio: false,
+            url: url.to_owned(),
+            command: String::new(),
+            args: String::new(),
+            oauth: false,
+        }
+    }
+
+    #[test]
+    fn http_connector_form_requires_http_or_https_scheme() {
+        for ok in [
+            "http://localhost:8080/mcp",
+            "https://example.com/mcp",
+            "HTTP://example.com",
+            "HTTPS://example.com/path",
+        ] {
+            assert!(http_form(ok).valid(), "{ok} should be valid");
+        }
+        for bad in [
+            "file:///etc/passwd",
+            "javascript://alert(1)",
+            "ftp://example.com/file",
+            "ssh://host/repo",
+            "https://",
+            "http://   ",
+            "example.com/mcp",
+            "",
+        ] {
+            assert!(!http_form(bad).valid(), "{bad} should be rejected");
+        }
+    }
 }

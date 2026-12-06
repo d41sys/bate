@@ -162,8 +162,8 @@ impl Part {
             0 => "Nothing here".to_owned(),
             n => format!(
                 "{} to {} of {}",
-                self.offset + 1,
-                self.offset + n,
+                self.offset.saturating_add(1),
+                self.offset.saturating_add(n),
                 self.total
             ),
         }
@@ -171,7 +171,7 @@ impl Part {
 
     /// Where the next part begins, if there is one.
     pub fn next_offset(&self) -> Option<usize> {
-        let end = self.offset + self.count();
+        let end = self.offset.saturating_add(self.count());
         (end < self.total).then_some(end)
     }
 
@@ -200,12 +200,12 @@ pub struct Shown {
 /// The nodes that show: those not under a collapsed node (the next nodes that are deeper than it).
 pub fn visible_nodes(nodes: &[Node], collapsed: &HashSet<String>) -> Vec<Shown> {
     let mut shown = Vec::new();
-    let mut hidden_below = usize::MAX;
+    let mut hidden_below: Option<usize> = None;
     for (index, n) in nodes.iter().enumerate() {
-        if hidden_below != usize::MAX && n.depth > hidden_below {
+        if hidden_below.is_some_and(|d| n.depth > d) {
             continue;
         }
-        hidden_below = usize::MAX;
+        hidden_below = None;
         shown.push(Shown {
             index,
             has_children: nodes
@@ -213,7 +213,7 @@ pub fn visible_nodes(nodes: &[Node], collapsed: &HashSet<String>) -> Vec<Shown> 
                 .is_some_and(|next| next.depth > n.depth),
         });
         if collapsed.contains(&n.id) {
-            hidden_below = n.depth;
+            hidden_below = Some(n.depth);
         }
     }
     shown
@@ -671,7 +671,7 @@ fn table(app: &App, k: &Tokens, columns: &[String], rows: &[(String, Vec<String>
                     k,
                     id,
                     on,
-                    format!("surface-row-{}", p.offset + i),
+                    format!("surface-row-{}", p.offset.saturating_add(i)),
                     cell,
                     j == 0,
                 )
@@ -696,7 +696,7 @@ fn tree(app: &App, k: &Tokens, nodes: &[Node], p: &Part) -> V {
             let shut = collapsed.contains(&n.id);
             controls::ghost(
                 k,
-                format!("surface-fold-{}", p.offset + s.index),
+                format!("surface-fold-{}", p.offset.saturating_add(s.index)),
                 &format!("{} {}", if shut { "Expand" } else { "Collapse" }, n.label),
                 "",
                 false,
@@ -725,7 +725,7 @@ fn tree(app: &App, k: &Tokens, nodes: &[Node], p: &Part) -> V {
                 top: 0.0,
                 right: SPACE_2,
                 bottom: 0.0,
-                left: SPACE_2 + n.depth as f32 * SPACE_4,
+                left: SPACE_2 + n.depth.min(64) as f32 * SPACE_4,
             })
             .child(lead)
             .child(words(&n.label, SIZE_UI, LEADING, k.fg).w(0.0).grow(1.0));
@@ -734,7 +734,7 @@ fn tree(app: &App, k: &Tokens, nodes: &[Node], p: &Part) -> V {
                 k,
                 &n.id,
                 on,
-                format!("surface-row-{}", p.offset + s.index),
+                format!("surface-row-{}", p.offset.saturating_add(s.index)),
                 line,
                 true,
             )
@@ -752,7 +752,7 @@ fn code(app: &App, k: &Tokens, lines: &[String], p: &Part) -> V {
     let mut c = col().key("surface-code").pad_xy(0.0, SPACE_1);
     for (i, line) in lines.iter().enumerate() {
         // A line is chosen by its number, as a person reads it.
-        let no = (p.offset + i + 1).to_string();
+        let no = p.offset.saturating_add(i).saturating_add(1).to_string();
         let on = can && selected == Some(no.as_str());
         let r = row()
             .min_h(LEADING)
@@ -777,7 +777,14 @@ fn code(app: &App, k: &Tokens, lines: &[String], p: &Part) -> V {
             )
             .child(mono(line, SIZE_UI, LEADING, k.fg).w(0.0).grow(1.0));
         c = c.child(if can {
-            pickable(k, &no, on, format!("surface-row-{}", p.offset + i), r, true)
+            pickable(
+                k,
+                &no,
+                on,
+                format!("surface-row-{}", p.offset.saturating_add(i)),
+                r,
+                true,
+            )
         } else {
             r
         });
@@ -979,5 +986,49 @@ mod tests {
         assert!(p.actions[0].input);
         assert_eq!(p.count(), 2);
         assert!(Part::from_value(&json!({"kind": "other"})).is_none());
+    }
+
+    #[test]
+    fn part_offset_helpers_do_not_overflow_at_usize_max() {
+        let p = table(usize::MAX, 2, usize::MAX);
+        assert_eq!(
+            p.range(),
+            format!("{} to {} of {}", usize::MAX, usize::MAX, usize::MAX)
+        );
+        assert_eq!(p.next_offset(), None);
+        assert_eq!(p.prev_offset(), Some(usize::MAX - PART));
+        assert_eq!(p.clamp_offset(), usize::MAX);
+
+        let near = table(usize::MAX - 1, 5, usize::MAX);
+        assert_eq!(
+            near.range(),
+            format!("{} to {} of {}", usize::MAX, usize::MAX, usize::MAX)
+        );
+        assert_eq!(near.next_offset(), None);
+    }
+
+    #[test]
+    fn visible_nodes_handles_usize_max_depth_without_sentinel_collision() {
+        let nodes = [
+            node("root", 0),
+            node("deep1", usize::MAX),
+            node("deep2", usize::MAX),
+            node("sibling", 0),
+        ];
+        let mut collapsed = HashSet::new();
+        collapsed.insert("root".to_owned());
+        let shown: Vec<usize> = visible_nodes(&nodes, &collapsed)
+            .into_iter()
+            .map(|s| s.index)
+            .collect();
+        assert_eq!(shown, [0, 3]);
+
+        let mut collapsed_deep = HashSet::new();
+        collapsed_deep.insert("deep1".to_owned());
+        let shown_deep: Vec<usize> = visible_nodes(&nodes, &collapsed_deep)
+            .into_iter()
+            .map(|s| s.index)
+            .collect();
+        assert_eq!(shown_deep, [0, 1, 2, 3]);
     }
 }

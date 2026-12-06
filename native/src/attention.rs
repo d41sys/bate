@@ -137,7 +137,7 @@ pub fn said(item: &AttentionItem) -> String {
 
 /// How long ago, short: "Just now", "5 min ago", "3 h ago", "2 days ago".
 pub fn ago(ms: i64, now: i64) -> String {
-    let minutes = (now - ms).div_euclid(60_000);
+    let minutes = now.saturating_sub(ms).div_euclid(60_000);
     if minutes < 1 {
         return "Just now".to_owned();
     }
@@ -309,5 +309,12 @@ mod tests {
         assert_eq!(ago(now - 25 * 3_600_000, now), "1 day ago");
         assert_eq!(ago(now - 2 * 24 * 3_600_000, now), "2 days ago");
         assert_eq!(ago(now + 60_000, now), "Just now", "a clock a little ahead");
+    }
+
+    #[test]
+    fn ago_handles_extreme_timestamps_without_overflow() {
+        assert!(ago(i64::MIN, 0).ends_with(" days ago"));
+        assert_eq!(ago(i64::MAX, i64::MIN), "Just now");
+        assert!(ago(i64::MIN, i64::MAX).ends_with(" days ago"));
     }
 }
