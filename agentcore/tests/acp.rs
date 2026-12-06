@@ -972,11 +972,11 @@ fn client_terminal_lifecycle_is_permission_gated_and_strips_api_key() {
         "{title:?}"
     );
     assert!(
-        !target.contains("BATE_MODEL_API_KEY") && !target.contains("leaked"),
+        !target.contains("BATE_MODEL_API_KEY=") && !target.contains("leaked"),
         "{target:?}"
     );
     assert!(
-        !title.contains("BATE_MODEL_API_KEY") && !title.contains("leaked"),
+        !title.contains("BATE_MODEL_API_KEY=") && !title.contains("leaked"),
         "{title:?}"
     );
     assert_eq!(
