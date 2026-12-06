@@ -473,8 +473,12 @@ pub fn check_browser_url(url: &str, allow_local: bool) -> Result<(), String> {
         return Ok(());
     }
     let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || host.contains('[') || host.contains(']') {
-        return Err("`url` must have a valid host".into());
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+    {
+        return Err("`url` must have a valid ASCII host".into());
     }
     if is_cloud_metadata_host(&host) {
         return Err(format!("refused to open cloud metadata host `{host}`"));
@@ -559,7 +563,10 @@ fn is_cloud_metadata_ipv6(v6: Ipv6Addr) -> bool {
         return is_cloud_metadata_ipv4(v4);
     }
     let seg = v6.segments();
-    if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2..6] == [0, 0, 0, 0] {
+    // IPv4-compatible ::/96 (excluding :: and ::1) and NAT64 64:ff9b::/96 & 64:ff9b:1::/48.
+    if (seg[0..6] == [0, 0, 0, 0, 0, 0] && !v6.is_unspecified() && !v6.is_loopback())
+        || (seg[0] == 0x0064 && seg[1] == 0xff9b && (seg[2..6] == [0, 0, 0, 0] || seg[2] == 0x0001))
+    {
         let v4 = Ipv4Addr::from((u32::from(seg[6]) << 16) | u32::from(seg[7]));
         return is_cloud_metadata_ipv4(v4);
     }
@@ -1922,6 +1929,7 @@ mod tests {
             "https://[2606:2800:220:1:248:1893:25c8:1946]/",
             "https://[::ffff:93.184.216.34]/",
             "https://[64:ff9b::93.184.216.34]/",
+            "https://xn--bcher-kva.example/",
         ] {
             assert_eq!(check_browser_url(ok, false), Ok(()), "should allow {ok}");
         }
@@ -1949,6 +1957,13 @@ mod tests {
             "http://[fe80::1%25en0]/",
             "http://a b/",
             "https://x\ny/",
+            "http://%31%36%39.254.169.254/latest/meta-data/",
+            "http://%6d%65%74%61%64%61%74%61.google.internal/",
+            "http://%31%32%37.0.0.1/",
+            "http://%6c%6f%63%61%6c%68%6f%73%74/",
+            "http://169\u{3002}254\u{3002}169\u{3002}254/",
+            "http://\u{ff11}\u{ff12}\u{ff17}.\u{ff10}.\u{ff10}.\u{ff11}/",
+            "http://\u{ff4c}\u{ff4f}\u{ff43}\u{ff41}\u{ff4c}\u{ff48}\u{ff4f}\u{ff53}\u{ff54}/",
         ] {
             assert!(
                 check_browser_url(bad, false).is_err(),
@@ -1971,7 +1986,9 @@ mod tests {
             "http://sub.metadata.google.internal/",
             "http://metadata.goog/",
             "http://[::ffff:169.254.169.254]/",
+            "http://[::169.254.169.254]/",
             "http://[64:ff9b::169.254.169.254]/",
+            "http://[64:ff9b:1::169.254.169.254]/",
             "http://[fd00:ec2::254]/",
         ] {
             assert!(
