@@ -240,6 +240,12 @@ pub enum Msg {
         id: Value,
         result: Result<String, String>,
     },
+    /// Async completion of a Layer-1 plugin MCP tool call (`call_plugin_tool`).
+    PluginToolDone {
+        client: u64,
+        id: Value,
+        result: Result<Value, String>,
+    },
     /// An async loopback MCP bridge tool call finished off the core's thread.
     McpBridgeDone {
         bot: String,
@@ -911,6 +917,8 @@ pub struct Core {
     /// In-memory cache of known bot secrets `(name, value)` used by the outbound secret scrubber
     /// without touching the Keychain synchronously on `Core::run`.
     secret_cache: HashMap<String, Vec<(String, String)>>,
+    /// Lazy-activating, idle-hibernating Layer-1 `.mcpb` plugin supervisor (`0` processes at boot).
+    plugins: Arc<std::sync::Mutex<crate::plugins::PluginSupervisor>>,
     /// Engine request ids and engine generations.
     counter: u64,
     /// Earliest `nextRunMs` of any enabled routine; 0 forces a recheck.
@@ -1006,6 +1014,9 @@ impl Core {
             project_restarts: HashSet::new(),
             connector_reports: HashMap::new(),
             secret_cache: HashMap::new(),
+            plugins: Arc::new(std::sync::Mutex::new(
+                crate::plugins::PluginSupervisor::new(),
+            )),
             counter: 0,
             next_due: 0,
             later_due: 0,
@@ -1061,7 +1072,13 @@ impl Core {
         }
         loop {
             self.install_if_idle();
-            let wait = self.run_due_routines().min(self.run_due_later());
+            if let Ok(mut sup) = self.plugins.try_lock() {
+                sup.hibernate_idle(crate::plugins::idle_duration());
+            }
+            let wait = self
+                .run_due_routines()
+                .min(self.run_due_later())
+                .min(crate::plugins::idle_duration());
             match rx.recv_timeout(wait) {
                 Ok(msg) => self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -1177,6 +1194,10 @@ impl Core {
                     .map(|output| json!({"output": output}))
                     .map_err(|err| ("mcp_failed", err));
                 self.reply(client, &id, "mcp_call", mapped);
+            }
+            Msg::PluginToolDone { client, id, result } => {
+                let mapped = result.map_err(|err| ("plugin_failed", err));
+                self.reply(client, &id, "call_plugin_tool", mapped);
             }
             Msg::McpBridgeDone {
                 bot,
@@ -4136,6 +4157,141 @@ impl Core {
                     reply: reply_tx,
                 });
                 Ok(None)
+            }
+            "list_plugins" => {
+                let installed = crate::plugins::list_installed();
+                let active = self
+                    .plugins
+                    .try_lock()
+                    .map(|s| s.active_ids())
+                    .unwrap_or_default();
+                Ok(Some(json!({
+                    "plugins": installed,
+                    "running": active,
+                    "runningCount": active.len(),
+                })))
+            }
+            "preview_plugin" => {
+                let path = std::path::PathBuf::from(str_field(f, "path")?);
+                let sha256 = f.get("sha256").and_then(Value::as_str).map(str::to_owned);
+                self.reply_later(client, id, "preview_plugin", move || {
+                    let diff =
+                        crate::plugins::preview(&path, sha256.as_deref()).map_err(bad)?;
+                    Ok(json!(diff))
+                });
+                Ok(None)
+            }
+            "install_plugin" => {
+                let path = std::path::PathBuf::from(str_field(f, "path")?);
+                let sha256 = f.get("sha256").and_then(Value::as_str).map(str::to_owned);
+                self.reply_later(client, id, "install_plugin", move || {
+                    let installed =
+                        crate::plugins::install(&path, sha256.as_deref()).map_err(bad)?;
+                    Ok(json!({"plugin": installed}))
+                });
+                Ok(None)
+            }
+            "call_plugin_tool" => {
+                let plugin_id = str_field(f, "plugin")?.to_owned();
+                let tool = str_field(f, "tool")?.to_owned();
+                let arguments = f
+                    .get("arguments")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let installed = crate::plugins::read_installed(&plugin_id)
+                    .map_err(|e| ("no_such_plugin", e))?;
+                let workdir = match f.get("bot").and_then(Value::as_str) {
+                    Some(bot) => paths::bot_dir(bot),
+                    None => paths::home(),
+                };
+                let sup = self.plugins.clone();
+                let tx = self.tx.clone();
+                let req_id = id.clone();
+                std::thread::spawn(move || {
+                    let result = match sup.lock() {
+                        Ok(mut s) => s.call_tool(&installed, &workdir, &tool, &arguments, &[]),
+                        Err(_) => Err("plugin supervisor lock poisoned".into()),
+                    };
+                    let _ = tx.send(Msg::PluginToolDone {
+                        client,
+                        id: req_id,
+                        result,
+                    });
+                });
+                Ok(None)
+            }
+            "list_recipes" => {
+                let recipes = crate::recipes::list_all();
+                Ok(Some(json!({"recipes": recipes})))
+            }
+            "install_recipe" => {
+                let bot = self.bot_of(f)?;
+                let recipe = match f.get("recipeId").and_then(Value::as_str) {
+                    Some(rid) => crate::recipes::list_all()
+                        .into_iter()
+                        .find(|r| r.id == rid)
+                        .ok_or(("no_such_recipe", format!("no recipe `{rid}`")))?,
+                    None => {
+                        let markdown = str_field(f, "markdown")?;
+                        crate::recipes::parse(markdown).map_err(bad)?
+                    }
+                };
+                let installed_plugins = crate::plugins::list_installed();
+                let mut resolved_plugins = Vec::new();
+                for pid in &recipe.plugins {
+                    if let Some(inst) = installed_plugins.iter().find(|p| p.id == *pid) {
+                        let command = if inst.manifest.server.command.contains('/') {
+                            inst.dir
+                                .join(&inst.manifest.server.command)
+                                .to_string_lossy()
+                                .into_owned()
+                        } else {
+                            inst.manifest.server.command.clone()
+                        };
+                        let conn = proto::connectors::Connector {
+                            name: inst.id.clone(),
+                            enabled: true,
+                            transport: proto::connectors::Transport::Stdio {
+                                command,
+                                args: inst.manifest.server.args.clone(),
+                                env: inst.manifest.server.env.clone(),
+                            },
+                            oauth: false,
+                            client_id: None,
+                            signed_in: None,
+                        };
+                        let _ = self.store.put_connector(&bot, &conn);
+                        resolved_plugins.push(json!({"id": pid, "status": "attached"}));
+                    } else {
+                        resolved_plugins.push(json!({"id": pid, "status": "builtin_or_pending"}));
+                    }
+                }
+                let mut routine = crate::recipes::to_routine(&recipe);
+                routine.id = Some(sys::random_hex(4));
+                let now = now_ms();
+                if let Some(raw_s) = &routine.schedule {
+                    let s = crate::schedule::normalize(raw_s)
+                        .map_err(|e| ("invalid_routine", e))?;
+                    let anchor = crate::schedule::anchor_today(&s, now)
+                        .map_err(|e| ("invalid_routine", e))?;
+                    routine.next_run_ms = crate::schedule::Slots::new(&s, &anchor)
+                        .map_err(|e| ("invalid_routine", e))?
+                        .next_after(now);
+                    routine.anchor = Some(anchor);
+                    routine.schedule = Some(s);
+                }
+                self.store
+                    .put_routine(&bot, &routine)
+                    .map_err(internal)?;
+                self.next_due = 0;
+                self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
+                self.connectors_changed(&bot);
+                Ok(Some(json!({
+                    "recipe": recipe,
+                    "routine": routine,
+                    "resolvedPlugins": resolved_plugins,
+                })))
             }
             _ => Err(("unknown_command", format!("unknown command `{command}`"))),
         }
