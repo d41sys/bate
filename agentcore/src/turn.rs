@@ -240,7 +240,7 @@ fn tool_list(
                     "timezone": {"type": "string", "description": "IANA time zone name, e.g. `America/New_York` or `UTC`"},
                     "runAtMs": {"type": "integer", "minimum": 1, "description": "For `once` only: Unix milliseconds when the one-shot routine runs"}},
                     "required": ["frequency"]},
-                "precheck": {"type": "string", "description": "Optional shell precheck command (at most 2000 characters)"},
+                "precheck": {"type": "string", "description": "Optional shell precheck command (at most 500 characters)"},
                 "rationale": {"type": "string", "description": "Optional short explanation for why this routine helps (at most 500 characters)"}},
                 "required": ["name", "prompt", "schedule"]}}}));
         if check_back {

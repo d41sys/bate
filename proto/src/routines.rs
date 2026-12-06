@@ -313,9 +313,9 @@ pub fn validate_proposal(p: &RoutineProposal) -> Result<(), String> {
     }
     if p.precheck
         .as_deref()
-        .is_some_and(|c| c.trim().chars().count() > 2000)
+        .is_some_and(|c| c.trim().chars().count() > 500)
     {
-        return Err("`precheck` must be at most 2000 characters".into());
+        return Err("`precheck` must be at most 500 characters".into());
     }
     if p.rationale
         .as_deref()
@@ -519,7 +519,7 @@ mod tests {
         );
 
         let mut bad_precheck = sample_proposal(recurring_schedule(Frequency::Daily));
-        bad_precheck.precheck = Some("p".repeat(2001));
+        bad_precheck.precheck = Some("p".repeat(501));
         assert!(
             validate_proposal(&bad_precheck)
                 .unwrap_err()
