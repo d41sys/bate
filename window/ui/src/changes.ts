@@ -60,13 +60,33 @@ export type Comment = {
 
 /** The comment of `text` on the rows `from` to `to` (either way round) of `rows`; none when they hold no line. */
 export function commentOn(path: string, rows: Row[], from: number, to: number, text: string): Comment | undefined {
-  const lines = rows.slice(Math.min(from, to), Math.max(from, to) + 1).filter((r): r is Line => r.kind !== "hunk");
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return undefined;
+  const end = Math.max(from, to);
+  if (end < 0) return undefined;
+  const start = Math.max(0, Math.min(from, to));
+  const lines = rows.slice(start, end + 1).filter((r): r is Line => r.kind !== "hunk");
   if (lines.length === 0) return undefined;
-  const now = lines.flatMap((r) => (r.now === undefined ? [] : [r.now]));
-  const side = now.length > 0 ? "new" : "old";
-  const n = side === "new" ? now : lines.flatMap((r) => (r.old === undefined ? [] : [r.old]));
+  let minNew = Infinity;
+  let maxNew = -Infinity;
+  let minOld = Infinity;
+  let maxOld = -Infinity;
+  for (const r of lines) {
+    if (r.now !== undefined) {
+      if (r.now < minNew) minNew = r.now;
+      if (r.now > maxNew) maxNew = r.now;
+    }
+    if (r.old !== undefined) {
+      if (r.old < minOld) minOld = r.old;
+      if (r.old > maxOld) maxOld = r.old;
+    }
+  }
+  const hasNew = minNew !== Infinity;
+  const side: "new" | "old" = hasNew ? "new" : "old";
+  const minLine = hasNew ? minNew : minOld;
+  const maxLine = hasNew ? maxNew : maxOld;
+  if (minLine === Infinity) return undefined;
   const quote = lines.map((r) => SIGN[r.kind] + r.text).join("\n");
-  return { id: crypto.randomUUID(), path, side, from: Math.min(...n), to: Math.max(...n), quote, text };
+  return { id: crypto.randomUUID(), path, side, from: minLine, to: maxLine, quote, text };
 }
 
 /** "line 12", "lines 12-14", "removed lines 7-8". */
@@ -84,7 +104,10 @@ export function covers(c: Comment, row: Row): boolean {
 
 /** A code fence longer than any run of backticks in `quote`, so that the lines cannot close it. */
 function fence(quote: string): string {
-  const longest = Math.max(2, ...(quote.match(/`+/g) ?? []).map((run) => run.length));
+  let longest = 2;
+  for (const match of quote.matchAll(/`+/g)) {
+    if (match[0].length > longest) longest = match[0].length;
+  }
   return "`".repeat(longest + 1);
 }
 
@@ -101,10 +124,26 @@ export function message(comments: Comment[]): string {
 /** The kept comments of one conversation, so that they outlast the pane and the page. */
 const key = (bot: string, conversation: string) => `bate-comments:${bot}:${conversation}`;
 
+function isComment(value: unknown): value is Comment {
+  if (typeof value !== "object" || value === null) return false;
+  const c = value as Record<string, unknown>;
+  return (
+    typeof c.id === "string" &&
+    typeof c.path === "string" &&
+    (c.side === "new" || c.side === "old") &&
+    typeof c.from === "number" &&
+    Number.isFinite(c.from) &&
+    typeof c.to === "number" &&
+    Number.isFinite(c.to) &&
+    typeof c.quote === "string" &&
+    typeof c.text === "string"
+  );
+}
+
 export function loadComments(bot: string, conversation: string): Comment[] {
   try {
     const kept: unknown = JSON.parse(localStorage.getItem(key(bot, conversation)) ?? "[]");
-    return Array.isArray(kept) ? kept.filter((c): c is Comment => typeof c?.id === "string" && typeof c?.text === "string") : [];
+    return Array.isArray(kept) ? kept.filter(isComment) : [];
   } catch {
     return [];
   }
