@@ -1216,6 +1216,9 @@ impl Core {
                 self.finish_mcp_bridge(&bot, &conversation, call_id, result, reply);
             }
             Msg::Shutdown => {
+                if let Ok(mut sup) = self.plugins.try_lock() {
+                    sup.stop_all();
+                }
                 for id in self.servers.keys().cloned().collect::<Vec<_>>() {
                     self.stop_server(&id);
                 }
@@ -4160,15 +4163,15 @@ impl Core {
             }
             "list_plugins" => {
                 let installed = crate::plugins::list_installed();
-                let active = self
+                let (active, count) = self
                     .plugins
                     .try_lock()
-                    .map(|s| s.active_ids())
+                    .map(|s| (s.active_ids(), s.active_count()))
                     .unwrap_or_default();
                 Ok(Some(json!({
                     "plugins": installed,
                     "running": active,
-                    "runningCount": active.len(),
+                    "runningCount": count,
                 })))
             }
             "preview_plugin" => {

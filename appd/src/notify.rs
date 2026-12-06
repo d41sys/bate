@@ -42,6 +42,7 @@ impl NotificationLevel {
 pub enum EventKind {
     Approval,
     Brief,
+    #[cfg(test)]
     Info,
 }
 

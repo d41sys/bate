@@ -415,11 +415,34 @@ impl RunningPlugin {
         } else {
             PathBuf::from(cmd_str)
         };
+        let plugin_dir_str = plugin.dir.to_string_lossy();
+        let resolved_args: Vec<String> = plugin
+            .manifest
+            .server
+            .args
+            .iter()
+            .map(|arg| {
+                let expanded = arg
+                    .replace("${PLUGIN_DIR}", &plugin_dir_str)
+                    .replace("${__dirname}", &plugin_dir_str);
+                if !expanded.starts_with('-')
+                    && !Path::new(&expanded).is_absolute()
+                    && !expanded.contains("..")
+                {
+                    let candidate = plugin.dir.join(&expanded);
+                    if candidate.exists() {
+                        return candidate.to_string_lossy().into_owned();
+                    }
+                }
+                expanded
+            })
+            .collect();
         let mut command = Command::new(&program);
         command
-            .args(&plugin.manifest.server.args)
+            .args(&resolved_args)
             .current_dir(workdir)
             .env("BATE_PLUGIN_DIR", &plugin.dir)
+            .env("BATE_WORKSPACE", workdir)
             .envs(&plugin.manifest.server.env)
             .envs(extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
@@ -538,6 +561,7 @@ impl PluginSupervisor {
     }
 
     /// Lazily activates `plugin` on first use and calls `tools/list`.
+    #[cfg(test)]
     pub fn list_tools(
         &mut self,
         plugin: &InstalledPlugin,
