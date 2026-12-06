@@ -740,35 +740,41 @@ mod tests {
         let (sock, listener) = TempSocket::bind("sse");
         let server = thread::spawn(move || {
             // 1. initialize
-            let (mut s1, _) = listener.accept().unwrap();
-            drain_http_request(&s1);
-            let init = json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": {"capabilities": {"resources": {"subscribe": true}}},
-            })
-            .to_string();
-            write!(
-                s1,
-                "HTTP/1.0 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{init}",
-                init.len()
-            )
-            .unwrap();
+            {
+                let (mut s1, _) = listener.accept().unwrap();
+                drain_http_request(&s1);
+                let init = json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"capabilities": {"resources": {"subscribe": true}}},
+                })
+                .to_string();
+                write!(
+                    s1,
+                    "HTTP/1.0 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{init}",
+                    init.len()
+                )
+                .unwrap();
+            }
             // 2. notifications/initialized
-            let (mut s2, _) = listener.accept().unwrap();
-            drain_http_request(&s2);
-            write!(s2, "HTTP/1.0 202 Accepted\r\ncontent-length: 0\r\n\r\n").unwrap();
+            {
+                let (mut s2, _) = listener.accept().unwrap();
+                drain_http_request(&s2);
+                write!(s2, "HTTP/1.0 202 Accepted\r\ncontent-length: 0\r\n\r\n").unwrap();
+            }
             // 3. GET SSE: one valid multiline event, then an oversized event.
-            let (mut s3, _) = listener.accept().unwrap();
-            drain_http_request(&s3);
-            let big = "x".repeat(MAX_EVENT + 1024);
-            let _ = write!(
-                s3,
-                "HTTP/1.0 200 OK\r\ncontent-type: text/event-stream\r\n\r\n\
-                 data: {{\"method\":\"notifications/resources/updated\",\n\
-                 data: \"params\":{{\"uri\":\"demo://one\"}}}}\n\n\
-                 data: {big}\n\n"
-            );
+            {
+                let (mut s3, _) = listener.accept().unwrap();
+                drain_http_request(&s3);
+                let big = "x".repeat(MAX_EVENT + 1024);
+                let _ = write!(
+                    s3,
+                    "HTTP/1.0 200 OK\r\ncontent-type: text/event-stream\r\n\r\n\
+                     data: {{\"method\":\"notifications/resources/updated\",\n\
+                     data: \"params\":{{\"uri\":\"demo://one\"}}}}\n\n\
+                     data: {big}\n\n"
+                );
+            }
         });
         let link = Link::new(sock.0.clone());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -793,32 +799,38 @@ mod tests {
         let (sock, listener) = TempSocket::bind("503");
         let server = thread::spawn(move || {
             // 1. transient 503 on initialize
-            let (mut s1, _) = listener.accept().unwrap();
-            drain_http_request(&s1);
-            write!(
-                s1,
-                "HTTP/1.0 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n"
-            )
-            .unwrap();
+            {
+                let (mut s1, _) = listener.accept().unwrap();
+                drain_http_request(&s1);
+                write!(
+                    s1,
+                    "HTTP/1.0 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n"
+                )
+                .unwrap();
+            }
             // 2. subsequent initialize succeeds
-            let (mut s2, _) = listener.accept().unwrap();
-            drain_http_request(&s2);
-            let init = json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": {"capabilities": {"resources": {"subscribe": true}}},
-            })
-            .to_string();
-            write!(
-                s2,
-                "HTTP/1.0 200 OK\r\nmcp-session-id: s-42\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{init}",
-                init.len()
-            )
-            .unwrap();
+            {
+                let (mut s2, _) = listener.accept().unwrap();
+                drain_http_request(&s2);
+                let init = json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"capabilities": {"resources": {"subscribe": true}}},
+                })
+                .to_string();
+                write!(
+                    s2,
+                    "HTTP/1.0 200 OK\r\nmcp-session-id: s-42\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{init}",
+                    init.len()
+                )
+                .unwrap();
+            }
             // 3. notifications/initialized
-            let (mut s3, _) = listener.accept().unwrap();
-            drain_http_request(&s3);
-            write!(s3, "HTTP/1.0 202 Accepted\r\ncontent-length: 0\r\n\r\n").unwrap();
+            {
+                let (mut s3, _) = listener.accept().unwrap();
+                drain_http_request(&s3);
+                write!(s3, "HTTP/1.0 202 Accepted\r\ncontent-length: 0\r\n\r\n").unwrap();
+            }
         });
         let link = Link::new(sock.0.clone());
         let err = link.session().unwrap_err();
