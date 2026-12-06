@@ -3,6 +3,7 @@
 //! Each test guards one standing rule so regressions fail `cargo test` automatically instead of
 //! relying on prose review.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -130,5 +131,169 @@ fn agents_md_stays_compact_and_every_referenced_doc_exists() {
     assert!(
         checked >= 4,
         "expected AGENTS.md to reference docs/agents/*.md and GLOSSARY.md, found only {checked}"
+    );
+}
+
+#[test]
+fn core_run_never_sleeps() {
+    let root = repo_root();
+    let src =
+        fs::read_to_string(root.join("appd/src/core.rs")).expect("appd/src/core.rs must exist");
+    let start = src
+        .find("    pub fn run(")
+        .expect("Core::run must exist in appd/src/core.rs");
+    let after_start = &src[start..];
+    let mut depth = 0usize;
+    let mut saw_open = false;
+    let mut end = after_start.len();
+    for (idx, ch) in after_start.char_indices() {
+        if ch == '{' {
+            depth += 1;
+            saw_open = true;
+        } else if ch == '}' {
+            depth = depth.saturating_sub(1);
+            if saw_open && depth == 0 {
+                end = idx + 1;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_open && end < after_start.len(),
+        "failed to locate Core::run body in appd/src/core.rs"
+    );
+    let body = &after_start[..end];
+    assert!(
+        body.contains("recv_timeout"),
+        "expected Core::run body to contain its event-loop recv_timeout"
+    );
+    for line in body.lines() {
+        let code = line.split("//").next().unwrap_or("");
+        assert!(
+            !code.contains("thread::sleep("),
+            "Core::run must never call thread::sleep / std::thread::sleep on the core thread (found `{}`)",
+            line.trim()
+        );
+    }
+}
+
+#[test]
+fn allowed_over_lan_has_no_duplicates_and_contract_links_exist() {
+    let root = repo_root();
+
+    let lan_src =
+        fs::read_to_string(root.join("appd/src/lan.rs")).expect("appd/src/lan.rs must exist");
+    let start = lan_src
+        .find("const ALLOWED_OVER_LAN:")
+        .expect("ALLOWED_OVER_LAN must exist in appd/src/lan.rs");
+    let after_const = &lan_src[start..];
+    let slice_start = after_const
+        .find("= &[")
+        .expect("ALLOWED_OVER_LAN must initialize a slice");
+    let after_open = &after_const[slice_start + 4..];
+    let slice_end = after_open
+        .find("];")
+        .expect("ALLOWED_OVER_LAN slice must end with `];`");
+    let body = &after_open[..slice_end];
+
+    let mut seen = BTreeSet::new();
+    for raw in body.lines() {
+        let code = raw.split("//").next().unwrap_or("");
+        for cmd in code.split('"').skip(1).step_by(2) {
+            assert!(
+                !cmd.is_empty(),
+                "ALLOWED_OVER_LAN must not contain empty command names"
+            );
+            assert!(
+                seen.insert(cmd.to_owned()),
+                "duplicate command `{cmd}` in ALLOWED_OVER_LAN (appd/src/lan.rs)"
+            );
+        }
+    }
+    assert!(
+        seen.len() >= 20,
+        "expected ALLOWED_OVER_LAN to list allowed LAN commands, found only {}",
+        seen.len()
+    );
+
+    let contract_path = root.join("docs/agents/contract.md");
+    let contract = fs::read_to_string(&contract_path).expect("docs/agents/contract.md must exist");
+    assert!(
+        contract.len() <= 8192,
+        "docs/agents/contract.md is {} bytes (limit 8192): keep it compact",
+        contract.len()
+    );
+
+    let mut checked = 0usize;
+    for chunk in contract.split('`').skip(1).step_by(2) {
+        if chunk.contains(char::is_whitespace) || chunk.starts_with('/') {
+            continue;
+        }
+        let is_repo_file = chunk.ends_with(".md")
+            || (chunk.contains('/')
+                && (chunk.ends_with(".rs") || chunk.ends_with(".mjs") || chunk.ends_with(".css")));
+        if is_repo_file {
+            let target = root.join(chunk);
+            assert!(
+                target.exists(),
+                "docs/agents/contract.md references `{chunk}`, which does not exist at {}",
+                target.display()
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= 8,
+        "expected docs/agents/contract.md to reference repo files, found only {checked}"
+    );
+}
+
+#[test]
+fn public_ui_names_no_other_products() {
+    let root = repo_root();
+    let ui_dir = root.join("window/ui/src");
+    let excluded = [
+        "brandIcons.generated.ts",
+        "brandSlugs.ts",
+        "solarIcons.generated.ts",
+        "solarSlugs.ts",
+        "Catalog.tsx",
+        "BrandIcon.tsx",
+    ];
+    let forbidden = [
+        "openclaw", "zeroclaw", "nanoclaw", "clawdbot", "moltbot", "autogpt", "babyagi",
+    ];
+    let mut scanned = 0usize;
+    for entry in fs::read_dir(&ui_dir).expect("window/ui/src must exist") {
+        let path = entry.expect("dir entry").path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_ts = name.ends_with(".ts") || name.ends_with(".tsx");
+        if !is_ts
+            || name.ends_with(".test.ts")
+            || name.ends_with(".test.tsx")
+            || excluded.contains(&name)
+        {
+            continue;
+        }
+        scanned += 1;
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        for (idx, line) in text.lines().enumerate() {
+            let lower = line.to_ascii_lowercase();
+            for product in forbidden {
+                assert!(
+                    !lower.contains(product),
+                    "{}:{} mentions forbidden third-party product `{product}` (see docs/agents/contract.md)",
+                    path.display(),
+                    idx + 1
+                );
+            }
+        }
+    }
+    assert!(
+        scanned >= 20,
+        "expected to scan window/ui/src TypeScript files, scanned only {scanned}"
     );
 }
