@@ -37,6 +37,16 @@ fn shown() -> World {
 fn open(w: &mut World) {
     press(w, "settings");
     settle(&mut w.rt, |a| {
+        KEYS.iter().all(|k| a.state.pages.get(k).is_some()) && a.state.idle()
+    });
+    w.rt.finish_rows();
+}
+
+/// Presses Settings without waiting for `idle()` (used when the recurring `lan_status` ticker is
+/// enabled and may keep a poll in flight).
+fn open_polling(w: &mut World) {
+    press(w, "settings");
+    settle(&mut w.rt, |a| {
         KEYS.iter().all(|k| a.state.pages.get(k).is_some())
     });
     w.rt.finish_rows();
@@ -128,9 +138,7 @@ fn settings_has_every_section_in_the_pages_order_and_asks_for_what_each_shows() 
 #[test]
 fn the_list_of_sections_marks_the_one_shown_and_jumps_to_a_group() {
     let mut w = page_sized((1180.0, 420.0));
-    press(&mut w, "settings");
-    settle(&mut w.rt, |a| a.state.pages.get(settings::UPDATE).is_some());
-    w.rt.finish_rows();
+    open(&mut w);
     assert_eq!(node(&mut w, "settings-nav-appearance")["checked"], true);
     assert_eq!(node(&mut w, "settings-nav-updates")["checked"], false);
     let page = by_key(&mut w.rt, PAGE);
@@ -282,7 +290,7 @@ fn chatgpt_signed_in_says_so_and_signs_out() {
     press(&mut w, "settings-sign-out");
     w.service.wait_request(|r| r["type"] == "sign_out_chatgpt");
     settle(&mut w.rt, |a| {
-        a.state.pages.get(settings::CHATGPT) == Some(&json!({"signedIn": false}))
+        a.state.pages.get(settings::CHATGPT) == Some(&json!({"signedIn": false})) && a.state.idle()
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "Not signed in"));
@@ -329,6 +337,7 @@ fn a_refused_sign_in_and_a_sign_in_that_failed_show_by_the_button() {
         .send(json!({"type": "chatgpt_changed", "error": "the account was not allowed"}));
     settle(&mut w.rt, |a| {
         a.state.pages.saves.error("settings:run:chatgpt") == Some("the account was not allowed")
+            && a.state.idle()
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "the account was not allowed"));
@@ -360,7 +369,7 @@ fn the_keychain_notice_shows_only_while_macos_has_refused_and_asks_again() {
     press(&mut w, "settings-ask-keychain");
     w.service.wait_request(|r| r["type"] == "ask_keychain");
     settle(&mut w.rt, |a| {
-        a.state.pages.get(settings::KEYCHAIN) == Some(&json!({"refused": false}))
+        a.state.pages.get(settings::KEYCHAIN) == Some(&json!({"refused": false})) && a.state.idle()
     });
     w.rt.finish_rows();
     assert!(!shows(&mut w.rt, "Bate asks macOS again"));
@@ -433,6 +442,7 @@ fn the_model_server_is_saved_as_typed_and_the_key_is_not_kept() {
             .pages
             .value::<Value>(settings::PROVIDER)
             .is_some_and(|p| p["hasKey"] == true)
+            && a.state.idle()
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "✓ Saved"));
@@ -465,6 +475,7 @@ fn the_model_server_is_saved_as_typed_and_the_key_is_not_kept() {
             .pages
             .value::<Value>(settings::PROVIDER)
             .is_some_and(|p| p["hasKey"] == false)
+            && a.state.idle()
     });
     w.rt.finish_rows();
     assert!(!has_key(&mut w.rt, "settings-remove-key"));
@@ -553,6 +564,7 @@ fn the_network_switch_sends_set_lan_and_says_saved() {
             .pages
             .get(settings::LAN)
             .is_some_and(|l| l["on"] == false)
+            && a.state.idle()
     });
     w.rt.finish_rows();
     assert_eq!(node(&mut w, "settings-lan")["checked"], false);
@@ -686,6 +698,7 @@ fn a_paired_device_says_when_it_was_seen_and_is_removed() {
             .pages
             .get(settings::LAN)
             .is_some_and(|l| l["devices"] == json!([]))
+            && a.state.idle()
     });
     w.rt.finish_rows();
     assert!(!shows(&mut w.rt, "Paired devices"));
@@ -722,7 +735,7 @@ fn the_devices_are_looked_for_again_only_while_settings_is_shown() {
 fn the_ticker_asks_through_the_proxy_while_settings_is_shown() {
     let mut w = world();
     w.rt.update(|app, _| app.settings.poll_every(std::time::Duration::from_millis(5)));
-    open(&mut w);
+    open_polling(&mut w);
     // The wait is for what the ticker makes happen, never for a time.
     settle(&mut w.rt, |_| {
         requests_of(&w.service, "lan_status").len() >= 3
@@ -824,6 +837,7 @@ fn the_helper_is_read_again_when_it_says_it_changed() {
             .pages
             .get(settings::HELPER)
             .is_some_and(|h| h["screenRecording"] == true)
+            && a.state.idle()
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "Pictures of windows: Allowed"));
@@ -896,6 +910,7 @@ fn a_shortcut_is_recorded_from_the_next_chord_and_sent() {
             .pages
             .get(settings::QUICK)
             .is_some_and(|q| q["shortcut"] == "Ctrl+Alt+K")
+            && a.state.idle()
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "⌃⌥K"));
@@ -993,6 +1008,7 @@ fn the_switches_of_quick_ask_send_their_own_field() {
             .pages
             .get(settings::QUICK)
             .is_some_and(|q| q["screenshot"] == true)
+            && a.state.idle()
     });
     w.rt.finish_rows();
     assert_eq!(node(&mut w, "settings-screenshot")["checked"], true);
@@ -1148,6 +1164,7 @@ fn the_update_is_read_again_when_the_service_says_it_changed() {
             .pages
             .get(settings::UPDATE)
             .is_some_and(|u| u["state"] == "current")
+            && a.state.idle()
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "It is up to date."));

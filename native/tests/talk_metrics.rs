@@ -49,7 +49,7 @@ fn find_open(w: &mut World, search: &str) {
     assert!(w.rt.key_down(&KeyEvent::new("f").cmd()));
     w.rt.finish_rows();
     type_into(w, FIND_INPUT, search);
-    native::window::settle(&mut w.rt, |a| a.talk.find.hits.is_some());
+    native::window::settle(&mut w.rt, |a| a.talk.find.hits.is_some() && a.state.idle());
     w.rt.finish_rows();
 }
 
@@ -325,10 +325,10 @@ fn the_banner_has_the_padding_the_gap_and_the_small_button_of_the_stylesheet() {
     let small_size = px(&rule(SMALL_BUTTON, "font-size"));
     let label = by_text_under(&mut w.rt, "resume", "Resume");
     close(label.x - resume.x, resume_pad, "Resume's padding");
+    let sizes = font_sizes(&mut w.rt, label);
     assert!(
-        font_sizes(&mut w.rt, label)
-            .iter()
-            .all(|s| (s - small_size).abs() < 0.01)
+        !sizes.is_empty() && sizes.iter().all(|s| (s - small_size).abs() < 0.01),
+        "Resume's font size is {sizes:?}, the stylesheet {small_size}"
     );
     // The banner is as wide as the column, and the box follows at a margin of the paragraph and
     // of the box.

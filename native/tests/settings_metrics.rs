@@ -37,6 +37,7 @@ fn open(w: &mut World) {
     settle(&mut w.rt, |a| {
         [
             settings::CHATGPT,
+            settings::KEYCHAIN,
             settings::PROVIDER,
             settings::LAN,
             settings::HELPER,
@@ -45,6 +46,7 @@ fn open(w: &mut World) {
         ]
         .iter()
         .all(|k| a.state.pages.get(k).is_some())
+            && a.state.idle()
     });
     w.rt.finish_rows();
 }
@@ -493,7 +495,7 @@ fn a_note_and_an_error_are_the_size_and_have_the_room_of_the_stylesheet() {
     );
     open(&mut w);
     settle(&mut w.rt, |a| {
-        a.state.pages.get(settings::KEYCHAIN) == Some(&json!({"refused": true}))
+        a.state.pages.get(settings::KEYCHAIN) == Some(&json!({"refused": true})) && a.state.idle()
     });
     w.rt.finish_rows();
     // `.group-rows > .note`: the small size and line, `--space-2` above and below as a `p`.
