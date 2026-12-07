@@ -1549,7 +1549,7 @@ impl Turn {
         let element = opt_arg("element");
         let value = arg("value");
         let text = arg("text");
-        let Some(what) = proto::desktop::describe_action(
+        let Some(what) = proto::risk::describe_desktop_action(
             action.as_str(),
             &app,
             window.as_deref(),

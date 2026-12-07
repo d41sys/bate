@@ -3423,13 +3423,20 @@ fn a_desktop_question_names_the_whole_action_so_a_grant_covers_only_that() {
     for (title, target) in &asked {
         assert_eq!(title, &format!("Desktop: {target}"));
     }
-    let parsed = proto::desktop::Call::parse(
-        json!({"action": "type", "app": "Slack", "window": 9, "element": 4, "text": "hi"})
-            .as_object()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(parsed.risk_binding(), Some(asked[3].clone()));
+    assert_eq!(
+        proto::risk::describe_desktop_action("type", "Slack", Some("9"), Some("4"), "", "hi"),
+        Some(asked[3].1.clone())
+    );
+    #[cfg(target_os = "macos")]
+    {
+        let parsed = proto::desktop::Call::parse(
+            json!({"action": "type", "app": "Slack", "window": 9, "element": 4, "text": "hi"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parsed.risk_binding(), Some(asked[3].clone()));
+    }
 }
 
 #[test]

@@ -193,7 +193,7 @@ impl Call {
             } => {
                 let w = window.map(|n| n.to_string());
                 let e = element.to_string();
-                describe_action("press", app, w.as_deref(), Some(&e), "", "")?
+                crate::risk::describe_desktop_action("press", app, w.as_deref(), Some(&e), "", "")?
             }
             Call::SetValue {
                 app,
@@ -203,7 +203,14 @@ impl Call {
             } => {
                 let w = window.map(|n| n.to_string());
                 let e = element.to_string();
-                describe_action("set_value", app, w.as_deref(), Some(&e), value, "")?
+                crate::risk::describe_desktop_action(
+                    "set_value",
+                    app,
+                    w.as_deref(),
+                    Some(&e),
+                    value,
+                    "",
+                )?
             }
             Call::Type {
                 app,
@@ -213,45 +220,19 @@ impl Call {
             } => {
                 let w = window.map(|n| n.to_string());
                 let e = element.map(|n| n.to_string());
-                describe_action("type", app, w.as_deref(), e.as_deref(), "", text)?
+                crate::risk::describe_desktop_action(
+                    "type",
+                    app,
+                    w.as_deref(),
+                    e.as_deref(),
+                    "",
+                    text,
+                )?
             }
             _ => return None,
         };
         Some((format!("Desktop: {what}"), what))
     }
-}
-
-/// Canonical user-visible desktop action phrase shared by `agentcore` (approval card title and
-/// target) and `appd` (high-risk approval binding) so both sides always match, including optional
-/// `window` and `element` targeting.
-pub fn describe_action(
-    action: &str,
-    app: &str,
-    window: Option<&str>,
-    element: Option<&str>,
-    value: &str,
-    text: &str,
-) -> Option<String> {
-    let app_scope = match window {
-        Some(w) => format!("{app} (window {w})"),
-        None => app.to_owned(),
-    };
-    let what = match action {
-        "apps" => "list the apps and windows".to_owned(),
-        "look" => format!("look at {app_scope}"),
-        "screenshot" => format!("take a picture of {app_scope}"),
-        "press" => format!("press element {} in {app_scope}", element.unwrap_or("")),
-        "set_value" => format!(
-            "set element {} in {app_scope} to: {value}",
-            element.unwrap_or("")
-        ),
-        "type" => match element {
-            Some(e) => format!("type into element {e} in {app_scope}: {text}"),
-            None => format!("type into {app_scope}: {text}"),
-        },
-        _ => return None,
-    };
-    Some(what)
 }
 
 fn name(app: &str) -> Result<(), String> {

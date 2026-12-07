@@ -386,6 +386,39 @@ pub fn classify_desktop_action(
     })
 }
 
+/// Canonical user-visible desktop action phrase shared by `agentcore` (approval card title and
+/// target) and `appd` (high-risk approval binding) so both sides always match, including optional
+/// `window` and `element` targeting.
+pub fn describe_desktop_action(
+    action: &str,
+    app: &str,
+    window: Option<&str>,
+    element: Option<&str>,
+    value: &str,
+    text: &str,
+) -> Option<String> {
+    let app_scope = match window {
+        Some(w) => format!("{app} (window {w})"),
+        None => app.to_owned(),
+    };
+    let what = match action {
+        "apps" => "list the apps and windows".to_owned(),
+        "look" => format!("look at {app_scope}"),
+        "screenshot" => format!("take a picture of {app_scope}"),
+        "press" => format!("press element {} in {app_scope}", element.unwrap_or("")),
+        "set_value" => format!(
+            "set element {} in {app_scope} to: {value}",
+            element.unwrap_or("")
+        ),
+        "type" => match element {
+            Some(e) => format!("type into element {e} in {app_scope}: {text}"),
+            None => format!("type into {app_scope}: {text}"),
+        },
+        _ => return None,
+    };
+    Some(what)
+}
+
 fn format_browser_action_desc(action: &str, element: Option<u32>, label: &str) -> String {
     match action {
         "click" if !label.is_empty() => format!("Click \"{}\"", clip_label(label)),
@@ -1844,5 +1877,41 @@ mod tests {
                 "duplicate word in message: {msg}"
             );
         }
+    }
+
+    #[test]
+    fn describe_desktop_action_formats_all_actions_and_optional_scopes() {
+        assert_eq!(
+            describe_desktop_action("apps", "", None, None, "", ""),
+            Some("list the apps and windows".into())
+        );
+        assert_eq!(
+            describe_desktop_action("look", "Terminal", None, None, "", ""),
+            Some("look at Terminal".into())
+        );
+        assert_eq!(
+            describe_desktop_action("screenshot", "Mail", Some("3"), None, "", ""),
+            Some("take a picture of Mail (window 3)".into())
+        );
+        assert_eq!(
+            describe_desktop_action("press", "Mail", Some("3"), Some("7"), "", ""),
+            Some("press element 7 in Mail (window 3)".into())
+        );
+        assert_eq!(
+            describe_desktop_action("set_value", "Mail", Some("3"), Some("7"), "secret", ""),
+            Some("set element 7 in Mail (window 3) to: secret".into())
+        );
+        assert_eq!(
+            describe_desktop_action("type", "Slack", None, None, "", "hi"),
+            Some("type into Slack: hi".into())
+        );
+        assert_eq!(
+            describe_desktop_action("type", "Slack", Some("9"), Some("4"), "", "hi"),
+            Some("type into element 4 in Slack (window 9): hi".into())
+        );
+        assert_eq!(
+            describe_desktop_action("unknown", "Slack", None, None, "", ""),
+            None
+        );
     }
 }
