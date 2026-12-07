@@ -234,6 +234,18 @@ pub enum Msg {
     },
     /// A tool call arriving over a bot's per-session loopback MCP bridge.
     McpBridgeCall(BridgeCall),
+    /// Async completion of an `appd mcp --bot <id>` (`mcp_call`) daemon request.
+    McpCliReplied {
+        client: u64,
+        id: Value,
+        result: Result<String, String>,
+    },
+    /// Async completion of a Layer-1 plugin MCP tool call (`call_plugin_tool`).
+    PluginToolDone {
+        client: u64,
+        id: Value,
+        result: Result<Value, String>,
+    },
     /// An async loopback MCP bridge tool call finished off the core's thread.
     McpBridgeDone {
         bot: String,
@@ -674,6 +686,8 @@ struct Running {
     /// Set when the engine's model request was refused for the bot's token limit, with the
     /// reason: the turn then ends as `limit`, not as an error.
     limited: Option<String>,
+    /// Set when the bot explicitly exited a proactive run via `nothing_to_report`.
+    silent: Option<String>,
     /// Who checks the running turn's answer, as set by the last `token` request that was for a
     /// check; taken by the answer to it.
     checking: Option<Checking>,
@@ -876,8 +890,15 @@ pub struct Core {
     chat_codes: HashMap<Channel, channels::Code>,
     /// Sign-ins the browser has not come back from, by the `state` given to it.
     sign_ins: HashMap<String, oauth::Pending>,
-    /// Each bot's browser, from its first use on.
+    /// Each bot's default browser, from its first use on.
     browsers: HashMap<String, browser::Handle>,
+    /// Named browser sub-profiles (`work`, `ephemeral`, etc.) keyed by `(bot, profile_name)`.
+    profile_browsers: HashMap<(String, String), browser::Handle>,
+    /// Queued incoming channel messages waiting for a busy bot to finish its active turn.
+    chat_queue: HashMap<String, std::collections::VecDeque<(&'static str, String, String)>>,
+    /// Short approval codes for remote Tier-2 channel approvals (`code -> (bot, conversation, question)`).
+    /// Tier-3 hard-stops and Secrets NEVER receive remote codes (Mac-only).
+    remote_codes: HashMap<String, (String, String, String)>,
     /// The helper app that sees and controls other apps for the bots.
     desktop: desktop::Link,
     store: Store,
@@ -893,6 +914,11 @@ pub struct Core {
     /// What each bot's engine last said of a connector, by bot and name: that it loaded, or why it
     /// did not. Cleared when the connector changes and when the bot's engine starts.
     connector_reports: HashMap<String, HashMap<String, ConnectorReport>>,
+    /// In-memory cache of known bot secrets `(name, value)` used by the outbound secret scrubber
+    /// without touching the Keychain synchronously on `Core::run`.
+    secret_cache: HashMap<String, Vec<(String, String)>>,
+    /// Lazy-activating, idle-hibernating Layer-1 `.mcpb` plugin supervisor (`0` processes at boot).
+    plugins: Arc<std::sync::Mutex<crate::plugins::PluginSupervisor>>,
     /// Engine request ids and engine generations.
     counter: u64,
     /// Earliest `nextRunMs` of any enabled routine; 0 forces a recheck.
@@ -975,6 +1001,9 @@ impl Core {
             server_models: None,
             chatgpt_signing: None,
             browsers: HashMap::new(),
+            profile_browsers: HashMap::new(),
+            chat_queue: HashMap::new(),
+            remote_codes: HashMap::new(),
             desktop: desktop::Link::start(tx.clone()),
             store,
             tx,
@@ -984,11 +1013,16 @@ impl Core {
             workplaces_off: HashMap::new(),
             project_restarts: HashSet::new(),
             connector_reports: HashMap::new(),
+            secret_cache: HashMap::new(),
+            plugins: Arc::new(std::sync::Mutex::new(
+                crate::plugins::PluginSupervisor::new(),
+            )),
             counter: 0,
             next_due: 0,
             later_due: 0,
         };
         core.start_channels();
+        core.warm_secret_cache();
         core
     }
 
@@ -1039,7 +1073,13 @@ impl Core {
         }
         loop {
             self.install_if_idle();
-            let wait = self.run_due_routines().min(self.run_due_later());
+            if let Ok(mut sup) = self.plugins.try_lock() {
+                sup.hibernate_idle(crate::plugins::idle_duration());
+            }
+            let wait = self
+                .run_due_routines()
+                .min(self.run_due_later())
+                .min(crate::plugins::idle_duration());
             match rx.recv_timeout(wait) {
                 Ok(msg) => self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -1150,6 +1190,16 @@ impl Core {
                 });
             }
             Msg::McpBridgeCall(call) => self.on_mcp_bridge_call(call),
+            Msg::McpCliReplied { client, id, result } => {
+                let mapped = result
+                    .map(|output| json!({"output": output}))
+                    .map_err(|err| ("mcp_failed", err));
+                self.reply(client, &id, "mcp_call", mapped);
+            }
+            Msg::PluginToolDone { client, id, result } => {
+                let mapped = result.map_err(|err| ("plugin_failed", err));
+                self.reply(client, &id, "call_plugin_tool", mapped);
+            }
             Msg::McpBridgeDone {
                 bot,
                 generation,
@@ -1158,13 +1208,18 @@ impl Core {
                 result,
                 reply,
             } => {
-                if self.engines.get(&bot).map(|r| r.generation) != Some(generation) {
+                if generation != 0
+                    && self.engines.get(&bot).map(|r| r.generation) != Some(generation)
+                {
                     let _ = reply.send(Err("the bot stopped".into()));
                     return;
                 }
                 self.finish_mcp_bridge(&bot, &conversation, call_id, result, reply);
             }
             Msg::Shutdown => {
+                if let Ok(mut sup) = self.plugins.try_lock() {
+                    sup.stop_all();
+                }
                 for id in self.servers.keys().cloned().collect::<Vec<_>>() {
                     self.stop_server(&id);
                 }
@@ -1322,6 +1377,7 @@ impl Core {
                 // What was not started for want of a secret is started now; a turn that failed
                 // for it is not replayed: the window sends it again.
                 self.start_channels();
+                self.warm_secret_cache();
                 // Asks Tailscale and may make a certificate: not on this thread.
                 let lan = self.lan.clone();
                 thread::spawn(move || lan.resume());
@@ -1596,7 +1652,18 @@ impl Core {
     }
 
     /// Appends an entry to the conversation's transcript and sends it to the windows.
-    fn record(&mut self, bot: &str, conversation: &str, entry: Value) {
+    /// Every entry passes through the outbound secret scrubber so no known bot secret can ever
+    /// appear in transcripts, logs, or window frames.
+    fn record(&mut self, bot: &str, conversation: &str, mut entry: Value) {
+        if let Some(cached) = self.secret_cache.get(bot)
+            && !cached.is_empty()
+        {
+            let pairs: Vec<(&str, &str)> = cached
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_str()))
+                .collect();
+            proto::secrets::scrub_value(&mut entry, &pairs);
+        }
         let at = now_ms();
         match self.store.append(conversation, at, &entry) {
             Ok(seq) => self.broadcast(&json!({
@@ -1762,9 +1829,10 @@ impl Core {
                     let (kind, target) = action.ok_or(bad(format!(
                         "`{choice}` is only for a question about an action"
                     )))?;
-                    if kind.always_asks() {
+                    let title = asked["title"].as_str().unwrap_or("");
+                    if self.is_hard_stop_action(&bot, kind, target, title) {
                         return Err(bad(
-                            "a send or change in an Apple app is asked about every time",
+                            "this action is a Tier-3 hard-stop and is asked about every time",
                         ));
                     }
                     Some((kind, target.to_owned(), choice == CONVERSATION))
@@ -1815,9 +1883,18 @@ impl Core {
                         proto::secrets::MAX_VALUE
                     )));
                 }
+                let profile_scope = f
+                    .get("profile")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if !profile_scope.is_empty() && !browser::profile_name_ok(profile_scope) {
+                    return Err(bad("`profile` must be 1 to 32 letters, digits, `-` or `_`"));
+                }
                 self.store
-                    .put_secret(&bot, name, site, value)
+                    .put_secret_scoped(&bot, name, site, profile_scope, value)
                     .map_err(internal)?;
+                self.cache_secret(&bot, name, value);
                 self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
                 let op = Op::Answer {
                     question: question.into(),
@@ -1837,9 +1914,15 @@ impl Core {
             }
             "list_secrets" => {
                 let bot = self.bot_of(f)?;
-                let secrets: Vec<Value> = (self.store.secrets(&bot).map_err(internal)?)
+                let secrets: Vec<Value> = (self.store.secrets_scoped(&bot).map_err(internal)?)
                     .into_iter()
-                    .map(|(name, site)| json!({"name": name, "site": site}))
+                    .map(|(name, site, profile)| {
+                        if profile.is_empty() {
+                            json!({"name": name, "site": site})
+                        } else {
+                            json!({"name": name, "site": site, "profile": profile})
+                        }
+                    })
                     .collect();
                 Ok(Some(json!({"secrets": secrets})))
             }
@@ -1848,6 +1931,9 @@ impl Core {
                 let name = str_field(f, "name")?;
                 if !self.store.delete_secret(&bot, name).map_err(internal)? {
                     return Err(("no_such_secret", format!("no secret named `{name}`")));
+                }
+                if let Some(cached) = self.secret_cache.get_mut(&bot) {
+                    cached.retain(|(n, _)| n != name);
                 }
                 self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
                 Ok(Some(json!({})))
@@ -1923,6 +2009,12 @@ impl Core {
                     Ok::<_, Refusal>(tally)
                 };
                 let limit = self.store.token_limit(&bot).map_err(internal)?;
+                let (today_tokens, _) = self
+                    .store
+                    .usage(&bot, &today, &today, None)
+                    .map_err(internal)?;
+                let today_cents = tokens::spend_cents(today_tokens);
+                let exceeded = tokens::spend_reached(&limit, today_tokens).is_some();
                 let mut data = json!({
                     "today": tally(&today, &today, None)?,
                     "month": tally(&first, &today, None)?,
@@ -1930,6 +2022,12 @@ impl Core {
                         "day": limit.day,
                         "month": limit.month,
                         "stops": if limit.everything { "everything" } else { "unattended" },
+                    },
+                    "spend": {
+                        "todayCents": today_cents,
+                        "dailyCapCents": limit.daily_spend_cents,
+                        "defaultCapCents": tokens::DEFAULT_DAILY_SPEND_CENTS,
+                        "exceeded": exceeded,
                     },
                 });
                 if matches!(f.get("conversation"), Some(v) if !v.is_null()) {
@@ -1954,6 +2052,19 @@ impl Core {
                 };
                 limit.day = number("day", limit.day)?;
                 limit.month = number("month", limit.month)?;
+                limit.daily_spend_cents = match f.get("dailySpendCents") {
+                    None => limit.daily_spend_cents,
+                    Some(Value::Null) => None,
+                    Some(v) => match v.as_u64() {
+                        Some(n) if (1..=tokens::MAX_SPEND_CENTS).contains(&n) => Some(n),
+                        _ => {
+                            return Err(bad(format!(
+                                "`dailySpendCents` must be a whole number of USD cents, 1 to {}, or null",
+                                tokens::MAX_SPEND_CENTS
+                            )));
+                        }
+                    },
+                };
                 limit.everything = match f.get("stops").map(Value::as_str) {
                     None => limit.everything,
                     Some(Some("unattended")) => false,
@@ -3236,6 +3347,19 @@ impl Core {
                         Some(m)
                     }
                 };
+                let fast_model = match f.get("fastModel") {
+                    None => None,
+                    Some(Value::Null) => Some(""),
+                    Some(v) => {
+                        let m = v
+                            .as_str()
+                            .ok_or_else(|| bad("`fastModel` must be a string"))?;
+                        if !m.is_empty() {
+                            check_model(m, None).map_err(bad)?;
+                        }
+                        Some(m)
+                    }
+                };
                 let check = match f.get("check").filter(|v| !v.is_null()) {
                     None => None,
                     Some(v) => Some(match v.as_str() {
@@ -3322,6 +3446,18 @@ impl Core {
                             &bot,
                             Op::FallbackModel {
                                 model: fb.to_owned(),
+                            },
+                            Waiter::Quiet,
+                        )?;
+                    }
+                }
+                if let Some(fast) = fast_model {
+                    self.store.set_fast_model(&bot, fast).map_err(internal)?;
+                    if self.engines.contains_key(&bot) {
+                        self.send_op(
+                            &bot,
+                            Op::FastModel {
+                                model: fast.to_owned(),
                             },
                             Waiter::Quiet,
                         )?;
@@ -3673,11 +3809,18 @@ impl Core {
                         let mut shown = json!(c);
                         match reports.and_then(|m| m.get(&c.name)) {
                             Some(ConnectorReport::Failed(why)) => shown["error"] = json!(why),
-                            Some(ConnectorReport::Loaded { names, read_only }) => {
+                            Some(ConnectorReport::Loaded {
+                                names,
+                                read_only,
+                                destructive,
+                            }) => {
                                 shown["tools"] = json!(names.len());
                                 shown["toolNames"] = json!(names);
                                 if !read_only.is_empty() {
                                     shown["readOnly"] = json!(read_only);
+                                }
+                                if !destructive.is_empty() {
+                                    shown["destructive"] = json!(destructive);
                                 }
                                 // Marked, not seen by the person yet, and not blocked.
                                 let fresh: Vec<_> = read_only
@@ -3849,6 +3992,321 @@ impl Core {
                 self.connectors_changed(&bot);
                 Ok(Some(json!({})))
             }
+            "list_briefs" => {
+                let bot = self.bot_of(f)?;
+                let briefs = self.store.list_briefs(&bot).map_err(internal)?;
+                Ok(Some(json!({"briefs": briefs})))
+            }
+            "act_brief" => {
+                let bot = self.bot_of(f)?;
+                let brief_id = str_field(f, "brief")?;
+                let action_id = str_field(f, "action")?;
+                let decision = str_field(f, "decision")?;
+                if !matches!(decision, "approve" | "edit" | "dismiss") {
+                    return Err(bad("`decision` must be `approve`, `edit`, or `dismiss`"));
+                }
+                let mut card = self
+                    .store
+                    .brief(&bot, brief_id)
+                    .map_err(internal)?
+                    .ok_or(("no_such_brief", format!("no brief `{brief_id}`")))?;
+                let act = card
+                    .actions
+                    .iter_mut()
+                    .find(|a| a.id == action_id)
+                    .ok_or(("no_such_action", format!("no action `{action_id}`")))?;
+                if act.status != proto::brief::ActionStatus::Pending {
+                    return Err(bad("this brief action has already been settled"));
+                }
+                if decision == "dismiss" {
+                    act.status = proto::brief::ActionStatus::Dismissed;
+                    self.store.put_brief(&card).map_err(internal)?;
+                    self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
+                    return Ok(Some(json!({"card": card})));
+                }
+                if decision == "edit"
+                    && let Some(edits) = f.get("arguments").and_then(Value::as_object)
+                {
+                    for (k, v) in edits {
+                        act.arguments.insert(k.clone(), v.clone());
+                    }
+                }
+                act.status = proto::brief::ActionStatus::Approved;
+                let tool = act.tool.clone();
+                let args = act.arguments.clone();
+                self.store.put_brief(&card).map_err(internal)?;
+                self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
+                // Dispatch the approved action through the standard MCP bridge audit & permission gate
+                // if it matches a built-in bridge tool; otherwise return the approved payload.
+                let dispatched = matches!(
+                    tool.as_str(),
+                    "browser" | "apple" | "desktop" | "memory_write" | "message_bot"
+                );
+                if dispatched {
+                    let (reply_tx, _reply_rx) = std::sync::mpsc::channel();
+                    self.on_mcp_bridge_call(BridgeCall {
+                        bot: bot.clone(),
+                        generation: 0,
+                        tool,
+                        arguments: args,
+                        reply: reply_tx,
+                    });
+                }
+                Ok(Some(json!({"card": card, "dispatched": dispatched})))
+            }
+            "forget_memory" => {
+                let bot = self.bot_of(f)?;
+                let query = str_field(f, "text")?.trim();
+                if query.is_empty() || query.len() > 200 {
+                    return Err(bad("`text` must be 1 to 200 bytes"));
+                }
+                let dry_run = f.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+                let place = memory::Place::bot(&bot);
+                let matched_notes =
+                    memory::matching(&place, query).map_err(|e| ("internal", e.to_string()))?;
+                if !dry_run {
+                    for name in &matched_notes {
+                        if let Ok(Some(before)) = memory::current(&place, name) {
+                            let copy = Kept {
+                                id: format!("forget-{}", sys::random_hex(6)),
+                                bot: Some(bot.clone()),
+                                conversation: String::new(),
+                                path: place.path(name),
+                                earlier: Some(before),
+                                after: None,
+                                who: "user",
+                                at: now_ms(),
+                                undone: false,
+                            };
+                            let _ = self.store.keep(Owner::Bot(&bot), &copy);
+                        }
+                        let _ = memory::delete(&place, name);
+                        let _ = self.store.delete_memory_entry(Owner::Bot(&bot), name);
+                    }
+                    if !matched_notes.is_empty() {
+                        self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
+                    }
+                }
+                let redacted_transcripts = self
+                    .store
+                    .forget_transcript(&bot, query, dry_run)
+                    .map_err(internal)?;
+                Ok(Some(json!({
+                    "removedNotes": matched_notes,
+                    "redactedTranscripts": redacted_transcripts,
+                    "dryRun": dry_run,
+                })))
+            }
+            "get_notifications" => {
+                let policy = self.store.notification_policy().map_err(internal)?;
+                Ok(Some(json!(policy)))
+            }
+            "set_notifications" => {
+                let mut policy = self.store.notification_policy().map_err(internal)?;
+                if let Some(level) = f.get("level").and_then(Value::as_str) {
+                    policy.level = crate::notify::NotificationLevel::parse(level).map_err(bad)?;
+                }
+                if let Some(start) = f.get("quietStart").and_then(Value::as_str) {
+                    if !start.is_empty() {
+                        crate::notify::parse_hhmm(start).map_err(bad)?;
+                    }
+                    policy.quiet_start = start.to_owned();
+                }
+                if let Some(end) = f.get("quietEnd").and_then(Value::as_str) {
+                    if !end.is_empty() {
+                        crate::notify::parse_hhmm(end).map_err(bad)?;
+                    }
+                    policy.quiet_end = end.to_owned();
+                }
+                self.store
+                    .set_notification_policy(&policy)
+                    .map_err(internal)?;
+                Ok(Some(json!(policy)))
+            }
+            "mcp_tools" => {
+                let _bot = self.bot_of(f)?;
+                Ok(Some(json!({"tools": crate::mcp_bridge::tool_schemas()})))
+            }
+            "mcp_call" => {
+                let bot = self.bot_of(f)?;
+                let tool = str_field(f, "tool")?.to_owned();
+                let arguments = match f.get("arguments") {
+                    None | Some(Value::Null) => serde_json::Map::new(),
+                    Some(Value::Object(map)) => map.clone(),
+                    Some(_) => {
+                        return Err(("bad_request", "`arguments` must be a JSON object".into()));
+                    }
+                };
+                let known = crate::mcp_bridge::tool_schemas()
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|t| t["name"].as_str() == Some(&tool)));
+                if !known {
+                    return Err(("bad_request", format!("unknown MCP tool `{tool}`")));
+                }
+                let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+                let tx = self.tx.clone();
+                let req_id = id.clone();
+                std::thread::spawn(move || {
+                    let result = match reply_rx.recv_timeout(Duration::from_secs(180)) {
+                        Ok(res) => res,
+                        Err(_) => {
+                            Err("MCP tool call timed out waiting for approval or result".into())
+                        }
+                    };
+                    let _ = tx.send(Msg::McpCliReplied {
+                        client,
+                        id: req_id,
+                        result,
+                    });
+                });
+                self.on_mcp_bridge_call(BridgeCall {
+                    bot,
+                    generation: 0,
+                    tool,
+                    arguments,
+                    reply: reply_tx,
+                });
+                Ok(None)
+            }
+            "list_plugins" => {
+                let installed = crate::plugins::list_installed();
+                let (active, count) = self
+                    .plugins
+                    .try_lock()
+                    .map(|s| (s.active_ids(), s.active_count()))
+                    .unwrap_or_default();
+                Ok(Some(json!({
+                    "plugins": installed,
+                    "running": active,
+                    "runningCount": count,
+                })))
+            }
+            "preview_plugin" => {
+                let path = std::path::PathBuf::from(str_field(f, "path")?);
+                let sha256 = f.get("sha256").and_then(Value::as_str).map(str::to_owned);
+                self.reply_later(client, id, "preview_plugin", move || {
+                    let diff = crate::plugins::preview(&path, sha256.as_deref()).map_err(bad)?;
+                    Ok(json!(diff))
+                });
+                Ok(None)
+            }
+            "install_plugin" => {
+                let path = std::path::PathBuf::from(str_field(f, "path")?);
+                let sha256 = f.get("sha256").and_then(Value::as_str).map(str::to_owned);
+                self.reply_later(client, id, "install_plugin", move || {
+                    let installed =
+                        crate::plugins::install(&path, sha256.as_deref()).map_err(bad)?;
+                    Ok(json!({"plugin": installed}))
+                });
+                Ok(None)
+            }
+            "call_plugin_tool" => {
+                let plugin_id = str_field(f, "plugin")?.to_owned();
+                let tool = str_field(f, "tool")?.to_owned();
+                let arguments = f
+                    .get("arguments")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let installed = crate::plugins::read_installed(&plugin_id)
+                    .map_err(|e| ("no_such_plugin", e))?;
+                let bot_opt = f.get("bot").and_then(Value::as_str).map(str::to_owned);
+                let workdir = match &bot_opt {
+                    Some(bot) => paths::bot_dir(bot),
+                    None => paths::home(),
+                };
+                let mut extra_env = vec![(
+                    "BATE_APPD_SOCK".to_owned(),
+                    paths::socket().to_string_lossy().into_owned(),
+                )];
+                if let Some(bot) = bot_opt {
+                    extra_env.push(("BATE_BOT_ID".to_owned(), bot));
+                }
+                let sup = self.plugins.clone();
+                let tx = self.tx.clone();
+                let req_id = id.clone();
+                std::thread::spawn(move || {
+                    let result = match sup.lock() {
+                        Ok(mut s) => {
+                            s.call_tool(&installed, &workdir, &tool, &arguments, &extra_env)
+                        }
+                        Err(_) => Err("plugin supervisor lock poisoned".into()),
+                    };
+                    let _ = tx.send(Msg::PluginToolDone {
+                        client,
+                        id: req_id,
+                        result,
+                    });
+                });
+                Ok(None)
+            }
+            "list_recipes" => {
+                let recipes = crate::recipes::list_all();
+                Ok(Some(json!({"recipes": recipes})))
+            }
+            "install_recipe" => {
+                let bot = self.bot_of(f)?;
+                let recipe = match f.get("recipeId").and_then(Value::as_str) {
+                    Some(rid) => crate::recipes::list_all()
+                        .into_iter()
+                        .find(|r| r.id == rid)
+                        .ok_or(("no_such_recipe", format!("no recipe `{rid}`")))?,
+                    None => {
+                        let markdown = str_field(f, "markdown")?;
+                        crate::recipes::parse(markdown).map_err(bad)?
+                    }
+                };
+                let installed_plugins = crate::plugins::list_installed();
+                let mut resolved_plugins = Vec::new();
+                for pid in &recipe.plugins {
+                    if let Some(inst) = installed_plugins.iter().find(|p| p.id == *pid) {
+                        let command = crate::plugins::resolve_server_command(inst)
+                            .to_string_lossy()
+                            .into_owned();
+                        let args = crate::plugins::resolve_server_args(inst);
+                        let mut env = inst.manifest.server.env.clone();
+                        env.entry("BATE_APPD_SOCK".to_owned())
+                            .or_insert_with(|| paths::socket().to_string_lossy().into_owned());
+                        env.entry("BATE_BOT_ID".to_owned())
+                            .or_insert_with(|| bot.clone());
+                        let conn = proto::connectors::Connector {
+                            name: inst.id.clone(),
+                            enabled: true,
+                            transport: proto::connectors::Transport::Stdio { command, args, env },
+                            oauth: false,
+                            client_id: None,
+                            signed_in: None,
+                        };
+                        let _ = self.store.put_connector(&bot, &conn);
+                        resolved_plugins.push(json!({"id": pid, "status": "attached"}));
+                    } else {
+                        resolved_plugins.push(json!({"id": pid, "status": "builtin_or_pending"}));
+                    }
+                }
+                let mut routine = crate::recipes::to_routine(&recipe);
+                routine.id = Some(sys::random_hex(4));
+                let now = now_ms();
+                if let Some(raw_s) = &routine.schedule {
+                    let s =
+                        crate::schedule::normalize(raw_s).map_err(|e| ("invalid_routine", e))?;
+                    let anchor = crate::schedule::anchor_today(&s, now)
+                        .map_err(|e| ("invalid_routine", e))?;
+                    routine.next_run_ms = crate::schedule::Slots::new(&s, &anchor)
+                        .map_err(|e| ("invalid_routine", e))?
+                        .next_after(now);
+                    routine.anchor = Some(anchor);
+                    routine.schedule = Some(s);
+                }
+                self.store.put_routine(&bot, &routine).map_err(internal)?;
+                self.next_due = 0;
+                self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
+                self.connectors_changed(&bot);
+                Ok(Some(json!({
+                    "recipe": recipe,
+                    "routine": routine,
+                    "resolvedPlugins": resolved_plugins,
+                })))
+            }
             _ => Err(("unknown_command", format!("unknown command `{command}`"))),
         }
     }
@@ -3894,6 +4352,10 @@ impl Core {
         }
         // Its Chrome closes with the handle.
         self.browsers.remove(bot);
+        self.profile_browsers.retain(|(b, _), _| b.as_str() != bot);
+        self.secret_cache.remove(bot);
+        self.chat_queue.remove(bot);
+        self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
         let project = self.project_of(bot).map_err(internal)?;
         // The database clears its place in the project, and the project's lead if it was.
         self.store.delete_bot(bot).map_err(internal)?;
@@ -3973,6 +4435,9 @@ impl Core {
         }
         if let Ok(Some(fallback)) = self.store.fallback_model(bot) {
             row["fallbackModel"] = json!(fallback);
+        }
+        if let Ok(Some(fast)) = self.store.fast_model(bot) {
+            row["fastModel"] = json!(fast);
         }
         if let Ok(Some(project)) = self.project_of(bot) {
             row["project"] = json!({"id": project.id, "name": project.name});
@@ -4215,6 +4680,7 @@ impl Core {
         let web_search = self.web_search_on(bot).map_err(internal)?;
         let model = self.store.model(bot).map_err(internal)?;
         let fallback_model = self.store.fallback_model(bot).map_err(internal)?;
+        let fast_model = self.store.fast_model(bot).map_err(internal)?;
         let whole_disk = self.store.whole_disk(bot).map_err(internal)?;
         let agent = self.store.agent(bot).map_err(internal)?;
         if agent.is_some() && !whole_disk {
@@ -4359,6 +4825,7 @@ impl Core {
                 call: None,
                 routine: None,
                 limited: None,
+                silent: None,
                 checking: None,
                 used: None,
                 later: None,
@@ -4393,6 +4860,9 @@ impl Core {
         }
         if let Some(model) = fallback_model {
             self.send_op(bot, Op::FallbackModel { model }, Waiter::Quiet)?;
+        }
+        if let Some(model) = fast_model {
+            self.send_op(bot, Op::FastModel { model }, Waiter::Quiet)?;
         }
         if !skill_folders.is_empty() {
             self.send_op(
@@ -5609,6 +6079,12 @@ impl Core {
                 text,
             }) = first
             else {
+                if let Some((kind, chat, text)) =
+                    self.chat_queue.get_mut(bot).and_then(|q| q.pop_front())
+                {
+                    self.send_chat_prompt(bot, kind, &chat, text);
+                    return;
+                }
                 self.deliver_mail(bot);
                 self.start_later(bot);
                 return;
@@ -6023,6 +6499,7 @@ impl Core {
         let kind = match routine.deliver_channel.as_deref()? {
             "telegram" => "telegram",
             "discord" => "discord",
+            "imessage" => "imessage",
             _ => return None,
         };
         let chat = routine.deliver_chat?;
@@ -6140,13 +6617,97 @@ impl Core {
                 "The bot is paused. Write again when it is resumed.",
             );
         }
-        // One at a time, as for a webhook: whoever wrote should hear it now.
+        // Remote Tier-2 short-code approval (`approve <code>` / `deny <code>`).
+        // Tier-3 hard-stops and Secrets NEVER have remote codes and remain strictly Mac-only.
+        let trimmed = text.trim();
+        let mut parts = trimmed.split_whitespace();
+        if let (Some(verb), Some(code), None) = (parts.next(), parts.next(), parts.next())
+            && (verb.eq_ignore_ascii_case("approve") || verb.eq_ignore_ascii_case("deny"))
+        {
+            let choice = if verb.eq_ignore_ascii_case("approve") {
+                APPROVE
+            } else {
+                DENY
+            };
+            let lookup = code.to_ascii_lowercase();
+            if let Some((qbot, qconv, qid)) = self.remote_codes.get(&lookup).cloned()
+                && qbot == bot
+            {
+                self.remote_codes.remove(&lookup);
+                let open = self.store.questions(&qconv).unwrap_or_default();
+                if let Some(asked) = open.iter().find(|q| q["question"] == qid) {
+                    let is_secret = asked.get("secret").is_some();
+                    let is_tier3 = serde_json::from_value::<Kind>(asked["kind"].clone())
+                        .ok()
+                        .is_some_and(|k| {
+                            self.is_hard_stop_action(
+                                bot,
+                                k,
+                                asked["target"].as_str().unwrap_or(""),
+                                asked["title"].as_str().unwrap_or(""),
+                            )
+                        });
+                    if is_secret || is_tier3 {
+                        return self.say(
+                            bot,
+                            kind,
+                            chat,
+                            "Tier-3 hard-stops and Secrets can only be approved on your Mac.",
+                        );
+                    }
+                    let op = Op::Answer {
+                        question: qid.clone(),
+                        choice: choice.into(),
+                    };
+                    let ok = self.send_op(bot, op, Waiter::Decision).is_ok();
+                    if ok {
+                        let _ = self.store.take_question(&qconv, &qid);
+                        self.broadcast(&json!({
+                            "type": "question_closed",
+                            "bot": bot,
+                            "conversation": qconv,
+                            "question": qid,
+                        }));
+                        return self.say(
+                            bot,
+                            kind,
+                            chat,
+                            if choice == APPROVE {
+                                "Approved remotely (once)."
+                            } else {
+                                "Denied remotely."
+                            },
+                        );
+                    }
+                }
+                return self.say(bot, kind, chat, "That approval code has expired.");
+            }
+        }
+        // Queue incoming messages when the bot is busy instead of dropping them.
         if !paused && !self.free(bot) {
+            if run.is_some() || !attachments.is_empty() {
+                return self.say(
+                    bot,
+                    kind,
+                    chat,
+                    "The bot is busy. Write again when it is done.",
+                );
+            }
+            let q = self.chat_queue.entry(bot.to_owned()).or_default();
+            if q.len() >= 20 {
+                return self.say(
+                    bot,
+                    kind,
+                    chat,
+                    "The bot is busy and its queue is full. Write again when it is done.",
+                );
+            }
+            q.push_back((kind, chat.to_owned(), text.to_owned()));
             return self.say(
                 bot,
                 kind,
                 chat,
-                "The bot is busy. Write again when it is done.",
+                "The bot is busy; queued your message and will reply when done.",
             );
         }
         if let Some(name) = run {
@@ -6640,11 +7201,35 @@ impl Core {
             "browser" => {
                 browser::Action::parse(arguments)?;
                 let action = arg_str("action").unwrap_or("act");
-                Ok((
-                    Kind::Connector,
-                    "browser".into(),
-                    format!("Browser: {action}"),
-                ))
+                let is_read = matches!(
+                    action,
+                    "open"
+                        | "look"
+                        | "back"
+                        | "forward"
+                        | "reload"
+                        | "scroll"
+                        | "wait"
+                        | "wait_for"
+                        | "screenshot"
+                        | "tabs"
+                        | "page_watch_hash"
+                );
+                let submit = arguments
+                    .get("submit")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let (kind, target) = if is_read {
+                    (Kind::BrowserRead, format!("browser_read:{action}"))
+                } else if submit {
+                    (
+                        Kind::BrowserAct,
+                        format!("browser_act:submit:true:{action}"),
+                    )
+                } else {
+                    (Kind::BrowserAct, format!("browser_act:{action}"))
+                };
+                Ok((kind, target, format!("Browser: {action}")))
             }
             "apple" => {
                 let apple_tool = arg_str("tool").ok_or("`tool` is required")?;
@@ -6711,14 +7296,25 @@ impl Core {
     /// MCP bridge through Bate's permissions, `Needs you` approval cards, pause/token limits, and
     /// transcript audit trail.
     fn on_mcp_bridge_call(&mut self, call: BridgeCall) {
-        let Some(conversation) = self
-            .engines
-            .get(&call.bot)
-            .filter(|r| r.generation == call.generation)
-            .map(|r| r.conversation.clone())
-        else {
-            let _ = call.reply.send(Err("the bot stopped".into()));
-            return;
+        let conversation = if call.generation == 0 {
+            match self.store.current_conversation(&call.bot) {
+                Ok(c) => c,
+                Err(_) => {
+                    let _ = call.reply.send(Err("no such bot".into()));
+                    return;
+                }
+            }
+        } else {
+            let Some(c) = self
+                .engines
+                .get(&call.bot)
+                .filter(|r| r.generation == call.generation)
+                .map(|r| r.conversation.clone())
+            else {
+                let _ = call.reply.send(Err("the bot stopped".into()));
+                return;
+            };
+            c
         };
         if self.is_paused(&call.bot) {
             let _ = call.reply.send(Err("the bot is paused".into()));
@@ -6736,7 +7332,8 @@ impl Core {
                     return;
                 }
             };
-        let decision = self.decide_alone(&call.bot, kind, &target, Some(&conversation));
+        let decision =
+            self.decide_alone_with_title(&call.bot, kind, &target, &title, Some(&conversation));
         match decision {
             Some(DENY) => {
                 let call_id = format!("mcp-{}", sys::random_hex(6));
@@ -6835,9 +7432,9 @@ impl Core {
                 format!("question `{question}` is not open"),
             ));
         }
-        if saves && pending.kind.always_asks() {
+        if saves && self.is_hard_stop_action(bot, pending.kind, &pending.target, "") {
             return Err(bad(
-                "a send or change in an Apple app is asked about every time",
+                "this action is a Tier-3 hard-stop and is asked about every time",
             ));
         }
         let pending = self.mcp_pending.remove(question).expect("checked above");
@@ -7427,9 +8024,19 @@ impl Core {
         if !self.engines.contains_key(bot) {
             return;
         }
+        let profile_name = action
+            .get("profile")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .unwrap_or("default")
+            .to_owned();
         let prepared = browser::Action::parse(action).and_then(|action| {
             let secrets = self.secrets_of(bot)?;
-            self.start_browser(bot)?;
+            if profile_name == "default" {
+                self.start_browser(bot)?;
+            } else {
+                self.start_browser_profile(bot, &profile_name)?;
+            }
             Ok((action, secrets))
         });
         let (action, secrets) = match prepared {
@@ -7452,7 +8059,12 @@ impl Core {
             old.store(true, Ordering::SeqCst);
         }
         let generation = r.generation;
-        self.browsers[bot].act(browser::Job {
+        let handle = if profile_name == "default" {
+            &self.browsers[bot]
+        } else {
+            &self.profile_browsers[&(bot.to_owned(), profile_name)]
+        };
+        handle.act(browser::Job {
             request,
             generation,
             action,
@@ -7461,15 +8073,62 @@ impl Core {
         });
     }
 
+    fn start_browser_profile(&mut self, bot: &str, profile_name: &str) -> Result<(), String> {
+        let key = (bot.to_owned(), profile_name.to_owned());
+        if self.profile_browsers.contains_key(&key) {
+            return Ok(());
+        }
+        let dir = browser::profile_dir(&paths::home().join("browsers"), bot, profile_name);
+        let proxy = self.browser_proxies.get(bot).copied();
+        let handle = browser::Handle::start(bot, dir, self.tx.clone(), proxy);
+        self.profile_browsers.insert(key, handle);
+        Ok(())
+    }
+
+    /// Inserts or refreshes a single secret in the in-memory outbound scrubber cache.
+    fn cache_secret(&mut self, bot: &str, name: &str, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        let cached = self.secret_cache.entry(bot.to_owned()).or_default();
+        cached.retain(|(n, _)| n != name);
+        cached.push((name.to_owned(), value.to_owned()));
+    }
+
+    /// Best-effort pre-load of persisted bot secrets from Keychain into `secret_cache`
+    /// (called at startup and after `Msg::KeychainAsked`). Any Keychain prompt or error is skipped
+    /// silently and retried on `Msg::KeychainAsked` or next `secrets_of`.
+    fn warm_secret_cache(&mut self) {
+        let Ok(bots) = self.store.bots() else {
+            return;
+        };
+        for b in bots {
+            let Ok(scoped) = self.store.secrets_scoped(&b.id) else {
+                continue;
+            };
+            for (name, _, _) in scoped {
+                if let Ok(Some(value)) = self.store.secret_value(&b.id, &name) {
+                    self.cache_secret(&b.id, &name, &value);
+                }
+            }
+        }
+    }
+
     /// The bot's secrets with their values, read from the Keychain. A Keychain that cannot be
     /// read now (macOS is asking, or the person refused) is said in plain words: the action is
     /// not done, and the bot is never told that a secret does not exist.
-    fn secrets_of(&self, bot: &str) -> Result<Vec<browser::Secret>, String> {
+    fn secrets_of(&mut self, bot: &str) -> Result<Vec<browser::Secret>, String> {
         let failed = |e| internal(e).1;
         let mut all = Vec::new();
-        for (name, site) in self.store.secrets(bot).map_err(failed)? {
+        for (name, site, profile) in self.store.secrets_scoped(bot).map_err(failed)? {
             if let Some(value) = self.store.secret_value(bot, &name).map_err(failed)? {
-                all.push(browser::Secret { name, site, value });
+                self.cache_secret(bot, &name, &value);
+                all.push(browser::Secret {
+                    name,
+                    site,
+                    profile,
+                    value,
+                });
             }
         }
         Ok(all)
@@ -7939,6 +8598,7 @@ impl Core {
             name,
             names,
             read_only,
+            destructive,
         } = &ev
         {
             // Not for the transcript. Only a connector the bot still has is kept.
@@ -7958,6 +8618,7 @@ impl Core {
                 let report = ConnectorReport::Loaded {
                     names: names.clone(),
                     read_only: read_only.clone(),
+                    destructive: destructive.clone(),
                 };
                 self.report_connector(bot, name.clone(), report);
             }
@@ -8109,6 +8770,7 @@ impl Core {
         }
         if let Event::Question {
             question,
+            title,
             options,
             kind: Some(kind),
             target,
@@ -8117,7 +8779,8 @@ impl Core {
         {
             // Decided here, on what the engine is about to run. Only what is left goes to the user.
             let target = target.get_or_insert_default();
-            if let Some(choice) = self.decide(bot, *kind, target) {
+            let hard_stop = self.is_hard_stop_action(bot, *kind, target, title);
+            if let Some(choice) = self.decide_with_title(bot, *kind, target, title) {
                 let op = Op::Answer {
                     question: question.clone(),
                     choice: choice.into(),
@@ -8127,12 +8790,12 @@ impl Core {
                 }
                 return;
             }
-            // A send or change shows its card every time: there is no `Always` for it. Nor is
+            // A Tier-3 hard-stop shows its card every time: there is no `Always` for it. Nor is
             // there for work another bot asked for: that is answered once. A routine's run
             // is not in a conversation the person is in, so it has no grant for one either.
             let held = self.askers(bot).map_or(true, |askers| !askers.is_empty());
             let routine = self.engines.get(bot).is_some_and(|r| r.routine.is_some());
-            let choices: &[&str] = if kind.always_asks() || held {
+            let choices: &[&str] = if hard_stop || held {
                 &[APPROVE, DENY]
             } else if routine {
                 &[APPROVE, ALWAYS, DENY]
@@ -8294,6 +8957,7 @@ impl Core {
                 r.busy = matches!(ev, Event::TurnStart { .. });
                 if r.busy {
                     r.limited = None;
+                    r.silent = None;
                     r.used = None;
                 }
                 if let Some(browsing) = r.browsing.take() {
@@ -8306,6 +8970,7 @@ impl Core {
                 }
                 let answered = if r.busy { None } else { r.call.take() };
                 let routine = if r.busy { None } else { r.routine.take() };
+                let silent = if r.busy { None } else { r.silent.take() };
                 let used = if r.busy { None } else { r.used.take() };
                 if !r.busy {
                     r.later = None;
@@ -8359,22 +9024,74 @@ impl Core {
                             ..
                         }
                     ) {
-                        let summary = ended.as_ref().map(|(s, _)| s.as_str()).unwrap_or("");
-                        self.lan.notify_push(crate::push::payload_for_done(
-                            &self.name_of(bot),
-                            summary,
-                        ));
-                        self.deliver_routine_reply(
-                            bot,
-                            id,
-                            summary,
-                            already_sent_to
-                                .as_ref()
-                                .map(|(kind, chat)| (*kind, chat.as_str())),
-                        );
+                        if let Some(reason) = silent {
+                            self.routine_ended(bot, id, RunOutcome::Silent, reason);
+                        } else {
+                            let summary = ended.as_ref().map(|(s, _)| s.as_str()).unwrap_or("");
+                            let policy = self.store.notification_policy().unwrap_or_default();
+                            if crate::notify::should_notify(
+                                &policy,
+                                crate::notify::EventKind::Brief,
+                                false,
+                                crate::notify::local_minutes_now(now_ms()),
+                            ) {
+                                self.lan.notify_push(crate::push::payload_for_done(
+                                    &self.name_of(bot),
+                                    summary,
+                                ));
+                            }
+                            self.deliver_routine_reply(
+                                bot,
+                                id,
+                                summary,
+                                already_sent_to
+                                    .as_ref()
+                                    .map(|(kind, chat)| (*kind, chat.as_str())),
+                            );
+                        }
                     }
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
+            }
+            Event::BriefCard {
+                id,
+                title,
+                summary,
+                actions,
+            } => {
+                let mut card = proto::brief::BriefCard {
+                    id: id.clone(),
+                    bot: bot.to_owned(),
+                    conversation: r.conversation.clone(),
+                    title: title.clone(),
+                    summary: summary.clone(),
+                    actions: actions.clone(),
+                    at_ms: now_ms(),
+                };
+                if let Some(cached) = self.secret_cache.get(bot)
+                    && !cached.is_empty()
+                {
+                    let pairs: Vec<(&str, &str)> = cached
+                        .iter()
+                        .map(|(n, v)| (n.as_str(), v.as_str()))
+                        .collect();
+                    card.title = proto::secrets::scrub(&card.title, &pairs);
+                    card.summary = proto::secrets::scrub(&card.summary, &pairs);
+                    for action in &mut card.actions {
+                        action.label = proto::secrets::scrub(&action.label, &pairs);
+                        action.preview = proto::secrets::scrub(&action.preview, &pairs);
+                        for val in action.arguments.values_mut() {
+                            proto::secrets::scrub_value(val, &pairs);
+                        }
+                    }
+                }
+                if let Err(e) = self.store.put_brief(&card) {
+                    log!("bot {bot}: brief card not stored: {e}");
+                }
+                self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
+            }
+            Event::Silent { reason } => {
+                r.silent = Some(reason.clone());
             }
             Event::Steered { text } => {
                 if let Some(i) = r.steered.iter().position(|t| t == text) {
@@ -8394,9 +9111,9 @@ impl Core {
                 question,
                 title,
                 options,
+                kind: kind_opt,
                 target,
                 secret,
-                ..
             } => {
                 if let Some(typing) = r.typing.take() {
                     typing.store(true, Ordering::SeqCst);
@@ -8449,7 +9166,23 @@ impl Core {
                                 "\n(Hidden or reordering characters are shown in brackets.)",
                             );
                         }
-                        self.ask_chat(bot, kind, &chat, question, &card);
+                        let is_tier3 = kind_opt.is_some_and(|k| {
+                            self.is_hard_stop_action(bot, k, target.as_deref().unwrap_or(""), title)
+                        });
+                        if is_tier3 {
+                            card.push_str("\n(Tier-3 hard-stop: approve on your Mac.)");
+                            self.say(bot, kind, &chat, &card);
+                        } else {
+                            let short_code = sys::random_hex(2);
+                            self.remote_codes.insert(
+                                short_code.clone(),
+                                (bot.to_owned(), conversation.clone(), question.clone()),
+                            );
+                            card.push_str(&format!(
+                                "\nReply \"approve {short_code}\" or \"deny {short_code}\"."
+                            ));
+                            self.ask_chat(bot, kind, &chat, question, &card);
+                        }
                     } else {
                         let note = format!(
                             "The bot waits for your answer in Bate: {}",
@@ -8551,10 +9284,31 @@ impl Core {
         }
     }
 
+    /// True when the action is a Tier-3 hard-stop: either statically classified by
+    /// `proto::permissions::is_hard_stop` or marked `destructiveHint: true` by an MCP server.
+    fn is_hard_stop_action(&self, bot: &str, kind: Kind, target: &str, title: &str) -> bool {
+        if proto::permissions::is_hard_stop(kind, target, title) {
+            return true;
+        }
+        kind == Kind::Connector
+            && self
+                .connector_reports
+                .get(bot)
+                .into_iter()
+                .flat_map(|m| m.values())
+                .any(|r| r.destructive().iter().any(|t| t == target))
+    }
+
     /// The service's own answer to "may this action run", or `None` when the user must be asked.
     /// Work another bot asked for is held to every bot that asked: it is refused if any of them
     /// (or the working bot) refuses it, and runs unasked only if all of them would run it unasked.
-    fn decide(&self, bot: &str, kind: Kind, target: &str) -> Option<&'static str> {
+    fn decide_with_title(
+        &self,
+        bot: &str,
+        kind: Kind,
+        target: &str,
+        title: &str,
+    ) -> Option<&'static str> {
         let askers = match self.askers(bot) {
             Ok(askers) => askers,
             // A store that cannot be read must not allow anything: the user is asked.
@@ -8563,7 +9317,7 @@ impl Core {
                 return None;
             }
         };
-        self.decide_for(bot, &askers, kind, target)
+        self.decide_for_with_title(bot, &askers, kind, target, title)
     }
 
     /// `decide` for the work `bot` does for `askers`, nearest first.
@@ -8574,6 +9328,17 @@ impl Core {
         kind: Kind,
         target: &str,
     ) -> Option<&'static str> {
+        self.decide_for_with_title(bot, askers, kind, target, "")
+    }
+
+    fn decide_for_with_title(
+        &self,
+        bot: &str,
+        askers: &[String],
+        kind: Kind,
+        target: &str,
+        title: &str,
+    ) -> Option<&'static str> {
         // A grant for one conversation holds in that conversation, for the person's own work in
         // it: not for work another bot asked for, and not in a routine's run.
         let conversation = self
@@ -8583,7 +9348,7 @@ impl Core {
             .map(|r| r.conversation.as_str());
         let mut choice = Some(APPROVE);
         for who in std::iter::once(bot).chain(askers.iter().map(String::as_str)) {
-            match self.decide_alone(who, kind, target, conversation) {
+            match self.decide_alone_with_title(who, kind, target, title, conversation) {
                 Some(DENY) => return Some(DENY),
                 Some(_) => {}
                 None => choice = None,
@@ -8600,14 +9365,26 @@ impl Core {
         target: &str,
         conversation: Option<&str>,
     ) -> Option<&'static str> {
+        self.decide_alone_with_title(bot, kind, target, "", conversation)
+    }
+
+    fn decide_alone_with_title(
+        &self,
+        bot: &str,
+        kind: Kind,
+        target: &str,
+        title: &str,
+        conversation: Option<&str>,
+    ) -> Option<&'static str> {
+        let hard_stop = self.is_hard_stop_action(bot, kind, target, title);
         let known = self.store.level(bot, kind).and_then(|level| {
             let blocked = kind == Kind::Connector && self.store.is_blocked(bot, target)?;
             Ok(match level {
                 // A blocked tool is refused whatever the level and whatever was granted.
                 _ if blocked => Some(DENY),
                 Level::Never => Some(DENY),
-                // Whatever the level says, such an action is shown to the user every time.
-                _ if kind.always_asks() => None,
+                // Tier-3 hard-stops ALWAYS ask, overriding Level::Always and any grants.
+                _ if hard_stop => None,
                 Level::Always => Some(APPROVE),
                 Level::ReadOnly
                     if kind == Kind::Connector && self.store.is_confirmed_read(bot, target)? =>
@@ -9618,6 +10395,20 @@ impl Core {
         };
         let mut next_due = u64::MAX;
         for (bot, mut r) in all {
+            if r.enabled && r.until_ms.is_some_and(|until| now >= until) {
+                r.enabled = false;
+                r.next_run_ms = None;
+                if let Err(e) = self.store.put_routine(&bot, &r) {
+                    log!("bot {bot}: routine not disabled at until_ms: {e}");
+                }
+                self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
+                continue;
+            }
+            if r.enabled
+                && let Some(until) = r.until_ms
+            {
+                next_due = next_due.min(until);
+            }
             let Some(due) = r.next_run_ms.filter(|_| r.enabled) else {
                 continue;
             };
@@ -9765,8 +10556,8 @@ impl Core {
         })
     }
 
-    /// Why `bot` may not make a model request now, if it used up its token limit and the limit
-    /// holds this work: unattended work (`unattended`), or all work when the limit says so.
+    /// Why `bot` may not make a model request now, if it used up its token limit or daily USD
+    /// spend cap. Daily spend cap hard-stops all turns once exceeded.
     fn token_stop(&self, bot: &str, unattended: bool) -> Option<String> {
         let limit = match self.store.token_limit(bot) {
             Ok(limit) => limit,
@@ -9775,18 +10566,28 @@ impl Core {
                 return None;
             }
         };
+        let (today, first) = tokens::days(now_ms(), &TimeZone::system());
+        let today_usage = match self.store.usage(bot, &today, &today, None) {
+            Ok((used, _)) => used,
+            Err(e) => {
+                log!("bot {bot}: tokens used not read: {e}");
+                return None;
+            }
+        };
+        if let Some(why) = tokens::spend_reached(&limit, today_usage) {
+            return Some(why);
+        }
         if (limit.day.is_none() && limit.month.is_none()) || !(unattended || limit.everything) {
             return None;
         }
-        let (today, first) = tokens::days(now_ms(), &TimeZone::system());
-        let used = |from: &str| match self.store.usage(bot, from, &today, None) {
+        let month_total = match self.store.usage(bot, &first, &today, None) {
             Ok((used, _)) => used.total(),
             Err(e) => {
                 log!("bot {bot}: tokens used not read: {e}");
                 0
             }
         };
-        tokens::reached(&limit, used(&today), used(&first))
+        tokens::reached(&limit, today_usage.total(), month_total)
     }
 
     /// Stores a routine whose `last_run` was just set, adds that run to its history (or puts it
@@ -10531,10 +11332,11 @@ fn hold_ms(failures: u32) -> u64 {
 
 /// What a bot's engine said of a connector (`Event::ConnectorLoaded`, or a line on standard error).
 enum ConnectorReport {
-    /// The tools it has, by the model's name, and those of them the server marks read-only.
+    /// The tools it has, by the model's name, those marked read-only, and those marked destructive.
     Loaded {
         names: Vec<String>,
         read_only: Vec<String>,
+        destructive: Vec<String>,
     },
     Failed(String),
 }
@@ -10543,6 +11345,13 @@ impl ConnectorReport {
     fn read_only(&self) -> &[String] {
         match self {
             ConnectorReport::Loaded { read_only, .. } => read_only,
+            ConnectorReport::Failed(_) => &[],
+        }
+    }
+
+    fn destructive(&self) -> &[String] {
+        match self {
+            ConnectorReport::Loaded { destructive, .. } => destructive,
             ConnectorReport::Failed(_) => &[],
         }
     }

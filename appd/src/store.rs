@@ -305,14 +305,14 @@ CREATE TABLE IF NOT EXISTS permissions(bot TEXT NOT NULL REFERENCES bots(id) ON 
 CREATE TABLE IF NOT EXISTS grants(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, kind, target));
 CREATE TABLE IF NOT EXISTS conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(conversation, kind, target));
 CREATE TABLE IF NOT EXISTS usage(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, day TEXT NOT NULL, conversation TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, day, conversation));
-CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, day INTEGER, month INTEGER, everything INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, day INTEGER, month INTEGER, everything INTEGER NOT NULL DEFAULT 0, daily_spend_cents INTEGER DEFAULT 200);
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, PRIMARY KEY(bot, id));
 CREATE TABLE IF NOT EXISTS routine_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, run TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_runs_of ON routine_runs(bot, routine, seq);
 CREATE TABLE IF NOT EXISTS oauth(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, tokens TEXT, PRIMARY KEY(bot, name));
-CREATE TABLE IF NOT EXISTS secrets(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, site TEXT NOT NULL, PRIMARY KEY(bot, name));
+CREATE TABLE IF NOT EXISTS secrets(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, site TEXT NOT NULL, profile TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, project TEXT NOT NULL, lead TEXT REFERENCES bots(id) ON DELETE SET NULL);
 CREATE TABLE IF NOT EXISTS workplaces(name TEXT PRIMARY KEY, version TEXT NOT NULL, fingerprint TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workplace_archives(name TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
@@ -321,6 +321,10 @@ CREATE TABLE IF NOT EXISTS skills_off(bot TEXT NOT NULL REFERENCES bots(id) ON D
 CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER);
 CREATE TABLE IF NOT EXISTS models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
 CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS brief_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
+CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
@@ -378,6 +382,8 @@ const BOT_TABLES: &[&str] = &[
     "profiles",
     "models",
     "fallback_models",
+    "fast_models",
+    "brief_cards",
     "step_limits",
     "web_search",
     "checks",
@@ -500,6 +506,18 @@ fn migrate(conn: &Connection) -> Result<()> {
         ] {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
         }
+    }
+    if !has_column(&tx, "token_limits", "daily_spend_cents")? {
+        tx.execute(
+            "ALTER TABLE token_limits ADD COLUMN daily_spend_cents INTEGER DEFAULT 200",
+            [],
+        )?;
+    }
+    if !has_column(&tx, "secrets", "profile")? {
+        tx.execute(
+            "ALTER TABLE secrets ADD COLUMN profile TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
     }
     if let Some(version) = old {
         copy_old(&tx, "bots", "1")?;
@@ -844,13 +862,25 @@ fn snippet(text: &str, needle: &str) -> Option<String> {
     Some(shown.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// What a bot may use, in tokens; a missing number is no limit. `everything`: the person's own
-/// work is stopped too, not only unattended work.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a bot may use, in tokens and daily USD cents; a missing number is no limit.
+/// `everything`: the person's own work is stopped too, not only unattended work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TokenLimit {
     pub day: Option<u64>,
     pub month: Option<u64>,
     pub everything: bool,
+    pub daily_spend_cents: Option<u64>,
+}
+
+impl Default for TokenLimit {
+    fn default() -> Self {
+        Self {
+            day: None,
+            month: None,
+            everything: false,
+            daily_spend_cents: Some(crate::tokens::DEFAULT_DAILY_SPEND_CENTS),
+        }
+    }
 }
 
 fn json<T: Serialize>(v: &T) -> String {
@@ -1135,6 +1165,132 @@ impl Store {
             .map(drop)
     }
 
+    /// Optional Fast-slot model for `bot` (used for auto-compaction, summaries, and read-only `fan_out`).
+    pub fn fast_model(&self, bot: &str) -> Result<Option<String>> {
+        self.0
+            .query_row("SELECT model FROM fast_models WHERE bot = ?1", [bot], |r| {
+                r.get(0)
+            })
+            .optional()
+    }
+
+    pub fn set_fast_model(&self, bot: &str, model: &str) -> Result<()> {
+        if model.is_empty() {
+            return self
+                .0
+                .execute("DELETE FROM fast_models WHERE bot = ?1", [bot])
+                .map(drop);
+        }
+        self.0
+            .execute(
+                "INSERT INTO fast_models(bot, model) VALUES (?1, ?2) \
+                 ON CONFLICT(bot) DO UPDATE SET model = ?2",
+                params![bot, model],
+            )
+            .map(drop)
+    }
+
+    /// Stores or replaces an Actionable Brief Card for `bot`.
+    pub fn put_brief(&self, card: &proto::brief::BriefCard) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(id) DO UPDATE SET card = ?4, at = ?5",
+                params![card.id, card.bot, card.conversation, json(card), card.at_ms],
+            )
+            .map(drop)
+    }
+
+    /// Lists Actionable Brief Cards for `bot`, newest first (capped at 100).
+    pub fn list_briefs(&self, bot: &str) -> Result<Vec<proto::brief::BriefCard>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT card FROM brief_cards WHERE bot = ?1 ORDER BY at DESC LIMIT 100",
+        )?;
+        stmt.query_map([bot], |r| parse(r.get(0)?))?.collect()
+    }
+
+    /// Fetches a single Brief Card by id for `bot`.
+    pub fn brief(&self, bot: &str, id: &str) -> Result<Option<proto::brief::BriefCard>> {
+        self.0
+            .query_row(
+                "SELECT card FROM brief_cards WHERE bot = ?1 AND id = ?2",
+                [bot, id],
+                |r| parse(r.get(0)?),
+            )
+            .optional()
+    }
+
+    /// Notification policy (`approvals_only` + quiet hours `22:00-08:00` by default).
+    pub fn notification_policy(&self) -> Result<crate::notify::Policy> {
+        let row: Option<(String, String, String)> = self
+            .0
+            .query_row(
+                "SELECT level, quiet_start, quiet_end FROM notification_prefs WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((level, quiet_start, quiet_end)) => crate::notify::Policy {
+                level: crate::notify::NotificationLevel::parse(&level).unwrap_or_default(),
+                quiet_start,
+                quiet_end,
+            },
+            None => crate::notify::Policy::default(),
+        })
+    }
+
+    pub fn set_notification_policy(&self, policy: &crate::notify::Policy) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO notification_prefs(id, level, quiet_start, quiet_end) VALUES (1, ?1, ?2, ?3) \
+                 ON CONFLICT(id) DO UPDATE SET level = ?1, quiet_start = ?2, quiet_end = ?3",
+                params![
+                    policy.level.as_str(),
+                    policy.quiet_start,
+                    policy.quiet_end
+                ],
+            )
+            .map(drop)
+    }
+
+    /// Redacts transcript entries of `bot` containing `query` (case-insensitive) for
+    /// "Forget about..." privacy controls; returns the number of entries redacted.
+    pub fn forget_transcript(&self, bot: &str, query: &str, dry_run: bool) -> Result<usize> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Ok(0);
+        }
+        let mut stmt = self.0.prepare(
+            "SELECT t.seq, t.entry FROM transcript t \
+             JOIN conversations c ON c.id = t.conversation \
+             WHERE c.bot = ?1",
+        )?;
+        let rows: Vec<(i64, String)> = stmt
+            .query_map([bot], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        let mut matched = Vec::new();
+        for (seq, entry) in rows {
+            if entry.to_ascii_lowercase().contains(&q) {
+                matched.push(seq);
+            }
+        }
+        if !dry_run && !matched.is_empty() {
+            let tx = self.0.unchecked_transaction()?;
+            let redacted =
+                serde_json::json!({"type": "text", "delta": "[forgotten by user]"}).to_string();
+            for seq in &matched {
+                tx.execute(
+                    "UPDATE transcript SET entry = ?1 WHERE seq = ?2",
+                    params![redacted, seq],
+                )?;
+                tx.execute("DELETE FROM search_items WHERE seq = ?1", [seq])?;
+            }
+            tx.commit()?;
+        }
+        Ok(matched.len())
+    }
+
     /// The tool rounds a turn of `bot` may take; `None`: the default.
     pub fn step_limit(&self, bot: &str) -> Result<Option<u32>> {
         self.0
@@ -1284,18 +1440,19 @@ impl Store {
         )
     }
 
-    /// The token limit of `bot`; none unless set.
+    /// The token and daily spend limit of `bot`; defaults to $2.00/day spend cap unless changed.
     pub fn token_limit(&self, bot: &str) -> Result<TokenLimit> {
         let row = self
             .0
             .query_row(
-                "SELECT day, month, everything FROM token_limits WHERE bot = ?1",
+                "SELECT day, month, everything, daily_spend_cents FROM token_limits WHERE bot = ?1",
                 [bot],
                 |r| {
                     Ok(TokenLimit {
                         day: r.get(0)?,
                         month: r.get(1)?,
                         everything: r.get(2)?,
+                        daily_spend_cents: r.get(3)?,
                     })
                 },
             )
@@ -1306,9 +1463,16 @@ impl Store {
     pub fn set_token_limit(&self, bot: &str, limit: &TokenLimit) -> Result<()> {
         self.0
             .execute(
-                "INSERT INTO token_limits(bot, day, month, everything) VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT(bot) DO UPDATE SET day = ?2, month = ?3, everything = ?4",
-                params![bot, limit.day, limit.month, limit.everything],
+                "INSERT INTO token_limits(bot, day, month, everything, daily_spend_cents) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(bot) DO UPDATE SET day = ?2, month = ?3, everything = ?4, daily_spend_cents = ?5",
+                params![
+                    bot,
+                    limit.day,
+                    limit.month,
+                    limit.everything,
+                    limit.daily_spend_cents
+                ],
             )
             .map(drop)
     }
@@ -2975,12 +3139,12 @@ impl Store {
             .map(drop)
     }
 
-    /// What the bot has been given a secret for: the name and the host. Never the value.
-    pub fn secrets(&self, bot: &str) -> Result<Vec<(String, String)>> {
-        let mut stmt = self
-            .0
-            .prepare_cached("SELECT name, site FROM secrets WHERE bot = ?1 ORDER BY name")?;
-        stmt.query_map([bot], |r| Ok((r.get(0)?, r.get(1)?)))?
+    /// What the bot has been given a secret for: `(name, site, profile)`. Never the value.
+    pub fn secrets_scoped(&self, bot: &str) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT name, site, profile FROM secrets WHERE bot = ?1 ORDER BY name",
+        )?;
+        stmt.query_map([bot], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect()
     }
 
@@ -2989,16 +3153,21 @@ impl Store {
         kc(keychain::get(&secret_account(bot, name)))
     }
 
-    /// Keeps a secret the person typed, for `site`, and forgets an earlier one of that name.
-    /// The value goes to the Keychain and nowhere else: unlike `keep`, a Keychain that refuses
-    /// it fails the call, since a value in `app.db` is what this must never be.
-    pub fn put_secret(&self, bot: &str, name: &str, site: &str, value: &str) -> Result<()> {
+    /// Keeps a secret the person typed, for `(site, profile?)`, and forgets an earlier one of that name.
+    pub fn put_secret_scoped(
+        &self,
+        bot: &str,
+        name: &str,
+        site: &str,
+        profile: &str,
+        value: &str,
+    ) -> Result<()> {
         kc(keychain::put(&secret_account(bot, name), value))?;
         self.0
             .execute(
-                "INSERT INTO secrets(bot, name, site) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(bot, name) DO UPDATE SET site = ?3",
-                [bot, name, site],
+                "INSERT INTO secrets(bot, name, site, profile) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(bot, name) DO UPDATE SET site = ?3, profile = ?4",
+                [bot, name, site, profile],
             )
             .map(drop)
     }
@@ -3396,6 +3565,18 @@ mod tests {
             store.set_ledger(id, "n", Ledger::Sent, 1).unwrap();
             store.set_model(id, "m", None).unwrap();
             store.set_fallback_model(id, "fallback-m").unwrap();
+            store.set_fast_model(id, "fast-m").unwrap();
+            store
+                .put_brief(&proto::brief::BriefCard {
+                    id: format!("brief-{id}"),
+                    bot: id.into(),
+                    conversation: conversation[id].clone(),
+                    title: "T".into(),
+                    summary: "S".into(),
+                    actions: vec![],
+                    at_ms: 1,
+                })
+                .unwrap();
             store.set_blocked(id, "web__x", true).unwrap();
             let used = proto::Tokens {
                 input: 1,

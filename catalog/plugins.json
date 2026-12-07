@@ -1,0 +1,99 @@
+{
+  "plugins": [
+    {
+      "id": "browser",
+      "name": "Browser",
+      "version": "1.0.0",
+      "description": "Isolated per-bot named sub-profiles (default, work, ephemeral), read/act permission split, Set-of-Mark screenshots, multi-tab, wait_for, and zero-token SHA-256 page_watch_hash.",
+      "scope": "bot",
+      "bundle": "browser-1.0.0.mcpb",
+      "sha256": "c0e4c3c9b78a5a5db6300d01ef61a8257e4579ae8aabbc625ae50b9928ff08aa",
+      "needs": {
+        "folders": [],
+        "hosts": [],
+        "commands": [
+          "python3"
+        ],
+        "secrets": []
+      }
+    },
+    {
+      "id": "mail-calendar",
+      "name": "Mail & Calendar",
+      "version": "1.0.0",
+      "description": "Read inbox & calendar events, pre-draft replies as Actionable Brief Cards, schedule events, with Tier-3 hard-stop on external email sending.",
+      "scope": "bot",
+      "bundle": "mail-calendar-1.0.0.mcpb",
+      "sha256": "63d1db18bfca568824bef7b531ca87817c0f8a4ed0e95d0f24baace0f939083e",
+      "needs": {
+        "folders": [],
+        "hosts": [],
+        "commands": [
+          "python3",
+          "osascript"
+        ],
+        "secrets": []
+      }
+    },
+    {
+      "id": "messaging",
+      "name": "Messaging Channel",
+      "version": "1.0.0",
+      "description": "Telegram and macOS iMessage channel adapter with owner-only allowlist, read-only history lookup, and Tier-3 hard-stopped external send.",
+      "scope": "bot",
+      "bundle": "messaging-1.0.0.mcpb",
+      "sha256": "9e1f45cf19e9e6e3e019b16639df4ba4cb78433e63b911a8c16684a942066973",
+      "needs": {
+        "folders": [],
+        "hosts": [
+          "api.telegram.org"
+        ],
+        "commands": [
+          "python3",
+          "osascript"
+        ],
+        "secrets": [
+          "telegram_bot_token"
+        ]
+      }
+    },
+    {
+      "id": "notes-workspace",
+      "name": "Notes & Workspace",
+      "version": "1.0.0",
+      "description": "Local Markdown / Obsidian vault & Apple Notes reader/writer with automatic versioned Undo snapshots and strict vault path jail.",
+      "scope": "bot",
+      "bundle": "notes-workspace-1.0.0.mcpb",
+      "sha256": "30abcad956bafea6aedca0e9f4bf633783d2c0ff2077b1729112011c53a2e76c",
+      "needs": {
+        "folders": [
+          "notes"
+        ],
+        "hosts": [],
+        "commands": [
+          "python3"
+        ],
+        "secrets": []
+      }
+    },
+    {
+      "id": "web-search-fetch",
+      "name": "Web Search & Fetch",
+      "version": "1.0.0",
+      "description": "Clean web search and readable Markdown page extraction with SSRF guard, 64 KiB output caps, and untrusted data fencing.",
+      "scope": "bot",
+      "bundle": "web-search-fetch-1.0.0.mcpb",
+      "sha256": "3209f3812ffdd7a011dfc9cfb88700d4389a218394cee3c18e99ac285ff810bd",
+      "needs": {
+        "folders": [],
+        "hosts": [
+          "html.duckduckgo.com"
+        ],
+        "commands": [
+          "python3"
+        ],
+        "secrets": []
+      }
+    }
+  ]
+}

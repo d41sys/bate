@@ -356,7 +356,7 @@ fn write_empty(mut stream: &TcpStream, status: u16) {
     );
 }
 
-fn tool_schemas() -> Value {
+pub(crate) fn tool_schemas() -> Value {
     json!([
         {
             "name": "memory_list",

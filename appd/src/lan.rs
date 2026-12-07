@@ -602,6 +602,13 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "list_memory_versions",
     "restore_memory_version",
     "list_deleted_memory",
+    "forget_memory",
+    "list_briefs",
+    "act_brief",
+    "get_notifications",
+    "set_notifications",
+    "list_plugins",
+    "list_recipes",
     "hand_back_browser",
     "get_helper",
     "set_agent",
@@ -1147,6 +1154,12 @@ mod tests {
         "list_secrets",
         "remove_secret",
         "confirm_read_tools",
+        "mcp_tools",
+        "mcp_call",
+        "preview_plugin",
+        "install_plugin",
+        "call_plugin_tool",
+        "install_recipe",
     ];
 
     /// The commands the service knows: the arms of the `match` in `Core::request`, read from its
