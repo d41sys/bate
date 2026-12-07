@@ -261,11 +261,25 @@ impl Link {
     /// saved in the bot's folder and its path given (`full_path`: by its full path). Blocks:
     /// not for the core's thread.
     pub fn call(&self, bot: &str, call: Call, full_path: bool) -> Result<String, String> {
+        self.call_with_picture(bot, call, full_path)
+            .map(|(output, _)| output)
+    }
+
+    /// Like [`Link::call`], also returning the raw picture bytes when the helper returned one.
+    pub fn call_with_picture(
+        &self,
+        bot: &str,
+        call: Call,
+        full_path: bool,
+    ) -> Result<(String, Option<Vec<u8>>), String> {
         match self.exchange(call)? {
-            (output, None) => Ok(output),
+            (output, None) => Ok((output, None)),
             (output, Some(png)) => {
                 let path = save_picture(bot, &png, full_path)?;
-                Ok(format!("{output} Saved in your folder as {path}."))
+                Ok((
+                    format!("{output} Saved in your folder as {path}."),
+                    Some(png),
+                ))
             }
         }
     }

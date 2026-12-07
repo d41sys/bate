@@ -10191,6 +10191,9 @@ impl FakeHelper {
                         json!({"type": "reply", "id": id, "output": "TextEdit\n  window 5 \"Untitled\" 500x400\n"})
                     }
                     ("look", Some("Gone")) => break,
+                    ("screenshot", Some("FilmstripApp")) => {
+                        json!({"type": "reply", "id": id, "output": "A picture of FilmstripApp.", "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})
+                    }
                     ("screenshot" | "screen", _) => {
                         json!({"type": "reply", "id": id, "output": "A picture of window 5.", "png": "aGVsbG8="})
                     }
@@ -21998,4 +22001,169 @@ fn multi_provider_profiles_and_per_bot_routing() {
         ),
         "no_such_provider"
     );
+}
+
+#[test]
+fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() {
+    const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let home = home("filmstrip");
+    let trash = home.join("trash");
+    fs::create_dir_all(&trash).unwrap();
+    let me = std::env::current_exe().unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", &me)
+            .env("APPD_TRASH", &trash)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "desktop", "level": "always"}),
+    );
+    let conv = w.ok("open_bot", json!({"bot": bot}))["conversation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Empty initially, and requesting an unknown frame returns `no_such_frame`.
+    assert_eq!(
+        w.ok("list_step_frames", json!({"bot": bot}))["frames"],
+        json!([])
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "get_step_frame",
+            json!({"bot": bot, "frameId": "sf_missing"})
+        ),
+        "no_such_frame"
+    );
+
+    // Connect fake helper returning a valid 1x1 PNG for `FilmstripApp`, then capture a screenshot.
+    let _helper = FakeHelper::connect(&home, true, true, false);
+    eventually("helper connected", || {
+        w.ok("get_helper", json!({}))["connected"] == true
+    });
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "desktop screenshot FilmstripApp"}),
+    );
+    eventually("filmstrip frame recorded", || {
+        !w.ok("list_step_frames", json!({"bot": bot}))["frames"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+
+    let listed = w.ok(
+        "list_step_frames",
+        json!({"bot": bot, "conversation": conv, "limit": 10}),
+    );
+    let frames = listed["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 1, "{listed}");
+    let frame = &frames[0];
+    let frame_id = frame["id"].as_str().unwrap().to_owned();
+    assert_eq!(frame["conversation"], conv);
+    assert_eq!(frame["stepIndex"], 0);
+    assert_eq!(frame["label"], "Screenshot: FilmstripApp");
+    assert_eq!(frame["mime"], "image/png");
+    assert_eq!(frame["bytes"], 68);
+    assert_eq!(
+        frame["sha256"],
+        "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460"
+    );
+    // Zero host paths or internal filenames exposed in metadata.
+    assert!(frame.get("filename").is_none(), "{frame}");
+    assert!(frame.get("path").is_none(), "{frame}");
+    let listed_text = listed.to_string();
+    assert!(
+        !listed_text.contains(&home.display().to_string()),
+        "{listed_text}"
+    );
+    let filmstrip_file = home
+        .join("bots")
+        .join(&bot)
+        .join("filmstrip")
+        .join(format!("{frame_id}.png"));
+    assert!(filmstrip_file.exists(), "{}", filmstrip_file.display());
+
+    // `get_step_frame` returns metadata + exact base64 thumbnail bytes.
+    let got = w.ok("get_step_frame", json!({"bot": bot, "frameId": frame_id}));
+    assert_eq!(got["frame"]["id"], frame_id);
+    assert_eq!(got["frame"]["mime"], "image/png");
+    assert_eq!(got["data"], TINY_PNG_B64);
+
+    // Both read-only commands are allowed for a paired LAN device.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body) = device.post("/api/session", "");
+    assert_eq!(status, 200, "{sess_body}");
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recv = |dev: &Device| -> Vec<Value> {
+        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
+        for _ in 0..10 {
+            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
+                return found;
+            }
+        }
+        panic!("no matching LAN frame arrived");
+    };
+    let send = |dev: &Device, line: Value| {
+        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
+        assert_eq!(st, 200, "{body}");
+    };
+    until(&device, &|v| v["type"] == "hello");
+    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
+
+    send(
+        &device,
+        json!({"id": "lf1", "type": "list_step_frames", "bot": bot}),
+    );
+    let lan_list = until(&device, &|v| v["type"] == "response" && v["id"] == "lf1");
+    assert_eq!(lan_list["success"], true, "{lan_list}");
+    assert_eq!(lan_list["data"]["frames"][0]["id"], frame_id);
+
+    send(
+        &device,
+        json!({"id": "gf1", "type": "get_step_frame", "bot": bot, "frameId": frame_id}),
+    );
+    let lan_get = until(&device, &|v| v["type"] == "response" && v["id"] == "gf1");
+    assert_eq!(lan_get["success"], true, "{lan_get}");
+    assert_eq!(lan_get["data"]["data"], TINY_PNG_B64);
+
+    // Deleting the bot removes its SQLite `step_frames` rows and on-disk filmstrip directory.
+    w.ok("delete_bot", json!({"bot": bot}));
+    assert!(!home.join("bots").join(&bot).join("filmstrip").exists());
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let remaining: i64 = db
+        .query_row(
+            "SELECT count(*) FROM step_frames WHERE bot = ?1",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
 }

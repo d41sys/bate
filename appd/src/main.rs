@@ -16,6 +16,7 @@ mod core;
 mod desktop;
 mod download;
 mod egress;
+mod filmstrip;
 mod gate;
 mod hooks;
 mod keychain;

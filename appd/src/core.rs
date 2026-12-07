@@ -46,8 +46,8 @@ use crate::store::{
 use crate::sys::{self, log, now_ms};
 use crate::tokens;
 use crate::{
-    adapters, apple, botfile, browser, catalog, changes, desktop, egress, oauth, project_server,
-    surfaces, workplaces,
+    adapters, apple, botfile, browser, catalog, changes, desktop, egress, filmstrip, oauth,
+    project_server, surfaces, workplaces,
 };
 use crate::{
     limit, login_path, memory, paths, precheck, roles, schedule, skills, store, undo, update,
@@ -194,7 +194,8 @@ pub enum Msg {
         bot: String,
         generation: u64,
         request: String,
-        result: Result<String, String>,
+        label: Option<String>,
+        result: Result<(String, Option<Vec<u8>>), String>,
     },
     /// The helper app connected, quit, or its permissions changed.
     HelperChanged,
@@ -751,6 +752,8 @@ struct Running {
     call: Option<Call>,
     /// The routine whose prompt the running turn answers: its run is marked if the turn stops at its step limit.
     routine: Option<String>,
+    /// Next step index for visual audit filmstrip frames recorded in the running turn.
+    filmstrip_step: u32,
     /// Set when the engine's model request was refused for the bot's token limit, with the
     /// reason: the turn then ends as `limit`, not as an error.
     limited: Option<String>,
@@ -1409,13 +1412,44 @@ impl Core {
                 bot,
                 generation,
                 request,
+                label,
                 result,
             } => {
-                if self.engines.get(&bot).map(|r| r.generation) != Some(generation) {
+                let Some((conversation, routine, step_index)) = self
+                    .engines
+                    .get_mut(&bot)
+                    .filter(|r| r.generation == generation)
+                    .map(|r| {
+                        let step = r.filmstrip_step;
+                        if result.as_ref().is_ok_and(|(_, png)| png.is_some()) {
+                            r.filmstrip_step = r.filmstrip_step.saturating_add(1);
+                        }
+                        (r.conversation.clone(), r.routine.clone(), step)
+                    })
+                else {
                     return;
-                }
+                };
                 let (output, error) = match result {
-                    Ok(output) => (Some(output), None),
+                    Ok((output, png)) => {
+                        if let Some(bytes) = png
+                            && !self.deleting.contains(&bot)
+                        {
+                            let label = label.as_deref().unwrap_or("Desktop screenshot");
+                            let _ = filmstrip::record(
+                                &self.store,
+                                &paths::bot_dir(&bot),
+                                &bot,
+                                (!conversation.is_empty()).then_some(conversation.as_str()),
+                                routine.as_deref(),
+                                step_index,
+                                label,
+                                "image/png",
+                                &bytes,
+                                now_ms(),
+                            );
+                        }
+                        (Some(output), None)
+                    }
                     Err(e) => (None, Some(e)),
                 };
                 let op = Op::DesktopResult {
@@ -4622,6 +4656,52 @@ impl Core {
                     "resolvedPlugins": resolved_plugins,
                 })))
             }
+            "list_step_frames" => {
+                let bot = self.bot_of(f)?;
+                let conversation = match f.get("conversation") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| bad("`conversation` must be a non-empty string"))?,
+                    ),
+                };
+                let routine_id = match f.get("routineId") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| bad("`routineId` must be a non-empty string"))?,
+                    ),
+                };
+                let limit = match f.get("limit") {
+                    None | Some(Value::Null) => 50,
+                    Some(v) => v
+                        .as_u64()
+                        .ok_or_else(|| bad("`limit` must be a whole number"))?
+                        .clamp(1, 200) as usize,
+                };
+                let frames = self
+                    .store
+                    .list_step_frames(&bot, conversation, routine_id, limit)
+                    .map_err(internal)?;
+                Ok(Some(json!({"frames": frames})))
+            }
+            "get_step_frame" => {
+                let bot = self.bot_of(f)?;
+                let frame_id = str_field(f, "frameId")?;
+                let (frame, filename) = self
+                    .store
+                    .step_frame_file(&bot, frame_id)
+                    .map_err(internal)?
+                    .ok_or_else(|| ("no_such_frame", format!("no step frame `{frame_id}`")))?;
+                let bytes = filmstrip::read_frame_bytes(&paths::bot_dir(&bot), &filename)
+                    .map_err(|_| ("no_such_frame", format!("no step frame `{frame_id}`")))?;
+                Ok(Some(json!({
+                    "frame": frame,
+                    "data": filmstrip::encode_base64(&bytes),
+                })))
+            }
             _ => Err(("unknown_command", format!("unknown command `{command}`"))),
         }
     }
@@ -4705,6 +4785,7 @@ impl Core {
         let project = self.project_of(bot).map_err(internal)?;
         // The database clears its place in the project, and the project's lead if it was.
         self.store.delete_bot(bot).map_err(internal)?;
+        filmstrip::remove_all(&paths::bot_dir(bot));
         for kind in channels::KINDS {
             self.stop_channel(&(bot.to_owned(), kind));
         }
@@ -5187,6 +5268,7 @@ impl Core {
                 compacting: 0,
                 call: None,
                 routine: None,
+                filmstrip_step: 0,
                 limited: None,
                 silent: None,
                 checking: None,
@@ -8713,17 +8795,25 @@ impl Core {
                 return;
             }
         };
+        let label = match &call {
+            proto::desktop::Call::Screenshot { app, .. } => Some(format!("Screenshot: {app}")),
+            _ => None,
+        };
         let full_path = self.full_attachment_paths(bot);
         let (link, tx, bot) = (self.desktop.clone(), self.tx.clone(), bot.to_owned());
         std::thread::spawn(move || {
             // A window of the bot's own browser may show a secret back.
             let result = link
-                .call(&bot, call, full_path)
-                .map(|text| browser::redact(&text, &secrets));
+                .call_with_picture(&bot, call, full_path)
+                .map(|(text, png)| {
+                    let png = png.filter(|b| b.len() <= filmstrip::MAX_FRAME_BYTES);
+                    (browser::redact(&text, &secrets), png)
+                });
             let _ = tx.send(Msg::Desktopped {
                 bot,
                 generation,
                 request,
+                label,
                 result,
             });
         });
@@ -9591,6 +9681,7 @@ impl Core {
                     r.limited = None;
                     r.silent = None;
                     r.used = None;
+                    r.filmstrip_step = 0;
                 }
                 if let Some(browsing) = r.browsing.take() {
                     browsing.store(true, Ordering::SeqCst);
