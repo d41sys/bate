@@ -7,6 +7,7 @@ pub mod attention;
 pub mod bridge;
 pub mod chat;
 pub mod conversations;
+pub mod live_strip;
 pub mod models;
 pub mod nav;
 pub mod resource;

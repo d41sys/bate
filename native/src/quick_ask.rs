@@ -18,7 +18,7 @@
 use crate::app::{App, Screen};
 use crate::ask;
 use crate::chat::Item;
-use crate::controls::{self, words};
+use crate::controls::{self, Tip, words};
 use crate::forms::{self, Kind};
 use crate::icons::{Glyph, sign_icon};
 use crate::resource::{Failure, Resource};
@@ -33,7 +33,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use weft::{
-    Act, Align, Anchor, ColorExt, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window,
+    Act, Align, Anchor, ColorExt, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Shadow, Window,
     WindowLevel, WindowPlace, col, el, row, text, text_area,
 };
 
@@ -42,6 +42,24 @@ type V = El<App>;
 /// The panel's size in logical points; the view fills it and does not ask for another.
 pub const WIDTH: f32 = 560.0;
 pub const HEIGHT: f32 = 340.0;
+
+/// Key of the 1-click follow-up refinement chip row shown once a Quick Ask answer finishes.
+pub const REFINEMENTS_ROW: &str = "quick-refinements";
+
+/// 1-click follow-up refinement chips shown once an answer finishes: `(key suffix, label, prompt)`.
+pub const REFINEMENTS: &[(&str, &str, &str)] = &[
+    ("shorter", "Shorter", "Make that shorter and more concise."),
+    (
+        "deeper",
+        "Deeper",
+        "Go deeper with more detail and concrete specifics.",
+    ),
+    (
+        "simpler",
+        "Simpler",
+        "Explain that more simply in plain language.",
+    ),
+];
 
 /// What the service keeps for Quick Ask, as the main window reads it.
 const KEPT: &str = "shell:quick";
@@ -371,7 +389,10 @@ pub fn ready(app: &App) -> bool {
     match panel.stage {
         Stage::Writing => panel.context_applied && app.state.idle(),
         Stage::Asked => {
-            app.state.idle() && !app.state.running && !answer_of(&app.state.items).text.is_empty()
+            !panel.pending_followup
+                && app.state.idle()
+                && !app.state.running
+                && !answer_of(&app.state.items).text.is_empty()
         }
         Stage::Making | Stage::Shooting | Stage::Sending => false,
     }
@@ -445,6 +466,8 @@ pub struct Panel {
     /// The question as it was sent, and the nonce it went with.
     sent_text: String,
     nonce: String,
+    /// A follow-up refinement prompt was just sent and its user entry has not arrived yet.
+    pending_followup: bool,
     paths: Vec<String>,
     error: Option<String>,
 }
@@ -465,6 +488,7 @@ impl Panel {
             asked: None,
             sent_text: String::new(),
             nonce: String::new(),
+            pending_followup: false,
             paths: Vec::new(),
             error: None,
         }
@@ -764,8 +788,47 @@ fn go_on(app: &mut App) {
                 panel_mut(app).stage = Stage::Asked;
             }
         }
-        Stage::Writing | Stage::Asked => {}
+        Stage::Writing => {}
+        Stage::Asked => {
+            if panel_of(app).pending_followup {
+                if let Some(why) = app.state.error.take() {
+                    let panel = panel_mut(app);
+                    panel.error = Some(why);
+                    panel.pending_followup = false;
+                } else {
+                    let nonce = panel_of(app).nonce.clone();
+                    let seen = app
+                        .state
+                        .items
+                        .iter()
+                        .any(|item| matches!(item, Item::User(said) if said.nonce == nonce));
+                    if seen || app.state.running {
+                        panel_mut(app).pending_followup = false;
+                    }
+                }
+            }
+        }
     }
+}
+
+/// Sends a concise follow-up refinement prompt in the active Quick Ask conversation.
+fn refine(app: &mut App, prompt: &str) {
+    if panel_of(app).stage != Stage::Asked
+        || panel_of(app).pending_followup
+        || panel_of(app).asked.is_none()
+        || app.state.running
+    {
+        return;
+    }
+    let nonce = app.nonce();
+    app.state.error = None;
+    let panel = panel_mut(app);
+    panel.error = None;
+    panel.nonce = nonce.clone();
+    panel.sent_text = prompt.to_owned();
+    panel.pending_followup = true;
+    let lines = app.state.send(prompt, &nonce);
+    app.send_all(lines);
 }
 
 /// The prompt goes, to the conversation made for it.
@@ -1059,8 +1122,10 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     let queued = app.state.queue.iter().any(|q| q.nonce == panel.nonce);
     // A turn that ended as it should leaves no line of its own: it is over when it has answered and
     // does not run.
-    let over = !app.state.running && !reply.text.is_empty();
-    let working = reply.ended.is_none() && !queued && app.state.questions.is_empty() && !over;
+    let over = !app.state.running && !panel.pending_followup && !reply.text.is_empty();
+    let working = panel.pending_followup
+        || (reply.ended.is_none() && !queued && app.state.questions.is_empty() && !over);
+    let show_refinements = over && !queued && app.state.questions.is_empty();
     let mut answer = col()
         .key("quick-answer")
         .grow(1.0)
@@ -1124,12 +1189,40 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     if let Some(why) = problem(app, panel) {
         body = body.child(error_line(k, &why));
     }
-    body.child(el().h(0.0).shrink(0.0)).child(words(
-        "Esc closes",
-        SIZE_SMALL,
-        LEADING_SMALL,
-        k.fg_muted,
-    ))
+    let mut foot = row()
+        .shrink(0.0)
+        .align(Align::Center)
+        .justify(Justify::SpaceBetween)
+        .gap(SPACE_2)
+        .child(words("Esc closes", SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+    if show_refinements {
+        let chips = row()
+            .key(REFINEMENTS_ROW)
+            .shrink(0.0)
+            .align(Align::Center)
+            .gap(SPACE_1)
+            .children(REFINEMENTS.iter().map(|&(suffix, label, prompt)| {
+                controls::button(k, format!("quick-refine-{suffix}"), label, false)
+                    .h(CONTROL_H_SMALL)
+                    .pad_xy(SPACE_2, 0.0)
+                    .radius(RADIUS_PILL)
+                    .fill(k.bg_soft_2)
+                    .hover_fill(k.bg_soft_3)
+                    .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
+                    .tip(prompt)
+                    .on_press(move |app: &mut App| refine(app, prompt))
+                    .child(
+                        text(label)
+                            .max_lines(1)
+                            .font_size(SIZE_SMALL)
+                            .line_height(LEADING_SMALL)
+                            .weight(500)
+                            .color(k.fg),
+                    )
+            }));
+        foot = foot.child(chips);
+    }
+    body.child(el().h(0.0).shrink(0.0)).child(foot)
 }
 
 #[cfg(test)]

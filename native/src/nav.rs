@@ -198,6 +198,37 @@ impl ProjectPage {
     }
 }
 
+/// Built-in browser profiles offered in the command palette switcher: `(value, display label)`.
+pub const BROWSER_PROFILES: &[(&str, &str)] = &[
+    ("default", "Default"),
+    ("work", "Work"),
+    ("personal", "Personal"),
+    ("dev", "Dev"),
+];
+
+/// Human-readable badge label for a bot's non-default browser profile (`"work"` -> `"Work"`),
+/// or `None` for missing, empty, or `"default"` profiles.
+pub fn profile_badge(profile: Option<&str>) -> Option<String> {
+    let raw = profile?.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("default") {
+        return None;
+    }
+    if let Some((_, label)) = BROWSER_PROFILES
+        .iter()
+        .find(|(value, _)| value.eq_ignore_ascii_case(raw))
+    {
+        return Some((*label).to_owned());
+    }
+    let mut chars = raw.chars();
+    let first = chars.next()?;
+    let mut out = String::new();
+    for c in first.to_uppercase() {
+        out.push(c);
+    }
+    out.push_str(chars.as_str());
+    Some(out)
+}
+
 /// What a line of the palette does when it is chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Do {
@@ -211,6 +242,11 @@ pub enum Do {
     NewWindow,
     /// Every bot is paused (`true`) or resumed.
     Pause(bool),
+    /// Switch the active bot's browser profile (`set_bot` with `browserProfile`).
+    BrowserProfile {
+        bot: String,
+        profile: String,
+    },
     /// A page of Add-ons, by its name.
     Addons(&'static str),
     Activity,
@@ -328,6 +364,24 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
     }
     if front.bot.is_some() {
         all.push(Choice::new(COMMANDS, "Find in chat", Do::Find).keys("⌘F"));
+    }
+    if let Some(bot) = front.bot
+        && let Some(current) = bot.browser_profile.as_deref()
+    {
+        for &(value, label) in BROWSER_PROFILES {
+            let mut c = Choice::new(
+                COMMANDS,
+                format!("Switch browser profile: {label}"),
+                Do::BrowserProfile {
+                    bot: bot.id.clone(),
+                    profile: value.to_owned(),
+                },
+            );
+            if current.eq_ignore_ascii_case(value) {
+                c.hint = Some("Current profile".to_owned());
+            }
+            all.push(c);
+        }
     }
     all.push(Choice::new(COMMANDS, "New bot", Do::NewBot).keys("⌘N"));
     all.push(Choice::new(COMMANDS, "New project", Do::NewProject));
@@ -863,6 +917,80 @@ mod tests {
         assert_eq!(search_words(" ab "), Some("ab"));
         assert_eq!(search_words("é"), None);
         assert_eq!(search_words("éé"), Some("éé"));
+    }
+
+    #[test]
+    fn profile_badge_hides_default_and_formats_named_profiles() {
+        assert_eq!(profile_badge(None), None);
+        assert_eq!(profile_badge(Some("")), None);
+        assert_eq!(profile_badge(Some("   ")), None);
+        assert_eq!(profile_badge(Some("default")), None);
+        assert_eq!(profile_badge(Some("Default")), None);
+        assert_eq!(profile_badge(Some("work")), Some("Work".to_owned()));
+        assert_eq!(profile_badge(Some("personal")), Some("Personal".to_owned()));
+        assert_eq!(profile_badge(Some("dev")), Some("Dev".to_owned()));
+        assert_eq!(
+            profile_badge(Some("staging-eu")),
+            Some("Staging-eu".to_owned())
+        );
+    }
+
+    #[test]
+    fn palette_offers_browser_profile_switches_only_when_bot_reports_profile() {
+        let mut all = bots();
+        let plain = choices(
+            &all,
+            &[],
+            Front {
+                bot: Some(&all[0]),
+                project: None,
+            },
+        );
+        assert!(
+            !plain
+                .iter()
+                .any(|c| matches!(c.run, Do::BrowserProfile { .. }))
+        );
+
+        all[0].browser_profile = Some("work".to_owned());
+        let with_profile = choices(
+            &all,
+            &[],
+            Front {
+                bot: Some(&all[0]),
+                project: None,
+            },
+        );
+        let profile_choices: Vec<(&str, Option<&str>, &Do)> = with_profile
+            .iter()
+            .filter(|c| matches!(c.run, Do::BrowserProfile { .. }))
+            .map(|c| (c.label.as_str(), c.hint.as_deref(), &c.run))
+            .collect();
+        assert_eq!(profile_choices.len(), 4);
+        assert_eq!(profile_choices[0].0, "Switch browser profile: Default");
+        assert_eq!(profile_choices[0].1, None);
+        assert_eq!(profile_choices[1].0, "Switch browser profile: Work");
+        assert_eq!(profile_choices[1].1, Some("Current profile"));
+        assert_eq!(
+            profile_choices[3].2,
+            &Do::BrowserProfile {
+                bot: "a".to_owned(),
+                profile: "dev".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn bot_deserializes_optional_browser_profile_compatibly() {
+        let without: Bot = serde_json::from_value(json!({"id": "b1", "name": "Maple"})).unwrap();
+        assert_eq!(without.browser_profile, None);
+        let with: Bot = serde_json::from_value(json!({
+            "id": "b1",
+            "name": "Maple",
+            "browserProfile": "work"
+        }))
+        .unwrap();
+        assert_eq!(with.browser_profile.as_deref(), Some("work"));
     }
 }
 
