@@ -4362,9 +4362,29 @@ fn folder_and_prefix_scoped_grants_match_within_boundaries_and_refuse_invalid_sc
         "chose Deny"
     );
     assert_eq!(
-        act(&mut w, &bot, "n9", "run cargo test; rm -rf /", Some("Deny")),
+        act(
+            &mut w,
+            &bot,
+            "n9",
+            "run cargo test; echo chained",
+            Some("Deny")
+        ),
         "chose Deny"
     );
+    // Hard-stop chained command is neither auto-approved by prefix nor offered `Always`.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n9b", "text": "do run cargo test; rm -rf /"}),
+    );
+    let q_stop =
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+            .clone();
+    assert_eq!(q_stop["options"], json!(["Approve", "Deny"]));
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": q_stop["question"], "choice": "Deny"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
     assert_eq!(
         act(
             &mut w,
