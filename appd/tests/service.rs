@@ -20531,3 +20531,296 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
         TcpStream::connect(("127.0.0.1", port)).is_err()
     });
 }
+
+/// Loopback HTTP server for live browser cookie persistence and cross-profile isolation tests:
+/// - `/set-cookie?val=<v>` sets a persistent cookie `bate_session=<v>` and renders `set:<v>`.
+/// - `/check-cookie` renders `cookie:<Cookie header or none>`.
+fn cookie_site() -> String {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let target = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .to_owned();
+            let mut cookie_header = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.trim().eq_ignore_ascii_case("cookie")
+                {
+                    cookie_header = value.trim().to_owned();
+                }
+            }
+            let (extra_headers, body) = if let Some(val) = target.strip_prefix("/set-cookie?val=") {
+                (
+                    format!("Set-Cookie: bate_session={val}; Path=/; Max-Age=3600\r\n"),
+                    format!("<!doctype html><title>Set</title><body>set:{val}</body>"),
+                )
+            } else if target == "/check-cookie" {
+                let shown = if cookie_header.is_empty() {
+                    "none".to_owned()
+                } else {
+                    cookie_header
+                };
+                (
+                    String::new(),
+                    format!("<!doctype html><title>Check</title><body>cookie:{shown}</body>"),
+                )
+            } else {
+                (
+                    String::new(),
+                    "<!doctype html><title>Home</title><body>ok</body>".to_owned(),
+                )
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    base
+}
+
+#[test]
+fn a_bot_keeps_cookies_across_restart_and_isolates_named_browser_profiles() {
+    if !Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() {
+        return;
+    }
+    let home = home("browser-profiles-live");
+    let trash = home.join("trash");
+    fs::create_dir_all(&trash).unwrap();
+    let chrome = headless_chrome(&home);
+    let site = cookie_site();
+
+    let start_service = |home: &Home| {
+        Service::start_with(home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env("APPD_CHROME", &chrome)
+                .env("APPD_TRASH", &trash);
+        })
+    };
+
+    // Session 1: set profile to `work` (uppercase normalized), store a cookie, verify it is read back.
+    let service = start_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "default");
+
+    // Path traversal / invalid profile slugs are refused.
+    let bad_id = w.send(
+        "set_bot",
+        json!({"bot": bot, "browserProfile": "../escape"}),
+    );
+    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == bad_id.as_str());
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+
+    w.ok("set_bot", json!({"bot": bot, "browserProfile": "Work"}));
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "work");
+    let listed = w.ok("list_browser_profiles", json!({"bot": bot}));
+    assert_eq!(listed["active"], "work", "{listed}");
+
+    let set_res = browse(
+        &mut w,
+        &home,
+        &bot,
+        "n1",
+        &format!("open {site}/set-cookie?val=work-cookie-42"),
+    );
+    assert!(page(&set_res).contains("set:work-cookie-42"), "{set_res}");
+    let check1 = browse(
+        &mut w,
+        &home,
+        &bot,
+        "n2",
+        &format!("open {site}/check-cookie"),
+    );
+    assert!(
+        page(&check1).contains("cookie:bate_session=work-cookie-42"),
+        "{check1}"
+    );
+
+    // Check 0700 mode on browsers root and `work` profile folder.
+    let work_dir = home.join("browsers").join(format!("{bot}--work"));
+    assert_eq!(
+        fs::metadata(home.join("browsers"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&work_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    // Full daemon + Chrome restart to prove persistent cookie storage across restarts.
+    drop(w);
+    drop(service);
+    eventually("work Chrome to exit cleanly", || {
+        fs::symlink_metadata(work_dir.join("SingletonLock")).is_err()
+    });
+
+    // Session 2: restart service on the same home, verify `work` profile & cookie persist.
+    let service = start_service(&home);
+    let mut w = Window::connect(&home);
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "work");
+    let check2 = browse(
+        &mut w,
+        &home,
+        &bot,
+        "n3",
+        &format!("open {site}/check-cookie"),
+    );
+    assert!(
+        page(&check2).contains("cookie:bate_session=work-cookie-42"),
+        "expected cookie to persist across browser/service restart: {check2}"
+    );
+
+    // Switch to `personal`: shuts down `work` Chrome and launches an isolated `--user-data-dir`.
+    w.ok("set_bot", json!({"bot": bot, "browserProfile": "personal"}));
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "personal");
+    eventually("previous work Chrome to close on profile switch", || {
+        fs::symlink_metadata(work_dir.join("SingletonLock")).is_err()
+    });
+
+    let check_personal = browse(
+        &mut w,
+        &home,
+        &bot,
+        "n4",
+        &format!("open {site}/check-cookie"),
+    );
+    assert!(
+        page(&check_personal).contains("cookie:none"),
+        "personal profile must be isolated from work cookies: {check_personal}"
+    );
+    assert!(
+        !page(&check_personal).contains("work-cookie-42"),
+        "work cookie leaked into personal profile: {check_personal}"
+    );
+
+    let personal_dir = home.join("browsers").join(format!("{bot}--personal"));
+    assert_eq!(
+        fs::metadata(&personal_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    // `list_browser_profiles` reports both on-disk profiles and active `personal`.
+    let listed = w.ok("list_browser_profiles", json!({"bot": bot}));
+    assert_eq!(listed["active"], "personal", "{listed}");
+    let profiles = listed["profiles"].as_array().unwrap();
+    let has_disk = |id: &str| {
+        profiles
+            .iter()
+            .any(|p| p["id"] == id && p["exists"] == true)
+    };
+    assert!(has_disk("work"), "{listed}");
+    assert!(has_disk("personal"), "{listed}");
+
+    // Also create a default profile folder so we verify `delete_bot` cleans up ALL profiles of the bot.
+    let default_dir = home.join("browsers").join(&bot);
+    fs::create_dir_all(&default_dir).unwrap();
+    w.ok("delete_bot", json!({"bot": bot}));
+    eventually("personal Chrome to exit on delete", || {
+        fs::symlink_metadata(personal_dir.join("SingletonLock")).is_err()
+    });
+    assert!(
+        !default_dir.exists(),
+        "default profile dir should be trashed"
+    );
+    assert!(!work_dir.exists(), "work profile dir should be trashed");
+    assert!(
+        !personal_dir.exists(),
+        "personal profile dir should be trashed"
+    );
+
+    drop(w);
+    drop(service);
+}
+
+#[test]
+fn a_device_cannot_switch_or_list_a_bots_browser_profile() {
+    let home = home("browser-profile-lan");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_bot", json!({"bot": bot, "browserProfile": "work"}));
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "work");
+
+    let port = w.ok("set_lan", json!({"on": true}))["port"]
+        .as_u64()
+        .unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let body = json!({"code": code, "name": "Phone"}).to_string();
+    let (status, _, cookie) = device.call("POST", "/api/pair", &body, true);
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let session: Value = serde_json::from_str(&device.post("/api/session", "").1).unwrap();
+    let session = session["session"].as_str().unwrap().to_owned();
+    let mut sent = 0;
+    let mut ask = |command: &str, mut frame: Value| -> Value {
+        sent += 1;
+        frame["id"] = sent.to_string().into();
+        frame["type"] = command.into();
+        let path = format!("/api/send?session={session}");
+        assert_eq!(device.post(&path, &frame.to_string()).0, 200);
+        for _ in 0..10 {
+            let path = format!("/api/recv?session={session}");
+            let (_, body, _) = device.call("GET", &path, "", true);
+            let lines: Vec<Value> = serde_json::from_str(&body).unwrap();
+            let id = sent.to_string();
+            if let Some(r) = lines
+                .into_iter()
+                .find(|v| v["type"] == "response" && v["id"] == id)
+            {
+                return r;
+            }
+        }
+        panic!("no answer");
+    };
+    ask("hello", json!({"protocol": 1}));
+
+    // Switching browserProfile via set_bot is refused over LAN.
+    for value in [json!("personal"), json!("default"), Value::Null] {
+        let answer = ask("set_bot", json!({"bot": bot, "browserProfile": value}));
+        assert_eq!(
+            (&answer["success"], &answer["code"]),
+            (&json!(false), &json!("forbidden")),
+            "{answer}"
+        );
+    }
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "work");
+
+    // Listing local browser profiles is refused over LAN.
+    let listed = ask("list_browser_profiles", json!({"bot": bot}));
+    assert_eq!(
+        (&listed["success"], &listed["code"]),
+        (&json!(false), &json!("forbidden")),
+        "{listed}"
+    );
+
+    // Other bot settings remain editable by the paired device.
+    let renamed = ask("set_bot", json!({"bot": bot, "name": "Renamed"}));
+    assert_eq!(renamed["success"], true, "{renamed}");
+}

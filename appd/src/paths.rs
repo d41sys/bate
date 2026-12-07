@@ -1,8 +1,57 @@
 //! Every on-disk location, rooted at `$APPD_HOME` or `~/Library/Application Support/Bate`.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub use proto::paths::{helper_socket, home, run_dir, socket};
+
+pub const BROWSERS: &str = "browsers";
+
+/// Root directory containing all per-bot browser profiles under `home`.
+pub fn browsers_dir_in(home: &Path) -> PathBuf {
+    home.join(BROWSERS)
+}
+
+/// Resolves a bot's named browser profile directory strictly inside `<home>/browsers`.
+///
+/// The `"default"` profile maps to `<home>/browsers/<bot>` for backward compatibility with
+/// existing sessions. Any other validated profile maps to `<home>/browsers/<bot>--<profile>`.
+pub fn browser_profile_dir(home: &Path, bot: &str, profile: &str) -> Result<PathBuf, String> {
+    if bot.is_empty()
+        || bot.contains("..")
+        || bot
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+    {
+        return Err("invalid bot id for browser profile path".into());
+    }
+    let mut bot_parts = Path::new(bot).components();
+    if !matches!(bot_parts.next(), Some(Component::Normal(_))) || bot_parts.next().is_some() {
+        return Err("invalid bot id for browser profile path".into());
+    }
+    let slug = proto::browser::normalize_profile(profile)?;
+    let base = browsers_dir_in(home);
+    let leaf = if slug == proto::browser::DEFAULT_PROFILE {
+        bot.to_owned()
+    } else {
+        format!("{bot}--{slug}")
+    };
+    let candidate = base.join(&leaf);
+    if !is_direct_child(&base, &candidate) {
+        return Err("browser profile path escapes browsers directory".into());
+    }
+    Ok(candidate)
+}
+
+/// Verifies `candidate` is a single normal path component directly under `base`.
+pub fn is_direct_child(base: &Path, candidate: &Path) -> bool {
+    let Ok(rel) = candidate.strip_prefix(base) else {
+        return false;
+    };
+    let mut parts = rel.components();
+    matches!(parts.next(), Some(Component::Normal(_)))
+        && parts.next().is_none()
+        && candidate.parent() == Some(base)
+}
 
 pub fn lock() -> PathBuf {
     run_dir().join("appd.lock")
@@ -43,4 +92,42 @@ pub fn bundle() -> Option<PathBuf> {
 pub fn in_applications(app: &Path) -> bool {
     let user = std::env::var_os("HOME").map(|h| Path::new(&h).join("Applications"));
     app.parent() == Some(Path::new("/Applications")) || app.parent() == user.as_deref()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_profile_paths_are_strictly_confined_under_browsers() {
+        let home = Path::new("/tmp/bate-home");
+        assert_eq!(
+            browser_profile_dir(home, "a1b2c3d4", "default"),
+            Ok(home.join("browsers/a1b2c3d4"))
+        );
+        assert_eq!(
+            browser_profile_dir(home, "a1b2c3d4", "Default"),
+            Ok(home.join("browsers/a1b2c3d4"))
+        );
+        assert_eq!(
+            browser_profile_dir(home, "a1b2c3d4", "Work"),
+            Ok(home.join("browsers/a1b2c3d4--work"))
+        );
+        assert_eq!(
+            browser_profile_dir(home, "a1b2c3d4", "client_1-a"),
+            Ok(home.join("browsers/a1b2c3d4--client_1-a"))
+        );
+        for bad_profile in ["", "../escape", "a/b", "a\\b", "a\0b", "work\n", "..", "."] {
+            assert!(
+                browser_profile_dir(home, "a1b2c3d4", bad_profile).is_err(),
+                "{bad_profile:?}"
+            );
+        }
+        for bad_bot in ["", "..", "../escape", "a/b", "a\\b", "a\0b", "bot\n"] {
+            assert!(
+                browser_profile_dir(home, bad_bot, "work").is_err(),
+                "{bad_bot:?}"
+            );
+        }
+    }
 }

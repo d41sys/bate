@@ -136,6 +136,53 @@ fn a_refused_hand_back_says_why_by_its_button() {
 }
 
 #[test]
+fn browser_profile_selector_lists_presets_and_saves_changes_via_set_bot() {
+    let mut w = settings("b1");
+    w.service.answer(
+        "list_browser_profiles",
+        json!({
+            "active": "default",
+            "profiles": [
+                {"id": "default", "label": "Default", "preset": true, "exists": true},
+                {"id": "work", "label": "Work", "preset": true, "exists": false},
+                {"id": "personal", "label": "Personal", "preset": true, "exists": false},
+                {"id": "dev", "label": "Dev", "preset": true, "exists": false},
+                {"id": "client-a", "label": "client-a", "preset": false, "exists": true},
+            ]
+        }),
+    );
+    w.service.change(|d| {
+        d.bots[0]["browserProfile"] = json!("default");
+    });
+    w.service.send(json!({"type": "bots_changed"}));
+    bot_is(&mut w, |b| b.browser_profile.as_deref() == Some("default"));
+    assert!(has_key(&mut w.rt, "group-browser"));
+    assert!(shows(&mut w.rt, "Browser profile"));
+    let sel = k("b1", "browser-profile");
+    assert_eq!(chosen(&mut w.rt, &sel), "Default");
+
+    choose(&mut w, &sel, "Work");
+    assert_eq!(
+        the_request(&w, "set_bot"),
+        json!({"bot": "b1", "browserProfile": "work"})
+    );
+    bot_is(&mut w, |b| b.browser_profile.as_deref() == Some("work"));
+    saved(&mut w, &sel);
+    assert_eq!(chosen(&mut w.rt, &sel), "Work");
+
+    // Refusal renders beside the control, not in the banner.
+    w.service.refuse(
+        "set_bot",
+        "forbidden",
+        "Only Bate's own window can do this.",
+    );
+    choose(&mut w, &sel, "Personal");
+    failed(&mut w, &sel);
+    assert!(shows(&mut w.rt, "Only Bate's own window can do this."));
+    assert_eq!(chosen(&mut w.rt, &sel), "Work");
+}
+
+#[test]
 fn pause_stops_the_bot_and_resume_lets_it_go_on() {
     let mut w = settings("b1");
     assert!(shows(&mut w.rt, "Pause this bot"));

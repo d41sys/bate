@@ -287,7 +287,7 @@ impl Ledger {
 /// Every relation is a foreign key: the rows of a bot go with it (`ON DELETE CASCADE`), and a
 /// bot's project and a project's lead are cleared when what they point at is deleted.
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, project TEXT REFERENCES projects(id) ON DELETE SET NULL);
+CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, project TEXT REFERENCES projects(id) ON DELETE SET NULL, browser_profile TEXT NOT NULL DEFAULT 'default');
 CREATE INDEX IF NOT EXISTS bots_project ON bots(project);
 CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, touched_at INTEGER NOT NULL, session TEXT, title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS conversations_bot ON conversations(bot, touched_at);
@@ -500,6 +500,13 @@ fn migrate(conn: &Connection) -> Result<()> {
         ] {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
         }
+    }
+    // And one before a bot chose a named browser profile.
+    if !has_column(&tx, "bots", "browser_profile")? {
+        tx.execute(
+            "ALTER TABLE bots ADD COLUMN browser_profile TEXT NOT NULL DEFAULT 'default'",
+            [],
+        )?;
     }
     if let Some(version) = old {
         copy_old(&tx, "bots", "1")?;
@@ -1058,6 +1065,31 @@ impl Store {
     pub fn rename_bot(&self, bot: &str, name: &str) -> Result<()> {
         self.0
             .execute("UPDATE bots SET name = ?2 WHERE id = ?1", [bot, name])
+            .map(drop)
+    }
+
+    /// The named browser profile chosen for `bot`; defaults to `"default"`.
+    pub fn browser_profile(&self, bot: &str) -> Result<String> {
+        let row: Option<String> = self
+            .0
+            .query_row(
+                "SELECT browser_profile FROM bots WHERE id = ?1",
+                [bot],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(row
+            .and_then(|raw| proto::browser::normalize_profile(&raw).ok())
+            .unwrap_or_else(|| proto::browser::DEFAULT_PROFILE.to_owned()))
+    }
+
+    /// Sets the named browser profile for `bot`. Caller must pass a normalized profile slug.
+    pub fn set_browser_profile(&self, bot: &str, profile: &str) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE bots SET browser_profile = ?2 WHERE id = ?1",
+                [bot, profile],
+            )
             .map(drop)
     }
 
@@ -3889,6 +3921,36 @@ mod tests {
                 [],
             )
             .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn browser_profile_migrates_existing_bots_and_persists_across_reopen() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-browser-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        let store = Store::open(&db_path).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+        assert_eq!(store.browser_profile("b1").unwrap(), "default");
+
+        // Simulate a v2 database created before `browser_profile` existed on `bots`.
+        store
+            .0
+            .execute_batch("ALTER TABLE bots DROP COLUMN browser_profile")
+            .unwrap();
+        drop(store);
+
+        let migrated = Store::open(&db_path).unwrap();
+        assert_eq!(migrated.browser_profile("b1").unwrap(), "default");
+        migrated.set_browser_profile("b1", "work").unwrap();
+        assert_eq!(migrated.browser_profile("b1").unwrap(), "work");
+        drop(migrated);
+
+        let reopened = Store::open(&db_path).unwrap();
+        assert_eq!(reopened.browser_profile("b1").unwrap(), "work");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

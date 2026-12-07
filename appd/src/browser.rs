@@ -571,9 +571,8 @@ impl Browser {
                 }
             }
         }
-        if let Some(mut chrome) = self.chrome.take() {
-            let _ = chrome.child.kill();
-            let _ = chrome.child.wait();
+        if let Some(chrome) = self.chrome.take() {
+            chrome.close_gracefully();
         }
     }
 
@@ -656,8 +655,8 @@ impl Browser {
         let program = program().ok_or(
             "No Chrome or Chromium is installed in /Applications, so there is no browser. Bate does not install one.",
         )?;
-        std::fs::create_dir_all(&self.profile)
-            .map_err(|e| format!("cannot make the browser's folder: {e}"))?;
+        prepare_profile_dir(&self.profile)?;
+        recover_stale_lock(&self.profile)?;
         // Until Chrome has its ends and they are closed here, no other program may start:
         // it would keep them, and with them the whole browser.
         let spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -823,6 +822,35 @@ fn gone(n: u32) -> String {
 }
 
 impl Chrome {
+    /// Closes Chrome cleanly via DevTools (`Browser.close`) so its cookie store flushes and its
+    /// `SingletonLock` is released, falling back to `SIGKILL` if it does not exit in time.
+    fn close_gracefully(mut self) {
+        if !self.gone.load(Ordering::SeqCst) {
+            self.next += 1;
+            let mut bytes = json!({"id": self.next, "method": "Browser.close", "params": {}})
+                .to_string()
+                .into_bytes();
+            bytes.push(0);
+            let _ = self.to.write_all(&bytes);
+            let _ = self.to.flush();
+        }
+        drop(self.to);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    return;
+                }
+            }
+        }
+    }
+
     /// One DevTools call; `session`: on that page, else on the browser.
     fn call(
         &mut self,
@@ -1125,10 +1153,180 @@ impl Chrome {
     }
 }
 
-/// Where a bot's browser keeps its profile: in the service's folder, not the bot's, so that
-/// the bot's own programs cannot read its cookies.
-pub fn profile(home: &Path, bot: &str) -> PathBuf {
-    home.join("browsers").join(bot)
+/// Summary of one available browser profile for a bot (`list_browser_profiles`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileInfo {
+    pub id: String,
+    pub label: String,
+    pub preset: bool,
+    pub exists: bool,
+}
+
+/// Resolves a bot's named browser profile directory strictly confined under `<home>/browsers`.
+pub fn profile_dir(home: &Path, bot: &str, name: &str) -> Result<PathBuf, String> {
+    crate::paths::browser_profile_dir(home, bot, name)
+}
+
+/// Returns all on-disk browser profile directories belonging to `bot`, as `(slug, path)` pairs.
+pub fn bot_profile_dirs(home: &Path, bot: &str) -> Vec<(String, PathBuf)> {
+    let base = crate::paths::browsers_dir_in(home);
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let prefix = format!("{bot}--");
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name == bot {
+            found.push((proto::browser::DEFAULT_PROFILE.to_owned(), entry.path()));
+        } else if let Some(rest) = name.strip_prefix(&prefix)
+            && let Ok(slug) = proto::browser::normalize_profile(rest)
+            && slug != proto::browser::DEFAULT_PROFILE
+            && slug == rest
+        {
+            found.push((slug, entry.path()));
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+/// Lists all canonical preset profiles plus any existing on-disk or active custom profiles for `bot`.
+pub fn list_profiles(home: &Path, bot: &str, active: &str) -> Vec<ProfileInfo> {
+    let on_disk: std::collections::BTreeSet<String> = bot_profile_dirs(home, bot)
+        .into_iter()
+        .map(|(slug, _)| slug)
+        .collect();
+    let mut out = Vec::new();
+    for &preset in proto::browser::PRESET_PROFILES {
+        out.push(ProfileInfo {
+            id: preset.to_owned(),
+            label: proto::browser::label(preset),
+            preset: true,
+            exists: on_disk.contains(preset),
+        });
+    }
+    let mut extras: std::collections::BTreeSet<String> = on_disk
+        .iter()
+        .filter(|slug| !proto::browser::is_preset(slug))
+        .cloned()
+        .collect();
+    if let Ok(slug) = proto::browser::normalize_profile(active)
+        && !proto::browser::is_preset(&slug)
+    {
+        extras.insert(slug);
+    }
+    for slug in extras {
+        let exists = on_disk.contains(&slug);
+        out.push(ProfileInfo {
+            label: proto::browser::label(&slug),
+            id: slug,
+            preset: false,
+            exists,
+        });
+    }
+    out
+}
+
+/// Ensures `profile_dir` and its parent `browsers/` folder exist with mode `0700`, are not
+/// symlinks, and stay strictly confined under the parent folder after canonicalization.
+pub(crate) fn prepare_profile_dir(profile_dir: &Path) -> Result<(), String> {
+    let base = profile_dir
+        .parent()
+        .ok_or_else(|| "browser profile path has no parent directory".to_owned())?;
+    if !crate::paths::is_direct_child(base, profile_dir) {
+        return Err("browser profile path escapes browsers directory".into());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(base)
+        && meta.file_type().is_symlink()
+    {
+        return Err("browsers directory must not be a symlink".into());
+    }
+    crate::sys::create_private_dir(base)
+        .map_err(|e| format!("cannot make the browsers folder: {e}"))?;
+    if let Ok(meta) = std::fs::symlink_metadata(profile_dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err("browser profile folder must not be a symlink".into());
+    }
+    crate::sys::create_private_dir(profile_dir)
+        .map_err(|e| format!("cannot make the browser's folder: {e}"))?;
+    let canon_base = std::fs::canonicalize(base)
+        .map_err(|e| format!("cannot resolve the browsers folder: {e}"))?;
+    let canon_profile = std::fs::canonicalize(profile_dir)
+        .map_err(|e| format!("cannot resolve the browser's folder: {e}"))?;
+    if canon_profile.parent() != Some(canon_base.as_path()) {
+        return Err("browser profile folder escapes the browsers directory".into());
+    }
+    Ok(())
+}
+
+/// Inspects Chromium's `SingletonLock` inside `profile_dir` before spawning Chrome.
+///
+/// On Unix/macOS, `SingletonLock` is a symlink targeting `<hostname>-<pid>`. If the referenced
+/// process is dead (`kill(pid, 0)` returns `ESRCH`), stale `SingletonLock`, `SingletonCookie`,
+/// and `SingletonSocket` entries are removed so crashed sessions recover automatically. If the
+/// process is still alive (or owned by another user), the lock is preserved and an actionable
+/// error is returned.
+pub(crate) fn recover_stale_lock(profile_dir: &Path) -> Result<(), String> {
+    let lock_path = profile_dir.join("SingletonLock");
+    let meta = match std::fs::symlink_metadata(&lock_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("cannot inspect browser profile lock: {e}")),
+    };
+    if !meta.file_type().is_symlink() {
+        return Err(
+            "the browser profile has an unexpected SingletonLock file; close any browser using this profile before retrying"
+                .into(),
+        );
+    }
+    let target = std::fs::read_link(&lock_path)
+        .map_err(|e| format!("cannot read browser profile lock target: {e}"))?;
+    let target_str = target.to_string_lossy();
+    let pid = target_str
+        .rsplit_once('-')
+        .and_then(|(_, pid_part)| pid_part.parse::<libc::pid_t>().ok())
+        .filter(|&pid| pid > 0)
+        .ok_or_else(|| {
+            format!(
+                "the browser profile lock ({target_str}) has no valid process id; close any browser using this profile before retrying"
+            )
+        })?;
+    // SAFETY: `pid > 0` checked above; signal 0 probes existence without delivering a signal.
+    let rc = unsafe { libc::kill(pid, 0) };
+    if rc == 0 {
+        return Err(format!(
+            "this browser profile is already open in Chrome (pid {pid}); close that browser window first or switch to another profile"
+        ));
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(libc::ESRCH) => {
+            for name in ["SingletonLock", "SingletonCookie", "SingletonSocket"] {
+                let p = profile_dir.join(name);
+                if let Err(e) = std::fs::remove_file(&p)
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(format!("cannot clear stale browser lock {name}: {e}"));
+                }
+            }
+            Ok(())
+        }
+        Some(libc::EPERM) => Err(format!(
+            "this browser profile is already open in another process (pid {pid}); close it first or switch to another profile"
+        )),
+        Some(code) => Err(format!(
+            "cannot check browser profile lock process {pid}: {}",
+            io::Error::from_raw_os_error(code)
+        )),
+        None => Err(format!(
+            "cannot check browser profile lock process {pid}: unknown error"
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -1377,5 +1575,166 @@ mod tests {
         assert!(!md.contains("s3cr3t-pass!"), "{md}");
         assert!(!md.contains("tok-998877"), "{md}");
         assert!(!md.contains("should-never-appear"), "{md}");
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bate-browser-{tag}-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(4)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn prepare_profile_dir_enforces_0700_and_rejects_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = temp_dir("perms");
+        let work = profile_dir(&root, "bot1", "Work").unwrap();
+        assert_eq!(work, root.join("browsers/bot1--work"));
+        prepare_profile_dir(&work).unwrap();
+        let base_mode = std::fs::metadata(root.join("browsers"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let prof_mode = std::fs::metadata(&work).unwrap().permissions().mode() & 0o777;
+        assert_eq!(base_mode, 0o700);
+        assert_eq!(prof_mode, 0o700);
+
+        // Even if permissions were loosened, prepare_profile_dir tightens back to 0700.
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o755)).unwrap();
+        prepare_profile_dir(&work).unwrap();
+        assert_eq!(
+            std::fs::metadata(&work).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        // A symlinked profile directory is refused.
+        let outside = temp_dir("outside");
+        let link = profile_dir(&root, "bot1", "personal").unwrap();
+        symlink(&outside, &link).unwrap();
+        let err = prepare_profile_dir(&link).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn recover_stale_lock_clears_dead_pid_and_preserves_live_pid() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("lock");
+        let prof = profile_dir(&root, "bot1", "work").unwrap();
+        prepare_profile_dir(&prof).unwrap();
+
+        // Missing lock is fine.
+        recover_stale_lock(&prof).unwrap();
+
+        // Spawn and wait for a short-lived process so we have a guaranteed-dead PID.
+        let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+        let dead_pid = child.id();
+        let _ = child.wait();
+
+        let lock = prof.join("SingletonLock");
+        let cookie = prof.join("SingletonCookie");
+        let socket = prof.join("SingletonSocket");
+        symlink(format!("mac.local-{dead_pid}"), &lock).unwrap();
+        std::fs::write(&cookie, "cookie").unwrap();
+        std::fs::write(&socket, "socket").unwrap();
+
+        recover_stale_lock(&prof).unwrap();
+        assert!(std::fs::symlink_metadata(&lock).is_err());
+        assert!(!cookie.exists());
+        assert!(!socket.exists());
+
+        // Live PID (our own test process) must NOT be clobbered and must return an error.
+        let live_pid = std::process::id();
+        symlink(format!("mac.local-{live_pid}"), &lock).unwrap();
+        std::fs::write(&cookie, "live-cookie").unwrap();
+        std::fs::write(&socket, "live-socket").unwrap();
+        let err = recover_stale_lock(&prof).unwrap_err();
+        assert!(err.contains(&live_pid.to_string()), "{err}");
+        assert!(std::fs::symlink_metadata(&lock).is_ok());
+        assert!(cookie.exists());
+        assert!(socket.exists());
+
+        // Non-positive PID targets are safely refused without probing process groups.
+        std::fs::remove_file(&lock).unwrap();
+        symlink("mac.local-0", &lock).unwrap();
+        assert!(recover_stale_lock(&prof).is_err());
+        assert!(std::fs::symlink_metadata(&lock).is_ok());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn list_profiles_and_bot_profile_dirs_scope_strictly_to_one_bot() {
+        let root = temp_dir("list");
+        let d1 = profile_dir(&root, "bot1", "default").unwrap();
+        let d2 = profile_dir(&root, "bot1", "work").unwrap();
+        let d3 = profile_dir(&root, "bot1", "client-a").unwrap();
+        let other = profile_dir(&root, "bot2", "personal").unwrap();
+        for p in [&d1, &d2, &d3, &other] {
+            prepare_profile_dir(p).unwrap();
+        }
+
+        let dirs = bot_profile_dirs(&root, "bot1");
+        assert_eq!(
+            dirs,
+            vec![
+                ("client-a".into(), d3.clone()),
+                ("default".into(), d1.clone()),
+                ("work".into(), d2.clone()),
+            ]
+        );
+
+        let listed = list_profiles(&root, "bot1", "qa_1");
+        assert_eq!(
+            listed,
+            vec![
+                ProfileInfo {
+                    id: "default".into(),
+                    label: "Default".into(),
+                    preset: true,
+                    exists: true,
+                },
+                ProfileInfo {
+                    id: "work".into(),
+                    label: "Work".into(),
+                    preset: true,
+                    exists: true,
+                },
+                ProfileInfo {
+                    id: "personal".into(),
+                    label: "Personal".into(),
+                    preset: true,
+                    exists: false,
+                },
+                ProfileInfo {
+                    id: "dev".into(),
+                    label: "Dev".into(),
+                    preset: true,
+                    exists: false,
+                },
+                ProfileInfo {
+                    id: "client-a".into(),
+                    label: "client-a".into(),
+                    preset: false,
+                    exists: true,
+                },
+                ProfileInfo {
+                    id: "qa_1".into(),
+                    label: "qa_1".into(),
+                    preset: false,
+                    exists: false,
+                },
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
