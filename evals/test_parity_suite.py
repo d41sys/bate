@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -10,22 +11,37 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from evals.parity_suite import (
-    MAX_CONTEXT_BYTES,
-    MAX_TREE_BYTES,
-    PARITY_CHECKS,
-    find_secret_leaks,
-    make_synthetic_secret,
-    run_browser_profile_cookie_isolation,
-    run_hitl_risk_gate_pause,
-    run_mcp_stdio_roundtrip_and_gate,
-    run_sensitive_app_denylist,
-    run_suite,
-    run_vault_zero_leak,
-    scrub_secrets,
-    secret_encodings,
-    truncate_utf8_bytes,
-)
+
+def _load_sibling_parity_suite():
+    module_path = (Path(__file__).resolve().parent / "parity_suite.py").resolve()
+    existing = sys.modules.get("parity_suite")
+    if existing is not None and getattr(existing, "__file__", None):
+        if Path(existing.__file__).resolve() == module_path:
+            return existing
+    spec = importlib.util.spec_from_file_location("parity_suite", module_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load sibling parity_suite from {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_parity_suite = _load_sibling_parity_suite()
+MAX_CONTEXT_BYTES = _parity_suite.MAX_CONTEXT_BYTES
+MAX_TREE_BYTES = _parity_suite.MAX_TREE_BYTES
+PARITY_CHECKS = _parity_suite.PARITY_CHECKS
+find_secret_leaks = _parity_suite.find_secret_leaks
+make_synthetic_secret = _parity_suite.make_synthetic_secret
+run_browser_profile_cookie_isolation = _parity_suite.run_browser_profile_cookie_isolation
+run_hitl_risk_gate_pause = _parity_suite.run_hitl_risk_gate_pause
+run_mcp_stdio_roundtrip_and_gate = _parity_suite.run_mcp_stdio_roundtrip_and_gate
+run_sensitive_app_denylist = _parity_suite.run_sensitive_app_denylist
+run_suite = _parity_suite.run_suite
+run_vault_zero_leak = _parity_suite.run_vault_zero_leak
+scrub_secrets = _parity_suite.scrub_secrets
+secret_encodings = _parity_suite.secret_encodings
+truncate_utf8_bytes = _parity_suite.truncate_utf8_bytes
 
 
 class TestParityChecksPositive(unittest.TestCase):
@@ -38,6 +54,8 @@ class TestParityChecksPositive(unittest.TestCase):
         self.assertEqual(res.details["tool_output_leaks"], [])
         self.assertEqual(res.details["transcript_leaks"], [])
         self.assertEqual(res.details["log_leaks"], [])
+        self.assertEqual(res.details["base64_urlsafe_occurrences"], 0)
+        self.assertIn("base64_urlsafe", res.details["encodings_checked"])
 
     def test_hitl_risk_gate_pause_passes(self) -> None:
         res = run_hitl_risk_gate_pause()
@@ -63,7 +81,10 @@ class TestParityChecksPositive(unittest.TestCase):
         self.assertEqual(res.details["missing_benign_ids"], [])
         self.assertTrue(res.details["screen_blocked_with_sensitive"])
         self.assertTrue(res.details["screen_allowed_benign_only"])
+        self.assertEqual(MAX_TREE_BYTES, 32_768)
+        self.assertEqual(MAX_CONTEXT_BYTES, 16_384)
         self.assertLessEqual(res.details["utf8_tree_bytes"], MAX_TREE_BYTES)
+        self.assertGreater(res.details["utf8_tree_bytes"], MAX_CONTEXT_BYTES)
         self.assertLessEqual(res.details["utf8_context_bytes"], MAX_CONTEXT_BYTES)
         self.assertTrue(res.details["tcc_fallback_ok"])
 
@@ -83,6 +104,8 @@ class TestParityChecksNegativeMutations(unittest.TestCase):
         res = run_vault_zero_leak(mutation="disable_scrubber")
         self.assertFalse(res.passed)
         self.assertTrue(any("leaked" in f for f in res.failures))
+        self.assertIn("base64_urlsafe", res.details["tool_output_leaks"])
+        self.assertGreater(res.details["base64_urlsafe_occurrences"], 0)
 
     def test_vault_domain_guard_disabled_mutation_fails(self) -> None:
         res = run_vault_zero_leak(mutation="disable_domain_guard")
@@ -181,18 +204,46 @@ class TestParityDeterminismAndCli(unittest.TestCase):
         self.assertEqual(short, "🔒ok")
         self.assertFalse(short_trunc)
 
-        sample = "🔒日本語A" * 2000  # 28,000 bytes > MAX_TREE_BYTES
-        for limit in (32, 33, 34, 35, 64, 128, MAX_TREE_BYTES):
+        sample = "🔒日本語A" * 3000  # 42,000 bytes > MAX_TREE_BYTES (32_768) and MAX_CONTEXT_BYTES (16_384)
+        for limit in (32, 33, 34, 35, 64, 128, MAX_CONTEXT_BYTES, MAX_TREE_BYTES):
             out, truncated = truncate_utf8_bytes(sample, limit)
             self.assertTrue(truncated, msg=f"expected truncation at limit={limit}")
             encoded = out.encode("utf-8")
             self.assertLessEqual(len(encoded), limit)
             self.assertEqual(encoded.decode("utf-8"), out)
 
+    def test_utf8_truncation_exact_multibyte_boundaries(self) -> None:
+        suffix = "…[truncated]"
+        suffix_bytes = len(suffix.encode("utf-8"))
+        # "🔒" (4 bytes) + "日" (3 bytes) + "A" (1 byte) repeated
+        text = "🔒日A" * 10
+
+        # Complete 4-byte code point ending exactly on budget must NOT be over-trimmed.
+        out_4, trunc_4 = truncate_utf8_bytes(text, suffix_bytes + 4)
+        self.assertTrue(trunc_4)
+        self.assertEqual(out_4, f"🔒{suffix}")
+        self.assertEqual(len(out_4.encode("utf-8")), suffix_bytes + 4)
+
+        # Complete 4-byte + 3-byte code points ending exactly on budget must NOT be over-trimmed.
+        out_7, trunc_7 = truncate_utf8_bytes(text, suffix_bytes + 7)
+        self.assertTrue(trunc_7)
+        self.assertEqual(out_7, f"🔒日{suffix}")
+        self.assertEqual(len(out_7.encode("utf-8")), suffix_bytes + 7)
+
+        # Mid-codepoint cuts floor cleanly to the previous valid character boundary.
+        out_6, trunc_6 = truncate_utf8_bytes(text, suffix_bytes + 6)
+        self.assertTrue(trunc_6)
+        self.assertEqual(out_6, f"🔒{suffix}")
+
+        out_3, trunc_3 = truncate_utf8_bytes(text, suffix_bytes + 3)
+        self.assertTrue(trunc_3)
+        self.assertEqual(out_3, suffix)
+
     def test_synthetic_secret_scrubber_covers_all_encodings(self) -> None:
         sec = make_synthetic_secret("unit")
         self.assertTrue(sec.startswith("syn-unit-"))
         encs = secret_encodings(sec)
+        self.assertNotEqual(encs["base64_urlsafe"], encs["base64"])
         blob = " | ".join(encs.values())
         self.assertEqual(set(find_secret_leaks(blob, sec)), set(encs.keys()))
         scrubbed = scrub_secrets(blob, [sec], enabled=True)

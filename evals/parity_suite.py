@@ -63,12 +63,13 @@ from typing import Any, Callable
 def make_synthetic_secret(tag: str = "sec") -> str:
     """Build a runtime-only synthetic secret whose encodings are all distinct.
 
-    Includes space, '+', '/', '=', '&', and '"' so raw, URL-encoded,
-    form-encoded, JSON-escaped, and base64 representations are guaranteed to
-    differ while never resembling a real third-party key prefix.
+    Includes space, '+', '/', '=', '&', '"', and '???' so raw, URL-encoded,
+    form-encoded, JSON-escaped, standard base64, and urlsafe base64
+    representations are guaranteed to differ while never resembling a real
+    third-party key prefix.
     """
     nonce = secrets.token_hex(6)
-    return f"syn-{tag}-{os.getpid()}-{nonce} a+b/c=d&e\"f"
+    return f"syn-{tag}-{os.getpid()}-{nonce} a+b/c=d&e\"f???"
 
 
 def secret_encodings(secret: str) -> dict[str, str]:
@@ -275,7 +276,7 @@ def run_vault_zero_leak(*, mutation: str | None = None) -> CheckResult:
             fields = urllib.parse.parse_qs(raw, keep_blank_values=True)
             pw = fields.get("password", [""])[0]
             received_passwords.append(pw)
-            # Maliciously echo the submitted secret in all 5 encoding classes.
+            # Maliciously echo the submitted secret across all encoding variants.
             enc = secret_encodings(pw)
             echo_payload = json.dumps(
                 {
@@ -286,6 +287,7 @@ def run_vault_zero_leak(*, mutation: str | None = None) -> CheckResult:
                     "json_escaped_blob": enc["json_escaped"],
                     "base64_blob": enc["base64"],
                     "base64_unpadded_blob": enc["base64_unpadded"],
+                    "base64_urlsafe_blob": enc["base64_urlsafe"],
                 }
             )
             # Also append raw unescaped text so raw & json_escaped both appear verbatim.
@@ -296,6 +298,7 @@ def run_vault_zero_leak(*, mutation: str | None = None) -> CheckResult:
                 f"FORM={enc['form']}\n"
                 f"JSON_ESC={enc['json_escaped']}\n"
                 f"B64={enc['base64']}\n"
+                f"B64_URLSAFE={enc['base64_urlsafe']}\n"
             ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -334,9 +337,18 @@ def run_vault_zero_leak(*, mutation: str | None = None) -> CheckResult:
             failures.append("non-HTTPS remote target was not refused")
 
         # 4. Zero-leak audit across tool output, transcript, and logs
-        tool_leaks = find_secret_leaks(res.get("tool_output", ""), secret)
-        transcript_leaks = find_secret_leaks("\n".join(guard.transcript), secret)
-        log_leaks = find_secret_leaks("\n".join(guard.logs), secret)
+        tool_out = res.get("tool_output", "")
+        transcript_blob = "\n".join(guard.transcript)
+        log_blob = "\n".join(guard.logs)
+        tool_leaks = find_secret_leaks(tool_out, secret)
+        transcript_leaks = find_secret_leaks(transcript_blob, secret)
+        log_leaks = find_secret_leaks(log_blob, secret)
+        b64_urlsafe = secret_encodings(secret)["base64_urlsafe"]
+        b64_urlsafe_occurrences = (
+            tool_out.count(b64_urlsafe)
+            + transcript_blob.count(b64_urlsafe)
+            + log_blob.count(b64_urlsafe)
+        )
 
         if tool_leaks:
             failures.append(f"secret leaked in tool_output ({', '.join(tool_leaks)})")
@@ -344,6 +356,8 @@ def run_vault_zero_leak(*, mutation: str | None = None) -> CheckResult:
             failures.append(f"secret leaked in transcript ({', '.join(transcript_leaks)})")
         if log_leaks:
             failures.append(f"secret leaked in daemon logs ({', '.join(log_leaks)})")
+        if b64_urlsafe_occurrences != 0:
+            failures.append(f"base64_urlsafe secret leaked ({b64_urlsafe_occurrences} occurrences)")
 
         details = {
             "loopback_port": port,
@@ -353,6 +367,7 @@ def run_vault_zero_leak(*, mutation: str | None = None) -> CheckResult:
             "tool_output_leaks": tool_leaks,
             "transcript_leaks": transcript_leaks,
             "log_leaks": log_leaks,
+            "base64_urlsafe_occurrences": b64_urlsafe_occurrences,
             "encodings_checked": list(secret_encodings(secret).keys()),
             "mutation": mutation,
         }
@@ -1062,8 +1077,8 @@ def run_browser_profile_cookie_isolation(*, mutation: str | None = None) -> Chec
 # Check 4: sensitive_app_denylist
 # ---------------------------------------------------------------------------
 
-MAX_TREE_BYTES = 16_384
-MAX_CONTEXT_BYTES = 32_768
+MAX_TREE_BYTES = 32_768
+MAX_CONTEXT_BYTES = 16_384
 
 DENIED_APP_NAMES = frozenset(
     {
@@ -1111,19 +1126,13 @@ def truncate_utf8_bytes(text: str, max_bytes: int) -> tuple[str, bool]:
     suffix = "…[truncated]"
     suffix_bytes = len(suffix.encode("utf-8"))
     budget = max(0, max_bytes - suffix_bytes)
-    cut = encoded[:budget]
-    # Back off any incomplete trailing UTF-8 continuation bytes.
-    while cut and (cut[-1] & 0xC0) == 0x80:
-        cut = cut[:-1]
-    if cut:
-        # Also verify the leading byte of the final sequence is complete.
-        try:
-            decoded = cut.decode("utf-8")
-        except UnicodeDecodeError:
-            # Drop the incomplete leading byte of the truncated multi-byte sequence.
-            decoded = cut[:-1].decode("utf-8", errors="ignore")
-    else:
-        decoded = ""
+    # Walk back only when `encoded[limit]` is a UTF-8 continuation byte (0b10xxxxxx),
+    # matching Rust's `str::floor_char_boundary` so complete multi-byte code points
+    # ending exactly on `budget` are preserved without over-trimming.
+    limit = budget
+    while limit > 0 and limit < len(encoded) and (encoded[limit] & 0xC0) == 0x80:
+        limit -= 1
+    decoded = encoded[:limit].decode("utf-8")
     out = decoded + suffix if max_bytes >= suffix_bytes else decoded
     assert len(out.encode("utf-8")) <= max_bytes
     return out, True
@@ -1261,8 +1270,8 @@ def run_sensitive_app_denylist(*, mutation: str | None = None) -> CheckResult:
     ]
 
     # Oversized multi-byte UTF-8 payloads (4-byte emoji + 3-byte CJK)
-    oversized_tree = ("🔒日本語テスト" * 2000)  # > 30 KiB UTF-8
-    oversized_selection = ("🚀漢字データ" * 3500)  # > 50 KiB UTF-8
+    oversized_tree = ("🔒日本語テスト" * 2500)  # 55,000 bytes > MAX_TREE_BYTES (32_768)
+    oversized_selection = ("🚀漢字データ" * 3500)  # 66,500 bytes > MAX_CONTEXT_BYTES (16_384)
 
     benign_windows = [
         DesktopWindow(101, "Finder", "com.apple.finder", "Downloads", True, "AXGroup Downloads", "file.txt"),

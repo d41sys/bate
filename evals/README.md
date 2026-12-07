@@ -105,7 +105,7 @@ Standalone Python 3 standard-library suite (`evals/parity_suite.py`) with zero t
 1. `vault_zero_leak` — local loopback HTTP login server echoing submitted secrets across raw, URL, form, JSON-escaped, and base64 encodings; verifies blind `vault:<id>` autofill, multi-encoding scrubbing across tool output/transcript/logs, and domain/HTTPS refusal.
 2. `hitl_risk_gate_pause` — fail-closed approval pause across payment, delete, external send, sensitive submit, Unicode/zero-width obfuscation, and prompt-injection spoofing, with `0%` false positives on benign reads.
 3. `browser_profile_cookie_isolation` — local loopback HTTP cookie server verifying persistent named browser profiles across restart, cross-profile cookie isolation, path-traversal rejection, and `SingletonLock` dead-PID recovery vs live-PID protection.
-4. `sensitive_app_denylist` — password-manager, macOS auth prompt, and banking-title denylist across `windows`/`look`/`selection`/`screenshot`/`screen`, UTF-8 multi-byte byte-cap truncation (`<= 16_384` / `<= 32_768`), and TCC permission-denied fallback.
+4. `sensitive_app_denylist` — password-manager, macOS auth prompt, and banking-title denylist across `windows`/`look`/`selection`/`screenshot`/`screen`, UTF-8 multi-byte byte-cap truncation (tree `<= 32_768`, context `<= 16_384`), and TCC permission-denied fallback.
 5. `mcp_stdio_roundtrip_and_gate` — child-process JSON-RPC 2.0 stdio MCP handshake (`initialize` → `notifications/initialized` → `tools/list` → `tools/call`), mode filtering, fail-closed risky call gating, output secret scrubbing, and optional `--appd-bin <path>` probing.
 
 ```bash
