@@ -159,6 +159,11 @@ pub fn covered(app: &App) -> bool {
 
 /// ⌘K: the palette opens, with nothing typed.
 pub fn open(app: &mut App) {
+    open_with_query(app, "");
+}
+
+/// Opens the palette pre-filtered to `query` without triggering a conversation search.
+pub fn open_with_query(app: &mut App, query: &str) {
     if covered(app) {
         return;
     }
@@ -167,7 +172,7 @@ pub fn open(app: &mut App) {
     app.palette.reload();
     let p = &mut app.palette;
     p.open = true;
-    p.query.clear();
+    p.query = query.to_owned();
     p.at = 0;
     p.hits.clear();
     p.searching = false;

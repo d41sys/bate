@@ -518,6 +518,66 @@ fn quick_ask_refinement_chips_appear_only_after_an_answer_and_send_follow_ups_in
 }
 
 #[test]
+fn quick_ask_queued_followup_shows_queued_notice_without_working_indicator() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Which plums keep their shape?");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+
+    say(&mut s.w, "b1", json!({"type": "turn_start", "nonce": "x"}));
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "text", "delta": "The late blue plums hold their shape."}),
+    );
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "turn_end", "reason": "done"}),
+    );
+    settle(&mut p.runtime(), |a| !a.state.running);
+    p.runtime().finish_rows();
+    assert!(has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
+
+    // Bot becomes busy with another queued prompt before the follow-up is clicked.
+    s.w.service.change(|d| {
+        d.queue.insert(
+            "b1".into(),
+            vec![json!({"nonce": "other", "text": "earlier work"})],
+        );
+    });
+    panel_press(&p, "quick-refine-shorter");
+    let sent = s.w.service.wait_request(|r| {
+        r["type"] == "prompt" && r["text"] == "Make that shorter and more concise."
+    });
+    let nonce = sent["nonce"].as_str().unwrap().to_owned();
+    settle(&mut p.runtime(), |a| {
+        a.state.queue.iter().any(|q| q.nonce == nonce)
+    });
+    p.runtime().finish_rows();
+
+    assert!(panel_shows(
+        &p,
+        "The bot is busy with other work. Your question waits its turn."
+    ));
+    assert!(
+        !panel_shows(&p, "Working…"),
+        "queued follow-up must not overlap the working indicator"
+    );
+    assert!(
+        !has_key(&mut p.runtime(), "working-dot-0"),
+        "queued follow-up must not render breathing dots alongside the queued notice"
+    );
+    assert!(!has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
+}
+
+#[test]
 fn how_a_turn_ended_is_said_in_the_panel() {
     for (end, words, absent) in [
         (

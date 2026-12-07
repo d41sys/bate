@@ -205,6 +205,24 @@ fn profile_pill(key: String, label: &str, k: &Tokens) -> V {
         )
 }
 
+/// A clickable Zinc pill button in the header showing the active bot's non-default browser profile.
+fn profile_pill_button(key: String, label: &str, k: &Tokens) -> V {
+    controls::button(k, key, &format!("Browser profile: {label}"), false)
+        .pad_xy(SPACE_2, 0.0)
+        .radius(RADIUS_PILL)
+        .fill(k.bg_soft_2)
+        .hover_fill(k.bg_soft_3)
+        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
+        .child(
+            text(label)
+                .max_lines(1)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .weight(500)
+                .color(k.fg_muted),
+        )
+}
+
 fn name_text(name: &str, k: &Tokens) -> V {
     text(name)
         .max_lines(1)
@@ -845,8 +863,11 @@ pub(crate) fn header(app: &App, bot: &Bot, k: &Tokens, page: Option<&str>) -> V 
                     left: SPACE_2,
                 })
                 .child(
-                    profile_pill("header-browser-profile".to_owned(), &profile, k)
-                        .tip(format!("Browser profile: {profile}")),
+                    profile_pill_button("header-browser-profile".to_owned(), &profile, k)
+                        .tip(format!("Browser profile: {profile} — click to switch"))
+                        .on_press(|app: &mut App| {
+                            crate::palette::open_with_query(app, "Switch browser profile");
+                        }),
                 ),
         );
     }

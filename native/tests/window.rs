@@ -2100,6 +2100,62 @@ fn live_action_status_strip_shows_active_tool_step_and_controls_only_while_runni
 }
 
 #[test]
+fn live_action_status_strip_stays_hidden_when_bot_is_busy_elsewhere_or_turn_ended() {
+    let mut w = opened("b1");
+
+    // Run a turn with a tool call and end it abnormally (appending `Item::Ended`).
+    w.service.say(
+        "b1",
+        json!({"type": "prompt", "nonce": "n-done", "text": "Inspect"}),
+    );
+    w.service
+        .say("b1", json!({"type": "turn_start", "nonce": "n-done"}));
+    w.service.say(
+        "b1",
+        json!({"type": "tool_start", "call": "c-done", "tool": "read", "args": {"path": "README.md"}}),
+    );
+    w.service.say(
+        "b1",
+        json!({"type": "tool_end", "call": "c-done", "output": "ok", "isError": false}),
+    );
+    settle(&mut w.rt, |a| {
+        a.state.running
+            && a.state
+                .items
+                .iter()
+                .any(|i| matches!(i, native::chat::Item::Tool(c) if c.call == "c-done"))
+    });
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, native::live_strip::STRIP));
+
+    // End the turn with `aborted` (which pushes `Item::Ended`), while marking the bot busy
+    // elsewhere (e.g. another conversation or routine).
+    w.service
+        .say("b1", json!({"type": "turn_end", "reason": "aborted"}));
+    w.service.change(|d| d.bots[0]["busy"] = json!(true));
+    w.service.send(json!({"type": "bots_changed"}));
+    settle(&mut w.rt, |a| {
+        !a.state.running
+            && a.bot().is_some_and(|b| b.busy)
+            && a.state
+                .items
+                .iter()
+                .any(|i| matches!(i, native::chat::Item::Ended { .. }))
+    });
+    w.rt.finish_rows();
+
+    assert!(w.rt.state().working(), "bot is busy elsewhere");
+    assert!(
+        !w.rt.state().state.running,
+        "open conversation is not running"
+    );
+    assert!(
+        !has_key(&mut w.rt, native::live_strip::STRIP),
+        "live status strip stays hidden when only bot.busy is true or the turn ended"
+    );
+}
+
+#[test]
 fn sidebar_and_header_show_profile_pill_only_for_non_default_browser_profiles() {
     let mut data = Data::sample();
     data.bots[0]["browserProfile"] = json!("work");

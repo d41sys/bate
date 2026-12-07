@@ -1123,8 +1123,9 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     // A turn that ended as it should leaves no line of its own: it is over when it has answered and
     // does not run.
     let over = !app.state.running && !panel.pending_followup && !reply.text.is_empty();
-    let working = panel.pending_followup
-        || (reply.ended.is_none() && !queued && app.state.questions.is_empty() && !over);
+    let working = !queued
+        && (panel.pending_followup
+            || (reply.ended.is_none() && app.state.questions.is_empty() && !over));
     let show_refinements = over && !queued && app.state.questions.is_empty();
     let mut answer = col()
         .key("quick-answer")

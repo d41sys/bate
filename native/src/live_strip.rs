@@ -30,6 +30,9 @@ pub fn extract(running: bool, items: &[Item]) -> Option<LiveStatus> {
         .iter()
         .rposition(|item| matches!(item, Item::User(_)))
         .map_or(items, |at| &items[at + 1..]);
+    if turn.iter().any(|item| matches!(item, Item::Ended { .. })) {
+        return None;
+    }
     let tools: Vec<&Call> = turn
         .iter()
         .filter_map(|item| match item {
@@ -207,7 +210,7 @@ mod ui {
     /// Renders the pinned live-action status strip directly above the composer when the bot is
     /// actively executing tool steps in the open conversation.
     pub fn view(app: &App, bot: &Bot, k: &Tokens) -> Option<V> {
-        let status = extract(app.working(), &app.state.items)?;
+        let status = extract(app.state.running, &app.state.items)?;
         let mut dot = el()
             .key(DOT)
             .size(8.0, 8.0)
@@ -326,6 +329,41 @@ mod tests {
             ),
         ];
         assert_eq!(extract(true, &plan_only), None);
+    }
+
+    #[test]
+    fn ended_turn_omits_live_status_strip_even_if_running_is_true() {
+        let ended_turn = [
+            user(1),
+            call(2, "browser", r#"{"url":"https://example.com/a"}"#, true),
+            Item::Ended {
+                id: 3,
+                reason: "aborted".to_owned(),
+                error: None,
+            },
+        ];
+        assert_eq!(extract(true, &ended_turn), None);
+
+        // An earlier ended turn does not suppress a newer active turn.
+        let resumed = [
+            user(1),
+            call(2, "read", r#"{"path":"old.txt"}"#, true),
+            Item::Ended {
+                id: 3,
+                reason: "aborted".to_owned(),
+                error: None,
+            },
+            user(4),
+            call(5, "run", r#"{"command":"cargo test"}"#, false),
+        ];
+        assert_eq!(
+            extract(true, &resumed),
+            Some(LiveStatus {
+                summary: "Running command · cargo test".to_owned(),
+                step: 1,
+                active: true,
+            })
+        );
     }
 
     #[test]
