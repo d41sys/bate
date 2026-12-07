@@ -37,8 +37,8 @@ use crate::keychain;
 use crate::mcp_bridge::{BridgeCall, BridgeHandle};
 use crate::proxy::{self, Upstream};
 use crate::store::{
-    CheckWith, Conversation, Kept, Ledger, MailCheck, NewMail, Owner, Queued, Store,
-    prompt_text_hash,
+    CheckWith, Conversation, Kept, Ledger, MailCheck, NewMail, Owner, ProviderProfile, Queued,
+    Store, prompt_text_hash,
 };
 use crate::sys::{self, log, now_ms};
 use crate::tokens;
@@ -3790,6 +3790,109 @@ impl Core {
                 self.server_models = None;
                 Ok(Some(json!({})))
             }
+            "list_providers" => {
+                let providers = self.store.provider_profiles().map_err(internal)?;
+                Ok(Some(json!({"providers": providers})))
+            }
+            "set_provider_profile" => {
+                let id = str_field(f, "providerId")?;
+                if !valid_provider_id(id) {
+                    return Err(bad(
+                        "`providerId` must be 1 to 40 lowercase letters, digits, `-` or `_`",
+                    ));
+                }
+                let name = str_field(f, "name")?.trim();
+                if name.is_empty() || name.chars().count() > 80 || name.contains(char::is_control) {
+                    return Err(bad("`name` must be 1 to 80 characters on one line"));
+                }
+                let url = str_field(f, "url")?.trim();
+                if host_of(url).is_none() {
+                    return Err(bad(
+                        "`url` must be an http:// or https:// URL with a host and no user, password, query or fragment",
+                    ));
+                }
+                let default_model = match f.get("defaultModel") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) => {
+                        let trimmed = s.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else if trimmed.chars().count() > 200
+                            || trimmed.contains(char::is_control)
+                        {
+                            return Err(bad(
+                                "`defaultModel` must be at most 200 characters on one line",
+                            ));
+                        } else {
+                            Some(trimmed.to_owned())
+                        }
+                    }
+                    Some(_) => return Err(bad("`defaultModel` must be a string or null")),
+                };
+                let api_key = match f.get("apiKey") {
+                    None => None,
+                    Some(Value::Null) => Some(String::new()),
+                    Some(Value::String(s)) if s.contains(char::is_control) => {
+                        return Err(bad("`apiKey` must be one line"));
+                    }
+                    Some(Value::String(s)) => Some(s.trim().to_owned()),
+                    Some(_) => return Err(bad("`apiKey` must be a string or null")),
+                };
+                self.store
+                    .set_provider_profile(
+                        id,
+                        name,
+                        url,
+                        default_model.as_deref(),
+                        api_key.as_deref(),
+                        now_ms(),
+                    )
+                    .map_err(internal)?;
+                let provider = self
+                    .store
+                    .provider_profile(id)
+                    .map_err(internal)?
+                    .ok_or_else(|| ("internal", "saved provider profile missing".into()))?;
+                Ok(Some(json!({"provider": provider})))
+            }
+            "delete_provider_profile" => {
+                let id = str_field(f, "providerId")?;
+                if !self.store.delete_provider_profile(id).map_err(internal)? {
+                    return Err(("no_such_provider", format!("no provider profile `{id}`")));
+                }
+                self.broadcast(&json!({"type": "bots_changed"}));
+                Ok(Some(json!({})))
+            }
+            "set_bot_provider" => {
+                let bot = self.bot_of(f)?;
+                let provider_id = match f.get("providerId") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) => {
+                        let trimmed = s.trim();
+                        (!trimmed.is_empty()).then_some(trimmed)
+                    }
+                    Some(_) => return Err(bad("`providerId` must be a string or null")),
+                };
+                match provider_id {
+                    None => self.store.clear_bot_provider(&bot).map_err(internal)?,
+                    Some(pid) => {
+                        if self
+                            .store
+                            .provider_profile(pid)
+                            .map_err(internal)?
+                            .is_none()
+                        {
+                            return Err((
+                                "no_such_provider",
+                                format!("no provider profile `{pid}`"),
+                            ));
+                        }
+                        self.store.set_bot_provider(&bot, pid).map_err(internal)?;
+                    }
+                }
+                self.broadcast(&json!({"type": "bots_changed"}));
+                Ok(Some(json!({})))
+            }
             "get_update" => Ok(Some(self.update_info())),
             "check_update" => {
                 if self.update_key.is_none() {
@@ -4440,6 +4543,36 @@ impl Core {
         })
     }
 
+    /// The named provider profile bound to `bot` (with its Keychain API key when `has_key` is
+    /// set), or `None` when the bot uses the global provider.
+    fn bot_provider_profile(
+        &self,
+        bot: &str,
+    ) -> rusqlite::Result<Option<(ProviderProfile, Option<String>)>> {
+        let Some(provider_id) = self.store.bot_provider(bot)? else {
+            return Ok(None);
+        };
+        let Some(profile) = self.store.provider_profile(&provider_id)? else {
+            return Ok(None);
+        };
+        let key = if profile.has_key {
+            self.store.provider_profile_key(&profile.id)?
+        } else {
+            None
+        };
+        Ok(Some((profile, key)))
+    }
+
+    /// The model server URL for `bot` (its bound provider profile, else the global provider).
+    fn provider_url_for(&self, bot: &str) -> rusqlite::Result<Option<String>> {
+        if let Some(provider_id) = self.store.bot_provider(bot)?
+            && let Some(profile) = self.store.provider_profile(&provider_id)?
+        {
+            return Ok(Some(profile.url));
+        }
+        Ok(self.provider()?.0)
+    }
+
     /// The folder a skill is installed from: the one at `path`, or the skill `name` of another
     /// bot (`fromBot`), so a skill the person has on one bot goes to others without a path.
     fn skill_source(&self, f: &Value) -> Result<std::path::PathBuf, Refusal> {
@@ -4556,6 +4689,9 @@ impl Core {
         }
         if let Ok(Some(fast)) = self.store.fast_model(bot) {
             row["fastModel"] = json!(fast);
+        }
+        if let Ok(Some(provider_id)) = self.store.bot_provider(bot) {
+            row["providerId"] = json!(provider_id);
         }
         if let Ok(Some(project)) = self.project_of(bot) {
             row["project"] = json!({"id": project.id, "name": project.name});
@@ -5099,7 +5235,7 @@ impl Core {
         };
         hosts.extend(self.project_of(bot)?.into_iter().flat_map(|p| p.hosts));
         let plan = matches!(self.store.chatgpt()?, Some(saved) if saved.signed_in());
-        let servers = [plan.then(chatgpt::api), self.provider()?.0];
+        let servers = [plan.then(chatgpt::api), self.provider_url_for(bot)?];
         for url in servers.into_iter().flatten() {
             if let Ok(uri) = url.parse::<ureq::http::Uri>()
                 && let Some(host) = uri.host()
@@ -8950,6 +9086,68 @@ impl Core {
                     return;
                 }
             };
+            // A bot bound to a named provider profile uses that profile before falling back to
+            // a global ChatGPT sign-in or global custom provider.
+            match self.bot_provider_profile(bot) {
+                Ok(Some((profile, key))) => {
+                    let bot_model = self.model_of(bot);
+                    let missing_model = checking.model.is_none()
+                        && bot_model.is_none()
+                        && profile.default_model.is_none();
+                    let (url, key, model, error) = if missing_model {
+                        (
+                            None,
+                            None,
+                            checking.model,
+                            Some(
+                                "No model is chosen for this bot. Pick one in the Model field above \
+                                 the chat, then click Use."
+                                    .into(),
+                            ),
+                        )
+                    } else {
+                        let model = checking.model.or_else(|| {
+                            if bot_model.is_none() {
+                                profile.default_model
+                            } else {
+                                None
+                            }
+                        });
+                        (Some(profile.url), key, model, None)
+                    };
+                    let op = Op::Token {
+                        request: request.clone(),
+                        url,
+                        key,
+                        api: None,
+                        model,
+                        context: None,
+                        checker: checking.checker,
+                        error,
+                    };
+                    if let Err((_, e)) = self.send_op(bot, op, Waiter::Quiet) {
+                        log!("bot {bot}: token response not sent: {e}");
+                    }
+                    return;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let op = Op::Token {
+                        request: request.clone(),
+                        url: None,
+                        key: None,
+                        api: None,
+                        model: None,
+                        context: None,
+                        checker: None,
+                        error: Some(internal(e).1),
+                    };
+                    if let Err((_, e)) = self.send_op(bot, op, Waiter::Quiet) {
+                        log!("bot {bot}: token response not sent: {e}");
+                    }
+                    return;
+                }
+            }
             // A ChatGPT sign-in comes before a model server.
             // A sign-in that cannot be read is no sign-in to pass over: the bot is told why.
             let unread = match self.store.chatgpt() {
@@ -11764,6 +11962,13 @@ fn encode(frame: &Value) -> Arc<[u8]> {
     let mut bytes = serde_json::to_vec(frame).expect("serializable");
     bytes.push(b'\n');
     bytes.into()
+}
+
+fn valid_provider_id(id: &str) -> bool {
+    (1..=40).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
 /// The scheme, host and port of an `http://` or `https://` URL without a user, password,

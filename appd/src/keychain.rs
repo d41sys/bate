@@ -73,6 +73,11 @@ pub fn routine_hook_token_account(bot: &str, id: &str) -> String {
     format!("routine:{bot}:{id}:hook_token")
 }
 
+/// Keychain account name for a named provider profile's API key.
+pub fn provider_profile_account(id: &str) -> String {
+    format!("provider:{id}")
+}
+
 /// Protects nothing: a keychain file of Bate's own is guarded as `app.db` is, by the mode of the
 /// home (0700), not by the login password.
 const FILE_PASSWORD: &str = "bate-test";

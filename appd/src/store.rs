@@ -280,6 +280,18 @@ impl LedgerEntry {
     }
 }
 
+/// A named custom model provider profile. Its API key, when set, lives only in the Keychain
+/// under `provider:<id>`, never in `app.db`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProfile {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub default_model: Option<String>,
+    pub has_key: bool,
+}
+
 /// A prompt's place in the ledger. A nonce is sent to the engine at most once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ledger {
@@ -355,6 +367,8 @@ CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DE
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT);
+CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, default_model TEXT, has_key INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS bot_providers(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, provider_id TEXT NOT NULL REFERENCES provider_profiles(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shortcut TEXT NOT NULL, selection INTEGER NOT NULL, screenshot INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY(bot, kind));
@@ -419,6 +433,7 @@ const BOT_TABLES: &[&str] = &[
     "token_limits",
     "secrets",
     "later",
+    "bot_providers",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -1652,6 +1667,145 @@ impl Store {
                 "INSERT INTO providers (id, url, key) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET url = ?1, key = ?2",
                 params![url, kept],
             )
+            .map(drop)
+    }
+
+    /// All configured named provider profiles, ordered by creation time then id.
+    /// Never touches the Keychain or returns raw API keys.
+    pub fn provider_profiles(&self) -> Result<Vec<ProviderProfile>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, name, url, default_model, has_key FROM provider_profiles ORDER BY created_at, id",
+        )?;
+        stmt.query_map([], |r| {
+            Ok(ProviderProfile {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                url: r.get(2)?,
+                default_model: r.get(3)?,
+                has_key: r.get(4)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// One named provider profile by id, without touching the Keychain.
+    pub fn provider_profile(&self, id: &str) -> Result<Option<ProviderProfile>> {
+        self.0
+            .query_row(
+                "SELECT id, name, url, default_model, has_key FROM provider_profiles WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok(ProviderProfile {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        url: r.get(2)?,
+                        default_model: r.get(3)?,
+                        has_key: r.get(4)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// The API key of a named provider profile from the Keychain (`provider:<id>`).
+    pub fn provider_profile_key(&self, id: &str) -> Result<Option<String>> {
+        kc(keychain::get(&keychain::provider_profile_account(id)))
+            .map(|k| k.filter(|s| !s.is_empty()))
+    }
+
+    /// Creates or updates a named provider profile.
+    /// When `api_key` is `Some("")`, removes the Keychain item and sets `has_key = false`.
+    /// When `api_key` is `Some(k)`, stores `k` solely in the Keychain (`provider:<id>`) and sets
+    /// `has_key = true`. When `api_key` is `None`, leaves the Keychain and existing `has_key`
+    /// untouched (defaulting to `false` on insert).
+    pub fn set_provider_profile(
+        &self,
+        id: &str,
+        name: &str,
+        url: &str,
+        default_model: Option<&str>,
+        api_key: Option<&str>,
+        now: u64,
+    ) -> Result<()> {
+        match api_key {
+            Some(key) => {
+                let account = keychain::provider_profile_account(id);
+                let has_key = if key.is_empty() {
+                    kc(keychain::delete(&account))?;
+                    false
+                } else {
+                    kc(keychain::put(&account, key))?;
+                    true
+                };
+                self.0
+                    .execute(
+                        "INSERT INTO provider_profiles(id, name, url, default_model, has_key, created_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                         ON CONFLICT(id) DO UPDATE SET name = ?2, url = ?3, default_model = ?4, has_key = ?5",
+                        params![id, name, url, default_model, has_key, now],
+                    )
+                    .map(drop)
+            }
+            None => self
+                .0
+                .execute(
+                    "INSERT INTO provider_profiles(id, name, url, default_model, has_key, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, 0, ?5) \
+                     ON CONFLICT(id) DO UPDATE SET name = ?2, url = ?3, default_model = ?4",
+                    params![id, name, url, default_model, now],
+                )
+                .map(drop),
+        }
+    }
+
+    /// Removes a named provider profile and its Keychain item (`provider:<id>`).
+    /// Returns `false` when no such profile exists.
+    pub fn delete_provider_profile(&self, id: &str) -> Result<bool> {
+        let has_key: Option<bool> = self
+            .0
+            .query_row(
+                "SELECT has_key FROM provider_profiles WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(has_key) = has_key else {
+            return Ok(false);
+        };
+        if has_key {
+            kc(keychain::delete(&keychain::provider_profile_account(id)))?;
+        }
+        self.0
+            .execute("DELETE FROM provider_profiles WHERE id = ?1", [id])?;
+        Ok(true)
+    }
+
+    /// The named provider profile id assigned to `bot`, if any.
+    pub fn bot_provider(&self, bot: &str) -> Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT provider_id FROM bot_providers WHERE bot = ?1",
+                [bot],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    /// Assigns `bot` to a named provider profile.
+    pub fn set_bot_provider(&self, bot: &str, provider_id: &str) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO bot_providers(bot, provider_id) VALUES (?1, ?2) \
+                 ON CONFLICT(bot) DO UPDATE SET provider_id = ?2",
+                [bot, provider_id],
+            )
+            .map(drop)
+    }
+
+    /// Clears any named provider profile binding for `bot` so it falls back to the global provider.
+    pub fn clear_bot_provider(&self, bot: &str) -> Result<()> {
+        self.0
+            .execute("DELETE FROM bot_providers WHERE bot = ?1", [bot])
             .map(drop)
     }
 
@@ -4200,9 +4354,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("appd-store-delete-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir.join("app.db")).unwrap();
+        store
+            .set_provider_profile("p1", "Primary", "https://api.example.com/v1", None, None, 1)
+            .unwrap();
         let mut conversation = std::collections::HashMap::new();
         for id in ["a", "b"] {
             store.create_bot(id, id, 1).unwrap();
+            store.set_bot_provider(id, "p1").unwrap();
             let c = store.current_conversation(id).unwrap();
             store
                 .append(&c, 1, &serde_json::json!({"type": "prompt"}))
@@ -5133,6 +5291,110 @@ mod tests {
                 .has_conversation_grant(&conv, Kind::Run, "git status -s")
                 .unwrap()
         );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn provider_profiles_and_bot_providers_crud_and_cascade() {
+        let dir = std::env::temp_dir().join(format!(
+            "appd-store-provider-profiles-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Ben", 2).unwrap();
+
+        assert!(store.provider_profiles().unwrap().is_empty());
+        assert_eq!(store.provider_profile("local").unwrap(), None);
+        assert_eq!(store.bot_provider("a").unwrap(), None);
+        assert!(!store.delete_provider_profile("missing").unwrap());
+
+        store
+            .set_provider_profile(
+                "local",
+                "Local Server",
+                "http://127.0.0.1:8080/v1",
+                Some("local-m1"),
+                None,
+                10,
+            )
+            .unwrap();
+        store
+            .set_provider_profile(
+                "cloud",
+                "Cloud Gateway",
+                "https://gateway.example.com/v1",
+                None,
+                None,
+                20,
+            )
+            .unwrap();
+
+        let listed = store.provider_profiles().unwrap();
+        assert_eq!(
+            listed,
+            vec![
+                ProviderProfile {
+                    id: "local".into(),
+                    name: "Local Server".into(),
+                    url: "http://127.0.0.1:8080/v1".into(),
+                    default_model: Some("local-m1".into()),
+                    has_key: false,
+                },
+                ProviderProfile {
+                    id: "cloud".into(),
+                    name: "Cloud Gateway".into(),
+                    url: "https://gateway.example.com/v1".into(),
+                    default_model: None,
+                    has_key: false,
+                },
+            ]
+        );
+
+        // Updating preserves created_at ordering and existing has_key when api_key is omitted.
+        store
+            .set_provider_profile(
+                "local",
+                "Local Updated",
+                "http://127.0.0.1:9090/v1",
+                Some("local-m2"),
+                None,
+                999,
+            )
+            .unwrap();
+        let updated = store.provider_profile("local").unwrap().unwrap();
+        assert_eq!(updated.name, "Local Updated");
+        assert_eq!(updated.url, "http://127.0.0.1:9090/v1");
+        assert_eq!(updated.default_model.as_deref(), Some("local-m2"));
+        assert_eq!(store.provider_profiles().unwrap()[0].id, "local");
+
+        // Foreign keys reject unknown bot or unknown provider profile.
+        assert!(store.set_bot_provider("ghost", "local").is_err());
+        assert!(store.set_bot_provider("a", "ghost").is_err());
+
+        // Bindings work, overwrite cleanly, and clear cleanly.
+        store.set_bot_provider("a", "local").unwrap();
+        store.set_bot_provider("b", "local").unwrap();
+        assert_eq!(store.bot_provider("a").unwrap().as_deref(), Some("local"));
+        store.set_bot_provider("a", "cloud").unwrap();
+        assert_eq!(store.bot_provider("a").unwrap().as_deref(), Some("cloud"));
+        store.clear_bot_provider("a").unwrap();
+        assert_eq!(store.bot_provider("a").unwrap(), None);
+
+        // Deleting a bot cascades its bot_providers row without deleting the profile.
+        store.set_bot_provider("a", "cloud").unwrap();
+        store.delete_bot("a").unwrap();
+        assert_eq!(count(&store, "bot_providers", "bot", "a"), 0);
+        assert!(store.provider_profile("cloud").unwrap().is_some());
+
+        // Deleting a provider profile cascades bot_providers rows referencing it.
+        assert!(store.delete_provider_profile("local").unwrap());
+        assert_eq!(store.provider_profile("local").unwrap(), None);
+        assert_eq!(store.bot_provider("b").unwrap(), None);
+        assert_eq!(count(&store, "bot_providers", "bot", "b"), 0);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
