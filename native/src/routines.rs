@@ -21,9 +21,12 @@ use crate::resource::Resource;
 use crate::state::Bot;
 use crate::times::{self, Calendar, Schedule};
 use crate::tokens::*;
+use proto::routines::{
+    Frequency as ProtoFrequency, SchedulePreview, Weekday, parse_natural_schedule,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use weft::{Align, Color, Cx, El, Justify, MenuItem, Role, TextAlign, col, el, rich, row};
+use weft::{Align, Color, Cx, El, Justify, MenuItem, Role, Shadow, TextAlign, col, el, rich, row};
 use weft::{span, wrap_row};
 
 type V = El<App>;
@@ -63,6 +66,16 @@ pub struct Dialog {
     webhook: bool,
     chat: bool,
     frequency: String,
+    days_of_week: Vec<Weekday>,
+    month_day: Option<u32>,
+    month: Option<u32>,
+    timezone: Option<String>,
+    /// True when the person used "Describe schedule" in this dialog session.
+    described: bool,
+    /// Last non-empty plain-English schedule text being previewed.
+    preview_input: String,
+    /// Immediate local parse error for "Describe schedule".
+    preview_error: Option<String>,
     after_bot: String,
     after_outcome: String,
     connector: String,
@@ -106,6 +119,22 @@ fn dialog_key(bot: &str) -> String {
     key(bot, "dialog")
 }
 
+/// The live `preview_schedule` response for the open routine dialog.
+fn preview_key(bot: &str) -> String {
+    key(bot, "preview")
+}
+
+fn proto_frequency_str(f: ProtoFrequency) -> &'static str {
+    match f {
+        ProtoFrequency::Minutes => "minutes",
+        ProtoFrequency::Hourly => "hourly",
+        ProtoFrequency::Daily => "daily",
+        ProtoFrequency::Weekly => "weekly",
+        ProtoFrequency::Monthly => "monthly",
+        ProtoFrequency::Yearly => "yearly",
+    }
+}
+
 fn runs_open(bot: &str, id: &str) -> String {
     key(bot, &format!("runs-open:{id}"))
 }
@@ -139,12 +168,24 @@ pub fn enter(app: &mut App) -> Vec<String> {
     Vec::new()
 }
 
-/// What the screen does when the service has said something: a dialog whose save went closes.
+/// What the screen does when the service has said something: a dialog whose save went closes,
+/// and a `preview_schedule` reply refreshes the parsed schedule fields.
 /// Called as the window takes in what the service said.
 pub fn sync(app: &mut App) {
     let Some(bot) = open_bot(app) else {
         return;
     };
+    if let Some(preview) = app.state.pages.value::<SchedulePreview>(&preview_key(&bot))
+        && let Some(d) = &mut app.routines.ask
+        && d.scheduled
+        && !d.preview_input.is_empty()
+    {
+        d.frequency = proto_frequency_str(preview.schedule.frequency).to_owned();
+        d.days_of_week = preview.schedule.days_of_week.clone();
+        d.month_day = preview.schedule.month_day;
+        d.month = preview.schedule.month;
+        d.timezone = Some(preview.timezone.clone());
+    }
     let Some(d) = &mut app.routines.ask else {
         return;
     };
@@ -154,6 +195,7 @@ pub fn sync(app: &mut App) {
     let saves = &app.state.pages.saves;
     let key = dialog_key(&bot);
     if saves.saved(&key) {
+        app.state.unwatch(&preview_key(&bot));
         app.routines.ask = None;
     } else if saves.failure(&key).is_some() {
         d.saving = false;
@@ -452,6 +494,7 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
     let set = |app: &mut App, name: &str, value: &str| app.forms.set(&field_key(name), value);
     set(app, "name", &r.name);
     set(app, "prompt", &r.prompt);
+    set(app, "describe", "");
     set(
         app,
         "interval",
@@ -483,6 +526,10 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         .and_then(|v| v["schedule"]["frequency"].as_str())
         .unwrap_or("daily")
         .to_owned();
+    let existing_proto_schedule: Option<proto::routines::Schedule> = edit
+        .as_ref()
+        .and_then(|v| v.get("schedule"))
+        .and_then(|s| serde_json::from_value(s.clone()).ok());
     app.routines.ask = Some(Dialog {
         scheduled: blank || r.schedule.is_some(),
         after: r.after.is_some(),
@@ -490,6 +537,17 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         webhook: r.webhook,
         chat: r.chat,
         frequency,
+        days_of_week: existing_proto_schedule
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.days_of_week.clone()),
+        month_day: existing_proto_schedule.as_ref().and_then(|s| s.month_day),
+        month: existing_proto_schedule.as_ref().and_then(|s| s.month),
+        timezone: existing_proto_schedule
+            .as_ref()
+            .and_then(|s| s.timezone.clone()),
+        described: false,
+        preview_input: String::new(),
+        preview_error: None,
         after_bot: r.after.as_ref().map_or(String::new(), |a| a.bot.clone()),
         after_outcome: r
             .after
@@ -507,6 +565,7 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         error: String::new(),
         saving: false,
     });
+    app.state.unwatch(&preview_key(&bot));
     app.state.pages.saves.clear(&dialog_key(&bot));
     app.watch(Resource::new(
         key(&bot, "connectors"),
@@ -529,7 +588,66 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
 }
 
 fn close_dialog(app: &mut App) {
+    if let Some(bot) = open_bot(app) {
+        app.state.unwatch(&preview_key(&bot));
+    }
     app.routines.ask = None;
+}
+
+/// Parses plain-English schedule input, applies parsed fields into the dialog form, and asks
+/// `appd` (`preview_schedule`) for DST-aware next run times and IANA timezone validation.
+fn on_describe_change(app: &mut App, text: &str) {
+    app.forms.set(&field_key("describe"), text);
+    let Some(bot) = open_bot(app) else {
+        return;
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        edit(app, |d| {
+            d.described = false;
+            d.preview_input.clear();
+            d.preview_error = None;
+        });
+        app.state.unwatch(&preview_key(&bot));
+        return;
+    }
+    match parse_natural_schedule(trimmed, "") {
+        Ok(parsed) => {
+            app.forms.set(
+                &field_key("interval"),
+                &parsed.schedule.interval.to_string(),
+            );
+            app.forms.set(&field_key("time"), &parsed.schedule.time);
+            let freq = proto_frequency_str(parsed.schedule.frequency).to_owned();
+            let days = parsed.schedule.days_of_week;
+            let month_day = parsed.schedule.month_day;
+            let month = parsed.schedule.month;
+            let timezone = parsed.schedule.timezone;
+            edit(app, |d| {
+                d.frequency = freq;
+                d.days_of_week = days;
+                d.month_day = month_day;
+                d.month = month;
+                d.timezone = timezone;
+                d.described = true;
+                d.preview_input = trimmed.to_owned();
+                d.preview_error = None;
+            });
+            app.watch(Resource::new(
+                preview_key(&bot),
+                "preview_schedule",
+                json!({"text": trimmed}),
+                &[],
+            ));
+        }
+        Err(why) => {
+            edit(app, |d| {
+                d.preview_input = trimmed.to_owned();
+                d.preview_error = Some(why);
+            });
+            app.state.unwatch(&preview_key(&bot));
+        }
+    }
 }
 
 fn typed<'a>(app: &'a App, name: &str) -> &'a str {
@@ -611,6 +729,30 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
         schedule.insert("frequency".into(), json!(d.frequency));
         schedule.insert("interval".into(), json!(count(app, "interval")));
         schedule.insert("time".into(), json!(typed(app, "time")));
+        if d.described {
+            if d.frequency == "weekly" && !d.days_of_week.is_empty() {
+                schedule.insert("daysOfWeek".into(), json!(d.days_of_week));
+            } else {
+                schedule.remove("daysOfWeek");
+            }
+            if matches!(d.frequency.as_str(), "monthly" | "yearly")
+                && let Some(day) = d.month_day
+            {
+                schedule.insert("monthDay".into(), json!(day));
+            } else {
+                schedule.remove("monthDay");
+            }
+            if d.frequency == "yearly"
+                && let Some(month) = d.month
+            {
+                schedule.insert("month".into(), json!(month));
+            } else {
+                schedule.remove("month");
+            }
+            if let Some(tz) = d.timezone.as_deref().filter(|t| !t.is_empty()) {
+                schedule.insert("timezone".into(), json!(tz));
+            }
+        }
         r.insert("schedule".into(), Value::Object(schedule));
     } else {
         r.remove("schedule");
@@ -1342,6 +1484,22 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
             SPACE_3,
             labelled(
                 k,
+                "Describe schedule",
+                forms::field(app, k, &field_key("describe"), "Describe schedule", "")
+                    .placeholder("e.g. every weekday at 9:30 AM America/New_York")
+                    .max_len(160)
+                    .on_change(|app: &mut App, _, new| on_describe_change(app, new))
+                    .on_submit(submit),
+            ),
+        );
+        if !d.preview_input.is_empty() {
+            flow.push(SPACE_2, SPACE_3, schedule_preview_banner(app, k, bot, d));
+        }
+        flow.push(
+            SPACE_3,
+            SPACE_3,
+            labelled(
+                k,
                 "Every",
                 row()
                     .gap(SPACE_2)
@@ -1596,6 +1754,52 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
         Some(field_key("name")),
         close_dialog,
     )
+}
+
+/// Live preview banner rendered only while the person is describing a schedule in plain English.
+fn schedule_preview_banner(app: &App, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
+    let pkey = preview_key(&bot.id);
+    let mut lines: Vec<V> = Vec::new();
+    if let Some(err) = d
+        .preview_error
+        .as_deref()
+        .or_else(|| app.state.pages.error(&pkey))
+    {
+        lines.push(addons::small_error(k, err));
+    } else if let Some(preview) = app.state.pages.value::<SchedulePreview>(&pkey) {
+        lines.push(
+            words(
+                format!("{} ({})", preview.canonical, preview.timezone),
+                SIZE_UI,
+                LEADING,
+                k.fg,
+            )
+            .weight(WEIGHT_STRONG),
+        );
+        lines.push(addons::small(
+            k,
+            &format!("Next runs: {}", preview.next_runs_formatted.join(" · ")),
+        ));
+        if let Some(note) = &preview.dst_note {
+            lines.push(addons::small(k, note));
+        }
+    } else if let Ok(local) = parse_natural_schedule(&d.preview_input, "") {
+        let heading = if local.timezone.is_empty() {
+            local.canonical
+        } else {
+            format!("{} ({})", local.canonical, local.timezone)
+        };
+        lines.push(words(heading, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
+        lines.push(addons::small(k, "Calculating next runs…"));
+    }
+    col()
+        .key("routines-schedule-preview")
+        .gap(SPACE_1)
+        .pad_xy(SPACE_3, SPACE_2)
+        .radius(RADIUS_M)
+        .fill(k.tile_fill())
+        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+        .children(lines)
 }
 
 /// The fields of "A change in a connected app".

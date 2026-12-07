@@ -11,7 +11,9 @@
 use jiff::civil::{Date, Time};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{SignedDuration, Span, Timestamp, Unit};
-use proto::routines::{Frequency, Schedule, Weekday};
+use proto::routines::{
+    Frequency, Schedule, SchedulePreview, Weekday, canonical_schedule, parse_natural_schedule,
+};
 
 const MAX_INTERVAL: u32 = 99;
 /// `minutes` runs at most every 5 minutes (each run is a model call) and at least daily.
@@ -288,6 +290,129 @@ fn clamped(year: i64, month: i64, day: u32) -> Option<Date> {
     let (year, month) = (i16::try_from(year).ok()?, i8::try_from(month).ok()?);
     let last = Date::new(year, month, 1).ok()?.days_in_month();
     Date::new(year, month, i8::try_from(day).ok()?.min(last)).ok()
+}
+
+fn format_offset(offset: jiff::tz::Offset) -> String {
+    let total = offset.seconds();
+    let sign = if total < 0 { '-' } else { '+' };
+    let abs = total.unsigned_abs();
+    let hours = abs / 3600;
+    let mins = (abs % 3600) / 60;
+    format!("{sign}{hours:02}:{mins:02}")
+}
+
+fn format_zoned(z: &jiff::Zoned) -> String {
+    let wd = match z.weekday() {
+        jiff::civil::Weekday::Monday => "Mon",
+        jiff::civil::Weekday::Tuesday => "Tue",
+        jiff::civil::Weekday::Wednesday => "Wed",
+        jiff::civil::Weekday::Thursday => "Thu",
+        jiff::civil::Weekday::Friday => "Fri",
+        jiff::civil::Weekday::Saturday => "Sat",
+        jiff::civil::Weekday::Sunday => "Sun",
+    };
+    let d = z.date();
+    let t = z.time();
+    format!(
+        "{wd}, {:04}-{:02}-{:02} {:02}:{:02} ({})",
+        d.year(),
+        d.month(),
+        d.day(),
+        t.hour(),
+        t.minute(),
+        format_offset(z.offset())
+    )
+}
+
+/// Computes a pure, DST-aware preview of the next 3 fire times for `schedule` after `now_ms`.
+pub fn preview(schedule: &Schedule, now_ms: u64) -> Result<SchedulePreview, String> {
+    let normal = normalize(schedule)?;
+    let tz_name = normal
+        .timezone
+        .clone()
+        .ok_or_else(|| "schedule has no time zone".to_owned())?;
+    let zone = zone_of(&normal)?;
+    let anchor = anchor_today(&normal, now_ms)?;
+    let slots = Slots::new(&normal, &anchor)?;
+
+    let mut cursor = now_ms;
+    let mut next_runs = [0i64; 3];
+    let mut next_runs_formatted = [String::new(), String::new(), String::new()];
+    let mut dst_note: Option<String> = None;
+    let mut offsets = Vec::with_capacity(3);
+
+    for i in 0..3 {
+        let ms = slots
+            .next_after(cursor)
+            .ok_or_else(|| "schedule has no upcoming runs".to_owned())?;
+        let ms_i64 = i64::try_from(ms).map_err(|_| "run time out of range".to_owned())?;
+        let ts =
+            Timestamp::from_millisecond(ms_i64).map_err(|_| "run time out of range".to_owned())?;
+        let zoned = ts.to_zoned(zone.clone());
+        next_runs[i] = ms_i64;
+        next_runs_formatted[i] = format_zoned(&zoned);
+        offsets.push(zoned.offset());
+
+        if dst_note.is_none() && slots.step_ms().is_none() {
+            let local = zone.to_ambiguous_timestamp(zoned.date().to_datetime(slots.time));
+            match local.offset() {
+                AmbiguousOffset::Gap { .. } => {
+                    dst_note = Some(format!(
+                        "On {}, {} falls in a spring-forward clock gap in {tz_name}; this run shifts to {:02}:{:02} ({}) when the gap ends.",
+                        zoned.date(),
+                        normal.time,
+                        zoned.time().hour(),
+                        zoned.time().minute(),
+                        format_offset(zoned.offset()),
+                    ));
+                }
+                AmbiguousOffset::Fold { .. } => {
+                    dst_note = Some(format!(
+                        "On {}, {} repeats during a fall-back clock change in {tz_name}; this run uses the earlier instant ({}).",
+                        zoned.date(),
+                        normal.time,
+                        format_offset(zoned.offset()),
+                    ));
+                }
+                AmbiguousOffset::Unambiguous { .. } => {}
+            }
+        }
+        cursor = ms;
+    }
+
+    if dst_note.is_none() && offsets.first() != offsets.last() {
+        let first = format_offset(offsets[0]);
+        let last = format_offset(offsets[2]);
+        dst_note = Some(if slots.step_ms().is_some() {
+            format!(
+                "Clock offset changes across these runs in {tz_name} ({first} to {last}); interval schedules count elapsed real time."
+            )
+        } else {
+            format!(
+                "Clock offset changes across these runs in {tz_name} ({first} to {last}); wall time stays at {}.",
+                normal.time
+            )
+        });
+    }
+
+    Ok(SchedulePreview {
+        canonical: canonical_schedule(&normal),
+        timezone: tz_name,
+        schedule: normal,
+        next_runs,
+        next_runs_formatted,
+        dst_note,
+    })
+}
+
+/// Parses a plain-English schedule and returns its DST-aware next-3-runs preview.
+pub fn preview_natural(
+    input: &str,
+    default_tz: &str,
+    now_ms: u64,
+) -> Result<SchedulePreview, String> {
+    let parsed = parse_natural_schedule(input, default_tz)?;
+    preview(&parsed.schedule, now_ms)
 }
 
 #[cfg(test)]
@@ -587,5 +712,104 @@ mod tests {
         yearly.frequency = Frequency::Yearly;
         yearly.month = Some(13);
         assert!(normalize(&yearly).unwrap_err().contains("schedule.month"));
+    }
+
+    #[test]
+    fn preview_handles_spring_forward_gap_and_emits_dst_note() {
+        // 2026-03-08 02:00 EST -> 03:00 EDT in America/New_York (gap ends at 07:00Z).
+        let p = preview_natural(
+            "every day at 2:30 AM America/New_York",
+            "UTC",
+            ms("2026-03-07T06:00:00Z"),
+        )
+        .unwrap();
+        assert_eq!(p.canonical, "Every day at 02:30");
+        assert_eq!(p.timezone, "America/New_York");
+        assert_eq!(
+            p.next_runs,
+            [
+                ms("2026-03-07T07:30:00Z") as i64,
+                ms("2026-03-08T07:00:00Z") as i64,
+                ms("2026-03-09T06:30:00Z") as i64,
+            ]
+        );
+        assert_eq!(
+            p.next_runs_formatted,
+            [
+                "Sat, 2026-03-07 02:30 (-05:00)",
+                "Sun, 2026-03-08 03:00 (-04:00)",
+                "Mon, 2026-03-09 02:30 (-04:00)",
+            ]
+        );
+        let note = p.dst_note.as_deref().expect("spring-forward DST note");
+        assert!(
+            note.contains("spring-forward") && note.contains("03:00"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn preview_handles_fall_back_fold_and_emits_dst_note() {
+        // 2026-11-01 01:30 happens at 05:30Z (EDT, -04:00) and again at 06:30Z (EST, -05:00).
+        let p = preview_natural(
+            "daily at 01:30 America/New_York",
+            "UTC",
+            ms("2026-10-31T04:00:00Z"),
+        )
+        .unwrap();
+        assert_eq!(
+            p.next_runs,
+            [
+                ms("2026-10-31T05:30:00Z") as i64,
+                ms("2026-11-01T05:30:00Z") as i64,
+                ms("2026-11-02T06:30:00Z") as i64,
+            ]
+        );
+        assert_eq!(
+            p.next_runs_formatted,
+            [
+                "Sat, 2026-10-31 01:30 (-04:00)",
+                "Sun, 2026-11-01 01:30 (-04:00)",
+                "Mon, 2026-11-02 01:30 (-05:00)",
+            ]
+        );
+        let note = p.dst_note.as_deref().expect("fall-back DST note");
+        assert!(
+            note.contains("fall-back") && note.contains("earlier"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn preview_rejects_unknown_iana_timezone() {
+        let err = preview_natural(
+            "every day at 9am Mars/Olympus_Mons",
+            "UTC",
+            ms("2026-06-01T00:00:00Z"),
+        )
+        .unwrap_err();
+        assert!(err.contains("IANA time zone"), "{err}");
+    }
+
+    #[test]
+    fn preview_has_no_dst_note_in_utc() {
+        let p = preview_natural(
+            "every weekday at 9:30 AM UTC",
+            "UTC",
+            ms("2026-06-05T08:00:00Z"), // Friday 08:00Z
+        )
+        .unwrap();
+        assert_eq!(p.canonical, "Weekdays at 09:30");
+        assert_eq!(p.timezone, "UTC");
+        assert_eq!(p.dst_note, None);
+        // Fri 06-05, Mon 06-08, Tue 06-09
+        assert_eq!(
+            p.next_runs,
+            [
+                ms("2026-06-05T09:30:00Z") as i64,
+                ms("2026-06-08T09:30:00Z") as i64,
+                ms("2026-06-09T09:30:00Z") as i64,
+            ]
+        );
     }
 }

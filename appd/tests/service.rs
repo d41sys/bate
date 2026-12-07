@@ -20531,3 +20531,302 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
         TcpStream::connect(("127.0.0.1", port)).is_err()
     });
 }
+
+#[test]
+fn remote_channel_triggers_scrub_secrets_format_status_and_preview_schedule_over_socket_and_lan() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (home, telegram) = (home("as6-remote-channels"), Telegram::start());
+    // Build a synthetic secret at runtime with characters that URL-encode differently.
+    let secret_raw = format!("syn-{}/tok+val", std::process::id());
+    let secret_url = secret_raw.replace('/', "%2F").replace('+', "%2B");
+    let secret_url_lower = secret_raw.replace('/', "%2f").replace('+', "%2b");
+
+    // Local test engine that supports secret prompt capture, routine approval handoff, and
+    // intentionally echoes raw + URL-encoded secret values so we prove outbound scrubbing.
+    // The synthetic values are written into the temp engine script itself because `appd` strips
+    // non-allowlisted environment variables when spawning engines.
+    let engine = home.join("as6-engine");
+    let script = format!(
+        r#"#!/bin/sh
+AS6_RAW='{secret_raw}'
+AS6_URL='{secret_url}'
+AS6_URL_LO='{secret_url_lower}'
+echo '{{"type":"ready","protocol":1}}'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  ok="{{\"type\":\"response\",\"id\":\"$id\",\"ok\":true}}"
+  case "$line" in
+    *'"type":"start"'*|*'"type":"open"'*) echo "$ok" ;;
+    *'"type":"prompt"'*)
+      nonce=$(printf '%s' "$line" | sed -n 's/.*"nonce":"\([^"]*\)".*/\1/p')
+      case "$line" in
+        *'"text":"secret '*)
+          set -- $(printf '%s' "$line" | sed 's/.*"text":"secret \([^"]*\)".*/\1/')
+          echo "$ok"
+          echo "{{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}}"
+          echo "{{\"type\":\"question\",\"question\":\"s-$nonce\",\"title\":\"Sign in\",\"options\":[\"Deny\"],\"secret\":{{\"name\":\"$1\",\"site\":\"$2\"}}}}" ;;
+        *'NEED_APPROVAL'*)
+          echo "$ok"
+          echo "{{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}}"
+          echo '{{"type":"question","question":"q-deploy","title":"Deploy build to staging?","target":"deploy --env staging","options":["Approve","Deny"]}}' ;;
+        *)
+          echo "$ok"
+          echo "{{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}}"
+          printf '{{"type":"text","delta":"Summary raw=%s upper=%s lower=%s"}}\n' "$AS6_RAW" "$AS6_URL" "$AS6_URL_LO"
+          echo '{{"type":"turn_end","reason":"done"}}' ;;
+      esac ;;
+    *'"type":"answer"'*)
+      choice=$(printf '%s' "$line" | sed 's/.*"choice":"\([^"]*\)".*/\1/')
+      echo "$ok"
+      case "$line" in
+        *'q-deploy'*)
+          printf '{{"type":"text","delta":"Approved (%s) raw=%s upper=%s lower=%s"}}\n' "$choice" "$AS6_RAW" "$AS6_URL" "$AS6_URL_LO" ;;
+        *)
+          echo "{{\"type\":\"text\",\"delta\":\"chose $choice\"}}" ;;
+      esac
+      echo '{{"type":"turn_end","reason":"done"}}' ;;
+    *) echo "$ok" ;;
+  esac
+done
+"#
+    );
+    fs::write(&engine, script).unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", &engine)
+            .env("BATE_TELEGRAM_API", &telegram.base)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // 1. Register synthetic Secret through the real `answer_secret` flow.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "sec-1", "text": "secret deploy-key example.com"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let qid = q["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": qid, "value": secret_raw}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // 2. Configure Telegram channel and pair chat 7.
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+
+    // 3. Create webhook + chat routine with Telegram delivery.
+    let routine = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Deploy Check",
+                "prompt": "Report deploy status.",
+                "enabled": true,
+                "webhook": true,
+                "chat": true,
+                "deliverChannel": "telegram",
+                "deliverChat": "7",
+            }
+        }),
+    )["routine"]
+        .clone();
+    let hook_url = routine["hookUrl"].as_str().unwrap().to_owned();
+
+    // Trigger via local webhook `POST /hooks/<token>`.
+    let hook_body = "commit=abc123";
+    let head = format!("content-length: {}\r\n", hook_body.len());
+    assert_eq!(http(&hook_url, "POST", None, &head, hook_body), 202);
+
+    // Wait until both the run-started status (#2) and redacted completion summary (#3) arrive.
+    let finished_msg = telegram.heard(7, 3);
+    let sent_texts: Vec<String> = telegram
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(c, _)| *c == 7)
+        .map(|(_, t)| t.clone())
+        .collect();
+    assert!(
+        sent_texts
+            .iter()
+            .any(|m| m.contains("Running routine \"Deploy Check\"") && m.contains("webhook")),
+        "missing run-started status: {sent_texts:?}"
+    );
+    assert!(
+        sent_texts
+            .iter()
+            .any(|m| m.starts_with("[Routine: Deploy Check — Finished]\n")
+                && m.contains("[secret deploy-key]")),
+        "missing redacted finished summary: {sent_texts:?} (last={finished_msg})"
+    );
+    assert!(
+        !finished_msg.contains(&secret_raw)
+            && !finished_msg.contains(&secret_url)
+            && !finished_msg.contains(&secret_url_lower),
+        "secret leaked in webhook delivery: {finished_msg}"
+    );
+
+    // 4. Remote `/run` trigger with message_id correlation, approval handoff, and secret scrubbing.
+    w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Approve Deploy",
+                "prompt": "NEED_APPROVAL",
+                "enabled": true,
+                "chat": true,
+            }
+        }),
+    );
+    telegram.message(
+        7,
+        json!({"message_id": 555, "text": "/run Approve Deploy"}),
+        0,
+    );
+    let handoff = telegram.heard(7, 4);
+    assert!(
+        handoff.contains("Routine \"Approve Deploy\" paused")
+            && handoff.contains("Needs you: Deploy build to staging?")
+            && handoff.contains("Approve once or Deny"),
+        "{handoff}"
+    );
+    let handoff_raw = telegram.sent_raw.lock().unwrap().last().unwrap().clone();
+    assert_eq!(handoff_raw["reply_to_message_id"], 555, "{handoff_raw}");
+    assert!(!handoff_raw.to_string().contains("Always"), "{handoff_raw}");
+
+    // Approve once via callback -> final reply arrives in-thread and scrubbed of secrets.
+    telegram.callback(7, "cb-deploy", "approve:q-deploy");
+    let chat_done = telegram.heard(7, 5);
+    assert!(chat_done.contains("[secret deploy-key]"), "{chat_done}");
+    assert!(
+        !chat_done.contains(&secret_raw)
+            && !chat_done.contains(&secret_url)
+            && !chat_done.contains(&secret_url_lower),
+        "secret leaked in chat reply: {chat_done}"
+    );
+    let done_raw = telegram.sent_raw.lock().unwrap().last().unwrap().clone();
+    assert_eq!(done_raw["reply_to_message_id"], 555, "{done_raw}");
+
+    // Defense-in-depth: zero messages across the entire mock channel log ever held any secret form.
+    for raw_payload in telegram.sent_raw.lock().unwrap().iter() {
+        let serialized = raw_payload.to_string();
+        assert!(
+            !serialized.contains(&secret_raw)
+                && !serialized.contains(&secret_url)
+                && !serialized.contains(&secret_url_lower),
+            "secret leaked in outbound channel payload: {serialized}"
+        );
+    }
+
+    // 5. `preview_schedule` RPC over socket (normal + DST spring-forward gap + invalid IANA TZ).
+    let preview = w.ok(
+        "preview_schedule",
+        json!({
+            "text": "every weekday at 9:30 AM America/New_York",
+            "nowMs": 1_772_863_200_000u64, // 2026-03-07T06:00:00Z
+        }),
+    );
+    assert_eq!(preview["canonical"], "Weekdays at 09:30", "{preview}");
+    assert_eq!(preview["timezone"], "America/New_York", "{preview}");
+    assert_eq!(
+        preview["nextRuns"].as_array().unwrap().len(),
+        3,
+        "{preview}"
+    );
+    assert_eq!(
+        preview["nextRunsFormatted"].as_array().unwrap().len(),
+        3,
+        "{preview}"
+    );
+
+    let dst_preview = w.ok(
+        "preview_schedule",
+        json!({
+            "text": "every day at 2:30 AM America/New_York",
+            "nowMs": 1_772_863_200_000u64, // 2026-03-07T06:00:00Z
+        }),
+    );
+    let dst_note = dst_preview["dstNote"].as_str().unwrap_or("");
+    assert!(
+        dst_note.contains("spring-forward") && dst_note.contains("03:00"),
+        "{dst_preview}"
+    );
+
+    let bad_id = w.send(
+        "preview_schedule",
+        json!({"text": "every day at 9am Mars/Base"}),
+    );
+    let bad_resp = w.wait_for(|f| f["type"] == "response" && f["id"] == bad_id);
+    assert_eq!(bad_resp["success"], false, "{bad_resp}");
+    assert_eq!(bad_resp["code"], "invalid_schedule", "{bad_resp}");
+
+    // 6. `preview_schedule` is allowed over LAN for paired devices (read-only pure computation).
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let lan_code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": lan_code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body, _) = device.call("POST", "/api/session", "", true);
+    assert_eq!(status, 200);
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        device
+            .call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &json!({"id": "h1", "type": "hello", "protocol": 1}).to_string(),
+                true
+            )
+            .0,
+        200
+    );
+    let _ = device.call("GET", &format!("/api/recv?session={session}"), "", true);
+    assert_eq!(
+        device
+            .call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &json!({"id": "p1", "type": "preview_schedule", "text": "monthly on the 15th at 9am UTC"})
+                    .to_string(),
+                true
+            )
+            .0,
+        200
+    );
+    let (_, recv, _) = device.call("GET", &format!("/api/recv?session={session}"), "", true);
+    let batch: Value = serde_json::from_str(&recv).unwrap();
+    assert_eq!(batch[0]["success"], true, "{batch}");
+    assert_eq!(
+        batch[0]["data"]["canonical"], "Monthly on the 15th at 09:00",
+        "{batch}"
+    );
+}
