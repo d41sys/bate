@@ -7,8 +7,8 @@ use crate::sys::{now_ms, random_hex};
 use crate::{attach, oauth};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::TcpListener;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
@@ -20,6 +20,10 @@ const MAX_ANSWER: u64 = 16 << 20;
 const MAX_SHOWN: usize = 2000;
 /// How long the browser may take to come back.
 const WAIT: Duration = Duration::from_secs(600);
+/// Most bytes read of one browser callback request head (RFC 8252 §7.3 / CWE-400).
+const MAX_CALLBACK_HEAD: usize = 16 * 1024;
+/// Total per-connection deadline for reading one callback request head.
+const CALLBACK_READ_DEADLINE: Duration = Duration::from_secs(2);
 /// What the sign-in server says of a refresh token that will never work again.
 const ENDED: [&str; 6] = [
     "invalid_grant",
@@ -377,8 +381,48 @@ fn new_host_id() -> String {
     )
 }
 
+/// Reads a callback HTTP request head bounded by `MAX_CALLBACK_HEAD` bytes and `deadline`,
+/// returning its request-line only when a complete header block arrived within both limits.
+fn read_callback_head(stream: &TcpStream, deadline: Instant) -> Option<String> {
+    let mut reader = stream;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let mut complete = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let _ = reader.set_read_timeout(Some(remaining));
+        let room = MAX_CALLBACK_HEAD.saturating_sub(buf.len());
+        if room == 0 {
+            return None;
+        }
+        let limit = room.min(chunk.len());
+        let n = match reader.read(&mut chunk[..limit]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        let start = buf.len().saturating_sub(3);
+        buf.extend_from_slice(&chunk[..n]);
+        let tail = &buf[start..];
+        if tail.windows(4).any(|w| w == b"\r\n\r\n") || tail.windows(2).any(|w| w == b"\n\n") {
+            complete = true;
+            break;
+        }
+    }
+    if !complete {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == b'\n').unwrap_or(buf.len());
+    let line = buf[..end].strip_suffix(b"\r").unwrap_or(&buf[..end]);
+    std::str::from_utf8(line).ok().map(str::to_owned)
+}
+
 /// Waits for the browser to come back to `/auth/callback` with `state`, and gives the query
-/// it came with. Anything else that connects is turned away.
+/// it came with. Anything else that connects is turned away without aborting the sign-in.
 fn come_back(
     listener: &TcpListener,
     state: &str,
@@ -394,12 +438,12 @@ fn come_back(
         if over.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("another sign-in was started".into());
         }
+        if Instant::now() > until {
+            return Err("the browser did not come back in 10 minutes".into());
+        }
         let stream = match accepted {
             Ok((stream, _)) => stream,
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                if Instant::now() > until {
-                    return Err("the browser did not come back in 10 minutes".into());
-                }
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
@@ -407,12 +451,13 @@ fn come_back(
         };
         // On macOS a connection takes after its listener.
         let _ = stream.set_nonblocking(false);
-        // A browser opens connections ahead of need and may send nothing on them.
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
-        let Some(first) = lines.next() else { continue };
-        // The rest of the request: closing on unread bytes would reset the connection.
-        lines.find(String::is_empty);
+        // A browser opens connections ahead of need and may send nothing on them; enforce a
+        // total per-connection deadline and byte cap so slowloris/oversized heads cannot stall
+        // or exhaust memory.
+        let conn_deadline = until.min(Instant::now() + CALLBACK_READ_DEADLINE);
+        let Some(first) = read_callback_head(&stream, conn_deadline) else {
+            continue;
+        };
         let target = first.split(' ').nth(1).unwrap_or("");
         let query = target.strip_prefix("/auth/callback?");
         let ours = query.filter(|q| param(q, "state").as_deref() == Some(state));
@@ -425,24 +470,120 @@ fn come_back(
                 "Done here. You can close this window and go back to Bate.",
             ),
             (Some(_), None) => (400, "This is not the sign-in Bate started."),
+            (None, None) if target == "/auth/callback" => {
+                (400, "This is not the sign-in Bate started.")
+            }
             (None, None) => (404, ""),
         };
+        let _ = stream.set_write_timeout(Some(CALLBACK_READ_DEADLINE));
         let _ = write!(
             &stream,
             "HTTP/1.1 {status} -\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
             page.len()
         );
-        match (query, ours) {
-            (_, Some(query)) => return Ok(query.to_owned()),
-            (Some(other), None) => {
-                // The error it carries, if any, is the news; a code in it is nobody's business.
-                let error = param(other, "error").unwrap_or_default();
-                let more = param(other, "error_description").unwrap_or_default();
-                return Err(format!(
-                    "the browser came back with another `state` (error: {error} {more})"
-                ));
-            }
-            (None, None) => {}
+        if let Some(query) = ours {
+            return Ok(query.to_owned());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn send_raw(port: u16, req: &[u8]) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = s.write_all(req);
+        let _ = s.flush();
+        let mut resp = String::new();
+        let _ = s.read_to_string(&mut resp);
+        resp
+    }
+
+    #[test]
+    fn stray_wrong_state_returns_400_and_valid_callback_succeeds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let over = AtomicBool::new(false);
+            come_back(&listener, "expected-state", &over)
+        });
+
+        let wrong = send_raw(
+            port,
+            b"GET /auth/callback?code=evil&state=wrong HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(wrong.starts_with("HTTP/1.1 400"), "{wrong}");
+
+        let missing = send_raw(
+            port,
+            b"GET /auth/callback?error=access_denied HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(missing.starts_with("HTTP/1.1 400"), "{missing}");
+
+        let ok = send_raw(
+            port,
+            b"GET /auth/callback?code=good&state=expected-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+
+        assert_eq!(
+            handle.join().unwrap().unwrap(),
+            "code=good&state=expected-state"
+        );
+    }
+
+    #[test]
+    fn oversized_unterminated_header_is_dropped_and_valid_callback_succeeds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let over = AtomicBool::new(false);
+            come_back(&listener, "expected-state", &over)
+        });
+
+        // Send >16 KiB without terminating the header block; listener must drop it cleanly.
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let mut big = b"GET /auth/callback?code=x&state=expected-state HTTP/1.1\r\n".to_vec();
+            big.extend(std::iter::repeat_n(b'a', MAX_CALLBACK_HEAD + 1024));
+            let _ = s.write_all(&big);
+        }
+
+        let ok = send_raw(
+            port,
+            b"GET /auth/callback?code=after&state=expected-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+
+        assert_eq!(
+            handle.join().unwrap().unwrap(),
+            "code=after&state=expected-state"
+        );
+    }
+
+    #[test]
+    fn read_callback_head_enforces_total_deadline_against_slowloris() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let drip = std::thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).unwrap();
+            for _ in 0..100 {
+                if client.write_all(b"A").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+
+        let (server, _) = listener.accept().unwrap();
+        let started = Instant::now();
+        let line = read_callback_head(&server, started + Duration::from_millis(150));
+        assert!(line.is_none());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(server);
+        drip.join().unwrap();
     }
 }
