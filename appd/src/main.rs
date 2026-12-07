@@ -148,10 +148,10 @@ fn serve() -> io::Result<()> {
     let hook_port = hooks::start(tx.clone())
         .inspect_err(|e| log!("webhooks are off: {e}"))
         .ok();
-    let egress_port = egress::start(tx.clone(), None)
+    let egress = egress::start(tx.clone(), None)
         .inspect_err(|e| log!("the network limit's proxy is off: {e}"))
         .ok();
     let lan = lan::Lan::start();
-    core::Core::new(store, tx, hook_port, egress_port, lan).run(rx);
+    core::Core::new(store, tx, hook_port, egress, lan).run(rx);
     Ok(())
 }

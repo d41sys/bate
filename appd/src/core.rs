@@ -929,7 +929,7 @@ pub struct Core {
     hook_port: Option<u16>,
     /// The network limit's proxy; `None` if its port could not be opened: a process that is to
     /// be limited does not start then.
-    egress_port: Option<u16>,
+    egress: Option<egress::Proxy>,
     /// The proxy key of each limited process, by owner (`bot:<id>`, `project:<id>`), and what a
     /// program may reach (a bot's hosts are read each time they are asked).
     net_keys: HashMap<String, (String, Option<Vec<String>>)>,
@@ -944,10 +944,10 @@ pub struct Core {
     mcp_inflight: HashMap<String, McpInflight>,
     /// Bots whose folder is on its way to the Trash: they take no command and start no engine.
     deleting: HashSet<String>,
-    /// The port of the proxy that holds each limited bot's browser to its hosts. Chrome cannot
-    /// send a key, so each such bot has a listener of its own, kept while the service runs.
-    // shortcut: one listener thread and port per limited bot, none freed when the bot is deleted; fine for tens of bots.
-    browser_proxies: HashMap<String, u16>,
+    /// The proxy that holds each limited bot's browser to its hosts. Chrome cannot send a key, so
+    /// each such bot has a listener of its own, shut down when the bot is deleted or the service
+    /// stops.
+    browser_proxies: HashMap<String, egress::Proxy>,
     /// The page for other devices on the network.
     lan: Arc<crate::lan::Lan>,
     /// The reader of each channel that has a token.
@@ -1021,7 +1021,7 @@ impl Core {
         store: Store,
         tx: Sender<Msg>,
         hook_port: Option<u16>,
-        egress_port: Option<u16>,
+        egress: Option<egress::Proxy>,
         lan: Arc<crate::lan::Lan>,
     ) -> Core {
         if hook_port.is_none() {
@@ -1051,7 +1051,7 @@ impl Core {
             update: Updates::default(),
             installing: false,
             hook_port,
-            egress_port,
+            egress,
             net_keys: HashMap::new(),
             starting: HashMap::new(),
             holds: HashMap::new(),
@@ -1290,6 +1290,10 @@ impl Core {
                 }
                 for id in self.servers.keys().cloned().collect::<Vec<_>>() {
                     self.stop_server(&id);
+                }
+                self.browser_proxies.clear();
+                if let Some(mut proxy) = self.egress.take() {
+                    proxy.shutdown();
                 }
                 // Top-level service shutdown after stopping child servers.
                 #[allow(clippy::disallowed_methods)]
@@ -4601,12 +4605,13 @@ impl Core {
         for mail in self.store.mail_in("waiting", Some(bot)).map_err(internal)? {
             self.answer_mail(mail.seq, Err("the bot was deleted".into()), None);
         }
-        // Its Chrome closes with the handle.
+        // Its Chrome closes with the handle, and its per-bot egress listener stops cleanly.
         self.browsers.remove(bot);
         self.profile_browsers.retain(|(b, _), _| b.as_str() != bot);
         self.secret_cache.remove(bot);
         self.chat_queue.remove(bot);
         self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
+        self.browser_proxies.remove(bot);
         let project = self.project_of(bot).map_err(internal)?;
         // The database clears its place in the project, and the project's lead if it was.
         self.store.delete_bot(bot).map_err(internal)?;
@@ -5212,7 +5217,10 @@ impl Core {
     /// what a program may reach; for a bot, none: they are read each time they are asked. Without
     /// the proxy, an error: a limit that cannot hold is no reason to start.
     fn held(&mut self, owner: String, hosts: Option<Vec<String>>) -> io::Result<(u16, String)> {
-        let port = (self.egress_port)
+        let port = self
+            .egress
+            .as_ref()
+            .map(egress::Proxy::port)
             .ok_or_else(|| io::Error::other("the network limit's proxy is not running"))?;
         let key = sys::random_hex(16);
         self.net_keys.insert(owner, (key.clone(), hosts));
@@ -5271,12 +5279,13 @@ impl Core {
 
     /// The port of the proxy that holds `bot`'s browser to the bot's hosts, made on first need.
     fn browser_proxy(&mut self, bot: &str) -> io::Result<u16> {
-        if let Some(port) = self.browser_proxies.get(bot) {
-            return Ok(*port);
+        if let Some(proxy) = self.browser_proxies.get(bot) {
+            return Ok(proxy.port());
         }
         let (_, key) = self.held(format!("browser:{bot}"), None)?;
-        let port = egress::start(self.tx.clone(), Some(key))?;
-        self.browser_proxies.insert(bot.to_owned(), port);
+        let proxy = egress::start(self.tx.clone(), Some(key))?;
+        let port = proxy.port();
+        self.browser_proxies.insert(bot.to_owned(), proxy);
         Ok(port)
     }
 
@@ -8472,7 +8481,7 @@ impl Core {
             return Ok(());
         }
         let dir = browser::profile_dir(&paths::home().join("browsers"), bot, profile_name);
-        let proxy = self.browser_proxies.get(bot).copied();
+        let proxy = self.browser_proxies.get(bot).map(egress::Proxy::port);
         let handle = browser::Handle::start(bot, dir, self.tx.clone(), proxy);
         self.profile_browsers.insert(key, handle);
         Ok(())

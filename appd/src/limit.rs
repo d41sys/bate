@@ -4,8 +4,9 @@
 
 use crate::{paths, sys};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 /// Everything is allowed except what is named here. Later rules win.
@@ -153,6 +154,120 @@ fn prepare_tmp(folder: &Path) -> io::Result<PathBuf> {
     Ok(folder.join(".tmp"))
 }
 
+/// An additional host folder granted to a sandboxed bot process.
+/// Defaults to `read_only: true` via [`ExtraFolder::read_only`] so extra mounts cannot write
+/// outside the bot's folder and project folder unless explicitly allowed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraFolder {
+    pub path: PathBuf,
+    pub read_only: bool,
+}
+
+impl ExtraFolder {
+    /// Creates a read-only extra folder entry.
+    pub fn read_only(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            read_only: true,
+        }
+    }
+}
+
+/// Exact lowercase path-segment sequences corresponding to sensitive credential stores that
+/// must never be mounted into a sandboxed bot process.
+const SENSITIVE_SEGMENTS: &[&[&str]] = &[
+    &[".ssh"],
+    &["library", "keychains"],
+    &[".aws"],
+    &[".gnupg"],
+    &[".kube"],
+    &[".config", "gcloud"],
+    &["etc", "shadow"],
+    &["etc", "master.passwd"],
+];
+
+/// Escapes a string for embedding inside a Seatbelt SBPL double-quoted string literal.
+pub fn escape_sbpl_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Validates an extra folder path before it is rendered into Seatbelt SBPL rules.
+///
+/// Rejects relative paths, non-UTF-8 paths, empty paths, control characters (including NUL, CR,
+/// and LF), parent-directory (`..`) components, the filesystem root (`/`), and sensitive
+/// credential directories (matched by exact path segments, case-insensitively for macOS).
+pub fn validate_extra_folder(path: &Path) -> Result<String, String> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| "extra folder path must be valid UTF-8".to_owned())?;
+    if raw.is_empty() {
+        return Err("extra folder path must not be empty".to_owned());
+    }
+    if raw.chars().any(char::is_control) {
+        return Err("extra folder path must not contain control characters".to_owned());
+    }
+    if !path.is_absolute() {
+        return Err("extra folder path must be absolute".to_owned());
+    }
+    let mut segments = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                return Err("extra folder path must not contain `..`".to_owned());
+            }
+            Component::Normal(part) => {
+                let segment = part
+                    .to_str()
+                    .ok_or_else(|| "extra folder path must be valid UTF-8".to_owned())?;
+                segments.push(segment.to_ascii_lowercase());
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    if segments.is_empty() {
+        return Err("extra folder path cannot be `/`".to_owned());
+    }
+    for blocked in SENSITIVE_SEGMENTS {
+        if segments.windows(blocked.len()).any(|window| {
+            window
+                .iter()
+                .zip(blocked.iter())
+                .all(|(a, b)| a.as_str() == *b)
+        }) {
+            return Err(format!(
+                "extra folder path `{raw}` points into a sensitive credential directory"
+            ));
+        }
+    }
+    Ok(raw.trim_end_matches('/').to_owned())
+}
+
+/// Renders escaped Seatbelt SBPL subpath allow rules for `folders`.
+///
+/// Every validated folder receives `(allow file-read* (subpath "..."))`. Only folders with
+/// `read_only == false` also receive `(allow file-write* (subpath "..."))`; the base profile
+/// starts with `(deny file-write*)`, so read-only folders cannot be written.
+pub fn extra_folder_rules(folders: &[ExtraFolder]) -> Result<String, String> {
+    let mut rules = String::new();
+    for folder in folders {
+        let validated = validate_extra_folder(&folder.path)?;
+        let escaped = escape_sbpl_string(&validated);
+        let _ = writeln!(rules, "(allow file-read* (subpath \"{escaped}\"))");
+        if !folder.read_only {
+            let _ = writeln!(rules, "(allow file-write* (subpath \"{escaped}\"))");
+        }
+    }
+    Ok(rules)
+}
+
 /// The command that starts engine `program` in `folder`, limited to it and to `work` (the
 /// folder of the bot's project, or `folder` again) unless `whole_disk`. `read`: one more
 /// folder it may read, which the service has checked (a workplace's). With `egress` it reaches
@@ -167,23 +282,61 @@ pub fn command(
     whole_disk: bool,
     egress: Option<&Egress>,
 ) -> io::Result<Command> {
-    command_with_app(
+    command_with_extra_folders(program, folder, work, read, &[], whole_disk, egress)
+}
+
+/// Like [`command`], also granting validated `extra_folders` inside the Seatbelt profile.
+pub fn command_with_extra_folders(
+    program: &Path,
+    folder: &Path,
+    work: &Path,
+    read: Option<&Path>,
+    extra_folders: &[ExtraFolder],
+    whole_disk: bool,
+    egress: Option<&Egress>,
+) -> io::Result<Command> {
+    command_inner(
         program,
         folder,
         work,
         &paths::home(),
         read,
+        extra_folders,
         whole_disk,
         egress,
     )
 }
 
+#[cfg(test)]
 fn command_with_app(
     program: &Path,
     folder: &Path,
     work: &Path,
     app_home: &Path,
     read: Option<&Path>,
+    whole_disk: bool,
+    egress: Option<&Egress>,
+) -> io::Result<Command> {
+    command_inner(
+        program,
+        folder,
+        work,
+        app_home,
+        read,
+        &[],
+        whole_disk,
+        egress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn command_inner(
+    program: &Path,
+    folder: &Path,
+    work: &Path,
+    app_home: &Path,
+    read: Option<&Path>,
+    extra_folders: &[ExtraFolder],
     whole_disk: bool,
     egress: Option<&Egress>,
 ) -> io::Result<Command> {
@@ -201,9 +354,18 @@ fn command_with_app(
             .env(WORK, work);
         return Ok(command);
     }
-    sandbox_command(program, folder, work, read, app_home, egress)
+    sandbox_command_with_extra(
+        program,
+        folder,
+        work,
+        read,
+        extra_folders,
+        app_home,
+        egress,
+    )
 }
 
+#[cfg(test)]
 fn sandbox_command(
     program: &Path,
     folder: &Path,
@@ -212,6 +374,35 @@ fn sandbox_command(
     app: &Path,
     egress: Option<&Egress>,
 ) -> io::Result<Command> {
+    sandbox_command_with_extra(program, folder, work, read, &[], app, egress)
+}
+
+fn sandbox_command_with_extra(
+    program: &Path,
+    folder: &Path,
+    work: &Path,
+    read: Option<&Path>,
+    extra_folders: &[ExtraFolder],
+    app: &Path,
+    egress: Option<&Egress>,
+) -> io::Result<Command> {
+    // Validate extra folders before and after canonicalization so symlinks cannot escape into
+    // sensitive credential directories, and Seatbelt sees real paths.
+    let mut resolved_extra = Vec::with_capacity(extra_folders.len());
+    for extra in extra_folders {
+        validate_extra_folder(&extra.path).map_err(io::Error::other)?;
+        let canonical = extra.path.canonicalize()?;
+        let entry = if extra.read_only {
+            ExtraFolder::read_only(canonical)
+        } else {
+            ExtraFolder {
+                path: canonical,
+                read_only: false,
+            }
+        };
+        resolved_extra.push(entry);
+    }
+    let extra_rules = extra_folder_rules(&resolved_extra).map_err(io::Error::other)?;
     // The system compares real paths: a link in any of these would make the rule miss.
     let (program, folder, work) = (
         program.canonicalize()?,
@@ -231,8 +422,8 @@ fn sandbox_command(
     policy.validate(&app).map_err(io::Error::other)?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
     let profile = match egress {
-        Some(_) => [PROFILE, NETWORK].concat(),
-        None => PROFILE.to_owned(),
+        Some(_) => [PROFILE, &extra_rules, NETWORK].concat(),
+        None => [PROFILE, &extra_rules].concat(),
     };
     command
         .args(["-p", &profile, "-D"])
@@ -960,5 +1151,101 @@ for name in [
                 "{service} should be denied under NETWORK"
             );
         }
+    }
+
+    #[test]
+    fn sbpl_string_escaping_protects_quotes_and_backslashes() {
+        assert_eq!(escape_sbpl_string("/Users/alice/docs"), "/Users/alice/docs");
+        assert_eq!(
+            escape_sbpl_string(r#"/Users/alice/my "quoted" \ folder"#),
+            r#"/Users/alice/my \"quoted\" \\ folder"#
+        );
+    }
+
+    #[test]
+    fn extra_folder_rules_emit_read_only_and_read_write_with_escaping() {
+        let ro = ExtraFolder::read_only(r#"/Users/alice/ref "docs" \ v1"#);
+        let rw = ExtraFolder {
+            path: PathBuf::from("/Users/alice/shared work/"),
+            read_only: false,
+        };
+
+        let ro_rules = extra_folder_rules(std::slice::from_ref(&ro)).unwrap();
+        assert_eq!(
+            ro_rules,
+            "(allow file-read* (subpath \"/Users/alice/ref \\\"docs\\\" \\\\ v1\"))\n"
+        );
+        assert!(!ro_rules.contains("file-write*"));
+
+        let combined = extra_folder_rules(&[ro, rw]).unwrap();
+        assert_eq!(
+            combined,
+            concat!(
+                "(allow file-read* (subpath \"/Users/alice/ref \\\"docs\\\" \\\\ v1\"))\n",
+                "(allow file-read* (subpath \"/Users/alice/shared work\"))\n",
+                "(allow file-write* (subpath \"/Users/alice/shared work\"))\n",
+            )
+        );
+    }
+
+    #[test]
+    fn extra_folder_validation_rejects_relative_control_root_and_credential_paths() {
+        for bad in [
+            "",
+            "relative/docs",
+            "./docs",
+            "~/.ssh",
+            "/",
+            "///",
+            "/.",
+            "/Users/alice/../bob",
+            "/Users/alice/..",
+            "/Users/alice/docs\0evil",
+            "/Users/alice/docs\n(allow default)",
+            "/Users/alice/docs\r(allow default)",
+            "/Users/alice/.ssh",
+            "/Users/alice/.SSH/keys",
+            "/Users/alice/Library/Keychains",
+            "/Users/alice/library/keychains/login",
+            "/Library/Keychains",
+            "/Users/alice/.aws",
+            "/Users/alice/.AWS/profiles",
+            "/Users/alice/.gnupg",
+            "/Users/alice/.kube",
+            "/Users/alice/.config/gcloud",
+            "/Users/alice/.config/GCLOUD/creds",
+            "/etc/shadow",
+            "/private/etc/shadow",
+            "/etc/master.passwd",
+            "/private/etc/master.passwd",
+        ] {
+            assert!(
+                validate_extra_folder(Path::new(bad)).is_err(),
+                "expected `{bad}` to be rejected"
+            );
+        }
+
+        for good in [
+            "/Users/alice/docs",
+            "/Users/alice/my-ssh-notes",
+            "/Users/alice/aws-sdk",
+            "/Users/alice/.config/app",
+            "/Users/alice/Library/Application Support/Custom",
+            r#"/Users/alice/my "quoted" \ folder"#,
+        ] {
+            assert!(
+                validate_extra_folder(Path::new(good)).is_ok(),
+                "expected `{good}` to be accepted"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extra_folder_validation_rejects_non_utf8_paths() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let bad = Path::new(OsStr::from_bytes(b"/tmp/extra-\xff-dir"));
+        assert!(validate_extra_folder(bad).is_err());
     }
 }

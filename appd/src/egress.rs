@@ -11,11 +11,12 @@ use crate::core::Msg;
 use crate::hooks::Until;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::thread;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 /// Connections served at once; more are dropped unanswered.
@@ -45,23 +46,47 @@ struct Rule {
     port: Option<u16>,
 }
 
+fn parse_port(text: &str) -> Option<u16> {
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().filter(|p| *p > 0)
+}
+
 fn parse(text: &str) -> Result<Rule, String> {
     let bad = || {
-        format!("`{text}` is not a host: write `host`, `*.domain`, with `:port` if one port only")
+        format!(
+            "`{text}` is not a host: write `host`, `*.domain`, or `[ipv6]`, with `:port` if one port only"
+        )
     };
+    if let Some(rest) = text.strip_prefix('[') {
+        let (addr, tail) = rest.split_once(']').ok_or_else(bad)?;
+        let ip = Ipv6Addr::from_str(addr).map_err(|_| bad())?;
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(port_str) = tail.strip_prefix(':') {
+            Some(parse_port(port_str).ok_or_else(bad)?)
+        } else {
+            return Err(bad());
+        };
+        return Ok(Rule {
+            host: ip.to_string(),
+            wild: false,
+            port,
+        });
+    }
+    if text.contains('[') || text.contains(']') {
+        return Err(bad());
+    }
     let text = text.to_ascii_lowercase();
     let (name, port) = match text.rsplit_once(':') {
-        Some((name, port)) => {
-            let port = port.parse().ok().filter(|p| *p > 0).ok_or_else(bad)?;
-            (name, Some(port))
-        }
+        Some((name, port)) => (name, Some(parse_port(port).ok_or_else(bad)?)),
         None => (text.as_str(), None),
     };
     let (host, wild) = match name.strip_prefix("*.") {
         Some(host) => (host, true),
         None => (name, false),
     };
-    // shortcut: no IPv6 address literals; add them when a workplace needs one.
     let label =
         |l: &str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     match host.split('.').all(label) {
@@ -79,11 +104,28 @@ pub fn check(text: &str) -> Result<(), String> {
     parse(text).map(drop)
 }
 
+fn canonical_host(host: &str) -> Option<String> {
+    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return Ipv6Addr::from_str(inner).ok().map(|ip| ip.to_string());
+    }
+    if host.contains('[') || host.contains(']') {
+        return None;
+    }
+    if host.contains(':') {
+        return Ipv6Addr::from_str(host).ok().map(|ip| ip.to_string());
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
 /// The rule of `rules` that lets `host:port` through, if there is one.
 fn permit<'a>(rules: &'a [Rule], host: &str, port: u16) -> Option<&'a Rule> {
+    let host = canonical_host(host)?;
+    let is_ipv6 = host.contains(':');
     rules.iter().find(|r| {
         let port_ok = r.port.map_or(port == 80 || port == 443, |p| p == port);
         let host_ok = match r.wild {
+            true if is_ipv6 => false,
             true => host.strip_suffix(&r.host).is_some_and(|rest| {
                 rest.len() > 1
                     && rest.ends_with('.')
@@ -113,14 +155,57 @@ fn canonical_host_header(host: &str, port: u16) -> String {
     }
 }
 
-/// Starts listening and returns the port. With `fixed`, every connection is the holder of that
-/// key and needs no credentials: for a client that cannot send them (Chrome).
-pub fn start(tx: Sender<Msg>, fixed: Option<String>) -> io::Result<u16> {
+/// A running egress proxy listener. Dropping it stops the accept loop cleanly and releases its
+/// socket so no background thread or port leaks on daemon stop or test teardown.
+pub struct Proxy {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    accept: Option<JoinHandle<()>>,
+}
+
+impl Proxy {
+    /// The loopback port this proxy listens on.
+    pub fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
+    /// Stops the accept loop promptly and waits for the listener thread to exit.
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.accept.take() {
+            // Wake the blocking `listener.accept()` call so the loop observes `stop`.
+            let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Starts listening and returns a handle owning the listener thread. With `fixed`, every
+/// connection is the holder of that key and needs no credentials: for a client that cannot send
+/// them (Chrome).
+pub fn start(tx: Sender<Msg>, fixed: Option<String>) -> io::Result<Proxy> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let port = listener.local_addr()?.port();
+    let addr = listener.local_addr()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
     static OPEN: AtomicUsize = AtomicUsize::new(0);
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+    let accept = thread::spawn(move || {
+        while !stop_flag.load(Ordering::Acquire) {
+            let Ok((stream, _)) = listener.accept() else {
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
+                continue;
+            };
+            if stop_flag.load(Ordering::Acquire) {
+                break;
+            }
             if OPEN.fetch_add(1, Ordering::SeqCst) >= MAX_OPEN {
                 OPEN.fetch_sub(1, Ordering::SeqCst);
                 continue;
@@ -135,7 +220,11 @@ pub fn start(tx: Sender<Msg>, fixed: Option<String>) -> io::Result<u16> {
             });
         }
     });
-    Ok(port)
+    Ok(Proxy {
+        addr,
+        stop,
+        accept: Some(accept),
+    })
 }
 
 fn reply(mut stream: &TcpStream, status: u16, line: &str) -> io::Result<()> {
@@ -148,6 +237,84 @@ fn reply(mut stream: &TcpStream, status: u16, line: &str) -> io::Result<()> {
         stream,
         "HTTP/1.1 {status} {line}\r\n{challenge}content-length: 0\r\nconnection: close\r\n\r\n"
     )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    host: String,
+    port: u16,
+    path: String,
+}
+
+fn parse_authority(target: &str) -> Option<(String, u16)> {
+    if let Some(rest) = target.strip_prefix('[') {
+        let (addr, tail) = rest.split_once(']')?;
+        let port_str = tail.strip_prefix(':')?;
+        let port = parse_port(port_str)?;
+        let ip = Ipv6Addr::from_str(addr).ok()?;
+        return Some((ip.to_string(), port));
+    }
+    if target.contains('[') || target.contains(']') {
+        return None;
+    }
+    let (host, port_str) = target.split_once(':')?;
+    let port = parse_port(port_str)?;
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let valid_host = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    valid_host.then_some((host, port))
+}
+
+fn normalize_uri_host(raw_host: &str) -> Option<String> {
+    if let Some(inner) = raw_host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return Ipv6Addr::from_str(inner).ok().map(|ip| ip.to_string());
+    }
+    if raw_host.contains('[') || raw_host.contains(']') || raw_host.contains(':') {
+        return None;
+    }
+    let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+fn parse_target(connect: bool, target: &str) -> Result<Target, (u16, String)> {
+    let bad = |line: &str| (400, line.to_owned());
+    if connect {
+        let (host, port) =
+            parse_authority(target).ok_or_else(|| bad("the request names no host and port"))?;
+        return Ok(Target {
+            host,
+            port,
+            path: String::new(),
+        });
+    }
+    let uri: ureq::http::Uri = target.parse().map_err(|_| bad("bad address"))?;
+    if !uri
+        .scheme_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("http"))
+    {
+        // Another scheme in a proxy request has no way through: https goes by `CONNECT`.
+        return Err((400, "use CONNECT for https".into()));
+    }
+    let Some(raw_host) = uri.host() else {
+        return Err(bad("the request names no host and port"));
+    };
+    let port = uri.port_u16().unwrap_or(80);
+    if port == 0 {
+        return Err(bad("the request names no host and port"));
+    }
+    let host = normalize_uri_host(raw_host).ok_or_else(|| bad("bad address"))?;
+    let path = uri.path_and_query().map_or("/", |p| p.as_str()).to_owned();
+    Ok(Target { host, port, path })
+}
+
+fn format_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
 }
 
 /// Serves one connection. An error is the answer still to be sent.
@@ -217,31 +384,18 @@ fn serve(stream: &TcpStream, tx: &Sender<Msg>, fixed: Option<&str>) -> Result<()
     };
     let rules: Vec<Rule> = rules.iter().filter_map(|r| parse(r).ok()).collect();
     let connect = method.eq_ignore_ascii_case("CONNECT");
-    let uri: ureq::http::Uri = target.parse().map_err(|_| bad("bad address"))?;
-    let (host, port) = match connect {
-        true => (uri.host(), uri.port_u16()),
-        false
-            if uri
-                .scheme_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case("http")) =>
-        {
-            (uri.host(), uri.port_u16().or(Some(80)))
-        }
-        // Another scheme in a proxy request has no way through: https goes by `CONNECT`.
-        false => return Err((400, "use CONNECT for https".into())),
-    };
-    let (Some(host), Some(port)) = (host, port) else {
-        return Err(bad("the request names no host and port"));
-    };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let Target { host, port, path } = parse_target(connect, &target)?;
     let Some(rule) = permit(&rules, &host, port) else {
+        let display = format_host_port(&host, port);
         return Err((
             403,
-            format!("Bate's network limit: {host}:{port} is not an allowed host"),
+            format!("Bate's network limit: {display} is not an allowed host"),
         ));
     };
-    let upstream = connect_to(&host, port, rule)
-        .map_err(|e| (502, format!("cannot reach {host}:{port}: {e}")))?;
+    let upstream = connect_to(&host, port, rule).map_err(|e| {
+        let display = format_host_port(&host, port);
+        (502, format!("cannot reach {display}: {e}"))
+    })?;
     let mut to = &upstream;
     // One write for the head and what came with it (a request's start, for a plain request): a
     // host that answers as soon as it has read something never sees half a head.
@@ -251,7 +405,6 @@ fn serve(stream: &TcpStream, tx: &Sender<Msg>, fixed: Option<&str>) -> Result<()
         out.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .map_err(|_| bad("gone"))?;
     } else {
-        let path = uri.path_and_query().map_or("/", |p| p.as_str());
         let host_header = canonical_host_header(&host, port);
         first = format!(
             "{method} {path} HTTP/1.1\r\nhost: {host_header}\r\n{kept}connection: close\r\n\r\n"
@@ -330,6 +483,9 @@ fn connect_addrs(
 /// Opens the connection. A name that only a wildcard matched is not taken to non-public
 /// addresses: local services and internal networks are not for a name someone else controls.
 fn connect_to(host: &str, port: u16, rule: &Rule) -> io::Result<TcpStream> {
+    if let Ok(ip) = Ipv6Addr::from_str(host) {
+        return connect_addrs([SocketAddr::from((ip, port))], rule);
+    }
     connect_addrs((host, port).to_socket_addrs()?, rule)
 }
 
@@ -450,7 +606,8 @@ mod tests {
             }
         });
         let status = |key: &str, port: u16| {
-            let via = ureq::Proxy::new(&format!("http://{key}:x@127.0.0.1:{proxy}")).unwrap();
+            let via =
+                ureq::Proxy::new(&format!("http://{key}:x@127.0.0.1:{}", proxy.port())).unwrap();
             let config = ureq::Agent::config_builder()
                 .proxy(Some(via))
                 .http_status_as_error(false)
@@ -504,10 +661,136 @@ mod tests {
                 .call()
                 .map(|r| r.status().as_u16())
         };
-        assert_eq!(status(proxy, port).unwrap(), 200);
+        assert_eq!(status(proxy.port(), port).unwrap(), 200);
         // Not on the host that is off the list, and not through the listener that has no key.
-        assert_ne!(status(proxy, port.wrapping_add(1)).ok(), Some(200));
-        assert_ne!(status(other, port).ok(), Some(200));
+        assert_ne!(status(proxy.port(), port.wrapping_add(1)).ok(), Some(200));
+        assert_ne!(status(other.port(), port).ok(), Some(200));
+    }
+
+    #[test]
+    fn bracketed_ipv6_rules_parse_match_canonically_and_reject_invalid_forms() {
+        for good in [
+            "[::1]",
+            "[2001:db8::1]",
+            "[2001:0db8:0000:0000::0001]",
+            "[2001:DB8::1]:8443",
+            "[::1]:8080",
+            "[::ffff:127.0.0.1]:443",
+        ] {
+            assert!(check(good).is_ok(), "{good}");
+        }
+
+        for bad in [
+            "2001:db8::1",
+            "::1",
+            "2001:db8::1:8443",
+            "*.[::1]",
+            "*.[::1]:443",
+            "[::1",
+            "[::1]foo",
+            "[::1]:",
+            "[::1]:0",
+            "[::1]:abc",
+            "[::1]:+80",
+            "[::1]:99999",
+            "[]",
+            "[not-an-ip]",
+            "[2001:db8::1%en0]",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+
+        // Canonical IPv6 matching: leading zeros and case normalize to RFC 5952 form.
+        assert!(allowed(&["[2001:0db8::1]"], "2001:db8::1", 443));
+        assert!(allowed(&["[2001:0db8::1]"], "2001:db8::1", 80));
+        assert!(!allowed(&["[2001:0db8::1]"], "2001:db8::1", 8443));
+        assert!(allowed(&["[2001:db8::1]"], "2001:0DB8:0000::0001", 443));
+        assert!(allowed(&["[2001:db8::1]:8443"], "2001:db8::1", 8443));
+        assert!(!allowed(&["[2001:db8::1]:8443"], "2001:db8::1", 443));
+        assert!(allowed(&["[::1]:8080"], "::1", 8080));
+        assert!(allowed(&["[::1]"], "0:0:0:0:0:0:0:1", 443));
+        // Wildcard DNS rules must never match IPv4-mapped IPv6 literals.
+        assert!(!allowed(&["*.0.0.1"], "::ffff:127.0.0.1", 443));
+    }
+
+    #[test]
+    fn connect_and_http_target_parsing_handles_bracketed_ipv6() {
+        assert_eq!(
+            parse_target(true, "[2001:0db8::1]:8443").unwrap(),
+            Target {
+                host: "2001:db8::1".to_owned(),
+                port: 8443,
+                path: String::new(),
+            }
+        );
+        assert_eq!(
+            parse_target(true, "[::1]:443").unwrap(),
+            Target {
+                host: "::1".to_owned(),
+                port: 443,
+                path: String::new(),
+            }
+        );
+        assert_eq!(
+            parse_target(false, "http://[2001:0db8::1]:8080/api/v1?x=1").unwrap(),
+            Target {
+                host: "2001:db8::1".to_owned(),
+                port: 8080,
+                path: "/api/v1?x=1".to_owned(),
+            }
+        );
+        assert_eq!(
+            parse_target(false, "http://[2001:db8::1]/path").unwrap(),
+            Target {
+                host: "2001:db8::1".to_owned(),
+                port: 80,
+                path: "/path".to_owned(),
+            }
+        );
+
+        for bad_connect in [
+            "2001:db8::1:8443",
+            "2001:db8::1",
+            "[2001:db8::1]",
+            "[2001:db8::1]:0",
+            "[2001:db8::1]:abc",
+            "[::1",
+            "[::1]foo:443",
+            "[not-ipv6]:443",
+        ] {
+            assert!(parse_target(true, bad_connect).is_err(), "{bad_connect}");
+        }
+
+        for bad_http in [
+            "http://2001:db8::1/path",
+            "http://[::1]:0/path",
+            "http://[not-ipv6]:8080/path",
+            "https://[::1]/path",
+        ] {
+            assert!(parse_target(false, bad_http).is_err(), "{bad_http}");
+        }
+    }
+
+    #[test]
+    fn dropping_a_proxy_stops_its_listener_and_releases_the_port() {
+        let (tx, _rx) = mpsc::channel();
+        let proxy = start(tx, None).unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], proxy.port()));
+        assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok());
+        drop(proxy);
+        assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn explicit_proxy_shutdown_is_idempotent_and_closes_the_listener() {
+        let (tx, _rx) = mpsc::channel();
+        let mut proxy = start(tx, None).unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], proxy.port()));
+        assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok());
+        proxy.shutdown();
+        proxy.shutdown();
+        drop(proxy);
+        assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err());
     }
 
     #[test]
@@ -572,7 +855,7 @@ mod tests {
         });
 
         let send_raw = |req: &str| -> String {
-            let mut client = TcpStream::connect(("127.0.0.1", proxy)).unwrap();
+            let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
             client
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
