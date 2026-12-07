@@ -262,12 +262,29 @@ export type Surface = { uri: string; name: string; description?: string; kind: S
 /** A named action a surface offers (`act_surface`). `input`: the action takes words the person writes. */
 export type SurfaceAction = { tool: string; label: string; input?: boolean };
 
-export type NoticeSeverity = "info" | "warn" | "error" | "ok" | (string & {});
+export type NoticeSeverity = "info" | "warn" | "warning" | "error" | "danger" | "critical" | "ok" | "success" | (string & {});
 
 export type NoticeMetric = { label: string; value: string };
 
-/** One declarative section of a `frame` surface. */
+export type FrameKvItem =
+  | { key?: string; label?: string; value: string }
+  | [string, string];
+
+/** One declarative section of a `frame` surface (accepts both Web UI and native schema aliases). */
 export type FrameSection =
+  | {
+      kind: "keyValue" | "key_value" | "kv";
+      title?: string;
+      heading?: string;
+      items?: FrameKvItem[] | Record<string, string>;
+      entries?: FrameKvItem[] | Record<string, string>;
+    }
+  | { kind: "list"; title?: string; heading?: string; items?: string[] }
+  | { kind: "progress"; title?: string; heading?: string; label?: string; value: number; max?: number }
+  | { kind: "markdown" | "text"; title?: string; heading?: string; text?: string; body?: string };
+
+/** Canonicalized frame section ready to render as plain text. */
+export type NormalizedFrameSection =
   | { kind: "keyValue"; title?: string; items: { key: string; value: string }[] }
   | { kind: "list"; title?: string; items: string[] }
   | { kind: "progress"; title?: string; label?: string; value: number; max?: number }
@@ -308,7 +325,7 @@ export type SurfacePart =
       title: string;
       subtitle?: string;
       status?: string;
-      sections: FrameSection[];
+      sections?: FrameSection[];
     });
 
 /** What `preview_workplace` says of a folder: its manifest and what installing it would fetch. */

@@ -1,7 +1,20 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PART, clampOffset, count, nextOffset, prevOffset, range, visibleNodes } from "./surface.ts";
+import {
+  PART,
+  clampOffset,
+  count,
+  nextOffset,
+  normalizeFrameSection,
+  normalizeFrameSections,
+  normalizeNoticeMetrics,
+  normalizeNoticeSeverity,
+  prevOffset,
+  progressRatio,
+  range,
+  visibleNodes,
+} from "./surface.ts";
 import type { SurfacePart } from "./types.ts";
 
 const code = (offset: number, n: number, total: number): SurfacePart => ({
@@ -95,9 +108,163 @@ test("notice and frame parts default optional paging safely", () => {
   assert.equal(clampOffset({ kind: "frame", title: "Shrank", sections: [], offset: 200, total: 50 }), 0);
 });
 
-test("the surface is drawn as text: nothing in it can run markup or script", () => {
+test("unknown frame section kinds return null instead of a raw object", () => {
+  assert.equal(normalizeFrameSection({ kind: "future_chart", series: [1, 2, 3] }), null);
+  assert.equal(normalizeFrameSection({ kind: "" }), null);
+  assert.equal(normalizeFrameSection({}), null);
+  assert.equal(normalizeFrameSection(null), null);
+  assert.equal(normalizeFrameSection(undefined), null);
+  assert.equal(normalizeFrameSection("plain-string"), null);
+  assert.equal(normalizeFrameSection(42), null);
+
+  const mixed = normalizeFrameSections([
+    { kind: "unknown_widget", data: { nested: true } },
+    null,
+    { kind: "list", items: ["Keep me"] },
+    { kind: "another_unknown" },
+  ]);
+  assert.deepEqual(mixed, [{ kind: "list", items: ["Keep me"] }]);
+});
+
+test("kv and key_value frame sections align with native schema aliases", () => {
+  assert.deepEqual(
+    normalizeFrameSection({
+      kind: "kv",
+      heading: "Target",
+      entries: [
+        { label: "Branch", value: "main" },
+        ["Commit", "abc123"],
+      ],
+    }),
+    {
+      kind: "keyValue",
+      title: "Target",
+      items: [
+        { key: "Branch", value: "main" },
+        { key: "Commit", value: "abc123" },
+      ],
+    },
+  );
+
+  assert.deepEqual(
+    normalizeFrameSection({
+      kind: "key_value",
+      title: "Build",
+      entries: { Env: "prod", Retries: 3 },
+    }),
+    {
+      kind: "keyValue",
+      title: "Build",
+      items: [
+        { key: "Env", value: "prod" },
+        { key: "Retries", value: "3" },
+      ],
+    },
+  );
+
+  assert.deepEqual(
+    normalizeFrameSection({
+      type: "keyValue",
+      title: "Canonical",
+      items: [{ key: "Host", value: "localhost" }],
+    }),
+    {
+      kind: "keyValue",
+      title: "Canonical",
+      items: [{ key: "Host", value: "localhost" }],
+    },
+  );
+
+  assert.deepEqual(
+    normalizeFrameSection({ kind: "text", heading: "Summary", body: "Plain text body." }),
+    { kind: "markdown", title: "Summary", text: "Plain text body." },
+  );
+
+  assert.deepEqual(
+    normalizeFrameSection({ kind: "list", heading: "Steps", items: "not-an-array" }),
+    { kind: "list", title: "Steps", items: [] },
+  );
+});
+
+test("missing or non-array frame sections never throw", () => {
+  assert.deepEqual(normalizeFrameSections(undefined), []);
+  assert.deepEqual(normalizeFrameSections(null), []);
+  assert.deepEqual(normalizeFrameSections("not-an-array"), []);
+  assert.deepEqual(normalizeFrameSections({ kind: "kv" }), []);
+
+  const missingSections: SurfacePart = { kind: "frame", title: "No sections" };
+  assert.equal(count(missingSections), 0);
+  assert.equal(range(missingSections), "Nothing here");
+  assert.equal(nextOffset(missingSections), undefined);
+  assert.equal(prevOffset(missingSections), undefined);
+  assert.equal(clampOffset(missingSections), 0);
+
+  const nonArraySections: SurfacePart = JSON.parse('{"kind":"frame","title":"Malformed","sections":"oops"}');
+  assert.equal(count(nonArraySections), 0);
+  assert.equal(range(nonArraySections), "Nothing here");
+  assert.equal(clampOffset(nonArraySections), 0);
+});
+
+test("notice severity whitelists known values and normalizes untrusted strings safely", () => {
+  assert.deepEqual(normalizeNoticeSeverity("info"), {
+    level: "info",
+    label: "Notice",
+    className: "surface-severity info",
+  });
+  assert.deepEqual(normalizeNoticeSeverity("warn"), {
+    level: "warn",
+    label: "Warning",
+    className: "surface-severity warn",
+  });
+  assert.deepEqual(normalizeNoticeSeverity(" WARNING "), {
+    level: "warn",
+    label: "Warning",
+    className: "surface-severity warn",
+  });
+  assert.deepEqual(normalizeNoticeSeverity("error"), {
+    level: "error",
+    label: "Error",
+    className: "surface-severity error",
+  });
+  assert.deepEqual(normalizeNoticeSeverity("Danger"), {
+    level: "error",
+    label: "Error",
+    className: "surface-severity error",
+  });
+  assert.deepEqual(normalizeNoticeSeverity("success"), {
+    level: "ok",
+    label: "Done",
+    className: "surface-severity ok",
+  });
+  assert.deepEqual(normalizeNoticeSeverity("ok"), {
+    level: "ok",
+    label: "Done",
+    className: "surface-severity ok",
+  });
+
+  for (const untrusted of [undefined, null, "", "   ", "custom-spoofed", "<script>alert(1)</script>", 123, {}]) {
+    assert.deepEqual(normalizeNoticeSeverity(untrusted), {
+      level: "info",
+      label: "Notice",
+      className: "surface-severity info",
+    });
+  }
+
+  assert.deepEqual(normalizeNoticeMetrics("bad"), []);
+  assert.deepEqual(normalizeNoticeMetrics([{ key: "Steps", value: 2 }, { label: "Status", value: "ok" }]), [
+    { label: "Steps", value: "2" },
+    { label: "Status", value: "ok" },
+  ]);
+  assert.deepEqual(progressRatio(3, 4), { value: 3, max: 4, percent: 75 });
+  assert.deepEqual(progressRatio(Number.NaN, 0), { value: 0, max: 100, percent: 0 });
+  assert.deepEqual(progressRatio(150, 100), { value: 100, max: 100, percent: 100 });
+});
+
+test("the surface is drawn as text: nothing in it can run markup or script, and unknown sections never return raw objects", () => {
   const source = readFileSync(new URL("./Surfaces.tsx", import.meta.url), "utf8");
-  for (const way of ["dangerouslySetInnerHTML", "innerHTML", "<iframe", "srcDoc", "Markdown", "eval("]) {
+  for (const way of ["dangerouslySetInnerHTML", "innerHTML", "<iframe", "srcDoc", "Markdown", "eval(", "return _exhaustive"]) {
     assert.ok(!source.includes(way), way);
   }
+  const css = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+  assert.ok(!/\.surface-metrics\b[^}]*\d+px/.test(css), ".surface-metrics uses a design token rather than a hardcoded px value");
 });

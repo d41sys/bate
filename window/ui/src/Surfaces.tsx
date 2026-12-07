@@ -1,7 +1,19 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { listen, request } from "./service.ts";
-import { PART, clampOffset, nextOffset, prevOffset, range, visibleNodes } from "./surface.ts";
-import type { FrameSection, NoticeSeverity, Surface, SurfaceAction, SurfaceKind, SurfacePart } from "./types.ts";
+import {
+  PART,
+  clampOffset,
+  nextOffset,
+  normalizeFrameSection,
+  normalizeFrameSections,
+  normalizeNoticeMetrics,
+  normalizeNoticeSeverity,
+  prevOffset,
+  progressRatio,
+  range,
+  visibleNodes,
+} from "./surface.ts";
+import type { FrameSection, NormalizedFrameSection, Surface, SurfaceAction, SurfaceKind, SurfacePart } from "./types.ts";
 import { ChevronDown, ChevronRight } from "./icons.ts";
 
 const KINDS: Record<SurfaceKind, string> = { table: "Table", tree: "Tree", code: "Code", notice: "Notice", frame: "Frame" };
@@ -10,28 +22,6 @@ const LONG = 32;
 
 type NoticePart = Extract<SurfacePart, { kind: "notice" }>;
 type FramePart = Extract<SurfacePart, { kind: "frame" }>;
-
-function severityClass(severity?: NoticeSeverity): string {
-  switch (severity?.toLowerCase()) {
-    case "warn":
-    case "warning":
-      return "surface-severity warn";
-    case "error":
-    case "danger":
-      return "surface-severity error";
-    case "ok":
-    case "success":
-      return "surface-severity ok";
-    default:
-      return "surface-severity info";
-  }
-}
-
-function progressRatio(value: number, max = 100): { value: number; max: number; percent: number } {
-  const safeMax = Number.isFinite(max) && max > 0 ? max : 100;
-  const safeVal = Number.isFinite(value) ? Math.min(safeMax, Math.max(0, value)) : 0;
-  return { value: safeVal, max: safeMax, percent: Math.round((safeVal / safeMax) * 100) };
-}
 
 function ActionButtons({
   actions,
@@ -75,17 +65,19 @@ export function NoticeCard({
   part: NoticePart;
   onAct: (tool: string, target?: string, text?: string) => void;
 }) {
-  const severity = part.severity?.trim() || "info";
+  const severity = normalizeNoticeSeverity(part.severity);
+  const metrics = normalizeNoticeMetrics(part.metrics);
+  const actions = Array.isArray(part.actions) ? part.actions : [];
   return (
     <article className="surface-notice">
       <header className="surface-card-head">
-        <span className={severityClass(part.severity)}>{severity}</span>
+        <span className={severity.className}>{severity.label}</span>
         <h3>{part.title}</h3>
       </header>
       {part.body && <p className="surface-prose">{part.body}</p>}
-      {!!part.metrics?.length && (
+      {metrics.length > 0 && (
         <dl className="surface-metrics">
-          {part.metrics.map((m, i) => (
+          {metrics.map((m, i) => (
             <div className="surface-metric" key={`${m.label}-${i}`}>
               <dt>{m.label}</dt>
               <dd>{m.value}</dd>
@@ -93,23 +85,25 @@ export function NoticeCard({
           ))}
         </dl>
       )}
-      {!!part.actions?.length && (
+      {actions.length > 0 && (
         <div className="actions">
-          <ActionButtons actions={part.actions} onAct={onAct} />
+          <ActionButtons actions={actions} onAct={onAct} />
         </div>
       )}
     </article>
   );
 }
 
-function FrameSectionView({ section }: { section: FrameSection }) {
-  switch (section.kind) {
+export function FrameSectionView({ section }: { section: FrameSection | NormalizedFrameSection }) {
+  const normalized = normalizeFrameSection(section);
+  if (!normalized) return null;
+  switch (normalized.kind) {
     case "keyValue":
       return (
         <section className="surface-section">
-          {section.title && <h4>{section.title}</h4>}
+          {normalized.title && <h4>{normalized.title}</h4>}
           <dl className="surface-kv">
-            {section.items.map((item, i) => (
+            {normalized.items.map((item, i) => (
               <div className="surface-kv-row" key={`${item.key}-${i}`}>
                 <dt>{item.key}</dt>
                 <dd>{item.value}</dd>
@@ -121,20 +115,20 @@ function FrameSectionView({ section }: { section: FrameSection }) {
     case "list":
       return (
         <section className="surface-section">
-          {section.title && <h4>{section.title}</h4>}
+          {normalized.title && <h4>{normalized.title}</h4>}
           <ul className="surface-list">
-            {section.items.map((item, i) => <li key={i}>{item}</li>)}
+            {normalized.items.map((item, i) => <li key={i}>{item}</li>)}
           </ul>
         </section>
       );
     case "progress": {
-      const p = progressRatio(section.value, section.max);
+      const p = progressRatio(normalized.value, normalized.max);
       return (
         <section className="surface-section">
-          {section.title && <h4>{section.title}</h4>}
+          {normalized.title && <h4>{normalized.title}</h4>}
           <div className="surface-progress">
             <div className="surface-progress-head">
-              <span>{section.label ?? `${p.value} / ${p.max}`}</span>
+              <span>{normalized.label ?? `${p.value} / ${p.max}`}</span>
               <small>{p.percent}%</small>
             </div>
             <progress className="surface-bar" value={p.value} max={p.max} />
@@ -145,13 +139,14 @@ function FrameSectionView({ section }: { section: FrameSection }) {
     case "markdown":
       return (
         <section className="surface-section">
-          {section.title && <h4>{section.title}</h4>}
-          <div className="surface-prose">{section.text}</div>
+          {normalized.title && <h4>{normalized.title}</h4>}
+          <div className="surface-prose">{normalized.text}</div>
         </section>
       );
     default: {
-      const _exhaustive: never = section;
-      return _exhaustive;
+      const _exhaustive: never = normalized;
+      void _exhaustive;
+      return null;
     }
   }
 }
@@ -164,6 +159,8 @@ export function FrameSurface({
   part: FramePart;
   onAct: (tool: string, target?: string, text?: string) => void;
 }) {
+  const sections = normalizeFrameSections(part.sections);
+  const actions = Array.isArray(part.actions) ? part.actions : [];
   return (
     <article className="surface-frame">
       <header className="surface-card-head">
@@ -173,18 +170,18 @@ export function FrameSurface({
         </div>
         {part.status && <span className="badge quiet">{part.status}</span>}
       </header>
-      {part.sections.length === 0 ? (
+      {sections.length === 0 ? (
         <p className="note">Nothing here yet.</p>
       ) : (
         <div className="surface-sections">
-          {part.sections.map((section, i) => (
+          {sections.map((section, i) => (
             <FrameSectionView key={`${section.kind}-${i}`} section={section} />
           ))}
         </div>
       )}
-      {!!part.actions?.length && (
+      {actions.length > 0 && (
         <div className="actions">
-          <ActionButtons actions={part.actions} onAct={onAct} />
+          <ActionButtons actions={actions} onAct={onAct} />
         </div>
       )}
     </article>
