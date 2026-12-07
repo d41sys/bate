@@ -4,10 +4,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::ffi::OsStr;
+#[cfg(target_os = "macos")]
 use std::os::fd::AsRawFd;
+#[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "macos")]
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 
 /// Largest frame either way, newline included. A screenshot comes as base64.
 pub const MAX_FRAME: usize = 64 << 20;
@@ -211,7 +216,42 @@ fn text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What a `Kind::Desktop` permission is for, shared between the engine (which asks) and the
+/// service (which verifies before running). The whole action is the target, never cut: a grant is
+/// for exactly this, and the user reads all of it.
+pub fn permission_target(args: &Map<String, Value>) -> Result<String, String> {
+    let arg = |key: &str| {
+        args.get(key).map_or(String::new(), |v| match v {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+    };
+    let (action, app) = (arg("action"), arg("app"));
+    let what = match action.as_str() {
+        "apps" => "list the apps and windows".to_owned(),
+        "look" => format!("look at {app}"),
+        "screenshot" => format!("take a picture of {app}"),
+        "press" => format!("press element {} in {app}", arg("element")),
+        "set_value" => format!(
+            "set element {} in {app} to: {}",
+            arg("element"),
+            arg("value")
+        ),
+        "type" => format!("type into {app}: {}", arg("text")),
+        other => {
+            return Err(format!(
+                "`{other}` is not an action: apps, look, screenshot, press, set_value or type."
+            ));
+        }
+    };
+    if action != "apps" && app.trim().is_empty() {
+        return Err("`app` must be the name of an app, as `apps` lists it.".into());
+    }
+    Ok(what)
+}
+
 /// The program file of the process on the other end of `stream`, if it can be told.
+#[cfg(target_os = "macos")]
 pub fn peer_exe(stream: &UnixStream) -> Option<PathBuf> {
     let mut pid: libc::pid_t = 0;
     let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
@@ -356,6 +396,7 @@ mod tests {
         assert_eq!(line, r#"{"id":1,"action":"messages","limit":20}"#);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn single_line_desktop_and_history_fields_reject_controls_and_unicode_line_breaks() {
         for bad in [
@@ -401,5 +442,42 @@ mod tests {
             r#"{"id":7,"action":"set_value","app":"A","window":4,"element":2,"value":"v"}"#
         );
         assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), request);
+    }
+
+    #[test]
+    fn permission_target_formats_every_desktop_action_and_rejects_bad_ones() {
+        let target = |v: Value| permission_target(v.as_object().unwrap());
+        assert_eq!(
+            target(json!({"action": "apps"})),
+            Ok("list the apps and windows".to_owned())
+        );
+        assert_eq!(
+            target(json!({"action": "look", "app": "TextEdit"})),
+            Ok("look at TextEdit".to_owned())
+        );
+        assert_eq!(
+            target(json!({"action": "screenshot", "app": "TextEdit"})),
+            Ok("take a picture of TextEdit".to_owned())
+        );
+        assert_eq!(
+            target(json!({"action": "press", "app": "TextEdit", "element": 4})),
+            Ok("press element 4 in TextEdit".to_owned())
+        );
+        assert_eq!(
+            target(json!({"action": "set_value", "app": "TextEdit", "element": 2, "value": "hi"})),
+            Ok("set element 2 in TextEdit to: hi".to_owned())
+        );
+        assert_eq!(
+            target(json!({"action": "type", "app": "TextEdit", "text": "hello"})),
+            Ok("type into TextEdit: hello".to_owned())
+        );
+        for bad in [
+            json!({"action": "look"}),
+            json!({"action": "look", "app": "   "}),
+            json!({"action": "fly"}),
+            json!({"action": "selection"}),
+        ] {
+            assert!(target(bad.clone()).is_err(), "{bad}");
+        }
     }
 }

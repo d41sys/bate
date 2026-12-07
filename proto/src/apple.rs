@@ -121,6 +121,22 @@ pub fn app(tool: &str) -> Option<&'static App> {
     APPS.iter().find(|a| a.tool == tool)
 }
 
+/// What a permission is for when running `tool` with `args`: `(kind, target, title)`.
+/// Shared between the engine (which asks) and the service (which verifies before running).
+pub fn permission_target(
+    tool: &str,
+    args: &Map<String, Value>,
+) -> Result<(Kind, String, String), String> {
+    let app = app(tool).ok_or_else(|| format!("there is no app `{tool}`"))?;
+    let call = app.parse(args)?;
+    let title = format!("{}: {}", app.tool, call.action);
+    // The target names the action too, so an "Always" for one read is not one for another.
+    let target = format!("{} {}\n{}", app.tool, call.action, call.shown)
+        .trim_end()
+        .to_owned();
+    Ok((call.kind, target, title))
+}
+
 /// What one call asks for, checked.
 pub struct Call {
     pub kind: Kind,
@@ -283,5 +299,39 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn permission_target_matches_kind_target_and_title() {
+        let send = json!({"action": "send", "to": "+49", "text": "hi"});
+        assert_eq!(
+            permission_target("messages", send.as_object().unwrap()),
+            Ok((
+                Kind::AppleChange,
+                "messages send\nto: +49\ntext: hi".to_owned(),
+                "messages: send".to_owned(),
+            ))
+        );
+        let read = json!({"action": "search", "to": "+49", "query": "lunch", "limit": "5"});
+        assert_eq!(
+            permission_target("messages", read.as_object().unwrap()),
+            Ok((
+                Kind::AppleRead,
+                "messages search\nto: +49\nquery: lunch\nlimit: 5".to_owned(),
+                "messages: search".to_owned(),
+            ))
+        );
+        let list = json!({"action": "list"});
+        assert_eq!(
+            permission_target("notes", list.as_object().unwrap()),
+            Ok((
+                Kind::AppleRead,
+                "notes list".to_owned(),
+                "notes: list".to_owned(),
+            ))
+        );
+        assert!(permission_target("safari", list.as_object().unwrap()).is_err());
+        let wipe = json!({"action": "wipe"});
+        assert!(permission_target("notes", wipe.as_object().unwrap()).is_err());
     }
 }
