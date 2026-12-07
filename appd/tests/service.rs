@@ -4222,6 +4222,167 @@ fn an_always_answer_is_remembered_for_exactly_that_action_until_it_is_removed() 
 }
 
 #[test]
+fn folder_and_prefix_scoped_grants_match_within_boundaries_and_refuse_invalid_scopes() {
+    let home = home("scoped-grants");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let permissions = |w: &mut Window| w.ok("get_permissions", json!({"bot": bot}));
+
+    // Ask to write a file inside `/work/app` and check invalid scope answers fail closed.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "do write /work/app/src/main.rs"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+        .clone();
+    for bad_answer in [
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "prefix", "target": "/work/app"}),
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "folder", "target": "/work/app/../app"}),
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "folder", "target": "/work/other"}),
+        json!({"bot": bot, "question": q["question"], "choice": "Approve", "scope": "folder", "target": "/work/app"}),
+    ] {
+        let id = w.send("answer", bad_answer);
+        let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+        assert_eq!(refused["code"], "bad_request", "{refused}");
+    }
+
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "folder", "target": "/work/app"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    let grants = permissions(&mut w)["grants"].clone();
+    assert_eq!(grants.as_array().unwrap().len(), 1, "{grants}");
+    assert_eq!(
+        (
+            &grants[0]["kind"],
+            &grants[0]["target"],
+            &grants[0]["scope"]
+        ),
+        (&json!("write"), &json!("/work/app"), &json!("folder"))
+    );
+
+    // Other files inside `/work/app` are approved automatically; siblings and `..` still ask.
+    assert_eq!(
+        act(&mut w, &bot, "n2", "write /work/app/src/lib.rs", None),
+        "chose Approve"
+    );
+    assert_eq!(
+        act(&mut w, &bot, "n3", "write /work/app2/main.rs", Some("Deny")),
+        "chose Deny"
+    );
+    assert_eq!(
+        act(
+            &mut w,
+            &bot,
+            "n4",
+            "write /work/app/../secret",
+            Some("Deny")
+        ),
+        "chose Deny"
+    );
+
+    // Deleting with the wrong scope is refused; deleting with the matching scope removes it.
+    let wrong = w.send(
+        "delete_grant",
+        json!({"bot": bot, "kind": "write", "target": "/work/app", "scope": "exact"}),
+    );
+    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == wrong.as_str());
+    assert_eq!(refused["code"], "no_such_grant", "{refused}");
+
+    w.ok(
+        "delete_grant",
+        json!({"bot": bot, "kind": "write", "target": "/work/app", "scope": "folder"}),
+    );
+    assert_eq!(permissions(&mut w)["grants"], json!([]));
+    assert_eq!(
+        act(
+            &mut w,
+            &bot,
+            "n5",
+            "write /work/app/src/lib.rs",
+            Some("Deny")
+        ),
+        "chose Deny"
+    );
+
+    // Ask to run `cargo test --lib` and grant a `prefix` scope for `cargo test`.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n6", "text": "do run cargo test --lib"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+        .clone();
+    for bad_answer in [
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "folder", "target": "/work/app"}),
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "prefix", "target": "cargo test;"}),
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "prefix", "target": "git status"}),
+    ] {
+        let id = w.send("answer", bad_answer);
+        let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+        assert_eq!(refused["code"], "bad_request", "{refused}");
+    }
+
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "prefix", "target": "cargo test"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    let grants = permissions(&mut w)["grants"].clone();
+    assert_eq!(grants.as_array().unwrap().len(), 1, "{grants}");
+    assert_eq!(
+        (
+            &grants[0]["kind"],
+            &grants[0]["target"],
+            &grants[0]["scope"]
+        ),
+        (&json!("run"), &json!("cargo test"), &json!("prefix"))
+    );
+
+    // Argv-boundary prefix matches approve; spoofing and shell chaining still ask.
+    assert_eq!(
+        act(&mut w, &bot, "n7", "run cargo test --workspace", None),
+        "chose Approve"
+    );
+    assert_eq!(
+        act(&mut w, &bot, "n8", "run cargo testing", Some("Deny")),
+        "chose Deny"
+    );
+    assert_eq!(
+        act(&mut w, &bot, "n9", "run cargo test; rm -rf /", Some("Deny")),
+        "chose Deny"
+    );
+    assert_eq!(
+        act(
+            &mut w,
+            &bot,
+            "n10",
+            "run cargo test && whoami",
+            Some("Deny")
+        ),
+        "chose Deny"
+    );
+    assert_eq!(
+        act(&mut w, &bot, "n11", "run cargo test $(id)", Some("Deny")),
+        "chose Deny"
+    );
+
+    // Deleting without `scope` removes the scoped grant cleanly.
+    w.ok(
+        "delete_grant",
+        json!({"bot": bot, "kind": "run", "target": "cargo test"}),
+    );
+    assert_eq!(permissions(&mut w)["grants"], json!([]));
+    assert_eq!(
+        act(&mut w, &bot, "n12", "run cargo test --lib", Some("Deny")),
+        "chose Deny"
+    );
+}
+
+#[test]
 fn a_level_of_always_or_never_is_answered_by_the_service_without_asking() {
     let home = home("levels");
     let _service = Service::start(&home);
