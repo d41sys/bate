@@ -2785,7 +2785,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
     // Not an action: not asked about, nor sent.
     assert_eq!(
         result(3),
-        "`fly` is not an action: open, look, click, type, scroll, press, select, back, forward, reload or wait."
+        "`fly` is not an action: open, look, click, type, vault_fill, scroll, press, select, back, forward, reload or wait."
     );
 }
 
@@ -2872,10 +2872,149 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
     assert_eq!(
         offered,
         json!([
-            "open", "look", "click", "type", "scroll", "press", "select", "back", "forward",
-            "reload", "wait"
+            "open",
+            "look",
+            "click",
+            "type",
+            "vault_fill",
+            "scroll",
+            "press",
+            "select",
+            "back",
+            "forward",
+            "reload",
+            "wait"
         ])
     );
+}
+
+#[test]
+fn browser_vault_fill_validates_opaque_refs_and_forwards_to_service() {
+    let dir = workdir("browser-vault-fill");
+    let model = Model::serve(vec![
+        // Raw secret / missing `vault:` prefix: rejected immediately without asking.
+        vec![call(
+            "c1",
+            "browser_vault_fill",
+            json!({"selector": "#pw", "secret_ref": "plain-not-opaque"}),
+        )],
+        // Invalid selector: rejected immediately without asking.
+        vec![call(
+            "c2",
+            "browser",
+            json!({"action": "vault_fill", "selector": "  ", "secret_ref": "vault:shop"}),
+        )],
+        // Dedicated alias tool forwards `action: "vault_fill"` to `Event::Browser`.
+        vec![call(
+            "c3",
+            "browser_vault_fill",
+            json!({"selector": "#pw", "secret_ref": "vault:shop", "submit": true}),
+        )],
+        // Direct `browser` tool with `action: "vault_fill"`.
+        vec![call(
+            "c4",
+            "browser",
+            json!({"action": "vault_fill", "selector": "textarea#tok", "secret_ref": "vault:api_tok"}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("sign in");
+
+    // c1 and c2 fail locally without prompting; first question is for c3.
+    let events = answer(&mut engine, "Approve");
+    let Some(Event::Question {
+        kind,
+        target,
+        title,
+        ..
+    }) = events.last()
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (kind, target.as_deref(), title.as_str()),
+        (
+            &Some(Kind::Connector),
+            Some("browser"),
+            "Browser: fill secret vault:shop into #pw"
+        )
+    );
+    let asked = engine.until(|e| matches!(e, Event::Browser { .. }));
+    let Some(Event::Browser { request, action }) = asked.last() else {
+        unreachable!()
+    };
+    assert_eq!(
+        Value::Object(action.clone()),
+        json!({"action": "vault_fill", "selector": "#pw", "secret_ref": "vault:shop", "submit": true})
+    );
+    assert_eq!(
+        engine.request(Op::BrowserResult {
+            request: request.clone(),
+            output: Some("Title: Signed in".into()),
+            error: None,
+        }),
+        None
+    );
+
+    let events = answer(&mut engine, "Approve");
+    let Some(Event::Question {
+        kind,
+        target,
+        title,
+        ..
+    }) = events.last()
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (kind, target.as_deref(), title.as_str()),
+        (
+            &Some(Kind::Connector),
+            Some("browser"),
+            "Browser: fill secret vault:api_tok into textarea#tok"
+        )
+    );
+    let asked = engine.until(|e| matches!(e, Event::Browser { .. }));
+    let Some(Event::Browser { request, action }) = asked.last() else {
+        unreachable!()
+    };
+    assert_eq!(
+        Value::Object(action.clone()),
+        json!({"action": "vault_fill", "selector": "textarea#tok", "secret_ref": "vault:api_tok"})
+    );
+    assert_eq!(
+        engine.request(Op::BrowserResult {
+            request: request.clone(),
+            output: Some("Title: Saved".into()),
+            error: None,
+        }),
+        None
+    );
+
+    engine.until(is_turn_end);
+    let requests = model.requests();
+    assert!(offered(&requests[0]).contains(&"browser_vault_fill"));
+    let messages = requests[4]["messages"].as_array().unwrap();
+    let tool_out = |id: &str| {
+        messages.iter().find(|m| m["tool_call_id"] == id).unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        tool_out("c1").contains("vault:<name>"),
+        "{}",
+        tool_out("c1")
+    );
+    assert!(
+        tool_out("c2").contains("CSS selector"),
+        "{}",
+        tool_out("c2")
+    );
+    assert_eq!(tool_out("c3"), "Title: Signed in");
+    assert_eq!(tool_out("c4"), "Title: Saved");
 }
 
 #[test]

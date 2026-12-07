@@ -1145,6 +1145,7 @@ mod tests {
         "remove_chat",
         "answer_secret",
         "list_secrets",
+        "put_secret",
         "remove_secret",
         "confirm_read_tools",
     ];

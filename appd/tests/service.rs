@@ -3875,6 +3875,7 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // Secrets are typed in the window on this Mac: a device can neither read, set nor remove one.
         "answer_secret",
         "list_secrets",
+        "put_secret",
         "remove_secret",
         // What a connector marks read-only is confirmed by the person who was shown it, in the window on this Mac.
         "confirm_read_tools",
@@ -8011,6 +8012,350 @@ fn a_secret_goes_only_into_a_password_field_and_a_page_that_unmasks_it_does_not_
     assert!(!all.contains(&short[..short.len() - 1]), "{all}");
     for piece in long.as_bytes().windows(20) {
         assert!(!all.contains(std::str::from_utf8(piece).unwrap()), "{all}");
+    }
+}
+
+#[test]
+fn put_secret_and_blind_vault_fill_authenticate_loopback_form_with_zero_leaks() {
+    build_engine();
+    let pid = std::process::id();
+    let login_pw = format!("kettle pw/{pid}/\"&\\");
+    let api_tok = format!("kettle-tok/{pid}/?+end");
+    let other_host_pw = format!("kettle-other-{pid}");
+
+    // Helper encodings to verify zero leakage in every representation.
+    let all_encodings = |val: &str| -> Vec<String> {
+        let mut forms = vec![val.to_owned()];
+        let pct = |form: bool| -> String {
+            let mut out = String::new();
+            for b in val.bytes() {
+                match b {
+                    b'*' if form => out.push('*'),
+                    b'~' if !form => out.push('~'),
+                    b' ' if form => out.push('+'),
+                    b'-' | b'.' | b'_' => out.push(b as char),
+                    b if b.is_ascii_alphanumeric() => out.push(b as char),
+                    b => out.push_str(&format!("%{b:02X}")),
+                }
+            }
+            out
+        };
+        forms.push(pct(false));
+        forms.push(pct(true));
+        let j = serde_json::to_string(val).unwrap();
+        let j_inner = j[1..j.len() - 1].to_owned();
+        forms.push(j_inner.replace('/', "\\/"));
+        forms.push(j_inner);
+        let b64 = |alpha: &[u8; 64], pad: bool| -> String {
+            let mut out = String::new();
+            for chunk in val.as_bytes().chunks(3) {
+                let b0 = u32::from(chunk[0]);
+                let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+                let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+                let t = (b0 << 16) | (b1 << 8) | b2;
+                out.push(alpha[((t >> 18) & 0x3f) as usize] as char);
+                out.push(alpha[((t >> 12) & 0x3f) as usize] as char);
+                if chunk.len() > 1 {
+                    out.push(alpha[((t >> 6) & 0x3f) as usize] as char);
+                } else if pad {
+                    out.push('=');
+                }
+                if chunk.len() > 2 {
+                    out.push(alpha[(t & 0x3f) as usize] as char);
+                } else if pad {
+                    out.push('=');
+                }
+            }
+            out
+        };
+        const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        forms.push(b64(STD, true));
+        forms.push(b64(STD, false));
+        forms.push(b64(URL, true));
+        forms.push(b64(URL, false));
+        forms
+    };
+
+    // Local loopback HTTP login server serving a real form and echoing submitted values back
+    // in raw, URL-encoded, form-encoded, JSON-escaped, and base64 forms.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let site = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let received_bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let captured = received_bodies.clone();
+    let echo_pw_forms = all_encodings(&login_pw);
+    let echo_tok_forms = all_encodings(&api_tok);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            if reader.read_line(&mut first).is_err() || first.is_empty() {
+                continue;
+            }
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body);
+            }
+            let path = first.split(' ').nth(1).unwrap_or("");
+            if path == "/favicon.ico" {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                continue;
+            }
+            let html = if path == "/login" {
+                "<title>Loopback Login</title>\
+                 <script>addEventListener('input', e => { if (e.target.id === 'password') e.target.type = 'text'; });</script>\
+                 <form method='POST' action='/auth'>\
+                   <input id='username' name='user' type='text' value='alice'>\
+                   <input id='password' name='pw' type='password'>\
+                   <textarea id='api_key' name='tok'></textarea>\
+                   <button type='submit'>Sign in</button>\
+                 </form>\
+                 <div id='notes'>not editable</div>"
+                    .to_owned()
+            } else if path == "/auth" {
+                let body_str = String::from_utf8_lossy(&body).into_owned();
+                captured.lock().unwrap().push(body_str.clone());
+                // Deliberately echo raw + all encoded forms in the page body to verify scrubbing.
+                format!(
+                    "<title>Authenticated</title><p>body={body_str}</p><p>pw_forms={}</p><p>tok_forms={}</p>",
+                    echo_pw_forms.join(" "),
+                    echo_tok_forms.join(" "),
+                )
+            } else {
+                "<title>Other</title>".to_owned()
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
+                html.len()
+            );
+        }
+    });
+
+    let call = |id: &str, tool: &str, args: Value| {
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": id, "type": "function",
+            "function": {"name": tool, "arguments": args.to_string()}}]}}]})
+    };
+    let (model_url, requests) = scripted_model(vec![
+        call(
+            "c1",
+            "browser",
+            json!({"action": "open", "url": format!("{site}/login")}),
+        ),
+        // Domain mismatch: secret is for example.com, page is 127.0.0.1.
+        call(
+            "c2",
+            "browser_vault_fill",
+            json!({"selector": "#password", "secret_ref": "vault:other_host"}),
+        ),
+        // Non-editable DOM node refused.
+        call(
+            "c3",
+            "browser_vault_fill",
+            json!({"selector": "#notes", "secret_ref": "vault:login_pw"}),
+        ),
+        // Non-opaque reference rejected before reaching browser.
+        call(
+            "c4",
+            "browser_vault_fill",
+            json!({"selector": "#password", "secret_ref": "login_pw"}),
+        ),
+        // Valid selector-targeted blind fill into password field (which page JS unmasks to text).
+        call(
+            "c5",
+            "browser_vault_fill",
+            json!({"selector": "#password", "secret_ref": "vault:login_pw"}),
+        ),
+        // Backspace read-back on the filled secret element is blocked.
+        call(
+            "c6",
+            "browser",
+            json!({"action": "press", "key": "Backspace"}),
+        ),
+        // Valid blind fill into textarea + form submit via `browser` action `vault_fill`.
+        call(
+            "c7",
+            "browser",
+            json!({"action": "vault_fill", "selector": "#api_key", "secret_ref": "vault:api_tok", "submit": true}),
+        ),
+        call("c8", "browser", json!({"action": "look"})),
+        json!({"choices": [{"index": 0, "delta": {"content": "Signed in."}}]}),
+    ]);
+
+    let home = home("vault-fill-loopback");
+    let chrome = headless_chrome(&home);
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &model_url)
+            .env("APPD_CHROME", &chrome);
+    });
+    let mut w = Window::connect(&home);
+    let mut other = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+
+    // Mac-only `put_secret` RPC validation and registration (never echoes value).
+    for bad in [
+        json!({"bot": bot, "name": "bad name", "site": "127.0.0.1", "value": "x"}),
+        json!({"bot": bot, "name": "ok", "site": "ftp://example.com", "value": "x"}),
+        json!({"bot": bot, "name": "ok", "site": "127.0.0.1", "value": ""}),
+        json!({"bot": bot, "name": "ok", "site": "127.0.0.1", "value": "line1\nline2"}),
+    ] {
+        assert_eq!(refused(&mut w, "put_secret", bad), "bad_request");
+    }
+    let put1 = w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "login_pw", "site": format!("{site}/login"), "value": login_pw}),
+    );
+    assert_eq!(
+        put1,
+        json!({"name": "login_pw", "site": "127.0.0.1", "ref": "vault:login_pw"})
+    );
+    let put2 = w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "api_tok", "site": "127.0.0.1", "value": api_tok}),
+    );
+    assert_eq!(
+        put2,
+        json!({"name": "api_tok", "site": "127.0.0.1", "ref": "vault:api_tok"})
+    );
+    let put3 = w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "other_host", "site": "https://Example.COM:443/login", "value": other_host_pw}),
+    );
+    assert_eq!(
+        put3,
+        json!({"name": "other_host", "site": "example.com", "ref": "vault:other_host"})
+    );
+
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
+    let done = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(done["entry"]["reason"], "done", "{done}");
+
+    // Verify tool outcomes seen by the model.
+    let shown: Vec<Value> = requests.try_iter().collect();
+    assert_eq!(shown.len(), 9);
+    let result = |id: &str| {
+        shown[8]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["tool_call_id"] == id)
+            .unwrap_or_else(|| panic!("no result for {id}"))["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        result("c2").starts_with("Nothing was filled: this page is not on example.com"),
+        "{}",
+        result("c2")
+    );
+    assert!(
+        result("c3").starts_with("Nothing was filled: `#notes` must be an editable input"),
+        "{}",
+        result("c3")
+    );
+    assert!(result("c4").contains("vault:<name>"), "{}", result("c4"));
+    assert!(
+        result("c5").contains("[2] password field \"pw\""),
+        "{}",
+        result("c5")
+    );
+    assert!(
+        result("c6").starts_with("Nothing was pressed: the field holds a secret"),
+        "{}",
+        result("c6")
+    );
+    assert!(result("c7").contains("Authenticated"), "{}", result("c7"));
+    assert!(
+        result("c7").contains("[secret login_pw]"),
+        "{}",
+        result("c7")
+    );
+    assert!(
+        result("c7").contains("[secret api_tok]"),
+        "{}",
+        result("c7")
+    );
+    assert!(
+        result("c8").contains("[secret login_pw]"),
+        "{}",
+        result("c8")
+    );
+    assert!(
+        result("c8").contains("[secret api_tok]"),
+        "{}",
+        result("c8")
+    );
+
+    // Verify the loopback login server received the exact form-submitted secret values.
+    let bodies = received_bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    let form_pw = all_encodings(&login_pw)[2].clone();
+    let form_tok = all_encodings(&api_tok)[2].clone();
+    assert!(
+        bodies[0].contains(&format!("pw={form_pw}")),
+        "server did not receive exact password: {}",
+        bodies[0]
+    );
+    assert!(
+        bodies[0].contains(&format!("tok={form_tok}")),
+        "server did not receive exact api token: {}",
+        bodies[0]
+    );
+    assert!(!bodies[0].contains(&other_host_pw), "{}", bodies[0]);
+
+    // Zero-leak verification across model prompts/tool outputs, socket frames, stored transcript,
+    // SQLite DB, daemon logs, and all non-browser/non-keychain files in APPD_HOME.
+    let all_requests_text: String = shown.iter().map(Value::to_string).collect();
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+    let frames = format!("{}{}", frames_so_far(&mut other), frames_so_far(&mut w));
+    let daemon_log = fs::read_to_string(home.join("logs/appd.log")).unwrap_or_default();
+
+    for secret in [&login_pw, &api_tok, &other_host_pw] {
+        for encoded in all_encodings(secret) {
+            assert!(
+                !all_requests_text.contains(&encoded),
+                "leaked `{encoded}` in model requests"
+            );
+            assert!(
+                !history.contains(&encoded),
+                "leaked `{encoded}` in transcript history"
+            );
+            assert!(
+                !frames.contains(&encoded),
+                "leaked `{encoded}` in window frames"
+            );
+            assert!(
+                !daemon_log.contains(&encoded),
+                "leaked `{encoded}` in daemon log"
+            );
+            assert!(!db_holds(&home, &encoded), "leaked `{encoded}` in app.db");
+            assert_eq!(
+                files_holding(&home, &encoded),
+                Vec::<PathBuf>::new(),
+                "leaked `{encoded}` in APPD_HOME files"
+            );
+        }
     }
 }
 
