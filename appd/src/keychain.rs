@@ -58,6 +58,21 @@ impl From<base::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Keychain account for a connector's stdio `env` map.
+pub fn connector_env_account(bot: &str, name: &str) -> String {
+    format!("connector:{bot}:{name}:env")
+}
+
+/// Keychain account for a connector's HTTP `headers` map.
+pub fn connector_headers_account(bot: &str, name: &str) -> String {
+    format!("connector:{bot}:{name}:headers")
+}
+
+/// Keychain account for a routine's webhook token.
+pub fn routine_hook_token_account(bot: &str, id: &str) -> String {
+    format!("routine:{bot}:{id}:hook_token")
+}
+
 /// Protects nothing: a keychain file of Bate's own is guarded as `app.db` is, by the mode of the
 /// home (0700), not by the login password.
 const FILE_PASSWORD: &str = "bate-test";
@@ -349,6 +364,19 @@ fn person(account: &str) -> base::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_names_are_scoped_by_bot_and_kind() {
+        assert_eq!(connector_env_account("b1", "cli"), "connector:b1:cli:env");
+        assert_eq!(
+            connector_headers_account("b1", "web"),
+            "connector:b1:web:headers"
+        );
+        assert_eq!(
+            routine_hook_token_account("b1", "abcd1234"),
+            "routine:b1:abcd1234:hook_token"
+        );
+    }
 
     #[test]
     fn a_code_means_absent_would_ask_or_a_plain_error() {
