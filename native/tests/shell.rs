@@ -541,7 +541,7 @@ fn quick_ask_queued_followup_shows_queued_notice_without_working_indicator() {
         "b1",
         json!({"type": "turn_end", "reason": "done"}),
     );
-    settle(&mut p.runtime(), |a| !a.state.running);
+    settle(&mut p.runtime(), quick_ask::ready);
     p.runtime().finish_rows();
     assert!(has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
 
