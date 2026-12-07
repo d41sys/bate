@@ -623,3 +623,375 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
     assert!(lines[1]["result"]["tools"].as_array().unwrap().len() >= 5);
     assert_eq!(lines[2]["result"]["isError"], false, "{lines:?}");
 }
+
+fn serve_redirect(location: String) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = std::io::Read::read(&mut stream, &mut buf);
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    format!("http://127.0.0.1:{}/start", addr.port())
+}
+
+fn serve_redirect_loop(max_accepts: usize) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let port = addr.port();
+    thread::spawn(move || {
+        for step in 1..=max_accepts {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/hop-{step}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+    format!("http://127.0.0.1:{port}/hop-0")
+}
+
+#[test]
+fn security_regressions_ssrf_redirects_allowlist_traversal_and_act_brief() {
+    let plugins = repo_root().join("plugins");
+
+    // 1. SSRF blocking: unspecified (0.0.0.0 / ::), CGNAT (100.64.0.1), link-local (169.254.169.254),
+    //    multicast (224.0.0.1), AND 302 redirect hops + redirect-count cap in BOTH browser & web-search-fetch.
+    let blocked_urls = [
+        "http://0.0.0.0/",
+        "http://[::]/",
+        "http://100.64.0.1/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://224.0.0.1/",
+    ];
+    for (plugin_dir, tool_name) in [
+        ("browser", "page_watch_hash"),
+        ("web-search-fetch", "fetch_markdown"),
+    ] {
+        let reqs: Vec<Value> = blocked_urls
+            .iter()
+            .enumerate()
+            .map(|(i, url)| {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": i + 1,
+                    "method": "tools/call",
+                    "params": {"name": tool_name, "arguments": {"url": url}}
+                })
+            })
+            .collect();
+        let replies = mcp_stdio_exchange(&plugins.join(plugin_dir), &[], &reqs);
+        assert_eq!(replies.len(), blocked_urls.len());
+        for (url, reply) in blocked_urls.iter().zip(replies.iter()) {
+            assert_eq!(
+                reply["result"]["isError"], true,
+                "{plugin_dir}/{tool_name} must block {url}: {reply}"
+            );
+            let msg = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                msg.contains("SSRF"),
+                "{plugin_dir}/{tool_name} error for {url} should mention SSRF: {msg}"
+            );
+        }
+
+        // Redirect SSRF bypass: initial loopback URL is permitted under BATE_ALLOW_LOOPBACK_TEST=1,
+        // but 302 Location -> 169.254.169.254 or 100.64.0.1 MUST be blocked on the redirect hop!
+        let redir_meta = serve_redirect("http://169.254.169.254/latest/meta-data/".into());
+        let redir_cgnat = serve_redirect("http://100.64.0.1/secret".into());
+        let redir_loop = serve_redirect_loop(8);
+        let redir_replies = mcp_stdio_exchange(
+            &plugins.join(plugin_dir),
+            &[("BATE_ALLOW_LOOPBACK_TEST", "1")],
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool_name,"arguments":{"url":redir_meta}}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool_name,"arguments":{"url":redir_cgnat}}}),
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":tool_name,"arguments":{"url":redir_loop}}}),
+            ],
+        );
+        for (label, reply) in [
+            ("redirect->metadata", &redir_replies[0]),
+            ("redirect->cgnat", &redir_replies[1]),
+        ] {
+            assert_eq!(
+                reply["result"]["isError"], true,
+                "{plugin_dir}/{tool_name} {label} must be blocked: {reply}"
+            );
+            let msg = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                msg.contains("SSRF"),
+                "{plugin_dir}/{tool_name} {label} must mention SSRF: {msg}"
+            );
+        }
+        assert_eq!(
+            redir_replies[2]["result"]["isError"], true,
+            "{plugin_dir}/{tool_name} excessive redirects must be blocked: {}",
+            redir_replies[2]
+        );
+        assert!(
+            redir_replies[2]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("too many redirects"),
+            "{}",
+            redir_replies[2]
+        );
+    }
+
+    // 2. Messaging plugin: BATE_OWNER_ALLOWLIST fails CLOSED when unset or empty, and Telegram
+    //    error messages never leak TELEGRAM_BOT_TOKEN.
+    let tmp = std::env::temp_dir().join(format!("bate-sec-reg-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let db_path = tmp.join("chat.db");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE handle(ROWID INTEGER PRIMARY KEY, id TEXT);
+         CREATE TABLE message(ROWID INTEGER PRIMARY KEY, handle_id INTEGER, text TEXT, is_from_me INTEGER);
+         INSERT INTO handle VALUES (1, '+15550001111');
+         INSERT INTO message VALUES (10, 1, 'hello', 0);",
+    )
+    .unwrap();
+    drop(conn);
+
+    for allowlist_env in [None, Some(""), Some(" , ")] {
+        let mut env = vec![("BATE_IMESSAGE_DB", db_path.to_str().unwrap())];
+        if let Some(val) = allowlist_env {
+            env.push(("BATE_OWNER_ALLOWLIST", val));
+        }
+        let replies = mcp_stdio_exchange(
+            &plugins.join("messaging"),
+            &env,
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_imessage","arguments":{"limit":5}}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_message","arguments":{"channel":"imessage","recipient":"+15550001111","text":"hi"}}}),
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send_message","arguments":{"channel":"telegram","recipient":"12345","text":"hi"}}}),
+            ],
+        );
+        for (i, reply) in replies.iter().enumerate() {
+            assert_eq!(
+                reply["result"]["isError"], true,
+                "messaging call {i} must fail closed when BATE_OWNER_ALLOWLIST={allowlist_env:?}: {reply}"
+            );
+            assert!(
+                reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("BATE_OWNER_ALLOWLIST"),
+                "{reply}"
+            );
+        }
+    }
+
+    // Telegram error string must never leak TELEGRAM_BOT_TOKEN.
+    let tg_replies = mcp_stdio_exchange(
+        &plugins.join("messaging"),
+        &[
+            ("BATE_OWNER_ALLOWLIST", "12345"),
+            ("TELEGRAM_BOT_TOKEN", "super-secret-tg-token-999"),
+            ("BATE_TELEGRAM_API", "http://127.0.0.1:9"),
+        ],
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"channel":"telegram","recipient":"12345","text":"hi"}}}),
+        ],
+    );
+    assert_eq!(tg_replies[0]["result"]["isError"], true);
+    assert!(
+        !tg_replies[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("super-secret-tg-token-999"),
+        "TELEGRAM_BOT_TOKEN leaked in error: {}",
+        tg_replies[0]
+    );
+
+    // 3. Daemon E2E: call_plugin_tool path traversal & invalid bot rejection + act_brief
+    //    editableFields enforcement & non-builtin tool dispatch.
+    let mail_log = tmp.join("mail-send.jsonl");
+    let daemon = Daemon::start(
+        "sec-reg",
+        &[("BATE_MAIL_SEND_LOG", mail_log.to_str().unwrap())],
+    );
+    let mut c = SockClient::connect(&daemon.home);
+    let bot = c.ok("create_bot", json!({"name": "BriefBot"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Install official mail-calendar plugin so we can test real non-builtin plugin dispatch via act_brief.
+    c.ok(
+        "install_plugin",
+        json!({"path": plugins.join("mail-calendar").to_str().unwrap()}),
+    );
+
+    // call_plugin_tool rejects path traversal in `plugin` AND invalid/nonexistent `bot`.
+    let bad_plug = c.call(
+        "call_plugin_tool",
+        json!({"plugin": "../escape", "tool": "list_inbox", "arguments": {}}),
+    );
+    assert_eq!(
+        bad_plug["success"], false,
+        "traversal plugin must fail: {bad_plug}"
+    );
+    let bad_bot = c.call(
+        "call_plugin_tool",
+        json!({"plugin": "mail-calendar", "bot": "../escape", "tool": "list_inbox", "arguments": {}}),
+    );
+    assert_eq!(
+        bad_bot["success"], false,
+        "invalid bot must fail: {bad_bot}"
+    );
+
+    // Seed a BriefCard with three actions:
+    //  - a1: mail-calendar__send_email with editableFields: ["subject", "body"] (NOT "to")
+    //  - a2: memory_write with editableFields: [] (none editable)
+    //  - a3: unknown_tool (unsupported non-builtin tool)
+    let card = proto::brief::BriefCard {
+        id: "brief-1".into(),
+        bot: bot.clone(),
+        conversation: "conv-1".into(),
+        title: "Inbox triage".into(),
+        summary: "Draft reply ready".into(),
+        actions: vec![
+            proto::brief::BriefAction {
+                id: "a1".into(),
+                label: "Send reply".into(),
+                preview: "To: ada@example.com".into(),
+                tool: "mail-calendar__send_email".into(),
+                arguments: json!({"to": "ada@example.com", "subject": "Hi", "body": "Original"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                editable_fields: vec!["subject".into(), "body".into()],
+                risk: proto::brief::Risk::High,
+                status: proto::brief::ActionStatus::Pending,
+            },
+            proto::brief::BriefAction {
+                id: "a2".into(),
+                label: "Write note".into(),
+                preview: "Note".into(),
+                tool: "memory_write".into(),
+                arguments: json!({"name": "n.md", "text": "hello"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                editable_fields: vec![],
+                risk: proto::brief::Risk::Low,
+                status: proto::brief::ActionStatus::Pending,
+            },
+            proto::brief::BriefAction {
+                id: "a3".into(),
+                label: "Unknown".into(),
+                preview: "Unknown".into(),
+                tool: "not_a_real_tool".into(),
+                arguments: serde_json::Map::new(),
+                editable_fields: vec![],
+                risk: proto::brief::Risk::Medium,
+                status: proto::brief::ActionStatus::Pending,
+            },
+        ],
+        at_ms: 1_700_000_000_000,
+    };
+    let db = rusqlite::Connection::open(daemon.home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![
+            card.id,
+            card.bot,
+            card.conversation,
+            serde_json::to_string(&card).unwrap(),
+            card.at_ms as i64
+        ],
+    )
+    .unwrap();
+    drop(db);
+
+    // Editing a non-editable field (`to`) MUST be rejected and leave action Pending.
+    let bad_edit = c.call(
+        "act_brief",
+        json!({
+            "bot": bot,
+            "brief": "brief-1",
+            "action": "a1",
+            "decision": "edit",
+            "arguments": {"to": "attacker@evil.example", "body": "hijacked"}
+        }),
+    );
+    assert_eq!(
+        bad_edit["success"], false,
+        "non-editable field edit must fail: {bad_edit}"
+    );
+    assert!(
+        bad_edit["error"].as_str().unwrap().contains("not editable"),
+        "{bad_edit}"
+    );
+    assert!(!mail_log.exists(), "rejected edit must not dispatch email");
+
+    // Editing when editableFields is empty MUST be rejected.
+    let empty_edit = c.call(
+        "act_brief",
+        json!({
+            "bot": bot,
+            "brief": "brief-1",
+            "action": "a2",
+            "decision": "edit",
+            "arguments": {"text": "tampered"}
+        }),
+    );
+    assert_eq!(
+        empty_edit["success"], false,
+        "edit on empty editableFields must fail: {empty_edit}"
+    );
+    assert!(
+        empty_edit["error"]
+            .as_str()
+            .unwrap()
+            .contains("no editable fields"),
+        "{empty_edit}"
+    );
+
+    // Approving an unsupported tool MUST fail instead of silently marking Approved with dispatched: false.
+    let bad_tool = c.call(
+        "act_brief",
+        json!({"bot": bot, "brief": "brief-1", "action": "a3", "decision": "approve"}),
+    );
+    assert_eq!(
+        bad_tool["success"], false,
+        "unsupported tool must fail: {bad_tool}"
+    );
+
+    // Editing ONLY editable fields (`subject`, `body`) on `mail-calendar__send_email` succeeds
+    // AND dispatches to the installed plugin while preserving `to: ada@example.com`!
+    let good_edit = c.ok(
+        "act_brief",
+        json!({
+            "bot": bot,
+            "brief": "brief-1",
+            "action": "a1",
+            "decision": "edit",
+            "arguments": {"subject": "Updated Subject", "body": "Approved body"}
+        }),
+    );
+    assert_eq!(good_edit["dispatched"], true, "{good_edit}");
+    let sent = fs::read_to_string(&mail_log).expect("mail-calendar plugin must have executed");
+    let sent_json: Value = serde_json::from_str(sent.trim()).unwrap();
+    assert_eq!(sent_json["to"], "ada@example.com");
+    assert_eq!(sent_json["subject"], "Updated Subject");
+    assert_eq!(sent_json["body"], "Approved body");
+
+    // Verify a3 remained Pending after its refusal, while a1 is Approved.
+    let briefs = c.ok("list_briefs", json!({"bot": bot}));
+    let actions = briefs["briefs"][0]["actions"].as_array().unwrap();
+    assert_eq!(actions[0]["status"], "approved");
+    assert_eq!(actions[1]["status"], "pending");
+    assert_eq!(actions[2]["status"], "pending");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

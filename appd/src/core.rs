@@ -253,6 +253,16 @@ pub enum Msg {
         id: Value,
         result: Result<Value, String>,
     },
+    /// Async completion of an approved Actionable Brief plugin tool call (`act_brief`).
+    BriefPluginDone {
+        client: u64,
+        id: Value,
+        bot: String,
+        brief_id: String,
+        action_id: String,
+        orig_args: serde_json::Map<String, Value>,
+        result: Result<Value, String>,
+    },
     /// An async loopback MCP bridge tool call finished off the core's thread.
     McpBridgeDone {
         bot: String,
@@ -1303,6 +1313,46 @@ impl Core {
             Msg::PluginToolDone { client, id, result } => {
                 let mapped = result.map_err(|err| ("plugin_failed", err));
                 self.reply(client, &id, "call_plugin_tool", mapped);
+            }
+            Msg::BriefPluginDone {
+                client,
+                id,
+                bot,
+                brief_id,
+                action_id,
+                orig_args,
+                result,
+            } => {
+                let outcome: Result<Value, (&'static str, String)> = match result {
+                    Ok(val) if val.get("isError").and_then(Value::as_bool) != Some(true) => {
+                        match self.store.brief(&bot, &brief_id) {
+                            Ok(Some(card)) => Ok(json!({
+                                "card": card,
+                                "dispatched": true,
+                                "result": val,
+                            })),
+                            Ok(None) => Err(("no_such_brief", format!("no brief `{brief_id}`"))),
+                            Err(e) => Err(internal(e)),
+                        }
+                    }
+                    Ok(val) => {
+                        let msg = val["content"][0]["text"]
+                            .as_str()
+                            .map_or_else(|| val.to_string(), str::to_owned);
+                        Err(("dispatch_failed", msg))
+                    }
+                    Err(err) => Err(("dispatch_failed", err)),
+                };
+                if outcome.is_err()
+                    && let Ok(Some(mut card)) = self.store.brief(&bot, &brief_id)
+                    && let Some(act) = card.actions.iter_mut().find(|a| a.id == action_id)
+                {
+                    act.status = proto::brief::ActionStatus::Pending;
+                    act.arguments = orig_args;
+                    let _ = self.store.put_brief(&card);
+                    self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
+                }
+                self.reply(client, &id, "act_brief", outcome);
             }
             Msg::McpBridgeDone {
                 bot,
@@ -4373,26 +4423,44 @@ impl Core {
                     self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
                     return Ok(Some(json!({"card": card})));
                 }
-                if decision == "edit"
-                    && let Some(edits) = f.get("arguments").and_then(Value::as_object)
-                {
+                let orig_args = act.arguments.clone();
+                if decision == "edit" {
+                    if act.editable_fields.is_empty() {
+                        return Err(bad("this brief action has no editable fields"));
+                    }
+                    let edits = f
+                        .get("arguments")
+                        .and_then(Value::as_object)
+                        .ok_or_else(|| {
+                            bad("`decision: \"edit\"` requires an `arguments` object")
+                        })?;
+                    for k in edits.keys() {
+                        if !act.editable_fields.iter().any(|allowed| allowed == k) {
+                            return Err(bad(format!(
+                                "field `{k}` is not editable on this brief action"
+                            )));
+                        }
+                    }
                     for (k, v) in edits {
                         act.arguments.insert(k.clone(), v.clone());
                     }
                 }
-                act.status = proto::brief::ActionStatus::Approved;
                 let tool = act.tool.clone();
                 let args = act.arguments.clone();
-                self.store.put_brief(&card).map_err(internal)?;
-                self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
-                // Dispatch the approved action through the standard MCP bridge audit & permission gate
-                // if it matches a built-in bridge tool; otherwise return the approved payload.
-                let dispatched = matches!(
+                let is_builtin = matches!(
                     tool.as_str(),
                     "browser" | "apple" | "desktop" | "memory_write" | "message_bot"
                 );
-                if dispatched {
-                    let (reply_tx, _reply_rx) = std::sync::mpsc::channel();
+                if is_builtin {
+                    if self.is_paused(&bot) {
+                        return Err(("paused", "the bot is paused".into()));
+                    }
+                    if let Some(why) = self.token_stop(&bot, false) {
+                        return Err(("token_limit", why));
+                    }
+                    self.classify_mcp_bridge(&bot, &tool, &args)
+                        .map_err(|why| ("bad_request", why))?;
+                    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
                     self.on_mcp_bridge_call(BridgeCall {
                         bot: bot.clone(),
                         generation: 0,
@@ -4400,8 +4468,60 @@ impl Core {
                         arguments: args,
                         reply: reply_tx,
                     });
+                    if let Ok(Err(why)) = reply_rx.try_recv() {
+                        return Err(("dispatch_failed", why));
+                    }
+                    act.status = proto::brief::ActionStatus::Approved;
+                    self.store.put_brief(&card).map_err(internal)?;
+                    self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
+                    return Ok(Some(json!({"card": card, "dispatched": true})));
                 }
-                Ok(Some(json!({"card": card, "dispatched": dispatched})))
+                if let Some((plugin_id, plugin_tool)) = tool.split_once("__")
+                    && crate::plugins::id_ok(plugin_id)
+                    && !plugin_tool.is_empty()
+                {
+                    let installed = crate::plugins::read_installed(plugin_id)
+                        .map_err(|e| ("no_such_plugin", e))?;
+                    act.status = proto::brief::ActionStatus::Approved;
+                    self.store.put_brief(&card).map_err(internal)?;
+                    self.broadcast(&json!({"type": "brief_changed", "bot": bot, "card": card}));
+                    let workdir = paths::bot_dir(&bot);
+                    let extra_env = vec![
+                        (
+                            "BATE_APPD_SOCK".to_owned(),
+                            paths::socket().to_string_lossy().into_owned(),
+                        ),
+                        ("BATE_BOT_ID".to_owned(), bot.clone()),
+                    ];
+                    let sup = self.plugins.clone();
+                    let tx = self.tx.clone();
+                    let req_id = id.clone();
+                    let plugin_tool = plugin_tool.to_owned();
+                    let brief_id = brief_id.to_owned();
+                    let action_id = action_id.to_owned();
+                    std::thread::spawn(move || {
+                        let result = match sup.lock() {
+                            Ok(mut s) => {
+                                s.call_tool(&installed, &workdir, &plugin_tool, &args, &extra_env)
+                            }
+                            Err(_) => Err("plugin supervisor lock poisoned".into()),
+                        };
+                        let _ = tx.send(Msg::BriefPluginDone {
+                            client,
+                            id: req_id,
+                            bot,
+                            brief_id,
+                            action_id,
+                            orig_args,
+                            result,
+                        });
+                    });
+                    return Ok(None);
+                }
+                Err((
+                    "unsupported_tool",
+                    format!("brief action tool `{tool}` cannot be dispatched"),
+                ))
             }
             "forget_memory" => {
                 let bot = self.bot_of(f)?;
@@ -4551,6 +4671,9 @@ impl Core {
             }
             "call_plugin_tool" => {
                 let plugin_id = str_field(f, "plugin")?.to_owned();
+                if !crate::plugins::id_ok(&plugin_id) {
+                    return Err(bad("`plugin` must be a valid plugin id"));
+                }
                 let tool = str_field(f, "tool")?.to_owned();
                 let arguments = f
                     .get("arguments")
@@ -4559,7 +4682,19 @@ impl Core {
                     .unwrap_or_default();
                 let installed = crate::plugins::read_installed(&plugin_id)
                     .map_err(|e| ("no_such_plugin", e))?;
-                let bot_opt = f.get("bot").and_then(Value::as_str).map(str::to_owned);
+                let bot_opt = match f.get("bot") {
+                    None | Some(Value::Null) => None,
+                    Some(_) => {
+                        let bot = str_field(f, "bot")?;
+                        if self.deleting.contains(bot) {
+                            return Err(("no_such_bot", format!("bot `{bot}` is being deleted")));
+                        }
+                        if self.store.bot(bot).map_err(internal)?.is_none() {
+                            return Err(("no_such_bot", format!("no bot `{bot}`")));
+                        }
+                        Some(bot.to_owned())
+                    }
+                };
                 let workdir = match &bot_opt {
                     Some(bot) => paths::bot_dir(bot),
                     None => paths::home(),

@@ -12,12 +12,14 @@ import os
 import re
 import socket
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
 MAX_FETCH_BYTES = 256 * 1024
 MAX_OUTPUT_CHARS = 32 * 1024
-ALLOW_LOOPBACK = os.environ.get("BATE_ALLOW_LOOPBACK_TEST") == "1"
+MAX_REDIRECTS = 5
+CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 
 
 class MarkdownExtractor(html.parser.HTMLParser):
@@ -59,22 +61,85 @@ class MarkdownExtractor(html.parser.HTMLParser):
         return cleaned[:MAX_OUTPUT_CHARS]
 
 
+def _allow_loopback() -> bool:
+    return os.environ.get("BATE_ALLOW_LOOPBACK_TEST") == "1"
+
+
+def _is_blocked_ip(ip_str: str) -> bool:
+    ip = ipaddress.ip_address(ip_str.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback and _allow_loopback():
+        return False
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        return True
+    if isinstance(ip, ipaddress.IPv4Address) and ip in CGNAT_NET:
+        return True
+    if not ip.is_global:
+        return True
+    return False
+
+
 def check_url(url: str) -> str:
-    parsed = urllib.parse.urlparse(url.strip())
+    clean = url.strip()
+    parsed = urllib.parse.urlparse(clean)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("url must be http or https")
-    if not ALLOW_LOOPBACK:
-        for info in socket.getaddrinfo(parsed.hostname, None):
-            ip = ipaddress.ip_address(info[4][0])
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-                raise ValueError(f"SSRF blocked non-public address for {parsed.hostname}")
-    return url.strip()
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, None)
+    except socket.gaierror as e:
+        raise ValueError(f"cannot resolve host: {e}")
+    if not infos:
+        raise ValueError(f"cannot resolve host: {parsed.hostname}")
+    for info in infos:
+        if _is_blocked_ip(info[4][0]):
+            raise ValueError(f"SSRF blocked non-public address for {parsed.hostname}")
+    return clean
+
+
+class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = MAX_REDIRECTS
+
+    def __init__(self, max_redirects: int = MAX_REDIRECTS):
+        super().__init__()
+        self.max_redirects = max_redirects
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        count = getattr(req, "_bate_redirect_count", 0) + 1
+        if count > self.max_redirects:
+            raise urllib.error.HTTPError(
+                newurl,
+                code,
+                f"SSRF guard: too many redirects (max {self.max_redirects})",
+                headers,
+                fp,
+            )
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        clean = check_url(resolved)
+        next_req = super().redirect_request(req, fp, code, msg, headers, clean)
+        if next_req is not None:
+            next_req._bate_redirect_count = count
+        return next_req
+
+
+def safe_urlopen(url: str, headers: dict, timeout: int = 15):
+    clean = check_url(url)
+    req = urllib.request.Request(clean, headers=headers)
+    req._bate_redirect_count = 0
+    opener = urllib.request.build_opener(SafeRedirectHandler())
+    return opener.open(req, timeout=timeout)
 
 
 def fetch_markdown(url: str) -> str:
     clean = check_url(url)
-    req = urllib.request.Request(clean, headers={"User-Agent": "Bate-WebFetch/1.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with safe_urlopen(clean, headers={"User-Agent": "Bate-WebFetch/1.0"}, timeout=15) as resp:
         data = resp.read(MAX_FETCH_BYTES)
     parser = MarkdownExtractor()
     parser.feed(data.decode("utf-8", errors="replace"))
@@ -88,8 +153,7 @@ def web_search(query: str, limit: int = 5) -> str:
         raise ValueError("query must not be empty")
     endpoint = os.environ.get("BATE_SEARCH_URL", "https://html.duckduckgo.com/html/")
     url = f"{endpoint}?q={urllib.parse.quote_plus(q)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "Bate-WebSearch/1.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with safe_urlopen(url, headers={"User-Agent": "Bate-WebSearch/1.0"}, timeout=15) as resp:
         html_text = resp.read(MAX_FETCH_BYTES).decode("utf-8", errors="replace")
     matches = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', html_text, re.S)
     results = []

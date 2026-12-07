@@ -13,12 +13,14 @@ import os
 import re
 import socket
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
 MAX_BYTES = 256 * 1024
+MAX_REDIRECTS = 5
 WINDOW_PROTOCOL = 1
-ALLOW_LOOPBACK = os.environ.get("BATE_ALLOW_LOOPBACK_TEST") == "1"
+CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 
 READ_CDP_ACTIONS = ("look", "tabs", "screenshot", "wait_for")
 ACT_CDP_ACTIONS = ("click", "type", "select", "hover")
@@ -58,25 +60,85 @@ class TextExtractor(html.parser.HTMLParser):
         return "\n".join(self._parts)
 
 
+def _allow_loopback() -> bool:
+    return os.environ.get("BATE_ALLOW_LOOPBACK_TEST") == "1"
+
+
+def _is_blocked_ip(ip_str: str) -> bool:
+    ip = ipaddress.ip_address(ip_str.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback and _allow_loopback():
+        return False
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        return True
+    if isinstance(ip, ipaddress.IPv4Address) and ip in CGNAT_NET:
+        return True
+    if not ip.is_global:
+        return True
+    return False
+
+
 def check_url(url: str) -> str:
-    parsed = urllib.parse.urlparse(url.strip())
+    clean = url.strip()
+    parsed = urllib.parse.urlparse(clean)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("url must be an http or https address")
-    if not ALLOW_LOOPBACK:
-        try:
-            for info in socket.getaddrinfo(parsed.hostname, None):
-                ip = ipaddress.ip_address(info[4][0])
-                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-                    raise ValueError(f"blocked non-public host: {parsed.hostname}")
-        except socket.gaierror as e:
-            raise ValueError(f"cannot resolve host: {e}")
-    return url.strip()
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, None)
+    except socket.gaierror as e:
+        raise ValueError(f"cannot resolve host: {e}")
+    if not infos:
+        raise ValueError(f"cannot resolve host: {parsed.hostname}")
+    for info in infos:
+        if _is_blocked_ip(info[4][0]):
+            raise ValueError(f"SSRF blocked non-public host: {parsed.hostname}")
+    return clean
+
+
+class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = MAX_REDIRECTS
+
+    def __init__(self, max_redirects: int = MAX_REDIRECTS):
+        super().__init__()
+        self.max_redirects = max_redirects
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        count = getattr(req, "_bate_redirect_count", 0) + 1
+        if count > self.max_redirects:
+            raise urllib.error.HTTPError(
+                newurl,
+                code,
+                f"SSRF guard: too many redirects (max {self.max_redirects})",
+                headers,
+                fp,
+            )
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        clean = check_url(resolved)
+        next_req = super().redirect_request(req, fp, code, msg, headers, clean)
+        if next_req is not None:
+            next_req._bate_redirect_count = count
+        return next_req
+
+
+def safe_urlopen(url: str, headers: dict, timeout: int = 15):
+    clean = check_url(url)
+    req = urllib.request.Request(clean, headers=headers)
+    req._bate_redirect_count = 0
+    opener = urllib.request.build_opener(SafeRedirectHandler())
+    return opener.open(req, timeout=timeout)
 
 
 def page_watch_hash(url: str, selector: str = "") -> dict:
     clean = check_url(url)
-    req = urllib.request.Request(clean, headers={"User-Agent": "Bate-Browser-Plugin/1.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with safe_urlopen(clean, headers={"User-Agent": "Bate-Browser-Plugin/1.0"}, timeout=15) as resp:
         raw = resp.read(MAX_BYTES)
     parser = TextExtractor()
     parser.feed(raw.decode("utf-8", errors="replace"))

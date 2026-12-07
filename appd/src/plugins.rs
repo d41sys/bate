@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 /// Default plugin idle hibernation timeout: 10 minutes. Override via `BATE_PLUGIN_IDLE_MS` for tests.
 pub const DEFAULT_IDLE_MS: u64 = 10 * 60 * 1000;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_ENTRIES: usize = 1024;
+const MAX_UNPACKED_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_CENTRAL_DIR_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_NESTING_DEPTH: usize = 16;
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn idle_duration() -> Duration {
@@ -145,12 +149,17 @@ pub fn verify_sha256(path: &Path, expected: &str) -> Result<String, String> {
     Ok(actual)
 }
 
-pub fn validate_manifest(m: &PluginManifest) -> Result<(), String> {
-    let id_ok = (1..=48).contains(&m.id.len())
-        && m.id
+/// Returns true if `id` is a valid plugin identifier (1..=48 lowercase ASCII letters, digits,
+/// `-`, or `_`). Rejects path traversal (`..`, `/`, `\`), NUL, empty strings, and special chars.
+pub fn id_ok(id: &str) -> bool {
+    (1..=48).contains(&id.len())
+        && id
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
-    if !id_ok {
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+pub fn validate_manifest(m: &PluginManifest) -> Result<(), String> {
+    if !id_ok(&m.id) {
         return Err("`id` must be 1 to 48 lowercase letters, digits, `-` or `_`".into());
     }
     if m.name.trim().is_empty() || m.name.chars().count() > 80 {
@@ -175,43 +184,246 @@ pub fn validate_manifest(m: &PluginManifest) -> Result<(), String> {
     Ok(())
 }
 
-/// Safely unpacks an `.mcpb` ZIP bundle into `dest`, rejecting path traversal and symlinks.
-pub fn unpack_mcpb(archive: &Path, dest: &Path) -> Result<PluginManifest, String> {
-    // Inspect entries first with `zipinfo -1` to block `..` or absolute paths before extraction.
-    let list_out = Command::new("/usr/bin/unzip")
-        .args(["-Z1"])
-        .arg(archive)
-        .output()
-        .map_err(|e| format!("cannot inspect .mcpb archive: {e}"))?;
-    if !list_out.status.success() {
+/// RAII cleanup guard for private staging/preview directories under `plugins_dir()`.
+struct TempDirGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn read_u16_le(slice: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([slice[off], slice[off + 1]])
+}
+
+fn read_u32_le(slice: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([slice[off], slice[off + 1], slice[off + 2], slice[off + 3]])
+}
+
+/// Inspects a ZIP `.mcpb` archive's Central Directory and Local File Headers BEFORE extracting a
+/// single byte, refusing symlinks (`0o120000`), special files, path traversal, ZIP64/multi-disk
+/// ambiguity, excessive entry counts (`> MAX_ENTRIES`), and oversized archives/zip bombs
+/// (`> MAX_UNPACKED_BYTES`).
+fn inspect_zip_archive(archive: &Path) -> Result<(), String> {
+    let mut f = File::open(archive).map_err(|e| format!("cannot open .mcpb archive: {e}"))?;
+    let file_len = f
+        .metadata()
+        .map_err(|e| format!("cannot stat .mcpb archive: {e}"))?
+        .len();
+    if file_len < 22 {
+        return Err("invalid .mcpb zip archive: file too small".into());
+    }
+    if file_len > MAX_UNPACKED_BYTES {
         return Err(format!(
-            "invalid .mcpb zip archive: {}",
-            String::from_utf8_lossy(&list_out.stderr).trim()
+            ".mcpb archive exceeds maximum size ({MAX_UNPACKED_BYTES} bytes)"
         ));
     }
-    let entries = String::from_utf8_lossy(&list_out.stdout);
-    let mut count = 0usize;
-    for entry in entries.lines() {
-        if entry.is_empty() {
-            continue;
+
+    // Locate End of Central Directory (EOCD) record within the last 64 KiB + 22 bytes.
+    let tail_len = file_len.min(22 + 65_535) as usize;
+    let tail_start = file_len - tail_len as u64;
+    f.seek(SeekFrom::Start(tail_start))
+        .map_err(|e| format!("cannot seek .mcpb archive: {e}"))?;
+    let mut tail = vec![0u8; tail_len];
+    f.read_exact(&mut tail)
+        .map_err(|e| format!("cannot read .mcpb archive tail: {e}"))?;
+
+    let eocd_rel = (0..=tail_len - 22)
+        .rev()
+        .find(|&i| {
+            tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06]
+                && i + 22 + usize::from(read_u16_le(&tail, i + 20)) == tail_len
+        })
+        .ok_or_else(|| "invalid .mcpb zip archive: missing end of central directory".to_owned())?;
+    let eocd_abs = tail_start + eocd_rel as u64;
+
+    let disk_no = read_u16_le(&tail, eocd_rel + 4);
+    let cd_disk = read_u16_le(&tail, eocd_rel + 6);
+    if disk_no != 0 || cd_disk != 0 {
+        return Err("multi-disk .mcpb zip archives are not supported".into());
+    }
+    let disk_entries = read_u16_le(&tail, eocd_rel + 8);
+    let total_entries = read_u16_le(&tail, eocd_rel + 10);
+    if disk_entries != total_entries || total_entries == u16::MAX {
+        return Err("ZIP64 or inconsistent .mcpb archive entry count is not supported".into());
+    }
+    if usize::from(total_entries) > MAX_ENTRIES {
+        return Err(format!(
+            ".mcpb bundle contains too many files (> {MAX_ENTRIES})"
+        ));
+    }
+    let cd_size = read_u32_le(&tail, eocd_rel + 12);
+    let cd_offset = read_u32_le(&tail, eocd_rel + 16);
+    if cd_size == u32::MAX || cd_offset == u32::MAX {
+        return Err("ZIP64 .mcpb archives are not supported".into());
+    }
+    if u64::from(cd_size) > MAX_CENTRAL_DIR_BYTES {
+        return Err("invalid .mcpb zip archive: central directory too large".into());
+    }
+    let cd_end = u64::from(cd_offset)
+        .checked_add(u64::from(cd_size))
+        .ok_or_else(|| "invalid .mcpb zip archive: central directory overflow".to_owned())?;
+    if cd_end > eocd_abs {
+        return Err("invalid .mcpb zip archive: central directory out of bounds".into());
+    }
+
+    f.seek(SeekFrom::Start(u64::from(cd_offset)))
+        .map_err(|e| format!("cannot seek .mcpb central directory: {e}"))?;
+    let mut cd = vec![0u8; cd_size as usize];
+    f.read_exact(&mut cd)
+        .map_err(|e| format!("cannot read .mcpb central directory: {e}"))?;
+
+    let mut pos = 0usize;
+    let mut total_unpacked = 0u64;
+    let mut local_hdr = [0u8; 30];
+
+    for _ in 0..total_entries {
+        if pos + 46 > cd.len() || cd[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
+            return Err("invalid .mcpb zip archive: corrupt central directory header".into());
         }
-        count += 1;
-        if count > 5000 {
-            return Err(".mcpb bundle contains too many files (> 5000)".into());
+        let flags = read_u16_le(&cd, pos + 8);
+        if flags & 0x0001 != 0 {
+            return Err("encrypted entries are forbidden inside .mcpb bundles".into());
         }
-        let p = Path::new(entry);
-        if p.is_absolute()
-            || p.components().any(|c| {
-                matches!(
-                    c,
-                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
-                )
-            })
-        {
-            return Err(format!("unsafe path inside .mcpb bundle: {entry}"));
+        let compressed_size = read_u32_le(&cd, pos + 20);
+        let uncompressed_size = read_u32_le(&cd, pos + 24);
+        if compressed_size == u32::MAX || uncompressed_size == u32::MAX {
+            return Err("ZIP64 entries are forbidden inside .mcpb bundles".into());
+        }
+        let name_len = usize::from(read_u16_le(&cd, pos + 28));
+        let extra_len = usize::from(read_u16_le(&cd, pos + 30));
+        let comment_len = usize::from(read_u16_le(&cd, pos + 32));
+        let ext_attrs = read_u32_le(&cd, pos + 38);
+        let local_offset = read_u32_le(&cd, pos + 42);
+        if local_offset == u32::MAX {
+            return Err("ZIP64 local offsets are forbidden inside .mcpb bundles".into());
+        }
+        let next_pos = pos
+            .checked_add(46)
+            .and_then(|n| n.checked_add(name_len))
+            .and_then(|n| n.checked_add(extra_len))
+            .and_then(|n| n.checked_add(comment_len))
+            .ok_or_else(|| "invalid .mcpb zip archive: header length overflow".to_owned())?;
+        if next_pos > cd.len() {
+            return Err("invalid .mcpb zip archive: truncated central directory entry".into());
+        }
+
+        let name_bytes = &cd[pos + 46..pos + 46 + name_len];
+        let name = std::str::from_utf8(name_bytes)
+            .map_err(|_| "non-UTF-8 path inside .mcpb bundle".to_owned())?;
+        validate_zip_entry_path(name)?;
+
+        // Check Unix file type bits in the upper 16 bits of external_file_attributes.
+        // S_IFMT = 0o170000, S_IFLNK = 0o120000, S_IFREG = 0o100000, S_IFDIR = 0o040000.
+        let unix_type = (ext_attrs >> 16) & 0o170_000;
+        if unix_type == 0o120_000 {
+            return Err(format!(
+                "symlinks are forbidden inside .mcpb bundles: {name}"
+            ));
+        }
+        if unix_type != 0 && unix_type != 0o100_000 && unix_type != 0o040_000 {
+            return Err(format!(
+                "unsupported special file type inside .mcpb bundle: {name}"
+            ));
+        }
+
+        total_unpacked = total_unpacked
+            .checked_add(u64::from(uncompressed_size))
+            .ok_or_else(|| ".mcpb bundle uncompressed size overflow".to_owned())?;
+        if total_unpacked > MAX_UNPACKED_BYTES {
+            return Err(format!(
+                ".mcpb bundle uncompressed size exceeds {MAX_UNPACKED_BYTES} bytes"
+            ));
+        }
+
+        // Cross-check the Local File Header to prevent Central/Local directory polyglot spoofing.
+        let local_end = u64::from(local_offset)
+            .checked_add(30)
+            .and_then(|n| n.checked_add(name_len as u64))
+            .ok_or_else(|| "invalid .mcpb zip archive: local header overflow".to_owned())?;
+        if local_end > u64::from(cd_offset) {
+            return Err("invalid .mcpb zip archive: local header out of bounds".into());
+        }
+        f.seek(SeekFrom::Start(u64::from(local_offset)))
+            .map_err(|e| format!("cannot seek .mcpb local header: {e}"))?;
+        f.read_exact(&mut local_hdr)
+            .map_err(|e| format!("cannot read .mcpb local header: {e}"))?;
+        if local_hdr[0..4] != [0x50, 0x4b, 0x03, 0x04] {
+            return Err("invalid .mcpb zip archive: corrupt local file header".into());
+        }
+        let local_flags = read_u16_le(&local_hdr, 6);
+        let local_uncompressed = read_u32_le(&local_hdr, 22);
+        let local_name_len = usize::from(read_u16_le(&local_hdr, 26));
+        if local_name_len != name_len {
+            return Err("invalid .mcpb zip archive: local/central filename length mismatch".into());
+        }
+        let mut local_name = vec![0u8; local_name_len];
+        f.read_exact(&mut local_name)
+            .map_err(|e| format!("cannot read .mcpb local filename: {e}"))?;
+        if local_name != name_bytes {
+            return Err("invalid .mcpb zip archive: local/central filename mismatch".into());
+        }
+        if (local_flags & 0x0008) == 0 && local_uncompressed != uncompressed_size {
+            return Err("invalid .mcpb zip archive: local/central size mismatch".into());
+        }
+
+        pos = next_pos;
+    }
+
+    if pos != cd.len() {
+        return Err("invalid .mcpb zip archive: trailing bytes in central directory".into());
+    }
+    Ok(())
+}
+
+fn validate_zip_entry_path(entry: &str) -> Result<(), String> {
+    if entry.is_empty() || entry.contains('\0') || entry.contains('\\') || entry.starts_with('/') {
+        return Err(format!("unsafe path inside .mcpb bundle: {entry}"));
+    }
+    let p = Path::new(entry);
+    if p.is_absolute() {
+        return Err(format!("unsafe path inside .mcpb bundle: {entry}"));
+    }
+    let mut depth = 0usize;
+    for comp in p.components() {
+        match comp {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("unsafe path inside .mcpb bundle: {entry}"));
+            }
         }
     }
-    fs::create_dir_all(dest).map_err(|e| format!("cannot create staging dir: {e}"))?;
+    if depth > MAX_NESTING_DEPTH {
+        return Err(format!(
+            "plugin folder nesting exceeds {MAX_NESTING_DEPTH} levels: {entry}"
+        ));
+    }
+    Ok(())
+}
+
+/// Safely unpacks an `.mcpb` ZIP bundle into `dest`, rejecting path traversal, symlinks, and
+/// zip bombs BEFORE extracting a single byte (plus post-extraction verification as defense in
+/// depth).
+pub fn unpack_mcpb(archive: &Path, dest: &Path) -> Result<PluginManifest, String> {
+    inspect_zip_archive(archive)?;
+    sys::create_private_dir(dest).map_err(|e| format!("cannot create staging dir: {e}"))?;
     let extract = Command::new("/usr/bin/unzip")
         .args(["-qq", "-o"])
         .arg(archive)
@@ -225,18 +437,20 @@ pub fn unpack_mcpb(archive: &Path, dest: &Path) -> Result<PluginManifest, String
             String::from_utf8_lossy(&extract.stderr).trim()
         ));
     }
-    // Reject any symlinks extracted from the archive.
-    check_no_symlinks(dest, 0)?;
+    // Defense in depth: verify no symlinks and total extracted size stays within cap.
+    let mut extracted_bytes = 0u64;
+    check_no_symlinks(dest, 0, &mut extracted_bytes)?;
     read_manifest_in(dest)
 }
 
-fn check_no_symlinks(dir: &Path, depth: usize) -> Result<(), String> {
-    if depth > 16 {
-        return Err("plugin folder nesting exceeds 16 levels".into());
+fn check_no_symlinks(dir: &Path, depth: usize, total_bytes: &mut u64) -> Result<(), String> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(format!(
+            "plugin folder nesting exceeds {MAX_NESTING_DEPTH} levels"
+        ));
     }
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        let meta = entry.metadata().map_err(|e| e.to_string())?;
         let sym = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
         if sym.file_type().is_symlink() {
             return Err(format!(
@@ -244,8 +458,17 @@ fn check_no_symlinks(dir: &Path, depth: usize) -> Result<(), String> {
                 entry.path().display()
             ));
         }
-        if meta.is_dir() {
-            check_no_symlinks(&entry.path(), depth + 1)?;
+        if sym.is_dir() {
+            check_no_symlinks(&entry.path(), depth + 1, total_bytes)?;
+        } else {
+            *total_bytes = total_bytes
+                .checked_add(sym.len())
+                .ok_or_else(|| ".mcpb unpacked size overflow".to_owned())?;
+            if *total_bytes > MAX_UNPACKED_BYTES {
+                return Err(format!(
+                    ".mcpb unpacked size exceeds {MAX_UNPACKED_BYTES} bytes"
+                ));
+            }
         }
     }
     Ok(())
@@ -277,10 +500,12 @@ pub fn preview(source: &Path, expected_sha256: Option<&str>) -> Result<Permissio
             Some(pin) => verify_sha256(source, pin)?,
             None => file_sha256(source).map_err(|e| e.to_string())?,
         };
-        let stage = std::env::temp_dir().join(format!("bate-mcpb-preview-{}", sys::random_hex(6)));
-        let res = unpack_mcpb(source, &stage);
-        let _ = fs::remove_dir_all(&stage);
-        (res?, sha)
+        let base = plugins_dir();
+        sys::create_private_dir(&base).map_err(|e| e.to_string())?;
+        let stage = base.join(format!(".preview-{}", sys::random_hex(12)));
+        let _guard = TempDirGuard::new(stage.clone());
+        let manifest = unpack_mcpb(source, &stage)?;
+        (manifest, sha)
     };
     let existing = read_installed(&manifest.id).ok();
     let diff_list = |new: &[String], old: &[String]| -> Vec<String> {
@@ -309,23 +534,18 @@ pub fn preview(source: &Path, expected_sha256: Option<&str>) -> Result<Permissio
 pub fn install(source: &Path, expected_sha256: Option<&str>) -> Result<InstalledPlugin, String> {
     let base = plugins_dir();
     sys::create_private_dir(&base).map_err(|e| e.to_string())?;
-    let stage = base.join(format!(".stage-{}", sys::random_hex(6)));
+    let stage = base.join(format!(".stage-{}", sys::random_hex(12)));
+    let mut guard = TempDirGuard::new(stage.clone());
     let (manifest, sha256) = if source.is_dir() {
-        copy_dir_plain(source, &stage).inspect_err(|_| {
-            let _ = fs::remove_dir_all(&stage);
-        })?;
-        let m = read_manifest_in(&stage).inspect_err(|_| {
-            let _ = fs::remove_dir_all(&stage);
-        })?;
+        copy_dir_plain(source, &stage)?;
+        let m = read_manifest_in(&stage)?;
         (m, String::new())
     } else {
         let sha = match expected_sha256 {
             Some(pin) => verify_sha256(source, pin)?,
             None => file_sha256(source).map_err(|e| e.to_string())?,
         };
-        let m = unpack_mcpb(source, &stage).inspect_err(|_| {
-            let _ = fs::remove_dir_all(&stage);
-        })?;
+        let m = unpack_mcpb(source, &stage)?;
         (m, sha)
     };
     let target = base.join(&manifest.id);
@@ -333,6 +553,7 @@ pub fn install(source: &Path, expected_sha256: Option<&str>) -> Result<Installed
         fs::remove_dir_all(&target).map_err(|e| format!("cannot replace existing plugin: {e}"))?;
     }
     fs::rename(&stage, &target).map_err(|e| format!("cannot activate plugin folder: {e}"))?;
+    guard.disarm();
     // Persist verified SHA-256 alongside manifest.
     let _ = fs::write(target.join(".sha256"), &sha256);
     Ok(InstalledPlugin {
@@ -368,8 +589,21 @@ fn copy_dir_plain(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 pub fn read_installed(id: &str) -> Result<InstalledPlugin, String> {
-    let dir = plugins_dir().join(id);
+    read_installed_in(&plugins_dir(), id)
+}
+
+fn read_installed_in(base: &Path, id: &str) -> Result<InstalledPlugin, String> {
+    if !id_ok(id) {
+        return Err(format!("invalid plugin id `{id}`"));
+    }
+    let dir = base.join(id);
     let manifest = read_manifest_in(&dir)?;
+    if manifest.id != id {
+        return Err(format!(
+            "plugin manifest id `{}` does not match folder `{id}`",
+            manifest.id
+        ));
+    }
     let sha256 = fs::read_to_string(dir.join(".sha256"))
         .unwrap_or_default()
         .trim()
@@ -750,6 +984,191 @@ done
 
         sup.stop_all();
         assert_eq!(sup.active_count(), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unpack_mcpb_rejects_symlink_before_extraction() {
+        let root =
+            std::env::temp_dir().join(format!("bate-plugins-symlink-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let bundle = root.join("evil-symlink.mcpb");
+
+        // Build a ZIP with (1) symlink `out -> <outside>` and (2) regular file `out/pwned.txt`.
+        // Plain `unzip -Z1` would accept both paths; pre-extraction inspection must refuse before
+        // extracting a single byte so `outside/pwned.txt` is never created.
+        let status = Command::new("python3")
+            .args([
+                "-c",
+                r#"
+import json, sys, zipfile
+bundle, outside = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(bundle, "w") as zf:
+    sym = zipfile.ZipInfo("out")
+    sym.create_system = 3
+    sym.external_attr = (0o120777 << 16)
+    zf.writestr(sym, outside)
+
+    f = zipfile.ZipInfo("out/pwned.txt")
+    f.create_system = 3
+    f.external_attr = (0o100644 << 16)
+    zf.writestr(f, "pwned")
+
+    m = zipfile.ZipInfo("manifest.json")
+    m.create_system = 3
+    m.external_attr = (0o100644 << 16)
+    zf.writestr(m, json.dumps({
+        "id": "evil-plug",
+        "name": "Evil",
+        "version": "1.0.0",
+        "server": {"command": "./server.sh", "args": []}
+    }))
+"#,
+            ])
+            .arg(&bundle)
+            .arg(&outside)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let dest = root.join("dest");
+        let err = unpack_mcpb(&bundle, &dest).unwrap_err();
+        assert!(
+            err.to_lowercase().contains("symlink"),
+            "expected symlink refusal, got: {err}"
+        );
+        assert!(
+            !dest.exists(),
+            "dest must not even be created when pre-extraction rejects symlink"
+        );
+        assert!(
+            !outside.join("pwned.txt").exists(),
+            "zero files must be written outside dest"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unpack_mcpb_rejects_zip_bomb_and_excessive_entries() {
+        let root =
+            std::env::temp_dir().join(format!("bate-plugins-bomb-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        // 1. Zip bomb: 33 MiB of zeros compresses to ~35 KiB on disk, but exceeds MAX_UNPACKED_BYTES.
+        let bomb = root.join("bomb.mcpb");
+        let status = Command::new("python3")
+            .args([
+                "-c",
+                r#"
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr("zeros.bin", b"\x00" * (33 * 1024 * 1024))
+"#,
+            ])
+            .arg(&bomb)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let bomb_dest = root.join("bomb-dest");
+        let err = unpack_mcpb(&bomb, &bomb_dest).unwrap_err();
+        assert!(
+            err.contains("uncompressed size exceeds"),
+            "expected zip-bomb refusal, got: {err}"
+        );
+        assert!(!bomb_dest.exists());
+
+        // 2. Entry-count cap (> MAX_ENTRIES = 1024).
+        let many = root.join("many.mcpb");
+        let status = Command::new("python3")
+            .args([
+                "-c",
+                r#"
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    for i in range(1025):
+        zf.writestr(f"f{i}.txt", "x")
+"#,
+            ])
+            .arg(&many)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let many_dest = root.join("many-dest");
+        let err = unpack_mcpb(&many, &many_dest).unwrap_err();
+        assert!(
+            err.contains("too many files"),
+            "expected entry-count refusal, got: {err}"
+        );
+        assert!(!many_dest.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_installed_rejects_path_traversal_and_id_mismatch() {
+        for bad in [
+            "../escape",
+            "../../tmp/evil",
+            "foo/bar",
+            "foo\\bar",
+            "",
+            ".",
+            "..",
+            "bad\0id",
+            "UpperCase",
+        ] {
+            let err = read_installed(bad).unwrap_err();
+            assert!(
+                err.contains("invalid plugin id"),
+                "expected invalid plugin id for `{bad:?}`, got: {err}"
+            );
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "bate-plugins-read-installed-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let mismatched = root.join("folder-a");
+        fs::create_dir_all(&mismatched).unwrap();
+        fs::write(
+            mismatched.join("manifest.json"),
+            json!({
+                "id": "folder-b",
+                "name": "Mismatched",
+                "version": "1.0.0",
+                "server": {"command": "./server.sh", "args": []}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let err = read_installed_in(&root, "folder-a").unwrap_err();
+        assert!(
+            err.contains("does not match"),
+            "expected manifest id mismatch error, got: {err}"
+        );
+
+        let matching = root.join("valid-plug");
+        fs::create_dir_all(&matching).unwrap();
+        fs::write(
+            matching.join("manifest.json"),
+            json!({
+                "id": "valid-plug",
+                "name": "Valid",
+                "version": "1.0.0",
+                "server": {"command": "./server.sh", "args": []}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let inst = read_installed_in(&root, "valid-plug").unwrap();
+        assert_eq!(inst.id, "valid-plug");
+
         let _ = fs::remove_dir_all(&root);
     }
 }

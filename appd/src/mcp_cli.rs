@@ -1,7 +1,6 @@
-//! `appd mcp --bot <id>`: local stdio MCP sidecar allowing external CLIs/agents (Claude Code,
-//! Codex, Antigravity) to safely borrow a Bate bot's sandboxed browser, memory, Apple apps,
-//! desktop helper, and tools through Bate's `appd` daemon permissions, approvals, secret vault,
-//! spend cap, and audit log.
+//! `appd mcp --bot <id>`: local stdio MCP sidecar allowing external MCP clients to safely borrow
+//! a Bate bot's sandboxed browser, memory, Apple apps, desktop helper, and tools through Bate's
+//! `appd` daemon permissions, approvals, secret vault, spend cap, and audit log.
 
 use crate::paths;
 use proto::{MAX_EVENT_FRAME, MAX_WINDOW_FRAME, WINDOW_PROTOCOL};

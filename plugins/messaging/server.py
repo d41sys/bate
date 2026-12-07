@@ -6,7 +6,15 @@ import os
 import sqlite3
 import subprocess
 import sys
+import urllib.error
 import urllib.request
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, "redirects are disabled for messaging API requests", headers, fp
+        )
 
 
 def owner_allowlist() -> set:
@@ -14,11 +22,18 @@ def owner_allowlist() -> set:
     return {x.strip().lower() for x in raw.split(",") if x.strip()}
 
 
+def require_owner_allowlist() -> set:
+    allow = owner_allowlist()
+    if not allow:
+        raise ValueError("BATE_OWNER_ALLOWLIST is not configured; messaging access is denied")
+    return allow
+
+
 def read_imessage_recent(limit: int = 10) -> list:
+    allow = require_owner_allowlist()
     db = os.environ.get("BATE_IMESSAGE_DB") or os.path.expanduser("~/Library/Messages/chat.db")
     if not os.path.exists(db):
         return []
-    allow = owner_allowlist()
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
         cur = conn.execute(
@@ -30,7 +45,7 @@ def read_imessage_recent(limit: int = 10) -> list:
         )
         rows = []
         for rowid, handle, text in cur.fetchall():
-            if allow and handle.strip().lower() not in allow:
+            if handle.strip().lower() not in allow:
                 continue
             rows.append({"id": rowid, "sender": handle, "text": text[:1000]})
         return rows
@@ -39,8 +54,8 @@ def read_imessage_recent(limit: int = 10) -> list:
 
 
 def send_imessage(recipient: str, text: str) -> str:
-    allow = owner_allowlist()
-    if allow and recipient.strip().lower() not in allow:
+    allow = require_owner_allowlist()
+    if recipient.strip().lower() not in allow:
         raise ValueError("recipient is not in owner allowlist")
     cmd = os.environ.get("BATE_IMESSAGE_SEND_CMD")
     if cmd:
@@ -63,6 +78,9 @@ def send_imessage(recipient: str, text: str) -> str:
 
 
 def send_telegram(chat_id: str, text: str) -> str:
+    allow = require_owner_allowlist()
+    if str(chat_id).strip().lower() not in allow:
+        raise ValueError("recipient is not in owner allowlist")
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         raise ValueError("TELEGRAM_BOT_TOKEN is not injected by vault")
@@ -74,9 +92,13 @@ def send_telegram(chat_id: str, text: str) -> str:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        if resp.status >= 400:
-            raise RuntimeError(f"Telegram HTTP {resp.status}")
+    opener = urllib.request.build_opener(NoRedirectHandler())
+    try:
+        with opener.open(req, timeout=15) as resp:
+            if resp.status >= 400:
+                raise RuntimeError(f"Telegram HTTP {resp.status}")
+    except Exception as e:
+        raise RuntimeError(str(e).replace(token, "[REDACTED]")) from None
     return "Sent Telegram message."
 
 

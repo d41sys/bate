@@ -7,7 +7,7 @@
       "description": "Isolated per-bot named sub-profiles (default, work, ephemeral), read/act permission split, Set-of-Mark screenshots, multi-tab, wait_for, and zero-token SHA-256 page_watch_hash.",
       "scope": "bot",
       "bundle": "browser-1.0.0.mcpb",
-      "sha256": "c0e4c3c9b78a5a5db6300d01ef61a8257e4579ae8aabbc625ae50b9928ff08aa",
+      "sha256": "7c7614efe18e0163d491df082570c767f6456844276cbd48d332c40d1aab0a64",
       "needs": {
         "folders": [],
         "hosts": [],
@@ -42,7 +42,7 @@
       "description": "Telegram and macOS iMessage channel adapter with owner-only allowlist, read-only history lookup, and Tier-3 hard-stopped external send.",
       "scope": "bot",
       "bundle": "messaging-1.0.0.mcpb",
-      "sha256": "9e1f45cf19e9e6e3e019b16639df4ba4cb78433e63b911a8c16684a942066973",
+      "sha256": "00da7056cd60e9c24f66a78c4ee5e608046ed4670c3c7e8893ff24b2a182f961",
       "needs": {
         "folders": [],
         "hosts": [
@@ -83,7 +83,7 @@
       "description": "Clean web search and readable Markdown page extraction with SSRF guard, 64 KiB output caps, and untrusted data fencing.",
       "scope": "bot",
       "bundle": "web-search-fetch-1.0.0.mcpb",
-      "sha256": "3209f3812ffdd7a011dfc9cfb88700d4389a218394cee3c18e99ac285ff810bd",
+      "sha256": "35efcd5ebae65142299bcafe1af9649f3a46da1bfab705dcb555026bb6285991",
       "needs": {
         "folders": [],
         "hosts": [
