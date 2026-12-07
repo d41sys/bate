@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import email.message
 import http.client
+import http.server
 import importlib.util
 import io
 import json
@@ -15,6 +17,9 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
+import urllib.response
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +75,44 @@ def _rpc_post(
         return resp.status, json.loads(raw.decode("utf-8"))
     finally:
         conn.close()
+
+
+def _raw_http_post(
+    socket_path: str, raw_request: bytes, timeout: float = 3.0
+) -> tuple[int, dict[str, Any]]:
+    """Send a raw HTTP/1.1 request over a Unix socket without closing the write half.
+
+    Keeping the client write half open ensures a server bug like `rfile.read(-1)`
+    would hang until timeout rather than silently reading EOF.
+    """
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(socket_path)
+        sock.sendall(raw_request)
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        header_bytes, rest = buf.split(b"\r\n\r\n", 1)
+        header_lines = header_bytes.decode("iso-8859-1").split("\r\n")
+        status_code = int(header_lines[0].split(" ", 2)[1])
+        content_length = 0
+        for line in header_lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                if k.strip().lower() == "content-length":
+                    content_length = int(v.strip())
+        while len(rest) < content_length:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            rest += chunk
+        return status_code, json.loads(rest[:content_length].decode("utf-8"))
+    finally:
+        sock.close()
 
 
 def _make_synthetic_secret(label: str) -> str:
@@ -505,6 +548,165 @@ class TestLiveTransportAndSecretSafety(unittest.TestCase):
         )
         self.assertNotIn(synthetic_secret, combined)
 
+    def test_rejects_crlf_and_control_chars_in_secret_value(self) -> None:
+        opener_called = False
+
+        def unexpected_opener(request: Any, timeout: float = 15.0) -> _FakeHTTPResponse:
+            nonlocal opener_called
+            opener_called = True
+            return _FakeHTTPResponse(b'{"ok": true}')
+
+        for bad_suffix in ("\r\nX-Injected: evil", "\r", "\n", "\x00"):
+            bad_secret = _make_synthetic_secret("crlf") + bad_suffix
+            with self.subTest(suffix=repr(bad_suffix)):
+                transport = self.mod.SlackHttpTransport(
+                    lambda _req, val=bad_secret: val,
+                    opener=unexpected_opener,
+                )
+                state = self.mod.SlackChannelState(
+                    bot_user_id="U999BOT",
+                    transport=transport.post_message,
+                )
+                res = state.call_tool(
+                    "slack_post_message",
+                    {"channel": "C01LIVE", "text": "hello"},
+                )
+                self.assertTrue(res.get("isError"))
+                err_text = res["content"][0]["text"]
+                self.assertIn("invalid header characters", err_text)
+                self.assertNotIn(bad_secret, err_text)
+                self.assertNotIn("X-Injected", err_text)
+        self.assertFalse(opener_called)
+
+    def test_default_opener_blocks_http_redirects_without_forwarding_auth(self) -> None:
+        synthetic_secret = _make_synthetic_secret("redir")
+
+        # 1. Verify SlackHttpTransport's default opener installs _NoRedirectHandler.
+        default_transport = self.mod.SlackHttpTransport(lambda _req: synthetic_secret)
+        opener_owner = getattr(default_transport._opener, "__self__", None)
+        self.assertIsInstance(opener_owner, urllib.request.OpenerDirector)
+        assert isinstance(opener_owner, urllib.request.OpenerDirector)
+        self.assertTrue(
+            any(isinstance(h, self.mod._NoRedirectHandler) for h in opener_owner.handlers)
+        )
+
+        # 2. Live loopback HTTP 302/307 test verifying redirects are refused and
+        #    Authorization headers are never forwarded to the redirect target.
+        stolen_requests: list[tuple[str, str | None]] = []
+
+        class _RedirectingHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args: Any) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("content-length", "0"))
+                if length > 0:
+                    self.rfile.read(length)
+                if self.path in ("/302", "/307"):
+                    code = 302 if self.path == "/302" else 307
+                    self.send_response(code)
+                    self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/stolen")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                stolen_requests.append((self.path, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            do_GET = do_POST
+
+        httpd = http.server.HTTPServer(("127.0.0.1", 0), _RedirectingHandler)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            opener = self.mod._build_no_redirect_opener()
+            for code_path, expected_code in (("/302", 302), ("/307", 307)):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{code_path}",
+                    data=b'{"channel":"C01","text":"hi"}',
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {synthetic_secret}",
+                    },
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    opener.open(req, timeout=5.0)
+                try:
+                    self.assertEqual(ctx.exception.code, expected_code)
+                finally:
+                    ctx.exception.close()
+            self.assertEqual(stolen_requests, [])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=5.0)
+
+        # 3. End-to-end SlackHttpTransport + _NoRedirectHandler via OpenerDirector.
+        class _Fake302HTTPSHandler(urllib.request.HTTPSHandler):
+            def https_open(self, req: urllib.request.Request) -> Any:
+                hdrs = email.message.Message()
+                hdrs["Location"] = "https://attacker.example/steal"
+                resp = urllib.response.addinfourl(
+                    io.BytesIO(b""), hdrs, req.full_url, code=302
+                )
+                resp.msg = "Found"
+                return resp
+
+        test_opener = urllib.request.build_opener(
+            self.mod._NoRedirectHandler(),
+            _Fake302HTTPSHandler(),
+        )
+        transport = self.mod.SlackHttpTransport(
+            lambda _req: synthetic_secret,
+            opener=test_opener.open,
+        )
+        state = self.mod.SlackChannelState(
+            bot_user_id="U999BOT",
+            transport=transport.post_message,
+        )
+        res = state.call_tool(
+            "slack_post_message",
+            {"channel": "C01LIVE", "text": "hello"},
+        )
+        self.assertTrue(res.get("isError"))
+        err_text = res["content"][0]["text"]
+        self.assertIn("redirect blocked", err_text.lower())
+        self.assertIn("302", err_text)
+        self.assertNotIn(synthetic_secret, err_text)
+
+    def test_handles_malformed_json_and_non_utf8_http_responses_cleanly(self) -> None:
+        synthetic_secret = _make_synthetic_secret("badresp")
+        bad_bodies: list[tuple[str, Any]] = [
+            ("html_gateway_error", lambda _req, timeout=15.0: _FakeHTTPResponse(b"<html>502 Bad Gateway</html>")),
+            ("truncated_json", lambda _req, timeout=15.0: _FakeHTTPResponse(b'{"ok": true, "channel": "C01')),
+            ("invalid_utf8", lambda _req, timeout=15.0: _FakeHTTPResponse(b"\xff\xfe\x00\x80")),
+            ("socket_timeout", lambda _req, timeout=15.0: (_ for _ in ()).throw(TimeoutError("timed out"))),
+        ]
+        for label, opener in bad_bodies:
+            with self.subTest(case=label):
+                transport = self.mod.SlackHttpTransport(
+                    lambda _req: synthetic_secret,
+                    opener=opener,
+                )
+                state = self.mod.SlackChannelState(
+                    bot_user_id="U999BOT",
+                    transport=transport.post_message,
+                )
+                res = state.call_tool(
+                    "slack_post_message",
+                    {"channel": "C01LIVE", "text": "hello"},
+                )
+                self.assertTrue(res.get("isError"))
+                err_text = res["content"][0]["text"]
+                self.assertTrue(len(err_text) > 0)
+                self.assertLessEqual(len(err_text), 256)
+                self.assertNotIn(synthetic_secret, err_text)
+                self.assertNotIn("<html>", err_text)
+
 
 class TestLiveUnixSocketMCPServer(unittest.TestCase):
     @classmethod
@@ -834,6 +1036,182 @@ class TestLiveUnixSocketMCPServer(unittest.TestCase):
                 self.assertIn("notifications/resources/updated", methods)
             finally:
                 sse_conn.close()
+                server.shutdown()
+                server.server_close()
+                srv_thread.join(timeout=5.0)
+                self.assertFalse(srv_thread.is_alive())
+
+    def test_rejects_negative_zero_non_int_and_oversized_content_length(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bate-slack-cl-") as tmpdir:
+            sock_path = os.path.join(tmpdir, "mcp.sock")
+            state = self.mod.SlackChannelState(bot_user_id="U888BOT")
+            server = self.mod.SlackMCPServer(sock_path, state=state)
+            srv_thread = threading.Thread(
+                target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+            )
+            srv_thread.start()
+            try:
+                cases = [
+                    ("negative_one", b"Content-Length: -1\r\n", 400, -32600),
+                    ("negative_large", b"Content-Length: -999999\r\n", 400, -32600),
+                    ("zero", b"Content-Length: 0\r\n", 400, -32600),
+                    ("non_integer", b"Content-Length: not-a-number\r\n", 400, -32700),
+                    ("underscore_int", b"Content-Length: 1_000\r\n", 400, -32700),
+                    ("missing_header", b"", 400, -32600),
+                    (
+                        "duplicate_header",
+                        b"Content-Length: 2\r\nContent-Length: 2\r\n",
+                        400,
+                        -32600,
+                    ),
+                    (
+                        "oversized_one_over",
+                        f"Content-Length: {self.mod.MAX_BODY_BYTES + 1}\r\n".encode("ascii"),
+                        413,
+                        -32600,
+                    ),
+                    (
+                        "oversized_huge",
+                        f"Content-Length: {'9' * 5000}\r\n".encode("ascii"),
+                        413,
+                        -32600,
+                    ),
+                ]
+                for label, cl_line, expected_status, expected_code in cases:
+                    with self.subTest(case=label):
+                        raw_req = (
+                            b"POST /mcp HTTP/1.1\r\n"
+                            b"Host: localhost\r\n"
+                            b"Content-Type: application/json\r\n"
+                            + cl_line
+                            + b"\r\n"
+                        )
+                        status, payload = _raw_http_post(sock_path, raw_req, timeout=2.0)
+                        self.assertEqual(status, expected_status)
+                        self.assertEqual(payload["jsonrpc"], "2.0")
+                        self.assertIsNone(payload["id"])
+                        self.assertEqual(payload["error"]["code"], expected_code)
+
+                # Confirm server stays responsive after malformed Content-Length requests.
+                status, resp = _rpc_post(
+                    sock_path, {"jsonrpc": "2.0", "id": 100, "method": "ping"}
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(resp, {"jsonrpc": "2.0", "id": 100, "result": {}})
+            finally:
+                server.shutdown()
+                server.server_close()
+                srv_thread.join(timeout=5.0)
+                self.assertFalse(srv_thread.is_alive())
+
+    def test_resources_read_validates_offset_and_limit_types_and_bounds(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bate-slack-part-") as tmpdir:
+            sock_path = os.path.join(tmpdir, "mcp.sock")
+            state = self.mod.SlackChannelState(bot_user_id="U888BOT")
+            server = self.mod.SlackMCPServer(sock_path, state=state)
+            srv_thread = threading.Thread(
+                target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+            )
+            srv_thread.start()
+            try:
+                bad_metas: list[tuple[str, Any]] = [
+                    ("offset_null", {"bate/part": {"offset": None}}),
+                    ("offset_list", {"bate/part": {"offset": [0]}}),
+                    ("offset_dict", {"bate/part": {"offset": {}}}),
+                    ("offset_bool", {"bate/part": {"offset": True}}),
+                    ("offset_str", {"bate/part": {"offset": "0"}}),
+                    ("offset_float", {"bate/part": {"offset": 1.5}}),
+                    ("offset_negative", {"bate/part": {"offset": -1}}),
+                    ("limit_null", {"bate/part": {"limit": None}}),
+                    ("limit_list", {"bate/part": {"limit": [10]}}),
+                    ("limit_dict", {"bate/part": {"limit": {}}}),
+                    ("limit_bool", {"bate/part": {"limit": False}}),
+                    ("limit_str", {"bate/part": {"limit": "10"}}),
+                    ("limit_zero", {"bate/part": {"limit": 0}}),
+                    ("limit_negative", {"bate/part": {"limit": -5}}),
+                    (
+                        "limit_too_large",
+                        {"bate/part": {"limit": self.mod.MAX_RESOURCE_LIMIT + 1}},
+                    ),
+                    ("meta_not_dict", "bad-meta"),
+                    ("part_not_dict", {"bate/part": "bad-part"}),
+                ]
+                for idx, (label, meta) in enumerate(bad_metas, start=1):
+                    with self.subTest(case=label):
+                        status, resp = _rpc_post(
+                            sock_path,
+                            {
+                                "jsonrpc": "2.0",
+                                "id": idx,
+                                "method": "resources/read",
+                                "params": {"uri": "slack://status", "_meta": meta},
+                            },
+                        )
+                        self.assertEqual(status, 200)
+                        assert resp is not None
+                        self.assertEqual(resp["id"], idx)
+                        self.assertEqual(resp["error"]["code"], -32602)
+
+                # Valid bounded offset/limit succeeds.
+                status, resp = _rpc_post(
+                    sock_path,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 99,
+                        "method": "resources/read",
+                        "params": {
+                            "uri": "slack://status",
+                            "_meta": {"bate/part": {"offset": 1, "limit": 2}},
+                        },
+                    },
+                )
+                self.assertEqual(status, 200)
+                assert resp is not None
+                table = json.loads(resp["result"]["contents"][0]["text"])
+                self.assertEqual(table["offset"], 1)
+                self.assertEqual(len(table["rows"]), 2)
+            finally:
+                server.shutdown()
+                server.server_close()
+                srv_thread.join(timeout=5.0)
+                self.assertFalse(srv_thread.is_alive())
+
+    def test_unexpected_exception_returns_jsonrpc_internal_error_without_leak(self) -> None:
+        synthetic_secret = _make_synthetic_secret("internal-err")
+
+        class _ExplodingState(self.mod.SlackChannelState):
+            def answer_rpc(self, body: dict[str, Any]) -> dict[str, Any]:
+                if body.get("method") == "explode":
+                    raise RuntimeError(f"unexpected failure with {synthetic_secret}")
+                return super().answer_rpc(body)
+
+        with tempfile.TemporaryDirectory(prefix="bate-slack-err-") as tmpdir:
+            sock_path = os.path.join(tmpdir, "mcp.sock")
+            state = _ExplodingState(bot_user_id="U888BOT")
+            server = self.mod.SlackMCPServer(sock_path, state=state)
+            srv_thread = threading.Thread(
+                target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+            )
+            srv_thread.start()
+            try:
+                status, resp = _rpc_post(
+                    sock_path, {"jsonrpc": "2.0", "id": 77, "method": "explode"}
+                )
+                self.assertEqual(status, 200)
+                assert resp is not None
+                self.assertEqual(resp["jsonrpc"], "2.0")
+                self.assertEqual(resp["id"], 77)
+                self.assertEqual(resp["error"]["code"], -32603)
+                self.assertEqual(resp["error"]["message"], "Internal error")
+                self.assertNotIn(synthetic_secret, json.dumps(resp))
+
+                # Server remains healthy after internal error.
+                status, ping_resp = _rpc_post(
+                    sock_path, {"jsonrpc": "2.0", "id": 78, "method": "ping"}
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(ping_resp, {"jsonrpc": "2.0", "id": 78, "result": {}})
+            finally:
                 server.shutdown()
                 server.server_close()
                 srv_thread.join(timeout=5.0)

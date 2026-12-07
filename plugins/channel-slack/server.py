@@ -43,11 +43,15 @@ SECRET_NAMES = ("slack_bot_token", "slack_app_token")
 FORBIDDEN_SECRET_PARAM_KEYS = frozenset({"bot", "botId"})
 
 MAX_EVENT_PAYLOAD_BYTES = 64 * 1024
+MAX_BODY_BYTES = 1_048_576
 MAX_TEXT_CHARS = 4000
 MAX_LIST_CHANNELS_LIMIT = 100
+MAX_RESOURCE_LIMIT = 500
 MAX_TRACKED_CHANNELS = 200
 MAX_OUTBOUND_QUEUE = 200
 MAX_META_FIELD_CHARS = 128
+
+CONTENT_LENGTH_RE = re.compile(r"^-?[0-9]+$")
 
 CHANNEL_ID_RE = re.compile(r"^[A-Z0-9_-]{1,64}$")
 THREAD_TS_RE = re.compile(r"^[0-9]{1,20}(\.[0-9]{1,10})?$")
@@ -257,6 +261,49 @@ class _MethodNotFoundError(Exception):
     """Raised when an unknown JSON-RPC method is requested."""
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject all HTTP 3xx redirects so Authorization headers never leave slack.com."""
+
+    def http_error_302(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+    ) -> Any:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"HTTP redirects are not allowed (status {code})",
+            headers,
+            fp,
+        )
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"HTTP redirects are not allowed (status {code})",
+            headers,
+            fp,
+        )
+
+
+def _build_no_redirect_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_NoRedirectHandler())
+
+
 class SlackHttpTransport:
     """HTTPS transport for Slack Web API calls using on-demand secret resolution.
 
@@ -272,7 +319,7 @@ class SlackHttpTransport:
         timeout: float = 15.0,
     ) -> None:
         self._secret_resolver = secret_resolver
-        self._opener = opener or urllib.request.urlopen
+        self._opener = opener or _build_no_redirect_opener().open
         self._timeout = timeout
         self._req_counter = 0
         self._lock = threading.Lock()
@@ -291,26 +338,41 @@ class SlackHttpTransport:
             self._next_req_id(), "slack_bot_token", host="slack.com"
         )
         secret_value = self._secret_resolver(req_envelope)
-        if not isinstance(secret_value, str) or not secret_value.strip():
-            raise RuntimeError("slack_bot_token could not be resolved")
-
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        request = urllib.request.Request(
-            SLACK_POST_MESSAGE_URL,
-            data=body,
-            headers={
-                "Content-Type": "application/json; charset=utf-8",
-                "Authorization": f"Bearer {secret_value}",
-            },
-            method="POST",
-        )
         try:
+            if not isinstance(secret_value, str) or not secret_value.strip():
+                raise RuntimeError("slack_bot_token could not be resolved")
+            if _has_forbidden_control_chars(secret_value):
+                raise RuntimeError("slack_bot_token contains invalid header characters")
+
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            request = urllib.request.Request(
+                SLACK_POST_MESSAGE_URL,
+                data=body,
+                headers={
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Authorization": f"Bearer {secret_value}",
+                },
+                method="POST",
+            )
             with self._opener(request, timeout=self._timeout) as resp:
+                resp_status = getattr(resp, "status", None)
+                if isinstance(resp_status, int) and 300 <= resp_status < 400:
+                    raise RuntimeError(
+                        f"Slack API redirect blocked (HTTP {resp_status})"
+                    )
                 raw = resp.read(MAX_EVENT_PAYLOAD_BYTES)
             parsed_resp = json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"Slack API returned HTTP {exc.code}") from None
+            code = exc.code
+            exc.close()
+            if 300 <= code < 400:
+                raise RuntimeError(f"Slack API redirect blocked (HTTP {code})") from None
+            raise RuntimeError(f"Slack API returned HTTP {code}") from None
         except urllib.error.URLError:
+            raise RuntimeError("Slack API request failed") from None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise RuntimeError("Slack API returned an invalid response") from None
+        except (TimeoutError, OSError):
             raise RuntimeError("Slack API request failed") from None
         finally:
             secret_value = ""
@@ -744,7 +806,9 @@ class SlackChannelState:
 
     def answer_rpc(self, body: dict[str, Any]) -> dict[str, Any]:
         method = body.get("method")
-        params = body.get("params") or {}
+        params = body.get("params")
+        if params is None:
+            params = {}
         if not isinstance(params, dict):
             raise ValueError("params must be an object")
 
@@ -771,7 +835,10 @@ class SlackChannelState:
             tool_name = params.get("name")
             if not isinstance(tool_name, str) or not tool_name:
                 raise ValueError("tools/call requires a tool name")
-            return self.call_tool(tool_name, params.get("arguments") or {})
+            arguments = params.get("arguments")
+            if arguments is None:
+                arguments = {}
+            return self.call_tool(tool_name, arguments)
 
         if method == "resources/list":
             return {
@@ -792,12 +859,26 @@ class SlackChannelState:
             if uri != STATUS_URI:
                 raise KeyError(str(uri))
             meta = params.get("_meta")
-            part = meta.get("bate/part") if isinstance(meta, dict) else {}
-            if not isinstance(part, dict):
+            if meta is not None and not isinstance(meta, dict):
+                raise ValueError("_meta must be an object")
+            part = meta.get("bate/part") if isinstance(meta, dict) else None
+            if part is None:
                 part = {}
-            offset = max(0, int(part.get("offset", 0)))
-            limit = max(1, int(part.get("limit", 100)))
-            doc = self.status_table(offset=offset, limit=limit)
+            elif not isinstance(part, dict):
+                raise ValueError("bate/part must be an object")
+            raw_offset = part.get("offset", 0)
+            if isinstance(raw_offset, bool) or not isinstance(raw_offset, int):
+                raise ValueError("offset must be an integer")
+            if raw_offset < 0:
+                raise ValueError("offset must be >= 0")
+            raw_limit = part.get("limit", 100)
+            if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
+                raise ValueError("limit must be an integer")
+            if raw_limit < 1 or raw_limit > MAX_RESOURCE_LIMIT:
+                raise ValueError(
+                    f"limit must be between 1 and {MAX_RESOURCE_LIMIT}"
+                )
+            doc = self.status_table(offset=raw_offset, limit=raw_limit)
             return {
                 "contents": [
                     {
@@ -855,39 +936,141 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
                 if stream_q in self.state.streams:
                     self.state.streams.remove(stream_q)
 
+    def _send_json(
+        self, status: int, payload: dict[str, Any], *, close: bool = False
+    ) -> None:
+        out = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        if close:
+            self.close_connection = True
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(out)))
+        if close:
+            self.send_header("connection", "close")
+        self.end_headers()
+        self.wfile.write(out)
+
     def do_POST(self) -> None:
+        cl_headers = self.headers.get_all("content-length")
+        if not cl_headers or len(cl_headers) != 1:
+            self._send_json(
+                400,
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32600,
+                        "message": "Invalid Request: missing or duplicate Content-Length",
+                    },
+                },
+                close=True,
+            )
+            return
+
+        raw_length = cl_headers[0].strip()
+        if not raw_length or not CONTENT_LENGTH_RE.fullmatch(raw_length):
+            self._send_json(
+                400,
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32700,
+                        "message": "Parse error: invalid Content-Length",
+                    },
+                },
+                close=True,
+            )
+            return
+
+        if raw_length.startswith("-"):
+            self._send_json(
+                400,
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32600,
+                        "message": "Invalid Request: Content-Length must be positive",
+                    },
+                },
+                close=True,
+            )
+            return
+
+        if len(raw_length) > 18:
+            self._send_json(
+                413,
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32600,
+                        "message": (
+                            f"Invalid Request: Content-Length exceeds {MAX_BODY_BYTES} bytes"
+                        ),
+                    },
+                },
+                close=True,
+            )
+            return
+
+        length = int(raw_length)
+        if length <= 0:
+            self._send_json(
+                400,
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32600,
+                        "message": "Invalid Request: Content-Length must be positive",
+                    },
+                },
+                close=True,
+            )
+            return
+
+        if length > MAX_BODY_BYTES:
+            self._send_json(
+                413,
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32600,
+                        "message": (
+                            f"Invalid Request: Content-Length exceeds {MAX_BODY_BYTES} bytes"
+                        ),
+                    },
+                },
+                close=True,
+            )
+            return
+
         try:
-            length = int(self.headers.get("content-length", "0"))
             raw = self.rfile.read(length)
             body = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
-            err = json.dumps(
+            self._send_json(
+                400,
                 {
                     "jsonrpc": "2.0",
                     "id": None,
                     "error": {"code": -32700, "message": f"Parse error: {exc}"},
-                }
-            ).encode("utf-8")
-            self.send_response(400)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(err)))
-            self.end_headers()
-            self.wfile.write(err)
+                },
+            )
             return
 
         if not isinstance(body, dict):
-            err = json.dumps(
+            self._send_json(
+                400,
                 {
                     "jsonrpc": "2.0",
                     "id": None,
                     "error": {"code": -32600, "message": "Invalid Request"},
-                }
-            ).encode("utf-8")
-            self.send_response(400)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(err)))
-            self.end_headers()
-            self.wfile.write(err)
+                },
+            )
             return
 
         if "id" not in body:
@@ -904,16 +1087,15 @@ class _MCPRequestHandler(BaseHTTPRequestHandler):
             result_payload = {
                 "error": {"code": -32602, "message": f"{type(exc).__name__}: {exc}"}
             }
+        except Exception:
+            result_payload = {
+                "error": {"code": -32603, "message": "Internal error"}
+            }
 
-        out = json.dumps(
+        self._send_json(
+            200,
             {"jsonrpc": "2.0", "id": body["id"], **result_payload},
-            ensure_ascii=False,
-        ).encode("utf-8")
-        self.send_response(200)
-        self.send_header("content-type", "application/json")
-        self.send_header("content-length", str(len(out)))
-        self.end_headers()
-        self.wfile.write(out)
+        )
 
 
 class SlackMCPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
