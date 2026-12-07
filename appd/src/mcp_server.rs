@@ -498,13 +498,20 @@ mod tests {
         assert!(replies[0]["result"]["capabilities"]["tools"].is_object());
         assert_eq!(replies[1]["id"], 2);
         assert_eq!(replies[1]["result"], json!({}));
+        let expected_schemas = crate::mcp_bridge::tool_schemas();
+        let expected_names: Vec<&str> = expected_schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
         let names: Vec<&str> = replies[2]["result"]["tools"]
             .as_array()
             .unwrap()
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 10);
+        assert_eq!(names, expected_names);
         assert!(names.contains(&"memory_list"));
         assert!(names.contains(&"memory_read"));
         assert!(names.contains(&"memory_write"));
@@ -519,7 +526,15 @@ mod tests {
 
     #[test]
     fn tools_list_and_call_respect_mode_filter() {
-        for (mode, expected) in [
+        let all_schemas = crate::mcp_bridge::tool_schemas();
+        let all_names: Vec<&str> = all_schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+
+        for (mode, required_tools) in [
             (McpMode::Browser, vec!["browser"]),
             (
                 McpMode::Memory,
@@ -527,6 +542,11 @@ mod tests {
             ),
             (McpMode::Desktop, vec!["desktop"]),
         ] {
+            let expected: Vec<&str> = all_names
+                .iter()
+                .copied()
+                .filter(|name| mode.allows(name))
+                .collect();
             let mut backend = FakeBackend::ok("ok");
             let replies = run_session(
                 &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#],
@@ -540,6 +560,14 @@ mod tests {
                 .map(|t| t["name"].as_str().unwrap())
                 .collect();
             assert_eq!(names, expected);
+            for required in required_tools {
+                assert!(
+                    names.contains(&required),
+                    "mode `{}` should include `{required}`",
+                    mode.as_str()
+                );
+            }
+            assert!(names.iter().all(|name| mode.allows(name)));
         }
 
         // Calling a tool outside `--mode memory` is rejected before reaching the backend.
@@ -553,6 +581,22 @@ mod tests {
         );
         assert_eq!(replies[0]["error"]["code"], -32602);
         assert!(backend.calls.is_empty());
+
+        // `--mode browser` allows `browser_vault_fill` and blocks non-browser tools like `bot_send`.
+        let mut backend = FakeBackend::ok("filled");
+        let replies = run_session(
+            &[
+                r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"browser_vault_fill","arguments":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"bot_send","arguments":{}}}"#,
+            ],
+            McpMode::Browser,
+            &mut backend,
+        );
+        assert_eq!(replies[0]["result"]["isError"], false);
+        assert_eq!(replies[0]["result"]["content"][0]["text"], "filled");
+        assert_eq!(replies[1]["error"]["code"], -32602);
+        assert_eq!(backend.calls.len(), 1);
+        assert_eq!(backend.calls[0].1, "browser_vault_fill");
     }
 
     #[test]

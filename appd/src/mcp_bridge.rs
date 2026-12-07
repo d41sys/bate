@@ -390,20 +390,12 @@ impl McpMode {
 
     pub fn allows(self, tool: &str) -> bool {
         match self {
-            Self::All => matches!(
-                tool,
-                "memory_list"
-                    | "memory_read"
-                    | "memory_write"
-                    | "browser"
-                    | "apple"
-                    | "desktop"
-                    | "list_surfaces"
-                    | "read_surface"
-                    | "list_peers"
-                    | "message_bot"
-            ),
-            Self::Browser => tool == "browser",
+            Self::All => tool_schemas()
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|schema| schema.get("name").and_then(Value::as_str) == Some(tool)),
+            Self::Browser => matches!(tool, "browser" | "browser_vault_fill"),
             Self::Memory => matches!(tool, "memory_list" | "memory_read" | "memory_write"),
             Self::Desktop => tool == "desktop",
         }
@@ -645,5 +637,64 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn browser_mode_allows_browser_and_vault_fill_only() {
+        assert!(McpMode::Browser.allows("browser"));
+        assert!(McpMode::Browser.allows("browser_vault_fill"));
+        for disallowed in [
+            "bot_send",
+            "desktop",
+            "desktop_click",
+            "memory_list",
+            "memory_read",
+            "memory_write",
+            "apple",
+            "list_surfaces",
+            "read_surface",
+            "list_peers",
+            "message_bot",
+            "",
+        ] {
+            assert!(
+                !McpMode::Browser.allows(disallowed),
+                "browser mode must reject `{disallowed}`"
+            );
+        }
+
+        let browser_schemas = tool_schemas_for(McpMode::Browser);
+        let browser_names: Vec<&str> = browser_schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(browser_names.contains(&"browser"));
+        assert!(
+            browser_names
+                .iter()
+                .all(|name| McpMode::Browser.allows(name))
+        );
+    }
+
+    #[test]
+    fn all_mode_allows_every_tool_in_tool_schemas() {
+        let schemas = tool_schemas();
+        let schema_names: Vec<&str> = schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(!schema_names.is_empty());
+        for name in &schema_names {
+            assert!(
+                McpMode::All.allows(name),
+                "All mode must allow tool `{name}` from tool_schemas()"
+            );
+        }
+        assert!(!McpMode::All.allows("unknown_tool"));
+        assert_eq!(tool_schemas_for(McpMode::All), schemas);
     }
 }
