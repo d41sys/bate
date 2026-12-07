@@ -56,6 +56,26 @@ impl Request {
     }
 }
 
+/// Tracks one in-flight local HTTP connection so a panic cannot leak a slot out of `MAX_OPEN`.
+struct OpenGuard(&'static AtomicUsize);
+
+impl OpenGuard {
+    fn acquire(counter: &'static AtomicUsize, limit: usize) -> Option<Self> {
+        counter
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < limit).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(counter))
+    }
+}
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Starts listening and returns the port.
 pub fn start(tx: Sender<Msg>) -> io::Result<u16> {
     let port = match std::env::var("APPD_HOOK_PORT") {
@@ -69,21 +89,46 @@ pub fn start(tx: Sender<Msg>) -> io::Result<u16> {
     static OPEN: AtomicUsize = AtomicUsize::new(0);
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            if OPEN.fetch_add(1, Ordering::SeqCst) >= MAX_OPEN {
-                OPEN.fetch_sub(1, Ordering::SeqCst);
+            let Some(guard) = OpenGuard::acquire(&OPEN, MAX_OPEN) else {
                 continue;
-            }
+            };
             let tx = tx.clone();
             thread::spawn(move || {
                 if let Err((status, line)) = serve(&stream, &tx) {
                     let _ = respond(&stream, status, &line);
                 }
                 finish(&stream);
-                OPEN.fetch_sub(1, Ordering::SeqCst);
+                drop(guard);
             });
         }
     });
     Ok(port)
+}
+
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn callback_response(status: u16, text: &str) -> String {
+    let page = format!(
+        "<!doctype html><meta charset=utf-8><title>Bate</title><p>{}</p>",
+        escape_html(text)
+    );
+    format!(
+        "HTTP/1.1 {status} -\r\ncontent-type: text/html; charset=utf-8\r\ncontent-security-policy: default-src 'none'\r\nx-content-type-options: nosniff\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+        page.len()
+    )
 }
 
 /// Answers one request. An error is the answer still to be sent.
@@ -103,15 +148,9 @@ fn serve(stream: &TcpStream, tx: &Sender<Msg>) -> Result<(), Answer> {
     } else if request.path == "/oauth/callback" {
         only("GET")?;
         let (status, text) = proxy::callback(tx, &request.query);
-        let page = format!(
-            "<!doctype html><meta charset=utf-8><title>Bate</title><p>{}</p>",
-            text.replace('&', "&amp;").replace('<', "&lt;")
-        );
-        let _ = write!(
-            &*stream,
-            "HTTP/1.1 {status} -\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
-            page.len()
-        );
+        let response = callback_response(status, &text);
+        let mut out = stream;
+        let _ = out.write_all(response.as_bytes());
         Ok(())
     } else {
         Err((404, "not found".into()))
@@ -158,6 +197,50 @@ impl Read for Until<'_> {
     }
 }
 
+/// RFC 9110 §5.6.2 token character (`tchar`).
+fn is_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+/// Returns whether `Host` names the local loopback interface with an optional valid port.
+fn is_loopback_host(value: &str) -> bool {
+    let (host, port) = if let Some(rest) = value.strip_prefix("[::1]") {
+        if rest.is_empty() {
+            ("[::1]", None)
+        } else if let Some(port) = rest.strip_prefix(':') {
+            ("[::1]", Some(port))
+        } else {
+            return false;
+        }
+    } else if let Some((h, p)) = value.split_once(':') {
+        (h, Some(p))
+    } else {
+        (value, None)
+    };
+    let ok_host = host == "[::1]" || host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost");
+    let ok_port = port.is_none_or(|p| {
+        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)
+    });
+    ok_host && ok_port
+}
+
 /// Reads one request.
 fn request(stream: &TcpStream) -> Result<Request, Answer> {
     let bad = |line: &str| (400, line.to_owned());
@@ -170,29 +253,71 @@ fn request(stream: &TcpStream) -> Result<Request, Answer> {
     reader
         .read_line(&mut line)
         .map_err(|_| bad("bad request"))?;
-    let mut parts = line.split_whitespace();
-    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let Some(line) = line.strip_suffix('\n') else {
+        return Err(bad("the request's head is cut short or longer than 8 KiB"));
+    };
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(bad("bad request"));
+    }
+    let mut parts = line.split(' ');
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(bad("bad request"));
+    };
+    if method.is_empty()
+        || !method.bytes().all(is_tchar)
+        || target.is_empty()
+        || !matches!(version, "HTTP/1.0" | "HTTP/1.1")
+    {
+        return Err(bad("bad request"));
+    }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let mut length = 0usize;
+    let mut content_length: Option<usize> = None;
+    let mut host: Option<String> = None;
     let mut headers = Vec::new();
     loop {
         let mut header = String::new();
-        let n = reader
+        reader
             .read_line(&mut header)
             .map_err(|_| bad("bad request"))?;
-        if n == 0 || !header.ends_with('\n') {
+        let Some(header) = header.strip_suffix('\n') else {
             return Err(bad("the request's head is cut short or longer than 8 KiB"));
-        }
-        if header.trim_end().is_empty() {
+        };
+        let header = header.strip_suffix('\r').unwrap_or(header);
+        if header.is_empty() {
             break;
         }
-        let Some((name, value)) = header.split_once(':') else {
+        if header
+            .bytes()
+            .any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+        {
+            return Err(bad("bad header"));
+        }
+        let Some((raw_name, raw_value)) = header.split_once(':') else {
             return Err(bad("bad header"));
         };
-        let (name, value) = (name.trim().to_ascii_lowercase(), value.trim());
+        if raw_name.is_empty() || !raw_name.bytes().all(is_tchar) {
+            return Err(bad("bad header"));
+        }
+        let name = raw_name.to_ascii_lowercase();
+        let value = raw_value.trim_matches([' ', '\t']);
         match name.as_str() {
             "content-length" => {
-                length = value.parse().map_err(|_| bad("bad content-length"))?;
+                if content_length.is_some() {
+                    return Err(bad("duplicate content-length"));
+                }
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(bad("bad content-length"));
+                }
+                content_length = Some(value.parse().map_err(|_| bad("bad content-length"))?);
+            }
+            "host" => {
+                if host.is_some() {
+                    return Err(bad("duplicate host"));
+                }
+                host = Some(value.to_owned());
             }
             "transfer-encoding" => return Err((411, "send a content-length".into())),
             // A web page that learnt an address here must not be able to use it: browsers say
@@ -202,6 +327,12 @@ fn request(stream: &TcpStream) -> Result<Request, Answer> {
         }
         headers.push((name, value.to_owned()));
     }
+    match host.as_deref() {
+        Some(value) if !is_loopback_host(value) => return Err((403, "invalid host".into())),
+        None if version == "HTTP/1.1" => return Err(bad("missing host")),
+        _ => {}
+    }
+    let length = content_length.unwrap_or(0);
     let most = match path.starts_with("/mcp/") {
         true => MAX_MCP_BODY,
         false => MAX_BODY,
@@ -209,14 +340,20 @@ fn request(stream: &TcpStream) -> Result<Request, Answer> {
     if length > most {
         return Err((413, format!("more than {most} bytes of data")));
     }
-    // What the head's reader already took in comes first.
+    // What the head's reader already took in comes first; read any remainder incrementally
+    // so a truncated request with a large Content-Length never allocates upfront.
     let mut body = reader.buffer().to_vec();
     body.truncate(length);
-    let mut rest = vec![0; length - body.len()];
-    Until(stream, deadline)
-        .read_exact(&mut rest)
-        .map_err(|_| bad("the data is shorter than its content-length"))?;
-    body.extend(rest);
+    let remaining = length - body.len();
+    if remaining > 0 {
+        Until(stream, deadline)
+            .take(remaining as u64)
+            .read_to_end(&mut body)
+            .map_err(|_| bad("the data is shorter than its content-length"))?;
+    }
+    if body.len() != length {
+        return Err(bad("the data is shorter than its content-length"));
+    }
     Ok(Request {
         method: method.to_owned(),
         path: path.to_owned(),
@@ -243,4 +380,236 @@ pub fn respond(mut stream: &TcpStream, status: u16, line: &str) -> io::Result<()
         "HTTP/1.1 {status} {line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    fn parse_wire(raw: &[u8]) -> Result<Request, Answer> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bytes = raw.to_vec();
+        let writer = thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).unwrap();
+            let _ = client.write_all(&bytes);
+            let _ = client.shutdown(Shutdown::Write);
+        });
+        let (server, _) = listener.accept().unwrap();
+        let result = request(&server);
+        drop(server);
+        writer.join().unwrap();
+        result
+    }
+
+    fn serve_wire(raw: &[u8], on_msg: impl FnOnce(Msg) + Send + 'static) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let handler = thread::spawn(move || {
+            if let Ok(msg) = rx.recv() {
+                on_msg(msg);
+            }
+        });
+        let server_thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            if let Err((status, line)) = serve(&stream, &tx) {
+                let _ = respond(&stream, status, &line);
+            }
+            finish(&stream);
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.write_all(raw).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        server_thread.join().unwrap();
+        handler.join().unwrap();
+        reply
+    }
+
+    #[test]
+    fn rejects_duplicate_and_non_digit_content_length() {
+        let dup = parse_wire(
+            b"POST /hooks/tok HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
+        );
+        assert_eq!(dup.err(), Some((400, "duplicate content-length".into())));
+
+        let plus = parse_wire(
+            b"POST /hooks/tok HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nContent-Length: +1\r\n\r\na",
+        );
+        assert_eq!(plus.err(), Some((400, "bad content-length".into())));
+
+        let alpha = parse_wire(
+            b"POST /hooks/tok HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nContent-Length: abc\r\n\r\n",
+        );
+        assert_eq!(alpha.err(), Some((400, "bad content-length".into())));
+    }
+
+    #[test]
+    fn validates_loopback_duplicate_and_required_host() {
+        for bad_host in [
+            "evil.example",
+            "127.0.0.1.evil.example",
+            "localhost.evil.example",
+            "127.0.0.1:",
+            "127.0.0.1:0",
+            "127.0.0.1:65536",
+            "[::1]evil",
+            "::1",
+            "",
+        ] {
+            let wire = format!("GET /oauth/callback HTTP/1.1\r\nHost: {bad_host}\r\n\r\n");
+            assert_eq!(
+                parse_wire(wire.as_bytes()).err(),
+                Some((403, "invalid host".into())),
+                "host={bad_host:?}"
+            );
+        }
+
+        let dup = parse_wire(
+            b"GET /oauth/callback HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nHost: localhost:47821\r\n\r\n",
+        );
+        assert_eq!(dup.err(), Some((400, "duplicate host".into())));
+
+        let missing_11 = parse_wire(b"GET /oauth/callback HTTP/1.1\r\n\r\n");
+        assert_eq!(missing_11.err(), Some((400, "missing host".into())));
+
+        let missing_10 = parse_wire(b"GET /oauth/callback HTTP/1.0\r\n\r\n");
+        assert!(missing_10.is_ok(), "HTTP/1.0 allows missing Host");
+
+        for good_host in [
+            "127.0.0.1",
+            "127.0.0.1:47821",
+            "localhost",
+            "LOCALHOST:8080",
+            "[::1]",
+            "[::1]:47821",
+        ] {
+            let wire = format!("GET /oauth/callback HTTP/1.1\r\nHost: {good_host}\r\n\r\n");
+            assert!(parse_wire(wire.as_bytes()).is_ok(), "host={good_host:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_bare_cr_control_chars_and_bad_request_lines() {
+        let cases: &[&[u8]] = &[
+            b"POST /hooks/tok HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Test: a\rb\r\n\r\n",
+            b"POST /hooks/tok HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Test: a\x00b\r\n\r\n",
+            b"POST /hooks/tok HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Test: a\x7fb\r\n\r\n",
+            b"POST /hooks/tok HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length : 0\r\n\r\n",
+            b"POST /hooks/tok HTTP/1.1\r\nHost: 127.0.0.1\r\n: value\r\n\r\n",
+            b"POST /hooks/tok HTTP/1.1\r\r\nHost: 127.0.0.1\r\n\r\n",
+            b"POST /hooks/tok HTTP/2.0\r\nHost: 127.0.0.1\r\n\r\n",
+            b"POST /hooks/tok HTTP/1.1 extra\r\nHost: 127.0.0.1\r\n\r\n",
+            b"POST /hooks/tok HTTP/1.1",
+            b"",
+        ];
+        for &bad_wire in cases {
+            let err = parse_wire(bad_wire).err();
+            assert_eq!(err.map(|(status, _)| status), Some(400), "{bad_wire:?}");
+        }
+
+        let with_tab =
+            parse_wire(b"GET /oauth/callback HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Note: a\tb\r\n\r\n");
+        assert!(with_tab.is_ok());
+    }
+
+    #[test]
+    fn rejects_truncated_content_length_transfer_encoding_and_origin() {
+        let truncated = parse_wire(
+            b"POST /mcp/key HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nContent-Length: 1048576\r\n\r\nhi",
+        );
+        assert_eq!(
+            truncated.err(),
+            Some((400, "the data is shorter than its content-length".into()))
+        );
+
+        let chunked = parse_wire(
+            b"POST /hooks/tok HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        );
+        assert_eq!(chunked.err(), Some((411, "send a content-length".into())));
+
+        let origin = parse_wire(
+            b"POST /hooks/tok HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nOrigin: https://evil.example\r\n\r\n",
+        );
+        assert_eq!(origin.err(), Some((403, "not from a web page".into())));
+    }
+
+    #[test]
+    fn serves_valid_loopback_hook_post() {
+        let reply = serve_wire(
+            b"POST /hooks/secret-tok HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nContent-Length: 11\r\n\r\nhello world",
+            |msg| match msg {
+                Msg::Hook(hit) => {
+                    assert_eq!(hit.token, "secret-tok");
+                    assert_eq!(hit.data, "hello world");
+                    let _ = hit.answer.send((202, "queued".into()));
+                }
+                _ => panic!("expected Msg::Hook"),
+            },
+        );
+        assert!(reply.starts_with("HTTP/1.1 202 queued\r\n"), "{reply}");
+        assert!(reply.contains(r#"{"ok":true}"#), "{reply}");
+    }
+
+    #[test]
+    fn escapes_html_and_emits_callback_security_headers() {
+        assert_eq!(
+            escape_html(r#"<script>alert("a"&'b')</script>"#),
+            "&lt;script&gt;alert(&quot;a&quot;&amp;&#39;b&#39;)&lt;/script&gt;"
+        );
+
+        let response = callback_response(400, r#"bad <img src="x" onerror='y'> & more"#);
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains("content-security-policy: default-src 'none'\r\n"));
+        assert!(head.contains("x-content-type-options: nosniff\r\n"));
+        assert!(head.contains(&format!("content-length: {}\r\n", body.len())));
+        assert!(body.contains("&lt;img src=&quot;x&quot; onerror=&#39;y&#39;&gt; &amp; more"));
+        assert!(!body.contains("<img"));
+
+        let wire_reply = serve_wire(
+            b"GET /oauth/callback?state=missing HTTP/1.1\r\nHost: localhost:47821\r\n\r\n",
+            |msg| match msg {
+                Msg::Proxy(proxy::Ask::Take(state, answer)) => {
+                    assert_eq!(state, "missing");
+                    let _ = answer.send(None);
+                }
+                _ => panic!("expected Msg::Proxy(Ask::Take)"),
+            },
+        );
+        assert!(wire_reply.starts_with("HTTP/1.1 400 -\r\n"), "{wire_reply}");
+        assert!(
+            wire_reply.contains("content-security-policy: default-src 'none'\r\n"),
+            "{wire_reply}"
+        );
+        assert!(
+            wire_reply.contains("x-content-type-options: nosniff\r\n"),
+            "{wire_reply}"
+        );
+    }
+
+    #[test]
+    fn open_guard_decrements_on_drop_and_panic() {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let g1 = OpenGuard::acquire(&COUNTER, 2).expect("first slot");
+        let g2 = OpenGuard::acquire(&COUNTER, 2).expect("second slot");
+        assert!(OpenGuard::acquire(&COUNTER, 2).is_none());
+        assert_eq!(COUNTER.load(Ordering::SeqCst), 2);
+        drop(g1);
+        assert_eq!(COUNTER.load(Ordering::SeqCst), 1);
+
+        let panicked = catch_unwind(AssertUnwindSafe(move || {
+            let _held = g2;
+            panic!("simulated serve panic");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(COUNTER.load(Ordering::SeqCst), 0);
+
+        let g3 = OpenGuard::acquire(&COUNTER, 2).expect("slot reclaimed after panic");
+        assert_eq!(COUNTER.load(Ordering::SeqCst), 1);
+        drop(g3);
+        assert_eq!(COUNTER.load(Ordering::SeqCst), 0);
+    }
 }
