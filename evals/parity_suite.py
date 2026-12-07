@@ -1624,28 +1624,190 @@ class _McpStdioClient:
         return rc
 
 
+def _appd_socket_read_frame(reader: Any) -> dict[str, Any]:
+    raw = reader.readline()
+    if not raw:
+        raise RuntimeError("appd socket closed unexpectedly while waiting for frame")
+    frame = json.loads(raw)
+    if not isinstance(frame, dict):
+        raise RuntimeError(f"unexpected non-object frame from appd socket: {frame!r}")
+    return frame
+
+
+def _appd_socket_call(
+    sock: socket.socket,
+    reader: Any,
+    req_id: str,
+    cmd_type: str,
+    fields: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"id": req_id, "type": cmd_type}
+    if fields:
+        payload.update(fields)
+    sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+    while True:
+        frame = _appd_socket_read_frame(reader)
+        if frame.get("type") == "response" and frame.get("id") == req_id:
+            if frame.get("success") is not True:
+                raise RuntimeError(f"appd `{cmd_type}` failed: {frame}")
+            data = frame.get("data")
+            return data if isinstance(data, dict) else {}
+
+
 def _probe_appd_mcp_binary(appd_bin: Path, tmp_root: Path) -> tuple[bool, str]:
-    """Optional handshake against a compiled `appd mcp serve` binary if supplied."""
-    env = dict(os.environ)
-    env["APPD_HOME"] = str(tmp_root / "appd-home")
-    env["APPD_KEYCHAIN"] = str(tmp_root / "appd-keychain")
-    client = _McpStdioClient([str(appd_bin), "mcp", "serve", "--mode", "memory"], env=env)
+    """Live handshake & mode-enforcement probe against a compiled `appd` binary.
+
+    Boots an isolated temp `appd` daemon, creates a temporary bot over
+    `$APPD_HOME/run/appd.sock`, and exercises `appd mcp serve --bot <id> --mode memory`.
+    """
+    short_td: tempfile.TemporaryDirectory[str] | None = None
+    daemon: subprocess.Popen[bytes] | None = None
+    daemon_log_fp: Any | None = None
+    ctrl_sock: socket.socket | None = None
+    client: _McpStdioClient | None = None
+
     try:
+        appd_home = tmp_root / "home"
+        appd_keychain = tmp_root / "keychain"
+        sock_path = appd_home / "run" / "appd.sock"
+        # macOS AF_UNIX sun_path is capped at 104 bytes; fall back to a short temp dir if needed.
+        if len(str(sock_path).encode("utf-8")) >= 100:
+            short_td = tempfile.TemporaryDirectory(prefix="bp-", dir="/tmp")
+            short_root = Path(short_td.name)
+            appd_home = short_root / "h"
+            appd_keychain = short_root / "k"
+            sock_path = appd_home / "run" / "appd.sock"
+
+        appd_home.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env["APPD_HOME"] = str(appd_home)
+        env["APPD_KEYCHAIN"] = str(appd_keychain)
+        env["APPD_HOOK_PORT"] = "0"
+
+        daemon_log_path = tmp_root / "appd-daemon.log"
+        daemon_log_fp = open(daemon_log_path, "wb")
+        # `appd` with no arguments runs the daemon (`serve()`).
+        daemon = subprocess.Popen(
+            [str(appd_bin)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=daemon_log_fp,
+            stderr=subprocess.STDOUT,
+        )
+
+        # Wait for `$APPD_HOME/run/appd.sock` to accept connections (no blind sleep after ready).
+        deadline = time.monotonic() + 10.0
+        while True:
+            if daemon.poll() is not None:
+                daemon_log_fp.flush()
+                log_tail = daemon_log_path.read_text(encoding="utf-8", errors="replace")[-1000:]
+                return False, f"temp appd daemon exited early (rc={daemon.returncode}): {log_tail!r}"
+            if sock_path.exists():
+                probe_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    probe_sock.settimeout(5.0)
+                    probe_sock.connect(str(sock_path))
+                    ctrl_sock = probe_sock
+                    break
+                except OSError:
+                    probe_sock.close()
+            if time.monotonic() >= deadline:
+                daemon_log_fp.flush()
+                log_tail = daemon_log_path.read_text(encoding="utf-8", errors="replace")[-1000:]
+                return False, f"timed out waiting for appd socket {sock_path} (log={log_tail!r})"
+            time.sleep(0.02)
+
+        # Handshake on the Unix window socket and create a temporary bot.
+        reader = ctrl_sock.makefile("r", encoding="utf-8")
+        try:
+            hello = _appd_socket_read_frame(reader)
+            if hello.get("type") != "hello":
+                return False, f"unexpected initial appd frame: {hello}"
+            _appd_socket_call(ctrl_sock, reader, "1", "hello", {"protocol": 1})
+            created = _appd_socket_call(ctrl_sock, reader, "2", "create_bot", {"name": "probe"})
+            bot_info = created.get("bot")
+            bot_id = bot_info.get("id") if isinstance(bot_info, dict) else None
+            if not isinstance(bot_id, str) or not bot_id:
+                return False, f"appd create_bot response missing bot.id: {created}"
+        finally:
+            reader.close()
+            ctrl_sock.close()
+            ctrl_sock = None
+
+        # Spawn `appd mcp serve --bot <bot_id> --mode memory` against the temp daemon.
+        client = _McpStdioClient(
+            [str(appd_bin), "mcp", "serve", "--bot", bot_id, "--mode", "memory"],
+            env=env,
+        )
         init_resp, _ = client.request(
             "initialize",
-            {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "parity-eval", "version": "1"}},
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "parity-eval", "version": "1"},
+            },
         )
         if "result" not in init_resp:
             return False, f"appd initialize failed: {init_resp}"
+
         client.notify("notifications/initialized")
+
         list_resp, _ = client.request("tools/list")
-        if "result" not in list_resp or "tools" not in list_resp["result"]:
+        tools = list_resp.get("result", {}).get("tools")
+        if not isinstance(tools, list):
             return False, f"appd tools/list failed: {list_resp}"
-        return True, f"ok ({len(list_resp['result']['tools'])} tools)"
+        tool_names = [t.get("name") for t in tools if isinstance(t, dict)]
+        if "memory_list" not in tool_names:
+            return False, f"appd memory mode tools/list missing memory_list: {tool_names}"
+        if any(isinstance(name, str) and (name == "browser" or name.startswith("browser")) for name in tool_names):
+            return False, f"appd memory mode tools/list exposed browser tool: {tool_names}"
+
+        mem_resp, _ = client.request(
+            "tools/call",
+            {"name": "memory_list", "arguments": {}},
+        )
+        if "error" in mem_resp or "result" not in mem_resp:
+            return False, f"appd memory_list tools/call failed: {mem_resp}"
+        if mem_resp["result"].get("isError") is not False:
+            return False, f"appd memory_list returned isError != false: {mem_resp}"
+
+        browser_resp, _ = client.request(
+            "tools/call",
+            {"name": "browser", "arguments": {"action": "look"}},
+        )
+        if "error" not in browser_resp:
+            return False, f"appd memory mode did not refuse browser tools/call: {browser_resp}"
+
+        err_code = browser_resp["error"].get("code")
+        return (
+            True,
+            f"ok (bot={bot_id}, tools={tool_names}, memory_list=ok, browser_refused=code:{err_code})",
+        )
     except Exception as exc:  # noqa: BLE001
         return False, str(exc)
     finally:
-        client.close()
+        if client is not None:
+            client.close()
+        if ctrl_sock is not None:
+            try:
+                ctrl_sock.close()
+            except OSError:
+                pass
+        if daemon is not None:
+            if daemon.poll() is None:
+                daemon.terminate()
+                try:
+                    daemon.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    daemon.kill()
+                    daemon.wait(timeout=3)
+        if daemon_log_fp is not None:
+            try:
+                daemon_log_fp.close()
+            except OSError:
+                pass
+        if short_td is not None:
+            short_td.cleanup()
 
 
 def run_mcp_stdio_roundtrip_and_gate(
