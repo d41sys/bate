@@ -371,8 +371,8 @@ CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT 
 CREATE TABLE IF NOT EXISTS bot_providers(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, provider_id TEXT NOT NULL REFERENCES provider_profiles(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shortcut TEXT NOT NULL, selection INTEGER NOT NULL, screenshot INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY(bot, kind));
-CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(bot, kind, chat));
+CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, allow_groups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, kind));
+CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, kind, chat));
 CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, author TEXT NOT NULL, to_bot TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
@@ -572,6 +572,20 @@ fn migrate(conn: &Connection) -> Result<()> {
                 [],
             )?;
         }
+    }
+    // Channels gained opt-in group-chat mention gating (`allow_groups`, default false).
+    if !has_column(&tx, "channels", "allow_groups")? {
+        tx.execute(
+            "ALTER TABLE channels ADD COLUMN allow_groups INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    // Paired chats record the paired owner's sender ID so group messages can verify sender identity.
+    if !has_column(&tx, "chats", "sender")? {
+        tx.execute(
+            "ALTER TABLE chats ADD COLUMN sender TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
     }
     if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
@@ -1878,12 +1892,48 @@ impl Store {
             .transpose()
     }
 
-    pub fn set_channel(&self, bot: &str, kind: &str, token: &str) -> Result<()> {
+    pub fn channel_allow_groups(&self, bot: &str, kind: &str) -> Result<bool> {
+        let flag: Option<i64> = self
+            .0
+            .query_row(
+                "SELECT allow_groups FROM channels WHERE bot = ?1 AND kind = ?2",
+                [bot, kind],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(flag.is_some_and(|v| v != 0))
+    }
+
+    pub fn set_channel(
+        &self,
+        bot: &str,
+        kind: &str,
+        token: &str,
+        allow_groups: Option<bool>,
+    ) -> Result<()> {
         let kept = keep(&channel_account(bot, kind), token)?;
+        let resolved = match allow_groups {
+            Some(v) => v,
+            None => self.channel_allow_groups(bot, kind)?,
+        };
         self.0
             .execute(
-                "INSERT OR REPLACE INTO channels(bot, kind, token) VALUES (?1, ?2, ?3)",
-                params![bot, kind, kept.unwrap_or_default()],
+                "INSERT OR REPLACE INTO channels(bot, kind, token, allow_groups) VALUES (?1, ?2, ?3, ?4)",
+                params![bot, kind, kept.unwrap_or_default(), i64::from(resolved)],
+            )
+            .map(drop)
+    }
+
+    pub fn set_channel_allow_groups(
+        &self,
+        bot: &str,
+        kind: &str,
+        allow_groups: bool,
+    ) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE channels SET allow_groups = ?3 WHERE bot = ?1 AND kind = ?2",
+                params![bot, kind, i64::from(allow_groups)],
             )
             .map(drop)
     }
@@ -1909,11 +1959,31 @@ impl Store {
             .collect()
     }
 
-    pub fn put_chat(&self, bot: &str, kind: &str, chat: &str, name: &str) -> Result<()> {
+    /// The chats let in on a channel, as `(chat, name, sender)`.
+    pub fn chats_with_senders(
+        &self,
+        bot: &str,
+        kind: &str,
+    ) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT chat, name, sender FROM chats WHERE bot = ?1 AND kind = ?2 ORDER BY rowid",
+        )?;
+        stmt.query_map([bot, kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
+    }
+
+    pub fn put_chat(
+        &self,
+        bot: &str,
+        kind: &str,
+        chat: &str,
+        name: &str,
+        sender: &str,
+    ) -> Result<()> {
         self.0
             .execute(
-                "INSERT OR REPLACE INTO chats(bot, kind, chat, name) VALUES (?1, ?2, ?3, ?4)",
-                [bot, kind, chat, name],
+                "INSERT OR REPLACE INTO chats(bot, kind, chat, name, sender) VALUES (?1, ?2, ?3, ?4, ?5)",
+                [bot, kind, chat, name, sender],
             )
             .map(drop)
     }
