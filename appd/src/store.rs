@@ -256,6 +256,30 @@ pub struct Profile {
     pub color: String,
 }
 
+/// Hex-encoded SHA-256 of a prompt's text, stored in `ledger.text_hash` so reusing a nonce with
+/// different text can be rejected instead of silently deduplicated.
+pub fn prompt_text_hash(text: &str) -> String {
+    crate::download::hex(ring::digest::digest(&ring::digest::SHA256, text.as_bytes()).as_ref())
+}
+
+/// A prompt's row in the ledger: its delivery state and the SHA-256 of its prompt text (`None` for
+/// rows written before schema version 3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerEntry {
+    pub state: Ledger,
+    pub text_hash: Option<String>,
+}
+
+impl LedgerEntry {
+    /// Returns `true` when this entry recorded a `text_hash` that differs from `text`. Legacy rows
+    /// without a hash (`None`) never conflict so upgrades stay backward-compatible.
+    pub fn conflicts_with(&self, text: &str) -> bool {
+        self.text_hash
+            .as_deref()
+            .is_some_and(|recorded| prompt_text_hash(text) != recorded)
+    }
+}
+
 /// A prompt's place in the ledger. A nonce is sent to the engine at most once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ledger {
@@ -294,7 +318,7 @@ CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL 
 CREATE INDEX IF NOT EXISTS conversations_bot ON conversations(bot, touched_at);
 CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
-CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, nonce));
+CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, text_hash TEXT, PRIMARY KEY(bot, nonce));
 CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(conversation, nonce));
 CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS later_due ON later(due_ms);
@@ -360,8 +384,8 @@ CREATE TRIGGER IF NOT EXISTS memory_index_au AFTER UPDATE ON memory_index BEGIN 
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
 /// a bot has many conversations and the transcript, the waiting prompts and the open questions
-/// belong to a conversation.
-const SCHEMA_VERSION: i64 = 2;
+/// belong to a conversation, 3 once `ledger` records a SHA-256 `text_hash` per prompt nonce.
+const SCHEMA_VERSION: i64 = 3;
 
 /// Every table that holds rows of a bot, in its `bot` column, besides `bots`, `mail` and
 /// `conversations`. A test compares it with the schema: a new table with a `bot` column that is
@@ -417,8 +441,9 @@ fn old_version(conn: &Connection) -> Result<Option<i64>> {
 /// The move cannot be undone, and an older version cannot read its result: before it, keeps one
 /// copy of the database next to it, `<file>.before-N`, readable by its owner only, where N is
 /// one more than the version the database has (`before-1` holds one from before foreign keys,
-/// `before-2` one of version 1). A copy that is already there is kept (a move that failed is
-/// tried again from the same database). Without the copy there is no move.
+/// `before-2` one of version 1, `before-3` one of version 2). A copy that is already there is
+/// kept (a move that failed is tried again from the same database). Without the copy there is no
+/// move.
 fn back_up(conn: &Connection, path: &Path) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let Some(version) = old_version(conn)? else {
@@ -470,17 +495,17 @@ fn back_up(conn: &Connection, path: &Path) -> Result<()> {
 fn migrate(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "foreign_keys", false)?;
     let tx = conn.unchecked_transaction()?;
-    let old = old_version(&tx)?;
+    let rebuild = old_version(&tx)?.filter(|&v| v < 2);
     // The tables to rebuild: an older database may lack some that a still older one never made.
     let mut moved = Vec::new();
     let all = BOT_TABLES.iter().copied().chain(CONVERSATION_TABLES);
     for table in all.chain(["mail", "projects", "bots"]) {
-        if old.is_some() && has_table(&tx, table)? {
+        if rebuild.is_some() && has_table(&tx, table)? {
             tx.execute(&format!("ALTER TABLE {table} RENAME TO {table}_old"), [])?;
             moved.push(table);
         }
     }
-    if old.is_some() {
+    if rebuild.is_some() {
         // The indexes stayed with their tables; the new ones take their names.
         let mut stmt = tx.prepare(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL AND tbl_name LIKE '%\\_old' ESCAPE '\\'",
@@ -520,7 +545,11 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
-    if let Some(version) = old {
+    // Version 3: prompt ledger records a SHA-256 `text_hash` for nonce conflict detection.
+    if !has_column(&tx, "ledger", "text_hash")? {
+        tx.execute("ALTER TABLE ledger ADD COLUMN text_hash TEXT", [])?;
+    }
+    if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
         let known = "IN (SELECT id FROM bots)";
         for &table in BOT_TABLES {
@@ -2306,23 +2335,37 @@ impl Store {
         Ok((page, more))
     }
 
-    pub fn ledger(&self, bot: &str, nonce: &str) -> Result<Option<Ledger>> {
+    pub fn ledger(&self, bot: &str, nonce: &str) -> Result<Option<LedgerEntry>> {
         self.0
             .query_row(
-                "SELECT state FROM ledger WHERE bot = ?1 AND nonce = ?2",
+                "SELECT state, text_hash FROM ledger WHERE bot = ?1 AND nonce = ?2",
                 [bot, nonce],
-                |r| r.get::<_, String>(0),
+                |r| {
+                    let state: String = r.get(0)?;
+                    let text_hash: Option<String> = r.get(1)?;
+                    Ok(LedgerEntry {
+                        state: Ledger::parse(&state),
+                        text_hash,
+                    })
+                },
             )
             .optional()
-            .map(|s| s.as_deref().map(Ledger::parse))
     }
 
-    pub fn set_ledger(&self, bot: &str, nonce: &str, state: Ledger, now: u64) -> Result<()> {
+    pub fn set_ledger(
+        &self,
+        bot: &str,
+        nonce: &str,
+        state: Ledger,
+        text_hash: Option<&str>,
+        now: u64,
+    ) -> Result<()> {
         self.0
             .execute(
-                "INSERT INTO ledger(bot, nonce, state, at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(bot, nonce) DO UPDATE SET state = excluded.state, at = excluded.at",
-                params![bot, nonce, state.as_str(), now],
+                "INSERT INTO ledger(bot, nonce, state, at, text_hash) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(bot, nonce) DO UPDATE SET state = excluded.state, at = excluded.at,
+                 text_hash = COALESCE(excluded.text_hash, ledger.text_hash)",
+                params![bot, nonce, state.as_str(), now, text_hash],
             )
             .map(drop)
     }
@@ -4025,8 +4068,11 @@ mod tests {
                 .is_err()
         );
         assert!(
-            db.execute("INSERT INTO ledger VALUES ('ghost', 'n', 'sent', 1)", [])
-                .is_err()
+            db.execute(
+                "INSERT INTO ledger(bot, nonce, state, at) VALUES ('ghost', 'n', 'sent', 1)",
+                []
+            )
+            .is_err()
         );
         assert!(db.execute("INSERT INTO mail(from_bot, to_bot, text, state, at) VALUES ('a', 'ghost', '', 'waiting', 1)", []).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -4048,7 +4094,9 @@ mod tests {
             store.enqueue(&c, "n", "text", false).unwrap();
             store.add_later(id, &c, 5, "note", 1).unwrap();
             conversation.insert(id, c);
-            store.set_ledger(id, "n", Ledger::Sent, 1).unwrap();
+            store
+                .set_ledger(id, "n", Ledger::Sent, Some(&prompt_text_hash("text")), 1)
+                .unwrap();
             store.set_model(id, "m", None).unwrap();
             store.set_fallback_model(id, "fallback-m").unwrap();
             store.set_fast_model(id, "fast-m").unwrap();
@@ -4556,6 +4604,141 @@ mod tests {
                 [],
             )
             .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prompt_ledger_hashes_text_detects_conflicts_and_allows_reuse_after_forget() {
+        let hash = prompt_text_hash("hello");
+        assert_eq!(
+            hash,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        assert_eq!(hash.len(), 64);
+        assert!(hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_ne!(hash, prompt_text_hash("hello!"));
+
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-ledger-hash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        let version: i64 = store
+            .0
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        store.create_bot("a", "Ada", 1).unwrap();
+
+        // Recording `Sending` stores the SHA-256 hash and detects different-text conflicts.
+        store
+            .set_ledger("a", "n1", Ledger::Sending, Some(&hash), 10)
+            .unwrap();
+        let entry = store.ledger("a", "n1").unwrap().unwrap();
+        assert_eq!(entry.state, Ledger::Sending);
+        assert_eq!(entry.text_hash.as_deref(), Some(hash.as_str()));
+        assert!(!entry.conflicts_with("hello"));
+        assert!(entry.conflicts_with("different"));
+
+        // Transitioning `Sending -> Sent` with `None` preserves the recorded `text_hash`.
+        store.set_ledger("a", "n1", Ledger::Sent, None, 20).unwrap();
+        let entry = store.ledger("a", "n1").unwrap().unwrap();
+        assert_eq!(entry.state, Ledger::Sent);
+        assert_eq!(entry.text_hash.as_deref(), Some(hash.as_str()));
+        assert!(!entry.conflicts_with("hello"));
+        assert!(entry.conflicts_with("different"));
+
+        // Legacy rows with `text_hash = NULL` never conflict (backward-compatible).
+        store
+            .set_ledger("a", "legacy", Ledger::Sent, None, 30)
+            .unwrap();
+        let legacy = store.ledger("a", "legacy").unwrap().unwrap();
+        assert_eq!(legacy.state, Ledger::Sent);
+        assert_eq!(legacy.text_hash, None);
+        assert!(!legacy.conflicts_with("anything"));
+        assert!(!legacy.conflicts_with("something else"));
+
+        // Forgetting a ledger entry removes it so the nonce can be reused with new text.
+        store.forget_ledger("a", "n1").unwrap();
+        assert_eq!(store.ledger("a", "n1").unwrap(), None);
+        let new_hash = prompt_text_hash("different");
+        store
+            .set_ledger("a", "n1", Ledger::Sending, Some(&new_hash), 40)
+            .unwrap();
+        let reused = store.ledger("a", "n1").unwrap().unwrap();
+        assert!(!reused.conflicts_with("different"));
+        assert!(reused.conflicts_with("hello"));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_database_of_version_2_migrates_ledger_with_text_hash_and_keeps_existing_rows() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-v2-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        // Build a version-2 database whose `ledger` table predates `text_hash`.
+        let db = Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE projects(id TEXT PRIMARY KEY, project TEXT NOT NULL, lead TEXT);
+             CREATE TABLE bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, project TEXT REFERENCES projects(id) ON DELETE SET NULL);
+             CREATE TABLE conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, touched_at INTEGER NOT NULL, session TEXT, title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
+             CREATE TABLE ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, nonce));
+             INSERT INTO bots(id, name, created_at) VALUES ('a', 'Ada', 1);
+             INSERT INTO conversations(id, bot, created_at, touched_at, title) VALUES ('c1', 'a', 1, 10, 'Hello');
+             INSERT INTO transcript(conversation, at, entry) VALUES ('c1', 10, '{\"type\":\"prompt\",\"nonce\":\"n1\",\"text\":\"hi\"}');
+             INSERT INTO ledger(bot, nonce, state, at) VALUES ('a', 'n1', 'sent', 10), ('a', 'n2', 'sending', 11);
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+        drop(db);
+
+        let store = Store::open(&db_path).unwrap();
+        let version: i64 = store
+            .0
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(has_column(&store.0, "ledger", "text_hash").unwrap());
+        // Pre-migration backup is preserved at `app.db.before-3`.
+        let backup = Connection::open(dir.join("app.db.before-3")).unwrap();
+        let backup_ver: i64 = backup
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(backup_ver, 2);
+        assert!(!has_column(&backup, "ledger", "text_hash").unwrap());
+        drop(backup);
+
+        // Existing conversations, transcript, and ledger rows survive with `text_hash = None`.
+        assert_eq!(store.conversations("a").unwrap().len(), 1);
+        assert_eq!(store.history("c1", i64::MAX, i64::MAX).unwrap().0.len(), 1);
+        let n1 = store.ledger("a", "n1").unwrap().unwrap();
+        assert_eq!(n1.state, Ledger::Sent);
+        assert_eq!(n1.text_hash, None);
+        assert!(!n1.conflicts_with("any text"));
+        let n2 = store.ledger("a", "n2").unwrap().unwrap();
+        assert_eq!(n2.state, Ledger::Uncertain);
+        assert_eq!(n2.text_hash, None);
+        assert!(!n2.conflicts_with("any text"));
+
+        // New ledger entries record SHA-256 `text_hash` and detect conflicts.
+        let h = prompt_text_hash("fresh prompt");
+        store
+            .set_ledger("a", "n3", Ledger::Sent, Some(&h), 20)
+            .unwrap();
+        let n3 = store.ledger("a", "n3").unwrap().unwrap();
+        assert_eq!(n3.text_hash.as_deref(), Some(h.as_str()));
+        assert!(!n3.conflicts_with("fresh prompt"));
+        assert!(n3.conflicts_with("other prompt"));
+
+        // Reopening an already-migrated v3 database is idempotent.
+        drop(store);
+        let reopened = Store::open(&db_path).unwrap();
+        assert_eq!(reopened.ledger("a", "n3").unwrap(), Some(n3));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -36,6 +36,7 @@ use crate::mcp_bridge::{BridgeCall, BridgeHandle};
 use crate::proxy::{self, Upstream};
 use crate::store::{
     CheckWith, Conversation, Kept, Ledger, MailCheck, NewMail, Owner, Queued, Store,
+    prompt_text_hash,
 };
 use crate::sys::{self, log, now_ms};
 use crate::tokens;
@@ -1759,15 +1760,29 @@ impl Core {
                 }
                 let text = str_field(f, "text")?;
                 match self.store.ledger(&bot, nonce).map_err(internal)? {
-                    Some(Ledger::Sending | Ledger::Sent) => Ok(Some(json!({"duplicate": true}))),
-                    Some(Ledger::Uncertain) => {
-                        Ok(Some(json!({"duplicate": true, "uncertain": true})))
-                    }
+                    Some(entry) if entry.conflicts_with(text) => Err((
+                        "nonce_conflict",
+                        format!("nonce `{nonce}` was already used with different prompt text"),
+                    )),
+                    Some(entry) => match entry.state {
+                        Ledger::Sending | Ledger::Sent => Ok(Some(json!({"duplicate": true}))),
+                        Ledger::Uncertain => {
+                            Ok(Some(json!({"duplicate": true, "uncertain": true})))
+                        }
+                    },
                     None => {
                         // One at a time and in order: a bot that is busy, or has prompts waiting,
                         // takes this one into its queue.
                         let waiting = self.store.queue(&bot).map_err(internal)?;
-                        if waiting.iter().any(|q| q.nonce == nonce) {
+                        if let Some(queued) = waiting.iter().find(|q| q.nonce == nonce) {
+                            if queued.text != text {
+                                return Err((
+                                    "nonce_conflict",
+                                    format!(
+                                        "nonce `{nonce}` is already queued with different prompt text"
+                                    ),
+                                ));
+                            }
                             return Ok(Some(json!({"duplicate": true, "queued": true})));
                         }
                         if self.is_paused(&bot) {
@@ -4490,8 +4505,17 @@ impl Core {
             None => self.current_conversation(bot)?,
         };
         let nonce = prompt.nonce.clone();
+        if let Some(existing) = self.store.ledger(bot, &nonce).map_err(internal)?
+            && existing.conflicts_with(&prompt.text)
+        {
+            return Err((
+                "nonce_conflict",
+                format!("nonce `{nonce}` was already used with different prompt text"),
+            ));
+        }
+        let text_hash = prompt_text_hash(&prompt.text);
         self.store
-            .set_ledger(bot, &nonce, Ledger::Sending, now_ms())
+            .set_ledger(bot, &nonce, Ledger::Sending, Some(&text_hash), now_ms())
             .map_err(internal)?;
         // What the user put back since the last turn goes before the prompt, once; the
         // transcript keeps the prompt as the user wrote it.
@@ -4606,7 +4630,9 @@ impl Core {
     /// The engine answered a prompt: admitted (`sent`, and into the transcript) or refused (forgotten).
     fn settle_prompt(&mut self, bot: &str, p: &Outgoing, admitted: bool) {
         let stored = if admitted {
-            self.store.set_ledger(bot, &p.nonce, Ledger::Sent, now_ms())
+            let text_hash = prompt_text_hash(&p.text);
+            self.store
+                .set_ledger(bot, &p.nonce, Ledger::Sent, Some(&text_hash), now_ms())
         } else {
             self.store.forget_ledger(bot, &p.nonce)
         };
@@ -6128,8 +6154,14 @@ impl Core {
                 }
                 // An earlier try reached an engine that stopped: it may have the prompt, and
                 // the ledger never sends a nonce twice.
-                Ok(Some(_)) => {
-                    log!("bot {bot}: queued prompt {nonce} may have been sent; dropped");
+                Ok(Some(entry)) => {
+                    if entry.conflicts_with(&text) {
+                        log!(
+                            "bot {bot}: queued prompt {nonce} conflicts with recorded prompt text; dropped"
+                        );
+                    } else {
+                        log!("bot {bot}: queued prompt {nonce} may have been sent; dropped");
+                    }
                     let _ = self.store.dequeue(bot, &nonce);
                     self.broadcast(
                         &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
