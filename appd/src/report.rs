@@ -71,7 +71,7 @@ pub fn gather(store: &Store) -> io::Result<(Value, Vec<String>)> {
     }
     let mut bots = Vec::new();
     for bot in store.bots().map_err(io::Error::other)? {
-        for (name, _) in store.secrets(&bot.id).map_err(io::Error::other)? {
+        for (name, _, _) in store.secrets_scoped(&bot.id).map_err(io::Error::other)? {
             if let Some(value) = store
                 .secret_value(&bot.id, &name)
                 .map_err(io::Error::other)?
@@ -560,7 +560,7 @@ mod tests {
             })
             .unwrap();
         store
-            .put_secret("b1", "github", "github.com", &site_secret)
+            .put_secret_scoped("b1", "github", "github.com", "", &site_secret)
             .unwrap();
         store
             .put_connector("b1", &http_oauth_connector("linear"))
@@ -680,10 +680,11 @@ mod tests {
             })
             .unwrap();
         store
-            .put_secret(
+            .put_secret_scoped(
                 "b1",
                 "site",
                 "example.com",
+                "",
                 &format!("sec-{}", sys::random_hex(4)),
             )
             .unwrap();
