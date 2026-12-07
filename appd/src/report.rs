@@ -7,16 +7,18 @@
 //! Conversations are not included.
 
 use crate::store::Store;
-use crate::{paths, sys};
+use crate::{keychain, paths, sys};
 use proto::connectors::Transport;
 use serde_json::{Value, json};
-use std::fs;
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const REMOVED: &str = "[removed]";
+const VAPID_KEYCHAIN_ACCOUNT: &str = "vapid.key";
 /// A stored value shorter than this is not searched for in logs: it would match ordinary text.
 const MIN_SECRET: usize = 4;
 /// A whole argument or a piece of a URL's path shorter than this is taken for an ordinary word.
@@ -44,22 +46,38 @@ const WHOLE_LINE: [&str; 3] = ["authorization", "auth", "cookie"];
 
 /// What a report takes from the store: the settings it shows, and the secrets it must not.
 pub fn gather(store: &Store) -> io::Result<(Value, Vec<String>)> {
-    let db = io::Error::other;
     let mut secrets: Vec<String> = std::env::var("BATE_MODEL_API_KEY").into_iter().collect();
-    if let Ok(Some((_, Some(key)))) = store.provider() {
+    if let Some((_, Some(key))) = store.provider().map_err(io::Error::other)? {
         secrets.push(key);
     }
-    if let Ok(Some(chatgpt)) = store.chatgpt() {
+    if let Some(chatgpt) = store.chatgpt().map_err(io::Error::other)? {
         let tokens = [chatgpt.access_token, chatgpt.refresh_token];
         secrets.extend(tokens.into_iter().filter(|t| !t.is_empty()));
     }
-    for (_, _, token) in store.channels().map_err(db)? {
+    for (_, _, token) in store.channels().map_err(io::Error::other)? {
         secrets.push(token);
     }
+    if let Some(vapid) = keychain::get(VAPID_KEYCHAIN_ACCOUNT).map_err(io::Error::other)? {
+        secrets.push(vapid);
+    }
     let mut bots = Vec::new();
-    for bot in store.bots().map_err(db)? {
+    for bot in store.bots().map_err(io::Error::other)? {
+        for (name, _) in store.secrets(&bot.id).map_err(io::Error::other)? {
+            if let Some(value) = store
+                .secret_value(&bot.id, &name)
+                .map_err(io::Error::other)?
+            {
+                push_secret_variants(&mut secrets, value);
+            }
+        }
         let mut connectors = Vec::new();
-        for c in store.connectors(&bot.id).map_err(db)? {
+        for c in store.connectors(&bot.id).map_err(io::Error::other)? {
+            if let Some(tokens) = store.tokens(&bot.id, &c.name).map_err(io::Error::other)? {
+                secrets.push(tokens.access);
+                if let Some(refresh) = tokens.refresh {
+                    secrets.push(refresh);
+                }
+            }
             let transport = match &c.transport {
                 Transport::Stdio { command, args, env } => {
                     for value in env.values() {
@@ -102,7 +120,7 @@ pub fn gather(store: &Store) -> io::Result<(Value, Vec<String>)> {
         }
         let routines: Vec<Value> = store
             .routines(&bot.id)
-            .map_err(db)?
+            .map_err(io::Error::other)?
             .into_iter()
             .map(|r| {
                 json!({"id": r.id, "enabled": r.enabled, "schedule": r.schedule,
@@ -122,9 +140,48 @@ pub fn gather(store: &Store) -> io::Result<(Value, Vec<String>)> {
     });
     secrets.retain(|s| s.len() >= MIN_SECRET);
     // Longest first, so a secret that contains another one goes whole.
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     secrets.dedup();
     Ok((settings, secrets))
+}
+
+/// Adds a bot site secret and its form/URI percent-encoded forms, skipping short values
+/// whose encoded punctuation could match ordinary text.
+fn push_secret_variants(secrets: &mut Vec<String>, value: String) {
+    if value.len() < MIN_SECRET {
+        return;
+    }
+    let form_upper = percent(&value, true, true);
+    let form_lower = percent(&value, true, false);
+    let uri_upper = percent(&value, false, true);
+    let uri_lower = percent(&value, false, false);
+    secrets.push(value);
+    secrets.push(form_upper);
+    secrets.push(form_lower);
+    secrets.push(uri_upper);
+    secrets.push(uri_lower);
+}
+
+/// `value` as a form or an address writes it: letters, digits and a few marks as they are,
+/// the rest as `%XX` (or `%xx`), and a space as `+` in a form.
+fn percent(value: &str, form: bool, upper: bool) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'*' if form => out.push('*'),
+            b'~' if !form => out.push('~'),
+            b' ' if form => out.push('+'),
+            b'-' | b'.' | b'_' => out.push(b as char),
+            b if b.is_ascii_alphanumeric() => out.push(b as char),
+            b if upper => {
+                let _ = write!(out, "%{b:02X}");
+            }
+            b => {
+                let _ = write!(out, "%{b:02x}");
+            }
+        }
+    }
+    out
 }
 
 /// Writes `reports/bate-report-<now_ms>.tar.gz` under the service's home and returns its path.
@@ -134,11 +191,8 @@ pub fn write(settings: &Value, secrets: &[String], now_ms: u64) -> io::Result<Pa
     sys::create_private_dir(&reports)?;
     let staging = reports.join(format!(".staging-{}", sys::random_hex(4)));
     let archive = reports.join(format!("bate-report-{now_ms}.tar.gz"));
-    let built = build(&staging, &archive, settings, secrets);
+    let built = build(&paths::logs(), &staging, &archive, settings, secrets);
     let _ = fs::remove_dir_all(&staging);
-    if built.is_err() {
-        let _ = fs::remove_file(&archive);
-    }
     built.map(|()| archive)
 }
 
@@ -161,12 +215,18 @@ fn url_parts(url: &str) -> (String, Vec<String>) {
     (format!("{scheme}://{host}"), parts)
 }
 
-fn build(staging: &Path, archive: &Path, settings: &Value, secrets: &[String]) -> io::Result<()> {
+fn build(
+    logs: &Path,
+    staging: &Path,
+    archive: &Path,
+    settings: &Value,
+    secrets: &[String],
+) -> io::Result<()> {
     fs::create_dir_all(staging.join("logs"))?;
     let pretty = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
     // Scrubbed too: a routine's last error is free text.
     fs::write(staging.join("settings.json"), scrub(&pretty, secrets))?;
-    for entry in fs::read_dir(paths::logs())? {
+    for entry in fs::read_dir(logs)? {
         let entry = entry?;
         if !entry.file_type()?.is_file() {
             continue;
@@ -182,19 +242,37 @@ fn build(staging: &Path, archive: &Path, settings: &Value, secrets: &[String]) -
             scrub(&String::from_utf8_lossy(&bytes), secrets),
         )?;
     }
-    let tar = Command::new("/usr/bin/tar")
-        // No `._` files with extended attributes.
-        .env("COPYFILE_DISABLE", "1")
-        .arg("-czf")
-        .arg(archive)
-        .arg("-C")
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(archive)?;
+    let mut cmd = Command::new("/usr/bin/tar");
+    // No `._` files with extended attributes.
+    cmd.env("COPYFILE_DISABLE", "1")
+        .args(["-czf", "-", "-C"])
         .arg(staging)
         .args(["settings.json", "logs"])
-        .status()?;
-    if !tar.success() {
-        return Err(io::Error::other(format!("tar: {tar}")));
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(file));
+    let spawned = {
+        let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.spawn()
+    };
+    drop(cmd);
+    let result = spawned
+        .and_then(|mut child| child.wait())
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!("tar: {status}")))
+            }
+        });
+    if result.is_err() {
+        let _ = fs::remove_file(archive);
     }
-    fs::set_permissions(archive, fs::Permissions::from_mode(0o600))
+    result
 }
 
 /// `text` without the known `secrets`, without PEM blocks and without what follows a word that
@@ -368,5 +446,283 @@ mod tests {
             assert!(parts.iter().any(|p| p == secret), "{secret} in {parts:?}");
         }
         assert!(!parts.iter().any(|p| p == "mcp"), "{parts:?}");
+    }
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct EnvGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        prev_keychain: Option<std::ffi::OsString>,
+        prev_ask: Option<std::ffi::OsString>,
+        dir: PathBuf,
+    }
+
+    impl EnvGuard {
+        fn new(name: &str) -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = std::env::temp_dir().join(format!(
+                "appd-report-{name}-{}-{}",
+                std::process::id(),
+                sys::random_hex(4)
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let prev_keychain = std::env::var_os("APPD_KEYCHAIN");
+            let prev_ask = std::env::var_os("APPD_KEYCHAIN_ASK");
+            // SAFETY: `ENV_LOCK` serializes all tests in this module that touch `APPD_KEYCHAIN`
+            // or `APPD_KEYCHAIN_ASK`, and no other unit test in `appd` reads those variables.
+            unsafe {
+                std::env::set_var("APPD_KEYCHAIN", dir.join("test.keychain"));
+                std::env::remove_var("APPD_KEYCHAIN_ASK");
+            }
+            Self {
+                _lock: lock,
+                prev_keychain,
+                prev_ask,
+                dir,
+            }
+        }
+
+        #[cfg(debug_assertions)]
+        fn set_ask(&self, ask_dir: &Path) {
+            // SAFETY: `self._lock` is held for the lifetime of `EnvGuard`.
+            unsafe {
+                std::env::set_var("APPD_KEYCHAIN_ASK", ask_dir);
+            }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self._lock` is still held until after `drop` finishes.
+            unsafe {
+                match &self.prev_keychain {
+                    Some(v) => std::env::set_var("APPD_KEYCHAIN", v),
+                    None => std::env::remove_var("APPD_KEYCHAIN"),
+                }
+                match &self.prev_ask {
+                    Some(v) => std::env::set_var("APPD_KEYCHAIN_ASK", v),
+                    None => std::env::remove_var("APPD_KEYCHAIN_ASK"),
+                }
+            }
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn http_oauth_connector(name: &str) -> proto::connectors::Connector {
+        proto::connectors::Connector {
+            name: name.to_owned(),
+            enabled: true,
+            transport: Transport::Http {
+                url: "https://mcp.example.com/mcp".to_owned(),
+                headers: std::collections::BTreeMap::new(),
+            },
+            oauth: true,
+            client_id: None,
+            signed_in: None,
+        }
+    }
+
+    #[test]
+    fn gather_and_build_scrub_bot_secrets_oauth_tokens_and_vapid_key_with_0600_archive() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let env = EnvGuard::new("scrub");
+        let store = Store::open(&env.dir.join("app.db")).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+
+        let provider_key = format!("prov-SECRET-{}", sys::random_hex(4));
+        let cgpt_access = format!("cgpt-access-SECRET-{}", sys::random_hex(4));
+        let cgpt_refresh = format!("cgpt-refresh-SECRET-{}", sys::random_hex(4));
+        let site_secret = format!("p@ss/w0rd SECRET+{}", sys::random_hex(4));
+        let oauth_access = format!("oauth-access-SECRET-{}", sys::random_hex(4));
+        let oauth_refresh = format!("oauth-refresh-SECRET-{}", sys::random_hex(4));
+        let vapid_secret = format!("vapid_key_SECRET_{}", sys::random_hex(8));
+
+        store
+            .set_provider("http://127.0.0.1:1234/v1", Some(&provider_key))
+            .unwrap();
+        store
+            .set_chatgpt(&crate::chatgpt::Saved {
+                host_id: "host-1".into(),
+                client_id: "client-1".into(),
+                access_token: cgpt_access.clone(),
+                refresh_token: cgpt_refresh.clone(),
+                expires_ms: 100,
+            })
+            .unwrap();
+        store
+            .put_secret("b1", "github", "github.com", &site_secret)
+            .unwrap();
+        store
+            .put_connector("b1", &http_oauth_connector("linear"))
+            .unwrap();
+        store.oauth_key("b1", "linear", "oauth-key-1").unwrap();
+        assert!(
+            store
+                .set_tokens(
+                    "b1",
+                    "linear",
+                    Some(&crate::oauth::Tokens {
+                        access: oauth_access.clone(),
+                        refresh: Some(oauth_refresh.clone()),
+                        expires_ms: Some(999),
+                        token_endpoint: "https://mcp.example.com/token".into(),
+                        client_id: "cid".into(),
+                        resource: "https://mcp.example.com/mcp".into(),
+                    }),
+                )
+                .unwrap()
+        );
+        keychain::put(VAPID_KEYCHAIN_ACCOUNT, &vapid_secret).unwrap();
+
+        let (mut settings, secrets) = gather(&store).unwrap();
+        // Simulate free-text routine error carrying stored secrets.
+        settings["lastError"] = json!(format!(
+            "failed with {site_secret} {oauth_access} {vapid_secret}"
+        ));
+
+        let form_enc = percent(&site_secret, true, true);
+        let uri_upper = percent(&site_secret, false, true);
+        let uri_lower = percent(&site_secret, false, false);
+
+        let logs = env.dir.join("logs");
+        let staging = env.dir.join("staging");
+        let archive = env.dir.join("report.tar.gz");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("appd.log"),
+            format!(
+                "raw {site_secret}\n\
+                 form {form_enc}\n\
+                 uri {uri_upper} and {uri_lower}\n\
+                 oa {oauth_access} or {oauth_refresh}\n\
+                 vp {vapid_secret}\n\
+                 pr {provider_key} ca {cgpt_access} cr {cgpt_refresh}\n\
+                 harmless-report-marker\n"
+            ),
+        )
+        .unwrap();
+
+        build(&logs, &staging, &archive, &settings, &secrets).unwrap();
+        let mode = fs::metadata(&archive).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // Atomic create_new refuses to overwrite an existing archive and leaves it intact.
+        let staging2 = env.dir.join("staging2");
+        let err = build(&logs, &staging2, &archive, &settings, &secrets).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(archive.exists());
+
+        let unpacked = env.dir.join("unpacked");
+        fs::create_dir_all(&unpacked).unwrap();
+        let status = Command::new("/usr/bin/tar")
+            .arg("-xzf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&unpacked)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let settings_text = fs::read_to_string(unpacked.join("settings.json")).unwrap();
+        let log_text = fs::read_to_string(unpacked.join("logs/appd.log")).unwrap();
+        for text in [&settings_text, &log_text] {
+            assert!(!text.contains("SECRET"), "{text}");
+            for needle in [
+                provider_key.as_str(),
+                cgpt_access.as_str(),
+                cgpt_refresh.as_str(),
+                site_secret.as_str(),
+                form_enc.as_str(),
+                uri_upper.as_str(),
+                uri_lower.as_str(),
+                oauth_access.as_str(),
+                oauth_refresh.as_str(),
+                vapid_secret.as_str(),
+            ] {
+                assert!(!text.contains(needle), "leaked {needle} in {text}");
+            }
+        }
+        assert!(log_text.contains("harmless-report-marker"), "{log_text}");
+        let parsed: Value = serde_json::from_str(&settings_text).unwrap();
+        assert_eq!(parsed["bots"][0]["connectors"][0]["name"], "linear");
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn gather_fails_closed_when_keychain_reads_fail() {
+        let env = EnvGuard::new("fail-closed");
+        let store = Store::open(&env.dir.join("app.db")).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+
+        store
+            .set_provider(
+                "http://127.0.0.1:1234/v1",
+                Some(&format!("prov-{}", sys::random_hex(4))),
+            )
+            .unwrap();
+        store
+            .set_chatgpt(&crate::chatgpt::Saved {
+                host_id: "h".into(),
+                client_id: "c".into(),
+                access_token: format!("acc-{}", sys::random_hex(4)),
+                refresh_token: format!("ref-{}", sys::random_hex(4)),
+                expires_ms: 1,
+            })
+            .unwrap();
+        store
+            .put_secret(
+                "b1",
+                "site",
+                "example.com",
+                &format!("sec-{}", sys::random_hex(4)),
+            )
+            .unwrap();
+        store
+            .put_connector("b1", &http_oauth_connector("mcp"))
+            .unwrap();
+        store.oauth_key("b1", "mcp", "k1").unwrap();
+        assert!(
+            store
+                .set_tokens(
+                    "b1",
+                    "mcp",
+                    Some(&crate::oauth::Tokens {
+                        access: format!("oa-{}", sys::random_hex(4)),
+                        refresh: Some(format!("or-{}", sys::random_hex(4))),
+                        expires_ms: None,
+                        token_endpoint: "https://mcp.example.com/token".into(),
+                        client_id: "cid".into(),
+                        resource: "https://mcp.example.com/mcp".into(),
+                    }),
+                )
+                .unwrap()
+        );
+        keychain::put(
+            VAPID_KEYCHAIN_ACCOUNT,
+            &format!("vap-{}", sys::random_hex(8)),
+        )
+        .unwrap();
+
+        let ask_dir = env.dir.join("asks");
+        fs::create_dir_all(&ask_dir).unwrap();
+        env.set_ask(&ask_dir);
+
+        // Each Keychain read fails closed in turn until every account is allowed.
+        for account in [
+            "provider",
+            "chatgpt.access",
+            "chatgpt.refresh",
+            VAPID_KEYCHAIN_ACCOUNT,
+            "secret:b1:site",
+            "oauth:b1:mcp",
+        ] {
+            assert!(
+                gather(&store).is_err(),
+                "gather should fail closed when {account} is unavailable"
+            );
+            fs::write(ask_dir.join(account), b"").unwrap();
+        }
+        assert!(gather(&store).is_ok());
     }
 }
