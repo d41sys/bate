@@ -933,7 +933,12 @@ mod tests {
             );
         }
 
-        for public in ["1.1.1.1", "8.8.8.8", "::ffff:8.8.8.8", "2606:4700:4700::1111"] {
+        for public in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "::ffff:8.8.8.8",
+            "2606:4700:4700::1111",
+        ] {
             let ip: IpAddr = public.parse().unwrap();
             assert!(addr_allowed(&wild, ip), "wildcard should allow {public}");
         }

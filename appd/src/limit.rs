@@ -354,15 +354,7 @@ fn command_inner(
             .env(WORK, work);
         return Ok(command);
     }
-    sandbox_command_with_extra(
-        program,
-        folder,
-        work,
-        read,
-        extra_folders,
-        app_home,
-        egress,
-    )
+    sandbox_command_with_extra(program, folder, work, read, extra_folders, app_home, egress)
 }
 
 #[cfg(test)]
