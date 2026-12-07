@@ -12,12 +12,8 @@ use std::sync::Mutex;
 use tauri::Url;
 use tauri::http::{Response, StatusCode, header};
 
-/// `sandbox` without `allow-same-origin`: an opaque origin even if loaded on its own. No
-/// `connect-src` and no remote source: nothing leaves the Mac.
-pub const POLICY: &str = "sandbox allow-scripts; default-src 'none'; \
-    script-src 'unsafe-inline' 'unsafe-eval' botfile:; style-src 'unsafe-inline' botfile:; \
-    img-src botfile: data: blob:; font-src botfile: data:; media-src botfile: blob:; \
-    form-action 'none'; base-uri 'none'";
+/// Policy on refused answers: an opaque origin with no scripts and no sources.
+pub const POLICY: &str = "sandbox; default-src 'none'; form-action 'none'; base-uri 'none'";
 
 // shortcut: a file is read whole; stream it if bots make files larger than this to show.
 const MAX_BYTES: u64 = 50 << 20;
@@ -119,10 +115,16 @@ fn valid_host(host: &str) -> Option<String> {
     Some(host.to_ascii_lowercase())
 }
 
-/// Builds the Content-Security-Policy for a bot's frame. With no valid hosts this returns
-/// `POLICY` (no network). Each valid ASCII hostname adds exact `https://<host>` origins to
-/// `connect-src` and `img-src`, lowercased and deduplicated.
-pub fn policy_for_hosts(hosts: &[String]) -> String {
+/// Builds the Content-Security-Policy for `bot`'s frame, scoped to `botfile://localhost/<bot>/`
+/// so a frame cannot load resources from another bot's origin. With no valid hosts there is no
+/// `connect-src` (offline). Each valid ASCII hostname adds exact `https://<host>` origins to
+/// `connect-src` and `img-src`, lowercased and deduplicated. Invalid bot IDs fail closed to
+/// `POLICY`.
+pub fn policy_for_bot(bot: &str, hosts: &[String]) -> String {
+    if !is_bot_id(bot) {
+        return POLICY.to_owned();
+    }
+    let own = format!("botfile://localhost/{bot}/");
     let mut seen = HashSet::new();
     let mut origins = Vec::new();
     for host in hosts {
@@ -134,17 +136,25 @@ pub fn policy_for_hosts(hosts: &[String]) -> String {
         }
     }
     if origins.is_empty() {
-        return POLICY.to_owned();
+        return format!(
+            "sandbox allow-scripts; default-src 'none'; \
+             script-src 'unsafe-inline' 'unsafe-eval' {own}; \
+             style-src 'unsafe-inline' {own}; \
+             img-src {own} data: blob:; \
+             font-src {own} data:; \
+             media-src {own} blob:; \
+             form-action 'none'; base-uri 'none'"
+        );
     }
     let allow = origins.join(" ");
     format!(
         "sandbox allow-scripts; default-src 'none'; \
-         script-src 'unsafe-inline' 'unsafe-eval' botfile:; \
-         style-src 'unsafe-inline' botfile:; \
+         script-src 'unsafe-inline' 'unsafe-eval' {own}; \
+         style-src 'unsafe-inline' {own}; \
          connect-src {allow}; \
-         img-src botfile: data: blob: {allow}; \
-         font-src botfile: data:; \
-         media-src botfile: blob:; \
+         img-src {own} data: blob: {allow}; \
+         font-src {own} data:; \
+         media-src {own} blob:; \
          form-action 'none'; base-uri 'none'"
     )
 }
@@ -185,37 +195,60 @@ fn refuse(status: StatusCode) -> Response<Vec<u8>> {
         .expect("a plain answer")
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ReadOutcome {
+    Ok(Vec<u8>),
+    TooLarge,
+    NotFound,
+}
+
+fn read_bounded_bytes(reader: impl Read, max_bytes: u64) -> ReadOutcome {
+    let mut body = Vec::new();
+    let limit = max_bytes.saturating_add(1);
+    if reader.take(limit).read_to_end(&mut body).is_err() {
+        return ReadOutcome::NotFound;
+    }
+    if (body.len() as u64) > max_bytes {
+        return ReadOutcome::TooLarge;
+    }
+    ReadOutcome::Ok(body)
+}
+
+fn read_bounded(path: &Path, max_bytes: u64) -> ReadOutcome {
+    let Ok(file) = fs::File::open(path) else {
+        return ReadOutcome::NotFound;
+    };
+    let Ok(meta) = file.metadata() else {
+        return ReadOutcome::NotFound;
+    };
+    if !meta.is_file() {
+        return ReadOutcome::NotFound;
+    }
+    if meta.len() > max_bytes {
+        return ReadOutcome::TooLarge;
+    }
+    read_bounded_bytes(file, max_bytes)
+}
+
 fn serve_located(home: &Path, req: &ParsedRequest, policy: &str) -> Response<Vec<u8>> {
     let Some(file) = locate_file(home, req) else {
         return refuse(StatusCode::NOT_FOUND);
     };
-    match fs::metadata(&file) {
-        Ok(m) if m.len() > MAX_BYTES => return refuse(StatusCode::PAYLOAD_TOO_LARGE),
-        Ok(m) if m.is_file() => {}
-        _ => return refuse(StatusCode::NOT_FOUND),
-    }
-    match fs::read(&file) {
-        Ok(body) => Response::builder()
+    match read_bounded(&file, MAX_BYTES) {
+        ReadOutcome::Ok(body) => Response::builder()
             .header(header::CONTENT_TYPE, kind(&file))
             .header(header::CONTENT_SECURITY_POLICY, policy)
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
             .header("X-DNS-Prefetch-Control", "off")
             .body(body)
             .expect("a plain answer"),
-        Err(_) => refuse(StatusCode::NOT_FOUND),
+        ReadOutcome::TooLarge => refuse(StatusCode::PAYLOAD_TOO_LARGE),
+        ReadOutcome::NotFound => refuse(StatusCode::NOT_FOUND),
     }
 }
 
-/// The answer to a request for `url`, from the bots under `home`.
-pub fn serve(home: &Path, url: &str) -> Response<Vec<u8>> {
-    let Some(req) = parse_request(url) else {
-        return refuse(StatusCode::NOT_FOUND);
-    };
-    serve_located(home, &req, POLICY)
-}
-
 /// The answer to a nonce-scoped request `botfile://localhost/<bot>/<path>?nonce=<hex>` from the
-/// bots under `home`, with an optional validated HTTPS host allowlist for CSP.
+/// bots under `home`, with per-bot CSP and an optional validated HTTPS host allowlist.
 pub fn serve_scoped(
     home: &Path,
     url: &str,
@@ -236,7 +269,7 @@ pub fn serve_scoped(
     if !nonces.verify(&req.bot, &nonce) {
         return refuse(StatusCode::FORBIDDEN);
     }
-    let policy = policy_for_hosts(allow_hosts);
+    let policy = policy_for_bot(&req.bot, allow_hosts);
     serve_located(home, &req, &policy)
 }
 
@@ -292,18 +325,27 @@ mod tests {
 
     #[test]
     fn only_a_bots_own_files_are_served_and_each_with_the_sandbox() {
-        let home = std::env::temp_dir().join(format!("bate-files-{}", std::process::id()));
-        let bot = home.join("bots").join("b1");
+        let home = TempDir::new("own-files");
+        let bot = home.0.join("bots").join("b1");
         fs::create_dir_all(bot.join("out")).unwrap();
         fs::create_dir_all(bot.join(".agentcore")).unwrap();
         fs::write(bot.join(".agentcore").join("s.html"), "chat").unwrap();
-        fs::create_dir_all(home.join("bots").join("b2")).unwrap();
+        fs::create_dir_all(home.0.join("bots").join("b2")).unwrap();
         fs::write(bot.join("out").join("chart one.html"), "<p>hi</p>").unwrap();
-        fs::write(home.join("bots").join("b2").join("secret.txt"), "no").unwrap();
-        fs::write(home.join("app.db"), "no").unwrap();
-        std::os::unix::fs::symlink(home.join("app.db"), bot.join("db.html")).unwrap();
+        fs::write(home.0.join("bots").join("b2").join("secret.txt"), "no").unwrap();
+        fs::write(home.0.join("app.db"), "no").unwrap();
+        std::os::unix::fs::symlink(home.0.join("app.db"), bot.join("db.html")).unwrap();
 
-        let ok = serve(&home, "botfile://localhost/b1/out/chart%20one.html");
+        let store = NonceStore::default();
+        let n1 = store.nonce_for("b1").unwrap();
+        let n2 = store.nonce_for("b2").unwrap();
+
+        let ok = serve_scoped(
+            &home.0,
+            &format!("botfile://localhost/b1/out/chart%20one.html?nonce={n1}"),
+            &store,
+            &[],
+        );
         assert_eq!(ok.status(), StatusCode::OK);
         assert_eq!(ok.body(), b"<p>hi</p>");
         assert_eq!(
@@ -315,45 +357,72 @@ mod tests {
             .unwrap();
         assert!(policy.starts_with("sandbox allow-scripts;"), "{policy}");
         assert!(!policy.contains("allow-same-origin") && !policy.contains("connect-src"));
+        assert!(policy.contains("botfile://localhost/b1/"), "{policy}");
+        assert!(
+            !policy.contains("botfile: ") && !policy.contains("botfile:;"),
+            "{policy}"
+        );
 
         for refused in [
-            "botfile://localhost/b1/..%2fb2%2fsecret.txt",
-            "botfile://localhost/b1/db.html",
-            "botfile://localhost/b1/.agentcore/s.html",
-            "botfile://localhost/../app.db",
-            "botfile://localhost/b1/out",
-            "botfile://elsewhere/b1/out/chart%20one.html",
-            "tauri://localhost/b1/out/chart%20one.html",
+            format!("botfile://localhost/b1/..%2fb2%2fsecret.txt?nonce={n1}"),
+            format!("botfile://localhost/b1/db.html?nonce={n1}"),
+            format!("botfile://localhost/b1/.agentcore/s.html?nonce={n1}"),
+            format!("botfile://localhost/../app.db?nonce={n1}"),
+            format!("botfile://localhost/b1/out?nonce={n1}"),
+            format!("botfile://elsewhere/b1/out/chart%20one.html?nonce={n1}"),
+            format!("tauri://localhost/b1/out/chart%20one.html?nonce={n1}"),
         ] {
-            let answer = serve(&home, refused);
+            let answer = serve_scoped(&home.0, &refused, &store, &[]);
             assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{refused}");
             assert!(answer.body().is_empty(), "{refused}");
+            assert_eq!(
+                answer.headers()[header::CONTENT_SECURITY_POLICY],
+                POLICY,
+                "{refused}"
+            );
         }
 
         // A bot in a project: the project's files are served for it, and for no other bot.
-        let project = home.join("elsewhere");
+        let project = home.0.join("elsewhere");
         fs::create_dir_all(&project).unwrap();
         fs::write(project.join("page.html"), "<p>project</p>").unwrap();
-        std::os::unix::fs::symlink(home.join("app.db"), project.join("db.html")).unwrap();
+        std::os::unix::fs::symlink(home.0.join("app.db"), project.join("db.html")).unwrap();
         fs::create_dir_all(project.join("attachments")).unwrap();
         fs::write(project.join("attachments/report.txt"), "project").unwrap();
         fs::create_dir_all(bot.join("attachments")).unwrap();
         fs::write(bot.join("attachments/report.txt"), "upload").unwrap();
-        fs::create_dir_all(home.join("work")).unwrap();
-        std::os::unix::fs::symlink(&project, home.join("work").join("b1")).unwrap();
-        let page = serve(&home, "botfile://localhost/b1/page.html");
+        fs::create_dir_all(home.0.join("work")).unwrap();
+        std::os::unix::fs::symlink(&project, home.0.join("work").join("b1")).unwrap();
+        let page = serve_scoped(
+            &home.0,
+            &format!("botfile://localhost/b1/page.html?nonce={n1}"),
+            &store,
+            &[],
+        );
         assert_eq!(page.body(), b"<p>project</p>");
-        let own = serve(&home, "botfile://localhost/b1/out/chart%20one.html");
+        let own = serve_scoped(
+            &home.0,
+            &format!("botfile://localhost/b1/out/chart%20one.html?nonce={n1}"),
+            &store,
+            &[],
+        );
         assert_eq!(own.body(), b"<p>hi</p>");
-        let attached = serve(&home, "botfile://localhost/b1/attachments/report.txt");
+        let attached = serve_scoped(
+            &home.0,
+            &format!("botfile://localhost/b1/attachments/report.txt?nonce={n1}"),
+            &store,
+            &[],
+        );
         assert_eq!(attached.body(), b"upload");
         for refused in [
-            "botfile://localhost/b2/page.html",
-            "botfile://localhost/b1/db.html",
+            format!("botfile://localhost/b2/page.html?nonce={n2}"),
+            format!("botfile://localhost/b1/db.html?nonce={n1}"),
         ] {
-            assert_eq!(serve(&home, refused).status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                serve_scoped(&home.0, &refused, &store, &[]).status(),
+                StatusCode::NOT_FOUND
+            );
         }
-        fs::remove_dir_all(&home).unwrap();
     }
 
     struct TempDir(PathBuf);
@@ -429,7 +498,19 @@ mod tests {
         );
         assert_eq!(ok.status(), StatusCode::OK);
         assert_eq!(ok.body(), b"<p>b1</p>");
-        assert_eq!(ok.headers()[header::CONTENT_SECURITY_POLICY], POLICY);
+        let ok_policy = ok.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert_eq!(ok_policy, policy_for_bot("b1", &[]));
+        assert!(ok_policy.contains("botfile://localhost/b1/"), "{ok_policy}");
+        assert!(
+            !ok_policy.contains("botfile: ") && !ok_policy.contains("botfile:;"),
+            "{ok_policy}"
+        );
+        assert!(
+            !ok_policy.contains("botfile://localhost/b2/"),
+            "{ok_policy}"
+        );
         assert_eq!(ok.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         assert_eq!(ok.headers()["X-DNS-Prefetch-Control"], "off");
 
@@ -441,9 +522,17 @@ mod tests {
             &hosts,
         );
         assert_eq!(with_hosts.status(), StatusCode::OK);
-        assert_eq!(
-            with_hosts.headers()[header::CONTENT_SECURITY_POLICY],
-            policy_for_hosts(&hosts).as_str()
+        let hosts_policy = with_hosts.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert_eq!(hosts_policy, policy_for_bot("b1", &hosts));
+        assert!(
+            hosts_policy.contains("botfile://localhost/b1/"),
+            "{hosts_policy}"
+        );
+        assert!(
+            !hosts_policy.contains("botfile: ") && !hosts_policy.contains("botfile:;"),
+            "{hosts_policy}"
         );
 
         let mut wrong = n1.clone();
@@ -452,6 +541,7 @@ mod tests {
         wrong.push(flipped);
         for forbidden in [
             "botfile://localhost/b1/out/chart.html".to_owned(),
+            "botfile://localhost/b2/note.txt".to_owned(),
             format!("botfile://localhost/b1/out/chart.html?nonce={wrong}"),
             format!("botfile://localhost/b2/note.txt?nonce={n1}"),
             format!("botfile://localhost/b1/out/chart.html?nonce={n2}"),
@@ -493,8 +583,29 @@ mod tests {
     }
 
     #[test]
-    fn policy_for_hosts_validates_normalizes_and_rejects_injections() {
-        assert_eq!(policy_for_hosts(&[]), POLICY);
+    fn policy_for_bot_validates_normalizes_and_rejects_injections() {
+        for bad_bot in ["", "../b1", "b1; script-src *", "b1/x", "b1-x"] {
+            assert_eq!(
+                policy_for_bot(bad_bot, &["api.example.com".to_owned()]),
+                POLICY,
+                "{bad_bot}"
+            );
+        }
+
+        let base = policy_for_bot("b1", &[]);
+        assert!(base.starts_with("sandbox allow-scripts; default-src 'none';"));
+        assert!(!base.contains("allow-same-origin"));
+        assert!(!base.contains("connect-src"));
+        assert!(base.contains("script-src 'unsafe-inline' 'unsafe-eval' botfile://localhost/b1/;"));
+        assert!(base.contains("style-src 'unsafe-inline' botfile://localhost/b1/;"));
+        assert!(base.contains("img-src botfile://localhost/b1/ data: blob:;"));
+        assert!(base.contains("font-src botfile://localhost/b1/ data:;"));
+        assert!(base.contains("media-src botfile://localhost/b1/ blob:;"));
+        assert!(
+            !base.contains("botfile: ") && !base.contains("botfile:;"),
+            "{base}"
+        );
+        assert!(base.ends_with("form-action 'none'; base-uri 'none'"));
 
         let long_label = format!("{}.example.com", "a".repeat(64));
         let chunk = "a".repeat(60);
@@ -525,8 +636,8 @@ mod tests {
             long_label,
             long_host,
         ];
-        assert_eq!(policy_for_hosts(&invalid), POLICY);
-        assert!(!policy_for_hosts(&invalid).contains("connect-src"));
+        assert_eq!(policy_for_bot("b1", &invalid), base);
+        assert!(!policy_for_bot("b1", &invalid).contains("connect-src"));
 
         let mixed = [
             "API.Example.COM".to_owned(),
@@ -535,17 +646,66 @@ mod tests {
             "sub-1.data.example.org".to_owned(),
             "127.0.0.1".to_owned(),
         ];
-        let policy = policy_for_hosts(&mixed);
+        let policy = policy_for_bot("b1", &mixed);
         assert!(policy.starts_with("sandbox allow-scripts; default-src 'none';"));
         assert!(!policy.contains("allow-same-origin"));
         assert!(
             policy.contains("connect-src https://api.example.com https://sub-1.data.example.org;")
         );
         assert!(policy.contains(
-            "img-src botfile: data: blob: https://api.example.com https://sub-1.data.example.org;"
+            "img-src botfile://localhost/b1/ data: blob: https://api.example.com https://sub-1.data.example.org;"
         ));
+        assert!(
+            !policy.contains("botfile: ") && !policy.contains("botfile:;"),
+            "{policy}"
+        );
         assert!(!policy.contains("evil.com"));
         assert!(!policy.contains("127.0.0.1"));
         assert!(policy.ends_with("form-action 'none'; base-uri 'none'"));
+    }
+
+    #[test]
+    fn oversized_file_is_rejected_from_single_open_handle() {
+        let dir = TempDir::new("bounded");
+        let small = dir.0.join("exact.txt");
+        let over = dir.0.join("over.txt");
+        fs::write(&small, b"12345678").unwrap();
+        fs::write(&over, b"123456789").unwrap();
+
+        assert_eq!(
+            read_bounded(&small, 8),
+            ReadOutcome::Ok(b"12345678".to_vec())
+        );
+        assert_eq!(read_bounded(&over, 8), ReadOutcome::TooLarge);
+        assert_eq!(read_bounded(&dir.0, 8), ReadOutcome::NotFound);
+
+        // Even if a file grows after metadata(), take(max_bytes + 1) bounds the read.
+        assert_eq!(
+            read_bounded_bytes(std::io::repeat(b'x'), 16),
+            ReadOutcome::TooLarge
+        );
+        assert_eq!(
+            read_bounded_bytes(&b"exact"[..], 5),
+            ReadOutcome::Ok(b"exact".to_vec())
+        );
+
+        // End-to-end: a file exceeding MAX_BYTES is refused with 413 Payload Too Large.
+        let bot = dir.0.join("bots").join("b1");
+        fs::create_dir_all(&bot).unwrap();
+        let huge = bot.join("huge.bin");
+        let file = fs::File::create(&huge).unwrap();
+        file.set_len(MAX_BYTES + 1).unwrap();
+
+        let store = NonceStore::default();
+        let n1 = store.nonce_for("b1").unwrap();
+        let res = serve_scoped(
+            &dir.0,
+            &format!("botfile://localhost/b1/huge.bin?nonce={n1}"),
+            &store,
+            &[],
+        );
+        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(res.body().is_empty());
+        assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], POLICY);
     }
 }

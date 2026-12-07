@@ -110,6 +110,30 @@ export const windowVersion = (): Promise<string | null> =>
       )
     : Promise.resolve(null);
 
+const botfileNonces = new Map<string, Promise<string>>();
+
+/** Returns the per-bot session nonce for `botfile://` frames (the shell's). */
+export const botfileNonce = (bot: string): Promise<string> => {
+  if (!inShell) return Promise.reject(new Error("botfile nonces require the desktop shell"));
+  const cached = botfileNonces.get(bot);
+  if (cached) return cached;
+  const req = (invoke("botfile_nonce", { bot }) as Promise<string>).then(
+    (nonce) => {
+      if (typeof nonce !== "string" || !nonce) {
+        botfileNonces.delete(bot);
+        throw new Error("missing botfile nonce");
+      }
+      return nonce;
+    },
+    (err) => {
+      botfileNonces.delete(bot);
+      throw err;
+    },
+  );
+  botfileNonces.set(bot, req);
+  return req;
+};
+
 /** The Dock icon's badge: how many bots wait for the person; 0 clears it (the shell's). */
 export const setBadge = (count: number) => invoke("set_badge", { count }) as Promise<void>;
 
