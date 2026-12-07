@@ -151,25 +151,14 @@ fn split_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
     }
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
-}
-
 fn valid_host(header: &str, listen_port: u16) -> bool {
-    let Some((host, port)) = split_host_port(header) else {
-        return false;
-    };
-    is_loopback_host(host) && port.is_none_or(|p| p == listen_port)
-}
-
-fn valid_origin(header: &str, listen_port: u16) -> bool {
-    let Some((scheme, authority)) = header.split_once("://") else {
-        return false;
-    };
-    if !scheme.eq_ignore_ascii_case("http") || authority.contains(['/', '?', '#', '@']) {
+    if !crate::hooks::is_loopback_host(header) {
         return false;
     }
-    valid_host(authority, listen_port)
+    let Some((_, port)) = split_host_port(header.trim()) else {
+        return false;
+    };
+    port.is_none_or(|p| p == listen_port)
 }
 
 fn is_json_content_type(header: &str) -> bool {
@@ -203,12 +192,8 @@ fn handle_connection(
             return;
         }
     };
-    if head
-        .origin
-        .as_deref()
-        .is_some_and(|origin| !valid_origin(origin, port))
-    {
-        write_json(stream, 403, &json!({"error": "forbidden origin"}));
+    if head.origin.is_some() {
+        write_json(stream, 403, &json!({"error": "origin not allowed"}));
         return;
     }
     match head.host.as_deref() {
@@ -634,12 +619,25 @@ pub(crate) fn tool_schemas() -> Value {
 mod tests {
     use super::*;
 
-    fn post_mcp(port: u16, auth: Option<&str>, body: &str) -> (u16, String) {
+    fn post_mcp_with(
+        port: u16,
+        host: Option<&str>,
+        origin: Option<&str>,
+        auth: Option<&str>,
+        body: &str,
+    ) -> (u16, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let mut req = format!(
-            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        let mut req = "POST /mcp HTTP/1.1\r\n".to_owned();
+        if let Some(h) = host {
+            req.push_str(&format!("Host: {h}\r\n"));
+        }
+        if let Some(o) = origin {
+            req.push_str(&format!("Origin: {o}\r\n"));
+        }
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
             body.len()
-        );
+        ));
         if let Some(a) = auth {
             req.push_str(&format!("Authorization: {a}\r\n"));
         }
@@ -659,6 +657,10 @@ mod tests {
             .unwrap();
         let body = resp.split_once("\r\n\r\n").unwrap().1.to_owned();
         (status, body)
+    }
+
+    fn post_mcp(port: u16, auth: Option<&str>, body: &str) -> (u16, String) {
+        post_mcp_with(port, Some(&format!("127.0.0.1:{port}")), None, auth, body)
     }
 
     #[test]
@@ -776,13 +778,14 @@ mod tests {
         };
         let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
 
-        // Unrecognized or cross-port Origin is rejected with 403.
+        // Any Origin header (including loopback) is rejected with 403.
         for bad_origin in [
             "https://evil.example",
             "http://evil.example",
             "null",
             "http://127.0.0.1:1",
             "https://127.0.0.1",
+            &format!("http://127.0.0.1:{port}"),
         ] {
             let req = format!(
                 "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {bad_origin}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ping}",
@@ -791,9 +794,9 @@ mod tests {
             assert_eq!(send_raw(port, &req).0, 403, "origin {bad_origin}");
         }
 
-        // Matching loopback Origin is accepted.
+        // Valid loopback Host with charset parameter on Content-Type and no Origin is accepted.
         let req = format!(
-            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: {auth}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n\r\n{ping}",
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n\r\n{ping}",
             ping.len()
         );
         assert_eq!(send_raw(port, &req).0, 200);
@@ -902,5 +905,61 @@ mod tests {
         );
         assert_eq!(status, 202);
         assert!(body.is_empty());
+    }
+
+    #[test]
+    fn rejects_non_loopback_host_and_origin_header() {
+        let (tx, _rx) = mpsc::channel();
+        let bridge = BridgeHandle::start("b1".into(), 1, tx).unwrap();
+        let port = bridge.port();
+        let auth = match &bridge.connector().transport {
+            Transport::Http { headers, .. } => headers["Authorization"].clone(),
+            _ => panic!("expected http connector"),
+        };
+        let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}}).to_string();
+
+        // Non-loopback Host is rejected with 403 even with a valid bearer token.
+        assert_eq!(
+            post_mcp_with(port, Some("evil.com"), None, Some(&auth), &ping).0,
+            403
+        );
+        // Any Origin header is rejected with 403 (DNS-rebinding defense).
+        assert_eq!(
+            post_mcp_with(
+                port,
+                Some(&format!("127.0.0.1:{port}")),
+                Some("https://evil.com"),
+                Some(&auth),
+                &ping
+            )
+            .0,
+            403
+        );
+        assert_eq!(
+            post_mcp_with(
+                port,
+                Some(&format!("127.0.0.1:{port}")),
+                Some(&format!("http://127.0.0.1:{port}")),
+                Some(&auth),
+                &ping
+            )
+            .0,
+            403
+        );
+        // Missing Host on HTTP/1.1 is rejected with 400.
+        assert_eq!(post_mcp_with(port, None, None, Some(&auth), &ping).0, 400);
+
+        // Valid loopback Host variants without Origin succeed.
+        for host in [
+            format!("127.0.0.1:{port}"),
+            format!("localhost:{port}"),
+            format!("[::1]:{port}"),
+        ] {
+            assert_eq!(
+                post_mcp_with(port, Some(&host), None, Some(&auth), &ping).0,
+                200,
+                "host {host} should be accepted"
+            );
+        }
     }
 }

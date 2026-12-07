@@ -76,6 +76,41 @@ impl Drop for OpenGuard {
     }
 }
 
+/// Whether an HTTP `Host` header names a loopback host (`127.0.0.1`, `localhost`, or `[::1]`)
+/// with an optional valid port (`1..=65535`).
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    let (name, port) = if let Some(rest) = host.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if after.is_empty() {
+            (addr, None)
+        } else if let Some(port) = after.strip_prefix(':') {
+            (addr, Some(port))
+        } else {
+            return false;
+        }
+    } else if let Some((addr, port)) = host.split_once(':') {
+        (addr, Some(port))
+    } else {
+        (host, None)
+    };
+    if let Some(port) = port {
+        let valid_port = !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|p| p > 0);
+        if !valid_port {
+            return false;
+        }
+    }
+    if host.starts_with('[') {
+        name == "::1"
+    } else {
+        name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
+    }
+}
+
 /// Starts listening and returns the port.
 pub fn start(tx: Sender<Msg>) -> io::Result<u16> {
     let port = match std::env::var("APPD_HOOK_PORT") {
@@ -126,7 +161,9 @@ fn callback_response(status: u16, text: &str) -> String {
         escape_html(text)
     );
     format!(
-        "HTTP/1.1 {status} -\r\ncontent-type: text/html; charset=utf-8\r\ncontent-security-policy: default-src 'none'\r\nx-content-type-options: nosniff\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+        "HTTP/1.1 {status} -\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\n\
+         content-security-policy: default-src 'none'\r\nreferrer-policy: no-referrer\r\n\
+         cache-control: no-store\r\nx-content-type-options: nosniff\r\nconnection: close\r\n\r\n{page}",
         page.len()
     )
 }
@@ -217,28 +254,6 @@ fn is_tchar(b: u8) -> bool {
                 | b'|'
                 | b'~'
         )
-}
-
-/// Returns whether `Host` names the local loopback interface with an optional valid port.
-fn is_loopback_host(value: &str) -> bool {
-    let (host, port) = if let Some(rest) = value.strip_prefix("[::1]") {
-        if rest.is_empty() {
-            ("[::1]", None)
-        } else if let Some(port) = rest.strip_prefix(':') {
-            ("[::1]", Some(port))
-        } else {
-            return false;
-        }
-    } else if let Some((h, p)) = value.split_once(':') {
-        (h, Some(p))
-    } else {
-        (value, None)
-    };
-    let ok_host = host == "[::1]" || host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost");
-    let ok_port = port.is_none_or(|p| {
-        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)
-    });
-    ok_host && ok_port
 }
 
 /// Reads one request.
@@ -429,6 +444,27 @@ mod tests {
         reply
     }
 
+    fn round_trip(raw_request: &str) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            if let Err((status, line)) = serve(&stream, &tx) {
+                let _ = respond(&stream, status, &line);
+            }
+            finish(&stream);
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.write_all(raw_request.as_bytes()).unwrap();
+        let _ = client.shutdown(Shutdown::Write);
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        server.join().unwrap();
+        response
+    }
+
     #[test]
     fn rejects_duplicate_and_non_digit_content_length() {
         let dup = parse_wire(
@@ -564,6 +600,8 @@ mod tests {
         let response = callback_response(400, r#"bad <img src="x" onerror='y'> & more"#);
         let (head, body) = response.split_once("\r\n\r\n").unwrap();
         assert!(head.contains("content-security-policy: default-src 'none'\r\n"));
+        assert!(head.contains("referrer-policy: no-referrer\r\n"));
+        assert!(head.contains("cache-control: no-store\r\n"));
         assert!(head.contains("x-content-type-options: nosniff\r\n"));
         assert!(head.contains(&format!("content-length: {}\r\n", body.len())));
         assert!(body.contains("&lt;img src=&quot;x&quot; onerror=&#39;y&#39;&gt; &amp; more"));
@@ -611,5 +649,78 @@ mod tests {
         assert_eq!(COUNTER.load(Ordering::SeqCst), 1);
         drop(g3);
         assert_eq!(COUNTER.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn loopback_host_helper_validates_loopback_and_ports() {
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.0.0.1:1234"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("LOCALHOST:47821"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("[::1]:65535"));
+
+        assert!(!is_loopback_host(""));
+        assert!(!is_loopback_host("evil.com"));
+        assert!(!is_loopback_host("evil.com:1234"));
+        assert!(!is_loopback_host("localhost.evil.com"));
+        assert!(!is_loopback_host("127.0.0.1:0"));
+        assert!(!is_loopback_host("127.0.0.1:65536"));
+        assert!(!is_loopback_host("127.0.0.1:+80"));
+        assert!(!is_loopback_host("127.0.0.1:"));
+        assert!(!is_loopback_host("::1"));
+        assert!(!is_loopback_host("[127.0.0.1]"));
+        assert!(!is_loopback_host("[::1]:0"));
+        assert!(!is_loopback_host("[::1]extra"));
+    }
+
+    #[test]
+    fn enforces_loopback_host_header_on_requests() {
+        let evil = round_trip("GET /unknown HTTP/1.1\r\nHost: evil.com\r\n\r\n");
+        assert!(evil.starts_with("HTTP/1.1 403 "), "{evil}");
+
+        let ok_v4 = round_trip("GET /unknown HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n");
+        assert!(ok_v4.starts_with("HTTP/1.1 404 "), "{ok_v4}");
+
+        let ok_name = round_trip("GET /unknown HTTP/1.1\r\nHost: LOCALHOST:1234\r\n\r\n");
+        assert!(ok_name.starts_with("HTTP/1.1 404 "), "{ok_name}");
+
+        let ok_v6 = round_trip("GET /unknown HTTP/1.1\r\nHost: [::1]:1234\r\n\r\n");
+        assert!(ok_v6.starts_with("HTTP/1.1 404 "), "{ok_v6}");
+
+        let missing_http11 = round_trip("GET /unknown HTTP/1.1\r\n\r\n");
+        assert!(
+            missing_http11.starts_with("HTTP/1.1 400 "),
+            "{missing_http11}"
+        );
+
+        let missing_http10 = round_trip("GET /unknown HTTP/1.0\r\n\r\n");
+        assert!(
+            missing_http10.starts_with("HTTP/1.1 404 "),
+            "{missing_http10}"
+        );
+
+        let dup_host = round_trip(
+            "GET /unknown HTTP/1.1\r\nHost: 127.0.0.1:1234\r\nHost: 127.0.0.1:1234\r\n\r\n",
+        );
+        assert!(dup_host.starts_with("HTTP/1.1 400 "), "{dup_host}");
+    }
+
+    #[test]
+    fn oauth_callback_emits_hardening_headers() {
+        let resp =
+            round_trip("GET /oauth/callback?state=none HTTP/1.1\r\nHost: 127.0.0.1:47821\r\n\r\n");
+        assert!(resp.starts_with("HTTP/1.1 400 "), "{resp}");
+        let lower = resp.to_ascii_lowercase();
+        assert!(
+            lower.contains("content-security-policy: default-src 'none'\r\n"),
+            "{resp}"
+        );
+        assert!(lower.contains("referrer-policy: no-referrer\r\n"), "{resp}");
+        assert!(lower.contains("cache-control: no-store\r\n"), "{resp}");
+        assert!(
+            lower.contains("x-content-type-options: nosniff\r\n"),
+            "{resp}"
+        );
     }
 }
