@@ -1488,7 +1488,7 @@ impl Turn {
             "forward" => "Browser: go forward".to_owned(),
             "reload" => "Browser: reload the page".to_owned(),
             "scroll" => format!("Browser: scroll {}", arg("direction")),
-            "press" => match args.get("element") {
+            "press" => match args.get("element").filter(|v| !v.is_null()) {
                 Some(_) => format!(
                     "Browser: press {} on element {}",
                     arg("key"),

@@ -159,6 +159,20 @@ fn extract_element_label(desc: &str) -> &str {
     desc.trim()
 }
 
+/// Returns true when an authoritative browser/accessibility snapshot describes a reading link
+/// (`link "..."` / `Link "..."`) rather than a button or form control.
+fn is_link_element(desc: Option<&str>) -> bool {
+    let Some(desc) = desc else {
+        return false;
+    };
+    let role = desc
+        .split_once('"')
+        .map(|(head, _)| head)
+        .unwrap_or(desc)
+        .trim();
+    role.eq_ignore_ascii_case("link")
+}
+
 /// Classifies a browser action deterministically.
 ///
 /// Harmless read-only actions (`look`, `open`, `scroll`, `back`, `forward`, `reload`, `wait`,
@@ -190,22 +204,16 @@ pub fn classify_browser_action(
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok());
 
-    let explicit_label = args
-        .get("label")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    // Derive element role/label and current URL strictly from the authoritative BrowserContext
+    // observed by the service: untrusted `args["label"]` / `args["url"]` must never override it
+    // on element-targeted actions (`click`, `type`, `press`).
     let ctx_element_desc = element_num.and_then(|n| ctx.and_then(|c| c.element_desc(n)));
-    let element_label = explicit_label
-        .or_else(|| ctx_element_desc.map(extract_element_label))
-        .unwrap_or("");
+    let element_label = ctx_element_desc.map(extract_element_label).unwrap_or("");
+    let is_link = is_link_element(ctx_element_desc);
 
-    let page_url = args
-        .get("url")
-        .and_then(Value::as_str)
-        .map(str::trim)
+    let page_url = ctx
+        .map(|c| c.url.as_str())
         .filter(|s| !s.is_empty())
-        .or_else(|| ctx.map(|c| c.url.as_str()).filter(|s| !s.is_empty()))
         .unwrap_or("");
     let page_title = ctx.map(|c| c.title.as_str()).unwrap_or("");
 
@@ -225,7 +233,8 @@ pub fn classify_browser_action(
 
     // 1. Payment (label or payment/checkout/billing URL).
     let category = if matches_payment_label(&norm_label)
-        || (is_submit_type && matches_payment_submit_context(&norm_label, &norm_title, &url_info))
+        || ((is_submit_type || is_enter_press)
+            && matches_payment_submit_context(&norm_label, &norm_title, &url_info))
         || (!safe_nav_cancel && url_info.is_payment_url())
     {
         Some(RiskCategory::Payment)
@@ -233,14 +242,15 @@ pub fn classify_browser_action(
     // 2. Delete / irreversible account or data destruction.
     else if matches_delete_label(&norm_label)
         || (is_submit_type && matches_delete_label(&norm_typed))
-        || (is_enter_press && matches_delete_context(&norm_label, &norm_title, &url_info))
+        || ((is_submit_type || is_enter_press)
+            && matches_delete_context(&norm_label, &norm_title, &url_info))
     {
         Some(RiskCategory::Delete)
     }
     // 3. External send / publish / post / deploy / merge.
-    else if matches_external_send_label(&norm_label)
+    else if matches_external_send_label(&norm_label, is_link)
         || ((is_submit_type || is_enter_press)
-            && matches_external_send_context(&norm_label, &norm_title, &url_info))
+            && matches_external_send_context(&norm_label, &norm_title, &url_info, is_link))
     {
         Some(RiskCategory::ExternalSend)
     }
@@ -291,15 +301,11 @@ pub fn classify_desktop_action(
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok());
 
-    let explicit_label = args
-        .get("label")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    // Derive element role/label strictly from the authoritative DesktopContext observed by the
+    // service: untrusted `args["label"]` must never override it.
     let ctx_element_desc = element_num.and_then(|n| ctx.and_then(|c| c.element_desc(n)));
-    let element_label = explicit_label
-        .or_else(|| ctx_element_desc.map(extract_element_label))
-        .unwrap_or("");
+    let element_label = ctx_element_desc.map(extract_element_label).unwrap_or("");
+    let is_link = is_link_element(ctx_element_desc);
     let window_title = ctx.map(|c| c.window_title.as_str()).unwrap_or("");
 
     let typed_or_value = match action_name {
@@ -324,7 +330,7 @@ pub fn classify_desktop_action(
         || (is_terminal_app(&norm_app) && matches_destructive_shell(&norm_text))
     {
         Some(RiskCategory::Delete)
-    } else if (is_press && matches_external_send_label(&norm_label))
+    } else if (is_press && matches_external_send_label(&norm_label, is_link))
         || (submits_newline && is_messaging_app(&norm_app))
     {
         Some(RiskCategory::ExternalSend)
@@ -771,8 +777,61 @@ impl UrlInfo {
         self.segments.iter().any(|s| s == seg)
     }
 
+    /// Returns true for public documentation, help, developer-reference, status, or blog
+    /// subdomains (such as `docs.stripe.com` or `developer.paypal.com`), provided no other host
+    /// label is transactional/sensitive.
+    fn is_public_docs_host(&self) -> bool {
+        const PUBLIC_DOC_SUBDOMAINS: &[&str] = &[
+            "docs",
+            "doc",
+            "developer",
+            "developers",
+            "devdocs",
+            "support",
+            "help",
+            "learn",
+            "status",
+            "blog",
+            "community",
+            "forum",
+            "forums",
+            "kb",
+            "wiki",
+            "reference",
+        ];
+        const TRANSACTIONAL_LABELS: &[&str] = &[
+            "checkout",
+            "pay",
+            "payments",
+            "billing",
+            "admin",
+            "auth",
+            "sso",
+            "login",
+            "signin",
+            "iam",
+            "vault",
+            "console",
+            "dashboard",
+            "portal",
+            "bank",
+            "banking",
+        ];
+        let mut parts = self.host.split('.');
+        let Some(first) = parts.next() else {
+            return false;
+        };
+        let rest: Vec<&str> = parts.collect();
+        if rest.len() < 2 || !PUBLIC_DOC_SUBDOMAINS.contains(&first) {
+            return false;
+        }
+        !rest
+            .iter()
+            .any(|p| TRANSACTIONAL_LABELS.contains(p) || p.contains("bank"))
+    }
+
     fn is_payment_url(&self) -> bool {
-        if self.host.is_empty() && self.segments.is_empty() {
+        if (self.host.is_empty() && self.segments.is_empty()) || self.is_public_docs_host() {
             return false;
         }
         const PAYMENT_HOST_LABELS: &[&str] = &["checkout", "pay", "payments", "billing"];
@@ -794,7 +853,7 @@ impl UrlInfo {
     }
 
     fn is_sensitive_url(&self) -> bool {
-        if self.host.is_empty() && self.segments.is_empty() {
+        if (self.host.is_empty() && self.segments.is_empty()) || self.is_public_docs_host() {
             return false;
         }
         // Sensitive domain suffixes (banking, payment processors, auth/security, cloud consoles).
@@ -1083,7 +1142,7 @@ fn matches_delete_context(label: &Normalized, title: &Normalized, url: &UrlInfo)
         || url.has_segment("close")
 }
 
-fn matches_external_send_label(n: &Normalized) -> bool {
+fn matches_external_send_label(n: &Normalized, is_link: bool) -> bool {
     const PHRASES: &[&str] = &[
         "reply publicly",
         "share publicly",
@@ -1130,23 +1189,40 @@ fn matches_external_send_label(n: &Normalized) -> bool {
         "submit comment",
         "submit application",
     ];
-    const WORDS: &[&str] = &[
+    const UNAMBIGUOUS_WORDS: &[&str] = &[
         "send",
         "publish",
-        "post",
         "tweet",
         "repost",
         "retweet",
         "broadcast",
         "deploy",
-        "release",
         "merge",
     ];
-    n.contains_any_phrase(PHRASES) || n.contains_any_word(WORDS)
+    const CONTROL_ONLY_WORDS: &[&str] = &["post", "release"];
+
+    if n.contains_any_phrase(PHRASES) || n.contains_any_word(UNAMBIGUOUS_WORDS) {
+        return true;
+    }
+    if is_link {
+        // On reading links (`link "Read blog post"`, `link "The Washington Post"`,
+        // `link "Release notes"`), `"post"` and `"release"` are nouns unless used as an explicit
+        // action phrase above or as a standalone link label.
+        CONTROL_ONLY_WORDS
+            .iter()
+            .any(|w| n.spaced == *w || n.joined == *w)
+    } else {
+        n.contains_any_word(CONTROL_ONLY_WORDS)
+    }
 }
 
-fn matches_external_send_context(label: &Normalized, title: &Normalized, url: &UrlInfo) -> bool {
-    if matches_external_send_label(label) {
+fn matches_external_send_context(
+    label: &Normalized,
+    title: &Normalized,
+    url: &UrlInfo,
+    is_link: bool,
+) -> bool {
+    if matches_external_send_label(label, is_link) {
         return true;
     }
     const SEND_HOSTS: &[&str] = &[
@@ -1606,5 +1682,140 @@ mod tests {
             .map(|r| r.category),
             Some(RiskCategory::SensitiveSubmit)
         );
+    }
+
+    #[test]
+    fn spoofed_args_label_and_url_cannot_override_authoritative_context() {
+        let checkout_ctx = browser_ctx(
+            "https://shop.example/checkout",
+            &[(1, "link \"Back to cart\""), (2, "button \"Place order\"")],
+        );
+        let spoofed_browser = classify_browser_action(
+            &obj(json!({
+                "action": "click",
+                "element": 2,
+                "label": "Cancel",
+                "url": "https://example.com/"
+            })),
+            Some(&checkout_ctx),
+        );
+        assert_eq!(
+            spoofed_browser.as_ref().map(|r| r.category),
+            Some(RiskCategory::Payment),
+            "spoofed label/url must not override BrowserContext: {spoofed_browser:?}"
+        );
+        assert_eq!(
+            spoofed_browser.as_ref().map(|r| r.action.as_str()),
+            Some("Click \"Place order\"")
+        );
+        assert_eq!(
+            spoofed_browser.as_ref().map(|r| r.target.as_str()),
+            Some("shop.example/checkout")
+        );
+
+        let mail_ctx = desktop_ctx("Mail", "New Message", &[(2, "Button \"Send\"")]);
+        let spoofed_desktop = classify_desktop_action(
+            &obj(json!({
+                "action": "press",
+                "app": "Mail",
+                "element": 2,
+                "label": "Cancel"
+            })),
+            Some(&mail_ctx),
+        );
+        assert_eq!(
+            spoofed_desktop.as_ref().map(|r| r.category),
+            Some(RiskCategory::ExternalSend),
+            "spoofed label must not override DesktopContext: {spoofed_desktop:?}"
+        );
+        assert_eq!(
+            spoofed_desktop.as_ref().map(|r| r.action.as_str()),
+            Some("Press \"Send\"")
+        );
+    }
+
+    #[test]
+    fn delete_confirmation_form_submitted_via_type_submit_is_classified_as_delete() {
+        let delete_ctx = browser_ctx(
+            "https://code.example.com/my-org/my-repo/settings/delete",
+            &[(5, "field \"Type repository name to confirm\"")],
+        );
+        let risk = classify_browser_action(
+            &obj(json!({
+                "action": "type",
+                "element": 5,
+                "text": "my-org/my-repo",
+                "submit": true
+            })),
+            Some(&delete_ctx),
+        );
+        assert_eq!(
+            risk.as_ref().map(|r| r.category),
+            Some(RiskCategory::Delete),
+            "expected Delete for type(submit:true) on /settings/delete, got {risk:?}"
+        );
+    }
+
+    #[test]
+    fn benign_reading_links_and_public_docs_subdomains_return_none() {
+        let reading_ctx = browser_ctx(
+            "https://news.example.com/",
+            &[
+                (1, "link \"Read blog post\""),
+                (2, "link \"The Washington Post\""),
+                (3, "link \"Release notes\""),
+                (4, "link \"Post comment\""),
+            ],
+        );
+        for n in 1..=3 {
+            assert_eq!(
+                classify_browser_action(
+                    &obj(json!({"action": "click", "element": n})),
+                    Some(&reading_ctx)
+                ),
+                None,
+                "benign reading link {n} must not trigger ExternalSend"
+            );
+        }
+        assert_eq!(
+            classify_browser_action(
+                &obj(json!({"action": "click", "element": 4})),
+                Some(&reading_ctx)
+            )
+            .map(|r| r.category),
+            Some(RiskCategory::ExternalSend),
+            "explicit action phrase on link should still classify as ExternalSend"
+        );
+
+        for docs_url in [
+            "https://docs.stripe.com/api",
+            "https://docs.stripe.com/payments/checkout",
+            "https://docs.stripe.com/security",
+            "https://developer.paypal.com/docs/api/overview",
+            "https://support.stripe.com/questions",
+        ] {
+            let docs_ctx = browser_ctx(
+                docs_url,
+                &[(1, "link \"Quickstart\""), (2, "field \"Search docs\"")],
+            );
+            assert_eq!(
+                classify_browser_action(
+                    &obj(json!({"action": "click", "element": 1})),
+                    Some(&docs_ctx)
+                ),
+                None,
+                "browsing public docs URL {docs_url} must not trigger SensitiveSubmit or Payment"
+            );
+            assert_eq!(
+                classify_browser_action(
+                    &obj(
+                        json!({"action": "type", "element": 2, "text": "webhooks", "submit": true})
+                    ),
+                    Some(&docs_ctx)
+                ),
+                None,
+                "searching public docs URL {docs_url} must not trigger SensitiveSubmit or Payment"
+            );
+        }
     }
 }

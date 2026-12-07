@@ -640,11 +640,58 @@ enum Waiter {
     },
 }
 
-/// A single-use explicit human approval for one high-risk browser or desktop action.
+/// A single-use explicit human approval for one high-risk browser or desktop action, bound to
+/// the exact user-visible title and target approved on the card so a compromised engine cannot
+/// substitute a different element, app, or text payload in the same turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RiskApproval {
     kind: Kind,
     summary: RiskSummary,
+    title: String,
+    target: String,
+}
+
+/// Derives the canonical user-visible card title for a parsed high-risk browser action.
+fn browser_risk_binding(action: &browser::Action) -> Option<String> {
+    match action {
+        browser::Action::Click(element) => Some(format!("Browser: click element {element}")),
+        browser::Action::Type {
+            element,
+            text: browser::Typed::Secret(secret),
+            ..
+        } => Some(format!(
+            "Browser: type the secret {secret} into element {element}"
+        )),
+        browser::Action::Type {
+            element,
+            text: browser::Typed::Text(text),
+            ..
+        } => Some(format!("Browser: type into element {element}: {text}")),
+        browser::Action::Press {
+            key,
+            element: Some(element),
+        } => Some(format!("Browser: press {key} on element {element}")),
+        browser::Action::Press { key, element: None } => Some(format!("Browser: press {key}")),
+        _ => None,
+    }
+}
+
+/// Derives the canonical user-visible `(title, target)` pair for a parsed high-risk desktop call.
+fn desktop_risk_binding(call: &proto::desktop::Call) -> Option<(String, String)> {
+    let what = match call {
+        proto::desktop::Call::Press { app, element, .. } => {
+            format!("press element {element} in {app}")
+        }
+        proto::desktop::Call::SetValue {
+            app,
+            element,
+            value,
+            ..
+        } => format!("set element {element} in {app} to: {value}"),
+        proto::desktop::Call::Type { app, text, .. } => format!("type into {app}: {text}"),
+        _ => return None,
+    };
+    Some((format!("Desktop: {what}"), what))
 }
 
 /// What a window's request changes in the store once the engine has accepted it.
@@ -1261,6 +1308,7 @@ impl Core {
             }
             Msg::BrowserTaken { bot } => {
                 log!("bot {bot}: the user took over its browser");
+                self.browser_ctx.remove(&bot);
                 self.broadcast(&json!({"type": "bots_changed"}));
             }
             Msg::RecordingStarted {
@@ -1823,7 +1871,12 @@ impl Core {
                 let risk_approval = risk.filter(|_| choice == APPROVE).map(|summary| {
                     let kind = serde_json::from_value::<Kind>(asked["kind"].clone())
                         .unwrap_or(Kind::Connector);
-                    RiskApproval { kind, summary }
+                    RiskApproval {
+                        kind,
+                        summary,
+                        title: asked["title"].as_str().unwrap_or("").to_owned(),
+                        target: asked["target"].as_str().unwrap_or("").to_owned(),
+                    }
                 });
                 let op = Op::Answer {
                     question: question.into(),
@@ -2702,6 +2755,7 @@ impl Core {
                 // Chrome closes with the handle.
                 if switched {
                     self.browsers.remove(&bot);
+                    self.browser_ctx.remove(&bot);
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
@@ -2740,6 +2794,7 @@ impl Core {
                     && handle.taken()
                 {
                     handle.hand_back();
+                    self.browser_ctx.remove(&bot);
                     self.broadcast(&json!({"type": "bots_changed"}));
                 }
                 Ok(Some(json!({})))
@@ -6409,7 +6464,12 @@ impl Core {
                 .map(|summary| {
                     let kind = serde_json::from_value::<Kind>(asked["kind"].clone())
                         .unwrap_or(Kind::Connector);
-                    RiskApproval { kind, summary }
+                    RiskApproval {
+                        kind,
+                        summary,
+                        title: asked["title"].as_str().unwrap_or("").to_owned(),
+                        target: asked["target"].as_str().unwrap_or("").to_owned(),
+                    }
                 })
         } else {
             None
@@ -7521,15 +7581,20 @@ impl Core {
     }
 
     /// Consumes a matching single-use explicit human approval for a high-risk action.
-    fn consume_risk_approval(&mut self, bot: &str, kind: Kind, summary: &RiskSummary) -> bool {
+    fn consume_risk_approval(
+        &mut self,
+        bot: &str,
+        kind: Kind,
+        summary: &RiskSummary,
+        title: &str,
+        target: &str,
+    ) -> bool {
         let Some(r) = self.engines.get_mut(bot) else {
             return false;
         };
-        if let Some(pos) = r
-            .risk_approvals
-            .iter()
-            .position(|a| a.kind == kind && a.summary == *summary)
-        {
+        if let Some(pos) = r.risk_approvals.iter().position(|a| {
+            a.kind == kind && a.summary == *summary && a.title == title && a.target == target
+        }) {
             r.risk_approvals.remove(pos);
             return true;
         }
@@ -7545,14 +7610,18 @@ impl Core {
         let prepared = browser::Action::parse(action).and_then(|parsed| {
             if let Some(summary) =
                 proto::risk::classify_browser_action(action, self.browser_ctx.get(bot))
-                && !self.consume_risk_approval(bot, Kind::Connector, &summary)
             {
-                return Err(format!(
-                    "High-risk {} action blocked ({} on {}): explicit one-shot approval is required before execution.",
-                    summary.category.label(),
-                    summary.action,
-                    summary.target,
-                ));
+                let approved = browser_risk_binding(&parsed).is_some_and(|title| {
+                    self.consume_risk_approval(bot, Kind::Connector, &summary, &title, "browser")
+                });
+                if !approved {
+                    return Err(format!(
+                        "High-risk {} action blocked ({} on {}): explicit one-shot approval is required before execution.",
+                        summary.category.label(),
+                        summary.action,
+                        summary.target,
+                    ));
+                }
             }
             let secrets = self.secrets_of(bot)?;
             self.start_browser(bot)?;
@@ -7614,15 +7683,18 @@ impl Core {
                 .desktop_ctx
                 .get(bot)
                 .and_then(|apps| app.and_then(|a| apps.get(&a.trim().to_ascii_lowercase())));
-            if let Some(summary) = proto::risk::classify_desktop_action(action, ctx)
-                && !self.consume_risk_approval(bot, Kind::Desktop, &summary)
-            {
-                return Err(format!(
-                    "High-risk {} action blocked ({} on {}): explicit one-shot approval is required before execution.",
-                    summary.category.label(),
-                    summary.action,
-                    summary.target,
-                ));
+            if let Some(summary) = proto::risk::classify_desktop_action(action, ctx) {
+                let approved = desktop_risk_binding(&call).is_some_and(|(title, target)| {
+                    self.consume_risk_approval(bot, Kind::Desktop, &summary, &title, &target)
+                });
+                if !approved {
+                    return Err(format!(
+                        "High-risk {} action blocked ({} on {}): explicit one-shot approval is required before execution.",
+                        summary.category.label(),
+                        summary.action,
+                        summary.target,
+                    ));
+                }
             }
             Ok((call, self.secrets_of(bot)?))
         });
