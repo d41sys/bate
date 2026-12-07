@@ -6,7 +6,10 @@
 use crate::core::Msg;
 use crate::sys::{self, log, now_ms};
 use crate::{attach, paths};
-use proto::desktop::{Call, Frame, MAX_FRAME, Request};
+use proto::desktop::{
+    ActiveContext, Call, Denylist, Frame, MAX_CONTEXT_BYTES, MAX_FRAME, MAX_TREE_BYTES, Request,
+    SENSITIVE_APP_ERROR, truncate_utf8_bytes,
+};
 use proto::{read_frame, write_frame};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -244,6 +247,9 @@ impl Link {
 
     /// The helper's answer to one call: its text, and the PNG of a picture.
     fn exchange(&self, call: Call) -> Result<(String, Option<Vec<u8>>), String> {
+        let denylist = Denylist::load_local(&paths::home());
+        check_call_allowed(&call, &denylist)?;
+        let reply_kind = ReplyKind::of(&call);
         // Quick Ask's own calls start the helper so that each permission is asked for when it is first needed.
         let ask_when_used = matches!(call, Call::Selection | Call::Windows | Call::Screen { .. });
         self.start_helper(ask_when_used)?;
@@ -271,15 +277,18 @@ impl Link {
                 output: Some(output),
                 png,
                 ..
-            }) => match png {
-                None => Ok((output, None)),
-                Some(png) => {
-                    let png = attach::base64(&png)
-                        .filter(|png| png.len() <= attach::MAX_BYTES)
-                        .ok_or("Bate Helper sent a picture that is not usable.")?;
-                    Ok((output, Some(png)))
+            }) => {
+                let output = sanitize_reply(reply_kind, output, &denylist)?;
+                match png {
+                    None => Ok((output, None)),
+                    Some(png) => {
+                        let png = attach::base64(&png)
+                            .filter(|png| png.len() <= attach::MAX_BYTES)
+                            .ok_or("Bate Helper sent a picture that is not usable.")?;
+                        Ok((output, Some(png)))
+                    }
                 }
-            },
+            }
             Ok(_) => Err("Bate Helper answered with nothing.".into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 lock(&self.0.state).waiting.remove(&id);
@@ -354,4 +363,176 @@ fn listen() -> io::Result<UnixListener> {
     let listener = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     Ok(listener)
+}
+
+#[derive(Clone, Copy)]
+enum ReplyKind {
+    Look,
+    ActiveContext,
+    Windows,
+    Other,
+}
+
+impl ReplyKind {
+    fn of(call: &Call) -> ReplyKind {
+        match call {
+            Call::Look { .. } => ReplyKind::Look,
+            Call::ActiveContext => ReplyKind::ActiveContext,
+            Call::Windows => ReplyKind::Windows,
+            _ => ReplyKind::Other,
+        }
+    }
+}
+
+/// Refuses fail-closed at the service boundary before contacting the helper if `call` targets a
+/// denylisted application.
+fn check_call_allowed(call: &Call, denylist: &Denylist) -> Result<(), String> {
+    match call {
+        Call::Look { app, .. }
+        | Call::Screenshot { app, .. }
+        | Call::Press { app, .. }
+        | Call::SetValue { app, .. }
+        | Call::Type { app, .. } => {
+            if denylist.is_sensitive_app(app, None, None) {
+                return Err(SENSITIVE_APP_ERROR.into());
+            }
+            Ok(())
+        }
+        Call::Apps
+        | Call::ActiveContext
+        | Call::Messages { .. }
+        | Call::Selection
+        | Call::Windows
+        | Call::Screen { .. } => Ok(()),
+    }
+}
+
+/// Defense-in-depth enforcement on helper replies: enforces byte caps and re-checks active
+/// context and window listings against the local denylist.
+fn sanitize_reply(kind: ReplyKind, output: String, denylist: &Denylist) -> Result<String, String> {
+    match kind {
+        ReplyKind::Look => Ok(truncate_utf8_bytes(&output, MAX_TREE_BYTES).0),
+        ReplyKind::ActiveContext => {
+            if let Ok(ctx) = serde_json::from_str::<ActiveContext>(&output) {
+                if denylist.is_sensitive_app(
+                    ctx.app.as_deref().unwrap_or(""),
+                    ctx.bundle_id.as_deref(),
+                    ctx.title.as_deref(),
+                ) {
+                    return Err(SENSITIVE_APP_ERROR.into());
+                }
+                Ok(ctx.to_bounded_json())
+            } else {
+                Ok(truncate_utf8_bytes(&output, MAX_CONTEXT_BYTES).0)
+            }
+        }
+        ReplyKind::Windows => {
+            let mut kept = String::new();
+            for line in output.lines() {
+                let mut parts = line.splitn(3, '\t');
+                let (Some(_id), Some(app), Some(title)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    continue;
+                };
+                if denylist.is_sensitive_app(app, None, Some(title)) {
+                    continue;
+                }
+                kept.push_str(line);
+                kept.push('\n');
+            }
+            Ok(kept)
+        }
+        ReplyKind::Other => Ok(output),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto::desktop::Permissions;
+
+    #[test]
+    fn check_call_allowed_blocks_sensitive_apps_and_local_extras() {
+        let dl = Denylist::with_extras(["CorpVault"]);
+        for call in [
+            Call::Look {
+                app: "1Password".into(),
+                window: None,
+            },
+            Call::Screenshot {
+                app: "Keychain Access".into(),
+                window: None,
+            },
+            Call::Press {
+                app: "Bitwarden".into(),
+                window: None,
+                element: 1,
+            },
+            Call::SetValue {
+                app: "KeePassXC".into(),
+                window: None,
+                element: 1,
+                value: "x".into(),
+            },
+            Call::Type {
+                app: "CorpVault".into(),
+                window: None,
+                text: "x".into(),
+                element: None,
+            },
+        ] {
+            assert_eq!(
+                check_call_allowed(&call, &dl).unwrap_err(),
+                SENSITIVE_APP_ERROR
+            );
+        }
+        assert!(
+            check_call_allowed(
+                &Call::Look {
+                    app: "TextEdit".into(),
+                    window: None,
+                },
+                &dl,
+            )
+            .is_ok()
+        );
+        assert!(check_call_allowed(&Call::ActiveContext, &dl).is_ok());
+    }
+
+    #[test]
+    fn sanitize_reply_enforces_denylist_and_byte_caps() {
+        let dl = Denylist::new();
+
+        // ActiveContext for a banking page is refused fail-closed even if returned by helper.
+        let banking = serde_json::to_string(&ActiveContext {
+            app: Some("Safari".into()),
+            bundle_id: Some("com.apple.Safari".into()),
+            title: Some("Online Banking - Chase".into()),
+            ax_summary: "[1] Window".into(),
+            truncated: false,
+            permissions: Permissions {
+                accessibility: true,
+                screen_recording: true,
+            },
+            permission_missing: None,
+            guidance: None,
+        })
+        .unwrap();
+        assert_eq!(
+            sanitize_reply(ReplyKind::ActiveContext, banking, &dl).unwrap_err(),
+            SENSITIVE_APP_ERROR
+        );
+
+        // Oversized Look output is capped at MAX_TREE_BYTES.
+        let huge_tree = "é".repeat(MAX_TREE_BYTES);
+        let bounded = sanitize_reply(ReplyKind::Look, huge_tree, &dl).unwrap();
+        assert!(bounded.len() <= MAX_TREE_BYTES);
+        assert!(bounded.contains("[truncated]"));
+
+        // Windows listing strips sensitive entries defensively.
+        let raw_windows = "1\t1Password\tVault\n2\tSafari\tChase - Sign in\n3\tTextEdit\tNotes\n";
+        let cleaned = sanitize_reply(ReplyKind::Windows, raw_windows.into(), &dl).unwrap();
+        assert_eq!(cleaned, "3\tTextEdit\tNotes\n");
+    }
 }

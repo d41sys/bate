@@ -9937,6 +9937,24 @@ impl FakeHelper {
                     ("apps", _) => {
                         json!({"type": "reply", "id": id, "output": "TextEdit\n  window 5 \"Untitled\" 500x400\n"})
                     }
+                    ("context", _) => {
+                        let ctx = serde_json::to_string(&proto::desktop::ActiveContext {
+                            app: Some("TextEdit".into()),
+                            bundle_id: Some("com.apple.TextEdit".into()),
+                            title: Some("Notes".into()),
+                            ax_summary: "[1] Window \"Notes\"\n".repeat(1200),
+                            truncated: false,
+                            permissions: proto::desktop::Permissions {
+                                accessibility,
+                                screen_recording,
+                            },
+                            permission_missing: (!accessibility).then(|| "accessibility".into()),
+                            guidance: (!accessibility)
+                                .then(|| "Allow Bate Helper in Accessibility.".into()),
+                        })
+                        .unwrap();
+                        json!({"type": "reply", "id": id, "output": ctx})
+                    }
                     ("look", Some("Gone")) => break,
                     ("screenshot" | "screen", _) => {
                         json!({"type": "reply", "id": id, "output": "A picture of window 5.", "png": "aGVsbG8="})
@@ -10130,6 +10148,101 @@ fn a_bots_desktop_actions_go_to_the_helper_app_and_its_answers_come_back() {
     eventually("the helper to be gone", || {
         w.ok("get_helper", json!({}))["connected"] == false
     });
+    drop(helper);
+}
+
+#[test]
+fn denylisted_apps_cannot_be_targeted_via_desktop_and_context_is_bounded() {
+    let home = home("desktop-denylist");
+    // Add a local-only extra denylist entry inside APPD_HOME.
+    fs::write(
+        home.join(proto::desktop::DENYLIST_FILE),
+        "# local extra\nMyCorpVault\n",
+    )
+    .unwrap();
+    let opener = home.join("fake-open");
+    fs::write(
+        &opener,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+            home.join("open.log").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    let me = std::env::current_exe().unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", &me)
+            .env("APPD_OPEN", &opener);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let log = home.join("bots").join(&bot).join("desktop.log");
+    let results = || -> Vec<Value> {
+        let all = fs::read_to_string(&log).unwrap_or_default();
+        all.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let desk = |w: &mut Window, nonce: &str, what: &str| {
+        let before = results().len();
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": format!("desktop {what}")}),
+        );
+        eventually("the desktop result", || results().len() > before);
+        results().pop().unwrap()
+    };
+
+    // Built-in sensitive apps AND local extra denylist entries are refused before even starting
+    // the helper.
+    for (i, what) in [
+        "look 1Password",
+        "screenshot Bitwarden",
+        "press KeePassXC 1",
+        "type SecurityAgent secret",
+        "look MyCorpVault",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let r = desk(&mut w, &format!("d{i}"), what);
+        assert_eq!(
+            r["error"],
+            proto::desktop::SENSITIVE_APP_ERROR,
+            "must refuse `{what}`"
+        );
+    }
+    assert!(
+        !home.join("open.log").exists(),
+        "helper must not even be launched for denylisted apps"
+    );
+
+    // `desktop context` reaches the helper and returns a bounded ActiveContext strictly <= MAX_CONTEXT_BYTES.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "ctx1", "text": "desktop context"}),
+    );
+    eventually("the helper to be started", || {
+        fs::read_to_string(home.join("open.log")).is_ok_and(|log| log.ends_with('\n'))
+    });
+    let helper = FakeHelper::connect(&home, true, true, false);
+    eventually("context result", || results().len() == 6);
+    let ctx_output = results().pop().unwrap()["output"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        ctx_output.len() <= proto::desktop::MAX_CONTEXT_BYTES,
+        "len={}",
+        ctx_output.len()
+    );
+    let parsed: proto::desktop::ActiveContext = serde_json::from_str(&ctx_output).unwrap();
+    assert_eq!(parsed.app.as_deref(), Some("TextEdit"));
+    assert!(parsed.truncated);
+    assert!(parsed.ax_summary.contains("[truncated]"));
+    assert_eq!(helper.calls.lock().unwrap().len(), 1);
     drop(helper);
 }
 
