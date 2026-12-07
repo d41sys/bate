@@ -17,7 +17,7 @@ use core_foundation_sys::data::{
 use core_foundation_sys::dictionary::CFDictionaryGetValue;
 use proto::desktop::{
     ActiveContext, Denylist, MAX_CONTEXT_BYTES, MAX_TREE_BYTES, Permissions, SENSITIVE_APP_ERROR,
-    pid_exe, truncate_utf8_bytes,
+    TRUNCATED_MARKER, pid_exe, truncate_utf8_bytes,
 };
 use std::collections::HashMap;
 use std::ffi::{OsStr, c_void};
@@ -465,50 +465,139 @@ impl Tree {
         }
         Ok(())
     }
+
+    fn live_title(&self) -> Option<String> {
+        self.elements
+            .first()
+            .and_then(|root| text(root, "AXTitle"))
+            .filter(|t| !t.is_empty())
+            .or_else(|| live_window_title(self.pid, self.window))
+    }
+
+    fn check_allowed_with_live_title<F>(
+        &self,
+        denylist: &Denylist,
+        live_title: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce() -> Option<String>,
+    {
+        self.check_allowed(denylist)?;
+        check_live_title_allowed(
+            &self.owner,
+            self.bundle_id.as_deref(),
+            live_title().as_deref(),
+            denylist,
+        )
+    }
 }
 
-fn window_element(win: &Win) -> Result<CFType, String> {
+/// Refuses fail-closed if a freshly queried live `AXTitle` matches the denylist.
+fn check_live_title_allowed(
+    owner: &str,
+    bundle_id: Option<&str>,
+    live_title: Option<&str>,
+    denylist: &Denylist,
+) -> Result<(), String> {
+    if let Some(title) = live_title
+        && !title.is_empty()
+        && denylist.is_sensitive_app(owner, bundle_id, Some(title))
+    {
+        return Err(SENSITIVE_APP_ERROR.into());
+    }
+    Ok(())
+}
+
+fn find_window_element(pid: i32, window_id: u32, timeout_secs: f32) -> Option<CFType> {
     // SAFETY: plain call; the application element is ours (create rule).
-    let app = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(win.pid)) };
+    let app = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) };
     // An app that hangs must not hang the helper with it.
     // SAFETY: valid element.
-    unsafe { AXUIElementSetMessagingTimeout(app.as_CFTypeRef(), 5.0) };
+    unsafe { AXUIElementSetMessagingTimeout(app.as_CFTypeRef(), timeout_secs) };
     for window in children(&app, "AXWindows") {
         let mut id = 0u32;
         // SAFETY: valid element and out-pointer.
         let error = unsafe { _AXUIElementGetWindow(window.as_CFTypeRef(), &mut id) };
-        if error == 0 && id == win.id {
-            return Ok(window);
+        if error == 0 && id == window_id {
+            // SAFETY: valid element.
+            unsafe { AXUIElementSetMessagingTimeout(window.as_CFTypeRef(), timeout_secs) };
+            return Some(window);
         }
     }
-    Err(format!(
-        "{} did not give window {} to read; it may have closed.",
-        win.owner, win.id
-    ))
+    None
 }
 
-fn walk(
-    element: &CFType,
-    depth: usize,
-    tree: &mut Tree,
-    out: &mut String,
+fn live_window_title(pid: i32, window_id: u32) -> Option<String> {
+    let window = find_window_element(pid, window_id, 2.0)?;
+    text(&window, "AXTitle")
+}
+
+fn focused_window_title(pid: i32) -> Option<String> {
+    // SAFETY: plain call; the application element is ours (create rule).
+    let app = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) };
+    // An app that hangs must not hang the helper with it.
+    // SAFETY: valid element.
+    unsafe { AXUIElementSetMessagingTimeout(app.as_CFTypeRef(), 2.0) };
+    let focused = attr(&app, "AXFocusedWindow")?;
+    // SAFETY: valid element.
+    unsafe { AXUIElementSetMessagingTimeout(focused.as_CFTypeRef(), 2.0) };
+    text(&focused, "AXTitle")
+}
+
+fn live_titles_for_window(pid: i32, window_id: u32, include_focused: bool) -> Vec<String> {
+    // SAFETY: plain call; the application element is ours (create rule).
+    let app = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) };
+    // An app that hangs must not hang the helper with it.
+    // SAFETY: valid element.
+    unsafe { AXUIElementSetMessagingTimeout(app.as_CFTypeRef(), 2.0) };
+    let mut titles = Vec::new();
+    for window in children(&app, "AXWindows") {
+        let mut id = 0u32;
+        // SAFETY: valid element and out-pointer.
+        let error = unsafe { _AXUIElementGetWindow(window.as_CFTypeRef(), &mut id) };
+        if error == 0 && id == window_id {
+            // SAFETY: valid element.
+            unsafe { AXUIElementSetMessagingTimeout(window.as_CFTypeRef(), 2.0) };
+            if let Some(title) = text(&window, "AXTitle") {
+                titles.push(title);
+            }
+            break;
+        }
+    }
+    if include_focused && let Some(focused) = attr(&app, "AXFocusedWindow") {
+        // SAFETY: valid element.
+        unsafe { AXUIElementSetMessagingTimeout(focused.as_CFTypeRef(), 2.0) };
+        if let Some(title) = text(&focused, "AXTitle") {
+            titles.push(title);
+        }
+    }
+    titles
+}
+
+fn window_element(win: &Win) -> Result<CFType, String> {
+    find_window_element(win.pid, win.id, 5.0).ok_or_else(|| {
+        format!(
+            "{} did not give window {} to read; it may have closed.",
+            win.owner, win.id
+        )
+    })
+}
+
+struct WalkState<'a> {
+    count: usize,
+    out: &'a mut String,
     until: Instant,
     max_bytes: usize,
-) {
-    if tree.elements.len() >= MAX_ELEMENTS
-        || depth > MAX_DEPTH
-        || out.len() >= max_bytes
-        || Instant::now() > until
-    {
-        return;
-    }
-    tree.elements.push(element.clone());
+    truncated: bool,
+}
+
+fn read_ax_element(element: &CFType) -> (String, String, String) {
     let role = text(element, "AXRole").unwrap_or_default();
     let secret = text(element, "AXSubrole").as_deref() == Some("AXSecureTextField");
     let role = if secret {
-        "password field"
+        "password field".to_owned()
     } else {
-        role.strip_prefix("AX").unwrap_or(&role)
+        role.strip_prefix("AX").unwrap_or(&role).to_owned()
     };
     let label = ["AXTitle", "AXDescription", "AXPlaceholderValue"]
         .iter()
@@ -523,32 +612,107 @@ fn walk(
             .map(|t| clip(&t))
             .unwrap_or_default()
     };
-    out.push_str(&format!(
-        "{}[{}] {role}",
-        "  ".repeat(depth),
-        tree.elements.len()
-    ));
-    if !label.is_empty() {
-        out.push_str(&format!(" \"{label}\""));
-    }
-    if !value.is_empty() && value != label {
-        out.push_str(&format!(" = \"{value}\""));
-    }
-    out.push('\n');
-    if out.len() >= max_bytes {
+    (role, label, value)
+}
+
+fn walk_with<N, FRead, FChildren, FRecord>(
+    element: &N,
+    depth: usize,
+    state: &mut WalkState<'_>,
+    read: &FRead,
+    get_children: &FChildren,
+    record: &mut FRecord,
+) where
+    FRead: Fn(&N) -> (String, String, String),
+    FChildren: Fn(&N) -> Vec<N>,
+    FRecord: FnMut(&N),
+{
+    if state.count >= MAX_ELEMENTS
+        || depth > MAX_DEPTH
+        || state.out.len() >= state.max_bytes
+        || Instant::now() > state.until
+    {
+        state.truncated = true;
         return;
     }
-    for child in children(element, "AXChildren") {
-        walk(&child, depth + 1, tree, out, until, max_bytes);
-        if out.len() >= max_bytes {
+    record(element);
+    state.count += 1;
+    let (role, label, value) = read(element);
+    state
+        .out
+        .push_str(&format!("{}[{}] {role}", "  ".repeat(depth), state.count));
+    if !label.is_empty() {
+        state.out.push_str(&format!(" \"{label}\""));
+    }
+    if !value.is_empty() && value != label {
+        state.out.push_str(&format!(" = \"{value}\""));
+    }
+    state.out.push('\n');
+    if state.out.len() > state.max_bytes {
+        state.truncated = true;
+        return;
+    }
+    for child in get_children(element) {
+        if state.count >= MAX_ELEMENTS
+            || depth >= MAX_DEPTH
+            || state.out.len() >= state.max_bytes
+            || Instant::now() > state.until
+        {
+            state.truncated = true;
             break;
         }
+        walk_with(&child, depth + 1, state, read, get_children, record);
     }
 }
 
+fn walk(
+    element: &CFType,
+    depth: usize,
+    tree: &mut Tree,
+    out: &mut String,
+    until: Instant,
+    max_bytes: usize,
+) -> bool {
+    let mut state = WalkState {
+        count: tree.elements.len(),
+        out,
+        until,
+        max_bytes,
+        truncated: false,
+    };
+    walk_with(
+        element,
+        depth,
+        &mut state,
+        &read_ax_element,
+        &|el| children(el, "AXChildren"),
+        &mut |el| tree.elements.push(el.clone()),
+    );
+    state.truncated
+}
+
 /// Applies the hard UTF-8 safe byte cap to a rendered AX tree string.
-pub fn bound_tree_output(raw: &str, max_bytes: usize) -> (String, bool) {
-    truncate_utf8_bytes(raw, max_bytes)
+///
+/// When `truncated` is true (e.g., `walk` stopped at an exact byte boundary while unvisited
+/// elements remained), `\n[truncated]` is always appended while strictly preserving
+/// `result.len() <= max_bytes`.
+pub fn bound_tree_output(raw: &str, max_bytes: usize, truncated: bool) -> (String, bool) {
+    if !truncated {
+        return truncate_utf8_bytes(raw, max_bytes);
+    }
+    if max_bytes == 0 {
+        return (String::new(), true);
+    }
+    if max_bytes >= TRUNCATED_MARKER.len() {
+        let keep = raw.floor_char_boundary((max_bytes - TRUNCATED_MARKER.len()).min(raw.len()));
+        let mut out = String::with_capacity(keep + TRUNCATED_MARKER.len());
+        out.push_str(&raw[..keep]);
+        out.push_str(TRUNCATED_MARKER);
+        return (out, true);
+    }
+    let marker = TRUNCATED_MARKER.trim_start_matches('\n');
+    let keep = marker.floor_char_boundary(max_bytes);
+    (marker[..keep].to_owned(), true)
 }
 
 /// Reads the window's tree up to `max_bytes`: the bounded text for the bot, the numbered elements,
@@ -561,8 +725,6 @@ pub fn look_bounded(
 ) -> Result<(String, Tree, bool), String> {
     check_window_allowed(win, denylist)?;
     let root = window_element(win)?;
-    // SAFETY: valid element.
-    unsafe { AXUIElementSetMessagingTimeout(root.as_CFTypeRef(), 5.0) };
     // Without Screen Recording, CGWindowName can be empty; re-check the live AX title fail-closed.
     let live_title = text(&root, "AXTitle").unwrap_or_default();
     let effective_title = if win.title.is_empty() {
@@ -570,11 +732,12 @@ pub fn look_bounded(
     } else {
         win.title.as_str()
     };
-    if !live_title.is_empty()
-        && denylist.is_sensitive_app(&win.owner, win.bundle_id.as_deref(), Some(&live_title))
-    {
-        return Err(SENSITIVE_APP_ERROR.into());
-    }
+    check_live_title_allowed(
+        &win.owner,
+        win.bundle_id.as_deref(),
+        Some(&live_title),
+        denylist,
+    )?;
     let mut tree = Tree {
         pid: win.pid,
         window: win.id,
@@ -589,7 +752,7 @@ pub fn look_bounded(
         win.id,
         clip(effective_title)
     );
-    walk(
+    let walk_truncated = walk(
         &root,
         0,
         &mut tree,
@@ -601,8 +764,8 @@ pub fn look_bounded(
     if element_capped {
         out.push_str(&format!("[cut at {MAX_ELEMENTS} elements]\n"));
     }
-    let (bounded, byte_truncated) = bound_tree_output(&out, max_bytes);
-    Ok((bounded, tree, byte_truncated || element_capped))
+    let (bounded, truncated) = bound_tree_output(&out, max_bytes, walk_truncated);
+    Ok((bounded, tree, truncated || element_capped))
 }
 
 /// Reads the window's tree bounded to `MAX_TREE_BYTES`: the text for the bot, and the elements it numbered.
@@ -726,17 +889,43 @@ where
 }
 
 pub fn press(tree: &Tree, number: u32, denylist: &Denylist) -> Result<String, String> {
-    tree.check_allowed(denylist)?;
+    press_with(
+        tree,
+        number,
+        denylist,
+        || tree.live_title(),
+        |element| {
+            let action = CFString::new("AXPress");
+            // SAFETY: valid element and action name.
+            let error = unsafe {
+                AXUIElementPerformAction(
+                    element.as_CFTypeRef(),
+                    action.as_concrete_TypeRef().cast(),
+                )
+            };
+            match error {
+                0 => Ok(()),
+                n => Err(why(n)),
+            }
+        },
+    )
+}
+
+fn press_with<FT, FA>(
+    tree: &Tree,
+    number: u32,
+    denylist: &Denylist,
+    live_title: FT,
+    perform: FA,
+) -> Result<String, String>
+where
+    FT: FnOnce() -> Option<String>,
+    FA: FnOnce(&CFType) -> Result<(), String>,
+{
+    tree.check_allowed_with_live_title(denylist, live_title)?;
     let element = tree.element(number)?;
-    let action = CFString::new("AXPress");
-    // SAFETY: valid element and action name.
-    let error = unsafe {
-        AXUIElementPerformAction(element.as_CFTypeRef(), action.as_concrete_TypeRef().cast())
-    };
-    match error {
-        0 => Ok(format!("Pressed element {number}.")),
-        n => Err(why(n)),
-    }
+    perform(element)?;
+    Ok(format!("Pressed element {number}."))
 }
 
 fn set(element: &CFType, name: &str, value: &CFType) -> Result<(), String> {
@@ -761,9 +950,31 @@ pub fn set_value(
     value: &str,
     denylist: &Denylist,
 ) -> Result<String, String> {
-    tree.check_allowed(denylist)?;
+    set_value_with(
+        tree,
+        number,
+        value,
+        denylist,
+        || tree.live_title(),
+        |element, value| set(element, "AXValue", &CFString::new(value).as_CFType()),
+    )
+}
+
+fn set_value_with<FT, FS>(
+    tree: &Tree,
+    number: u32,
+    value: &str,
+    denylist: &Denylist,
+    live_title: FT,
+    apply: FS,
+) -> Result<String, String>
+where
+    FT: FnOnce() -> Option<String>,
+    FS: FnOnce(&CFType, &str) -> Result<(), String>,
+{
+    tree.check_allowed_with_live_title(denylist, live_title)?;
     let element = tree.element(number)?;
-    set(element, "AXValue", &CFString::new(value).as_CFType())?;
+    apply(element, value)?;
     Ok(format!("Set element {number}."))
 }
 
@@ -777,23 +988,72 @@ pub fn type_text(
     text: &str,
     denylist: &Denylist,
 ) -> Result<String, String> {
+    type_text_with(
+        win,
+        tree,
+        text,
+        denylist,
+        |win, tree| {
+            let mut titles = Vec::new();
+            if let Some(tree) = tree {
+                if let Some(title) = tree.live_title() {
+                    titles.push(title);
+                }
+                if let Some(title) = focused_window_title(win.pid) {
+                    titles.push(title);
+                }
+            } else {
+                titles.extend(live_titles_for_window(win.pid, win.id, true));
+            }
+            titles
+        },
+        |element| set(element, "AXFocused", &CFBoolean::true_value().as_CFType()),
+        |pid, text| {
+            for c in text.chars() {
+                let mut units = [0u16; 2];
+                match c {
+                    '\n' => key(pid, 36, &[]),
+                    '\t' => key(pid, 48, &[]),
+                    c => key(pid, 0, c.encode_utf16(&mut units)),
+                }
+            }
+        },
+    )
+}
+
+fn type_text_with<FT, FF, FK>(
+    win: &Win,
+    tree: Option<(&Tree, u32)>,
+    text: &str,
+    denylist: &Denylist,
+    live_titles: FT,
+    focus: FF,
+    post_keys: FK,
+) -> Result<String, String>
+where
+    FT: FnOnce(&Win, Option<&Tree>) -> Vec<String>,
+    FF: FnOnce(&CFType) -> Result<(), String>,
+    FK: FnOnce(i32, &str),
+{
     check_window_allowed(win, denylist)?;
-    if let Some((tree, number)) = tree {
+    if let Some((tree, _)) = tree {
         tree.check_allowed(denylist)?;
-        set(
-            tree.element(number)?,
-            "AXFocused",
-            &CFBoolean::true_value().as_CFType(),
-        )?;
     }
-    for c in text.chars() {
-        let mut units = [0u16; 2];
-        match c {
-            '\n' => key(win.pid, 36, &[]),
-            '\t' => key(win.pid, 48, &[]),
-            c => key(win.pid, 0, c.encode_utf16(&mut units)),
+    for title in live_titles(win, tree.map(|(t, _)| t)) {
+        check_live_title_allowed(&win.owner, win.bundle_id.as_deref(), Some(&title), denylist)?;
+        if let Some((tree, _)) = tree {
+            check_live_title_allowed(
+                &tree.owner,
+                tree.bundle_id.as_deref(),
+                Some(&title),
+                denylist,
+            )?;
         }
     }
+    if let Some((tree, number)) = tree {
+        focus(tree.element(number)?)?;
+    }
+    post_keys(win.pid, text);
     Ok(format!("Typed {} characters.", text.chars().count()))
 }
 
@@ -1176,11 +1436,272 @@ mod tests {
         let line = "[1] StaticText \"日本語🚀é\" = \"value\"\n";
         let giant = line.repeat(2_000);
         assert!(giant.len() > MAX_TREE_BYTES);
-        let (bounded, truncated) = bound_tree_output(&giant, MAX_TREE_BYTES);
+        let (bounded, truncated) = bound_tree_output(&giant, MAX_TREE_BYTES, false);
         assert!(truncated);
         assert!(bounded.len() <= MAX_TREE_BYTES);
-        assert!(bounded.contains("[truncated]"));
+        assert!(bounded.ends_with(TRUNCATED_MARKER));
         assert!(std::str::from_utf8(bounded.as_bytes()).is_ok());
+    }
+
+    #[derive(Clone)]
+    struct FakeNode {
+        role: &'static str,
+        label: &'static str,
+        value: &'static str,
+        children: Vec<FakeNode>,
+    }
+
+    fn fake_node(role: &'static str, label: &'static str, children: Vec<FakeNode>) -> FakeNode {
+        FakeNode {
+            role,
+            label,
+            value: "",
+            children,
+        }
+    }
+
+    #[test]
+    fn walk_exact_boundary_marks_truncation_only_when_unvisited_nodes_remain() {
+        let read = |n: &FakeNode| (n.role.to_owned(), n.label.to_owned(), n.value.to_owned());
+        let get_children = |n: &FakeNode| n.children.clone();
+
+        // 1. Exact boundary with an unvisited child: out.len() == max_bytes after root,
+        // and multi-byte UTF-8 sits at the truncation cut point.
+        let root_line = "[1] Window \"日本語🚀title\"\n";
+        let max_bytes = root_line.len();
+        let tree_with_child = fake_node(
+            "Window",
+            "日本語🚀title",
+            vec![fake_node("Button", "Next", vec![])],
+        );
+        let mut out = String::new();
+        let mut visited = 0usize;
+        let mut state = WalkState {
+            count: 0,
+            out: &mut out,
+            until: Instant::now() + READ_TIME,
+            max_bytes,
+            truncated: false,
+        };
+        walk_with(
+            &tree_with_child,
+            0,
+            &mut state,
+            &read,
+            &get_children,
+            &mut |_| {
+                visited += 1;
+            },
+        );
+        let walk_truncated = state.truncated;
+        assert_eq!(visited, 1);
+        assert_eq!(out.len(), max_bytes);
+        assert!(walk_truncated);
+        let (bounded, truncated) = bound_tree_output(&out, max_bytes, walk_truncated);
+        assert!(truncated);
+        assert!(bounded.ends_with(TRUNCATED_MARKER));
+        assert!(bounded.len() <= max_bytes);
+        assert!(std::str::from_utf8(bounded.as_bytes()).is_ok());
+
+        // 2. Exact boundary with an unvisited sibling: first child fills max_bytes exactly,
+        // second sibling remains unvisited.
+        let two_siblings = fake_node(
+            "Window",
+            "Doc",
+            vec![
+                fake_node("StaticText", "日本語🚀", vec![]),
+                fake_node("Button", "Save", vec![]),
+            ],
+        );
+        let exact_sibling_bytes = "[1] Window \"Doc\"\n  [2] StaticText \"日本語🚀\"\n".len();
+        let mut out = String::new();
+        let mut visited = 0usize;
+        let mut state = WalkState {
+            count: 0,
+            out: &mut out,
+            until: Instant::now() + READ_TIME,
+            max_bytes: exact_sibling_bytes,
+            truncated: false,
+        };
+        walk_with(
+            &two_siblings,
+            0,
+            &mut state,
+            &read,
+            &get_children,
+            &mut |_| {
+                visited += 1;
+            },
+        );
+        let walk_truncated = state.truncated;
+        assert_eq!(visited, 2);
+        assert_eq!(out.len(), exact_sibling_bytes);
+        assert!(walk_truncated);
+        let (bounded, truncated) = bound_tree_output(&out, exact_sibling_bytes, walk_truncated);
+        assert!(truncated);
+        assert!(bounded.ends_with(TRUNCATED_MARKER));
+        assert!(bounded.len() <= exact_sibling_bytes);
+
+        // 3. Exact boundary with NO remaining elements: fits cleanly with no truncation marker.
+        let exact_fit = fake_node(
+            "Window",
+            "Doc",
+            vec![fake_node("StaticText", "日本語🚀", vec![])],
+        );
+        let mut out = String::new();
+        let mut state = WalkState {
+            count: 0,
+            out: &mut out,
+            until: Instant::now() + READ_TIME,
+            max_bytes: exact_sibling_bytes,
+            truncated: false,
+        };
+        walk_with(&exact_fit, 0, &mut state, &read, &get_children, &mut |_| {});
+        let walk_truncated = state.truncated;
+        assert_eq!(out.len(), exact_sibling_bytes);
+        assert!(!walk_truncated);
+        let (bounded, truncated) = bound_tree_output(&out, exact_sibling_bytes, walk_truncated);
+        assert!(!truncated);
+        assert_eq!(bounded, out);
+        assert!(!bounded.contains("[truncated]"));
+
+        // 4. Tiny byte budgets still strictly preserve result.len() <= max_bytes.
+        for limit in [0, 1, 5, TRUNCATED_MARKER.len() - 1, TRUNCATED_MARKER.len()] {
+            let (bounded, truncated) = bound_tree_output("abcdef", limit, true);
+            assert!(truncated);
+            assert!(
+                bounded.len() <= limit,
+                "limit={limit}, len={}",
+                bounded.len()
+            );
+        }
+    }
+
+    #[test]
+    fn mutating_actions_recheck_live_ax_title_when_screen_recording_is_denied() {
+        let dl = Denylist::with_extras(["title:Payroll Admin"]);
+        // Screen Recording denied => kCGWindowName is empty.
+        let safari_win = win_with_bundle(10, "Safari", "com.apple.Safari", "");
+        // Previously looked while on a benign docs page.
+        let cached_tree = Tree {
+            pid: safari_win.pid,
+            window: safari_win.id,
+            owner: safari_win.owner.clone(),
+            bundle_id: safari_win.bundle_id.clone(),
+            title: "Rust Standard Library Docs".into(),
+            elements: vec![CFString::new("stub").as_CFType()],
+        };
+
+        // User navigated the already-looked browser window to a banking page before press/set_value/type_text.
+        assert_eq!(
+            press_with(
+                &cached_tree,
+                1,
+                &dl,
+                || Some("Chase - Sign in".into()),
+                |_| panic!("press must refuse before performing AXPress"),
+            )
+            .unwrap_err(),
+            SENSITIVE_APP_ERROR
+        );
+
+        assert_eq!(
+            set_value_with(
+                &cached_tree,
+                1,
+                "4111",
+                &dl,
+                || Some("Online Banking - Wells Fargo".into()),
+                |_, _| panic!("set_value must refuse before writing AXValue"),
+            )
+            .unwrap_err(),
+            SENSITIVE_APP_ERROR
+        );
+
+        assert_eq!(
+            type_text_with(
+                &safari_win,
+                Some((&cached_tree, 1)),
+                "secret",
+                &dl,
+                |_, _| vec!["Chase - Sign in".into()],
+                |_| panic!("type_text must refuse before focusing element"),
+                |_, _| panic!("type_text must refuse before posting key events"),
+            )
+            .unwrap_err(),
+            SENSITIVE_APP_ERROR
+        );
+
+        assert_eq!(
+            type_text_with(
+                &safari_win,
+                None,
+                "secret",
+                &dl,
+                |_, _| vec!["Payroll Admin - Q4".into()],
+                |_| panic!("no focus expected"),
+                |_, _| panic!("type_text without tree must refuse before posting key events"),
+            )
+            .unwrap_err(),
+            SENSITIVE_APP_ERROR
+        );
+
+        // When the live AXTitle stays benign, all three mutating actions execute normally.
+        let mut pressed = false;
+        assert_eq!(
+            press_with(
+                &cached_tree,
+                1,
+                &dl,
+                || Some("Rust Standard Library Docs".into()),
+                |_| {
+                    pressed = true;
+                    Ok(())
+                },
+            )
+            .unwrap(),
+            "Pressed element 1."
+        );
+        assert!(pressed);
+
+        let mut written = String::new();
+        assert_eq!(
+            set_value_with(
+                &cached_tree,
+                1,
+                "hello",
+                &dl,
+                || Some("Rust Standard Library Docs".into()),
+                |_, value| {
+                    written = value.to_owned();
+                    Ok(())
+                },
+            )
+            .unwrap(),
+            "Set element 1."
+        );
+        assert_eq!(written, "hello");
+
+        let mut focused = false;
+        let mut typed = String::new();
+        assert_eq!(
+            type_text_with(
+                &safari_win,
+                Some((&cached_tree, 1)),
+                "hello",
+                &dl,
+                |_, _| vec!["Rust Standard Library Docs".into()],
+                |_| {
+                    focused = true;
+                    Ok(())
+                },
+                |_, text| typed = text.to_owned(),
+            )
+            .unwrap(),
+            "Typed 5 characters."
+        );
+        assert!(focused);
+        assert_eq!(typed, "hello");
     }
 
     #[test]
