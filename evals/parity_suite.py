@@ -1667,6 +1667,9 @@ def _probe_appd_mcp_binary(appd_bin: Path, tmp_root: Path) -> tuple[bool, str]:
     client: _McpStdioClient | None = None
 
     try:
+        if not appd_bin.exists():
+            return False, f"appd binary does not exist: {appd_bin}"
+
         appd_home = tmp_root / "home"
         appd_keychain = tmp_root / "keychain"
         sock_path = appd_home / "run" / "appd.sock"
@@ -1964,7 +1967,9 @@ def run_mcp_stdio_roundtrip_and_gate(
         # Optional Phase C: live probe against a supplied `appd` binary
         if appd_bin is not None:
             if not appd_bin.exists():
-                failures.append(f"--appd-bin does not exist: {appd_bin}")
+                msg = f"--appd-bin does not exist: {appd_bin}"
+                details["appd_bin_probe"] = {"ok": False, "message": msg}
+                failures.append(msg)
             else:
                 ok_bin, bin_msg = _probe_appd_mcp_binary(appd_bin, td_path)
                 details["appd_bin_probe"] = {"ok": ok_bin, "message": bin_msg}
