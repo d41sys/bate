@@ -11,6 +11,7 @@ mod catalog;
 mod changes;
 mod channels;
 mod chatgpt;
+mod cli;
 mod clients;
 mod core;
 mod desktop;
@@ -26,6 +27,7 @@ mod log;
 mod login_item;
 mod login_path;
 mod mcp_bridge;
+mod mcp_server;
 mod memory;
 mod oauth;
 mod paths;
@@ -57,6 +59,14 @@ use sys::log;
 
 const USAGE: &str = "usage:
   appd              serve (launchd runs this)
+  appd status [--json]
+                    show the running Bate service status and bots
+  appd run --bot <id-or-name> [--json] [--timeout <secs>] [--detach] [--conversation <id>] <prompt>
+                    send a prompt to a bot and print its reply (cancels on timeout unless --detach)
+  appd browser --bot <id-or-name> <action> [args...] [--json] [--timeout <secs>]
+                    drive a bot's browser through its permission and approval rules
+  appd mcp serve --bot <id-or-name> [--mode all|browser|memory|desktop]
+                    serve a bot's local tools over stdio JSON-RPC 2.0 MCP
   appd launch       register this appd with launchd and start it; from Bate.app, as the app's login item
   appd unregister   stop the service and remove its registration
   appd gate chatgpt [model]
@@ -69,20 +79,33 @@ const USAGE: &str = "usage:
                     print the signed feed.json for a release archive; the private key is in $BATE_UPDATE_KEY";
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    let (arg, what) = (args.next(), args.next());
-    let result = match (arg.as_deref(), what.as_deref()) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let first = args.first().map(String::as_str);
+    let second = args.get(1).map(String::as_str);
+    let result = match (first, second) {
         (None, _) => serve(),
-        (Some("gate"), Some("chatgpt")) => gate::chatgpt(args.next()),
-        (Some("keychain"), Some("ask")) => match args.next() {
-            Some(account) => keychain::ask(&account).map_err(io::Error::other),
+        (Some("-h" | "--help"), _) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        (Some("status"), _) => return cli::cmd_status(&args[1..]),
+        (Some("run"), _) => return cli::cmd_run(&args[1..]),
+        (Some("browser"), _) => return cli::cmd_browser(&args[1..]),
+        (Some("mcp"), _) => return cli::cmd_mcp(&args[1..]),
+        (Some("gate"), Some("chatgpt")) => gate::chatgpt(args.get(2).cloned()),
+        (Some("keychain"), Some("ask")) => match args.get(2) {
+            Some(account) => keychain::ask(account).map_err(io::Error::other),
             None => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
             }
         },
         (Some("update"), Some("keygen")) => update::keygen(),
-        (Some("update"), Some("sign")) => update::sign(args.next(), args.next(), args.next()),
+        (Some("update"), Some("sign")) => update::sign(
+            args.get(2).cloned(),
+            args.get(3).cloned(),
+            args.get(4).cloned(),
+        ),
         (Some("launch"), _) => launch::start(),
         (Some("unregister"), _) => launch::stop().map(|removed| {
             if !removed {

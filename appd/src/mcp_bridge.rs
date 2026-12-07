@@ -356,7 +356,81 @@ fn write_empty(mut stream: &TcpStream, status: u16) {
     );
 }
 
-fn tool_schemas() -> Value {
+/// Which subset of Bate's local tools an MCP server exposes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpMode {
+    #[default]
+    All,
+    Browser,
+    Memory,
+    Desktop,
+}
+
+impl McpMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => Ok(Self::All),
+            "browser" => Ok(Self::Browser),
+            "memory" => Ok(Self::Memory),
+            "desktop" => Ok(Self::Desktop),
+            other => Err(format!(
+                "unknown mode `{other}` (expected all, browser, memory, or desktop)"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Browser => "browser",
+            Self::Memory => "memory",
+            Self::Desktop => "desktop",
+        }
+    }
+
+    pub fn allows(self, tool: &str) -> bool {
+        match self {
+            Self::All => matches!(
+                tool,
+                "memory_list"
+                    | "memory_read"
+                    | "memory_write"
+                    | "browser"
+                    | "apple"
+                    | "desktop"
+                    | "list_surfaces"
+                    | "read_surface"
+                    | "list_peers"
+                    | "message_bot"
+            ),
+            Self::Browser => tool == "browser",
+            Self::Memory => matches!(tool, "memory_list" | "memory_read" | "memory_write"),
+            Self::Desktop => tool == "desktop",
+        }
+    }
+}
+
+/// JSON Schema list for Bate's local MCP tools, filtered by `mode`.
+pub fn tool_schemas_for(mode: McpMode) -> Value {
+    let all = tool_schemas();
+    if mode == McpMode::All {
+        return all;
+    }
+    let filtered: Vec<Value> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|tool| {
+            tool.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| mode.allows(name))
+        })
+        .cloned()
+        .collect();
+    Value::Array(filtered)
+}
+
+pub fn tool_schemas() -> Value {
     json!([
         {
             "name": "memory_list",
