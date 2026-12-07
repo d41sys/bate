@@ -15,6 +15,7 @@ pub mod connectors;
 #[cfg(target_os = "macos")]
 pub mod desktop;
 pub mod memory;
+pub mod net;
 pub mod paths;
 pub mod permissions;
 pub mod projects;

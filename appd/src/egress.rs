@@ -11,7 +11,7 @@ use crate::core::Msg;
 use crate::hooks::Until;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -292,27 +292,45 @@ impl Drop for Place {
 
 static HELD: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
-fn is_local_ip(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified() || v4.octets()[0] == 0,
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
-    }
+/// Whether `ip` may be dialled under `rule`: wildcard rules refuse any non-public address
+/// (loopback, RFC 1918, link-local / cloud metadata, CGNAT, ULA, IPv4-mapped IPv6, NAT64),
+/// while explicit host or IP rules still allow local targets the person named directly.
+fn addr_allowed(rule: &Rule, ip: IpAddr) -> bool {
+    !(rule.wild && proto::net::is_non_public_ip(ip))
 }
 
-/// Opens the connection. A name that only a wildcard matched is not taken to this Mac's own
-/// ports: the service's other ports are not for a name someone else controls.
-fn connect_to(host: &str, port: u16, rule: &Rule) -> io::Result<TcpStream> {
+/// Opens the connection to the first permitted address in `addrs`.
+fn connect_addrs(
+    addrs: impl IntoIterator<Item = SocketAddr>,
+    rule: &Rule,
+) -> io::Result<TcpStream> {
     let mut last = io::Error::other("the name has no address");
-    for addr in (host, port).to_socket_addrs()? {
-        if rule.wild && is_local_ip(addr.ip()) {
+    let mut tried = false;
+    let mut blocked = false;
+    for addr in addrs {
+        if !addr_allowed(rule, addr.ip()) {
+            blocked = true;
             continue;
         }
+        tried = true;
         match TcpStream::connect_timeout(&addr, CONNECT) {
             Ok(stream) => return Ok(stream),
             Err(e) => last = e,
         }
     }
+    if !tried && blocked {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "wildcard rule refused non-public address",
+        ));
+    }
     Err(last)
+}
+
+/// Opens the connection. A name that only a wildcard matched is not taken to non-public
+/// addresses: local services and internal networks are not for a name someone else controls.
+fn connect_to(host: &str, port: u16, rule: &Rule) -> io::Result<TcpStream> {
+    connect_addrs((host, port).to_socket_addrs()?, rule)
 }
 
 /// Copies both ways until the host is done; a client that is done only ends its own half.
@@ -493,28 +511,6 @@ mod tests {
     }
 
     #[test]
-    fn local_ips_include_loopback_unspecified_and_ipv4_mapped() {
-        for addr in [
-            "127.0.0.1",
-            "127.0.0.2",
-            "0.0.0.0",
-            "0.1.2.3",
-            "::1",
-            "::",
-            "::ffff:127.0.0.1",
-            "::ffff:0.0.0.0",
-            "::ffff:0.1.2.3",
-        ] {
-            let ip: IpAddr = addr.parse().unwrap();
-            assert!(is_local_ip(ip), "{addr} should be local");
-        }
-        for addr in ["8.8.8.8", "1.1.1.1", "2001:db8::1", "::ffff:8.8.8.8"] {
-            let ip: IpAddr = addr.parse().unwrap();
-            assert!(!is_local_ip(ip), "{addr} should not be local");
-        }
-    }
-
-    #[test]
     fn wildcard_rules_reject_empty_labels_and_host_headers_are_canonical() {
         assert!(allowed(&["*.example.com"], "a.example.com", 443));
         for bad in [
@@ -614,5 +610,60 @@ mod tests {
         );
         let bad_resp = send_raw(&bad_req);
         assert!(bad_resp.starts_with("HTTP/1.1 400 "), "{bad_resp}");
+    }
+
+    #[test]
+    fn wildcard_rules_block_non_public_ips_while_explicit_rules_allow_loopback() {
+        use std::net::Ipv4Addr;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || for _stream in listener.incoming().flatten() {});
+
+        let wild = parse(&format!("*.example.com:{port}")).unwrap();
+        for blocked in [
+            "127.0.0.1",
+            "127.0.0.2",
+            "0.0.0.0",
+            "0.1.2.3",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+            "::ffff:0.0.0.0",
+            "::ffff:0.1.2.3",
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "10.0.0.1",
+            "192.168.1.1",
+            "100.64.0.1",
+            "fc00::1",
+            "fe80::1",
+            "64:ff9b::7f00:1",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(!addr_allowed(&wild, ip), "wildcard should block {blocked}");
+            let err = connect_addrs([SocketAddr::new(ip, port)], &wild).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied,
+                "expected PermissionDenied for {blocked}, got {err:?}"
+            );
+        }
+
+        for public in ["1.1.1.1", "8.8.8.8", "::ffff:8.8.8.8", "2606:4700:4700::1111"] {
+            let ip: IpAddr = public.parse().unwrap();
+            assert!(addr_allowed(&wild, ip), "wildcard should allow {public}");
+        }
+
+        for explicit_spec in [format!("127.0.0.1:{port}"), format!("localhost:{port}")] {
+            let explicit = parse(&explicit_spec).unwrap();
+            let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+            assert!(addr_allowed(&explicit, loopback.ip()));
+            let stream = connect_addrs([loopback], &explicit);
+            assert!(
+                stream.is_ok(),
+                "explicit rule `{explicit_spec}` should connect to loopback: {stream:?}"
+            );
+        }
     }
 }
