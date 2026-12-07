@@ -43,6 +43,12 @@ pub fn normalize(schedule: &Schedule) -> Result<Schedule, String> {
     s.timezone = Some(match s.timezone.as_deref().map(str::trim) {
         None | Some("") => system_zone_name()?,
         Some(name) => {
+            if name.len() > proto::routines::MAX_TIMEZONE_LEN {
+                return Err(format!(
+                    "`schedule.timezone` is too long (maximum {} bytes)",
+                    proto::routines::MAX_TIMEZONE_LEN
+                ));
+            }
             let zone = TimeZone::get(name)
                 .map_err(|_| format!("`schedule.timezone` `{name}` is not an IANA time zone"))?;
             zone.iana_name().unwrap_or(name).to_owned()
@@ -380,16 +386,18 @@ pub fn preview(schedule: &Schedule, now_ms: u64) -> Result<SchedulePreview, Stri
         cursor = ms;
     }
 
-    if dst_note.is_none() && offsets.first() != offsets.last() {
-        let first = format_offset(offsets[0]);
-        let last = format_offset(offsets[2]);
+    if dst_note.is_none()
+        && let Some(shift) = offsets.windows(2).find(|w| w[0] != w[1])
+    {
+        let from = format_offset(shift[0]);
+        let to = format_offset(shift[1]);
         dst_note = Some(if slots.step_ms().is_some() {
             format!(
-                "Clock offset changes across these runs in {tz_name} ({first} to {last}); interval schedules count elapsed real time."
+                "Clock offset changes across these runs in {tz_name} ({from} to {to}); interval schedules count elapsed real time."
             )
         } else {
             format!(
-                "Clock offset changes across these runs in {tz_name} ({first} to {last}); wall time stays at {}.",
+                "Clock offset changes across these runs in {tz_name} ({from} to {to}); wall time stays at {}.",
                 normal.time
             )
         });
@@ -811,5 +819,42 @@ mod tests {
                 ms("2026-06-09T09:30:00Z") as i64,
             ]
         );
+    }
+
+    #[test]
+    fn preview_catches_mid_sequence_dst_offset_shift_every_six_months() {
+        // Every 6 months on the 15th at 09:00 in America/New_York:
+        // Run 1: 2026-01-15 (-05:00)
+        // Run 2: 2026-07-15 (-04:00)
+        // Run 3: 2027-01-15 (-05:00)
+        // offsets[0] == offsets[2] == -05:00, while offsets[1] == -04:00.
+        let p = preview_natural(
+            "every 6 months on the 15th at 9am America/New_York",
+            "UTC",
+            ms("2026-01-01T12:00:00Z"),
+        )
+        .unwrap();
+        assert_eq!(
+            p.next_runs_formatted,
+            [
+                "Thu, 2026-01-15 09:00 (-05:00)",
+                "Wed, 2026-07-15 09:00 (-04:00)",
+                "Fri, 2027-01-15 09:00 (-05:00)",
+            ]
+        );
+        let note = p.dst_note.as_deref().expect("mid-sequence DST note");
+        assert!(
+            note.contains("-05:00 to -04:00") && note.contains("America/New_York"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn normalize_rejects_oversized_timezone_without_echoing() {
+        let huge = format!("America/{}", "Z".repeat(proto::routines::MAX_TIMEZONE_LEN));
+        let s = schedule(Frequency::Daily, "09:00", &huge);
+        let err = normalize(&s).unwrap_err();
+        assert!(err.contains("too long"), "{err}");
+        assert!(!err.contains("ZZZZ"), "error must not echo giant tz: {err}");
     }
 }

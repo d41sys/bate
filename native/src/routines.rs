@@ -74,6 +74,9 @@ pub struct Dialog {
     described: bool,
     /// Last non-empty plain-English schedule text being previewed.
     preview_input: String,
+    /// Last `(preview_input, SchedulePreview)` already applied to the dialog's schedule fields,
+    /// so subsequent `sync()` ticks do not clobber manual edits to the form controls.
+    applied_preview: Option<(String, SchedulePreview)>,
     /// Immediate local parse error for "Describe schedule".
     preview_error: Option<String>,
     after_bot: String,
@@ -179,12 +182,16 @@ pub fn sync(app: &mut App) {
         && let Some(d) = &mut app.routines.ask
         && d.scheduled
         && !d.preview_input.is_empty()
+        && d.applied_preview
+            .as_ref()
+            .is_none_or(|(input, prev)| input != &d.preview_input || prev != &preview)
     {
         d.frequency = proto_frequency_str(preview.schedule.frequency).to_owned();
         d.days_of_week = preview.schedule.days_of_week.clone();
         d.month_day = preview.schedule.month_day;
         d.month = preview.schedule.month;
         d.timezone = Some(preview.timezone.clone());
+        d.applied_preview = Some((d.preview_input.clone(), preview));
     }
     let Some(d) = &mut app.routines.ask else {
         return;
@@ -547,6 +554,7 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
             .and_then(|s| s.timezone.clone()),
         described: false,
         preview_input: String::new(),
+        applied_preview: None,
         preview_error: None,
         after_bot: r.after.as_ref().map_or(String::new(), |a| a.bot.clone()),
         after_outcome: r
@@ -606,11 +614,21 @@ fn on_describe_change(app: &mut App, text: &str) {
         edit(app, |d| {
             d.described = false;
             d.preview_input.clear();
+            d.applied_preview = None;
             d.preview_error = None;
         });
         app.state.unwatch(&preview_key(&bot));
         return;
     }
+    if app
+        .routines
+        .ask
+        .as_ref()
+        .is_some_and(|d| d.preview_input == trimmed)
+    {
+        return;
+    }
+    app.state.unwatch(&preview_key(&bot));
     match parse_natural_schedule(trimmed, "") {
         Ok(parsed) => {
             app.forms.set(
@@ -631,6 +649,7 @@ fn on_describe_change(app: &mut App, text: &str) {
                 d.timezone = timezone;
                 d.described = true;
                 d.preview_input = trimmed.to_owned();
+                d.applied_preview = None;
                 d.preview_error = None;
             });
             app.watch(Resource::new(
@@ -643,9 +662,9 @@ fn on_describe_change(app: &mut App, text: &str) {
         Err(why) => {
             edit(app, |d| {
                 d.preview_input = trimmed.to_owned();
+                d.applied_preview = None;
                 d.preview_error = Some(why);
             });
-            app.state.unwatch(&preview_key(&bot));
         }
     }
 }

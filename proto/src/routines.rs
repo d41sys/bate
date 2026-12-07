@@ -226,6 +226,11 @@ pub struct Routine {
     pub last_check: Option<Check>,
 }
 
+/// Maximum allowed byte length for a plain-English schedule description.
+pub const MAX_NATURAL_SCHEDULE_LEN: usize = 512;
+/// Maximum allowed byte length for an IANA time zone name.
+pub const MAX_TIMEZONE_LEN: usize = 64;
+
 /// Output of parsing a plain-English schedule description.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -358,6 +363,16 @@ pub fn canonical_schedule(s: &Schedule) -> String {
 /// monthly schedules (`"1st of every month at 08:00"`, `"monthly on the 15th at 9am"`), and an
 /// optional trailing IANA time zone or common abbreviation (`"America/New_York"`, `"UTC"`, `"Europe/Berlin"`).
 pub fn parse_natural_schedule(input: &str, default_tz: &str) -> Result<ParsedSchedule, String> {
+    if input.len() > MAX_NATURAL_SCHEDULE_LEN {
+        return Err(format!(
+            "Schedule description is too long (maximum {MAX_NATURAL_SCHEDULE_LEN} bytes)."
+        ));
+    }
+    if default_tz.len() > MAX_TIMEZONE_LEN {
+        return Err(format!(
+            "Time zone name is too long (maximum {MAX_TIMEZONE_LEN} bytes)."
+        ));
+    }
     let normalized: String = input.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() {
         return Err(
@@ -437,6 +452,11 @@ fn extract_trailing_timezone(text: &str) -> Result<(String, Option<String>), Str
         return Ok((String::new(), None));
     };
     let tz = if last.contains('/') {
+        if last.len() > MAX_TIMEZONE_LEN {
+            return Err(format!(
+                "Time zone name is too long (maximum {MAX_TIMEZONE_LEN} bytes)."
+            ));
+        }
         if !valid_iana_shape(last) {
             return Err(format!("`{last}` is not a valid IANA time zone name."));
         }
@@ -1324,5 +1344,32 @@ mod tests {
                 "expected `{bad}` to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn rejects_oversized_inputs_with_bounded_errors() {
+        let huge_text = format!("every day at 9am {}", "x".repeat(MAX_NATURAL_SCHEDULE_LEN));
+        let err = parse_natural_schedule(&huge_text, "UTC").unwrap_err();
+        assert!(err.contains("too long"), "{err}");
+        assert!(err.len() < 128, "error must be bounded: {err}");
+        assert!(
+            !err.contains("xxxx"),
+            "error must not echo giant input: {err}"
+        );
+
+        let huge_tz = format!("America/{}", "Z".repeat(MAX_TIMEZONE_LEN));
+        let err = parse_natural_schedule("every day at 9am", &huge_tz).unwrap_err();
+        assert!(err.contains("too long"), "{err}");
+        assert!(err.len() < 128, "error must be bounded: {err}");
+        assert!(!err.contains("ZZZZ"), "error must not echo giant tz: {err}");
+
+        let embedded_huge_tz = format!("every day at 9am America/{}", "Z".repeat(MAX_TIMEZONE_LEN));
+        let err = parse_natural_schedule(&embedded_huge_tz, "UTC").unwrap_err();
+        assert!(err.contains("too long"), "{err}");
+        assert!(err.len() < 128, "error must be bounded: {err}");
+        assert!(
+            !err.contains("ZZZZ"),
+            "error must not echo giant embedded tz: {err}"
+        );
     }
 }

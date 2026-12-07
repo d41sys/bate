@@ -666,6 +666,25 @@ pub fn format_run_finished(
     }
 }
 
+fn valid_slack_thread_ts(ts: &str) -> bool {
+    if ts.is_empty() || ts.len() > 64 {
+        return false;
+    }
+    let Some((secs, frac)) = ts.split_once('.') else {
+        return false;
+    };
+    !secs.is_empty()
+        && !frac.is_empty()
+        && secs.bytes().all(|b| b.is_ascii_digit())
+        && frac.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn valid_discord_message_id(id: &str) -> bool {
+    (1..=20).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && id.parse::<u64>().is_ok_and(|n| n > 0)
+}
+
 /// Builds a channel-specific outbound text message JSON payload with optional thread/reply
 /// correlation ID (`thread_ts` for Slack, `reply_to_message_id` for Telegram,
 /// `message_reference` for Discord).
@@ -679,7 +698,7 @@ pub fn thread_message_payload(
     match kind {
         "slack" => {
             let mut body = json!({"channel": chat, "text": text});
-            if let Some(ts) = thread {
+            if let Some(ts) = thread.filter(|t| valid_slack_thread_ts(t)) {
                 body["thread_ts"] = json!(ts);
             }
             body
@@ -687,7 +706,10 @@ pub fn thread_message_payload(
         "telegram" => {
             let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
             let mut body = json!({"chat_id": chat_id, "text": text});
-            if let Some(msg_id) = thread.and_then(|t| t.parse::<i64>().ok()) {
+            if let Some(msg_id) = thread
+                .and_then(|t| t.parse::<i64>().ok())
+                .filter(|&id| id > 0)
+            {
                 body["reply_to_message_id"] = json!(msg_id);
                 body["allow_sending_without_reply"] = json!(true);
             }
@@ -695,7 +717,7 @@ pub fn thread_message_payload(
         }
         _ => {
             let mut body = json!({"content": text});
-            if let Some(msg_id) = thread.filter(|t| t.bytes().all(|b| b.is_ascii_digit())) {
+            if let Some(msg_id) = thread.filter(|t| valid_discord_message_id(t)) {
                 body["message_reference"] =
                     json!({"message_id": msg_id, "fail_if_not_exists": false});
             }
@@ -917,18 +939,30 @@ pub fn start_typing(kind: &'static str, token: &str, chat: &str) -> Arc<AtomicBo
     stop
 }
 
+/// Inbound paired chat message whose attachments are downloaded off `Core::run`.
+pub struct AttachmentJob {
+    pub bot: String,
+    pub kind: &'static str,
+    pub token: String,
+    pub chat: String,
+    pub text: String,
+    pub reply_to: Option<String>,
+    pub attachments: Vec<Attachment>,
+}
+
 /// Downloads bounded inbound attachments for a paired chat on a background thread, runs local-only
 /// on-device transcription on voice notes, and delivers the result back to `Core` via
 /// `Msg::ChannelAttachments`.
-pub fn fetch_attachments(
-    bot: String,
-    kind: &'static str,
-    token: String,
-    chat: String,
-    text: String,
-    attachments: Vec<Attachment>,
-    tx: Sender<Msg>,
-) {
+pub fn fetch_attachments(job: AttachmentJob, tx: Sender<Msg>) {
+    let AttachmentJob {
+        bot,
+        kind,
+        token,
+        chat,
+        text,
+        reply_to,
+        attachments,
+    } = job;
     thread::spawn(move || {
         let agent = agent(Duration::from_secs(30));
         let inbox = paths::bot_dir(&bot).join("inbox");
@@ -974,6 +1008,7 @@ pub fn fetch_attachments(
             kind,
             chat,
             text,
+            reply_to,
             saved,
             skipped,
         });
@@ -1246,6 +1281,85 @@ mod tests {
         assert!(bad_tg.get("reply_to_message_id").is_none());
         let bad_dc = thread_message_payload("discord", "123456", "hello", Some("abc"));
         assert!(bad_dc.get("message_reference").is_none());
+    }
+
+    #[test]
+    fn thread_payloads_enforce_strict_thread_id_bounds() {
+        // Discord: 1..=20 ASCII digits parseable as u64 (> 0).
+        let max_u64 = u64::MAX.to_string();
+        assert_eq!(
+            thread_message_payload("discord", "123", "hi", Some(&max_u64))["message_reference"]["message_id"],
+            max_u64
+        );
+        for bad in [
+            "",
+            "0",
+            "-1",
+            "+123",
+            "18446744073709551616",  // u64::MAX + 1 (20 digits)
+            "123456789012345678901", // 21 digits
+            "123abc",
+        ] {
+            let msg = thread_message_payload("discord", "123", "hi", Some(bad));
+            assert!(
+                msg.get("message_reference").is_none(),
+                "discord message should reject `{bad}`: {msg}"
+            );
+            let q = thread_question_payload("discord", "123", "q-1", "Approve?", Some(bad));
+            assert!(
+                q.get("message_reference").is_none(),
+                "discord question should reject `{bad}`: {q}"
+            );
+        }
+
+        // Telegram: i64 > 0 only.
+        assert_eq!(
+            thread_message_payload("telegram", "42", "hi", Some("1"))["reply_to_message_id"],
+            1
+        );
+        for bad in ["", "0", "-1", "-99999", "99999999999999999999999", "abc"] {
+            let msg = thread_message_payload("telegram", "42", "hi", Some(bad));
+            assert!(
+                msg.get("reply_to_message_id").is_none(),
+                "telegram message should reject `{bad}`: {msg}"
+            );
+            let q = thread_question_payload("telegram", "42", "q-1", "Approve?", Some(bad));
+            assert!(
+                q.get("reply_to_message_id").is_none(),
+                "telegram question should reject `{bad}`: {q}"
+            );
+        }
+
+        // Slack: non-empty <= 64 bytes matching `<digits>.<digits>`.
+        let exact_64 = format!("{}.{}", "1".repeat(57), "0".repeat(6));
+        assert_eq!(exact_64.len(), 64);
+        assert_eq!(
+            thread_message_payload("slack", "C123", "hi", Some(&exact_64))["thread_ts"],
+            exact_64
+        );
+        let too_long = format!("{}.{}", "1".repeat(58), "0".repeat(6));
+        assert_eq!(too_long.len(), 65);
+        for bad in [
+            "",
+            "1700000000",
+            ".000100",
+            "1700000000.",
+            "1700000000.000100.1",
+            "1700000000.000100x",
+            "abc.def",
+            too_long.as_str(),
+        ] {
+            let msg = thread_message_payload("slack", "C123", "hi", Some(bad));
+            assert!(
+                msg.get("thread_ts").is_none(),
+                "slack message should reject `{bad}`: {msg}"
+            );
+            let q = thread_question_payload("slack", "C123", "q-1", "Approve?", Some(bad));
+            assert!(
+                q.get("thread_ts").is_none(),
+                "slack question should reject `{bad}`: {q}"
+            );
+        }
     }
 
     #[test]

@@ -20776,6 +20776,78 @@ done
     assert_eq!(bad_resp["success"], false, "{bad_resp}");
     assert_eq!(bad_resp["code"], "invalid_schedule", "{bad_resp}");
 
+    // Oversized `preview_schedule` text (> 512 bytes) and timezone (> 64 bytes) are rejected
+    // with bounded error messages without echoing the giant inputs.
+    let huge_text = format!(
+        "every day at 9am {}",
+        "x".repeat(proto::routines::MAX_NATURAL_SCHEDULE_LEN)
+    );
+    let over_text_id = w.send("preview_schedule", json!({"text": huge_text}));
+    let over_text = w.wait_for(|f| f["type"] == "response" && f["id"] == over_text_id);
+    assert_eq!(over_text["success"], false, "{over_text}");
+    assert_eq!(over_text["code"], "invalid_schedule", "{over_text}");
+    let over_text_msg = over_text["error"].as_str().unwrap_or("");
+    assert!(
+        over_text_msg.contains("too long") && !over_text_msg.contains("xxxx"),
+        "{over_text}"
+    );
+
+    let huge_tz = format!("America/{}", "Z".repeat(proto::routines::MAX_TIMEZONE_LEN));
+    let over_tz_id = w.send(
+        "preview_schedule",
+        json!({"text": "every day at 9am", "timezone": huge_tz}),
+    );
+    let over_tz = w.wait_for(|f| f["type"] == "response" && f["id"] == over_tz_id);
+    assert_eq!(over_tz["success"], false, "{over_tz}");
+    assert_eq!(over_tz["code"], "invalid_schedule", "{over_tz}");
+    let over_tz_msg = over_tz["error"].as_str().unwrap_or("");
+    assert!(
+        over_tz_msg.contains("too long") && !over_tz_msg.contains("ZZZZ"),
+        "{over_tz}"
+    );
+
+    // 5b. Attachment messages and `Notify::Chat` routine notifications preserve `reply_to`.
+    telegram.add_file("att-thread-1", "docs/note.txt", b"hello".to_vec());
+    telegram.message(
+        7,
+        json!({
+            "message_id": 777,
+            "caption": "read this",
+            "document": {"file_id": "att-thread-1", "file_name": "note.txt", "file_size": 5},
+        }),
+        0,
+    );
+    let att_reply = telegram.heard(7, 6);
+    assert!(att_reply.contains("[secret deploy-key]"), "{att_reply}");
+    let att_raw = telegram.sent_raw.lock().unwrap().last().unwrap().clone();
+    assert_eq!(att_raw["reply_to_message_id"], 777, "{att_raw}");
+
+    w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Precheck Skip",
+                "prompt": "Should not run.",
+                "enabled": true,
+                "chat": true,
+                "precheck": "echo nothing-new && exit 1",
+            }
+        }),
+    );
+    telegram.message(
+        7,
+        json!({"message_id": 888, "text": "/run Precheck Skip"}),
+        0,
+    );
+    let skip_reply = telegram.heard(7, 7);
+    assert!(
+        skip_reply.contains("skipped") && skip_reply.contains("precheck"),
+        "{skip_reply}"
+    );
+    let skip_raw = telegram.sent_raw.lock().unwrap().last().unwrap().clone();
+    assert_eq!(skip_raw["reply_to_message_id"], 888, "{skip_raw}");
+
     // 6. `preview_schedule` is allowed over LAN for paired devices (read-only pure computation).
     let lan = w.ok("set_lan", json!({"on": true}));
     let port = lan["port"].as_u64().unwrap();

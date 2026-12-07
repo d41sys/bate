@@ -565,6 +565,49 @@ fn describe_schedule_previews_and_applies_parsed_fields_before_saving() {
 }
 
 #[test]
+fn describe_schedule_does_not_clobber_manual_unit_change_on_subsequent_sync() {
+    let mut w = routines();
+    press(&mut w, "routines-new");
+    quiet(&mut w);
+    type_into(&mut w, "routines:dialog:name", "Adjusted standup");
+    type_into(&mut w, "routines:dialog:prompt", "Summarize open tasks.");
+    type_into(
+        &mut w,
+        "routines:dialog:describe",
+        "every weekday at 9:30 AM America/New_York",
+    );
+    quiet(&mut w);
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "weeks");
+
+    // Manually override the Unit dropdown after the preview has arrived.
+    choose(&mut w, "routines:dialog:unit", "days");
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "days");
+
+    // Trigger subsequent sync() ticks from service frames; manual edit must NOT be reverted.
+    w.service
+        .send(json!({"type": "channels_changed", "bot": "b1"}));
+    quiet(&mut w);
+    assert_eq!(
+        chosen(&mut w.rt, "routines:dialog:unit"),
+        "days",
+        "subsequent sync() must not revert manual dropdown edits"
+    );
+
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+    let sent = last(&w, "set_routine");
+    assert_eq!(
+        sent["routine"]["schedule"],
+        json!({
+            "frequency": "daily",
+            "interval": 1,
+            "time": "09:30",
+            "timezone": "America/New_York",
+        })
+    );
+}
+
+#[test]
 fn cancel_and_escape_close_the_dialog_and_send_nothing() {
     let mut w = routines();
     press(&mut w, "routines-new");
