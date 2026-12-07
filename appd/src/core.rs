@@ -678,20 +678,17 @@ fn browser_risk_binding(action: &browser::Action) -> Option<String> {
 
 /// Derives the canonical user-visible `(title, target)` pair for a parsed high-risk desktop call.
 fn desktop_risk_binding(call: &proto::desktop::Call) -> Option<(String, String)> {
-    let what = match call {
-        proto::desktop::Call::Press { app, element, .. } => {
-            format!("press element {element} in {app}")
-        }
-        proto::desktop::Call::SetValue {
-            app,
-            element,
-            value,
-            ..
-        } => format!("set element {element} in {app} to: {value}"),
-        proto::desktop::Call::Type { app, text, .. } => format!("type into {app}: {text}"),
-        _ => return None,
-    };
-    Some((format!("Desktop: {what}"), what))
+    call.risk_binding()
+}
+
+/// Formats the fail-closed refusal message for a high-risk action lacking one-shot approval.
+fn risk_blocked_error(summary: &RiskSummary) -> String {
+    format!(
+        "High-risk {} blocked ({} on {}): explicit one-shot approval is required before execution.",
+        summary.category.action_phrase(),
+        summary.action,
+        summary.target,
+    )
 }
 
 /// What a window's request changes in the store once the engine has accepted it.
@@ -7615,12 +7612,7 @@ impl Core {
                     self.consume_risk_approval(bot, Kind::Connector, &summary, &title, "browser")
                 });
                 if !approved {
-                    return Err(format!(
-                        "High-risk {} action blocked ({} on {}): explicit one-shot approval is required before execution.",
-                        summary.category.label(),
-                        summary.action,
-                        summary.target,
-                    ));
+                    return Err(risk_blocked_error(&summary));
                 }
             }
             let secrets = self.secrets_of(bot)?;
@@ -7688,12 +7680,7 @@ impl Core {
                     self.consume_risk_approval(bot, Kind::Desktop, &summary, &title, &target)
                 });
                 if !approved {
-                    return Err(format!(
-                        "High-risk {} action blocked ({} on {}): explicit one-shot approval is required before execution.",
-                        summary.category.label(),
-                        summary.action,
-                        summary.target,
-                    ));
+                    return Err(risk_blocked_error(&summary));
                 }
             }
             Ok((call, self.secrets_of(bot)?))

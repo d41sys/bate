@@ -181,6 +181,77 @@ impl Call {
             | Call::Type { app, .. } => app,
         }
     }
+
+    /// Canonical user-visible `(title, target)` pair for a parsed high-risk desktop call,
+    /// including optional `window` and `element` targeting.
+    pub fn risk_binding(&self) -> Option<(String, String)> {
+        let what = match self {
+            Call::Press {
+                app,
+                window,
+                element,
+            } => {
+                let w = window.map(|n| n.to_string());
+                let e = element.to_string();
+                describe_action("press", app, w.as_deref(), Some(&e), "", "")?
+            }
+            Call::SetValue {
+                app,
+                window,
+                element,
+                value,
+            } => {
+                let w = window.map(|n| n.to_string());
+                let e = element.to_string();
+                describe_action("set_value", app, w.as_deref(), Some(&e), value, "")?
+            }
+            Call::Type {
+                app,
+                window,
+                text,
+                element,
+            } => {
+                let w = window.map(|n| n.to_string());
+                let e = element.map(|n| n.to_string());
+                describe_action("type", app, w.as_deref(), e.as_deref(), "", text)?
+            }
+            _ => return None,
+        };
+        Some((format!("Desktop: {what}"), what))
+    }
+}
+
+/// Canonical user-visible desktop action phrase shared by `agentcore` (approval card title and
+/// target) and `appd` (high-risk approval binding) so both sides always match, including optional
+/// `window` and `element` targeting.
+pub fn describe_action(
+    action: &str,
+    app: &str,
+    window: Option<&str>,
+    element: Option<&str>,
+    value: &str,
+    text: &str,
+) -> Option<String> {
+    let app_scope = match window {
+        Some(w) => format!("{app} (window {w})"),
+        None => app.to_owned(),
+    };
+    let what = match action {
+        "apps" => "list the apps and windows".to_owned(),
+        "look" => format!("look at {app_scope}"),
+        "screenshot" => format!("take a picture of {app_scope}"),
+        "press" => format!("press element {} in {app_scope}", element.unwrap_or("")),
+        "set_value" => format!(
+            "set element {} in {app_scope} to: {value}",
+            element.unwrap_or("")
+        ),
+        "type" => match element {
+            Some(e) => format!("type into element {e} in {app_scope}: {text}"),
+            None => format!("type into {app_scope}: {text}"),
+        },
+        _ => return None,
+    };
+    Some(what)
 }
 
 fn name(app: &str) -> Result<(), String> {
@@ -367,5 +438,89 @@ mod tests {
             r#"{"id":7,"action":"set_value","app":"A","window":4,"element":2,"value":"v"}"#
         );
         assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), request);
+    }
+
+    #[test]
+    fn risk_binding_includes_optional_window_and_element() {
+        let bare = Call::Type {
+            app: "Slack".into(),
+            window: None,
+            text: "hi\n".into(),
+            element: None,
+        };
+        assert_eq!(
+            bare.risk_binding(),
+            Some((
+                "Desktop: type into Slack: hi\n".into(),
+                "type into Slack: hi\n".into(),
+            ))
+        );
+
+        let with_window = Call::Type {
+            app: "Slack".into(),
+            window: Some(12),
+            text: "hi\n".into(),
+            element: None,
+        };
+        assert_eq!(
+            with_window.risk_binding(),
+            Some((
+                "Desktop: type into Slack (window 12): hi\n".into(),
+                "type into Slack (window 12): hi\n".into(),
+            ))
+        );
+
+        let with_both = Call::Type {
+            app: "Slack".into(),
+            window: Some(12),
+            text: "hi\n".into(),
+            element: Some(5),
+        };
+        assert_eq!(
+            with_both.risk_binding(),
+            Some((
+                "Desktop: type into element 5 in Slack (window 12): hi\n".into(),
+                "type into element 5 in Slack (window 12): hi\n".into(),
+            ))
+        );
+        assert_ne!(bare.risk_binding(), with_window.risk_binding());
+        assert_ne!(with_window.risk_binding(), with_both.risk_binding());
+
+        let press_win = Call::Press {
+            app: "Mail".into(),
+            window: Some(3),
+            element: 7,
+        };
+        assert_eq!(
+            press_win.risk_binding(),
+            Some((
+                "Desktop: press element 7 in Mail (window 3)".into(),
+                "press element 7 in Mail (window 3)".into(),
+            ))
+        );
+
+        let set_win = Call::SetValue {
+            app: "Mail".into(),
+            window: Some(3),
+            element: 7,
+            value: "secret".into(),
+        };
+        assert_eq!(
+            set_win.risk_binding(),
+            Some((
+                "Desktop: set element 7 in Mail (window 3) to: secret".into(),
+                "set element 7 in Mail (window 3) to: secret".into(),
+            ))
+        );
+
+        assert_eq!(Call::Apps.risk_binding(), None);
+        assert_eq!(
+            Call::Look {
+                app: "Mail".into(),
+                window: Some(3),
+            }
+            .risk_binding(),
+            None
+        );
     }
 }

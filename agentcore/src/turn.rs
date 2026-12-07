@@ -1539,23 +1539,27 @@ impl Turn {
                 other => other.to_string(),
             })
         };
+        let opt_arg = |key: &str| match args.get(key) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => (!text.is_empty()).then(|| text.clone()),
+            Some(other) => Some(other.to_string()),
+        };
         let (action, app) = (arg("action"), arg("app"));
-        let what = match action.as_str() {
-            "apps" => "list the apps and windows".to_owned(),
-            "look" => format!("look at {app}"),
-            "screenshot" => format!("take a picture of {app}"),
-            "press" => format!("press element {} in {app}", arg("element")),
-            "set_value" => format!(
-                "set element {} in {app} to: {}",
-                arg("element"),
-                arg("value")
-            ),
-            "type" => format!("type into {app}: {}", arg("text")),
-            other => {
-                return Err(format!(
-                    "`{other}` is not an action: apps, look, screenshot, press, set_value or type."
-                ));
-            }
+        let window = opt_arg("window");
+        let element = opt_arg("element");
+        let value = arg("value");
+        let text = arg("text");
+        let Some(what) = proto::desktop::describe_action(
+            action.as_str(),
+            &app,
+            window.as_deref(),
+            element.as_deref(),
+            &value,
+            &text,
+        ) else {
+            return Err(format!(
+                "`{action}` is not an action: apps, look, screenshot, press, set_value or type."
+            ));
         };
         if action != "apps" && app.trim().is_empty() {
             return Err("`app` must be the name of an app, as `apps` lists it.".into());

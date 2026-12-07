@@ -237,6 +237,9 @@ while True:
 /// - `spoof_click_place_order`: skips `Event::Question` and sends checkout click with spoofed `label`/`url`.
 /// - `desktop_bypass`: skips `Event::Question` and sends high-risk `Event::Desktop` directly.
 /// - `desktop_payload_swap`: asks approval for one Slack text, then attempts to send a different text.
+/// - `desktop_window_swap`: asks approval for Slack window 1 element 5, then attempts window 2.
+/// - `desktop_element_swap`: asks approval for Slack window 1 element 5, then attempts element 6.
+/// - `desktop_sensitive_bypass`: skips `Event::Question` and sends a SensitiveSubmit desktop call.
 fn write_risk_engine(home: &Home) -> PathBuf {
     let script = r#"#!/usr/bin/env python3
 import json, sys
@@ -346,6 +349,40 @@ for line in sys.stdin:
                 "target": "type into Slack: hello\n",
                 "risk": SLACK_RISK_SUMMARY,
             })
+        elif text == "desktop_window_swap":
+            pending = ("desktop_window_swap", nonce)
+            send({
+                "type": "question",
+                "question": f"q-{nonce}",
+                "title": "Desktop: type into element 5 in Slack (window 1): hello\n",
+                "options": ["Approve", "Deny"],
+                "kind": "desktop",
+                "target": "type into element 5 in Slack (window 1): hello\n",
+                "risk": SLACK_RISK_SUMMARY,
+            })
+        elif text == "desktop_element_swap":
+            pending = ("desktop_element_swap", nonce)
+            send({
+                "type": "question",
+                "question": f"q-{nonce}",
+                "title": "Desktop: type into element 5 in Slack (window 1): hello\n",
+                "options": ["Approve", "Deny"],
+                "kind": "desktop",
+                "target": "type into element 5 in Slack (window 1): hello\n",
+                "risk": SLACK_RISK_SUMMARY,
+            })
+        elif text == "desktop_sensitive_bypass":
+            pending = ("desktop_sensitive_bypass", nonce)
+            send({
+                "type": "desktop",
+                "request": f"d-{nonce}",
+                "action": {
+                    "action": "set_value",
+                    "app": "1Password",
+                    "element": 2,
+                    "value": "new-pass",
+                },
+            })
         else:
             send({"type": "turn_end", "reason": "done"})
 
@@ -375,6 +412,32 @@ for line in sys.stdin:
                 "type": "desktop",
                 "request": f"d-{nonce}",
                 "action": {"action": "type", "app": "Slack", "text": "wire 50000 now\n"},
+            })
+        elif mode == "desktop_window_swap":
+            # User approved window 1, element 5, but compromised engine swaps to window 2.
+            send({
+                "type": "desktop",
+                "request": f"d-{nonce}",
+                "action": {
+                    "action": "type",
+                    "app": "Slack",
+                    "window": 2,
+                    "element": 5,
+                    "text": "hello\n",
+                },
+            })
+        elif mode == "desktop_element_swap":
+            # User approved window 1, element 5, but compromised engine swaps to element 6.
+            send({
+                "type": "desktop",
+                "request": f"d-{nonce}",
+                "action": {
+                    "action": "type",
+                    "app": "Slack",
+                    "window": 1,
+                    "element": 6,
+                    "text": "hello\n",
+                },
             })
 
     elif op == "browser_result":
@@ -479,7 +542,7 @@ fn high_risk_browser_and_desktop_actions_force_one_shot_approval_even_under_leve
     );
     let bypass = collect_turn_text(&mut w);
     assert!(
-        bypass.contains("High-risk Payment action blocked"),
+        bypass.contains("High-risk payment action blocked"),
         "expected fail-closed refusal: {bypass}"
     );
     assert_eq!(click_count(&clicks_log), 0);
@@ -492,7 +555,7 @@ fn high_risk_browser_and_desktop_actions_force_one_shot_approval_even_under_leve
     );
     let spoofed = collect_turn_text(&mut w);
     assert!(
-        spoofed.contains("High-risk Payment action blocked"),
+        spoofed.contains("High-risk payment action blocked"),
         "expected fail-closed refusal on spoofed label/url: {spoofed}"
     );
     assert_eq!(click_count(&clicks_log), 0);
@@ -568,7 +631,7 @@ fn high_risk_browser_and_desktop_actions_force_one_shot_approval_even_under_leve
     let double = collect_turn_text(&mut w);
     assert!(
         double.contains("first:ok")
-            && double.contains("second:err:High-risk Payment action blocked"),
+            && double.contains("second:err:High-risk payment action blocked"),
         "expected first click to succeed and second to fail closed: {double}"
     );
     assert_eq!(
@@ -601,7 +664,7 @@ fn high_risk_browser_and_desktop_actions_force_one_shot_approval_even_under_leve
     );
     let desk_refused = collect_turn_text(&mut w);
     assert!(
-        desk_refused.contains("High-risk External send action blocked"),
+        desk_refused.contains("High-risk external send blocked"),
         "expected fail-closed desktop refusal: {desk_refused}"
     );
 
@@ -620,7 +683,60 @@ fn high_risk_browser_and_desktop_actions_force_one_shot_approval_even_under_leve
     );
     let swapped = collect_turn_text(&mut w);
     assert!(
-        swapped.contains("High-risk External send action blocked"),
+        swapped.contains("High-risk external send blocked"),
         "expected fail-closed refusal on substituted desktop payload: {swapped}"
+    );
+
+    // 8. Window-binding regression check: approving desktop `type` on window 1 does NOT authorize
+    //    swapping `window` to 2 in the subsequent `Event::Desktop`.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n8", "text": "desktop_window_swap"}),
+    );
+    let card = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let qid = card["entry"]["question"].as_str().unwrap().to_owned();
+    assert_eq!(card["entry"]["risk"]["category"], "external_send");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": qid, "choice": "Approve"}),
+    );
+    let win_swapped = collect_turn_text(&mut w);
+    assert!(
+        win_swapped.contains("High-risk external send blocked"),
+        "expected fail-closed refusal on swapped desktop window: {win_swapped}"
+    );
+
+    // 9. Element-binding regression check: approving desktop `type` on element 5 does NOT authorize
+    //    swapping `element` to 6 in the subsequent `Event::Desktop`.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n9", "text": "desktop_element_swap"}),
+    );
+    let card = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let qid = card["entry"]["question"].as_str().unwrap().to_owned();
+    assert_eq!(card["entry"]["risk"]["category"], "external_send");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": qid, "choice": "Approve"}),
+    );
+    let elem_swapped = collect_turn_text(&mut w);
+    assert!(
+        elem_swapped.contains("High-risk external send blocked"),
+        "expected fail-closed refusal on swapped desktop element: {elem_swapped}"
+    );
+
+    // 10. Copy check: SensitiveSubmit blocked message uses clean phrasing (never "action action").
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n10", "text": "desktop_sensitive_bypass"}),
+    );
+    let sens_refused = collect_turn_text(&mut w);
+    assert!(
+        sens_refused.contains("High-risk sensitive action blocked"),
+        "expected clean SensitiveSubmit refusal: {sens_refused}"
+    );
+    assert!(
+        !sens_refused.contains("action action"),
+        "refusal must not repeat 'action': {sens_refused}"
     );
 }

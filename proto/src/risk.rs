@@ -27,6 +27,16 @@ impl RiskCategory {
         }
     }
 
+    /// Lowercase noun phrase for blocked-action messages, avoiding redundant "action action".
+    pub const fn action_phrase(self) -> &'static str {
+        match self {
+            RiskCategory::Payment => "payment action",
+            RiskCategory::Delete => "delete action",
+            RiskCategory::ExternalSend => "external send",
+            RiskCategory::SensitiveSubmit => "sensitive action",
+        }
+    }
+
     /// Plain-language explanation of the irreversible impact shown on approval cards.
     pub const fn default_impact(self) -> &'static str {
         match self {
@@ -1815,6 +1825,23 @@ mod tests {
                 ),
                 None,
                 "searching public docs URL {docs_url} must not trigger SensitiveSubmit or Payment"
+            );
+        }
+    }
+
+    #[test]
+    fn action_phrases_never_duplicate_action_word() {
+        for (cat, expected) in [
+            (RiskCategory::Payment, "payment action"),
+            (RiskCategory::Delete, "delete action"),
+            (RiskCategory::ExternalSend, "external send"),
+            (RiskCategory::SensitiveSubmit, "sensitive action"),
+        ] {
+            assert_eq!(cat.action_phrase(), expected);
+            let msg = format!("High-risk {} blocked", cat.action_phrase());
+            assert!(
+                !msg.to_ascii_lowercase().contains("action action"),
+                "duplicate word in message: {msg}"
             );
         }
     }

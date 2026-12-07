@@ -3396,13 +3396,18 @@ fn a_desktop_question_names_the_whole_action_so_a_grant_covers_only_that() {
             "desktop",
             json!({"action": "set_value", "app": "Terminal", "element": 2, "value": long}),
         )],
+        vec![call(
+            "c4",
+            "desktop",
+            json!({"action": "type", "app": "Slack", "window": 9, "element": 4, "text": "hi"}),
+        )],
         vec![text("Done.")],
     ]);
     let mut engine = Engine::start(&dir, &model);
     engine.open_new();
     engine.prompt("go");
     let mut asked = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         let events = answer(&mut engine, "Deny");
         let Some(Event::Question { title, target, .. }) = events.last() else {
             unreachable!()
@@ -3414,9 +3419,17 @@ fn a_desktop_question_names_the_whole_action_so_a_grant_covers_only_that() {
     assert_eq!(asked[0].1, "look at Terminal");
     assert_eq!(asked[1].1, format!("type into Terminal: {long}"));
     assert_eq!(asked[2].1, format!("set element 2 in Terminal to: {long}"));
+    assert_eq!(asked[3].1, "type into element 4 in Slack (window 9): hi");
     for (title, target) in &asked {
         assert_eq!(title, &format!("Desktop: {target}"));
     }
+    let parsed = proto::desktop::Call::parse(
+        json!({"action": "type", "app": "Slack", "window": 9, "element": 4, "text": "hi"})
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(parsed.risk_binding(), Some(asked[3].clone()));
 }
 
 #[test]
