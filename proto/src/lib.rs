@@ -20,6 +20,7 @@ pub mod projects;
 pub mod qr;
 pub mod quick;
 pub mod reveal;
+pub mod risk;
 pub mod routines;
 pub mod secrets;
 #[cfg(target_os = "macos")]
@@ -270,6 +271,10 @@ pub enum Event {
         /// and the service answers `Approve` once the person has typed it and it is in the Keychain (see `secrets`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         secret: Option<secrets::Wanted>,
+        /// Set when the action is classified as high-risk (irreversible): forces one-shot human
+        /// approval regardless of permission level or grants.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        risk: Option<risk::RiskSummary>,
     },
     /// A message for the bot `to`. The engine waits until the service sends `reply` for
     /// `message`. `check`: the acceptance command the service runs when `to` has done the work.

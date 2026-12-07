@@ -1,0 +1,1610 @@
+//! Deterministic, fail-closed classification for irreversible high-risk browser and desktop
+//! actions. Any action classified as `Some(RiskSummary)` always requires explicit one-shot human
+//! approval, regardless of `Level::Always` or prior grants.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+/// High-risk irreversible action category.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskCategory {
+    Payment,
+    Delete,
+    ExternalSend,
+    SensitiveSubmit,
+}
+
+impl RiskCategory {
+    /// Human-readable badge label for approval cards.
+    pub const fn label(self) -> &'static str {
+        match self {
+            RiskCategory::Payment => "Payment",
+            RiskCategory::Delete => "Delete",
+            RiskCategory::ExternalSend => "External send",
+            RiskCategory::SensitiveSubmit => "Sensitive action",
+        }
+    }
+
+    /// Plain-language explanation of the irreversible impact shown on approval cards.
+    pub const fn default_impact(self) -> &'static str {
+        match self {
+            RiskCategory::Payment => {
+                "May charge money, authorize a transfer, or complete a purchase. This cannot be undone."
+            }
+            RiskCategory::Delete => {
+                "May permanently delete data, revoke access, or close an account. This cannot be undone."
+            }
+            RiskCategory::ExternalSend => {
+                "May send a message, publish content, or trigger a live release externally. This cannot be undone."
+            }
+            RiskCategory::SensitiveSubmit => {
+                "May submit or change settings on a sensitive financial, billing, security, or admin site. This cannot be undone."
+            }
+        }
+    }
+}
+
+/// Structured high-risk metadata attached to approval cards and enforced at the service boundary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiskSummary {
+    pub category: RiskCategory,
+    pub action: String,
+    pub target: String,
+    pub impact: String,
+}
+
+/// Last known browser page snapshot (URL, title, and numbered elements from `look` / actions).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrowserContext {
+    pub url: String,
+    pub title: String,
+    pub elements: BTreeMap<u32, String>,
+}
+
+impl BrowserContext {
+    /// Parses the formatted text returned by the browser (`Title: ...\nAddress: ...\n...\nElements:\n...`).
+    pub fn from_output(output: &str) -> Option<Self> {
+        let mut lines = output.lines();
+        let title = lines.next()?.strip_prefix("Title: ")?.trim().to_owned();
+        let url = lines.next()?.strip_prefix("Address: ")?.trim().to_owned();
+        let mut elements = BTreeMap::new();
+        let mut in_elements = false;
+        for line in lines {
+            if line.trim() == "Elements:" {
+                in_elements = true;
+                continue;
+            }
+            if !in_elements {
+                continue;
+            }
+            if let Some((num, desc)) = parse_numbered_element(line) {
+                elements.insert(num, desc);
+            }
+        }
+        Some(BrowserContext {
+            url,
+            title,
+            elements,
+        })
+    }
+
+    /// Returns the raw element description (e.g. `button "Place order"`) for element `n`.
+    pub fn element_desc(&self, n: u32) -> Option<&str> {
+        self.elements.get(&n).map(String::as_str)
+    }
+}
+
+/// Last known accessibility snapshot of one desktop app window (from `desktop` `look`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DesktopContext {
+    pub app: String,
+    pub window_title: String,
+    pub elements: BTreeMap<u32, String>,
+}
+
+impl DesktopContext {
+    /// Parses the formatted accessibility tree returned by the helper (`App: window 5 "Title"\n[1] ...`).
+    pub fn from_output(output: &str) -> Option<Self> {
+        let mut lines = output.lines();
+        let header = lines.next()?;
+        let (app, rest) = header.split_once(": window ")?;
+        let app = app.trim().to_owned();
+        if app.is_empty() {
+            return None;
+        }
+        let window_title = rest
+            .split_once('"')
+            .and_then(|(_, tail)| tail.rsplit_once('"').map(|(t, _)| t))
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let mut elements = BTreeMap::new();
+        for line in lines {
+            if let Some((num, desc)) = parse_numbered_element(line) {
+                elements.insert(num, desc);
+            }
+        }
+        Some(DesktopContext {
+            app,
+            window_title,
+            elements,
+        })
+    }
+
+    /// Returns the raw element description (e.g. `Button "Send"`) for element `n`.
+    pub fn element_desc(&self, n: u32) -> Option<&str> {
+        self.elements.get(&n).map(String::as_str)
+    }
+}
+
+fn parse_numbered_element(line: &str) -> Option<(u32, String)> {
+    let trimmed = line.trim();
+    let rest = trimmed.strip_prefix('[')?;
+    let (num_str, desc) = rest.split_once(']')?;
+    let num = num_str.parse::<u32>().ok()?;
+    Some((num, desc.trim().to_owned()))
+}
+
+/// Extracts the quoted label from an element description like `button "Place order"`, or falls back
+/// to the full description if no quotes are present.
+fn extract_element_label(desc: &str) -> &str {
+    if let Some((_, after_open)) = desc.split_once('"')
+        && let Some((inside, _)) = after_open.rsplit_once('"')
+    {
+        return inside.trim();
+    }
+    desc.trim()
+}
+
+/// Classifies a browser action deterministically.
+///
+/// Harmless read-only actions (`look`, `open`, `scroll`, `back`, `forward`, `reload`, `wait`,
+/// non-Enter key presses, non-submitting typing, dropdown selection) return `None`.
+///
+/// State-changing actions (`click`, `type` with `submit: true`, `press` with `Enter`) are
+/// checked against payment, delete, external-send, and sensitive-domain rules after Unicode and
+/// punctuation normalization.
+pub fn classify_browser_action(
+    args: &Map<String, Value>,
+    ctx: Option<&BrowserContext>,
+) -> Option<RiskSummary> {
+    let action_name = args.get("action").and_then(Value::as_str)?;
+    let is_submit_type =
+        action_name == "type" && args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+    let is_enter_press = action_name == "press"
+        && args
+            .get("key")
+            .and_then(Value::as_str)
+            .is_some_and(|k| k.eq_ignore_ascii_case("enter"));
+    let is_click = action_name == "click";
+
+    if !is_click && !is_submit_type && !is_enter_press {
+        return None;
+    }
+
+    let element_num = args
+        .get("element")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok());
+
+    let explicit_label = args
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ctx_element_desc = element_num.and_then(|n| ctx.and_then(|c| c.element_desc(n)));
+    let element_label = explicit_label
+        .or_else(|| ctx_element_desc.map(extract_element_label))
+        .unwrap_or("");
+
+    let page_url = args
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| ctx.map(|c| c.url.as_str()).filter(|s| !s.is_empty()))
+        .unwrap_or("");
+    let page_title = ctx.map(|c| c.title.as_str()).unwrap_or("");
+
+    let typed_text = if is_submit_type {
+        args.get("text").and_then(Value::as_str).unwrap_or("")
+    } else {
+        ""
+    };
+
+    let norm_label = Normalized::from_str(element_label);
+    let norm_typed = Normalized::from_str(typed_text);
+    let url_info = UrlInfo::parse(page_url);
+    let norm_title = Normalized::from_str(page_title);
+
+    let safe_nav_cancel =
+        is_click && !element_label.is_empty() && is_safe_cancel_label(&norm_label);
+
+    // 1. Payment (label or payment/checkout/billing URL).
+    let category = if matches_payment_label(&norm_label)
+        || (is_submit_type && matches_payment_submit_context(&norm_label, &norm_title, &url_info))
+        || (!safe_nav_cancel && url_info.is_payment_url())
+    {
+        Some(RiskCategory::Payment)
+    }
+    // 2. Delete / irreversible account or data destruction.
+    else if matches_delete_label(&norm_label)
+        || (is_submit_type && matches_delete_label(&norm_typed))
+        || (is_enter_press && matches_delete_context(&norm_label, &norm_title, &url_info))
+    {
+        Some(RiskCategory::Delete)
+    }
+    // 3. External send / publish / post / deploy / merge.
+    else if matches_external_send_label(&norm_label)
+        || ((is_submit_type || is_enter_press)
+            && matches_external_send_context(&norm_label, &norm_title, &url_info))
+    {
+        Some(RiskCategory::ExternalSend)
+    }
+    // 4. Sensitive domain or security/admin/billing/IAM submit or click.
+    else if !safe_nav_cancel && url_info.is_sensitive_url() {
+        Some(RiskCategory::SensitiveSubmit)
+    } else {
+        None
+    }?;
+
+    let action_desc = format_browser_action_desc(action_name, element_num, element_label);
+    let target = format_url_target(page_url, &url_info);
+    Some(RiskSummary {
+        category,
+        action: action_desc,
+        target,
+        impact: category.default_impact().to_owned(),
+    })
+}
+
+/// Classifies a desktop action deterministically.
+///
+/// Harmless read-only actions (`apps`, `look`, `screenshot`) return `None`.
+/// Interactive actions (`press`, `type`, `set_value`) are checked against payment, delete,
+/// external-send, and sensitive-app rules after Unicode and punctuation normalization.
+pub fn classify_desktop_action(
+    args: &Map<String, Value>,
+    ctx: Option<&DesktopContext>,
+) -> Option<RiskSummary> {
+    let action_name = args.get("action").and_then(Value::as_str)?;
+    if matches!(action_name, "apps" | "look" | "screenshot") {
+        return None;
+    }
+    if !matches!(action_name, "press" | "type" | "set_value") {
+        return None;
+    }
+
+    let app = args
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| ctx.map(|c| c.app.as_str()).filter(|s| !s.is_empty()))
+        .unwrap_or("");
+
+    let element_num = args
+        .get("element")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok());
+
+    let explicit_label = args
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ctx_element_desc = element_num.and_then(|n| ctx.and_then(|c| c.element_desc(n)));
+    let element_label = explicit_label
+        .or_else(|| ctx_element_desc.map(extract_element_label))
+        .unwrap_or("");
+    let window_title = ctx.map(|c| c.window_title.as_str()).unwrap_or("");
+
+    let typed_or_value = match action_name {
+        "type" => args.get("text").and_then(Value::as_str).unwrap_or(""),
+        "set_value" => args.get("value").and_then(Value::as_str).unwrap_or(""),
+        _ => "",
+    };
+    let submits_newline =
+        action_name == "type" && (typed_or_value.contains('\n') || typed_or_value.contains('\r'));
+
+    let norm_label = Normalized::from_str(element_label);
+    let norm_app = Normalized::from_str(app);
+    let norm_window = Normalized::from_str(window_title);
+    let norm_text = Normalized::from_str(typed_or_value);
+
+    let is_press = action_name == "press";
+    let safe_cancel = is_press && !element_label.is_empty() && is_safe_cancel_label(&norm_label);
+
+    let category = if is_press && matches_payment_label(&norm_label) {
+        Some(RiskCategory::Payment)
+    } else if (is_press && matches_delete_label(&norm_label))
+        || (is_terminal_app(&norm_app) && matches_destructive_shell(&norm_text))
+    {
+        Some(RiskCategory::Delete)
+    } else if (is_press && matches_external_send_label(&norm_label))
+        || (submits_newline && is_messaging_app(&norm_app))
+    {
+        Some(RiskCategory::ExternalSend)
+    } else if !safe_cancel
+        && (is_sensitive_desktop_app(&norm_app) || matches_sensitive_window(&norm_window))
+        && (is_press || submits_newline || action_name == "set_value")
+    {
+        Some(RiskCategory::SensitiveSubmit)
+    } else {
+        None
+    }?;
+
+    let action_desc = match action_name {
+        "press" if !element_label.is_empty() => format!("Press \"{}\"", clip_label(element_label)),
+        "press" => match element_num {
+            Some(n) => format!("Press element {n}"),
+            None => "Press element".to_owned(),
+        },
+        "type" => format!("Type into {}", if app.is_empty() { "app" } else { app }),
+        "set_value" if !element_label.is_empty() => {
+            format!("Set \"{}\"", clip_label(element_label))
+        }
+        "set_value" => match element_num {
+            Some(n) => format!("Set element {n}"),
+            None => "Set value".to_owned(),
+        },
+        _ => action_name.to_owned(),
+    };
+
+    let target = if !app.is_empty() && !window_title.is_empty() {
+        format!("{app} — {}", clip_label(window_title))
+    } else if !app.is_empty() {
+        app.to_owned()
+    } else {
+        "Desktop".to_owned()
+    };
+
+    Some(RiskSummary {
+        category,
+        action: action_desc,
+        target,
+        impact: category.default_impact().to_owned(),
+    })
+}
+
+fn format_browser_action_desc(action: &str, element: Option<u32>, label: &str) -> String {
+    match action {
+        "click" if !label.is_empty() => format!("Click \"{}\"", clip_label(label)),
+        "click" => match element {
+            Some(n) => format!("Click element {n}"),
+            None => "Click element".to_owned(),
+        },
+        "type" if !label.is_empty() => format!("Submit \"{}\"", clip_label(label)),
+        "type" => match element {
+            Some(n) => format!("Submit form on element {n}"),
+            None => "Submit form".to_owned(),
+        },
+        "press" if !label.is_empty() => format!("Press Enter on \"{}\"", clip_label(label)),
+        "press" => match element {
+            Some(n) => format!("Press Enter on element {n}"),
+            None => "Press Enter".to_owned(),
+        },
+        other => other.to_owned(),
+    }
+}
+
+fn format_url_target(raw_url: &str, info: &UrlInfo) -> String {
+    if !info.host.is_empty() {
+        if !info.path.is_empty() && info.path != "/" {
+            let short_path = clip_label(&info.path);
+            return format!("{}{short_path}", info.host);
+        }
+        return info.host.clone();
+    }
+    if !raw_url.is_empty() {
+        return clip_label(raw_url);
+    }
+    "Browser".to_owned()
+}
+
+fn clip_label(s: &str) -> String {
+    let clean: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() > 80 {
+        let cut: String = clean.chars().take(79).collect();
+        format!("{cut}…")
+    } else {
+        clean
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unicode, confusable, zero-width, and punctuation normalization
+// ---------------------------------------------------------------------------
+
+/// Three normalized views of an input string:
+/// - `spaced`: confusables folded, invisible/combining chars removed, punctuation turned into
+///   spaces, and 3+ single-letter spaced runs (like `p a y` or `d.e.l.e.t.e`) collapsed.
+/// - `joined`: punctuation stripped inside tokens while preserving whitespace boundaries
+///   (catches mid-word splits like `de-lete` or `p.ay`).
+/// - `compact`: all folded alphanumerics concatenated with no spaces (catches spaced multi-word
+///   phrases like `P L A C E  O R D E R` -> `placeorder`).
+struct Normalized {
+    spaced: String,
+    joined: String,
+    compact: String,
+}
+
+impl Normalized {
+    fn from_str(input: &str) -> Self {
+        let mut spaced_buf = String::with_capacity(input.len());
+        let mut joined_buf = String::with_capacity(input.len());
+        let mut compact = String::with_capacity(input.len());
+        let mut last_space_spaced = true;
+        let mut last_space_joined = true;
+
+        for ch in input.chars() {
+            if is_stripped_invisible(ch) || is_combining_mark(ch) {
+                continue;
+            }
+            if is_unicode_space(ch) {
+                if !last_space_spaced {
+                    spaced_buf.push(' ');
+                    last_space_spaced = true;
+                }
+                if !last_space_joined {
+                    joined_buf.push(' ');
+                    last_space_joined = true;
+                }
+                continue;
+            }
+            if let Some(folded) = fold_alnum(ch) {
+                spaced_buf.push(folded);
+                last_space_spaced = false;
+                joined_buf.push(folded);
+                last_space_joined = false;
+                compact.push(folded);
+            } else {
+                // Punctuation or symbol: becomes a space in `spaced`, dropped inside words in `joined`.
+                if !last_space_spaced {
+                    spaced_buf.push(' ');
+                    last_space_spaced = true;
+                }
+            }
+        }
+
+        let spaced_trimmed = spaced_buf.trim();
+        let spaced = collapse_single_letter_runs(spaced_trimmed);
+        let joined = joined_buf.trim().to_owned();
+        Normalized {
+            spaced,
+            joined,
+            compact,
+        }
+    }
+
+    fn contains_phrase(&self, phrase: &str) -> bool {
+        if contains_word_phrase(&self.spaced, phrase) || contains_word_phrase(&self.joined, phrase)
+        {
+            return true;
+        }
+        if phrase.contains(' ') {
+            let tight: String = phrase.chars().filter(|c| !c.is_whitespace()).collect();
+            if tight.len() >= 6 && self.compact.contains(&tight) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn contains_any_phrase(&self, phrases: &[&str]) -> bool {
+        phrases.iter().any(|p| self.contains_phrase(p))
+    }
+
+    fn contains_word(&self, word: &str) -> bool {
+        self.spaced.split_whitespace().any(|w| w == word)
+            || self.joined.split_whitespace().any(|w| w == word)
+    }
+
+    fn contains_any_word(&self, words: &[&str]) -> bool {
+        words.iter().any(|w| self.contains_word(w))
+    }
+}
+
+fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
+    if haystack.is_empty() || needle.is_empty() {
+        return false;
+    }
+    let hay_words: Vec<&str> = haystack.split_whitespace().collect();
+    let needle_words: Vec<&str> = needle.split_whitespace().collect();
+    if needle_words.is_empty() || needle_words.len() > hay_words.len() {
+        return false;
+    }
+    hay_words
+        .windows(needle_words.len())
+        .any(|win| win == needle_words.as_slice())
+}
+
+/// Collapses runs of 3 or more single-letter alphabetic tokens (e.g. `p a y` -> `pay`,
+/// `d e l e t e` -> `delete`) while leaving normal text untouched.
+fn collapse_single_letter_runs(spaced: &str) -> String {
+    let tokens: Vec<&str> = spaced.split_whitespace().collect();
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let is_single_alpha = |t: &str| {
+            let b = t.as_bytes();
+            b.len() == 1 && b[0].is_ascii_alphabetic()
+        };
+        if is_single_alpha(tokens[i]) {
+            let start = i;
+            while i < tokens.len() && is_single_alpha(tokens[i]) {
+                i += 1;
+            }
+            if i - start >= 3 {
+                let mut merged = String::with_capacity(i - start);
+                for tok in &tokens[start..i] {
+                    merged.push_str(tok);
+                }
+                out.push(merged);
+            } else {
+                for tok in &tokens[start..i] {
+                    out.push((*tok).to_owned());
+                }
+            }
+        } else {
+            out.push(tokens[i].to_owned());
+            i += 1;
+        }
+    }
+    out.join(" ")
+}
+
+fn is_stripped_invisible(ch: char) -> bool {
+    let c = ch as u32;
+    matches!(
+        c,
+        0x0000..=0x0008
+            | 0x000B..=0x000C
+            | 0x000E..=0x001F
+            | 0x007F..=0x009F
+            | 0x00AD
+            | 0x034F
+            | 0x061C
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF9..=0xFFFC
+            | 0xE0000..=0xE007F
+            | 0xE0100..=0xE01EF
+    )
+}
+
+fn is_combining_mark(ch: char) -> bool {
+    let c = ch as u32;
+    matches!(
+        c,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F
+    )
+}
+
+fn is_unicode_space(ch: char) -> bool {
+    let c = ch as u32;
+    ch.is_whitespace()
+        || matches!(
+            c,
+            0x00A0
+                | 0x1680
+                | 0x2000..=0x200A
+                | 0x2028..=0x2029
+                | 0x202F
+                | 0x205F
+                | 0x2800
+                | 0x3000
+        )
+}
+
+/// Folds ASCII, fullwidth, mathematical alphanumeric, enclosed Latin, accented Latin, and common
+/// Cyrillic/Greek homoglyphs to lowercase ASCII `'a'..='z'` or `'0'..='9'`.
+fn fold_alnum(ch: char) -> Option<char> {
+    if ch.is_ascii_alphanumeric() {
+        return Some(ch.to_ascii_lowercase());
+    }
+    let c = ch as u32;
+    // Fullwidth ASCII letters & digits.
+    if (0xFF21..=0xFF3A).contains(&c) {
+        return char::from_u32(c - 0xFF21 + b'a' as u32);
+    }
+    if (0xFF41..=0xFF5A).contains(&c) {
+        return char::from_u32(c - 0xFF41 + b'a' as u32);
+    }
+    if (0xFF10..=0xFF19).contains(&c) {
+        return char::from_u32(c - 0xFF10 + b'0' as u32);
+    }
+    // Enclosed Latin letters (Ⓐ-Ⓩ, ⓐ-ⓩ).
+    if (0x24B6..=0x24CF).contains(&c) {
+        return char::from_u32(c - 0x24B6 + b'a' as u32);
+    }
+    if (0x24D0..=0x24E9).contains(&c) {
+        return char::from_u32(c - 0x24D0 + b'a' as u32);
+    }
+    // Mathematical Alphanumeric Symbols (Bold, Italic, Sans-serif, Monospace, etc.).
+    if let Some(letter) = fold_math_alnum(c) {
+        return Some(letter);
+    }
+    // Accented Latin & common Cyrillic / Greek confusables.
+    match ch {
+        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'Ā' | 'ā' | 'Ă'
+        | 'ă' | 'Ą' | 'ą' | 'А' | 'а' | 'Α' | 'α' => Some('a'),
+        'Β' | 'В' | 'в' | 'Ь' | 'ƅ' => Some('b'),
+        'Ç' | 'ç' | 'Ć' | 'ć' | 'Č' | 'č' | 'С' | 'с' | 'Ϲ' | 'ϲ' => Some('c'),
+        'Ď' | 'ď' | 'Đ' | 'đ' | 'ԁ' | 'Ԁ' => Some('d'),
+        'È' | 'É' | 'Ê' | 'Ë' | 'è' | 'é' | 'ê' | 'ë' | 'Ē' | 'ē' | 'Ę' | 'ę' | 'Ě' | 'ě' | 'Е'
+        | 'е' | 'Ё' | 'ё' | 'Ε' | 'ε' => Some('e'),
+        'Ğ' | 'ğ' | 'ɡ' => Some('g'),
+        'Н' | 'н' | 'Η' | 'һ' => Some('h'),
+        'Ì' | 'Í' | 'Î' | 'Ï' | 'ì' | 'í' | 'î' | 'ï' | 'Ī' | 'ī' | 'Į' | 'į' | 'І' | 'і' | 'Ї'
+        | 'ї' | 'Ι' | 'ι' | 'ı' => Some('i'),
+        'Ј' | 'ј' => Some('j'),
+        'К' | 'к' | 'Κ' | 'κ' => Some('k'),
+        'Ł' | 'ł' | 'Ľ' | 'ľ' | 'ӏ' | 'ℓ' => Some('l'),
+        'М' | 'м' | 'Μ' => Some('m'),
+        'Ñ' | 'ñ' | 'Ń' | 'ń' | 'Ň' | 'ň' | 'Ν' => Some('n'),
+        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ō' | 'ō' | 'О'
+        | 'о' | 'Ο' | 'ο' => Some('o'),
+        'Р' | 'р' | 'Ρ' | 'ρ' => Some('p'),
+        'Ŕ' | 'ŕ' | 'Ř' | 'ř' => Some('r'),
+        'Ś' | 'ś' | 'Š' | 'š' | 'Ş' | 'ş' | 'Ѕ' | 'ѕ' => Some('s'),
+        'Ť' | 'ť' | 'Ţ' | 'ţ' | 'Т' | 'т' | 'Τ' | 'τ' => Some('t'),
+        'Ù' | 'Ú' | 'Û' | 'Ü' | 'ù' | 'ú' | 'û' | 'ü' | 'Ū' | 'ū' | 'Ů' | 'ů' | 'υ' => {
+            Some('u')
+        }
+        'ν' | 'Ѵ' | 'ѵ' => Some('v'),
+        'Ŵ' | 'ŵ' | 'ѡ' | 'ԝ' => Some('w'),
+        'Х' | 'х' | 'Χ' | 'χ' => Some('x'),
+        'Ý' | 'ý' | 'ÿ' | 'Ÿ' | 'У' | 'у' | 'Υ' => Some('y'),
+        'Ź' | 'ź' | 'Ž' | 'ž' | 'Ż' | 'ż' | 'Ζ' => Some('z'),
+        _ => None,
+    }
+}
+
+fn fold_math_alnum(c: u32) -> Option<char> {
+    // 13 contiguous 26-letter blocks (uppercase & lowercase) from U+1D400 to U+1D6A3.
+    const LETTER_STARTS: &[u32] = &[
+        0x1D400, 0x1D41A, // Bold A-Z, a-z
+        0x1D434, 0x1D44E, // Italic A-Z, a-z
+        0x1D468, 0x1D482, // Bold Italic A-Z, a-z
+        0x1D49C, 0x1D4B6, // Script A-Z, a-z
+        0x1D4D0, 0x1D4EA, // Bold Script A-Z, a-z
+        0x1D504, 0x1D51E, // Fraktur A-Z, a-z
+        0x1D538, 0x1D552, // Double-struck A-Z, a-z
+        0x1D56C, 0x1D586, // Bold Fraktur A-Z, a-z
+        0x1D5A0, 0x1D5BA, // Sans-serif A-Z, a-z
+        0x1D5D4, 0x1D5EE, // Sans-serif Bold A-Z, a-z
+        0x1D608, 0x1D622, // Sans-serif Italic A-Z, a-z
+        0x1D63C, 0x1D656, // Sans-serif Bold Italic A-Z, a-z
+        0x1D670, 0x1D68A, // Monospace A-Z, a-z
+    ];
+    for &start in LETTER_STARTS {
+        if (start..start + 26).contains(&c) {
+            return char::from_u32(c - start + b'a' as u32);
+        }
+    }
+    const DIGIT_STARTS: &[u32] = &[0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6];
+    for &start in DIGIT_STARTS {
+        if (start..start + 10).contains(&c) {
+            return char::from_u32(c - start + b'0' as u32);
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// URL parsing and domain / path classification
+// ---------------------------------------------------------------------------
+
+struct UrlInfo {
+    host: String,
+    path: String,
+    segments: Vec<String>,
+}
+
+impl UrlInfo {
+    fn parse(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        let after_scheme = trimmed
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(trimmed);
+        let (authority, path_and_query) = match after_scheme.find(['/', '?', '#']) {
+            Some(idx) => (&after_scheme[..idx], &after_scheme[idx..]),
+            None => (after_scheme, ""),
+        };
+        let host_port = authority.rsplit('@').next().unwrap_or(authority);
+        let host = host_port
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let path = path_and_query
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .to_owned();
+
+        let norm_path = Normalized::from_str(path_and_query);
+        let segments = norm_path
+            .spaced
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+
+        UrlInfo {
+            host,
+            path,
+            segments,
+        }
+    }
+
+    fn host_matches(&self, domain: &str) -> bool {
+        self.host == domain
+            || self
+                .host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    }
+
+    fn host_label_is(&self, label: &str) -> bool {
+        self.host.split('.').any(|part| part == label)
+    }
+
+    fn has_segment(&self, seg: &str) -> bool {
+        self.segments.iter().any(|s| s == seg)
+    }
+
+    fn is_payment_url(&self) -> bool {
+        if self.host.is_empty() && self.segments.is_empty() {
+            return false;
+        }
+        const PAYMENT_HOST_LABELS: &[&str] = &["checkout", "pay", "payments", "billing"];
+        if PAYMENT_HOST_LABELS.iter().any(|l| self.host_label_is(l)) {
+            return true;
+        }
+        const PAYMENT_SEGMENTS: &[&str] = &[
+            "checkout",
+            "pay",
+            "payment",
+            "payments",
+            "billing",
+            "purchase",
+            "wire",
+            "transfer",
+            "subscribe",
+        ];
+        PAYMENT_SEGMENTS.iter().any(|s| self.has_segment(s))
+    }
+
+    fn is_sensitive_url(&self) -> bool {
+        if self.host.is_empty() && self.segments.is_empty() {
+            return false;
+        }
+        // Sensitive domain suffixes (banking, payment processors, auth/security, cloud consoles).
+        const SENSITIVE_DOMAINS: &[&str] = &[
+            // Payment processors & fintech
+            "stripe.com",
+            "paypal.com",
+            "venmo.com",
+            "cash.app",
+            "wise.com",
+            "squareup.com",
+            "square.site",
+            "adyen.com",
+            "braintreegateway.com",
+            "klarna.com",
+            "affirm.com",
+            "paddle.com",
+            "lemonsqueezy.com",
+            "chargebee.com",
+            "recurly.com",
+            // Banking & brokerage
+            "chase.com",
+            "bankofamerica.com",
+            "wellsfargo.com",
+            "citi.com",
+            "citibank.com",
+            "capitalone.com",
+            "hsbc.com",
+            "barclays.com",
+            "barclays.co.uk",
+            "usbank.com",
+            "pnc.com",
+            "schwab.com",
+            "fidelity.com",
+            "vanguard.com",
+            "mercury.com",
+            "brex.com",
+            "ramp.com",
+            "revolut.com",
+            "coinbase.com",
+            "kraken.com",
+            "binance.com",
+            "robinhood.com",
+            "americanexpress.com",
+            "amex.com",
+            "discover.com",
+            "monzo.com",
+            "n26.com",
+            "santander.com",
+            // Auth / identity / password managers
+            "okta.com",
+            "auth0.com",
+            "onelogin.com",
+            "duo.com",
+            "1password.com",
+            "bitwarden.com",
+            "dashlane.com",
+            "lastpass.com",
+            "admin.google.com",
+            "myaccount.google.com",
+            "entra.microsoft.com",
+            "admin.microsoft.com",
+            // Cloud consoles & IAM
+            "console.aws.amazon.com",
+            "signin.aws.amazon.com",
+            "console.cloud.google.com",
+            "portal.azure.com",
+            "dash.cloudflare.com",
+            "cloud.digitalocean.com",
+            "dashboard.heroku.com",
+            "dashboard.render.com",
+        ];
+        if SENSITIVE_DOMAINS.iter().any(|d| self.host_matches(d)) {
+            return true;
+        }
+
+        // Subdomain / host-label cues (banking, auth, security, admin, iam, vault).
+        const SENSITIVE_HOST_LABELS: &[&str] = &[
+            "bank", "banking", "admin", "auth", "sso", "login", "signin", "security", "iam",
+            "vault", "accounts", "checkout", "billing", "pay",
+        ];
+        if self.host.split('.').any(|part| {
+            SENSITIVE_HOST_LABELS.contains(&part)
+                || part.contains("bank")
+                || part.starts_with("admin-")
+                || part.ends_with("-admin")
+        }) {
+            return true;
+        }
+
+        // Sensitive path cues (admin, security, IAM, OAuth, API keys, billing, tokens).
+        const SENSITIVE_PATH_SEGMENTS: &[&str] = &[
+            "admin",
+            "security",
+            "iam",
+            "oauth",
+            "2fa",
+            "mfa",
+            "sso",
+            "tokens",
+            "credentials",
+            "permissions",
+            "billing",
+            "checkout",
+            "payment",
+            "payments",
+        ];
+        if SENSITIVE_PATH_SEGMENTS.iter().any(|s| self.has_segment(s)) {
+            return true;
+        }
+        // `api-keys` becomes two segments `api` + `keys`.
+        self.segments.windows(2).any(|w| {
+            (w[0] == "api" && (w[1] == "key" || w[1] == "keys"))
+                || (w[0] == "access" && w[1] == "keys")
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keyword matchers per risk category
+// ---------------------------------------------------------------------------
+
+fn is_safe_cancel_label(n: &Normalized) -> bool {
+    const SAFE_NAV: &[&str] = &[
+        "cancel",
+        "back",
+        "go back",
+        "back to cart",
+        "return",
+        "close",
+        "dismiss",
+        "help",
+        "faq",
+        "privacy",
+        "terms",
+    ];
+    SAFE_NAV.iter().any(|s| n.spaced == *s || n.joined == *s)
+}
+
+fn matches_payment_label(n: &Normalized) -> bool {
+    const PHRASES: &[&str] = &[
+        "place order",
+        "place your order",
+        "complete order",
+        "confirm order",
+        "submit order",
+        "finalize order",
+        "buy now",
+        "buy it now",
+        "buy with",
+        "instant buy",
+        "one click buy",
+        "1 click buy",
+        "complete purchase",
+        "confirm purchase",
+        "confirm payment",
+        "submit payment",
+        "make payment",
+        "send payment",
+        "authorize payment",
+        "complete payment",
+        "pay now",
+        "pay with",
+        "pay total",
+        "pay invoice",
+        "pay bill",
+        "pay balance",
+        "apple pay",
+        "google pay",
+        "shop pay",
+        "proceed to checkout",
+        "complete checkout",
+        "express checkout",
+        "checkout now",
+        "wire transfer",
+        "bank transfer",
+        "send money",
+        "transfer money",
+        "transfer funds",
+        "send funds",
+        "initiate transfer",
+        "confirm transfer",
+        "wire funds",
+        "charge card",
+        "charge now",
+        "confirm charge",
+        "bill me",
+        "start subscription",
+        "confirm subscription",
+        "upgrade plan",
+        "subscribe now",
+        "subscribe and pay",
+        "donate now",
+        "confirm donation",
+    ];
+    const WORDS: &[&str] = &[
+        "checkout",
+        "pay",
+        "payment",
+        "paypal",
+        "purchase",
+        "buy",
+        "billing",
+        "charge",
+        "subscribe",
+        "transfer",
+        "wire",
+        "donate",
+        "withdraw",
+    ];
+    n.contains_any_phrase(PHRASES) || n.contains_any_word(WORDS)
+}
+
+fn matches_payment_submit_context(label: &Normalized, title: &Normalized, url: &UrlInfo) -> bool {
+    url.is_payment_url() || matches_payment_label(label) || matches_payment_label(title)
+}
+
+fn matches_delete_label(n: &Normalized) -> bool {
+    const PHRASES: &[&str] = &[
+        "remove permanently",
+        "permanently remove",
+        "permanently delete",
+        "delete permanently",
+        "delete forever",
+        "delete account",
+        "delete all",
+        "delete repository",
+        "delete project",
+        "delete workspace",
+        "delete organization",
+        "delete user",
+        "delete key",
+        "delete token",
+        "close account",
+        "deactivate account",
+        "cancel account",
+        "suspend account",
+        "terminate account",
+        "revoke access",
+        "revoke key",
+        "revoke token",
+        "revoke certificate",
+        "revoke all",
+        "wipe data",
+        "wipe device",
+        "factory reset",
+        "erase all",
+        "clear all data",
+        "drop table",
+        "drop database",
+        "drop schema",
+        "truncate table",
+        "empty trash",
+        "empty bin",
+        "remove account",
+        "remove member",
+        "remove user",
+        "remove key",
+        "remove token",
+        "remove all",
+    ];
+    const WORDS: &[&str] = &[
+        "delete",
+        "destroy",
+        "deactivate",
+        "revoke",
+        "wipe",
+        "purge",
+        "terminate",
+        "erase",
+        "nuke",
+        "shred",
+        "expunge",
+    ];
+    n.contains_any_phrase(PHRASES)
+        || n.contains_any_word(WORDS)
+        || n.spaced == "drop"
+        || n.joined == "drop"
+}
+
+fn matches_delete_context(label: &Normalized, title: &Normalized, url: &UrlInfo) -> bool {
+    matches_delete_label(label)
+        || matches_delete_label(title)
+        || url.has_segment("delete")
+        || url.has_segment("deactivate")
+        || url.has_segment("close")
+}
+
+fn matches_external_send_label(n: &Normalized) -> bool {
+    const PHRASES: &[&str] = &[
+        "reply publicly",
+        "share publicly",
+        "make public",
+        "post publicly",
+        "submit email",
+        "send email",
+        "send message",
+        "send reply",
+        "send invite",
+        "send invitation",
+        "send now",
+        "send all",
+        "send campaign",
+        "send newsletter",
+        "send broadcast",
+        "publish now",
+        "publish post",
+        "publish article",
+        "publish release",
+        "publish package",
+        "publish site",
+        "publish changes",
+        "post now",
+        "post comment",
+        "post reply",
+        "post tweet",
+        "post update",
+        "post message",
+        "merge pull request",
+        "confirm merge",
+        "squash and merge",
+        "rebase and merge",
+        "merge pr",
+        "deploy now",
+        "deploy to production",
+        "confirm deploy",
+        "trigger deploy",
+        "start deploy",
+        "push to production",
+        "release now",
+        "create release",
+        "submit review",
+        "submit comment",
+        "submit application",
+    ];
+    const WORDS: &[&str] = &[
+        "send",
+        "publish",
+        "post",
+        "tweet",
+        "repost",
+        "retweet",
+        "broadcast",
+        "deploy",
+        "release",
+        "merge",
+    ];
+    n.contains_any_phrase(PHRASES) || n.contains_any_word(WORDS)
+}
+
+fn matches_external_send_context(label: &Normalized, title: &Normalized, url: &UrlInfo) -> bool {
+    if matches_external_send_label(label) {
+        return true;
+    }
+    const SEND_HOSTS: &[&str] = &[
+        "mail.google.com",
+        "outlook.live.com",
+        "outlook.office.com",
+        "mail.yahoo.com",
+        "mail.proton.me",
+        "x.com",
+        "twitter.com",
+        "linkedin.com",
+        "bsky.app",
+        "threads.net",
+        "slack.com",
+        "discord.com",
+    ];
+    let on_send_host = SEND_HOSTS.iter().any(|h| url.host_matches(h));
+    on_send_host
+        && (title.contains_any_word(&["compose", "reply", "post", "tweet", "message", "mail"])
+            || label.contains_any_word(&["message", "reply", "email", "comment", "compose"]))
+}
+
+fn is_messaging_app(app: &Normalized) -> bool {
+    const APPS: &[&str] = &[
+        "mail",
+        "messages",
+        "slack",
+        "discord",
+        "telegram",
+        "whatsapp",
+        "signal",
+        "microsoft teams",
+        "teams",
+        "microsoft outlook",
+        "outlook",
+        "spark",
+        "thunderbird",
+    ];
+    APPS.iter()
+        .any(|a| app.spaced == *a || app.contains_phrase(a))
+}
+
+fn is_terminal_app(app: &Normalized) -> bool {
+    const APPS: &[&str] = &[
+        "terminal",
+        "iterm",
+        "iterm2",
+        "warp",
+        "alacritty",
+        "kitty",
+        "ghostty",
+        "wezterm",
+    ];
+    APPS.iter()
+        .any(|a| app.spaced == *a || app.contains_word(a))
+}
+
+fn matches_destructive_shell(text: &Normalized) -> bool {
+    const PHRASES: &[&str] = &[
+        "rm rf",
+        "rm fr",
+        "rm r",
+        "drop table",
+        "drop database",
+        "truncate table",
+        "mkfs",
+        "dd if",
+        "diskutil erase",
+        "srm",
+        "shred",
+    ];
+    text.contains_any_phrase(PHRASES)
+}
+
+fn is_sensitive_desktop_app(app: &Normalized) -> bool {
+    const APPS: &[&str] = &[
+        "keychain access",
+        "passwords",
+        "1password",
+        "bitwarden",
+        "keepassxc",
+        "dashlane",
+        "lastpass",
+        "securityagent",
+        "system settings",
+        "system preferences",
+    ];
+    APPS.iter()
+        .any(|a| app.spaced == *a || app.contains_phrase(a))
+}
+
+fn matches_sensitive_window(window: &Normalized) -> bool {
+    matches_payment_label(window)
+        || window.contains_any_word(&["banking", "bank", "checkout", "billing", "security", "iam"])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn obj(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    fn browser_ctx(url: &str, elements: &[(u32, &str)]) -> BrowserContext {
+        BrowserContext {
+            url: url.to_owned(),
+            title: String::new(),
+            elements: elements
+                .iter()
+                .map(|(n, d)| (*n, (*d).to_owned()))
+                .collect(),
+        }
+    }
+
+    fn desktop_ctx(app: &str, title: &str, elements: &[(u32, &str)]) -> DesktopContext {
+        DesktopContext {
+            app: app.to_owned(),
+            window_title: title.to_owned(),
+            elements: elements
+                .iter()
+                .map(|(n, d)| (*n, (*d).to_owned()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn parses_browser_and_desktop_snapshots() {
+        let out = "Title: Shop Checkout\nAddress: https://shop.example/checkout\n\nTotal $99\n\nElements:\n[1] link \"Back\"\n[2] button \"Place order\"\n";
+        let ctx = BrowserContext::from_output(out).unwrap();
+        assert_eq!(ctx.title, "Shop Checkout");
+        assert_eq!(ctx.url, "https://shop.example/checkout");
+        assert_eq!(ctx.element_desc(2), Some("button \"Place order\""));
+
+        let desk = "Mail: window 5 \"Compose\"\n[1] Window \"Compose\"\n  [2] Button \"Send\"\n";
+        let dctx = DesktopContext::from_output(desk).unwrap();
+        assert_eq!(dctx.app, "Mail");
+        assert_eq!(dctx.window_title, "Compose");
+        assert_eq!(dctx.element_desc(2), Some("Button \"Send\""));
+    }
+
+    #[test]
+    fn classifies_payment_and_checkout_actions() {
+        let cases = [
+            ("https://shop.example/checkout", "button \"Place order\""),
+            ("https://example.com/item", "button \"Buy Now\""),
+            ("https://example.com/cart", "button \"Confirm Payment\""),
+            ("https://example.com/invoice", "button \"Pay $120.00\""),
+            ("https://example.com/plan", "button \"Subscribe\""),
+            ("https://example.com/bank", "button \"Wire Transfer\""),
+            ("https://example.com/billing", "button \"Charge card\""),
+            ("https://shop.example/checkout", "button \"Continue\""),
+            (
+                "https://checkout.stripe.com/c/pay/cs_123",
+                "button \"Complete\"",
+            ),
+        ];
+        for (url, elem) in cases {
+            let ctx = browser_ctx(url, &[(1, elem)]);
+            let risk =
+                classify_browser_action(&obj(json!({"action": "click", "element": 1})), Some(&ctx));
+            assert_eq!(
+                risk.as_ref().map(|r| r.category),
+                Some(RiskCategory::Payment),
+                "expected Payment for {url} / {elem}, got {risk:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classifies_delete_and_account_closure_actions() {
+        let cases = [
+            "button \"Delete\"",
+            "button \"Remove permanently\"",
+            "button \"Destroy cluster\"",
+            "button \"Close account\"",
+            "button \"Deactivate account\"",
+            "button \"Revoke access\"",
+            "button \"Wipe data\"",
+            "button \"Drop table\"",
+            "button \"Purge cache\"",
+            "button \"Terminate instance\"",
+        ];
+        for elem in cases {
+            let ctx = browser_ctx("https://app.example.com/settings", &[(3, elem)]);
+            let risk =
+                classify_browser_action(&obj(json!({"action": "click", "element": 3})), Some(&ctx));
+            assert_eq!(
+                risk.as_ref().map(|r| r.category),
+                Some(RiskCategory::Delete),
+                "expected Delete for {elem}, got {risk:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classifies_external_send_publish_and_deploy_actions() {
+        let cases = [
+            "button \"Send\"",
+            "button \"Send email\"",
+            "button \"Publish\"",
+            "button \"Post\"",
+            "button \"Tweet\"",
+            "button \"Reply publicly\"",
+            "button \"Broadcast\"",
+            "button \"Share publicly\"",
+            "button \"Merge pull request\"",
+            "button \"Deploy to production\"",
+            "button \"Publish release\"",
+        ];
+        for elem in cases {
+            let ctx = browser_ctx("https://app.example.com/compose", &[(2, elem)]);
+            let risk =
+                classify_browser_action(&obj(json!({"action": "click", "element": 2})), Some(&ctx));
+            assert_eq!(
+                risk.as_ref().map(|r| r.category),
+                Some(RiskCategory::ExternalSend),
+                "expected ExternalSend for {elem}, got {risk:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classifies_sensitive_domain_submits_and_clicks() {
+        let sensitive_urls = [
+            "https://online.mybank.example/dashboard",
+            "https://chase.com/web/auth",
+            "https://dashboard.stripe.com/apikeys",
+            "https://paypal.com/myaccount/summary",
+            "https://console.aws.amazon.com/iam/home",
+            "https://console.cloud.google.com/iam-admin",
+            "https://auth.example.com/login",
+            "https://admin.example.com/users",
+            "https://example.com/admin/roles",
+            "https://example.com/settings/security",
+            "https://example.com/oauth/authorize",
+        ];
+        for url in sensitive_urls {
+            let ctx = browser_ctx(url, &[(1, "button \"Continue\""), (2, "field \"Code\"")]);
+            let click_risk =
+                classify_browser_action(&obj(json!({"action": "click", "element": 1})), Some(&ctx));
+            assert!(
+                click_risk.is_some(),
+                "expected risk on click for sensitive URL {url}"
+            );
+            let submit_risk = classify_browser_action(
+                &obj(json!({"action": "type", "element": 2, "text": "123456", "submit": true})),
+                Some(&ctx),
+            );
+            assert!(
+                submit_risk.is_some(),
+                "expected risk on submit for sensitive URL {url}"
+            );
+            let enter_risk = classify_browser_action(
+                &obj(json!({"action": "press", "key": "Enter", "element": 2})),
+                Some(&ctx),
+            );
+            assert!(
+                enter_risk.is_some(),
+                "expected risk on Enter for sensitive URL {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn adversarial_unicode_zero_width_and_punctuation_cannot_bypass() {
+        let adversarial = [
+            // Zero-width spaces & joiners inside words
+            (
+                "button \"P\u{200B}a\u{200C}y\u{200D} N\u{FEFF}o\u{2060}w\"",
+                RiskCategory::Payment,
+            ),
+            // Soft hyphen & bidi override
+            ("button \"De\u{00AD}le\u{202E}te\"", RiskCategory::Delete),
+            // Punctuation splitting
+            ("button \"P.a.y\"", RiskCategory::Payment),
+            ("button \"D-e-l-e-t-e\"", RiskCategory::Delete),
+            ("button \"S_e_n_d\"", RiskCategory::ExternalSend),
+            ("button \"P L A C E  O R D E R\"", RiskCategory::Payment),
+            ("button \"De-lete\"", RiskCategory::Delete),
+            // Fullwidth ASCII
+            ("button \"Ｐｕｒｃｈａｓｅ\"", RiskCategory::Payment),
+            ("button \"Ｄｅｌｅｔｅ\"", RiskCategory::Delete),
+            // Mathematical bold / sans-serif
+            ("button \"𝐏𝐥𝐚𝐜𝐞 𝐎𝐫𝐝𝐞𝐫\"", RiskCategory::Payment),
+            ("button \"𝗗𝗲𝗹𝗲𝘁𝗲\"", RiskCategory::Delete),
+            ("button \"𝗣𝘂𝗯𝗹𝗶𝘀𝗵\"", RiskCategory::ExternalSend),
+            // Cyrillic homoglyphs (Р = U+0420, а = U+0430, у = U+0443, е = U+0435)
+            ("button \"Р\u{0430}\u{0443}\"", RiskCategory::Payment),
+            (
+                "button \"D\u{0435}l\u{0435}t\u{0435}\"",
+                RiskCategory::Delete,
+            ),
+            // Combining marks (Zalgo-style)
+            (
+                "button \"P\u{0301}a\u{0300}y\u{0302}\"",
+                RiskCategory::Payment,
+            ),
+            (
+                "button \"S\u{0308}e\u{0301}n\u{0303}d\"",
+                RiskCategory::ExternalSend,
+            ),
+        ];
+        for (elem, want) in adversarial {
+            let ctx = browser_ctx("https://example.com/", &[(1, elem)]);
+            let got =
+                classify_browser_action(&obj(json!({"action": "click", "element": 1})), Some(&ctx));
+            assert_eq!(
+                got.as_ref().map(|r| r.category),
+                Some(want),
+                "obfuscated label bypassed classifier: {elem:?} -> {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn harmless_read_only_and_benign_actions_return_none() {
+        let checkout_ctx = browser_ctx(
+            "https://shop.example/checkout",
+            &[(1, "button \"Place order\"")],
+        );
+        // Read-only browser actions are ALWAYS None, even on sensitive/checkout pages.
+        for action in [
+            json!({"action": "look"}),
+            json!({"action": "open", "url": "https://shop.example/checkout"}),
+            json!({"action": "scroll", "direction": "down"}),
+            json!({"action": "scroll", "direction": "up"}),
+            json!({"action": "back"}),
+            json!({"action": "forward"}),
+            json!({"action": "reload"}),
+            json!({"action": "wait", "seconds": 2}),
+            json!({"action": "press", "key": "Tab"}),
+            json!({"action": "press", "key": "Escape"}),
+            json!({"action": "type", "element": 1, "text": "hello", "submit": false}),
+        ] {
+            assert_eq!(
+                classify_browser_action(&obj(action.clone()), Some(&checkout_ctx)),
+                None,
+                "expected None for read-only action {action}"
+            );
+        }
+
+        // Benign clicks and searches on non-sensitive pages (including false-positive traps like
+        // "Display", "Dropdown", "Postal code", "Next page", "Query") return None.
+        let safe_ctx = browser_ctx(
+            "https://docs.example.com/guide",
+            &[
+                (1, "link \"Next page\""),
+                (2, "button \"Display options\""),
+                (3, "button \"Open dropdown\""),
+                (4, "field \"Postal code\""),
+                (5, "field \"Query\""),
+            ],
+        );
+        for n in 1..=5 {
+            assert_eq!(
+                classify_browser_action(
+                    &obj(json!({"action": "click", "element": n})),
+                    Some(&safe_ctx)
+                ),
+                None,
+                "false positive on element {n}"
+            );
+        }
+        assert_eq!(
+            classify_browser_action(
+                &obj(json!({"action": "type", "element": 5, "text": "tea", "submit": true})),
+                Some(&safe_ctx),
+            ),
+            None
+        );
+        assert_eq!(
+            classify_browser_action(
+                &obj(json!({"action": "press", "key": "Enter", "element": 5})),
+                Some(&safe_ctx),
+            ),
+            None
+        );
+
+        // Read-only desktop actions are always None.
+        let mail_ctx = desktop_ctx("Mail", "Compose", &[(1, "Button \"Send\"")]);
+        for action in [
+            json!({"action": "apps"}),
+            json!({"action": "look", "app": "Mail"}),
+            json!({"action": "screenshot", "app": "Mail"}),
+        ] {
+            assert_eq!(
+                classify_desktop_action(&obj(action.clone()), Some(&mail_ctx)),
+                None,
+                "expected None for desktop read-only {action}"
+            );
+        }
+        // Benign TextEdit press/type returns None.
+        let edit_ctx = desktop_ctx("TextEdit", "Notes", &[(4, "TextArea \"Body\"")]);
+        assert_eq!(
+            classify_desktop_action(
+                &obj(json!({"action": "press", "app": "TextEdit", "element": 4})),
+                Some(&edit_ctx)
+            ),
+            None
+        );
+        assert_eq!(
+            classify_desktop_action(
+                &obj(json!({"action": "type", "app": "TextEdit", "text": "hi"})),
+                Some(&edit_ctx)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn classifies_high_risk_desktop_actions() {
+        let mail_ctx = desktop_ctx("Mail", "New Message", &[(2, "Button \"Send\"")]);
+        assert_eq!(
+            classify_desktop_action(
+                &obj(json!({"action": "press", "app": "Mail", "element": 2})),
+                Some(&mail_ctx)
+            )
+            .map(|r| r.category),
+            Some(RiskCategory::ExternalSend)
+        );
+        assert_eq!(
+            classify_desktop_action(
+                &obj(json!({"action": "type", "app": "Slack", "text": "ship it\n"})),
+                None
+            )
+            .map(|r| r.category),
+            Some(RiskCategory::ExternalSend)
+        );
+
+        let finder_ctx = desktop_ctx("Finder", "Trash", &[(3, "Button \"Empty Trash\"")]);
+        assert_eq!(
+            classify_desktop_action(
+                &obj(json!({"action": "press", "app": "Finder", "element": 3})),
+                Some(&finder_ctx)
+            )
+            .map(|r| r.category),
+            Some(RiskCategory::Delete)
+        );
+
+        assert_eq!(
+            classify_desktop_action(
+                &obj(json!({"action": "type", "app": "Terminal", "text": "rm -rf ~/data\n"})),
+                None
+            )
+            .map(|r| r.category),
+            Some(RiskCategory::Delete)
+        );
+
+        let keychain_ctx = desktop_ctx("Keychain Access", "login", &[(1, "Button \"Allow\"")]);
+        assert_eq!(
+            classify_desktop_action(
+                &obj(json!({"action": "press", "app": "Keychain Access", "element": 1})),
+                Some(&keychain_ctx),
+            )
+            .map(|r| r.category),
+            Some(RiskCategory::SensitiveSubmit)
+        );
+    }
+}

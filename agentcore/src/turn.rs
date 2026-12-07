@@ -8,13 +8,15 @@ use crate::{Out, Work};
 use proto::connectors::Connector;
 use proto::permissions::{APPROVE, DENY, Kind};
 use proto::projects::Peer;
+use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::{CheckResult, Event, TurnEnd};
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct Turn {
@@ -62,6 +64,10 @@ pub struct Turn {
     /// From `answer` and `reply`, already checked against what the turn waits on.
     pub answers: Receiver<Answer>,
     pub steer: Receiver<String>,
+    /// Last browser page snapshot seen in this engine, used for deterministic high-risk gates.
+    pub browser_ctx: Arc<Mutex<Option<BrowserContext>>>,
+    /// Last desktop accessibility tree per app (lowercased), used for deterministic high-risk gates.
+    pub desktop_ctx: Arc<Mutex<HashMap<String, DesktopContext>>>,
 }
 
 /// What the turn waited for: the id of the question or message, then the choice or the
@@ -1502,14 +1508,24 @@ impl Turn {
                 ));
             }
         };
-        self.allowed(Kind::Connector, BROWSER.to_owned(), title)?;
+        let risk = {
+            let ctx = lock(&self.browser_ctx);
+            proto::risk::classify_browser_action(args, ctx.as_ref())
+        };
+        self.allowed_with_risk(Kind::Connector, BROWSER.to_owned(), title, risk)?;
         let id = self.wait_on("b");
         self.out.send(&Event::Browser {
             request: id.clone(),
             action: args.clone(),
         });
         match self.answer(&id) {
-            Some(result) => result,
+            Some(Ok(output)) => {
+                if let Some(ctx) = BrowserContext::from_output(&output) {
+                    *lock(&self.browser_ctx) = Some(ctx);
+                }
+                Ok(output)
+            }
+            Some(Err(e)) => Err(e),
             None => Err("Aborted by the user".into()),
         }
     }
@@ -1546,14 +1562,29 @@ impl Turn {
         }
         // The whole action is the target, never cut: a grant is for exactly this, and the user
         // reads all of it.
-        self.allowed(Kind::Desktop, what.clone(), format!("Desktop: {what}"))?;
+        let risk = {
+            let ctxs = lock(&self.desktop_ctx);
+            proto::risk::classify_desktop_action(args, ctxs.get(&app.trim().to_ascii_lowercase()))
+        };
+        self.allowed_with_risk(
+            Kind::Desktop,
+            what.clone(),
+            format!("Desktop: {what}"),
+            risk,
+        )?;
         let id = self.wait_on("d");
         self.out.send(&Event::Desktop {
             request: id.clone(),
             action: args.clone(),
         });
         match self.answer(&id) {
-            Some(result) => result,
+            Some(Ok(output)) => {
+                if let Some(ctx) = DesktopContext::from_output(&output) {
+                    lock(&self.desktop_ctx).insert(ctx.app.to_ascii_lowercase(), ctx);
+                }
+                Ok(output)
+            }
+            Some(Err(e)) => Err(e),
             None => Err("Aborted by the user".into()),
         }
     }
@@ -1580,6 +1611,17 @@ impl Turn {
 
     /// Asks whether the action may run; an error is what the model is told when it may not.
     fn allowed(&self, kind: Kind, target: String, title: String) -> Result<(), String> {
+        self.allowed_with_risk(kind, target, title, None)
+    }
+
+    /// Like `allowed`, attaching deterministic high-risk metadata that forces one-shot approval.
+    fn allowed_with_risk(
+        &self,
+        kind: Kind,
+        target: String,
+        title: String,
+        risk: Option<RiskSummary>,
+    ) -> Result<(), String> {
         let id = self.wait_on("q");
         self.out.send(&Event::Question {
             question: id.clone(),
@@ -1588,6 +1630,7 @@ impl Turn {
             kind: Some(kind),
             target: Some(target),
             secret: None,
+            risk,
         });
         match self.answer(&id) {
             Some(Ok(choice)) if choice == APPROVE => Ok(()),
@@ -1624,6 +1667,7 @@ impl Turn {
                 name: name.to_owned(),
                 site: site.to_owned(),
             }),
+            risk: None,
         });
         match self.answer(&id) {
             Some(Ok(choice)) if choice == APPROVE => Ok(format!(
