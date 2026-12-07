@@ -137,8 +137,9 @@ fn a_refused_hand_back_says_why_by_its_button() {
 
 #[test]
 fn browser_profile_selector_lists_presets_and_saves_changes_via_set_bot() {
-    let mut w = settings("b1");
-    w.service.answer(
+    let service = Fixture::start(Data::sample());
+    install(&service);
+    service.answer(
         "list_browser_profiles",
         json!({
             "active": "default",
@@ -151,21 +152,63 @@ fn browser_profile_selector_lists_presets_and_saves_changes_via_set_bot() {
             ]
         }),
     );
-    w.service.change(|d| {
+    service.change(|d| {
         d.bots[0]["browserProfile"] = json!("default");
     });
-    w.service.send(json!({"type": "bots_changed"}));
-    bot_is(&mut w, |b| b.browser_profile.as_deref() == Some("default"));
+    let app = App::new(
+        Bridge::start(service.socket().to_path_buf()),
+        Zone::Fixed(0),
+        Some(picture_now()),
+        Some("b1"),
+    );
+    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    settle(&mut rt, native::window::picture_ready);
+    let mut w = World { rt, service };
+    go_page(&mut w, SETTINGS_PAGE);
+    settle(&mut w.rt, |a| {
+        [
+            "permissions",
+            "usage",
+            "secrets",
+            "agents",
+            "browser-profiles",
+        ]
+        .iter()
+        .all(|n| a.state.pages.get(&k("b1", n)).is_some())
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+    assert_eq!(w.rt.state().screen, Screen::BotSettings);
+    assert_eq!(
+        the_request(&w, "list_browser_profiles"),
+        json!({"bot": "b1"})
+    );
     assert!(has_key(&mut w.rt, "group-browser"));
     assert!(shows(&mut w.rt, "Browser profile"));
     let sel = k("b1", "browser-profile");
     assert_eq!(chosen(&mut w.rt, &sel), "Default");
 
-    choose(&mut w, &sel, "Work");
+    // Verify all presets plus the custom on-disk profile from `list_browser_profiles` render.
+    press(&mut w, &sel);
+    assert_eq!(
+        options_of(&mut w.rt, &sel),
+        ["Default", "Work", "Personal", "Dev", "client-a"]
+    );
+    assert!(w.rt.key_down(&KeyEvent::new("Escape")));
+    w.rt.finish_rows();
+
+    choose(&mut w, &sel, "client-a");
     assert_eq!(
         the_request(&w, "set_bot"),
-        json!({"bot": "b1", "browserProfile": "work"})
+        json!({"bot": "b1", "browserProfile": "client-a"})
     );
+    bot_is(&mut w, |b| b.browser_profile.as_deref() == Some("client-a"));
+    saved(&mut w, &sel);
+    assert_eq!(chosen(&mut w.rt, &sel), "client-a");
+
+    choose(&mut w, &sel, "Work");
+    let all = requests_waiting(&w, "set_bot", 2);
+    assert_eq!(all[1], json!({"bot": "b1", "browserProfile": "work"}));
     bot_is(&mut w, |b| b.browser_profile.as_deref() == Some("work"));
     saved(&mut w, &sel);
     assert_eq!(chosen(&mut w.rt, &sel), "Work");

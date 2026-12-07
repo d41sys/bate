@@ -1350,11 +1350,15 @@ impl Core {
                     .map_err(|e| ("trash_failed", e))
                     .and_then(|()| self.forget_bot(&bot));
                 match gone {
-                    // Its Chrome has closed: all of its browser profiles follow, and then the answer.
-                    Ok(()) => {
-                        let dirs = browser::bot_profile_dirs(&paths::home(), &bot);
+                    // Close its Chrome off `Core::run`, then move all of its browser profiles to
+                    // the Trash before replying.
+                    Ok(browser) => {
+                        let home = paths::home();
                         self.reply_later(client, &id, "delete_bot", move || {
-                            for (slug, profile) in dirs {
+                            if let Some(browser) = browser {
+                                browser.close_and_wait();
+                            }
+                            for (slug, profile) in browser::bot_profile_dirs(&home, &bot) {
                                 let trash_name = if slug == proto::browser::DEFAULT_PROFILE {
                                     format!("{label} browser")
                                 } else {
@@ -3917,7 +3921,7 @@ impl Core {
 
     /// What `delete_bot` does once the bot's folder is in the Trash: its engine, what waits for
     /// it, its browser and its rows go.
-    fn forget_bot(&mut self, bot: &str) -> Result<(), Refusal> {
+    fn forget_bot(&mut self, bot: &str) -> Result<Option<browser::Handle>, Refusal> {
         self.on_engine_gone(bot);
         // Its acceptance command, if one still runs, ends with it; whoever waits is told.
         self.stop_check(bot);
@@ -3929,8 +3933,8 @@ impl Core {
         for mail in self.store.mail_in("waiting", Some(bot)).map_err(internal)? {
             self.answer_mail(mail.seq, Err("the bot was deleted".into()), None);
         }
-        // Its Chrome closes with the handle.
-        self.browsers.remove(bot);
+        // Detached here; the caller waits for Chrome to exit before trashing its profiles.
+        let browser = self.browsers.remove(bot);
         let project = self.project_of(bot).map_err(internal)?;
         // The database clears its place in the project, and the project's lead if it was.
         self.store.delete_bot(bot).map_err(internal)?;
@@ -3941,7 +3945,7 @@ impl Core {
             self.projects_changed(&[bot.to_owned()]);
         }
         self.broadcast(&json!({"type": "bots_changed"}));
-        Ok(())
+        Ok(browser)
     }
 
     fn bot_of(&self, f: &Value) -> Result<String, Refusal> {

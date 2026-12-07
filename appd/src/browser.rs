@@ -345,6 +345,7 @@ enum Work {
         url: Option<String>,
         reply: Sender<Result<(), String>>,
     },
+    Close,
 }
 
 /// The service's side of a bot's browser: the thread that drives it runs until the service
@@ -355,6 +356,7 @@ pub struct Handle {
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
+    thread: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
 }
 
 impl Handle {
@@ -375,12 +377,13 @@ impl Handle {
             proxy,
             chrome: None,
         };
-        thread::spawn(move || browser.serve(jobs));
+        let handle = thread::spawn(move || browser.serve(jobs));
         Handle {
             work,
             taken,
             recording,
             steps,
+            thread: Arc::new(Mutex::new(Some(handle))),
         }
     }
 
@@ -425,6 +428,17 @@ impl Handle {
     pub fn hand_back(&self) {
         if self.taken.swap(false, Ordering::SeqCst) {
             let _ = self.work.send(Work::HandBack);
+        }
+    }
+
+    /// Signals the browser thread to close Chrome gracefully and waits for it to exit.
+    /// Call off `Core::run`.
+    pub fn close_and_wait(self) {
+        let _ = self.work.send(Work::Close);
+        let thread = self.thread.clone();
+        drop(self);
+        if let Some(handle) = thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = handle.join();
         }
     }
 }
@@ -569,6 +583,7 @@ impl Browser {
                     let result = self.begin_recording(url.as_deref());
                     let _ = reply.send(result);
                 }
+                Work::Close => break,
             }
         }
         if let Some(chrome) = self.chrome.take() {
@@ -1170,6 +1185,9 @@ pub fn profile_dir(home: &Path, bot: &str, name: &str) -> Result<PathBuf, String
 
 /// Returns all on-disk browser profile directories belonging to `bot`, as `(slug, path)` pairs.
 pub fn bot_profile_dirs(home: &Path, bot: &str) -> Vec<(String, PathBuf)> {
+    if !crate::paths::valid_browser_bot_id(bot) {
+        return Vec::new();
+    }
     let base = crate::paths::browsers_dir_in(home);
     let Ok(entries) = std::fs::read_dir(&base) else {
         return Vec::new();
@@ -1691,6 +1709,9 @@ mod tests {
                 ("work".into(), d2.clone()),
             ]
         );
+        // Synthetic bot IDs containing the `--` separator never match another bot's `<bot>--<slug>` folder.
+        assert!(bot_profile_dirs(&root, "bot1--work").is_empty());
+        assert!(profile_dir(&root, "a--work", "default").is_err());
 
         let listed = list_profiles(&root, "bot1", "qa_1");
         assert_eq!(

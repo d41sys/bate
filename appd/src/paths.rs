@@ -11,21 +11,30 @@ pub fn browsers_dir_in(home: &Path) -> PathBuf {
     home.join(BROWSERS)
 }
 
+/// Validates a bot ID for browser profile directory naming and confinement.
+///
+/// Rejects empty IDs, parent traversal (`..`), the `<bot>--<slug>` separator (`--`),
+/// control characters, path separators, and anything other than a single normal path component.
+pub fn valid_browser_bot_id(bot: &str) -> bool {
+    if bot.is_empty()
+        || bot.contains("..")
+        || bot.contains("--")
+        || bot
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+    {
+        return false;
+    }
+    let mut bot_parts = Path::new(bot).components();
+    matches!(bot_parts.next(), Some(Component::Normal(_))) && bot_parts.next().is_none()
+}
+
 /// Resolves a bot's named browser profile directory strictly inside `<home>/browsers`.
 ///
 /// The `"default"` profile maps to `<home>/browsers/<bot>` for backward compatibility with
 /// existing sessions. Any other validated profile maps to `<home>/browsers/<bot>--<profile>`.
 pub fn browser_profile_dir(home: &Path, bot: &str, profile: &str) -> Result<PathBuf, String> {
-    if bot.is_empty()
-        || bot.contains("..")
-        || bot
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
-    {
-        return Err("invalid bot id for browser profile path".into());
-    }
-    let mut bot_parts = Path::new(bot).components();
-    if !matches!(bot_parts.next(), Some(Component::Normal(_))) || bot_parts.next().is_some() {
+    if !valid_browser_bot_id(bot) {
         return Err("invalid bot id for browser profile path".into());
     }
     let slug = proto::browser::normalize_profile(profile)?;
@@ -123,9 +132,23 @@ mod tests {
                 "{bad_profile:?}"
             );
         }
-        for bad_bot in ["", "..", "../escape", "a/b", "a\\b", "a\0b", "bot\n"] {
+        for bad_bot in [
+            "",
+            "..",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "a\0b",
+            "bot\n",
+            "a--work",
+            "--",
+        ] {
             assert!(
                 browser_profile_dir(home, bad_bot, "work").is_err(),
+                "{bad_bot:?}"
+            );
+            assert!(
+                browser_profile_dir(home, bad_bot, "default").is_err(),
                 "{bad_bot:?}"
             );
         }
