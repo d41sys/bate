@@ -181,15 +181,21 @@ impl Window {
         id
     }
 
-    fn ok(&mut self, command: &str, fields: Value) -> Value {
+    fn ok_with_events(&mut self, command: &str, fields: Value) -> (Value, Vec<Value>) {
         let id = self.send(command, fields);
+        let mut events = Vec::new();
         loop {
             let f = self.frame();
             if f["type"] == "response" && f["id"] == id.as_str() {
                 assert_eq!(f["success"], true, "{command} failed: {f}");
-                return f["data"].clone();
+                return (f["data"].clone(), events);
             }
+            events.push(f);
         }
+    }
+
+    fn ok(&mut self, command: &str, fields: Value) -> Value {
+        self.ok_with_events(command, fields).0
     }
 
     fn wait_question(&mut self, bot: &str) -> Value {
@@ -663,4 +669,74 @@ fn live_cli_browser_routes_through_approval_gate() {
     let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(parsed["ok"], false);
     assert!(parsed["error"].as_str().unwrap().contains("denied by user"));
+}
+
+#[test]
+fn live_mcp_pause_cancels_pending_approval_and_rejects_client() {
+    let home = Home::new("mcp-pause");
+    let _svc = Service::start(&home);
+    let mut win = Window::connect(&home);
+    let bot = win.ok("create_bot", json!({"name": "Pausable"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mut mcp = McpChild::spawn(&home, &bot, None);
+    mcp.write_json(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "memory_write", "arguments": {"name": "paused.md", "text": "must not write"}}
+    }));
+    let q = win.wait_question(&bot);
+    let qid = q["question"].as_str().unwrap().to_owned();
+    assert_eq!(q["mcpBridge"], true);
+
+    // Pausing the bot must close the open approval card (emitting `question_closed`) and reject the
+    // waiting MCP client cleanly.
+    let (_, events) = win.ok_with_events("set_paused", json!({"bot": bot, "paused": true}));
+    assert!(
+        events.iter().any(|ev| {
+            ev["type"] == "question_closed"
+                && ev["bot"] == bot.as_str()
+                && ev["question"] == qid.as_str()
+        }),
+        "expected question_closed broadcast when pausing bot, got events: {events:?}"
+    );
+    win.wait_no_questions(&bot);
+
+    let paused_res = mcp.read_json();
+    assert_eq!(paused_res["id"], 1);
+    assert_eq!(paused_res["result"]["isError"], true);
+    let err_text = paused_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        err_text.contains("the bot is paused"),
+        "expected paused error, got: {err_text}"
+    );
+    assert!(
+        !home
+            .path()
+            .join(format!("bots/{bot}/memory/paused.md"))
+            .exists(),
+        "write must not execute when bot is paused"
+    );
+
+    // Subsequent MCP calls while paused are also rejected immediately.
+    mcp.write_json(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "memory_list", "arguments": {}}
+    }));
+    let second_res = mcp.read_json();
+    assert_eq!(second_res["id"], 2);
+    assert_eq!(second_res["result"]["isError"], true);
+    assert!(
+        second_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("the bot is paused")
+    );
+
+    assert!(mcp.close_and_wait().success());
 }

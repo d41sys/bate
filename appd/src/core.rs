@@ -5630,10 +5630,11 @@ impl Core {
         if !paused {
             self.drain_queue(bot);
         } else {
-            // A routine that waits for its precheck does not start, and an acceptance command
-            // that runs ends.
+            // A routine that waits for its precheck does not start, an acceptance command that
+            // runs ends, and pending/in-flight MCP calls are cancelled cleanly.
             self.cancel_starts(bot, None, Some("paused"));
             self.stop_check(bot);
+            self.cancel_mcp_bridge(bot, "the bot is paused");
             if self.occupied(bot) {
                 self.send_op(bot, Op::Abort, Waiter::Quiet)?;
             }
@@ -6937,6 +6938,9 @@ impl Core {
                 "a send or change in an Apple app is asked about every time",
             ));
         }
+        if choice != DENY && self.is_paused(bot) {
+            return Err(refuse_paused());
+        }
         let pending = self.mcp_pending.remove(question).expect("checked above");
         self.store
             .take_question(conversation, question)
@@ -7334,7 +7338,8 @@ impl Core {
         self.deliver_mcp_reply(reply, result);
     }
 
-    /// Cancels all pending/in-flight MCP tool calls for `bot` when its engine stops or bot is deleted.
+    /// Cancels all pending/in-flight MCP tool calls for `bot` when it is paused, its engine stops,
+    /// or it is deleted.
     fn cancel_mcp_bridge(&mut self, bot: &str, reason: &str) {
         let pending_ids: Vec<String> = self
             .mcp_pending
@@ -7342,11 +7347,27 @@ impl Core {
             .filter(|(_, p)| p.bot == bot)
             .map(|(k, _)| k.clone())
             .collect();
+        let mut closed_any = false;
         for qid in pending_ids {
             if let Some(p) = self.mcp_pending.remove(&qid) {
-                let _ = self.store.take_question(&p.conversation, &qid);
+                if self
+                    .store
+                    .take_question(&p.conversation, &qid)
+                    .unwrap_or(false)
+                {
+                    self.broadcast(&json!({
+                        "type": "question_closed",
+                        "bot": p.bot,
+                        "conversation": p.conversation,
+                        "question": qid,
+                    }));
+                    closed_any = true;
+                }
                 self.deliver_mcp_reply(p.reply, Err(reason.to_owned()));
             }
+        }
+        if closed_any {
+            self.broadcast(&json!({"type": "bots_changed"}));
         }
         let inflight_ids: Vec<String> = self
             .mcp_inflight

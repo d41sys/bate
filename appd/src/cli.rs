@@ -21,6 +21,7 @@ use crate::{paths, sys};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+pub const MAX_TIMEOUT_SECS: u64 = 86_400;
 
 pub const STATUS_USAGE: &str = "usage: appd status [--json]";
 pub const RUN_USAGE: &str = "usage: appd run --bot <id-or-name> [--json] [--timeout <secs>] [--detach] [--conversation <id>] <prompt>";
@@ -114,7 +115,7 @@ impl SocketClient {
         timeout: Option<Duration>,
     ) -> Result<Value, RpcError> {
         let id = self.send(command, fields).map_err(RpcError::Io)?;
-        let deadline = timeout.map(|d| Instant::now() + d);
+        let deadline = timeout.and_then(|d| Instant::now().checked_add(d));
         loop {
             let frame = self.recv_raw(deadline)?;
             let is_match = frame.get("type").and_then(Value::as_str) == Some("response")
@@ -255,6 +256,15 @@ pub struct McpServeArgs {
     pub mode: McpMode,
 }
 
+fn parse_timeout_secs(val: &str) -> Result<u64, String> {
+    match val.parse::<u64>() {
+        Ok(secs) if (1..=MAX_TIMEOUT_SECS).contains(&secs) => Ok(secs),
+        _ => Err(format!(
+            "`--timeout` must be a whole number of seconds between 1 and {MAX_TIMEOUT_SECS}"
+        )),
+    }
+}
+
 pub fn parse_status(args: &[String]) -> ParseOutcome<StatusArgs> {
     let mut json = false;
     for arg in args {
@@ -324,14 +334,9 @@ pub fn parse_run(args: &[String]) -> ParseOutcome<RunArgs> {
                             RUN_USAGE,
                         );
                     };
-                    match val.parse::<u64>() {
-                        Ok(secs) if secs >= 1 => timeout = Some(secs),
-                        _ => {
-                            return ParseOutcome::Error(
-                                "`--timeout` must be a whole number of seconds >= 1".into(),
-                                RUN_USAGE,
-                            );
-                        }
+                    match parse_timeout_secs(val) {
+                        Ok(secs) => timeout = Some(secs),
+                        Err(msg) => return ParseOutcome::Error(msg, RUN_USAGE),
                     }
                     i += 2;
                     continue;
@@ -348,14 +353,9 @@ pub fn parse_run(args: &[String]) -> ParseOutcome<RunArgs> {
                 }
                 s if s.starts_with("--timeout=") => {
                     let val = &s["--timeout=".len()..];
-                    match val.parse::<u64>() {
-                        Ok(secs) if secs >= 1 => timeout = Some(secs),
-                        _ => {
-                            return ParseOutcome::Error(
-                                "`--timeout` must be a whole number of seconds >= 1".into(),
-                                RUN_USAGE,
-                            );
-                        }
+                    match parse_timeout_secs(val) {
+                        Ok(secs) => timeout = Some(secs),
+                        Err(msg) => return ParseOutcome::Error(msg, RUN_USAGE),
                     }
                     i += 1;
                     continue;
@@ -444,14 +444,9 @@ pub fn parse_browser(args: &[String]) -> ParseOutcome<BrowserArgs> {
                             BROWSER_USAGE,
                         );
                     };
-                    match val.parse::<u64>() {
-                        Ok(secs) if secs >= 1 => timeout = Some(secs),
-                        _ => {
-                            return ParseOutcome::Error(
-                                "`--timeout` must be a whole number of seconds >= 1".into(),
-                                BROWSER_USAGE,
-                            );
-                        }
+                    match parse_timeout_secs(val) {
+                        Ok(secs) => timeout = Some(secs),
+                        Err(msg) => return ParseOutcome::Error(msg, BROWSER_USAGE),
                     }
                     i += 2;
                     continue;
@@ -468,14 +463,9 @@ pub fn parse_browser(args: &[String]) -> ParseOutcome<BrowserArgs> {
                 }
                 s if s.starts_with("--timeout=") => {
                     let val = &s["--timeout=".len()..];
-                    match val.parse::<u64>() {
-                        Ok(secs) if secs >= 1 => timeout = Some(secs),
-                        _ => {
-                            return ParseOutcome::Error(
-                                "`--timeout` must be a whole number of seconds >= 1".into(),
-                                BROWSER_USAGE,
-                            );
-                        }
+                    match parse_timeout_secs(val) {
+                        Ok(secs) => timeout = Some(secs),
+                        Err(msg) => return ParseOutcome::Error(msg, BROWSER_USAGE),
                     }
                     i += 1;
                     continue;
@@ -880,7 +870,7 @@ pub fn cmd_run(args: &[String]) -> ExitCode {
     let nonce = format!("cli-{}", sys::random_hex(8));
     let deadline = parsed
         .timeout
-        .map(|secs| Instant::now() + Duration::from_secs(secs));
+        .and_then(|secs| Instant::now().checked_add(Duration::from_secs(secs)));
     let mut prompt_fields = Map::new();
     prompt_fields.insert("bot".into(), Value::String(bot_id.clone()));
     prompt_fields.insert("conversation".into(), Value::String(conversation.clone()));
@@ -1366,5 +1356,54 @@ mod tests {
             parse_mcp(&vec_s(&["serve"])),
             ParseOutcome::Error(..)
         ));
+    }
+
+    #[test]
+    fn rejects_extreme_or_out_of_range_timeouts() {
+        for bad in ["0", "86401", "18446744073709551615"] {
+            assert!(
+                matches!(
+                    parse_run(&vec_s(&["--bot", "b1", "--timeout", bad, "hi"])),
+                    ParseOutcome::Error(..)
+                ),
+                "expected parse_run to reject --timeout {bad}"
+            );
+            assert!(
+                matches!(
+                    parse_run(&vec_s(&["--bot", "b1", &format!("--timeout={bad}"), "hi"])),
+                    ParseOutcome::Error(..)
+                ),
+                "expected parse_run to reject --timeout={bad}"
+            );
+            assert!(
+                matches!(
+                    parse_browser(&vec_s(&["--bot", "b1", "--timeout", bad, "look"])),
+                    ParseOutcome::Error(..)
+                ),
+                "expected parse_browser to reject --timeout {bad}"
+            );
+            assert!(
+                matches!(
+                    parse_browser(&vec_s(&[
+                        "--bot",
+                        "b1",
+                        &format!("--timeout={bad}"),
+                        "look"
+                    ])),
+                    ParseOutcome::Error(..)
+                ),
+                "expected parse_browser to reject --timeout={bad}"
+            );
+        }
+
+        // Exact upper bound (24h) is accepted.
+        match parse_run(&vec_s(&["--bot", "b1", "--timeout", "86400", "hi"])) {
+            ParseOutcome::Parsed(args) => assert_eq!(args.timeout, Some(MAX_TIMEOUT_SECS)),
+            other => panic!("expected Parsed at MAX_TIMEOUT_SECS, got {other:?}"),
+        }
+        match parse_browser(&vec_s(&["--bot", "b1", "--timeout=86400", "look"])) {
+            ParseOutcome::Parsed(args) => assert_eq!(args.timeout, Some(MAX_TIMEOUT_SECS)),
+            other => panic!("expected Parsed at MAX_TIMEOUT_SECS, got {other:?}"),
+        }
     }
 }
