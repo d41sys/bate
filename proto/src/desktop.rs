@@ -136,20 +136,22 @@ impl Call {
     /// A read of the Messages history, from the `messages` tool's `action` (`read` or `search`)
     /// and fields, all text and checked here.
     pub fn history(action: &str, with: &str, query: &str, limit: &str) -> Result<Call, String> {
-        let short = |s: &str, what: &str| match s.chars().count() > MAX_QUERY
-            || s.chars().any(char::is_control)
-        {
-            true => Err(format!(
-                "`{what}` may be {MAX_QUERY} characters, on one line"
-            )),
-            false => Ok(()),
+        let short = |s: &str, what: &str| {
+            if s.chars().count() > MAX_QUERY || s.chars().any(is_line_or_control) {
+                Err(format!(
+                    "`{what}` may be {MAX_QUERY} characters, on one line"
+                ))
+            } else {
+                Ok(())
+            }
         };
         short(with, "to")?;
         short(query, "query")?;
         match (action, query.is_empty()) {
-            ("search", true) => return Err("`search` needs a `query`.".into()),
             ("read", false) => return Err("`query` is for `search`; `read` has none.".into()),
-            _ => {}
+            ("read", true) | ("search", false) => {}
+            ("search", true) => return Err("`search` needs a `query`.".into()),
+            _ => return Err("`action` must be `read` or `search`.".into()),
         }
         let limit = match limit {
             "" => DEFAULT_MESSAGES,
@@ -183,8 +185,13 @@ impl Call {
     }
 }
 
+fn is_line_or_control(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 fn name(app: &str) -> Result<(), String> {
-    if app.trim().is_empty() || app.chars().count() > MAX_APP || app.chars().any(char::is_control) {
+    if app.trim().is_empty() || app.chars().count() > MAX_APP || app.chars().any(is_line_or_control)
+    {
         return Err("`app` must be the name of an app, as `apps` lists it".into());
     }
     Ok(())
@@ -218,10 +225,14 @@ pub fn peer_exe(stream: &UnixStream) -> Option<PathBuf> {
             &mut len,
         )
     };
+    if rc != 0 || (len as usize) != std::mem::size_of::<libc::pid_t>() || pid <= 0 {
+        return None;
+    }
     let mut path = [0u8; 4096];
-    // SAFETY: the pointer and length describe `path`.
+    // SAFETY: the pointer and length describe `path`, and `pid` is a positive peer pid.
     let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-    (rc == 0 && n > 0).then(|| PathBuf::from(OsStr::from_bytes(&path[..n as usize])))
+    (n > 0 && (n as usize) <= path.len())
+        .then(|| PathBuf::from(OsStr::from_bytes(&path[..n as usize])))
 }
 
 /// Whether `exe` is the service's program, which the helper obeys.
@@ -330,6 +341,10 @@ mod tests {
             call("read", "", "", "many"),
             call("read", &long, "", ""),
             call("read", "a\nb", "", ""),
+            call("send", "", "", ""),
+            call("send", "+49", "hi", ""),
+            call("bogus", "", "", ""),
+            call("", "", "", ""),
         ] {
             assert!(bad.is_err(), "{bad:?}");
         }
@@ -339,6 +354,25 @@ mod tests {
         })
         .unwrap();
         assert_eq!(line, r#"{"id":1,"action":"messages","limit":20}"#);
+    }
+
+    #[test]
+    fn single_line_desktop_and_history_fields_reject_controls_and_unicode_line_breaks() {
+        for bad in [
+            "a\u{000B}b",
+            "a\u{000C}b",
+            "a\u{0085}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "a\x1bb",
+        ] {
+            assert!(
+                parse(json!({"action": "look", "app": bad})).is_err(),
+                "{bad:?}"
+            );
+            assert!(Call::history("read", bad, "", "").is_err(), "{bad:?}");
+            assert!(Call::history("search", "", bad, "").is_err(), "{bad:?}");
+        }
     }
 
     #[test]
