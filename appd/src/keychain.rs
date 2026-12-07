@@ -124,6 +124,22 @@ fn find(keychain: &SecKeychain, account: &str) -> base::Result<Option<(String, S
     }
 }
 
+/// Read-only lookup across `own` and (if present) `before`, without migrating or mutating items.
+fn find_any(
+    own: &SecKeychain,
+    before: Option<&SecKeychain>,
+    account: &str,
+) -> base::Result<Option<String>> {
+    if let Some((secret, _)) = find(own, account)? {
+        return Ok(Some(secret));
+    }
+    Ok(before
+        .map(|b| find(b, account))
+        .transpose()?
+        .flatten()
+        .map(|(secret, _)| secret))
+}
+
 /// The secret `own` has; one only `before` has is moved to `own` first, so macOS asks about it
 /// one last time.
 fn read(
@@ -249,6 +265,18 @@ fn settle<T>(account: &str, done: base::Result<T>) -> Result<T> {
 /// for in a child, and this fails with `Waiting` meanwhile: never `None`.
 pub fn get(account: &str) -> Result<Option<String>> {
     on_items(account, |own, before| read(own, before, account))
+}
+
+/// Non-blocking, non-interactive read: returns the secret only if the Keychain yields it
+/// immediately without prompting. Unlike [`get`], an item macOS would ask about returns
+/// [`Error::Waiting`] directly without spawning `appd keychain ask` or updating [`ASKS`].
+pub fn get_silent(account: &str) -> Result<Option<String>> {
+    let (own, before) = open()?;
+    match hook(account).and_then(|()| find_any(&own, before.as_ref(), account)) {
+        Ok(v) => Ok(v),
+        Err(e) if classify(e.code()) == Code::WouldAsk => Err(Error::Waiting),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Runs `op` on the keychains, and settles what it says. Only `op` can mean "macOS would ask":

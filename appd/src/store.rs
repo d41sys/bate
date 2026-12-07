@@ -2986,6 +2986,33 @@ impl Store {
             .collect()
     }
 
+    /// Pre-hydrates `crate::log` with every stored bot secret that can be read immediately from
+    /// the Keychain without blocking or prompting interactively. Missing items, items waiting for
+    /// macOS authorization (`Error::Waiting`), and Keychain OS errors are silently skipped.
+    pub fn hydrate_log_secrets(&self) -> usize {
+        let rows: Vec<(String, String)> = match self
+            .0
+            .prepare("SELECT bot, name FROM secrets ORDER BY bot, name")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            }) {
+            Ok(rows) => rows,
+            Err(_) => return 0,
+        };
+        let mut hydrated = 0;
+        for (bot, name) in rows {
+            let key = secret_account(&bot, &name);
+            if let Ok(Some(value)) = keychain::get_silent(&key)
+                && !value.is_empty()
+            {
+                crate::log::register_secret(key, name, value);
+                hydrated += 1;
+            }
+        }
+        hydrated
+    }
+
     /// The value of the bot's secret `name`, from the Keychain; `None` when it has none.
     pub fn secret_value(&self, bot: &str, name: &str) -> Result<Option<String>> {
         let key = secret_account(bot, name);

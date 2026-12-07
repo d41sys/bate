@@ -8394,6 +8394,103 @@ fn a_fill_while_macos_asks_about_the_secret_says_so_and_is_not_no_such_secret() 
 }
 
 #[test]
+fn restarted_service_hydrates_keychain_secrets_into_log_redaction_at_boot_without_prompting() {
+    let home = home("boot-hydrate-secrets");
+    let pid = std::process::id();
+    let secret = format!("boot pw/{pid}/&");
+    let secret_pct = format!("boot%20pw%2F{pid}%2F%26");
+
+    // 1. Store a secret in Keychain on the first service instance, then stop it.
+    let bot = {
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let bot = w.create_bot();
+        w.ok(
+            "put_secret",
+            json!({
+                "bot": bot,
+                "name": "boot_pw",
+                "site": "127.0.0.1",
+                "value": secret,
+            }),
+        );
+        bot
+    };
+
+    // 2. Restart on the same home with an engine that immediately logs raw and percent-encoded
+    //    forms to stderr and echoes the secret in a reply, BEFORE any secret_value/put_secret call.
+    let leak_engine = home.join("leak-engine");
+    fs::write(
+        &leak_engine,
+        format!(
+            "#!/bin/sh\n\
+             echo '{{\"type\":\"ready\",\"protocol\":1}}'\n\
+             while IFS= read -r line; do\n\
+               id=$(printf '%s' \"$line\" | sed 's/^{{\"id\":\"\\([^\"]*\\)\".*/\\1/')\n\
+               ok=\"{{\\\"type\\\":\\\"response\\\",\\\"id\\\":\\\"$id\\\"}}\"\n\
+               case \"$line\" in\n\
+                 *'\"type\":\"start\"'*)\n\
+                   printf 'leak=%s pct=%s\\n' '{secret}' '{secret_pct}' >&2\n\
+                   echo \"$ok\"\n\
+                   echo '{{\"type\":\"session\",\"session\":\"s1\"}}' ;;\n\
+                 *'\"type\":\"prompt\"'*)\n\
+                   nonce=$(printf '%s' \"$line\" | sed 's/.*\"nonce\":\"\\([^\"]*\\)\".*/\\1/')\n\
+                   echo \"$ok\"\n\
+                   echo \"{{\\\"type\\\":\\\"turn_start\\\",\\\"nonce\\\":\\\"$nonce\\\"}}\"\n\
+                   printf '{{\"type\":\"text\",\"delta\":\"echo %s\"}}\\n' '{secret}'\n\
+                   echo '{{\"type\":\"turn_end\",\"reason\":\"done\"}}' ;;\n\
+                 *) echo \"$ok\" ;;\n\
+               esac\n\
+             done\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&leak_engine, fs::Permissions::from_mode(0o755)).unwrap();
+
+    {
+        let _service = Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", &leak_engine);
+        });
+        let mut w = Window::connect(&home);
+        w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ping"}));
+        let done = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+        assert_eq!(done["entry"]["reason"], "done", "{done}");
+
+        let log_path = home.join("logs/appd.log");
+        eventually("engine stderr line flushed to appd.log", || {
+            fs::read_to_string(&log_path)
+                .unwrap_or_default()
+                .contains("engine: leak=")
+        });
+        let daemon_log = fs::read_to_string(&log_path).unwrap();
+        assert!(
+            daemon_log.contains("engine: leak=[secret boot_pw] pct=[secret boot_pw]"),
+            "{daemon_log}"
+        );
+        assert!(!daemon_log.contains(&secret), "{daemon_log}");
+        assert!(!daemon_log.contains(&secret_pct), "{daemon_log}");
+
+        let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+        assert!(history.contains("echo [secret boot_pw]"), "{history}");
+        assert!(!history.contains(&secret), "{history}");
+    }
+
+    // 3. Restart under APPD_KEYCHAIN_ASK with no approval file: boot hydration must skip
+    //    Error::Waiting silently without blocking Core::run or spawning an interactive ask child.
+    {
+        let _service = start_asking(&home, |_| {});
+        let mut w = Window::connect(&home);
+        let bots = w.ok("list_bots", json!({}))["bots"].clone();
+        assert_eq!(bots.as_array().unwrap().len(), 1, "{bots}");
+        assert_eq!(
+            asked(&home, &format!("secret:{bot}:boot_pw")),
+            0,
+            "boot hydration must not spawn an interactive keychain prompt"
+        );
+    }
+}
+
+#[test]
 fn a_bots_browser_reaches_only_the_hosts_of_its_network_limit() {
     let home = home("browser-net");
     let chrome = headless_chrome(&home);

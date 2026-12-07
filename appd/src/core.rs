@@ -930,6 +930,7 @@ impl Core {
         egress_port: Option<u16>,
         lan: Arc<crate::lan::Lan>,
     ) -> Core {
+        store.hydrate_log_secrets();
         if hook_port.is_none() {
             // Whoever holds the port instead is handed the token of every request meant for
             // us. New tokens make those worthless.
@@ -1321,6 +1322,7 @@ impl Core {
             Msg::KeychainAsked => {
                 // What was not started for want of a secret is started now; a turn that failed
                 // for it is not replayed: the window sends it again.
+                self.store.hydrate_log_secrets();
                 self.start_channels();
                 // Asks Tailscale and may make a certificate: not on this thread.
                 let lan = self.lan.clone();

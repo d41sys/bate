@@ -217,6 +217,7 @@ where
     candidates.sort_by(|a, b| {
         b.0.len()
             .cmp(&a.0.len())
+            .then_with(|| a.0.cmp(&b.0))
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| a.2.cmp(b.2))
     });
@@ -436,5 +437,38 @@ mod tests {
                 "nested": ["[secret shop]", 42]
             })
         );
+    }
+
+    #[test]
+    fn scrub_deduplicates_equal_length_colliding_forms_deterministically() {
+        // Equal raw length: `"a b"` form-encodes to `"a+b"`, colliding with `"a+b"`.
+        // `"middle"` sorts between `"alpha"` and `"zeta"` by name and shares form length 3.
+        let equal_len_orders = [
+            [("alpha", "a+b"), ("middle", "xyz"), ("zeta", "a b")],
+            [("zeta", "a b"), ("middle", "xyz"), ("alpha", "a+b")],
+            [("middle", "xyz"), ("zeta", "a b"), ("alpha", "a+b")],
+        ];
+        for secrets in equal_len_orders {
+            assert_eq!(
+                scrub("a+b xyz", secrets),
+                "[secret alpha] [secret middle]",
+                "{secrets:?}"
+            );
+        }
+
+        // Different raw lengths colliding on `"a%20b"` (len 5), with an intervening len-5 secret:
+        // longer raw value (`"zeta"`, len 5) must deterministically beat shorter (`"alpha"`, len 3).
+        let diff_raw_len_orders = [
+            [("alpha", "a b"), ("middle", "12345"), ("zeta", "a%20b")],
+            [("zeta", "a%20b"), ("middle", "12345"), ("alpha", "a b")],
+            [("middle", "12345"), ("alpha", "a b"), ("zeta", "a%20b")],
+        ];
+        for secrets in diff_raw_len_orders {
+            assert_eq!(
+                scrub("a%20b 12345", secrets),
+                "[secret zeta] [secret middle]",
+                "{secrets:?}"
+            );
+        }
     }
 }
