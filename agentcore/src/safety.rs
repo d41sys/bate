@@ -79,7 +79,9 @@ pub fn check_shell_hardline(command: &str) -> Result<(), String> {
 
 fn check_shell_hardline_inner(command: &str, depth: usize) -> Result<(), String> {
     if depth > MAX_SHELL_DEPTH {
-        return Ok(());
+        return refuse_shell(format!(
+            "more than {MAX_SHELL_DEPTH} nested commands cannot be checked"
+        ));
     }
     if is_fork_bomb(command) {
         return refuse_shell("fork bomb pattern is not allowed");
@@ -494,6 +496,23 @@ fn unwrap_command_tokens(tokens: &[String]) -> Option<(&str, &[String])> {
             i += 1;
             continue;
         }
+        // Grouping, negation and compound-command keywords: the command follows them.
+        if matches!(
+            tok,
+            "{" | "}"
+                | "!"
+                | "if"
+                | "then"
+                | "elif"
+                | "else"
+                | "while"
+                | "until"
+                | "do"
+                | "builtin"
+        ) {
+            i += 1;
+            continue;
+        }
         let base = cmd_basename(tok);
         match base {
             "sudo" => {
@@ -736,12 +755,23 @@ fn normalize_rm_target(raw: &str) -> String {
         s = if prefix.is_empty() { "/" } else { prefix };
     }
     if s.starts_with('/') {
-        normalize_lexical(Path::new(s))
+        return normalize_lexical(Path::new(s))
             .to_string_lossy()
-            .into_owned()
-    } else {
-        s.to_owned()
+            .into_owned();
     }
+    // `~/./*` or `$HOME/x/..` name the home folder as surely as `~/*` does.
+    for home in ["~", "$HOME", "${HOME}"] {
+        if let Some(rest) = s.strip_prefix(home)
+            && rest.starts_with('/')
+        {
+            let rest = normalize_lexical(Path::new(rest));
+            return match rest.to_string_lossy().as_ref() {
+                "/" => home.to_owned(),
+                rest => format!("{home}{rest}"),
+            };
+        }
+    }
+    s.to_owned()
 }
 
 fn is_catastrophic_rm_target(raw: &str, home: Option<&Path>) -> bool {
@@ -895,14 +925,28 @@ pub fn check_credential_path(path: &Path) -> Result<(), String> {
     check_credential_path_with_home(path, home.as_deref())
 }
 
+/// Refuses a recursive search rooted in, or above, a credential folder: searching `$HOME` or
+/// `/etc` would read the folders inside it.
+pub fn check_credential_search_root(path: &Path) -> Result<(), String> {
+    let home = env_home();
+    credential_guard(path, home.as_deref(), true)
+}
+
 /// Testable inner helper for [`check_credential_path`] that takes `home` explicitly so tests
 /// never mutate process-global environment variables.
 pub fn check_credential_path_with_home(path: &Path, home: Option<&Path>) -> Result<(), String> {
+    credential_guard(path, home, false)
+}
+
+fn credential_guard(path: &Path, home: Option<&Path>, recursive: bool) -> Result<(), String> {
     let expanded = expand_tilde(path, home);
     let resolved = resolve_path(&expanded);
+    let hits = |blocked: &Path| {
+        path_is_inside(&resolved, blocked) || (recursive && path_is_inside(blocked, &resolved))
+    };
 
     for sys in SYSTEM_CREDENTIAL_PATHS {
-        if path_is_inside(&resolved, Path::new(sys)) {
+        if hits(Path::new(sys)) {
             return Err(format!(
                 "Refused by credential-folder guard: access to {sys} is not allowed"
             ));
@@ -913,7 +957,7 @@ pub fn check_credential_path_with_home(path: &Path, home: Option<&Path>) -> Resu
         let canon_home = resolve_path(home_dir);
         for rel in HOME_CREDENTIAL_PATHS {
             let blocked = canon_home.join(rel);
-            if path_is_inside(&resolved, &blocked) {
+            if hits(&blocked) {
                 return Err(format!(
                     "Refused by credential-folder guard: access to ~/{rel} is not allowed"
                 ));
@@ -922,7 +966,7 @@ pub fn check_credential_path_with_home(path: &Path, home: Option<&Path>) -> Resu
     } else {
         for rel in HOME_CREDENTIAL_PATHS {
             let blocked = Path::new("~").join(rel);
-            if path_is_inside(&resolved, &blocked) {
+            if hits(&blocked) {
                 return Err(format!(
                     "Refused by credential-folder guard: access to ~/{rel} is not allowed"
                 ));
@@ -1042,6 +1086,58 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn shell_hardline_refuses_uninspectable_nesting() {
+        let nested = |depth| format!("{}:{}", "echo $(".repeat(depth), ")".repeat(depth));
+        assert!(check_shell_hardline(&nested(MAX_SHELL_DEPTH)).is_ok());
+        assert!(
+            check_shell_hardline(&nested(MAX_SHELL_DEPTH + 1)).is_err(),
+            "shell hardline accepted a command it could not fully inspect"
+        );
+    }
+
+    #[test]
+    fn shell_hardline_checks_compound_commands() {
+        for cmd in [
+            "{ rm --no-preserve-root; }",
+            "! rm --no-preserve-root",
+            "if rm --no-preserve-root; then :; fi",
+            "if true; then rm --no-preserve-root; fi",
+            "if false; then :; elif rm --no-preserve-root; then :; fi",
+            "if false; then :; else rm --no-preserve-root; fi",
+            "for x in a; do rm --no-preserve-root; done",
+            "while rm --no-preserve-root; do :; done",
+            "until rm --no-preserve-root; do :; done",
+            "builtin eval 'rm --no-preserve-root'",
+        ] {
+            assert!(
+                check_shell_hardline(cmd).is_err(),
+                "expected refusal: {cmd}"
+            );
+        }
+
+        assert!(check_shell_hardline("echo { rm --no-preserve-root }").is_ok());
+    }
+
+    #[test]
+    fn shell_hardline_normalizes_home_deletion_targets() {
+        for home in ["~", "$HOME", "${HOME}"] {
+            for suffix in ["/./*", "/cache/..", "//cache/../.*/"] {
+                let cmd = format!("rm -rf {home}{suffix}");
+                assert!(
+                    check_shell_hardline(&cmd).is_err(),
+                    "expected refusal: {cmd}"
+                );
+            }
+
+            let cmd = format!("rm -rf {home}/./cache");
+            assert!(
+                check_shell_hardline(&cmd).is_ok(),
+                "unexpected refusal: {cmd}"
+            );
+        }
     }
 
     #[test]

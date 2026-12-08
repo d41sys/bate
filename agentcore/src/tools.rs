@@ -1,6 +1,6 @@
 //! The engine's tools: `read`, `write`, `edit`, `run`, `search`, `web_fetch`.
 
-use crate::safety::{check_credential_path, check_shell_hardline};
+use crate::safety::{check_credential_path, check_credential_search_root, check_shell_hardline};
 use proto::permissions::Kind;
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -350,7 +350,11 @@ pub fn run(
         }
         "search" => {
             let raw_path = args.get("path").and_then(Value::as_str).unwrap_or(".");
-            checked_path(dir, raw_path)?;
+            let root = checked_path(dir, raw_path)?;
+            if raw_path == "~" || raw_path.starts_with("~/") {
+                check_credential_search_root(Path::new(raw_path))?;
+            }
+            check_credential_search_root(&root)?;
             let files_only = args.get("filesOnly").and_then(Value::as_bool) == Some(true);
             let flags = if files_only { "-rlEI" } else { "-rnEI" };
             let mut cmd = Command::new("grep");
@@ -1750,6 +1754,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(patched, "fn f() {\n    let x = 10;\n    let y = 20;\n}\n");
+    }
+
+    #[test]
+    fn credential_guard_refuses_recursive_system_search_before_grep() {
+        let err = call("search", json!({"pattern": "["}), Path::new("/etc")).unwrap_err();
+        assert!(
+            err.starts_with("Refused by credential-folder guard:"),
+            "expected the path guard, not grep's invalid regex error: {err}"
+        );
     }
 
     #[test]
