@@ -2886,17 +2886,9 @@ mod tests {
             of("find_files", json!({"path": "src", "pattern": "*.rs"})),
             (Kind::Read, "src".into())
         );
-        assert_eq!(
-            of(
-                "apply_patch",
-                json!({"patch": "*** Begin Patch\n*** Add File: a.rs\n+x\n*** Delete File: b.rs\n*** End Patch"})
-            ),
-            (Kind::Write, "a.rs, b.rs".into())
-        );
-        assert_eq!(
-            of("apply_patch", json!({"patch": "not a valid patch"})),
-            (Kind::Write, "patch".into())
-        );
+        // A patch is asked about file by file (`patch_targets`), not as one action.
+        let patch = json!({"patch": "*** Begin Patch\n*** Add File: a.rs\n+x\n*** End Patch"});
+        assert!(action("apply_patch", patch.as_object().unwrap()).is_none());
         assert!(action("fly", &Map::new()).is_none());
     }
 
