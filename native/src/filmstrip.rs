@@ -156,7 +156,7 @@ pub fn strip(frames: &[StepFrame], selected: Option<&str>, cx: &Cx) -> Option<El
                 frame.label.clone()
             };
             let (card_fill, card_border, badge_fill, badge_ink) = if active {
-                (k.warn_soft, k.mark, k.bg_raised, k.warn)
+                (k.bg_current, k.accent, k.bg_raised, k.fg)
             } else {
                 (k.bg_soft, k.border, k.bg_soft_2, k.fg_muted)
             };
@@ -192,7 +192,7 @@ pub fn strip(frames: &[StepFrame], selected: Option<&str>, cx: &Cx) -> Option<El
                     frame_meta(frame),
                     SIZE_SMALL,
                     LEADING_SMALL,
-                    if active { k.warn } else { k.fg_muted },
+                    k.fg_muted,
                 ))
         })
         .collect();

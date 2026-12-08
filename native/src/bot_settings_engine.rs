@@ -196,17 +196,13 @@ pub fn provider_profile_row(
         &options,
         selected,
         move |app, value| {
-            let profile = if value.is_empty() {
-                Value::Null
-            } else {
-                json!(value)
-            };
+            let provider_id = (!value.is_empty()).then_some(value);
             run(
                 app,
                 &bot_id,
                 "provider-profile",
-                "set_bot",
-                json!({"bot": bot_id, "provider": profile}),
+                "set_bot_provider",
+                json!({"bot": bot_id, "providerId": provider_id}),
             );
         },
     );
@@ -609,7 +605,8 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
     }
     if let Some(raw) = cx.app.state.pages.get(&cx.key("providers")) {
         let profiles = crate::settings::parse_provider_profiles(raw);
-        if let Some(row) = provider_profile_row(cx, &profiles, "") {
+        let selected = bot.provider_id.as_deref().unwrap_or("");
+        if let Some(row) = provider_profile_row(cx, &profiles, selected) {
             rows.push(row);
         }
     }

@@ -207,6 +207,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     );
     watch(app, KEYCHAIN, "get_keychain", &["keychain_changed"]);
     watch(app, PROVIDER, "get_provider", &[]);
+    watch(app, PROVIDERS, "list_providers", &[]);
     app.watch(lan_resource());
     watch(app, HELPER, "get_helper", &["helper_changed"]);
     watch(app, QUICK, "get_quick_ask", &["quick_ask_changed"]);
@@ -862,20 +863,7 @@ fn model(app: &App, k: &Tokens) -> V {
         rows.push(forms::actions(buttons).pad_xy(0.0, SPACE_2));
         rows.extend(run_problem(app, k, REMOVE));
     }
-    let profiles = app
-        .state
-        .pages
-        .get(PROVIDERS)
-        .map(parse_provider_profiles)
-        .filter(|list| !list.is_empty())
-        .or_else(|| {
-            app.state
-                .pages
-                .get(PROVIDER)
-                .map(parse_provider_profiles)
-                .filter(|list| !list.is_empty())
-        });
-    if let Some(profiles) = profiles
+    if let Some(profiles) = app.state.pages.get(PROVIDERS).map(parse_provider_profiles)
         && let Some(section) = provider_profiles_section(k, &profiles)
     {
         rows.push(section);
