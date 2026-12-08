@@ -640,9 +640,11 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
-      result "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":false}}' ;;
+      result "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
     *'"method":"session/new"'*)
       result "$id" '{"sessionId":"s1"}' ;;
+    *'"method":"session/load"'*)
+      result "$id" null ;;
     *'"method":"session/prompt"'*)
       prompt=$id
       case "$line" in
@@ -660,6 +662,12 @@ while IFS= read -r line; do
           say '{"jsonrpc":"2.0","id":925,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","printf ran > touched.txt"]}}' ;;
         *'kill term'*)
           say '{"jsonrpc":"2.0","id":930,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","sleep 30"]}}' ;;
+        *'hold term'*)
+          finish_prompt=false
+          case "$line" in *'hold term past turn'*) finish_prompt=true ;; esac
+          say '{"jsonrpc":"2.0","id":940,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","echo $$ > terminal-pid; read -r gate < terminal-gate"]}}' ;;
+        *'probe term'*)
+          say "{\"jsonrpc\":\"2.0\",\"id\":943,\"method\":\"terminal/output\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
       esac ;;
     *'"method":"session/cancel"'*)
       result "$prompt" '{"stopReason":"cancelled"}' ;;
@@ -692,6 +700,20 @@ while IFS= read -r line; do
     *'"id":931,'*)
       say "{\"jsonrpc\":\"2.0\",\"id\":933,\"method\":\"terminal/release\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
     *'"id":933,'*)
+      result "$prompt" '{"stopReason":"end_turn"}' ;;
+    *'"id":940,'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"terminalId":"\([^"]*\)".*/\1/p')
+      if [ -z "$tid" ]; then
+        result "$prompt" '{"stopReason":"end_turn"}'
+        continue
+      fi
+      IFS= read -r pid < terminal-pid
+      for waiter in 941 942; do
+        say "{\"jsonrpc\":\"2.0\",\"id\":$waiter,\"method\":\"terminal/wait_for_exit\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}"
+      done
+      say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$pid\"}}}}"
+      if "$finish_prompt"; then result "$prompt" '{"stopReason":"end_turn"}'; fi ;;
+    *'"id":943,'*)
       result "$prompt" '{"stopReason":"end_turn"}' ;;
   esac
 done
@@ -1023,4 +1045,103 @@ fn client_terminal_lifecycle_is_permission_gated_and_strips_api_key() {
     assert_eq!(bridge.last_reply(932)["result"], json!({}));
     assert_eq!(bridge.last_reply(933)["result"], json!({}));
     assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn client_terminals_are_cancelled_on_abort_start_and_open() {
+    for (name, op) in [
+        ("abort", Op::Abort),
+        ("start", Op::Start { bot: "b".into() }),
+        (
+            "open",
+            Op::Open {
+                bot: "b".into(),
+                session: "s2".into(),
+            },
+        ),
+    ] {
+        let mut bridge = Bridge::start_custom(
+            name,
+            CLIENT_FS_AGENT,
+            &[("BATE_ACP_CLIENT_FS", "1")],
+            |dir| {
+                assert!(
+                    Command::new("mkfifo")
+                        .args(["terminal-pid", "terminal-gate"])
+                        .current_dir(dir)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            },
+        );
+        let abort = matches!(op, Op::Abort);
+        bridge.prompt(if abort {
+            "hold term"
+        } else {
+            "hold term past turn"
+        });
+        let Event::Question { question, .. } = bridge.next() else {
+            panic!("expected permission to create a terminal");
+        };
+        assert_eq!(
+            bridge.request(Op::Answer {
+                question,
+                choice: "Approve".into(),
+            }),
+            None
+        );
+        let Event::Text { delta } = bridge.next() else {
+            panic!("expected the running terminal's PID");
+        };
+        let pid: libc::pid_t = delta.parse().unwrap();
+        if !abort {
+            assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+        }
+
+        assert_eq!(bridge.request(op), None);
+        if abort {
+            assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+        } else {
+            assert_eq!(
+                bridge.next(),
+                Event::Session {
+                    session: if name == "open" { "s2" } else { "s1" }.into(),
+                }
+            );
+        }
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            -1,
+            "{name} left terminal process {pid} running"
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        bridge.turn("probe term");
+        assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+        assert!(
+            bridge.last_reply(943)["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("unknown terminal")),
+            "{name} left the old terminal registered"
+        );
+        for id in [941, 942] {
+            let replies = bridge
+                .log()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|message| message["id"] == id)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                replies,
+                [json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32000, "message": "Request cancelled"
+                }})],
+                "{name} must cancel each pending wait exactly once"
+            );
+        }
+        assert_eq!(bridge.request(Op::Stop), None);
+    }
 }

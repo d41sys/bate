@@ -490,6 +490,18 @@ impl Bridge {
         }
     }
 
+    /// Ends every client terminal when the turn or conversation they belong to ends: each
+    /// pending `terminal/wait_for_exit` is answered as cancelled, once, and the group killed.
+    fn cancel_terminals(&mut self) {
+        for (_, term) in std::mem::take(&mut self.terminals) {
+            let waiters = std::mem::take(&mut lock(&term.shared.state).waiters);
+            for id in waiters {
+                self.send_error(&id, -32000, "Request cancelled");
+            }
+            term.kill_and_reap();
+        }
+    }
+
     fn request(&mut self, method: &str, params: Value, asked: Asked) {
         self.next += 1;
         self.asked.insert(self.next, asked);
@@ -528,6 +540,7 @@ impl Bridge {
                 respond(id, Err("a conversation is being opened".into()))
             }
             Op::Start { .. } => {
+                self.cancel_terminals();
                 self.opening = true;
                 let params = json!({"cwd": cwd, "mcpServers": self.servers()});
                 self.request(
@@ -540,6 +553,7 @@ impl Bridge {
                 );
             }
             Op::Open { session, .. } if self.can_load => {
+                self.cancel_terminals();
                 self.loading = true;
                 self.opening = true;
                 let params =
@@ -551,6 +565,7 @@ impl Bridge {
                 self.request("session/load", params, asked);
             }
             Op::Open { .. } => {
+                self.cancel_terminals();
                 self.session = None;
                 respond(
                     id,
@@ -581,6 +596,7 @@ impl Bridge {
             // it; an agent that never does keeps the bot busy until its engine is stopped.
             Op::Abort => {
                 respond(id, Ok(()));
+                self.cancel_terminals();
                 if self.turn {
                     self.aborted = true;
                     self.close_permissions();
