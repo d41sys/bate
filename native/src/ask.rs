@@ -2,7 +2,7 @@
 //! queue of messages that wait for the turn to end (`.queue`).
 
 use crate::app::App;
-use crate::chat::{Question, RiskCue, approval_risk_cues};
+use crate::chat::Question;
 use crate::controls::{self, Tip};
 use crate::icons::{Glyph, sign};
 use crate::reveal::{self, Piece};
@@ -208,10 +208,6 @@ pub fn card(
             .color(k.fg),
         5.0,
     ));
-    let cues = approval_risk_cues(&q.title, q.target.as_deref());
-    if !cues.is_empty() {
-        c = c.child(risk_cues_row(&q.question, &cues, k));
-    }
     let target = q.target.as_deref().filter(|t| !t.is_empty());
     if let Some(target) = target {
         c = c.child(
@@ -295,42 +291,6 @@ pub fn card(
             .child(choice_button(q, "Deny", place, keys, k));
     }
     c.child(actions)
-}
-
-/// A compact semantic pill for one approval risk cue.
-fn risk_pill(cue: RiskCue, k: &Tokens) -> V {
-    let (fill, border, ink) = match cue {
-        RiskCue::Destructive => (
-            k.danger.with_alpha(0.12),
-            k.danger.with_alpha(0.35),
-            k.danger,
-        ),
-        RiskCue::External => (k.warn_soft, k.warn.with_alpha(0.35), k.warn),
-    };
-    row()
-        .shrink(0.0)
-        .pad_xy(SPACE_2, 0.0)
-        .radius(RADIUS_PILL)
-        .fill(fill)
-        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, border))
-        .child(
-            text(cue.label())
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING)
-                .weight(WEIGHT_STRONG)
-                .color(ink),
-        )
-}
-
-/// Row of risk pills, rendered only when the question carries at least one cue.
-fn risk_cues_row(question: &str, cues: &[RiskCue], k: &Tokens) -> V {
-    wrap_row()
-        .key(format!("risk-cues-{question}"))
-        .shrink(0.0)
-        .gap(SPACE_1)
-        .line_gap(SPACE_1)
-        .align(Align::Center)
-        .children(cues.iter().copied().map(|cue| risk_pill(cue, k)))
 }
 
 /// What Save does: the secret goes to the service in `answer_secret`, to the conversation the card

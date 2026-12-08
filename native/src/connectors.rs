@@ -123,7 +123,7 @@ fn is_http_token_char(c: char) -> bool {
 /// keys, and NUL/CR/LF characters in values.
 pub fn parse_env_lines(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut pairs: Vec<(String, String)> = Vec::new();
-    for (idx, raw_line) in text.split('\n').enumerate() {
+    for (idx, raw_line) in text.lines().enumerate() {
         let line_no = idx + 1;
         if raw_line.contains(['\0', '\r']) {
             return Err(format!(
@@ -150,11 +150,6 @@ pub fn parse_env_lines(text: &str) -> Result<Vec<(String, String)>, String> {
                 "Line {line_no}: invalid environment variable name `{key}`"
             ));
         }
-        if value.contains(['\0', '\r', '\n']) {
-            return Err(format!(
-                "Line {line_no}: environment value contains disallowed control characters"
-            ));
-        }
         if let Some(existing) = pairs.iter_mut().find(|(k, _)| k.as_str() == key) {
             existing.1 = value.to_owned();
         } else {
@@ -168,7 +163,7 @@ pub fn parse_env_lines(text: &str) -> Result<Vec<(String, String)>, String> {
 /// Validates HTTP header token name characters and rejects empty names or control characters.
 pub fn parse_header_lines(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut pairs: Vec<(String, String)> = Vec::new();
-    for (idx, raw_line) in text.split('\n').enumerate() {
+    for (idx, raw_line) in text.lines().enumerate() {
         let line_no = idx + 1;
         if raw_line.contains(['\0', '\r']) {
             return Err(format!(
@@ -879,19 +874,17 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
                 forms::area(app, k, ARGS, "Arguments, one on each line", "", 3),
             ),
         ));
-        if !f.env.is_empty() {
-            out.push((
-                SPACE_3,
-                SPACE_3,
-                labelled(
-                    k,
-                    "Environment, KEY=VALUE on each line",
-                    forms::area(app, k, ENV, "Environment, KEY=VALUE on each line", "", 3),
-                ),
-            ));
-            if let Err(why) = parse_env_lines(&f.env) {
-                out.push((SPACE_1, SPACE_2, addons::small_error(k, &why)));
-            }
+        out.push((
+            SPACE_3,
+            SPACE_3,
+            labelled(
+                k,
+                "Environment, KEY=VALUE on each line",
+                forms::area(app, k, ENV, "Environment, KEY=VALUE on each line", "", 3),
+            ),
+        ));
+        if let Err(why) = parse_env_lines(&f.env) {
+            out.push((SPACE_1, SPACE_2, addons::small_error(k, &why)));
         }
     } else {
         out.push((
@@ -923,26 +916,24 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
                 ),
             ));
         }
-        if !f.headers.is_empty() {
-            out.push((
-                SPACE_3,
-                SPACE_3,
-                labelled(
+        out.push((
+            SPACE_3,
+            SPACE_3,
+            labelled(
+                k,
+                "Headers, Header: Value on each line",
+                forms::area(
+                    app,
                     k,
+                    HEADERS,
                     "Headers, Header: Value on each line",
-                    forms::area(
-                        app,
-                        k,
-                        HEADERS,
-                        "Headers, Header: Value on each line",
-                        "",
-                        3,
-                    ),
+                    "",
+                    3,
                 ),
-            ));
-            if let Err(why) = parse_header_lines(&f.headers) {
-                out.push((SPACE_1, SPACE_2, addons::small_error(k, &why)));
-            }
+            ),
+        ));
+        if let Err(why) = parse_header_lines(&f.headers) {
+            out.push((SPACE_1, SPACE_2, addons::small_error(k, &why)));
         }
     }
     out
@@ -1386,7 +1377,7 @@ mod tests {
             "BAD\x07KEY=1",
             "KEY=val\0rest",
             "KEY=val\rrest",
-            "KEY=val\r\n",
+            "KEY=val\r",
             "KEY\x0b=val",
         ] {
             assert!(parse_env_lines(bad).is_err(), "expected error for {bad:?}");
@@ -1426,6 +1417,7 @@ mod tests {
             "X-NonAscii-\u{00e9}: value",
             "X-Ctrl\x07: value",
             "X-Header: bad\rvalue",
+            "X-Header: bad\r",
             "X-Header: bad\0value",
             "X-Header: bad\x1bvalue",
             "X-Header: bad\tvalue",
@@ -1435,6 +1427,24 @@ mod tests {
                 "expected error for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn pasted_connector_entries_accept_crlf_line_endings() {
+        assert_eq!(
+            parse_env_lines("REGION=eu\r\n\r\nMODE=dry\r\n").unwrap(),
+            [
+                ("REGION".to_owned(), "eu".to_owned()),
+                ("MODE".to_owned(), "dry".to_owned()),
+            ]
+        );
+        assert_eq!(
+            parse_header_lines("X-Team: orchard\r\n\r\nX-Mode: dry\r\n").unwrap(),
+            [
+                ("X-Team".to_owned(), "orchard".to_owned()),
+                ("X-Mode".to_owned(), "dry".to_owned()),
+            ]
+        );
     }
 
     #[test]
