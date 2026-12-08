@@ -39,7 +39,7 @@ pub struct Pending {
     client_id: String,
     redirect: String,
     resource: String,
-    issuer: Option<String>,
+    issuer: String,
     require_iss: bool,
 }
 
@@ -119,18 +119,22 @@ fn get(url: &str) -> Result<Value, String> {
     json_of(response, url)
 }
 
-/// Extracts `resource_metadata` from a `WWW-Authenticate` header (RFC 9728 §5.1).
+/// Extracts `resource_metadata` from a Bearer challenge (RFC 9728 §5.1).
 /// Handles case-insensitive scheme and parameter names, quoted strings, and unquoted tokens.
 pub fn parse_www_authenticate_resource_metadata(header: &str) -> Option<String> {
     let bytes = header.as_bytes();
     let mut i = 0;
+    let mut challenge_start = true;
+    let mut bearer = false;
     while i < bytes.len() {
         while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            challenge_start |= bytes[i] == b',';
             i += 1;
         }
         if i >= bytes.len() {
             break;
         }
+        let at_challenge_start = std::mem::replace(&mut challenge_start, false);
         // Skip stray quoted strings so parameters inside quotes cannot match.
         if bytes[i] == b'"' {
             i += 1;
@@ -155,10 +159,16 @@ pub fn parse_www_authenticate_resource_metadata(header: &str) -> Option<String> 
             continue;
         }
         let name = &header[start..i];
+        let end = i;
         while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
             i += 1;
         }
         if i >= bytes.len() || bytes[i] != b'=' {
+            if at_challenge_start {
+                bearer = name.eq_ignore_ascii_case("Bearer")
+                    && i > end
+                    && !matches!(bytes.get(i), None | Some(b','));
+            }
             continue;
         }
         i += 1;
@@ -193,7 +203,7 @@ pub fn parse_www_authenticate_resource_metadata(header: &str) -> Option<String> 
             }
             header[vstart..i].to_owned()
         };
-        if name.eq_ignore_ascii_case("resource_metadata") && !value.is_empty() {
+        if bearer && name.eq_ignore_ascii_case("resource_metadata") && !value.is_empty() {
             return Some(value);
         }
     }
@@ -287,17 +297,19 @@ pub fn begin(
     ))
     .or_else(|_| get(&format!("{issuer}/.well-known/openid-configuration")))
     .map_err(|e| format!("this server does not say how to sign in: {e}"))?;
+    if let Some(claimed) = meta.get("issuer")
+        && claimed.as_str() != Some(issuer.as_str())
+    {
+        return Err(
+            "the sign-in server's metadata issuer does not match the discovered issuer".into(),
+        );
+    }
     let authorize = endpoint(&meta, "authorization_endpoint", url)?;
     let token_endpoint = endpoint(&meta, "token_endpoint", url)?;
     let revocation_endpoint = meta["revocation_endpoint"]
         .as_str()
         .filter(|ep| fit(ep, url))
         .map(str::to_owned);
-    let expected_issuer = meta["issuer"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or(Some(issuer));
     let require_iss = meta["authorization_response_iss_parameter_supported"] == true;
     let client_id = match client_id {
         Some(id) => id.to_owned(),
@@ -347,7 +359,7 @@ pub fn begin(
         client_id,
         redirect: redirect.to_owned(),
         resource: url.to_owned(),
-        issuer: expected_issuer,
+        issuer,
         require_iss,
     };
     Ok((address, state, pending))
@@ -364,15 +376,11 @@ pub struct Failed {
 /// issuer to defend against OAuth mix-up attacks.
 pub fn verify_callback_iss(pending: &Pending, iss: Option<&str>) -> Result<(), String> {
     match iss {
-        Some(got) => match pending.issuer.as_deref() {
-            Some(expected) if got == expected => Ok(()),
-            Some(expected) => Err(format!(
-                "sign-in issuer mismatch: expected `{expected}`, got `{got}`"
-            )),
-            None => Err(format!(
-                "unexpected sign-in issuer `{got}` (no issuer recorded)"
-            )),
-        },
+        Some(got) if got == pending.issuer => Ok(()),
+        Some(got) => Err(format!(
+            "sign-in issuer mismatch: expected `{}`, got `{got}`",
+            pending.issuer
+        )),
         None if pending.require_iss => {
             Err("the sign-in server requires an `iss` parameter, but none was returned".into())
         }
@@ -652,6 +660,24 @@ mod tests {
         );
         assert_eq!(
             parse_www_authenticate_resource_metadata(
+                r#"Basic resource_metadata="https://other.example/prm", Bearer resource_metadata="https://mcp.example.com/prm""#
+            ),
+            Some("https://mcp.example.com/prm".into())
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(
+                r#"Bearer realm="mcp", Basic resource_metadata="https://other.example/prm""#
+            ),
+            None
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(
+                r#"Basic Bearer, resource_metadata="https://other.example/prm""#
+            ),
+            None
+        );
+        assert_eq!(
+            parse_www_authenticate_resource_metadata(
                 r#"Bearer x_resource_metadata="https://evil.example/""#
             ),
             None
@@ -686,8 +712,9 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn begin_discovers_resource_metadata_from_401_www_authenticate() {
+    fn begin_with_resource_metadata(
+        issuer_suffix: Option<&'static str>,
+    ) -> (String, Result<(String, String, Pending), String>) {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
 
@@ -725,18 +752,18 @@ mod tests {
                         })
                         .to_string(),
                     ),
-                    "/.well-known/oauth-authorization-server/auth" => (
-                        200,
-                        String::new(),
-                        serde_json::json!({
-                            "issuer": format!("{server_base}/auth"),
+                    "/.well-known/oauth-authorization-server/auth" => {
+                        let mut metadata = serde_json::json!({
                             "authorization_endpoint": format!("{server_base}/auth/authorize"),
                             "token_endpoint": format!("{server_base}/auth/token"),
                             "revocation_endpoint": format!("{server_base}/auth/revoke"),
                             "authorization_response_iss_parameter_supported": true,
-                        })
-                        .to_string(),
-                    ),
+                        });
+                        if let Some(suffix) = issuer_suffix {
+                            metadata["issuer"] = format!("{server_base}{suffix}").into();
+                        }
+                        (200, String::new(), metadata.to_string())
+                    }
                     other => panic!("unexpected discovery path: {other}"),
                 };
                 let _ = write!(
@@ -747,21 +774,24 @@ mod tests {
             }
         });
 
-        let (address, _state, pending) = begin(
+        let result = begin(
             "bot1",
             "notes",
             &format!("{base}/mcp"),
             Some("cid-1"),
             "http://127.0.0.1:9/oauth/callback",
-        )
-        .unwrap();
+        );
         handle.join().unwrap();
+        (base, result)
+    }
+
+    #[test]
+    fn begin_discovers_resource_metadata_from_401_www_authenticate() {
+        let (base, result) = begin_with_resource_metadata(Some("/auth"));
+        let (address, _state, pending) = result.unwrap();
 
         assert!(address.starts_with(&format!("{base}/auth/authorize?")));
-        assert_eq!(
-            pending.issuer.as_deref(),
-            Some(format!("{base}/auth").as_str())
-        );
+        assert!(verify_callback_iss(&pending, Some(&format!("{base}/auth"))).is_ok());
         assert!(pending.require_iss);
         assert_eq!(
             pending.revocation_endpoint.as_deref(),
@@ -770,8 +800,24 @@ mod tests {
     }
 
     #[test]
+    fn begin_rejects_mismatched_metadata_issuer() {
+        let (_, result) = begin_with_resource_metadata(Some("/auth/"));
+        let Err(err) = result else {
+            panic!("accepted a mismatched metadata issuer");
+        };
+        assert!(err.contains("issuer"), "{err}");
+    }
+
+    #[test]
+    fn begin_uses_discovered_issuer_when_metadata_omits_it() {
+        let (base, result) = begin_with_resource_metadata(None);
+        let (_, _, pending) = result.unwrap();
+        assert!(verify_callback_iss(&pending, Some(&format!("{base}/auth"))).is_ok());
+    }
+
+    #[test]
     fn verify_callback_iss_enforces_rfc9207() {
-        let make = |issuer: Option<&str>, require_iss: bool| Pending {
+        let make = |issuer: &str, require_iss: bool| Pending {
             bot: "b1".into(),
             name: "notes".into(),
             started_ms: 0,
@@ -781,18 +827,18 @@ mod tests {
             client_id: "cid".into(),
             redirect: "http://127.0.0.1:9/oauth/callback".into(),
             resource: "http://127.0.0.1:1/mcp".into(),
-            issuer: issuer.map(str::to_owned),
+            issuer: issuer.to_owned(),
             require_iss,
         };
 
-        let optional = make(Some("https://auth.example.com"), false);
+        let optional = make("https://auth.example.com", false);
         assert!(verify_callback_iss(&optional, Some("https://auth.example.com")).is_ok());
         assert!(verify_callback_iss(&optional, None).is_ok());
         let err = verify_callback_iss(&optional, Some("https://evil.example.com")).unwrap_err();
         assert!(err.contains("mismatch"), "{err}");
         assert!(verify_callback_iss(&optional, Some("")).is_err());
 
-        let required = make(Some("https://auth.example.com"), true);
+        let required = make("https://auth.example.com", true);
         assert!(verify_callback_iss(&required, Some("https://auth.example.com")).is_ok());
         let missing = verify_callback_iss(&required, None).unwrap_err();
         assert!(missing.contains("iss"), "{missing}");

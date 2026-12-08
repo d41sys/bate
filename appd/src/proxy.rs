@@ -82,6 +82,17 @@ fn keep(tx: &Sender<Msg>, up: &Upstream, old: &Tokens, tokens: Option<Tokens>) {
 /// The browser came back from a sign-in: trades its code for tokens. Gives the status and
 /// the words for the page.
 pub fn callback(tx: &Sender<Msg>, query: &str) -> (u16, String) {
+    let mut issuers = query.split('&').filter_map(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (key == "iss" || (key.contains('%') && oauth::decode(key) == "iss")).then_some(value)
+    });
+    let iss = issuers.next();
+    if issuers.next().is_some() {
+        return (
+            400,
+            "The sign-in server returned more than one `iss` parameter.".into(),
+        );
+    }
     let field = |name: &str| {
         query
             .split('&')
@@ -107,7 +118,7 @@ pub fn callback(tx: &Sender<Msg>, query: &str) -> (u16, String) {
             ),
         );
     };
-    let iss = field("iss");
+    let iss = iss.map(oauth::decode);
     if let Err(e) = oauth::verify_callback_iss(&pending, iss.as_deref()) {
         return (400, format!("Signing in failed: {e}"));
     }
@@ -261,4 +272,20 @@ fn send(
     post.header("Authorization", format!("Bearer {}", tokens.access))
         .send(&request.body[..])
         .map_err(|e| (502, format!("cannot reach the server: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callback_rejects_duplicate_issuers() {
+        let (tx, _) = mpsc::channel();
+        for duplicate in ["iss=other", "%69ss=other", "iss"] {
+            let query = format!("state=s&code=c&iss=https%3A%2F%2Fauth.example&{duplicate}");
+            let (status, reason) = callback(&tx, &query);
+            assert_eq!(status, 400);
+            assert!(reason.contains("more than one `iss`"), "{reason}");
+        }
+    }
 }
