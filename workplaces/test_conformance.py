@@ -9,6 +9,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 WORKPLACES_DIR = pathlib.Path(__file__).resolve().parent
 if str(WORKPLACES_DIR) not in sys.path:
@@ -268,12 +269,12 @@ class ConformanceTests(unittest.TestCase):
             self.assertFalse(res.passed)
             self.assertTrue(any("missing list `rows`" in e for e in res.errors), res.errors)
 
-    def test_live_tree_notice_frame_surfaces_pass(self) -> None:
+    def test_live_checks_only_supported_surfaces(self) -> None:
         good_server = """
         import json, os, socketserver, sys, threading
         from http.server import BaseHTTPRequestHandler
 
-        sock = os.environ["BATE_PROJECT_SOCKET"]
+        sock = os.environ["BATE_MCP_SOCKET"]
 
         def answer(body):
             method = body.get("method")
@@ -294,18 +295,12 @@ class ConformanceTests(unittest.TestCase):
                         {"uri": "s://frame", "name": "Frame", "mimeType": "application/vnd.bate.frame+json"},
                     ]
                 }
-            if method == "resources/read":
-                uri = params["uri"]
-                if uri == "s://tree":
-                    mime = "application/vnd.bate.tree+json"
-                    doc = {"nodes": [{"id": "n1", "label": "Root", "depth": 0}]}
-                elif uri == "s://notice":
-                    mime = "application/vnd.bate.notice+json"
-                    doc = {"level": "info", "message": "Ready"}
-                else:
-                    mime = "application/vnd.bate.frame+json"
-                    doc = {"title": "Preview", "html": "<p>ok</p>"}
-                return {"contents": [{"uri": uri, "mimeType": mime, "text": json.dumps(doc)}]}
+            if method == "resources/read" and params["uri"] == "s://tree":
+                return {"contents": [{
+                    "uri": "s://tree",
+                    "mimeType": "application/vnd.bate.tree+json",
+                    "text": json.dumps({"nodes": [{"id": "n1", "label": "Root", "depth": 0}]}),
+                }]}
             return {}
 
         class Handler(BaseHTTPRequestHandler):
@@ -338,10 +333,18 @@ class ConformanceTests(unittest.TestCase):
             wp = _write_minimal_workplace(pathlib.Path(tmp) / "wp", server_code=good_server)
             res = conformance.check_workplace(wp, live=True, require_live=True)
             self.assertTrue(res.passed, res.errors)
-            self.assertEqual(
-                res.surfaces_checked,
-                ["s://tree (tree)", "s://notice (notice)", "s://frame (frame)"],
-            )
+            self.assertEqual(res.surfaces_checked, ["s://tree (tree)"])
+
+    def test_live_reports_crash_when_program_requires_project_alias(self) -> None:
+        for name in ("BATE_PROJECT_SOCKET", "BATE_PROJECT_FOLDER", "BATE_PROJECT_STATE"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+                os.environ.pop(name, None)
+                wp = _write_minimal_workplace(
+                    pathlib.Path(tmp) / "wp", server_code=f"import os\nos.environ[{name!r}]\n"
+                )
+                res = conformance.check_workplace(wp, live=True, require_live=True)
+                self.assertFalse(res.passed)
+                self.assertTrue(any(f"KeyError: {name!r}" in err for err in res.errors), res.errors)
 
 
 if __name__ == "__main__":

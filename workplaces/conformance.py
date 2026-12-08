@@ -16,8 +16,8 @@ Validates each workplace directory end-to-end:
   5. Live MCP conformance (enabled by default when runnable): starts the
      workplace program on a temporary Unix socket, verifies `initialize`,
      `notifications/initialized`, `tools/list`, `resources/list`, and
-     `resources/read` on every advertised Bate Surface (`table`, `tree`, `code`,
-     `notice`, `frame`), then terminates the server cleanly.
+     `resources/read` on every advertised Bate Surface (`table`, `tree`, `code`),
+     then terminates the server cleanly.
 """
 
 from __future__ import annotations
@@ -68,8 +68,11 @@ SEMVER_RE = re.compile(
 )
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 HOST_LABEL_RE = re.compile(r"^[a-z0-9-]+$")
-SURFACE_MIME_RE = re.compile(r"^application/vnd\.bate\.([a-z0-9_-]+)\+json$")
-SURFACE_KINDS = frozenset({"table", "tree", "code", "notice", "frame"})
+SURFACE_KINDS_BY_MIME = {
+    "application/vnd.bate.table+json": "table",
+    "application/vnd.bate.tree+json": "tree",
+    "application/vnd.bate.code+json": "code",
+}
 
 ROLE_PERMISSION_KINDS = frozenset(
     {"read", "write", "run", "connector", "desktop", "apple_read", "apple_change"}
@@ -628,17 +631,6 @@ def _validate_surface_document(uri: str, kind: str, doc: Any, errors: list[str])
             errors.append(f"surface {uri} (code): missing list `lines`")
         if "language" in doc and doc["language"] is not None and not isinstance(doc["language"], str):
             errors.append(f"surface {uri} (code): `language` must be a string")
-    elif kind == "notice":
-        has_msg = isinstance(doc.get("message"), str) or isinstance(doc.get("text"), str) or isinstance(doc.get("lines"), list)
-        if not has_msg:
-            errors.append(f"surface {uri} (notice): must include string `message`/`text` or list `lines`")
-    elif kind == "frame":
-        has_body = any(
-            isinstance(doc.get(k), str) and bool(doc.get(k))
-            for k in ("url", "html", "src", "content")
-        )
-        if not has_body:
-            errors.append(f"surface {uri} (frame): must include non-empty string `url`, `html`, `src`, or `content`")
 
     for opt_int in ("offset", "total"):
         if opt_int in doc and doc[opt_int] is not None:
@@ -774,9 +766,6 @@ def validate_live_mcp(
         env = os.environ.copy()
         env["BATE_MCP_SOCKET"] = sock_path
         env["BATE_WORK_DIR"] = str(work_dir)
-        env["BATE_PROJECT_SOCKET"] = sock_path
-        env["BATE_PROJECT_FOLDER"] = str(work_dir)
-        env["BATE_PROJECT_STATE"] = str(state_dir)
 
         proc = subprocess.Popen(
             [executable, *[str(a) for a in args]],
@@ -838,12 +827,8 @@ def validate_live_mcp(
                         mime = resource.get("mimeType")
                         if not isinstance(mime, str):
                             continue
-                        match = SURFACE_MIME_RE.match(mime)
-                        if not match:
-                            continue
-                        kind = match.group(1)
-                        if kind not in SURFACE_KINDS:
-                            errors.append(f"live MCP `resources/list`: unknown Bate surface kind `{kind}`")
+                        kind = SURFACE_KINDS_BY_MIME.get(mime)
+                        if kind is None:
                             continue
                         uri = resource.get("uri")
                         if not isinstance(uri, str) or not uri or len(uri) > 500:
