@@ -13,10 +13,13 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Read};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Limits of one folder copied in: a mistaken choice (a home folder) must not be copied.
 pub struct Limits {
@@ -37,6 +40,18 @@ const SKILL: Limits = Limits {
 const MAX_FILE: u64 = 64 * 1024;
 /// Most bytes allowed for a compressed skill `.tar.gz` archive (20 MiB payload + framing overhead).
 const MAX_ARCHIVE_BYTES: u64 = SKILL.bytes + 4 * 1024 * 1024;
+/// Most bytes allowed for the decompressed `.tar` stream of a skill archive.
+const MAX_TAR_STREAM_BYTES: u64 = SKILL.bytes + 4 * 1024 * 1024;
+/// Most stdout bytes buffered from a `/usr/bin/tar` listing command.
+const MAX_TAR_LIST_BYTES: u64 = 512 * 1024;
+/// Most stdout/stderr bytes buffered from extraction or diagnostic error output.
+const MAX_TAR_ERR_BYTES: u64 = 64 * 1024;
+/// Wall-clock limit for each `/usr/bin/gzip` or `/usr/bin/tar` child process.
+const ARCHIVE_TOOL_TIMEOUT: Duration = Duration::from_secs(20);
+/// Relative names inside the private `StageDir` so `tar` never sees host-like `:` paths.
+const STAGED_ARCHIVE_GZ: &str = "archive.tar.gz";
+const STAGED_ARCHIVE_TAR: &str = "archive.tar";
+const STAGED_ARCHIVE_TAR_REL: &str = "./archive.tar";
 /// Most local skills returned by `discover`.
 const MAX_DISCOVERED: usize = 200;
 
@@ -281,11 +296,13 @@ impl StageDir {
                     .parent()
                     .filter(|p| !p.as_os_str().is_empty())
                     .unwrap_or(dir);
+                fs::create_dir_all(parent)?;
                 parent.join(format!(".bate-skill-stage-{}", sys::random_hex(8)))
             }
             _ => staging()?,
         };
-        sys::create_private_dir(&path)?;
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
         Ok(Self(path))
     }
 
@@ -298,19 +315,18 @@ impl Drop for StageDir {
     fn drop(&mut self) {
         if fs::symlink_metadata(&self.0).is_ok() && fs::remove_dir_all(&self.0).is_err() {
             let _ = Command::new("/bin/chmod")
-                .args(["-R", "u+rwx"])
+                .args(["-R", "u+rwx", "--"])
                 .arg(&self.0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status();
             let _ = fs::remove_dir_all(&self.0);
         }
     }
 }
 
-fn verify_archive(
-    archive_path: &Path,
-    expected_size: u64,
-    expected_sha256: &str,
-) -> Result<(), String> {
+fn validate_archive_pin(expected_size: u64, expected_sha256: &str) -> Result<(), String> {
     if !workplaces::is_sha256(expected_sha256) {
         return Err("expected sha256 must be 64 lowercase hex digits".into());
     }
@@ -319,9 +335,21 @@ fn verify_archive(
             "skill archive size must be 1 to {MAX_ARCHIVE_BYTES} bytes"
         ));
     }
+    Ok(())
+}
+
+/// Opens `archive_path` once with `O_NOFOLLOW`, copies bounded bytes into the private `0700`
+/// staging directory while hashing the exact bytes copied, and checks exact size and SHA-256.
+fn stage_and_verify_archive(
+    archive_path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+    stage_root: &Path,
+) -> Result<(), String> {
+    validate_archive_pin(expected_size, expected_sha256)?;
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(archive_path)
         .map_err(|e| format!("cannot open skill archive: {e}"))?;
     let meta = file
@@ -330,6 +358,13 @@ fn verify_archive(
     if !meta.is_file() {
         return Err("skill archive must be a plain file".into());
     }
+    let staged_gz = stage_root.join(STAGED_ARCHIVE_GZ);
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged_gz)
+        .map_err(|e| format!("cannot stage skill archive: {e}"))?;
     let mut hash = Context::new(&SHA256);
     let mut buf = [0u8; 64 << 10];
     let mut actual_size = 0u64;
@@ -348,7 +383,12 @@ fn verify_archive(
             ));
         }
         hash.update(&buf[..n]);
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("cannot stage skill archive: {e}"))?;
     }
+    out.flush()
+        .map_err(|e| format!("cannot flush staged skill archive: {e}"))?;
+    drop(out);
     if actual_size != expected_size {
         return Err(format!(
             "skill archive size is {actual_size} bytes, expected {expected_size}"
@@ -363,20 +403,252 @@ fn verify_archive(
     Ok(())
 }
 
-fn run_tar(args: &[&OsStr]) -> Result<String, String> {
-    let out = Command::new("/usr/bin/tar")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run /usr/bin/tar: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "cannot unpack the archive: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+enum PipeReadError {
+    CapExceeded,
+    Io(io::Error),
+}
+
+enum PipeEvent {
+    Done,
+    Abort,
+}
+
+#[derive(Debug)]
+enum BoundedChildError {
+    Spawn(io::Error),
+    Wait(io::Error),
+    Timeout,
+    StdoutCapExceeded,
+    StderrCapExceeded,
+    Io(io::Error),
+    NonZero { stderr: Vec<u8> },
+}
+
+fn read_pipe_bounded<R: Read, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    cap: u64,
+    tx: mpsc::Sender<PipeEvent>,
+) -> Result<W, PipeReadError> {
+    let mut chunk = [0u8; 16 << 10];
+    let mut total = 0u64;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => {
+                let _ = tx.send(PipeEvent::Done);
+                return Ok(writer);
+            }
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                if total > cap {
+                    drop(reader);
+                    let _ = tx.send(PipeEvent::Abort);
+                    return Err(PipeReadError::CapExceeded);
+                }
+                if let Err(e) = writer.write_all(&chunk[..n]) {
+                    drop(reader);
+                    let _ = tx.send(PipeEvent::Abort);
+                    return Err(PipeReadError::Io(e));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                drop(reader);
+                let _ = tx.send(PipeEvent::Abort);
+                return Err(PipeReadError::Io(e));
+            }
+        }
     }
-    String::from_utf8(out.stdout)
-        .map_err(|_| "the archive has names that are not valid UTF-8".to_owned())
+}
+
+fn run_bounded_command<W: Write + Send + 'static>(
+    cmd: &mut Command,
+    stdout_writer: W,
+    stdout_cap: u64,
+    stderr_cap: u64,
+    timeout: Duration,
+) -> Result<W, BoundedChildError> {
+    let mut child = {
+        let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(BoundedChildError::Spawn)?
+    };
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+
+    let (tx, rx) = mpsc::channel();
+    let tx_out = tx.clone();
+    let tx_err = tx.clone();
+    let stdout_handle =
+        thread::spawn(move || read_pipe_bounded(stdout, stdout_writer, stdout_cap, tx_out));
+    let stderr_handle =
+        thread::spawn(move || read_pipe_bounded(stderr, Vec::new(), stderr_cap, tx_err));
+
+    let deadline = Instant::now() + timeout;
+    let mut wait_err: Option<io::Error> = None;
+    let mut timed_out = false;
+    let status = loop {
+        let mut aborted = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, PipeEvent::Abort) {
+                aborted = true;
+                break;
+            }
+        }
+        if aborted {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {}
+            Err(e) => {
+                wait_err = Some(e);
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            timed_out = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        let slice = (deadline - now).min(Duration::from_millis(20));
+        if matches!(rx.recv_timeout(slice), Ok(PipeEvent::Abort)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+    };
+    drop(tx);
+
+    let stdout_res = stdout_handle.join().unwrap_or_else(|_| {
+        Err(PipeReadError::Io(io::Error::other(
+            "stdout reader panicked",
+        )))
+    });
+    let stderr_res = stderr_handle.join().unwrap_or_else(|_| {
+        Err(PipeReadError::Io(io::Error::other(
+            "stderr reader panicked",
+        )))
+    });
+
+    if let Some(e) = wait_err {
+        return Err(BoundedChildError::Wait(e));
+    }
+    if timed_out {
+        return Err(BoundedChildError::Timeout);
+    }
+    let out = match stdout_res {
+        Ok(w) => w,
+        Err(PipeReadError::CapExceeded) => return Err(BoundedChildError::StdoutCapExceeded),
+        Err(PipeReadError::Io(e)) => return Err(BoundedChildError::Io(e)),
+    };
+    let err_bytes = match stderr_res {
+        Ok(v) => v,
+        Err(PipeReadError::CapExceeded) => return Err(BoundedChildError::StderrCapExceeded),
+        Err(PipeReadError::Io(e)) => return Err(BoundedChildError::Io(e)),
+    };
+    let Some(status) = status else {
+        return Err(BoundedChildError::Io(io::Error::other(
+            "archive tool aborted unexpectedly",
+        )));
+    };
+    if !status.success() {
+        return Err(BoundedChildError::NonZero { stderr: err_bytes });
+    }
+    Ok(out)
+}
+
+/// Decompresses the private staged `archive.tar.gz` into `archive.tar` with hard byte and
+/// wall-clock limits so a gzip bomb cannot exhaust RAM, CPU, or disk.
+fn decompress_gzip(stage_root: &Path) -> Result<(), String> {
+    let gz_file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(stage_root.join(STAGED_ARCHIVE_GZ))
+        .map_err(|e| format!("cannot open staged skill archive: {e}"))?;
+    let tar_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(stage_root.join(STAGED_ARCHIVE_TAR))
+        .map_err(|e| format!("cannot stage decompressed skill archive: {e}"))?;
+
+    let mut cmd = Command::new("/usr/bin/gzip");
+    cmd.arg("-dc")
+        .current_dir(stage_root)
+        .stdin(Stdio::from(gz_file));
+
+    match run_bounded_command(
+        &mut cmd,
+        tar_file,
+        MAX_TAR_STREAM_BYTES,
+        MAX_TAR_ERR_BYTES,
+        ARCHIVE_TOOL_TIMEOUT,
+    ) {
+        Ok(mut f) => f
+            .flush()
+            .map_err(|e| format!("cannot flush decompressed skill archive: {e}")),
+        Err(BoundedChildError::Spawn(e)) => Err(format!("cannot run /usr/bin/gzip: {e}")),
+        Err(BoundedChildError::Wait(e)) => Err(format!("cannot wait for /usr/bin/gzip: {e}")),
+        Err(BoundedChildError::Timeout) => Err(format!(
+            "decompressing the skill archive timed out after {} seconds",
+            ARCHIVE_TOOL_TIMEOUT.as_secs()
+        )),
+        Err(BoundedChildError::StdoutCapExceeded) => Err(format!(
+            "the skill archive decompresses to more than {} MiB",
+            MAX_TAR_STREAM_BYTES / (1024 * 1024)
+        )),
+        Err(BoundedChildError::StderrCapExceeded) => {
+            Err("cannot unpack the archive: gzip produced too much error output".into())
+        }
+        Err(BoundedChildError::Io(e)) => Err(format!("cannot decompress the skill archive: {e}")),
+        Err(BoundedChildError::NonZero { stderr }) => Err(format!(
+            "cannot unpack the archive: {}",
+            String::from_utf8_lossy(&stderr).trim()
+        )),
+    }
+}
+
+fn run_tar(stage_root: &Path, args: &[&OsStr], stdout_cap: u64) -> Result<String, String> {
+    let mut cmd = Command::new("/usr/bin/tar");
+    cmd.args(args).current_dir(stage_root).stdin(Stdio::null());
+
+    match run_bounded_command(
+        &mut cmd,
+        Vec::new(),
+        stdout_cap,
+        MAX_TAR_ERR_BYTES,
+        ARCHIVE_TOOL_TIMEOUT,
+    ) {
+        Ok(stdout) => String::from_utf8(stdout)
+            .map_err(|_| "the archive has names that are not valid UTF-8".to_owned()),
+        Err(BoundedChildError::Spawn(e)) => Err(format!("cannot run /usr/bin/tar: {e}")),
+        Err(BoundedChildError::Wait(e)) => Err(format!("cannot wait for /usr/bin/tar: {e}")),
+        Err(BoundedChildError::Timeout) => Err(format!(
+            "unpacking the skill archive timed out after {} seconds",
+            ARCHIVE_TOOL_TIMEOUT.as_secs()
+        )),
+        Err(BoundedChildError::StdoutCapExceeded) => Err(format!(
+            "the skill archive listing exceeded {} KiB",
+            stdout_cap / 1024
+        )),
+        Err(BoundedChildError::StderrCapExceeded) => {
+            Err("cannot unpack the archive: tar produced too much error output".into())
+        }
+        Err(BoundedChildError::Io(e)) => Err(format!("cannot read /usr/bin/tar output: {e}")),
+        Err(BoundedChildError::NonZero { stderr }) => Err(format!(
+            "cannot unpack the archive: {}",
+            String::from_utf8_lossy(&stderr).trim()
+        )),
+    }
 }
 
 /// Parses `(file_type_char, size_bytes)` from a `/usr/bin/tar --numeric-owner -tvzf` line.
@@ -414,10 +686,13 @@ fn parse_tar_long_entry(name: &str, line: &str) -> Result<(char, u64), String> {
     Ok((kind, size))
 }
 
-fn check_tar_listing(archive_path: &Path) -> Result<(), String> {
-    let a = archive_path.as_os_str();
-    let names_out = run_tar(&[OsStr::new("-tzf"), a])?;
-    let long_out = run_tar(&[OsStr::new("--numeric-owner"), OsStr::new("-tvzf"), a])?;
+fn check_tar_listing(stage_root: &Path) -> Result<(), String> {
+    let tar_rel = OsStr::new(STAGED_ARCHIVE_TAR_REL);
+    let names_out = run_tar(
+        stage_root,
+        &[OsStr::new("-tf"), tar_rel],
+        MAX_TAR_LIST_BYTES,
+    )?;
     if names_out
         .bytes()
         .any(|b| b == 0 || (b < 0x20 && b != b'\n') || b == 0x7f)
@@ -425,11 +700,22 @@ fn check_tar_listing(archive_path: &Path) -> Result<(), String> {
         return Err("the archive has a name with a control character".into());
     }
     let names: Vec<&str> = names_out.lines().collect();
-    let longs: Vec<&str> = long_out.lines().collect();
     if names.is_empty() {
         return Err("the skill archive is empty".into());
     }
-    if names.len() != longs.len() || names.len() > SKILL.files + 1 {
+    if names.len() > SKILL.files + 1 {
+        return Err(format!(
+            "the skill archive has more than {} files and folders",
+            SKILL.files
+        ));
+    }
+    let long_out = run_tar(
+        stage_root,
+        &[OsStr::new("--numeric-owner"), OsStr::new("-tvf"), tar_rel],
+        MAX_TAR_LIST_BYTES,
+    )?;
+    let longs: Vec<&str> = long_out.lines().collect();
+    if names.len() != longs.len() {
         return Err(format!(
             "the skill archive has more than {} files and folders, or a listing that cannot be read",
             SKILL.files
@@ -525,19 +811,22 @@ fn locate_skill_root(extract_dir: &Path) -> Result<(Dir, Skill), String> {
     Err(format!("the archive has no {FILE}"))
 }
 
-fn extract_and_stage(
-    archive_path: &Path,
-    stage_root: &Path,
-) -> Result<(Skill, usize, u64, PathBuf), String> {
+fn extract_and_stage(stage_root: &Path) -> Result<(Skill, usize, u64, PathBuf), String> {
     let extract_dir = stage_root.join("extract");
-    sys::create_private_dir(&extract_dir)
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&extract_dir)
         .map_err(|e| format!("cannot create staging directory: {e}"))?;
-    run_tar(&[
-        OsStr::new("-xzf"),
-        archive_path.as_os_str(),
-        OsStr::new("-C"),
-        extract_dir.as_os_str(),
-    ])?;
+    run_tar(
+        stage_root,
+        &[
+            OsStr::new("-xf"),
+            OsStr::new(STAGED_ARCHIVE_TAR_REL),
+            OsStr::new("-C"),
+            OsStr::new("./extract"),
+        ],
+        MAX_TAR_ERR_BYTES,
+    )?;
     let (from, skill) = locate_skill_root(&extract_dir)?;
     let ready = stage_root.join("ready");
     let mut seen = (0, 0);
@@ -545,41 +834,59 @@ fn extract_and_stage(
     Ok((skill, seen.0, seen.1, ready))
 }
 
-/// Verifies a skill `.tar.gz` archive's exact size and SHA-256, checks its listing against
-/// `SKILL` limits before unpacking, validates `SKILL.md` in a private staging directory, and
-/// returns the parsed skill plus its entry and byte counts. Nothing is installed.
+fn prepare_archive_in_stage(
+    archive_path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+    stage_root: &Path,
+) -> Result<(Skill, usize, u64, PathBuf), String> {
+    stage_and_verify_archive(archive_path, expected_size, expected_sha256, stage_root)?;
+    decompress_gzip(stage_root)?;
+    check_tar_listing(stage_root)?;
+    extract_and_stage(stage_root)
+}
+
+/// Verifies a skill `.tar.gz` archive's exact size and SHA-256 while copying it into a private
+/// `0700` staging directory, bounds decompression and listing against `SKILL` limits before
+/// unpacking, validates `SKILL.md`, and returns the parsed skill plus its entry and byte counts.
+/// Nothing is installed.
 pub fn preview_archive(
     archive_path: &Path,
     expected_size: u64,
     expected_sha256: &str,
 ) -> Result<(Skill, usize, u64), String> {
-    verify_archive(archive_path, expected_size, expected_sha256)?;
-    check_tar_listing(archive_path)?;
+    validate_archive_pin(expected_size, expected_sha256)?;
     let failed = |e: io::Error| format!("cannot look at the skill: {e}");
     let stage = StageDir::new(None).map_err(failed)?;
-    let (skill, entries, bytes, _) = extract_and_stage(archive_path, stage.path())?;
+    let (skill, entries, bytes, _) =
+        prepare_archive_in_stage(archive_path, expected_size, expected_sha256, stage.path())?;
     Ok((skill, entries, bytes))
 }
 
-/// Verifies a skill `.tar.gz` archive's exact size and SHA-256, checks its listing against
-/// `SKILL` limits before unpacking, validates `SKILL.md` in a private staging directory, and
-/// installs it atomically into `<bot_dir>/skills/<name>/`.
-pub fn install_archive(
+/// Verifies a skill `.tar.gz` archive's exact size and SHA-256 while copying it into a private
+/// `0700` staging directory, bounds decompression and listing against `SKILL` limits before
+/// unpacking, validates `SKILL.md`, checks `accept` against the parsed skill before committing,
+/// and installs it atomically into `<bot_dir>/skills/<name>/`.
+pub fn install_archive_checked<E>(
     bot_dir: &Path,
     archive_path: &Path,
     expected_size: u64,
     expected_sha256: &str,
-) -> Result<Skill, String> {
-    verify_archive(archive_path, expected_size, expected_sha256)?;
-    check_tar_listing(archive_path)?;
-    let failed = |e: io::Error| format!("cannot install the skill: {e}");
-    let stage = StageDir::new(Some(bot_dir)).map_err(failed)?;
-    let (skill, _, _, ready) = extract_and_stage(archive_path, stage.path())?;
+    map_err: impl Fn(String) -> E,
+    accept: impl FnOnce(&Skill) -> Result<(), E>,
+) -> Result<Skill, E> {
+    validate_archive_pin(expected_size, expected_sha256).map_err(&map_err)?;
+    let failed = |e: io::Error| map_err(format!("cannot install the skill: {e}"));
+    let stage = StageDir::new(Some(bot_dir)).map_err(&failed)?;
+    let (skill, _, _, ready) =
+        prepare_archive_in_stage(archive_path, expected_size, expected_sha256, stage.path())
+            .map_err(&map_err)?;
+    accept(&skill)?;
     let skills_dir = Dir::open(bot_dir)
         .and_then(|bot| bot.subdir(DIR, true))
-        .map_err(failed)?;
+        .map_err(&failed)?;
     let old = stage.path().join("old");
-    let _had = swap(&skills_dir, &ready, &skill.name, &old).map_err(failed)?;
+    let _had = swap(&skills_dir, &ready, &skill.name, &old).map_err(&failed)?;
     Ok(skill)
 }
 
@@ -698,6 +1005,23 @@ pub fn delete(bot: &str, name: &str) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`install_archive_checked`] that accepts any skill, with its refusals as text.
+    fn install_archive(
+        bot_dir: &Path,
+        archive_path: &Path,
+        expected_size: u64,
+        expected_sha256: &str,
+    ) -> Result<Skill, String> {
+        install_archive_checked(
+            bot_dir,
+            archive_path,
+            expected_size,
+            expected_sha256,
+            std::convert::identity,
+            |_| Ok(()),
+        )
+    }
 
     #[test]
     fn a_skill_that_cannot_be_moved_in_leaves_the_old_one_as_it_was() {
@@ -1168,6 +1492,150 @@ mod tests {
 
         let listed = list_in(&Dir::open(&bot_dir.join(DIR)).unwrap()).unwrap();
         assert_eq!(listed.len(), expected.len());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn count_stage_dirs(parent: &Path) -> usize {
+        fs::read_dir(parent)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(".bate-skill-stage-"))
+            })
+            .count()
+    }
+
+    #[test]
+    fn install_archive_rejects_gzip_decompression_bomb_and_stdout_listing_bomb() {
+        let root = test_root("skill-archive-bombs");
+        let bot_dir = root.join("bot");
+        fs::create_dir_all(&bot_dir).unwrap();
+
+        // 1. Gzip decompression bomb: 64 MiB of zeroes compresses to ~64 KiB, well under
+        // MAX_ARCHIVE_BYTES, but exceeds MAX_TAR_STREAM_BYTES (24 MiB) when decompressed.
+        let gz_bomb = root.join("gzip-bomb.tar.gz");
+        let out = fs::File::create(&gz_bomb).unwrap();
+        let mut child = Command::new("/usr/bin/gzip")
+            .args(["-9", "-c"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::from(out))
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            let zeros = [0u8; 64 << 10];
+            for _ in 0..1024 {
+                stdin.write_all(&zeros).unwrap();
+            }
+        }
+        assert!(child.wait().unwrap().success());
+        let (size, sha) = sha256_file(&gz_bomb);
+        assert!(
+            size < 512 * 1024,
+            "compressed bomb should be small, got {size}"
+        );
+
+        let err = install_archive(&bot_dir, &gz_bomb, size, &sha).unwrap_err();
+        assert!(err.contains("decompresses") && err.contains("MiB"), "{err}");
+        assert!(!bot_dir.join(DIR).exists());
+        assert_eq!(count_stage_dirs(&root), 0);
+
+        // 2. Tar listing stdout bomb: 8,000 empty entries with ~80-byte names fit under
+        // MAX_TAR_STREAM_BYTES (~4.1 MiB raw tar), but `tar -tf` exceeds MAX_TAR_LIST_BYTES (512 KiB).
+        let prefix = "a".repeat(70);
+        let names: Vec<String> = (0..8000).map(|i| format!("{prefix}/{i:05}.txt")).collect();
+        let entries: Vec<(&str, u8, &str, &[u8])> = names
+            .iter()
+            .map(|n| (n.as_str(), b'0', "", &b""[..]))
+            .collect();
+        let list_bomb = root.join("list-bomb.tar.gz");
+        write_raw_tar_gz(&entries, &list_bomb);
+        let (size, sha) = sha256_file(&list_bomb);
+        let err = install_archive(&bot_dir, &list_bomb, size, &sha).unwrap_err();
+        assert!(err.contains("exceeded") && err.contains("KiB"), "{err}");
+        assert!(!bot_dir.join(DIR).exists());
+        assert_eq!(count_stage_dirs(&root), 0);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn bounded_command_enforces_wall_clock_timeout() {
+        let mut cmd = Command::new("/bin/sleep");
+        // A child that would outlive any test: only the deadline can end the call with `Timeout`.
+        cmd.arg("600").stdin(Stdio::null());
+        let err = run_bounded_command(
+            &mut cmd,
+            Vec::new(),
+            MAX_TAR_ERR_BYTES,
+            MAX_TAR_ERR_BYTES,
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BoundedChildError::Timeout), "{err:?}");
+    }
+
+    #[test]
+    fn install_archive_rejects_symlinks_stages_privately_and_cleans_up() {
+        let root = test_root("skill-archive-toctou");
+        let colon_dir = root.join("host:dir");
+        let bot_dir = colon_dir.join("bot");
+        let src = root.join("src");
+        fs::create_dir_all(&bot_dir).unwrap();
+        fs::create_dir_all(&src).unwrap();
+        let md = "---\nname: alpha\ndescription: Staged cleanly.\n---\nBody\n";
+        fs::write(src.join(FILE), md).unwrap();
+
+        let archive = colon_dir.join("alpha.tar.gz");
+        tar_gz_dir(&src, &archive);
+        let (size, sha) = sha256_file(&archive);
+
+        // Symlinked archive path is rejected via O_NOFOLLOW in both preview and install.
+        let sym = root.join("link.tar.gz");
+        std::os::unix::fs::symlink(&archive, &sym).unwrap();
+        let err = install_archive(&bot_dir, &sym, size, &sha).unwrap_err();
+        assert!(err.contains("cannot open skill archive"), "{err}");
+        let err = preview_archive(&sym, size, &sha).unwrap_err();
+        assert!(err.contains("cannot open skill archive"), "{err}");
+        assert_eq!(count_stage_dirs(&colon_dir), 0);
+
+        // Staging copies into a private 0700 directory; mutating or deleting the source path
+        // afterwards has no effect on decompression, listing, or extraction (no TOCTOU).
+        let stage = StageDir::new(Some(&bot_dir)).unwrap();
+        let mode = fs::symlink_metadata(stage.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+        let temp_archive = root.join("replaceable.tar.gz");
+        fs::copy(&archive, &temp_archive).unwrap();
+        stage_and_verify_archive(&temp_archive, size, &sha, stage.path()).unwrap();
+        fs::write(&temp_archive, b"corrupted after open").unwrap();
+        decompress_gzip(stage.path()).unwrap();
+        check_tar_listing(stage.path()).unwrap();
+        let (skill, ..) = extract_and_stage(stage.path()).unwrap();
+        assert_eq!(skill.name, "alpha");
+        // Verify StageDir::drop cleans up even read-only subdirectories via `chmod -R u+rwx --`.
+        let ro_dir = stage.path().join("readonly");
+        fs::create_dir(&ro_dir).unwrap();
+        fs::write(ro_dir.join("file"), b"x").unwrap();
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let stage_path = stage.path().to_path_buf();
+        drop(stage);
+        assert!(!stage_path.exists());
+
+        // Paths containing `:` install cleanly and leave no staging directories behind.
+        let installed = install_archive(&bot_dir, &archive, size, &sha).unwrap();
+        assert_eq!(installed.name, "alpha");
+        assert_eq!(
+            fs::read_to_string(bot_dir.join("skills/alpha/SKILL.md")).unwrap(),
+            md
+        );
+        assert_eq!(count_stage_dirs(&colon_dir), 0);
+
         fs::remove_dir_all(&root).unwrap();
     }
 }

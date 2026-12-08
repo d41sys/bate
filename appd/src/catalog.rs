@@ -419,25 +419,38 @@ pub fn skill_preview(entry: &SkillEntry) -> Result<(proto::skills::Skill, usize,
     result
 }
 
+fn install_skill_archive(
+    bot_dir: &Path,
+    archive: &Path,
+    entry: &SkillEntry,
+) -> Result<proto::skills::Skill, Refusal> {
+    skills::install_archive_checked(
+        bot_dir,
+        archive,
+        entry.size,
+        &entry.sha256,
+        |e| ("invalid_skill", e),
+        |skill| {
+            if skill.name != entry.name {
+                return Err(failed(format!(
+                    "the archive holds the skill {}, not the {} the catalog says",
+                    skill.name, entry.name
+                )));
+            }
+            Ok(())
+        },
+    )
+}
+
 /// Downloads `entry`'s pinned skill archive, verifies that it holds `entry.name`, and installs
-/// it atomically into `bot`'s skills folder via `skills::install_archive`.
+/// it atomically into `bot`'s skills folder in a single pass.
 pub fn install_skill(bot: &str, entry: &SkillEntry) -> Result<proto::skills::Skill, Refusal> {
     let scratch = skills::staging().map_err(failed)?;
     let result = (|| {
         sys::create_private_dir(&scratch).map_err(failed)?;
         let archive = scratch.join("archive");
         download_pinned((&entry.url, entry.size, &entry.sha256), &archive)?;
-        let invalid = |e: String| ("invalid_skill", e);
-        let (skill, ..) =
-            skills::preview_archive(&archive, entry.size, &entry.sha256).map_err(invalid)?;
-        if skill.name != entry.name {
-            return Err(failed(format!(
-                "the archive holds the skill {}, not the {} the catalog says",
-                skill.name, entry.name
-            )));
-        }
-        skills::install_archive(&paths::bot_dir(bot), &archive, entry.size, &entry.sha256)
-            .map_err(invalid)
+        install_skill_archive(&paths::bot_dir(bot), &archive, entry)
     })();
     skills::discard(Some(scratch));
     result
@@ -617,5 +630,79 @@ mod tests {
         parse_skills(include_str!("../../catalog/skills.json")).unwrap();
         parse(include_str!("../../catalog/workplaces.json")).unwrap();
         parse_adapters(include_str!("../../catalog/agents.json")).unwrap();
+    }
+
+    #[test]
+    fn install_skill_archive_verifies_name_and_installs_in_single_pass() {
+        let root =
+            std::env::temp_dir().join(format!("appd-{}-catalog-install-skill", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bot_dir = root.join("bot");
+        let src = root.join("src");
+        fs::create_dir_all(&bot_dir).unwrap();
+        fs::create_dir_all(&src).unwrap();
+        let md = "---\nname: alpha\ndescription: Single-pass catalog install.\n---\nBody\n";
+        fs::write(src.join("SKILL.md"), md).unwrap();
+
+        let archive = root.join("alpha.tar.gz");
+        let status = std::process::Command::new("/usr/bin/tar")
+            .env("COPYFILE_DISABLE", "1")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&src)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let bytes = fs::read(&archive).unwrap();
+        let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+        ctx.update(&bytes);
+        let sha256 = download::hex(ctx.finish().as_ref());
+        let size = bytes.len() as u64;
+
+        let wrong_name = SkillEntry {
+            name: "beta".into(),
+            description: "Wrong name.".into(),
+            author: None,
+            url: "https://example.com/alpha.tar.gz".into(),
+            size,
+            sha256: sha256.clone(),
+        };
+        let (code, msg) = install_skill_archive(&bot_dir, &archive, &wrong_name).unwrap_err();
+        assert_eq!(code, "catalog_failed");
+        assert!(msg.contains("alpha") && msg.contains("beta"), "{msg}");
+        assert!(!bot_dir.join("skills").exists());
+
+        let bad_hash = SkillEntry {
+            name: "alpha".into(),
+            description: "Bad hash.".into(),
+            author: None,
+            url: "https://example.com/alpha.tar.gz".into(),
+            size,
+            sha256: "0".repeat(64),
+        };
+        let (code, msg) = install_skill_archive(&bot_dir, &archive, &bad_hash).unwrap_err();
+        assert_eq!(code, "invalid_skill");
+        assert!(msg.contains("sha256"), "{msg}");
+        assert!(!bot_dir.join("skills").exists());
+
+        let good = SkillEntry {
+            name: "alpha".into(),
+            description: "Single-pass catalog install.".into(),
+            author: None,
+            url: "https://example.com/alpha.tar.gz".into(),
+            size,
+            sha256,
+        };
+        let installed = install_skill_archive(&bot_dir, &archive, &good).unwrap();
+        assert_eq!(installed.name, "alpha");
+        assert_eq!(
+            fs::read_to_string(bot_dir.join("skills/alpha/SKILL.md")).unwrap(),
+            md
+        );
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }
