@@ -3474,6 +3474,48 @@ fn extended_desktop_actions_show_full_targets_on_approval_cards() {
 }
 
 #[test]
+fn invalid_extended_desktop_actions_never_ask_for_approval() {
+    let dir = workdir("desktop-invalid-actions");
+    let model = Model::serve(vec![
+        vec![call(
+            "c1",
+            "desktop",
+            json!({"action": "key_chord", "app": "Notes", "key": "f13"}),
+        )],
+        vec![call(
+            "c2",
+            "desktop",
+            json!({"action": "key_chord", "app": "Notes", "key": "space", "modifiers": ["cmd"]}),
+        )],
+        vec![call(
+            "c3",
+            "desktop",
+            json!({"action": "scroll", "app": "Notes", "element": 0, "dx": 0, "dy": 120}),
+        )],
+        vec![call(
+            "c4",
+            "desktop",
+            json!({"action": "scroll", "app": "Notes", "element": 10_001, "dx": 0, "dy": 120}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    let events = engine.until(|event| {
+        is_turn_end(event) || matches!(event, Event::Question { .. } | Event::Desktop { .. })
+    });
+    assert!(events.last().is_some_and(is_turn_end), "{events:?}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::ToolEnd { is_error: true, .. }))
+            .count(),
+        4
+    );
+}
+
+#[test]
 fn a_bot_in_a_project_works_in_the_projects_folder_and_keeps_its_own() {
     let own = workdir("own");
     let work = workdir("project");

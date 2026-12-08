@@ -1,6 +1,7 @@
 //! The helper app's protocol: what the service asks of `Bate Helper` and what it answers, as
 //! frames over the helper's socket. The rules are in `PROTOCOL.md`.
 
+use crate::keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::ffi::OsStr;
@@ -15,8 +16,6 @@ pub const MAX_FRAME: usize = 64 << 20;
 pub const MAX_TEXT: usize = 10_000;
 /// Most characters of an app's name.
 const MAX_APP: usize = 200;
-/// Highest element number a window's tree lists.
-const MAX_ELEMENT: u32 = 10_000;
 /// Most messages one `messages` call returns, and how many it returns without a `limit`.
 pub const MAX_MESSAGES: u32 = 50;
 pub const DEFAULT_MESSAGES: u32 = 20;
@@ -202,8 +201,13 @@ impl Call {
                 ..
             } => {
                 name(app)?;
-                *key = key_name(key)?;
+                *key = keys::key_name(key)?;
                 modifiers_valid(modifiers)?;
+                keys::system_chord(
+                    key,
+                    modifiers.contains(&Modifier::Command),
+                    modifiers.contains(&Modifier::Shift),
+                )?;
             }
             Call::Menu { app, path } => {
                 name(app)?;
@@ -351,69 +355,6 @@ impl Call {
     }
 }
 
-fn key_name(raw: &str) -> Result<String, String> {
-    if raw.chars().any(char::is_control) {
-        return Err("`key` cannot contain control characters".into());
-    }
-    let normalized = raw.trim().to_ascii_lowercase();
-    if is_valid_key(&normalized) {
-        Ok(normalized)
-    } else {
-        Err(format!("`{raw}` is not a supported key"))
-    }
-}
-
-fn is_valid_key(key: &str) -> bool {
-    matches!(
-        key,
-        "return"
-            | "enter"
-            | "tab"
-            | "space"
-            | "escape"
-            | "esc"
-            | "delete"
-            | "backspace"
-            | "forward_delete"
-            | "up"
-            | "down"
-            | "left"
-            | "right"
-            | "home"
-            | "end"
-            | "page_up"
-            | "page_down"
-            | "f1"
-            | "f2"
-            | "f3"
-            | "f4"
-            | "f5"
-            | "f6"
-            | "f7"
-            | "f8"
-            | "f9"
-            | "f10"
-            | "f11"
-            | "f12"
-    ) || (key.len() == 1
-        && matches!(
-            key.as_bytes()[0],
-            b'a'..=b'z'
-                | b'0'..=b'9'
-                | b'-'
-                | b'='
-                | b'['
-                | b']'
-                | b';'
-                | b'\''
-                | b','
-                | b'.'
-                | b'/'
-                | b'\\'
-                | b'`'
-        ))
-}
-
 fn modifiers_valid(mods: &[Modifier]) -> Result<(), String> {
     if mods.len() > MAX_MODIFIERS {
         return Err(format!("at most {MAX_MODIFIERS} modifiers may be combined"));
@@ -481,10 +422,7 @@ fn name(app: &str) -> Result<(), String> {
 }
 
 fn number(element: u32) -> Result<(), String> {
-    match element {
-        1..=MAX_ELEMENT => Ok(()),
-        _ => Err("`element` must be the number of an element that `look` listed".into()),
-    }
+    keys::element(element)
 }
 
 fn text(text: &str) -> Result<(), String> {
@@ -733,6 +671,26 @@ mod tests {
             json!({"action": "key_chord", "app": "A", "key": "s", "modifiers": ["super"]}),
         ] {
             assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn key_chord_refuses_system_shortcuts() {
+        for (key, modifiers) in [
+            ("Space", vec!["cmd"]),
+            ("tab", vec!["shift", "meta"]),
+            ("q", vec!["command"]),
+            ("esc", vec!["alt", "command"]),
+            ("q", vec!["ctrl", "cmd"]),
+            ("3", vec!["shift", "cmd"]),
+            ("4", vec!["ctrl", "command", "shift"]),
+            ("5", vec!["cmd", "shift"]),
+        ] {
+            assert!(
+                parse(json!({"action": "key_chord", "app": "Notes", "key": key, "modifiers": modifiers}))
+                    .is_err(),
+                "expected {modifiers:?}+{key} to be refused"
+            );
         }
     }
 

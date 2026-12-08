@@ -1559,14 +1559,8 @@ impl Turn {
             ),
             "type" => format!("type into {app}: {}", arg("text")),
             "key_chord" => {
-                let raw_key = arg("key");
-                if raw_key.chars().any(char::is_control) {
-                    return Err("`key` cannot contain control characters.".into());
-                }
-                let key = raw_key.trim().to_ascii_lowercase();
-                if key.is_empty() {
-                    return Err("`key` is required for `key_chord`.".into());
-                }
+                // The checks the helper's parser makes, before anyone is asked.
+                let key = proto::keys::key_name(&arg("key")).map_err(|e| format!("{e}."))?;
                 let mut parts: Vec<&str> = Vec::new();
                 match args.get("modifiers") {
                     None | Some(Value::Null) => {}
@@ -1605,6 +1599,8 @@ impl Turn {
                         );
                     }
                 }
+                proto::keys::system_chord(&key, parts.contains(&"cmd"), parts.contains(&"shift"))
+                    .map_err(|e| format!("{e}."))?;
                 parts.push(&key);
                 format!("press {} in {app}", parts.join("+"))
             }
@@ -1647,6 +1643,14 @@ impl Turn {
                     return Err(
                         "`dx` and `dy` must be between -2000 and 2000 and not both 0.".into(),
                     );
+                }
+                match args.get("element") {
+                    Some(Value::Number(n)) => {
+                        let n = n.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+                        proto::keys::element(n).map_err(|e| format!("{e}."))?;
+                    }
+                    None | Some(Value::Null) => {}
+                    Some(_) => return Err("`element` must be an element number.".into()),
                 }
                 match args.get("element") {
                     None | Some(Value::Null) => format!("scroll {app} (dx={dx}, dy={dy})"),

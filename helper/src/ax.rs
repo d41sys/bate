@@ -189,6 +189,9 @@ pub struct Win {
     pub title: String,
     pub width: i64,
     pub height: i64,
+    /// Top-left corner on the screen, in the coordinates mouse events use.
+    pub x: f64,
+    pub y: f64,
 }
 
 fn get(dict: Raw, key: &str) -> Option<CFType> {
@@ -236,11 +239,8 @@ pub fn windows() -> Vec<Win> {
         let Some(bounds) = get(entry, "kCGWindowBounds") else {
             continue;
         };
-        let size = |key| {
-            float(get(bounds.as_CFTypeRef(), key))
-                .unwrap_or(0.0)
-                .round() as i64
-        };
+        let float_of = |key| float(get(bounds.as_CFTypeRef(), key)).unwrap_or(0.0);
+        let size = |key| float_of(key).round() as i64;
         let (width, height) = (size("Width"), size("Height"));
         let (Some(id), Some(pid), Some(owner)) = (
             int(get(entry, "kCGWindowNumber")),
@@ -260,6 +260,8 @@ pub fn windows() -> Vec<Win> {
             title: string(get(entry, "kCGWindowName")).unwrap_or_default(),
             width,
             height,
+            x: float_of("X"),
+            y: float_of("Y"),
         });
     }
     wins
@@ -435,6 +437,46 @@ fn focus_window(win: &Win) -> Result<CFType, String> {
         AXUIElementPerformAction(window.as_CFTypeRef(), raise.as_concrete_TypeRef().cast());
     }
     Ok(window)
+}
+
+/// Waits up to a second for `ready`: focusing lands only once the window server caught up.
+/// False when it did not, so nothing is sent to whatever is in front instead.
+fn settled(ready: impl Fn() -> bool) -> bool {
+    for _ in 0..20 {
+        if ready() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    ready()
+}
+
+/// The window an event at `point` lands on: the frontmost of `wins` (front to back) holding it.
+fn window_at(wins: &[Win], point: CGPoint) -> Option<u32> {
+    wins.iter()
+        .find(|w| {
+            (w.x..w.x + w.width as f64).contains(&point.x)
+                && (w.y..w.y + w.height as f64).contains(&point.y)
+        })
+        .map(|w| w.id)
+}
+
+/// Refuses unless `win` is what an event at `point` reaches, or for keys (`None`) the front window.
+fn reaches(win: &Win, point: Option<CGPoint>) -> Result<(), String> {
+    let front = || {
+        let wins = windows();
+        match point {
+            Some(point) => window_at(&wins, point) == Some(win.id),
+            None => wins.first().is_some_and(|w| w.id == win.id),
+        }
+    };
+    if settled(front) {
+        return Ok(());
+    }
+    Err(format!(
+        "Window {} of {} did not come to the front, or another window covers it; nothing was sent.",
+        win.id, win.owner
+    ))
 }
 
 fn ax_point(element: &CFType, name: &str) -> Option<CGPoint> {
@@ -719,7 +761,8 @@ fn resolve_window_point(origin: CGPoint, size: CGSize, x: f64, y: f64) -> Result
     {
         return Err("Target window has invalid bounds.".into());
     }
-    if !(0.0..=size.width).contains(&x) || !(0.0..=size.height).contains(&y) {
+    // The window holds `[origin, origin + size)`: its far edge is the next thing's.
+    if !(0.0..size.width).contains(&x) || !(0.0..size.height).contains(&y) {
         return Err(format!(
             "Click ({x}, {y}) is outside the window bounds ({}x{}).",
             size.width, size.height
@@ -809,6 +852,7 @@ pub fn key_chord(win: &Win, key: &str, modifiers: &[Modifier]) -> Result<String,
     let code = key_code_for(key).ok_or_else(|| format!("Unsupported key `{key}`."))?;
     let flags = modifier_flags(modifiers);
     let _ = focus_window(win)?;
+    reaches(win, None)?;
     for down in [true, false] {
         // SAFETY: null source uses combined state; released via `OwnedCf`.
         let event = OwnedCf::new(unsafe { CGEventCreateKeyboardEvent(null(), code, down) })
@@ -884,18 +928,20 @@ pub fn scroll(win: &Win, tree: Option<(&Tree, u32)>, dx: i32, dy: i32) -> Result
         }
         None => (None, win.owner.clone()),
     };
-    if let Some((origin, size)) = target_element
+    // The wheel event goes wherever the pointer is: put it on the target, or send nothing.
+    let (origin, size) = target_element
         .and_then(ax_bounds)
         .or_else(|| ax_bounds(&window))
-    {
-        let center = CGPoint {
-            x: origin.x + size.width / 2.0,
-            y: origin.y + size.height / 2.0,
-        };
-        if center.x.is_finite() && center.y.is_finite() {
-            let _ = post_mouse(K_CG_EVENT_MOUSE_MOVED, center, None);
-        }
+        .ok_or_else(|| format!("Could not read where {target_desc} is."))?;
+    let center = CGPoint {
+        x: origin.x + size.width / 2.0,
+        y: origin.y + size.height / 2.0,
+    };
+    if !center.x.is_finite() || !center.y.is_finite() {
+        return Err(format!("{target_desc} has invalid bounds."));
     }
+    reaches(win, Some(center))?;
+    post_mouse(K_CG_EVENT_MOUSE_MOVED, center, None)?;
     // SAFETY: non-variadic CoreGraphics scroll wheel constructor; released via `OwnedCf`.
     let event = OwnedCf::new(unsafe {
         CGEventCreateScrollWheelEvent2(null(), K_CG_SCROLL_EVENT_UNIT_PIXEL, 2, dy, dx, 0)
@@ -917,6 +963,7 @@ pub fn click(win: &Win, x: f64, y: f64, double: bool) -> Result<String, String> 
         )
     })?;
     let point = resolve_window_point(origin, size, x, y)?;
+    reaches(win, Some(point))?;
     post_mouse(K_CG_EVENT_MOUSE_MOVED, point, None)?;
     post_mouse(K_CG_EVENT_LEFT_MOUSE_DOWN, point, Some(1))?;
     post_mouse(K_CG_EVENT_LEFT_MOUSE_UP, point, Some(1))?;
@@ -1072,7 +1119,30 @@ mod tests {
             title: title.into(),
             width: 500,
             height: 400,
+            x: 0.0,
+            y: 0.0,
         }
+    }
+
+    #[test]
+    fn an_event_reaches_the_frontmost_window_holding_its_point_and_not_its_far_edge() {
+        let front = Win {
+            x: 100.0,
+            y: 100.0,
+            ..win(1, "Bate", "")
+        };
+        let back = win(2, "Notes", "");
+        let wins = [front, back];
+        let at = |x, y| window_at(&wins, CGPoint { x, y });
+        assert_eq!(at(150.0, 150.0), Some(1), "covered by the window in front");
+        assert_eq!(at(50.0, 50.0), Some(2));
+        assert_eq!(at(499.5, 99.0), Some(2));
+        assert_eq!(
+            at(500.0, 50.0),
+            None,
+            "the far edge belongs to the next thing"
+        );
+        assert_eq!(at(700.0, 700.0), None);
     }
 
     #[test]
@@ -1237,9 +1307,11 @@ mod tests {
             CGPoint { x: 220.5, y: 440.0 }
         );
         assert_eq!(
-            resolve_window_point(origin, size, 800.0, 600.0).unwrap(),
-            CGPoint { x: 900.0, y: 800.0 }
+            resolve_window_point(origin, size, 799.5, 599.5).unwrap(),
+            CGPoint { x: 899.5, y: 799.5 }
         );
+        assert!(resolve_window_point(origin, size, 800.0, 10.0).is_err());
+        assert!(resolve_window_point(origin, size, 10.0, 600.0).is_err());
         assert!(resolve_window_point(origin, size, -1.0, 10.0).is_err());
         assert!(resolve_window_point(origin, size, 10.0, -0.1).is_err());
         assert!(resolve_window_point(origin, size, 800.1, 10.0).is_err());
