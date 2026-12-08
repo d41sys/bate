@@ -3651,7 +3651,7 @@ impl Core {
                 let now = now_ms();
                 // Reading the logs and packing them is not for this thread.
                 self.reply_later(client, id, "export_report", move || {
-                    let path = crate::report::write(&settings, &secrets, now).map_err(failed)?;
+                    let path = crate::report::write(settings, &secrets, now).map_err(failed)?;
                     Ok(json!({"path": path}))
                 });
                 Ok(None)

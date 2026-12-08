@@ -131,7 +131,7 @@ pub fn gather(store: &Store) -> io::Result<(Value, Vec<String>)> {
 
 /// Writes `reports/bate-report-<now_ms>.tar.gz` under the service's home and returns its path.
 /// It reads the logs and runs `tar`: not for the core's thread.
-pub fn write(settings: &Value, secrets: &[String], now_ms: u64) -> io::Result<PathBuf> {
+pub fn write(settings: Value, secrets: &[String], now_ms: u64) -> io::Result<PathBuf> {
     let reports = paths::home().join("reports");
     sys::create_private_dir(&reports)?;
     let staging = reports.join(format!(".staging-{}", sys::random_hex(4)));
@@ -169,7 +169,7 @@ struct Pii<'a> {
     hostname: Option<&'a str>,
 }
 
-fn build(staging: &Path, archive: &Path, settings: &Value, secrets: &[String]) -> io::Result<()> {
+fn build(staging: &Path, archive: &Path, settings: Value, secrets: &[String]) -> io::Result<()> {
     let home = std::env::var("HOME").ok();
     let hostname = sys::hostname();
     build_in(
@@ -189,17 +189,15 @@ fn build_in(
     staging: &Path,
     archive: &Path,
     logs_dir: &Path,
-    settings: &Value,
+    mut settings: Value,
     secrets: &[String],
     pii: Pii<'_>,
 ) -> io::Result<()> {
     fs::create_dir_all(staging.join("logs"))?;
-    let pretty = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
-    // Scrubbed too: a routine's last error is free text.
-    fs::write(
-        staging.join("settings.json"),
-        scrub_report_text(&pretty, secrets, pii),
-    )?;
+    // Scrub free text before serialization so the settings keys and JSON syntax stay intact.
+    scrub_settings(&mut settings, secrets, pii);
+    let pretty = serde_json::to_string_pretty(&settings).map_err(io::Error::other)?;
+    fs::write(staging.join("settings.json"), pretty)?;
     let mut log_files: Vec<(String, u64)> = Vec::new();
     for entry in fs::read_dir(logs_dir)? {
         let entry = entry?;
@@ -219,7 +217,7 @@ fn build_in(
         fs::write(staging.join("logs").join(entry.file_name()), scrubbed)?;
     }
     log_files.sort_by(|a, b| a.0.cmp(&b.0));
-    let diagnostics = build_diagnostics(settings, &log_files);
+    let diagnostics = build_diagnostics(&settings, &log_files);
     let diagnostics_pretty =
         serde_json::to_string_pretty(&diagnostics).map_err(io::Error::other)?;
     fs::write(staging.join("diagnostics.json"), diagnostics_pretty)?;
@@ -251,6 +249,23 @@ fn build_diagnostics(settings: &Value, log_files: &[(String, u64)]) -> Value {
         "botCount": bot_count,
         "logFiles": files,
     })
+}
+
+fn scrub_settings(value: &mut Value, secrets: &[String], pii: Pii<'_>) {
+    match value {
+        Value::String(text) => *text = scrub_report_text(text, secrets, pii),
+        Value::Array(values) => {
+            for value in values {
+                scrub_settings(value, secrets, pii);
+            }
+        }
+        Value::Object(fields) => {
+            for value in fields.values_mut() {
+                scrub_settings(value, secrets, pii);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn scrub_report_text(text: &str, secrets: &[String], pii: Pii<'_>) -> String {
@@ -601,7 +616,7 @@ mod tests {
         fs::write(
             logs_dir.join("appd.log"),
             format!(
-                "serving /Users/alice/Library/Bate on alice-mbp.local\n\
+                "serving /Users/alice/Library/Bate on bots.local\n\
                  other /Users/bob/file raw {synthetic_key} val={stored_secret}\n"
             ),
         )
@@ -613,7 +628,7 @@ mod tests {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "bots": [
-                {"id": "bot-1", "routines": [{"lastRun": "failed at /Users/alice/work on alice-mbp.local"}]},
+                {"id": "bot-1", "routines": [{"lastRun": "failed at /Users/alice/work on bots.local"}]},
                 {"id": "bot-2", "routines": []}
             ]
         });
@@ -622,11 +637,11 @@ mod tests {
             &staging,
             &archive,
             &logs_dir,
-            &settings,
+            settings,
             &[stored_secret.to_owned()],
             Pii {
                 home: Some("/Users/alice"),
-                hostname: Some("alice-mbp"),
+                hostname: Some("bots"),
             },
         )
         .unwrap();
@@ -648,6 +663,7 @@ mod tests {
             assert!(!text.contains(&synthetic_key), "{text}");
             assert!(!text.contains(stored_secret), "{text}");
             assert!(!text.contains("alice"), "{text}");
+            assert!(!text.contains("bots.local"), "{text}");
             assert!(!text.contains("bob"), "{text}");
         }
         assert!(log_raw.contains("[REDACTED]"), "{log_raw}");

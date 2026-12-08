@@ -412,7 +412,7 @@ fn match_prefix_or_jwt(line: &str, i: usize) -> Option<Match> {
 
 fn match_kv_secret(line: &str, lower: &str, i: usize) -> Option<Match> {
     let bytes = line.as_bytes();
-    if i > 0 && is_ident(bytes[i - 1]) {
+    if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
         return None;
     }
     let key = KV_KEYS
@@ -744,6 +744,28 @@ mod tests {
             // Redaction is idempotent.
             assert_eq!(redact_secrets(expected), expected, "idempotent: {expected}");
         }
+    }
+
+    #[test]
+    fn redacts_secrets_in_prefixed_environment_assignments() {
+        let value = format!("fixture-{}", 42);
+        for key in [
+            "BATE_MODEL_API_KEY",
+            "BOT_TOKEN",
+            "HOOK_TOKEN",
+            "TELEGRAM_BOT_TOKEN",
+            "OAUTH_CLIENT_SECRET",
+            "DB_PASSWORD",
+        ] {
+            let input = format!("{key}={value} status=failed");
+            let expected = format!("{key}=[REDACTED] status=failed");
+            assert_eq!(redact_secrets(&input), expected);
+            assert_eq!(redact_secrets(&expected), expected);
+        }
+        assert_eq!(
+            redact_secrets("notpassword=ordinary"),
+            "notpassword=ordinary"
+        );
     }
 
     #[test]
