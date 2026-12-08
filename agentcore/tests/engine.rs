@@ -1455,12 +1455,18 @@ fn an_http_connector_rejects_a_redirect_when_resuming_a_stream() {
         },
     )];
     assert_eq!(engine.request(Op::Connectors { connectors }), None);
-    let error = engine
-        .request(Op::CallTool {
-            tool: "web__redirect".into(),
-            args: serde_json::Map::new(),
-        })
-        .unwrap();
+    // The connector is reported loaded on its own, before or after the call's response.
+    engine.send(Op::CallTool {
+        tool: "web__redirect".into(),
+        args: serde_json::Map::new(),
+    });
+    let events = engine.until(|e| matches!(e, Event::Response { .. }));
+    let Some(Event::Response {
+        error: Some(error), ..
+    }) = events.last()
+    else {
+        panic!("the call did not fail: {events:?}");
+    };
     assert!(error.contains("answered 302"), "{error}");
 }
 
