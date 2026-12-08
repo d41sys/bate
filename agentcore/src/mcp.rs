@@ -173,16 +173,27 @@ impl Servers {
         args: &Map<String, Value>,
         control: &Control,
     ) -> Result<String, String> {
-        self.call_within(tool, args, control, CALL)
+        self.call_with_deadline(tool, args, control, CALL, Some(MAX_CALL_DEADLINE))
     }
 
-    /// As `call`, but gives up after `timeout`.
+    /// As `call`, but progress cannot extend `timeout`.
     pub fn call_within(
         &mut self,
         tool: &str,
         args: &Map<String, Value>,
         control: &Control,
         timeout: Duration,
+    ) -> Result<String, String> {
+        self.call_with_deadline(tool, args, control, timeout, None)
+    }
+
+    fn call_with_deadline(
+        &mut self,
+        tool: &str,
+        args: &Map<String, Value>,
+        control: &Control,
+        timeout: Duration,
+        max_deadline: Option<Duration>,
     ) -> Result<String, String> {
         for server in self.0.iter_mut().filter_map(|(_, server)| server.as_mut()) {
             if let Some(name) = server
@@ -191,7 +202,7 @@ impl Servers {
                 .find(|t| t.exposed == tool)
                 .map(|t| t.name.clone())
             {
-                return server.call(&name, args, control, timeout);
+                return server.call(&name, args, control, timeout, max_deadline);
             }
         }
         Err(format!("there is no tool `{tool}`"))
@@ -575,12 +586,13 @@ impl Server {
         args: &Map<String, Value>,
         control: &Control,
         timeout: Duration,
+        max_deadline: Option<Duration>,
     ) -> Result<String, String> {
         let result = self.request_with_progress(
             "tools/call",
             json!({"name": name, "arguments": args}),
             timeout,
-            Some(MAX_CALL_DEADLINE),
+            max_deadline,
             control,
         )?;
         let mut text = String::new();
@@ -857,11 +869,11 @@ while IFS= read -r line; do
 done
 "#;
 
-    fn connect_fake_stdio(dir: &TestDir, control: &Control) -> Server {
+    fn fake_stdio_connector(dir: &TestDir) -> Connector {
         let script = dir.path().join("fake-mcp");
         fs::write(&script, FAKE_STDIO_MCP).unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        let connector = Connector {
+        Connector {
             name: "fake".into(),
             enabled: true,
             transport: Transport::Stdio {
@@ -872,8 +884,11 @@ done
             oauth: false,
             client_id: None,
             signed_in: None,
-        };
-        Server::connect(&connector, dir.path(), control).unwrap()
+        }
+    }
+
+    fn connect_fake_stdio(dir: &TestDir, control: &Control) -> Server {
+        Server::connect(&fake_stdio_connector(dir), dir.path(), control).unwrap()
     }
 
     fn wait_for_json_line(path: &Path) -> Value {
@@ -1188,7 +1203,13 @@ done
                 );
                 control.abort();
             });
-            server.call("hang", &Map::new(), &control, Duration::from_secs(5))
+            server.call(
+                "hang",
+                &Map::new(),
+                &control,
+                Duration::from_secs(5),
+                Some(MAX_CALL_DEADLINE),
+            )
         });
 
         assert_eq!(result.unwrap_err(), ABORTED);
@@ -1206,7 +1227,13 @@ done
         let mut server = connect_fake_stdio(&dir, &control);
 
         let err = server
-            .call("hang", &Map::new(), &control, Duration::from_millis(180))
+            .call(
+                "hang",
+                &Map::new(),
+                &control,
+                Duration::from_millis(180),
+                Some(MAX_CALL_DEADLINE),
+            )
             .unwrap_err();
         assert!(err.contains("no reply to tools/call"), "{err}");
 
@@ -1214,6 +1241,31 @@ done
         assert_eq!(cancelled["jsonrpc"], "2.0");
         assert_eq!(cancelled["method"], "notifications/cancelled");
         assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn call_within_times_out_without_requesting_progress() {
+        let dir = TestDir::new("stdio-call-within");
+        let control = Control::default();
+        let mut servers = Servers::default();
+        servers.sync(&[fake_stdio_connector(&dir)], dir.path(), &control);
+
+        let err = servers
+            .call_within(
+                "fake__progress_forever",
+                &Map::new(),
+                &control,
+                Duration::from_secs(1),
+            )
+            .unwrap_err();
+        assert_eq!(err, "no reply to tools/call in 1 s");
+
+        let request = wait_for_json_line(&dir.path().join("calls.log"));
+        assert_eq!(request["params"]["_meta"].get("progressToken"), None);
+        let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], request["id"]);
         assert_eq!(cancelled["params"]["reason"], "request timed out");
     }
 
@@ -1311,7 +1363,13 @@ done
                 );
                 control.abort();
             });
-            server.call("hang", &Map::new(), &control, Duration::from_secs(5))
+            server.call(
+                "hang",
+                &Map::new(),
+                &control,
+                Duration::from_secs(5),
+                Some(MAX_CALL_DEADLINE),
+            )
         });
 
         assert_eq!(result.unwrap_err(), ABORTED);
@@ -1336,7 +1394,13 @@ done
         let mut server = connect_http(http.url.clone(), &dir, &control);
 
         let err = server
-            .call("hang", &Map::new(), &control, Duration::from_millis(180))
+            .call(
+                "hang",
+                &Map::new(),
+                &control,
+                Duration::from_millis(180),
+                Some(MAX_CALL_DEADLINE),
+            )
             .unwrap_err();
         assert!(err.contains("no reply to tools/call"), "{err}");
 
