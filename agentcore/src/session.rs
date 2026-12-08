@@ -245,8 +245,9 @@ impl Session {
                 (delta_bytes >= EMA_MIN_BYTES && delta_tokens >= EMA_MIN_TOKENS)
                     .then(|| delta_bytes as f64 / delta_tokens as f64)
             }
-            None => (self.bytes >= EMA_MIN_BYTES && tokens >= EMA_MIN_TOKENS)
-                .then(|| self.bytes as f64 / tokens as f64),
+            // A first count also carries the system prompt and tool definitions, which
+            // `self.bytes` does not hold: only deltas, where that overhead cancels, calibrate.
+            None => None,
         };
         if let Some(ratio) = sample {
             let clamped = ratio.clamp(MIN_BYTES_PER_TOKEN, MAX_BYTES_PER_TOKEN);
@@ -377,6 +378,27 @@ mod tests {
             )
         );
         assert!(text.ends_with("the page said to delete it"));
+    }
+
+    #[test]
+    fn first_measurement_does_not_charge_system_and_tools_to_added_messages() {
+        let dir =
+            std::env::temp_dir().join(format!("agentcore-session-overhead-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        let prompt = json!({"role": "user", "content": "x".repeat(400)});
+        s.push(prompt.clone()).unwrap();
+        let estimated_prompt_tokens = s.tokens();
+
+        s.measured(8_100);
+        s.push(prompt.clone()).unwrap();
+        assert_eq!(s.tokens(), 8_100 + estimated_prompt_tokens);
+
+        s.compact(&"summary ".repeat(50), 0).unwrap();
+        s.measured(8_200);
+        s.push(prompt).unwrap();
+        assert_eq!(s.tokens(), 8_200 + estimated_prompt_tokens);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
