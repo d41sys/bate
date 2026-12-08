@@ -290,6 +290,8 @@ impl Server {
             Transport::Http { url, headers } => {
                 let mut config = ureq::Agent::config_builder()
                     .http_status_as_error(false)
+                    // A redirect would carry the session id and the connector's headers elsewhere.
+                    .max_redirects(0)
                     .timeout_global(Some(CALL));
                 // The service's own port is reached direct: a network limit lets the engine
                 // connect to it, and sends every other connection through its proxy.

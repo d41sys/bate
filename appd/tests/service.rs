@@ -6342,8 +6342,14 @@ impl Remote {
             let mut tokens = 0;
             for stream in listener.incoming().flatten() {
                 let mut reader = BufReader::new(&stream);
-                let (mut first, mut auth, mut session, mut length) =
-                    (String::new(), String::new(), String::new(), 0);
+                let (mut first, mut auth, mut session, mut event, mut accept, mut length) = (
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    0,
+                );
                 reader.read_line(&mut first).unwrap();
                 loop {
                     let mut line = String::new();
@@ -6359,6 +6365,10 @@ impl Remote {
                         auth = value;
                     } else if lower.starts_with("mcp-session-id:") {
                         session = value;
+                    } else if lower.starts_with("last-event-id:") {
+                        event = value;
+                    } else if lower.starts_with("accept:") {
+                        accept = value;
                     } else if line.trim().is_empty() {
                         break;
                     }
@@ -6366,7 +6376,24 @@ impl Remote {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 let body = String::from_utf8(body).unwrap();
-                let path = first.split(' ').nth(1).unwrap_or("");
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap();
+                let path = parts.next().unwrap();
+                if path == "/mcp"
+                    && matches!(method, "GET" | "DELETE")
+                    && auth == format!("Bearer access-{tokens}")
+                {
+                    log.lock().unwrap().push(format!(
+                        "{method} [{auth}] [{session}] [{event}] [{accept}] {body}"
+                    ));
+                    let reply = if method == "GET" {
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nid: next\r\ndata: resumed\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n"
+                    };
+                    let _ = stream.write_all(reply.as_bytes());
+                    continue;
+                }
                 let (status, extra, answer) = match path {
                     "/.well-known/oauth-protected-resource/mcp" => {
                         (200, "", json!({"authorization_servers": [base]}))
@@ -6613,6 +6640,40 @@ fn a_connector_that_signs_in_is_reached_through_the_service_which_adds_the_token
         remote.seen("mcp"),
         ["mcp [Bearer access-1] [s0] {\"id\":1}"]
     );
+
+    let stream_request = |method: &str, headers: &str| {
+        raw_http(
+            local_host,
+            &format!(
+                "{} /{local_path} HTTP/1.1\r\nhost: x\r\nmcp-session-id: s1\r\n{headers}\r\n",
+                method
+            ),
+        )
+    };
+    let resumed = stream_request(
+        "GET",
+        "accept: text/event-stream\r\nlast-event-id: last\r\n",
+    );
+    assert!(resumed.starts_with("HTTP/1.1 200"), "{resumed}");
+    assert!(
+        resumed.contains("content-type: text/event-stream"),
+        "{resumed}"
+    );
+    assert!(
+        resumed.ends_with("id: next\r\ndata: resumed\r\n\r\n"),
+        "{resumed}"
+    );
+    assert_eq!(
+        remote.seen("GET"),
+        ["GET [Bearer access-1] [s1] [last] [text/event-stream] "]
+    );
+    let deleted = stream_request("DELETE", "");
+    assert!(deleted.starts_with("HTTP/1.1 204"), "{deleted}");
+    assert_eq!(
+        remote.seen("DELETE"),
+        ["DELETE [Bearer access-1] [s1] [] [] "]
+    );
+    assert!(stream_request("PUT", "").starts_with("HTTP/1.1 405"));
 
     // No token reaches a window, the engine or the bot's folder.
     let everything = format!(

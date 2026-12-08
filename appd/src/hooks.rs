@@ -98,7 +98,10 @@ fn serve(stream: &TcpStream, tx: &Sender<Msg>) -> Result<(), Answer> {
         let data = String::from_utf8_lossy(&request.body).into_owned();
         Err(ask(tx, token.to_owned(), data))
     } else if let Some(key) = request.path.strip_prefix("/mcp/") {
-        only("POST")?;
+        // Streamable HTTP: POST a message, GET to resume a stream, DELETE to end the session.
+        if !matches!(request.method.as_str(), "POST" | "GET" | "DELETE") {
+            return Err((405, "use POST, GET or DELETE".into()));
+        }
         proxy::forward(tx, key, &request, stream)
     } else if request.path == "/oauth/callback" {
         only("GET")?;
