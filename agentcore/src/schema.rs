@@ -1,4 +1,4 @@
-//! Lightweight JSON Schema (Draft 2020-12 core) validator for tool-call arguments.
+//! Lightweight JSON Schema (Draft 2020-12 subset) validator for tool-call arguments.
 //! Zero external dependencies beyond `serde_json`.
 
 use serde_json::Value;
@@ -7,39 +7,41 @@ use std::cmp::Ordering;
 /// Maximum nesting depth for recursive validation and structural equality checks.
 const MAX_DEPTH: usize = 32;
 
-/// Validates `instance` against JSON Schema `schema` and returns all path-qualified errors.
-/// An empty vector means `instance` satisfies `schema`.
+/// Checks the supported keywords in `schema` and returns path-qualified errors.
+/// An empty vector means no violation was found.
 pub fn validate(schema: &Value, instance: &Value) -> Vec<String> {
     let mut errors = Vec::new();
     validate_at(schema, instance, "", 0, &mut errors);
     errors
 }
 
+// Returns false if any applicable constraint could not be checked.
 fn validate_at(
     schema: &Value,
     instance: &Value,
     path: &str,
     depth: usize,
     errors: &mut Vec<String>,
-) {
+) -> bool {
     if depth > MAX_DEPTH {
         push_err(
             errors,
             path,
             &format!("validation exceeded maximum depth of {MAX_DEPTH}"),
         );
-        return;
+        return true;
     }
 
     let obj = match schema {
-        Value::Bool(true) => return,
+        Value::Bool(true) => return true,
         Value::Bool(false) => {
             push_err(errors, path, "value is disallowed by schema");
-            return;
+            return true;
         }
         Value::Object(obj) => obj,
-        _ => return,
+        _ => return false,
     };
+    let mut complete = obj.keys().all(|key| is_checked_or_annotation(key));
 
     if let Some(ty) = obj.get("type") {
         match ty {
@@ -109,12 +111,18 @@ fn validate_at(
             for (key, prop_schema) in props {
                 if let Some(val) = map.get(key) {
                     let child = join_field(path, key);
-                    validate_at(prop_schema, val, &child, depth + 1, errors);
+                    complete &= validate_at(prop_schema, val, &child, depth + 1, errors);
                 }
             }
         }
 
-        if let Some(additional) = obj.get("additionalProperties") {
+        // Without matching patterns, we cannot tell which keys are additional.
+        if let Some(additional) = obj.get("additionalProperties")
+            && obj
+                .get("patternProperties")
+                .and_then(Value::as_object)
+                .is_none_or(|patterns| patterns.is_empty())
+        {
             for (key, val) in map {
                 if properties.is_some_and(|props| props.contains_key(key)) {
                     continue;
@@ -127,7 +135,7 @@ fn validate_at(
                     }
                     sub @ Value::Object(_) => {
                         let child = join_field(path, key);
-                        validate_at(sub, val, &child, depth + 1, errors);
+                        complete &= validate_at(sub, val, &child, depth + 1, errors);
                     }
                     _ => {}
                 }
@@ -159,7 +167,7 @@ fn validate_at(
         {
             for (idx, elem) in items_val.iter().enumerate() {
                 let child = join_index(path, idx);
-                validate_at(item_schema, elem, &child, depth + 1, errors);
+                complete &= validate_at(item_schema, elem, &child, depth + 1, errors);
             }
         }
     }
@@ -217,44 +225,93 @@ fn validate_at(
 
     if let Some(Value::Array(subs)) = obj.get("allOf") {
         for sub in subs {
-            validate_at(sub, instance, path, depth + 1, errors);
+            complete &= validate_at(sub, instance, path, depth + 1, errors);
         }
     }
 
-    if let Some(Value::Array(subs)) = obj.get("anyOf")
-        && !subs.is_empty()
-    {
-        let matched = subs.iter().any(|sub| {
+    for (keyword, exclusive) in [("anyOf", false), ("oneOf", true)] {
+        let Some(Value::Array(subs)) = obj.get(keyword) else {
+            continue;
+        };
+        if subs.is_empty() {
+            continue;
+        }
+
+        let mut matches = 0;
+        let mut possible_match = false;
+        for sub in subs {
             let mut sub_errors = Vec::new();
-            validate_at(sub, instance, path, depth + 1, &mut sub_errors);
-            sub_errors.is_empty()
-        });
-        if !matched {
-            push_err(errors, path, "did not match any allowed schema in anyOf");
+            let checked = validate_at(sub, instance, path, depth + 1, &mut sub_errors);
+            if sub_errors.is_empty() {
+                if checked {
+                    matches += 1;
+                    if !exclusive {
+                        break;
+                    }
+                } else {
+                    possible_match = true;
+                }
+            }
         }
-    }
-
-    if let Some(Value::Array(subs)) = obj.get("oneOf")
-        && !subs.is_empty()
-    {
-        let matches = subs
-            .iter()
-            .filter(|sub| {
-                let mut sub_errors = Vec::new();
-                validate_at(sub, instance, path, depth + 1, &mut sub_errors);
-                sub_errors.is_empty()
-            })
-            .count();
-        if matches == 0 {
-            push_err(errors, path, "did not match any allowed schema in oneOf");
-        } else if matches > 1 {
+        if matches == 0 && !possible_match {
+            push_err(
+                errors,
+                path,
+                &format!("did not match any allowed schema in {keyword}"),
+            );
+        } else if exclusive && matches > 1 {
             push_err(
                 errors,
                 path,
                 &format!("matched {matches} schemas in oneOf, expected exactly 1"),
             );
+        } else if possible_match && (exclusive || matches == 0) {
+            complete = false;
         }
     }
+    complete
+}
+
+fn is_checked_or_annotation(keyword: &str) -> bool {
+    matches!(
+        keyword,
+        "type"
+            | "const"
+            | "enum"
+            | "required"
+            | "properties"
+            | "additionalProperties"
+            | "items"
+            | "minItems"
+            | "maxItems"
+            | "minLength"
+            | "maxLength"
+            | "minimum"
+            | "maximum"
+            | "exclusiveMinimum"
+            | "exclusiveMaximum"
+            | "allOf"
+            | "anyOf"
+            | "oneOf"
+            | "$schema"
+            | "$id"
+            | "$anchor"
+            | "$dynamicAnchor"
+            | "$vocabulary"
+            | "$defs"
+            | "definitions"
+            | "$comment"
+            | "title"
+            | "description"
+            | "default"
+            | "deprecated"
+            | "readOnly"
+            | "writeOnly"
+            | "examples"
+            | "contentEncoding"
+            | "contentMediaType"
+            | "contentSchema"
+    )
 }
 
 fn push_err(errors: &mut Vec<String>, path: &str, msg: &str) {
@@ -637,6 +694,55 @@ mod tests {
             validate(&one, &json!("no")),
             vec!["did not match any allowed schema in oneOf"]
         );
+    }
+
+    #[test]
+    fn one_of_does_not_count_unchecked_references_as_ambiguous() {
+        let schema = json!({
+            "$defs": {
+                "Path": {"required": ["path"]},
+                "Pattern": {"required": ["pattern"]}
+            },
+            "oneOf": [
+                {"type": "object", "$ref": "#/$defs/Path"},
+                {"type": "object", "$ref": "#/$defs/Pattern"}
+            ]
+        });
+        let errors = validate(&schema, &json!({"path": "a.rs"}));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            validate(&schema, &json!(["a.rs"])),
+            vec!["did not match any allowed schema in oneOf"]
+        );
+    }
+
+    #[test]
+    fn one_of_does_not_count_unchecked_nested_constraints_as_ambiguous() {
+        let schema = json!({
+            "oneOf": [
+                {"properties": {"name": {"type": "string", "pattern": "^a"}}},
+                {"properties": {"name": {"type": "string", "pattern": "^b"}}}
+            ]
+        });
+        let errors = validate(&schema, &json!({"name": "alpha"}));
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn pattern_properties_are_not_rejected_as_additional_properties() {
+        for additional in [json!(false), json!({"type": "boolean"})] {
+            let schema = json!({
+                "properties": {"label": {"type": "string"}},
+                "patternProperties": {"^count_": {"type": "integer"}},
+                "additionalProperties": additional
+            });
+            let errors = validate(&schema, &json!({"count_done": 1}));
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(
+                validate(&schema, &json!({"label": 1})),
+                vec!["field 'label': expected string, got number"]
+            );
+        }
     }
 
     #[test]
