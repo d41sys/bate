@@ -128,6 +128,14 @@ while IFS= read -r line; do
           echo "{\"type\":\"kept\",\"id\":\"k-$nonce\",\"path\":\"$path\",\"earlier\":$earlier,\"after\":\"$after\"}"
           echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"wrote\",\"isError\":false,\"undo\":\"k-$nonce\"}"
           echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"remove '*)
+          path=$(printf '%s' "$line" | sed 's/.*"text":"remove \([^"]*\)".*/\1/')
+          earlier="\"$(cat "$path")\""; rm -f "$path"
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo "{\"type\":\"tool_start\",\"call\":\"c-$nonce\",\"tool\":\"apply_patch\",\"args\":{}}"
+          echo "{\"type\":\"kept\",\"id\":\"k-$nonce\",\"path\":\"$path\",\"earlier\":$earlier,\"after\":null}"
+          echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"D $path\",\"isError\":false,\"undo\":\"k-$nonce\"}"
+          echo '{"type":"turn_end","reason":"done"}' ;;
         *'"text":"tell '*)
           to=$(printf '%s' "$line" | sed 's/.*"text":"tell \([^ ]*\) .*/\1/')
           words=$(printf '%s' "$line" | sed 's/.*"text":"tell [^ ]* \([^"]*\)".*/\1/')
@@ -13894,6 +13902,29 @@ fn a_file_changed_since_is_not_overwritten_unless_the_person_insists() {
         json!({"bot": bot, "change": id, "force": true}),
     );
     assert!(!made.exists());
+}
+
+#[test]
+fn a_file_the_bot_removed_is_put_back_without_insisting_while_it_is_still_gone() {
+    let home = home("undo-removed");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let gone = home
+        .join("bots")
+        .join(&bot)
+        .canonicalize()
+        .unwrap()
+        .join("gone.txt");
+    fs::write(&gone, "bye").unwrap();
+    let text = format!("remove {}", gone.display());
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    let end = w.wait_for(|f| f["entry"]["type"] == "tool_end" && f["entry"]["call"] == "c-n1");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    let id = end["entry"]["undo"].as_str().expect("an id").to_owned();
+    assert!(!gone.exists());
+    w.ok("undo_change", json!({"bot": bot, "change": id}));
+    assert_eq!(text_of(&gone), "bye");
 }
 
 #[test]

@@ -37,7 +37,7 @@ pub struct Kept {
     pub path: String,
     /// `None`: there was no file.
     pub earlier: Option<Vec<u8>>,
-    /// Hash of what the change left; none for a change the window made.
+    /// Hash of what the change left; none when it left no file, and for a change the window made.
     pub after: Option<String>,
     /// Who changed it: `bot` or `user`.
     pub who: &'static str,

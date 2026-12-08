@@ -2,7 +2,7 @@
 
 use proto::permissions::Kind;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, ToSocketAddrs};
@@ -34,6 +34,8 @@ const FIND_MAX_RESULTS: usize = 200;
 const FIND_MAX_DEPTH: usize = 64;
 /// Upper bound on collected matches before sorting/truncation, guarding against huge trees.
 const FIND_COLLECT_CAP: usize = 50_000;
+/// Most entries `find_files` looks at, matched or not, so a huge tree cannot hold a turn.
+const FIND_VISIT_CAP: usize = 200_000;
 /// Directories skipped by `find_files` (matches `search`).
 const SKIP_DIRS: &[&str] = &[
     ".git",
@@ -71,7 +73,8 @@ pub struct ImageData {
 pub struct Kept {
     pub path: String,
     pub earlier: Option<String>,
-    pub after: String,
+    /// `None`: the change left no file.
+    pub after: Option<String>,
 }
 
 impl Control {
@@ -196,16 +199,8 @@ pub fn action(tool: &str, args: &Map<String, Value>) -> Option<(Kind, String, St
             };
             (Kind::Read, path.to_owned(), title)
         }
-        "apply_patch" => {
-            let target = args
-                .get("patch")
-                .and_then(Value::as_str)
-                .map(patch_targets)
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| "patch".to_owned());
-            let title = format!("Apply patch to {target}");
-            (Kind::Write, target, title)
-        }
+        // Asked about file by file: `patch_targets`.
+        "apply_patch" => return None,
         "write" => (Kind::Write, path.to_owned(), format!("Write {path}")),
         "edit" => (Kind::Write, path.to_owned(), format!("Edit {path}")),
         "run" => {
@@ -322,7 +317,7 @@ pub fn run(
                 fs::create_dir_all(parent).map_err(at(parent))?;
             }
             fs::write(&p, content).map_err(at(&p))?;
-            keep(control, &p, before, content);
+            keep(control, &p, before, Some(content));
             Ok(format!("wrote {} bytes to {}", content.len(), p.display()))
         }
         "edit" => {
@@ -377,7 +372,7 @@ pub fn run(
                     .map_err(|e| format!("{prefix}{e}"))?;
             }
             fs::write(&p, &content).map_err(at(&p))?;
-            keep(control, &p, before, &content);
+            keep(control, &p, before, Some(&content));
             if count > 1 {
                 Ok(format!("edited {} ({count} edits)", p.display()))
             } else {
@@ -1180,15 +1175,16 @@ fn earlier(p: &Path) -> Option<Option<String>> {
     }
 }
 
-/// Notes what a change to `p` left (`after`), for the turn to send with the earlier text. The
-/// path is the file's real one, so that nothing above it can be a link later.
-fn keep(control: &Control, p: &Path, earlier: Option<Option<String>>, after: &str) {
+/// Notes what a change to `p` left (`after`, `None` when it removed the file), for the turn to
+/// send with the earlier text. The path is the file's real one, so that nothing above it can
+/// be a link later.
+fn keep(control: &Control, p: &Path, earlier: Option<Option<String>>, after: Option<&str>) {
     if let Some(kept) = earlier.and_then(|earlier| {
         let path = p.parent()?.canonicalize().ok()?.join(p.file_name()?);
         Some(Kept {
             path: path.to_str()?.to_owned(),
             earlier,
-            after: proto::undo::digest(after.as_bytes()),
+            after: after.map(|a| proto::undo::digest(a.as_bytes())),
         })
     }) {
         lock(&control.kept).push(kept);
@@ -1198,7 +1194,11 @@ fn keep(control: &Control, p: &Path, earlier: Option<Option<String>>, after: &st
 struct FindWalker<'a> {
     pattern: Option<&'a str>,
     control: &'a Control,
+    /// The working folder, canonical: a linked file outside it is not listed.
+    home: PathBuf,
     results: Vec<String>,
+    /// Entries looked at so far, matched or not.
+    visited: usize,
     hit_collect_cap: bool,
 }
 
@@ -1235,6 +1235,11 @@ impl FindWalker<'_> {
             if self.hit_collect_cap {
                 return Ok(());
             }
+            self.visited += 1;
+            if self.visited > FIND_VISIT_CAP {
+                self.hit_collect_cap = true;
+                return Ok(());
+            }
             let rel = if prefix.is_empty() {
                 name.clone()
             } else {
@@ -1246,9 +1251,12 @@ impl FindWalker<'_> {
                 }
                 continue;
             }
-            // Never recurse into directory symlinks (`ft.is_dir()` is false for symlinks).
-            let is_file =
-                ft.is_file() || (ft.is_symlink() && fs::metadata(&path).is_ok_and(|m| m.is_file()));
+            // Never recurse into directory symlinks (`ft.is_dir()` is false for symlinks), and
+            // list a linked file only when it is in the working folder.
+            let is_file = ft.is_file()
+                || (ft.is_symlink()
+                    && fs::canonicalize(&path)
+                        .is_ok_and(|real| real.starts_with(&self.home) && real.is_file()));
             if !is_file {
                 continue;
             }
@@ -1273,27 +1281,46 @@ fn find_files(
     max_results: usize,
     control: &Control,
 ) -> Result<String, String> {
-    let root = dir.join(rel_root);
-    let meta = fs::metadata(&root).map_err(at(&root))?;
-    if !meta.is_dir() {
+    let home = fs::canonicalize(dir).map_err(at(dir))?;
+    let root = fs::canonicalize(dir.join(rel_root)).map_err(at(&dir.join(rel_root)))?;
+    if !root.starts_with(&home) {
+        return Err(format!(
+            "{rel_root}: outside the working folder; find_files looks only inside it"
+        ));
+    }
+    if !root.is_dir() {
         return Err(format!("{}: not a directory", root.display()));
     }
     let mut walker = FindWalker {
         pattern,
         control,
+        home,
         results: Vec::new(),
+        visited: 0,
         hit_collect_cap: false,
     };
     walker.walk(&root, "", 0)?;
     walker.results.sort();
-    let truncated = walker.hit_collect_cap || walker.results.len() > max_results;
+    let mut truncated = walker.hit_collect_cap || walker.results.len() > max_results;
     walker.results.truncate(max_results);
     if walker.results.is_empty() {
         return Ok("no files found".into());
     }
-    let mut out = walker.results.join("\n");
+    let note = format!("\n[truncated at {max_results} files]");
+    let mut out = String::new();
+    for (i, rel) in walker.results.iter().enumerate() {
+        let sep = usize::from(i > 0);
+        if out.len() + sep + rel.len() + note.len() > OUTPUT_CAP {
+            truncated = true;
+            break;
+        }
+        if sep == 1 {
+            out.push('\n');
+        }
+        out.push_str(rel);
+    }
     if truncated {
-        out.push_str(&format!("\n[truncated at {max_results} files]"));
+        out.push_str(&note);
     }
     Ok(out)
 }
@@ -1402,31 +1429,6 @@ enum StagedOp {
         path: PathBuf,
         before: Option<Option<String>>,
     },
-}
-
-/// Concise comma-joined list of target file paths parsed from `patch`, for permission prompts.
-fn patch_targets(patch: &str) -> String {
-    let Ok(ops) = parse_patch(patch) else {
-        return String::new();
-    };
-    let mut paths: Vec<String> = Vec::new();
-    let mut push_unique = |p: String| {
-        if !p.is_empty() && !paths.contains(&p) {
-            paths.push(p);
-        }
-    };
-    for op in ops {
-        match op {
-            PatchOp::Add { path, .. } | PatchOp::Delete { path } => push_unique(path),
-            PatchOp::Update { path, move_to, .. } => {
-                push_unique(path);
-                if let Some(dest) = move_to {
-                    push_unique(dest);
-                }
-            }
-        }
-    }
-    paths.join(", ")
 }
 
 fn parse_patch(patch: &str) -> Result<Vec<PatchOp>, String> {
@@ -1876,6 +1878,12 @@ fn resolve_patch_path(dir: &Path, raw: &str) -> Result<PathBuf, String> {
     } else {
         dir.join(&clean)
     };
+    // A link is not followed: the file kept for undo would be the link's, not the one changed.
+    if fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!(
+            "patch path is a link, which a patch does not follow: {trimmed}"
+        ));
+    }
     let mut ancestor = full.as_path();
     while fs::symlink_metadata(ancestor).is_err() {
         match ancestor.parent() {
@@ -1890,7 +1898,15 @@ fn resolve_patch_path(dir: &Path, raw: &str) -> Result<PathBuf, String> {
     if !anc_canon.starts_with(&dir_canon) {
         return Err(format!("patch path escapes working folder: {trimmed}"));
     }
-    Ok(full)
+    // The path with no link in it, so two names for one file are staged as one.
+    let rest = full
+        .strip_prefix(ancestor)
+        .map_err(|_| format!("bad patch path: {trimmed}"))?;
+    // (`join("")` would end the path with `/`.)
+    Ok(match rest.as_os_str().is_empty() {
+        true => anc_canon,
+        false => anc_canon.join(rest),
+    })
 }
 
 fn find_hunk_position(
@@ -2079,9 +2095,9 @@ fn stage_op(
     }
 }
 
-/// Validates and stages every operation in `patch` in memory before writing or deleting any file,
-/// then applies all changes and records `Event::Kept` undo snapshots for every touched file.
-fn apply_patch(dir: &Path, patch: &str, control: &Control) -> Result<String, String> {
+/// Validates and stages every operation in `patch` in memory, the files read and every hunk
+/// placed, before anything is asked about, written or deleted.
+fn plan_patch(dir: &Path, patch: &str) -> Result<Vec<StagedOp>, String> {
     let ops = parse_patch(patch)?;
     let mut staged: Vec<StagedOp> = Vec::with_capacity(ops.len());
     let mut overlay: HashMap<PathBuf, Option<String>> = HashMap::new();
@@ -2201,6 +2217,61 @@ fn apply_patch(dir: &Path, patch: &str, control: &Control) -> Result<String, Str
         }
     }
 
+    check_collisions(&staged)?;
+    Ok(staged)
+}
+
+/// A file a patch writes must not be a folder, nor sit under a file: one on disk or one the
+/// patch writes. Checked before anything is written, so a patch applies whole or not at all.
+fn check_collisions(staged: &[StagedOp]) -> Result<(), String> {
+    let written: HashSet<&Path> = staged
+        .iter()
+        .filter_map(|op| match op {
+            StagedOp::Write { path, .. } => Some(path.as_path()),
+            StagedOp::Delete { .. } => None,
+        })
+        .collect();
+    for op in staged {
+        let StagedOp::Write { rel, path, .. } = op else {
+            continue;
+        };
+        if fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+            return Err(format!("cannot write `{rel}`: it is a folder"));
+        }
+        for above in path.ancestors().skip(1) {
+            if written.contains(above) || fs::symlink_metadata(above).is_ok_and(|m| !m.is_dir()) {
+                return Err(format!(
+                    "cannot write `{rel}`: {} is a file, not a folder",
+                    above.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The files `apply_patch` would change, each once, in the order the patch names them: full
+/// paths with no link in them, each asked about on its own. The patch is checked whole first,
+/// so one that cannot apply asks nothing.
+pub fn patch_targets(dir: &Path, args: &Map<String, Value>) -> Result<Vec<String>, String> {
+    let patch = args
+        .get("patch")
+        .and_then(Value::as_str)
+        .ok_or("`patch` must be text")?;
+    plan_patch(dir, patch)?
+        .iter()
+        .map(|op| {
+            let (StagedOp::Write { path, .. } | StagedOp::Delete { path, .. }) = op;
+            path.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{}: not a UTF-8 path", path.display()))
+        })
+        .collect()
+}
+
+/// Applies `patch` as `plan_patch` staged it and keeps `Event::Kept` copies of every file.
+fn apply_patch(dir: &Path, patch: &str, control: &Control) -> Result<String, String> {
+    let staged = plan_patch(dir, patch)?;
     let mut summary = Vec::with_capacity(staged.len());
     for op in staged {
         match op {
@@ -2215,14 +2286,14 @@ fn apply_patch(dir: &Path, patch: &str, control: &Control) -> Result<String, Str
                     fs::create_dir_all(parent).map_err(at(parent))?;
                 }
                 fs::write(&path, &content).map_err(at(&path))?;
-                keep(control, &path, before, &content);
+                keep(control, &path, before, Some(&content));
                 let tag = if created { "A" } else { "M" };
                 summary.push(format!("{tag} {rel}"));
             }
             StagedOp::Delete { rel, path, before } => {
                 if before != Some(None) {
                     fs::remove_file(&path).map_err(at(&path))?;
-                    keep(control, &path, before, "");
+                    keep(control, &path, before, None);
                 }
                 summary.push(format!("D {rel}"));
             }
@@ -2576,13 +2647,13 @@ mod tests {
         let made = kept("write", json!({"path": "sub/a.txt", "content": "one"}), &d).unwrap();
         assert_eq!(made.earlier, None);
         assert_eq!(made.path, d.join("sub/a.txt").to_str().unwrap());
-        assert_eq!(made.after, proto::undo::digest(b"one"));
+        assert_eq!(made.after, Some(proto::undo::digest(b"one")));
         let over = kept("write", json!({"path": "sub/a.txt", "content": "two"}), &d).unwrap();
         assert_eq!(over.earlier.as_deref(), Some("one"));
         let edit = json!({"path": "sub/a.txt", "old": "two", "new": "three"});
         let edited = kept("edit", edit, &d).unwrap();
         assert_eq!(edited.earlier.as_deref(), Some("two"));
-        assert_eq!(edited.after, proto::undo::digest(b"three"));
+        assert_eq!(edited.after, Some(proto::undo::digest(b"three")));
         // A failed edit changes nothing and keeps nothing.
         let failed = json!({"path": "sub/a.txt", "old": "nope", "new": "x"});
         let control = Control::default();
@@ -2941,6 +3012,79 @@ mod tests {
     }
 
     #[test]
+    fn find_files_stays_in_the_working_folder_and_bounds_output_bytes() {
+        let d = dir("find-confined");
+        let outside = dir("find-outside").canonicalize().unwrap();
+        fs::write(outside.join("outside.txt"), "").unwrap();
+        fs::write(d.join("inside.txt"), "").unwrap();
+        std::os::unix::fs::symlink(&outside, d.join("external")).unwrap();
+        std::os::unix::fs::symlink(outside.join("outside.txt"), d.join("external.txt")).unwrap();
+        std::os::unix::fs::symlink(d.join("inside.txt"), d.join("internal.txt")).unwrap();
+        for root in [outside.to_str().unwrap(), "external", ".."] {
+            assert!(call("find_files", json!({"path": root}), &d).is_err());
+        }
+        assert_eq!(
+            call("find_files", json!({}), &d).unwrap(),
+            "inside.txt\ninternal.txt"
+        );
+
+        let nested = format!("{}/{}", "é".repeat(100), "é".repeat(100));
+        fs::create_dir_all(d.join(&nested)).unwrap();
+        for i in 0..200 {
+            fs::write(d.join(&nested).join(format!("{i:03}.txt")), "").unwrap();
+        }
+        let out = call("find_files", json!({}), &d).unwrap();
+        assert!(out.len() <= OUTPUT_CAP, "{} bytes", out.len());
+        assert!(out.contains("[truncated"));
+        assert!(out.lines().next().is_some_and(|p| d.join(p).is_file()));
+        fs::remove_dir_all(&outside).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn apply_patch_refuses_symlink_targets_and_file_folder_collisions_before_writing() {
+        let d = dir("patch-targets").canonicalize().unwrap();
+        fs::write(d.join("real.txt"), "old\n").unwrap();
+        std::os::unix::fs::symlink("real.txt", d.join("link.txt")).unwrap();
+        for rest in [
+            "*** Update File: link.txt\n@@\n-old\n+new\n",
+            "*** Add File: folder\n+file\n*** Add File: folder/child\n+child\n",
+            "*** Add File: folder/child\n+child\n*** Add File: folder\n+file\n",
+        ] {
+            let patch = format!("*** Add File: first.txt\n+untouched\n{rest}");
+            assert!(call("apply_patch", json!({"patch": patch}), &d).is_err());
+            assert!(!d.join("first.txt").exists());
+            assert!(!d.join("folder").exists());
+            assert_eq!(fs::read_to_string(d.join("real.txt")).unwrap(), "old\n");
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn apply_patch_stages_directory_aliases_as_the_same_file() {
+        let d = dir("patch-aliases").canonicalize().unwrap();
+        fs::create_dir(d.join("real")).unwrap();
+        fs::write(d.join("real/file.txt"), "old\n").unwrap();
+        std::os::unix::fs::symlink("real", d.join("alias")).unwrap();
+        let patch = "\
+*** Update File: alias/file.txt
+@@
+-old
++middle
+*** Update File: real/file.txt
+@@
+-middle
++new
+";
+        call("apply_patch", json!({"patch": patch}), &d).unwrap();
+        assert_eq!(
+            fs::read_to_string(d.join("real/file.txt")).unwrap(),
+            "new\n"
+        );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn apply_patch_envelope_multi_file_add_update_move_delete_and_kept_snapshots() {
         let d = dir("patch-envelope").canonicalize().unwrap();
         fs::write(d.join("a.txt"), "alpha\nbeta\ngamma\n").unwrap();
@@ -3005,12 +3149,12 @@ mod tests {
         );
         assert_eq!(
             snapshots[0].after,
-            proto::undo::digest(b"alpha\nBETA\ngamma\n")
+            Some(proto::undo::digest(b"alpha\nBETA\ngamma\n"))
         );
 
         assert_eq!(snapshots[1].path, d.join("old_name.txt").to_str().unwrap());
         assert_eq!(snapshots[1].earlier.as_deref(), Some("line 1\nline 2\n"));
-        assert_eq!(snapshots[1].after, proto::undo::digest(b""));
+        assert_eq!(snapshots[1].after, None);
 
         assert_eq!(
             snapshots[2].path,
@@ -3019,7 +3163,7 @@ mod tests {
         assert_eq!(snapshots[2].earlier, None);
         assert_eq!(
             snapshots[2].after,
-            proto::undo::digest(b"line 1\nline TWO\n")
+            Some(proto::undo::digest(b"line 1\nline TWO\n"))
         );
 
         assert_eq!(
@@ -3027,11 +3171,14 @@ mod tests {
             d.join("created/hello.txt").to_str().unwrap()
         );
         assert_eq!(snapshots[3].earlier, None);
-        assert_eq!(snapshots[3].after, proto::undo::digest(b"hello\nworld\n"));
+        assert_eq!(
+            snapshots[3].after,
+            Some(proto::undo::digest(b"hello\nworld\n"))
+        );
 
         assert_eq!(snapshots[4].path, d.join("remove_me.txt").to_str().unwrap());
         assert_eq!(snapshots[4].earlier.as_deref(), Some("goodbye\n"));
-        assert_eq!(snapshots[4].after, proto::undo::digest(b""));
+        assert_eq!(snapshots[4].after, None);
 
         fs::remove_dir_all(&d).unwrap();
     }
@@ -3102,7 +3249,7 @@ deleted file mode 100644
         assert_eq!(snapshots[1].earlier, None);
         assert_eq!(snapshots[2].path, d.join("obsolete.txt").to_str().unwrap());
         assert_eq!(snapshots[2].earlier.as_deref(), Some("old\n"));
-        assert_eq!(snapshots[2].after, proto::undo::digest(b""));
+        assert_eq!(snapshots[2].after, None);
 
         fs::remove_dir_all(&d).unwrap();
     }

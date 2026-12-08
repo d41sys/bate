@@ -1453,6 +1453,15 @@ impl Turn {
         if let Some(app) = proto::apple::app(tool) {
             return self.apple(app, args);
         }
+        // A patch is asked about file by file, each by its full path, once it is known to
+        // apply: a folder's grant then covers only what is in it, and a bad patch asks nothing.
+        if tool == "apply_patch" {
+            for path in tools::patch_targets(&self.work, args)? {
+                let title = format!("Apply patch to {path}");
+                self.allowed(Kind::Write, path, title)?;
+            }
+            return tools::run(tool, args, &self.work, &self.control);
+        }
         // Every action is asked about: the service decides from the bot's permissions, and
         // asks the user where they say so. What is asked about is what then runs.
         let connector = mcp.title(tool);
