@@ -63,26 +63,6 @@ pub struct BridgeEvent {
     _guard: EventGuard,
 }
 
-/// Resolved secret value passed internally from `Core` back to the loopback bridge.
-/// Custom `Debug` always redacts so a secret value never leaks into logs or diagnostics.
-pub struct ResolvedSecret(String);
-
-impl ResolvedSecret {
-    pub fn new(value: String) -> Self {
-        Self(value)
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Debug for ResolvedSecret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ResolvedSecret([redacted])")
-    }
-}
-
 /// Failure category for `bate/resolve_secret`. Never contains a secret value or cross-bot hints.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretError {
@@ -99,23 +79,22 @@ pub struct BridgeSecretRequest {
     pub generation: u64,
     pub name: String,
     pub host: String,
-    pub reply: Sender<Result<ResolvedSecret, SecretError>>,
+    pub reply: Sender<Result<(), SecretError>>,
 }
 
-/// Resolves a secret strictly for `bot`, verifying `name` and `requested_host` against the bot's
-/// own secret allowlist via `list_secrets` and `read_value`. Fails closed with
-/// [`SecretError::Forbidden`] for unknown secrets, cross-bot names, or out-of-scope hosts.
-/// Never logs the resolved value.
-pub fn resolve_scoped_secret<L, R, E>(
+/// Checks that `bot` holds a secret `name` that may be used on `requested_host`, from the
+/// bot's own list of secrets and their sites. The value is never read: an agent on the bridge
+/// learns only that the reference is good, and a secret reaches a site only by blind filling.
+/// Fails closed with [`SecretError::Forbidden`] for unknown secrets, cross-bot names, or
+/// out-of-scope hosts.
+pub fn resolve_scoped_secret<L, E>(
     bot: &str,
     name: &str,
     requested_host: &str,
     list_secrets: L,
-    read_value: R,
-) -> Result<ResolvedSecret, SecretError>
+) -> Result<(), SecretError>
 where
     L: FnOnce(&str) -> Result<Vec<(String, String)>, E>,
-    R: FnOnce(&str, &str) -> Result<Option<String>, E>,
 {
     if !proto::secrets::name_ok(name) {
         return Err(SecretError::Forbidden);
@@ -128,32 +107,20 @@ where
     let Some((_, allowed_site)) = secrets.into_iter().find(|(n, _)| n == name) else {
         return Err(SecretError::Forbidden);
     };
-    if !proto::secrets::host_allowed(&allowed_site, &req_host) {
-        return Err(SecretError::Forbidden);
-    }
-    match read_value(bot, name) {
-        Ok(Some(value)) if !value.is_empty() => Ok(ResolvedSecret::new(value)),
-        Ok(_) => Err(SecretError::Forbidden),
-        Err(_) => Err(SecretError::Unavailable(
-            "could not read secret from keychain".into(),
-        )),
+    match proto::secrets::host_allowed(&allowed_site, &req_host) {
+        true => Ok(()),
+        false => Err(SecretError::Forbidden),
     }
 }
 
-/// Resolves a secret from `store` strictly scoped to `bot` and `requested_host`.
+/// [`resolve_scoped_secret`] over the bot's secrets in `store`.
 pub fn resolve_bot_secret(
     store: &crate::store::Store,
     bot: &str,
     name: &str,
     requested_host: &str,
-) -> Result<ResolvedSecret, SecretError> {
-    resolve_scoped_secret(
-        bot,
-        name,
-        requested_host,
-        |b| store.secrets(b),
-        |b, n| store.secret_value(b, n),
-    )
+) -> Result<(), SecretError> {
+    resolve_scoped_secret(bot, name, requested_host, |b| store.secrets(b))
 }
 
 /// Handle to a bot's running loopback MCP bridge. Dropping it stops the listener immediately.
@@ -409,13 +376,13 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
         }
         "bate/resolve_secret" => match parse_resolve_secret(&params) {
             Ok((name, host)) => match dispatch_resolve_secret(ctx, name.clone(), host.clone()) {
-                Ok(secret) => json!({
+                // A reference only: the value never goes to the agent.
+                Ok(()) => json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": {
                         "name": name,
                         "host": host,
-                        "value": secret.as_str(),
                     }
                 }),
                 Err(SecretError::Forbidden) => json!({
@@ -570,11 +537,7 @@ fn parse_resolve_secret(params: &Value) -> Result<(String, String), (i64, String
     Ok((name.to_owned(), host))
 }
 
-fn dispatch_resolve_secret(
-    ctx: &BridgeCtx,
-    name: String,
-    host: String,
-) -> Result<ResolvedSecret, SecretError> {
+fn dispatch_resolve_secret(ctx: &BridgeCtx, name: String, host: String) -> Result<(), SecretError> {
     let (reply_tx, reply_rx) = mpsc::channel();
     ctx.tx
         .send(Msg::McpBridgeResolveSecret(BridgeSecretRequest {
@@ -1077,11 +1040,6 @@ mod tests {
         let alpha_val = ["synth", "alpha", "val", &format!("{}", 73 * 97)].join("-");
         let beta_val = ["synth", "beta", "val", &format!("{}", 89 * 53)].join("-");
 
-        // Custom Debug must always redact the secret value.
-        let dbg = format!("{:?}", ResolvedSecret::new(alpha_val.clone()));
-        assert!(!dbg.contains(&alpha_val));
-        assert_eq!(dbg, "ResolvedSecret([redacted])");
-
         let (tx, rx) = mpsc::channel();
         let bridge = BridgeHandle::start("bot-a".into(), 1, tx).unwrap();
         let port = bridge.port();
@@ -1115,12 +1073,6 @@ mod tests {
                             .map(|(_, n, site, _)| ((*n).to_owned(), (*site).to_owned()))
                             .collect())
                     },
-                    |bot, name| -> Result<Option<String>, ()> {
-                        Ok(entries
-                            .iter()
-                            .find(|(b, n, ..)| *b == bot && *n == name)
-                            .map(|(.., v)| v.clone()))
-                    },
                 );
                 let _ = req.reply.send(res);
             }
@@ -1142,7 +1094,8 @@ mod tests {
         let parsed: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["result"]["name"], "svc_key");
         assert_eq!(parsed["result"]["host"], "api.example.com");
-        assert_eq!(parsed["result"]["value"], alpha_val);
+        assert!(!body.contains(&alpha_val), "{body}");
+        assert_eq!(parsed["result"].as_object().map(|r| r.len()), Some(2));
 
         // 2. Cross-bot secret name fails closed with -32003 and leaks no secret.
         let (status, body) = post_mcp(

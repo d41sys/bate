@@ -287,6 +287,7 @@ A `Bot` also has `waiting`: `true` while a question is open in any of its conver
 | `{"type":"workplaces_changed"}` | Re-run `list_workplaces`: one was installed, approved or removed. |
 | `{"type":"surfaces_changed","projectId"}` | Re-run `list_surfaces`: the program's list of surfaces changed. Sent only to a window that said `watch_surfaces` for the project. |
 | `{"type":"surface_changed","projectId","uri"}` | Re-run `read_surface` for what is open: the program says the surface changed (a bot's tool call, or any other cause). Sent only to a window that has `uri` open (`watch_surfaces`). |
+| `{"type":"bate_event","bot","topic","source?","payload","tsMs"}` | An event a bot's installed agent sent over its bridge (`notifications/bate/event`, see Loopback MCP tool bridge). Sent only to the windows on this Mac: a page on a paired device never gets it. |
 | `{"type":"skills_changed","bot"}` | Re-run `list_skills`. |
 | `{"type":"memory_changed","bot"}` or `{"type":"memory_changed","projectId"}` | A window changed a note of the bot or of the project (a restore or an undo too): re-run `list_memory`, `list_deleted_memory` and the versions shown. What a bot writes itself is not announced. |
 
@@ -868,6 +869,9 @@ The same page is reachable from the user's own Tailscale network (no relay of Ba
 When a bot runs an installed agent over ACP (`agentcore acp …`), `appd` starts a per-bot loopback-only HTTP MCP server bound to `127.0.0.1:<ephemeral-port>` with a random 32-byte per-session bearer token (verified in constant time, never logged, never persisted). `appd` injects it automatically into the bot's ACP `Op::Connectors` list as the `bate` HTTP MCP server without mutating any global agent configuration files, and shuts it down immediately when the bot's engine stops or the bot is deleted.
 
 The bridge exposes `memory_list`, `memory_read`, `memory_write`, `browser`, `apple`, `desktop`, `list_surfaces`, `read_surface`, `list_peers`, and `message_bot`. Every `tools/call` runs through `appd`'s exact permission checks (`decide_alone`), `Needs you` approval cards (supporting `Approve`, `Deny`, `Always`, and `Conversation`, while still always asking for Apple app sends/changes), pause and token-limit enforcement, and `tool_start`/`tool_end` transcript audit trail.
+
+- **Events:** the notification `notifications/bate/event` with `topic` (1 to 64 of `a-z 0-9 . _ -`), `source?` (1 to 64 characters on one line), `payload?` (any JSON, at most 64 KiB) and `ts_ms?` (the time; now when left out) is answered `202` and sent as `bate_event` to the windows on this Mac, never to a paired device. Any other field is refused. At most 64 events of a bot wait to be sent; more are answered `429` until those are.
+- **Secret references:** `bate/resolve_secret` with `name` and `host` answers `{name, host}` (the host in lower case) when the bot has a secret by that name for that host, and error `-32003 forbidden` otherwise: an unknown name, another bot's secret, a host the secret is not for, or a `bot` parameter. It never answers the value, and never reads it: an agent can check a reference, not learn a secret.
 
 ### Speech (the window, not the service)
 

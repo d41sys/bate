@@ -669,6 +669,13 @@ fn send(s: &Session, body: &[u8]) -> Answer {
             kept = f.to_string();
             kept.as_bytes()
         }
+        // The service tells a device's page from a window on this Mac by this mark, which the
+        // page cannot leave out.
+        Some(f) if f.get("type").and_then(Value::as_str) == Some("hello") => {
+            f["device"] = Value::Bool(true);
+            kept = f.to_string();
+            kept.as_bytes()
+        }
         _ => body,
     };
     let mut to = lock(&s.to);

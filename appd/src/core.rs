@@ -575,6 +575,8 @@ fn field<T: serde::de::DeserializeOwned>(f: &Value, key: &str) -> Result<T, Refu
 struct Client {
     handle: ClientHandle,
     hello: bool,
+    /// A page on a paired device (its `hello` came through the network page, which marks it).
+    device: bool,
     /// The project whose surfaces this window shows, and the one it has open (`watch_surfaces`).
     watching: Option<(String, Option<String>)>,
     /// Files this window is sending, by upload id; they go with the window.
@@ -1064,6 +1066,7 @@ impl Core {
                     Client {
                         handle,
                         hello: false,
+                        device: false,
                         watching: None,
                         uploads: HashMap::new(),
                     },
@@ -1624,6 +1627,7 @@ impl Core {
                 }
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.hello = true;
+                    c.device = f.get("device") == Some(&Value::Bool(true));
                 }
                 Ok(Some(json!({"protocol": WINDOW_PROTOCOL})))
             }
@@ -7256,7 +7260,15 @@ impl Core {
         if let Some(source) = event.source {
             frame["source"] = json!(source);
         }
-        self.broadcast(&frame);
+        // For the windows on this Mac only: a bot's events are not sent over the network.
+        let bytes = encode(&frame);
+        self.clients.retain(|_, c| {
+            let kept = !c.hello || c.device || c.handle.send(&bytes);
+            if !kept {
+                c.handle.close();
+            }
+            kept
+        });
     }
 
     /// Resolves a scoped `bate/resolve_secret` request strictly for the authenticated bot and

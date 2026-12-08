@@ -3722,7 +3722,8 @@ fn of_two_requests_to_turn_the_page_for_other_devices_on_or_off_at_once_the_last
 fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
     let home = home("lan");
     let _service = Service::start_with(&home, |c| {
-        c.env("APPD_LAN_PORT", "0");
+        c.env("APPD_LAN_PORT", "0")
+            .env("APPD_ENGINE", home.join("fake-engine"));
     });
     let mut w = Window::connect(&home);
     assert_eq!(w.ok("lan_status", json!({}))["on"], false);
@@ -3810,6 +3811,33 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
     );
     let made = until(&device, &|v| v["type"] == "response" && v["id"] == "2");
     assert_eq!(made["data"]["bot"]["name"], "From the phone", "{made}");
+
+    let bot = made["data"]["bot"]["id"].as_str().unwrap();
+    let bridge = installed_agent_bridge(&mut w, &home, bot);
+    let payload = json!({"status": "built"});
+    let (status, _) = call_agent_bridge(
+        &bridge,
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/bate/event",
+            "params": {"topic": "build.done", "source": "build", "payload": payload, "ts_ms": 42}
+        }),
+    );
+    assert_eq!(status, 202);
+    assert_eq!(
+        w.wait_for(|f| f["type"] == "bate_event"),
+        json!({
+            "type": "bate_event", "bot": bot, "topic": "build.done",
+            "source": "build", "payload": payload, "tsMs": 42
+        }),
+    );
+    // The local event was already dispatched, so a reply from the core marks the end of the
+    // device's frames to inspect without waiting for an event that should never arrive.
+    send(&device, json!({"id": "after-event", "type": "list_bots"}));
+    until(&device, &|f| {
+        assert_ne!(f["type"], "bate_event", "the device received a local event");
+        f["type"] == "response" && f["id"] == "after-event"
+    });
 
     // A device cannot manage other devices or turn off the network page.
     send(&device, json!({"id": "3", "type": "pair_device"}));
@@ -6981,6 +7009,119 @@ fn a_bot_runs_on_an_installed_agent_once_it_has_the_whole_disk() {
     turn(&mut w, "n3");
     assert_eq!(started_with(), ["", "acp opencode acp", ""]);
     assert_eq!(conversations(), 3);
+}
+
+fn installed_agent_bridge(w: &mut Window, home: &Path, bot: &str) -> (String, String) {
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["opencode", "acp"]}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "bridge-start", "text": "say ready"}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+    });
+    let connector = input_of(home, bot)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        // The installed agent's engine is the last one started: an earlier engine had no bridge.
+        .filter(|f| f["type"] == "connectors")
+        .last()
+        .unwrap();
+    let transport = &connector["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "bate")
+        .unwrap()["transport"];
+    (
+        transport["url"].as_str().unwrap().to_owned(),
+        transport["headers"]["Authorization"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    )
+}
+
+fn call_agent_bridge((url, auth): &(String, String), request: Value) -> (u16, String) {
+    let request = ureq::http::Request::builder()
+        .method("POST")
+        .uri(url.as_str())
+        .header("authorization", auth.as_str())
+        .header("content-type", "application/json")
+        .body(request.to_string())
+        .unwrap();
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .proxy(None)
+        .build();
+    let mut response = ureq::Agent::from(config).run(request).unwrap();
+    (
+        response.status().as_u16(),
+        response.body_mut().read_to_string().unwrap(),
+    )
+}
+
+#[test]
+fn resolving_a_secret_on_the_agent_bridge_returns_only_a_bot_and_host_scoped_reference() {
+    let home = home("agent-bridge-secret");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let other = w.create_bot();
+    let secret = made_up("agent");
+    let other_secret = made_up("other");
+    for (bot, name, value) in [(&bot, "shop", &secret), (&other, "other", &other_secret)] {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "ask", "text": format!("secret {name} shop.example.com")}),
+        );
+        let question = w.wait_for(|f| {
+            f["type"] == "transcript" && f["bot"] == *bot && f["entry"]["type"] == "question"
+        });
+        w.ok(
+            "answer_secret",
+            json!({"bot": bot, "question": question["entry"]["question"], "value": value}),
+        );
+        w.wait_for(|f| {
+            f["type"] == "transcript" && f["bot"] == *bot && f["entry"]["type"] == "turn_end"
+        });
+    }
+
+    let bridge = installed_agent_bridge(&mut w, &home, &bot);
+    let resolve = |params| {
+        let (status, body) = call_agent_bridge(
+            &bridge,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "bate/resolve_secret", "params": params}),
+        );
+        assert_eq!(status, 200);
+        assert!(
+            !body.contains(&secret) && !body.contains(&other_secret),
+            "the bridge returned a stored Secret value"
+        );
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    assert_eq!(
+        resolve(json!({"name": "shop", "host": "Shop.Example.com"}))["result"],
+        json!({"name": "shop", "host": "shop.example.com"})
+    );
+    for params in [
+        json!({"name": "missing", "host": "shop.example.com"}),
+        json!({"name": "other", "host": "shop.example.com"}),
+        json!({"bot": other, "name": "other", "host": "shop.example.com"}),
+        json!({"name": "shop", "host": "sub.shop.example.com"}),
+        json!({"name": "shop", "host": "wildcard.example.com"}),
+    ] {
+        assert_eq!(
+            resolve(params)["error"],
+            json!({"code": -32003, "message": "forbidden"})
+        );
+    }
+    let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
+    assert!(!log.contains(&secret) && !log.contains(&other_secret));
 }
 
 /// A connection to Chrome's DevTools over its debugging port: what a person does in the
