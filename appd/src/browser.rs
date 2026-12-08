@@ -9,7 +9,7 @@ use crate::sys::now_ms;
 use serde_json::{Map, Value, json};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -551,8 +551,11 @@ fn is_cloud_metadata_host(host: &str) -> bool {
         || host.ends_with(".metadata.goog")
 }
 
+/// AWS (and its ECS task endpoint at 169.254.170.2) and Alibaba Cloud's metadata services.
 fn is_cloud_metadata_ipv4(v4: Ipv4Addr) -> bool {
     v4 == Ipv4Addr::new(169, 254, 169, 254)
+        || v4 == Ipv4Addr::new(169, 254, 170, 2)
+        || v4 == Ipv4Addr::new(100, 100, 100, 200)
 }
 
 fn is_cloud_metadata_ipv6(v6: Ipv6Addr) -> bool {
@@ -574,25 +577,35 @@ fn is_cloud_metadata_ipv6(v6: Ipv6Addr) -> bool {
 }
 
 fn is_non_global_ipv4(v4: Ipv4Addr) -> bool {
-    let [a, b, ..] = v4.octets();
+    let [a, b, c, _] = v4.octets();
     a == 0 // 0.0.0.0/8 ("this network")
         || a == 10 // 10.0.0.0/8 (RFC 1918)
         || (a == 100 && (b & 0xc0) == 64) // 100.64.0.0/10 (CGNAT)
         || a == 127 // 127.0.0.0/8 (loopback)
         || (a == 169 && b == 254) // 169.254.0.0/16 (link-local & metadata)
         || (a == 172 && (16..=31).contains(&b)) // 172.16.0.0/12 (RFC 1918)
+        || (a == 192 && b == 0 && (c == 0 || c == 2)) // 192.0.0.0/24 (IETF), 192.0.2.0/24 (doc)
+        || (a == 192 && b == 88 && c == 99) // 192.88.99.0/24 (6to4 relay)
         || (a == 192 && b == 168) // 192.168.0.0/16 (RFC 1918)
+        || (a == 198 && (b & 0xfe) == 18) // 198.18.0.0/15 (benchmarking)
+        || (a == 198 && b == 51 && c == 100) // 198.51.100.0/24 (doc)
+        || (a == 203 && b == 0 && c == 113) // 203.0.113.0/24 (doc)
         || a >= 224 // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved + broadcast
 }
 
 fn is_non_global_ipv6(v6: Ipv6Addr) -> bool {
     let seg = v6.segments();
-    // ::, ::1, fc00::/7 (ULA), fe80::/10 (link-local), ff00::/8 (multicast)
+    // ::, ::1, fc00::/7 (ULA), fe80::/10 (link-local), fec0::/10 (site-local), ff00::/8
+    // (multicast), 2001::/32 (Teredo), 2001:2::/48 (benchmarking), 2001:db8::/32 (doc) and
+    // 2002::/16 (6to4). Teredo and 6to4 reach IPv4 addresses that may be private.
     if v6.is_unspecified()
         || v6.is_loopback()
         || v6.is_multicast()
         || (seg[0] & 0xfe00) == 0xfc00
         || (seg[0] & 0xffc0) == 0xfe80
+        || (seg[0] & 0xffc0) == 0xfec0
+        || (seg[0] == 0x2001 && (seg[1] == 0 || seg[1] == 0x0db8 || (seg[1] == 2 && seg[2] == 0)))
+        || seg[0] == 0x2002
     {
         return true;
     }
@@ -615,6 +628,46 @@ fn is_non_global_ipv6(v6: Ipv6Addr) -> bool {
         }
     }
     false
+}
+
+/// `check_browser_url`, and for a host name the addresses it resolves to now: a name that
+/// points at a metadata service, or without `allow_local` at a non-public address, is refused
+/// like the address itself. A name that does not resolve is left to the browser, which cannot
+/// open it either.
+// shortcut: the browser resolves the name again, so a name re-pointed between the two (DNS
+// rebinding) gets through; intercepting the page's requests with CDP `Fetch` would close that.
+fn check_page_url(url: &str, allow_local: bool) -> Result<(), String> {
+    check_browser_url(url, allow_local)?;
+    let Some(host) = host_name(url) else {
+        return Ok(());
+    };
+    let Ok(addrs) = (host, 0).to_socket_addrs() else {
+        return Ok(());
+    };
+    for ip in addrs.map(|a| a.ip()) {
+        let (metadata, private) = match ip {
+            IpAddr::V4(v4) => (is_cloud_metadata_ipv4(v4), is_non_global_ipv4(v4)),
+            IpAddr::V6(v6) => (is_cloud_metadata_ipv6(v6), is_non_global_ipv6(v6)),
+        };
+        if metadata || (!allow_local && private) {
+            return Err(format!(
+                "refused to open `{host}`: it points at the non-public address `{ip}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The host of a URL `check_browser_url` let through, when it is a name and not an address.
+fn host_name(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.starts_with('[') {
+        return None;
+    }
+    let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+    let host = host.trim_end_matches('.');
+    (parse_ipv4_lenient(&host.to_ascii_lowercase()).is_none()).then_some(host)
 }
 
 /// Builds the sequence of CDP `Input.dispatchMouseEvent` parameter objects for a trusted
@@ -1067,7 +1120,7 @@ impl Browser {
 
     fn begin_recording(&mut self, url: Option<&str>) -> Result<(), String> {
         if let Some(u) = url {
-            check_browser_url(u, allow_local_urls())?;
+            check_page_url(u, allow_local_urls())?;
         }
         {
             let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
@@ -1459,10 +1512,37 @@ impl Chrome {
         }
     }
 
+    /// Refuses a page the bot may not open but reached anyway (a redirect, a script, a link,
+    /// going back): it is left for a blank page, so nothing of it is read or shown.
+    fn landed(&mut self, page: &str) -> Result<(), String> {
+        let href = self.eval(page, "location.href")?;
+        let href = href.as_str().unwrap_or("");
+        // Not a web page: `look` says so and reads nothing.
+        if !href.starts_with("http:") && !href.starts_with("https:") {
+            return Ok(());
+        }
+        if let Err(why) = check_page_url(href, allow_local_urls()) {
+            let _ = self.call(Some(page), "Page.navigate", json!({"url": "about:blank"}));
+            return Err(format!(
+                "The page went where a bot may not ({why}); it was closed."
+            ));
+        }
+        Ok(())
+    }
+
+    /// Mouse and key input reach whatever page is shown; only a web page may get them.
+    fn web_page(&mut self, page: &str) -> Result<(), String> {
+        let web = "location.protocol === 'http:' || location.protocol === 'https:'";
+        match self.eval(page, web)? == true {
+            true => Ok(()),
+            false => Err("Nothing was sent: the page is not a web page (http or https).".into()),
+        }
+    }
+
     fn act(&mut self, page: &str, action: &Action, secrets: &[Secret]) -> Result<Output, String> {
         match action {
             Action::Open(url) => {
-                check_browser_url(url, allow_local_urls())?;
+                check_page_url(url, allow_local_urls())?;
                 let went = self.call(Some(page), "Page.navigate", json!({"url": url}))?;
                 if let Some(error) = went["errorText"].as_str().filter(|e| !e.is_empty()) {
                     return Err(format!("{url} did not open: {error}"));
@@ -1471,6 +1551,14 @@ impl Chrome {
             Action::Look => {}
             Action::Screenshot => {
                 self.settle(page);
+                self.landed(page)?;
+                // A picture shows what `look` leaves out: what a password field holds, and a
+                // page a secret is for, which may show it back. Neither goes to the model.
+                let seen = self.eval(page, "({host: location.hostname, filled: [...document.querySelectorAll('input[type=password]')].some(e => e.value !== '')})")?;
+                let host = seen["host"].as_str().unwrap_or("");
+                if seen["filled"] != false || secrets.iter().any(|s| s.site == host) {
+                    return Err("No picture was taken: this page holds or is for a secret, which the picture could show. Use `look` instead.".into());
+                }
                 let text = self.look(page)?;
                 let shot = self.call(
                     Some(page),
@@ -1496,6 +1584,7 @@ impl Chrome {
                 button,
                 click_count,
             } => {
+                self.web_page(page)?;
                 // The page cannot tell this mouse input from a person's: the watch must not
                 // treat it as user takeover, so silence it until the click has been handled.
                 self.acting.store(true, Ordering::SeqCst);
@@ -1571,6 +1660,7 @@ impl Chrome {
                 self.frame(page)?;
             }
             Action::Press { key, element } => {
+                self.web_page(page)?;
                 if let Some(n) = element {
                     let done = self.eval(page, &format!("(() => {{ const e = (window.__bate || [])[{n} - 1]; if (!e || !e.isConnected) return false; e.scrollIntoView({{block: 'center'}}); e.focus(); return true; }})()"))?;
                     if done != true {
@@ -1613,6 +1703,7 @@ impl Chrome {
             Action::Wait(seconds) => thread::sleep(Duration::from_secs(*seconds)),
         }
         self.settle(page);
+        self.landed(page)?;
         Ok(Output {
             text: self.look(page)?,
             images: Vec::new(),
@@ -1912,6 +2003,24 @@ mod tests {
     }
 
     #[test]
+    fn a_page_is_checked_by_the_addresses_its_host_name_resolves_to() {
+        assert_eq!(
+            host_name("https://Example.com.:8443/a?b"),
+            Some("Example.com")
+        );
+        for literal in ["http://127.0.0.1/", "http://0x7f.1/", "http://[::1]:80/"] {
+            assert_eq!(host_name(literal), None, "{literal}");
+        }
+        // `localhost` resolves to loopback everywhere: allowed for local tests only, and the
+        // lexical check refuses it first otherwise.
+        assert!(check_page_url("http://localhost:9/", true).is_ok());
+        assert!(check_page_url("http://localhost:9/", false).is_err());
+        // A literal metadata address is refused even when local addresses are allowed.
+        assert!(check_page_url("http://169.254.170.2/", true).is_err());
+        assert!(check_page_url("http://100.100.100.200/", true).is_err());
+    }
+
+    #[test]
     fn check_browser_url_blocks_schemes_metadata_private_and_mapped_ips() {
         // Public HTTP/HTTPS URLs are allowed (including ports, paths, queries, trailing dots,
         // public IPv4/IPv6, and public IPv4-mapped/NAT64 IPv6).
@@ -1979,6 +2088,8 @@ mod tests {
         for meta in [
             "http://169.254.169.254/latest/meta-data/",
             "http://169.254.169.254./latest/meta-data/",
+            "http://169.254.170.2/",
+            "http://100.100.100.200/",
             "http://2852039166/latest/meta-data/",
             "http://0xa9fea9fe/latest/meta-data/",
             "http://metadata.google.internal/computeMetadata/v1/",
@@ -2018,6 +2129,16 @@ mod tests {
             "http://100.64.0.1/",
             "http://100.127.255.254/",
             "http://127.0.0.1/",
+            "http://192.0.0.1/",
+            "http://192.0.2.1/",
+            "http://198.18.0.1/",
+            "http://198.51.100.1/",
+            "http://203.0.113.1/",
+            "http://[2001::1]/",
+            "http://[2001:2::1]/",
+            "http://[2001:db8::1]/",
+            "http://[2002::1]/",
+            "http://[fec0::1]/",
             "http://127.0.0.1:8080/",
             "http://127.255.255.254/",
             "http://127.1/",
