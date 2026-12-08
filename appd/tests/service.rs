@@ -6391,7 +6391,7 @@ impl Remote {
                     } else {
                         "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n"
                     };
-                    let _ = stream.write_all(reply.as_bytes());
+                    let _ = (&stream).write_all(reply.as_bytes());
                     continue;
                 }
                 let (status, extra, answer) = match path {
@@ -6669,9 +6669,10 @@ fn a_connector_that_signs_in_is_reached_through_the_service_which_adds_the_token
     );
     let deleted = stream_request("DELETE", "");
     assert!(deleted.starts_with("HTTP/1.1 204"), "{deleted}");
+    // With no `accept` of its own, the request goes on with the HTTP client's `*/*`.
     assert_eq!(
         remote.seen("DELETE"),
-        ["DELETE [Bearer access-1] [s1] [] [] "]
+        ["DELETE [Bearer access-1] [s1] [] [*/*] "]
     );
     assert!(stream_request("PUT", "").starts_with("HTTP/1.1 405"));
 
