@@ -910,7 +910,9 @@ impl Turn {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             });
-            let reply = self.stream_until(&stop, url, key.as_deref(), api, &ask, |_| {});
+            // A check may ask another model or server: it neither follows nor moves the
+            // primary's breaker, and does not switch to the turn's fallback.
+            let reply = self.stream_until(&stop, url, key.as_deref(), api, &ask, false, |_| {});
             over.store(true, Ordering::SeqCst);
             reply
         })?;
@@ -1071,12 +1073,13 @@ impl Turn {
         ask: &Ask,
         on: impl FnMut(Delta),
     ) -> Result<Reply, String> {
-        self.stream_until(self.control.aborted_flag(), url, key, api, ask, on)
+        self.stream_until(self.control.aborted_flag(), url, key, api, ask, true, on)
     }
 
-    /// `stream` that gives up when `abort` is set. When a cross-provider `FallbackPolicy` is
-    /// configured, routes through its `CircuitBreaker`; otherwise preserves same-provider
-    /// `fallback_model` switching for the rest of this turn.
+    /// `stream` that gives up when `abort` is set. With `failover`, a configured cross-provider
+    /// `FallbackPolicy` routes through its `CircuitBreaker`, or else the same provider's
+    /// `fallback_model` is switched to for the rest of this turn; without, `url` alone is asked.
+    #[allow(clippy::too_many_arguments)]
     fn stream_until(
         &self,
         abort: &AtomicBool,
@@ -1084,6 +1087,7 @@ impl Turn {
         key: Option<&str>,
         api: Api,
         ask: &Ask,
+        failover: bool,
         mut on: impl FnMut(Delta),
     ) -> Result<Reply, String> {
         let mut call_endpoint = |ep_url: &str,
@@ -1113,7 +1117,9 @@ impl Turn {
                     d => on(d),
                 })
         };
-        let mut reply = if let Some((policy, breaker)) = &self.fallback {
+        let mut reply = if !failover {
+            call_endpoint(url, key, api, ask).map_err(|f| f.why)?
+        } else if let Some((policy, breaker)) = &self.fallback {
             let route = lock(breaker).route_at(Instant::now());
             match route {
                 Route::Fallback => {

@@ -3536,6 +3536,10 @@ fn refusal(status: &str, headers: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+fn quota_exhausted() -> Vec<u8> {
+    b"HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"usage_limit_exceeded\"}}".to_vec()
+}
+
 fn whole(t: &str) -> Vec<u8> {
     stream_body(vec![text(t)])
 }
@@ -3584,7 +3588,6 @@ fn a_server_error_is_asked_again_and_the_conversation_shows_it() {
 #[test]
 fn falls_back_to_backup_model_after_primary_503_retries_exhaust_and_on_quota_429() {
     let dir = workdir("fallback-503");
-    let quota_429 = b"HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"usage_limit_exceeded\"}}".to_vec();
     let model = Model::replay(vec![
         refusal("503 Service Unavailable", ""),
         refusal("503 Service Unavailable", ""),
@@ -3594,7 +3597,7 @@ fn falls_back_to_backup_model_after_primary_503_retries_exhaust_and_on_quota_429
         refusal("503 Service Unavailable", ""),
         whole("From backup after 503."),
         // Turn 2: tries primary again, gets quota 429 -> switches immediately without 5 retries.
-        quota_429,
+        quota_exhausted(),
         whole("From backup after quota."),
     ]);
     let mut engine = Engine::start_with(&dir, &model, &[("BATE_MODEL_RETRY_MS", "1")]);
@@ -4097,6 +4100,52 @@ fn a_chat_400_to_the_usage_option_is_asked_again_without_it_and_the_server_is_no
 }
 
 #[test]
+fn a_fallback_providers_refusal_does_not_disable_usage_on_the_primary() {
+    let dir = workdir("fallback-usage");
+    let primary = Model::replay(vec![
+        quota_exhausted(),
+        chat_reply("Primary recovered."),
+        quota_exhausted(),
+    ]);
+    let fallback = Model::replay(vec![
+        answer_with("400 Bad Request", "Unknown field."),
+        chat_reply("From fallback."),
+        chat_reply("From fallback again."),
+    ]);
+    let mut engine = Engine::start_with(
+        &dir,
+        &primary,
+        &[
+            ("BATE_FALLBACK_URL", &fallback.url),
+            ("BATE_FALLBACK_MODEL", "backup"),
+            ("BATE_FALLBACK_THRESHOLD", "2"),
+        ],
+    );
+    engine.open_new();
+    for (nonce, text) in [
+        ("n1", "From fallback."),
+        ("n2", "Primary recovered."),
+        ("n3", "From fallback again."),
+    ] {
+        let events = chat_turn(&mut engine, nonce);
+        assert_eq!(ended(&events), &done());
+        assert!(events.contains(&Event::Text { delta: text.into() }));
+    }
+
+    let primary_requests = primary.requests();
+    assert_eq!(primary_requests.len(), 3);
+    assert!(primary_requests.iter().all(asked_for_usage));
+    let fallback_requests = fallback.requests();
+    assert_eq!(fallback_requests.len(), 3);
+    assert!(asked_for_usage(&fallback_requests[0]));
+    assert!(
+        fallback_requests[1..]
+            .iter()
+            .all(|request| request.get("stream_options").is_none())
+    );
+}
+
+#[test]
 fn a_chat_400_that_the_request_without_the_usage_option_gets_too_is_the_servers_and_the_option_stays()
  {
     let dir = workdir("engine-usage-both-refused");
@@ -4560,12 +4609,11 @@ fn a_check_the_limit_refuses_is_not_made_and_the_turn_ends_as_it_would_have() {
     assert_eq!(model.requests().len(), 2);
 }
 
-/// A turn whose model requests are answered with `model`'s server; the service names `checker`
-/// (its model and its bot) for the check's request alone. Stops at the end of the turn.
+/// Gives the check's request its own server, model and bot when named. Stops at turn end.
 fn run_checked(
     engine: &mut Engine,
     model: &Model,
-    checker: Option<(&str, &str, &str)>,
+    checker: Option<(&Model, &str, &str, &str)>,
 ) -> Vec<Event> {
     let mut events = Vec::new();
     loop {
@@ -4574,12 +4622,12 @@ fn run_checked(
                 let named = checker.filter(|_| check);
                 let op = Op::Token {
                     request,
-                    url: Some(model.url.clone()),
+                    url: Some(named.map_or(model, |(server, ..)| server).url.clone()),
                     key: None,
                     api: None,
-                    model: named.map(|(model, ..)| model.to_owned()),
+                    model: named.map(|(_, model, ..)| model.to_owned()),
                     context: None,
-                    checker: named.map(|(_, name, instructions)| proto::Checker {
+                    checker: named.map(|(_, _, name, instructions)| proto::Checker {
                         name: name.to_owned(),
                         instructions: instructions.to_owned(),
                     }),
@@ -4611,7 +4659,12 @@ fn a_check_by_another_model_or_bot_asks_that_model_with_its_instructions_and_the
     let events = run_checked(
         &mut engine,
         &model,
-        Some(("m-check", "Reviewer", "Be strict about tests.\nAnd brief.")),
+        Some((
+            &model,
+            "m-check",
+            "Reviewer",
+            "Be strict about tests.\nAnd brief.",
+        )),
     );
     assert_eq!(ended(&events), &done());
     assert!(
@@ -4649,7 +4702,7 @@ fn a_check_by_a_model_the_server_refuses_is_not_checked_and_the_turn_is_not_fail
     let mut engine = Engine::start_manual_token(&dir, &model, &[]);
     engine.open_new();
     engine.prompt_checked("go");
-    let events = run_checked(&mut engine, &model, Some(("no-such-model", "", "")));
+    let events = run_checked(&mut engine, &model, Some((&model, "no-such-model", "", "")));
     let [(CheckResult::NotChecked, why)] = checks(&events)[..] else {
         panic!("{events:?}")
     };
@@ -4657,6 +4710,69 @@ fn a_check_by_a_model_the_server_refuses_is_not_checked_and_the_turn_is_not_fail
     assert_eq!(ended(&events), &done());
     assert_eq!(model.requests().len(), 3);
     assert_eq!(model.requests()[2]["model"], "no-such-model");
+}
+
+#[test]
+fn a_check_neither_trips_the_primary_breaker_nor_follows_it_to_fallback() {
+    let dir = workdir("check-fallback");
+    let long = "word ".repeat(200);
+    let primary = Model::replay(vec![whole(&long), quota_exhausted()]);
+    let fallback = Model::replay(vec![whole(&long), whole("Still on fallback.")]);
+    let checker = Model::replay(vec![
+        quota_exhausted(),
+        whole("OK\nFrom the chosen checker."),
+    ]);
+    let mut engine = Engine::start_manual_token(
+        &dir,
+        &primary,
+        &[
+            ("BATE_FALLBACK_URL", &fallback.url),
+            ("BATE_FALLBACK_MODEL", "backup"),
+            ("BATE_FALLBACK_THRESHOLD", "1"),
+            ("BATE_FALLBACK_COOLDOWN_MS", "3600000"),
+        ],
+    );
+    let check = Some((&checker, "check-model", "", ""));
+    engine.open_new();
+
+    engine.prompt_with("n1", "first", true);
+    let events = run_checked(&mut engine, &primary, check);
+    assert!(
+        matches!(
+            checks(&events).as_slice(),
+            [(CheckResult::NotChecked, why)] if why.contains("429")
+        ),
+        "{events:?}"
+    );
+    assert!(fallback.requests().is_empty(), "{events:?}");
+
+    engine.prompt_with("n2", "second", true);
+    let events = run_checked(&mut engine, &primary, check);
+    assert_eq!(
+        checks(&events),
+        [(CheckResult::Passed, "From the chosen checker.")]
+    );
+    assert_eq!(primary.requests().len(), 2);
+    assert!(
+        fallback
+            .requests()
+            .iter()
+            .all(|request| request["model"] == "backup")
+    );
+
+    engine.prompt_as("n3", "third");
+    let events = run_checked(&mut engine, &primary, None);
+    assert!(events.contains(&Event::Text {
+        delta: "Still on fallback.".into()
+    }));
+    assert_eq!(primary.requests().len(), 2);
+    let requests = checker.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request["model"] == "check-model")
+    );
 }
 
 #[test]

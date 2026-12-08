@@ -102,6 +102,9 @@ pub struct Egress<'a> {
 /// each model call.
 const KEY: &str = "BATE_MODEL_API_KEY";
 
+/// The fallback model server's key: the engine reads it, nothing else the service starts may.
+pub const FALLBACK_KEY: &str = "BATE_FALLBACK_API_KEY";
+
 /// What a limited engine gets of the service's environment, besides its own `BATE_` settings:
 /// the rest may hold the user's tokens.
 const PASSED: [&str; 7] = ["PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "SHELL", "TERM"];

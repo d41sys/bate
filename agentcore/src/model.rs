@@ -765,15 +765,36 @@ fn responses_body(ask: &Ask, search: bool) -> Value {
     body
 }
 
+/// What each model server refused, by its address: a fallback server's 400 must not change
+/// what the primary is asked, nor the other way. Kept by the engine beyond one turn.
+#[derive(Default)]
+pub struct Refused(std::sync::Mutex<HashMap<String, Refusals>>);
+
+#[derive(Default, Clone, Copy)]
+struct Refusals {
+    /// Its web search tool: no later request offers the tool again.
+    search: bool,
+    /// `stream_options` on a chat server, which took the request without it.
+    usage: bool,
+    /// `reasoning_effort` / `reasoning`, taken without.
+    effort: bool,
+}
+
+impl Refused {
+    fn of(&self, server: &str) -> Refusals {
+        let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(server).copied().unwrap_or_default()
+    }
+
+    fn mark(&self, server: &str, set: impl FnOnce(&mut Refusals)) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        set(map.entry(server.to_owned()).or_default());
+    }
+}
+
 pub struct Provider {
     agent: ureq::Agent,
-    /// Set once the provider refused a request for its web search tool; kept by the engine
-    /// beyond one turn, so no later request offers the tool again.
-    search_refused: Arc<AtomicBool>,
-    /// A chat server answered 400 to `stream_options` and took the request without it.
-    usage_refused: Arc<AtomicBool>,
-    /// A server answered 400 to `reasoning_effort` / `reasoning` and took the request without it.
-    effort_refused: Arc<AtomicBool>,
+    refused: Arc<Refused>,
     /// How long a call may send nothing; `BATE_MODEL_IDLE_MS`.
     idle: Duration,
     /// The first wait before a retry; `BATE_MODEL_RETRY_MS`.
@@ -885,19 +906,13 @@ fn pause(wait: Duration, abort: &AtomicBool) -> bool {
 }
 
 impl Provider {
-    pub fn new(
-        search_refused: Arc<AtomicBool>,
-        usage_refused: Arc<AtomicBool>,
-        effort_refused: Arc<AtomicBool>,
-    ) -> Provider {
+    pub fn new(refused: Arc<Refused>) -> Provider {
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .build();
         Provider {
             agent: ureq::Agent::new_with_config(config),
-            search_refused,
-            usage_refused,
-            effort_refused,
+            refused,
             idle: millis("BATE_MODEL_IDLE_MS", IDLE),
             wait: millis("BATE_MODEL_RETRY_MS", RETRY_WAIT),
         }
@@ -920,14 +935,14 @@ impl Provider {
         // The reason of a 400 that may have been the web search tool, until the request
         // without it shows which it was.
         let mut tried_search = None;
-        let mut search =
-            ask.web_search && api == Api::Responses && !self.search_refused.load(Ordering::Relaxed);
+        let refused = self.refused.of(base_url);
+        let mut search = ask.web_search && api == Api::Responses && !refused.search;
         // The same for a chat server and the option that asks it for `usage`.
         let mut tried_usage = None;
-        let mut usage = api == Api::Chat && !self.usage_refused.load(Ordering::Relaxed);
+        let mut usage = api == Api::Chat && !refused.usage;
         // The same for servers that refuse `reasoning_effort` / `reasoning` (issue #18).
         let mut tried_effort = None;
-        let mut use_effort = ask.effort.is_some() && !self.effort_refused.load(Ordering::Relaxed);
+        let mut use_effort = ask.effort.is_some() && !refused.effort;
         let mut last = false;
         loop {
             let mut streamed = false;
@@ -964,19 +979,19 @@ impl Provider {
             if let Some(first) = tried_search.take()
                 && !matches!(&once, Err(fail) if bad_request(&fail.why))
             {
-                self.search_refused.store(true, Ordering::Relaxed);
+                self.refused.mark(base_url, |r| r.search = true);
                 eprintln!("web search is left out: {first}");
             }
             if let Some(first) = tried_usage.take()
                 && !matches!(&once, Err(fail) if bad_request(&fail.why))
             {
-                self.usage_refused.store(true, Ordering::Relaxed);
+                self.refused.mark(base_url, |r| r.usage = true);
                 eprintln!("usage is not counted: {first}");
             }
             if let Some(first) = tried_effort.take()
                 && !matches!(&once, Err(fail) if bad_request(&fail.why))
             {
-                self.effort_refused.store(true, Ordering::Relaxed);
+                self.refused.mark(base_url, |r| r.effort = true);
                 eprintln!("reasoning effort is left out: {first}");
             }
             let fail = match once {

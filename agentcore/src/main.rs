@@ -101,10 +101,9 @@ struct Engine {
     steps: u32,
     /// Whether the provider's web search tool is offered; set by the service.
     web_search: bool,
-    /// Set once the provider refused that tool: it stays out until the engine ends.
-    search_refused: Arc<AtomicBool>,
-    usage_refused: Arc<AtomicBool>,
-    effort_refused: Arc<AtomicBool>,
+    /// What each model server refused (its web search tool, the usage option, reasoning
+    /// effort): left out of that server's requests until the engine ends.
+    refused: Arc<model::Refused>,
     running: Option<Running>,
     model: Option<String>,
     effort: Option<String>,
@@ -194,9 +193,7 @@ fn main() {
         instructions: String::new(),
         steps: proto::STEP_LIMIT,
         web_search: true,
-        search_refused: Arc::default(),
-        usage_refused: Arc::default(),
-        effort_refused: Arc::default(),
+        refused: Arc::default(),
         running: None,
         model: default_model(),
         effort: None,
@@ -593,11 +590,7 @@ impl Engine {
     fn begin_turn(&mut self, check: bool) -> Result<(turn::Turn, Work), String> {
         self.idle()?;
         let model = self.model.clone();
-        let provider = model::Provider::new(
-            self.search_refused.clone(),
-            self.usage_refused.clone(),
-            self.effort_refused.clone(),
-        );
+        let provider = model::Provider::new(self.refused.clone());
         let context = match std::env::var("BATE_MODEL_CONTEXT") {
             Ok(tokens) => Some(
                 tokens

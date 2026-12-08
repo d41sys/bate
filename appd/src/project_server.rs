@@ -126,6 +126,7 @@ pub fn start(
     command
         .args(&spec.args)
         .env("BATE_MCP_SOCKET", &socket)
+        .env_remove(crate::limit::FALLBACK_KEY)
         .current_dir(start)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
