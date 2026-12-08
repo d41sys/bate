@@ -7026,10 +7026,10 @@ fn installed_agent_bridge(w: &mut Window, home: &Path, bot: &str) -> (String, St
     });
     let connector = input_of(home, bot)
         .lines()
+        .rev()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         // The installed agent's engine is the last one started: an earlier engine had no bridge.
-        .filter(|f| f["type"] == "connectors")
-        .last()
+        .find(|f| f["type"] == "connectors")
         .unwrap();
     let transport = &connector["connectors"]
         .as_array()
