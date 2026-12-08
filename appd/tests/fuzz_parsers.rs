@@ -397,14 +397,14 @@ fn fuzz_appd_socket_frames_paths_and_hooks_http_parser() {
     assert_eq!(
         send_raw_http(
             hook_port,
-            b"POST /hooks/x HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n"
+            b"POST /hooks/x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 99999999\r\n\r\n"
         ),
         Some(413)
     );
     assert_eq!(
         send_raw_http(
             hook_port,
-            b"POST /mcp/x HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n"
+            b"POST /mcp/x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 99999999\r\n\r\n"
         ),
         Some(413)
     );
@@ -416,15 +416,24 @@ fn fuzz_appd_socket_frames_paths_and_hooks_http_parser() {
         Some(400)
     );
     assert_eq!(
-        send_raw_http(hook_port, b"GET /hooks/x HTTP/1.1\r\n\r\n"),
+        send_raw_http(
+            hook_port,
+            b"GET /hooks/x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        ),
         Some(405)
     );
     assert_eq!(
-        send_raw_http(hook_port, b"DELETE /mcp/x HTTP/1.1\r\n\r\n"),
+        send_raw_http(
+            hook_port,
+            b"DELETE /mcp/x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        ),
         Some(405)
     );
     assert_eq!(
-        send_raw_http(hook_port, b"POST /oauth/callback HTTP/1.1\r\n\r\n"),
+        send_raw_http(
+            hook_port,
+            b"POST /oauth/callback HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        ),
         Some(405)
     );
 
