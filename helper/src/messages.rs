@@ -157,6 +157,22 @@ pub fn handles_match(query_with: &str, candidate: &str) -> bool {
     }
 }
 
+/// A `LIKE` pattern (for `LOWER(text)`, `ESCAPE '\'`) that every text holding `query` in any
+/// case matches. SQLite's `LOWER` folds only ASCII, so a letter that is not ASCII matches any
+/// one character there; the rows it finds are checked again with Unicode case folding.
+fn like_candidates(query: &str) -> String {
+    query
+        .chars()
+        .map(|c| match c {
+            // Letters other than ASCII ones lowercase to these two: the Kelvin sign to `k`,
+            // `İ` to `i` and a dot.
+            'k' | 'K' | 'i' | 'I' => "_".to_owned(),
+            c if c.is_ascii() => escape_like(&c.to_ascii_lowercase().to_string()),
+            _ => "_".to_owned(),
+        })
+        .collect()
+}
+
 /// Escapes SQL `LIKE` wildcards (`%`, `_`) and the escape character (`\`) for `ESCAPE '\'`.
 pub fn escape_like(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -296,7 +312,7 @@ fn read_with_scan(
     // Dates are nanoseconds since 2001-01-01.
     let results = if let Some(q) = query {
         let needle = q.to_lowercase();
-        let like_pattern = format!("%{}%", escape_like(&q.to_ascii_lowercase()));
+        let like_pattern = format!("%{}%", like_candidates(q));
 
         let mut text_stmt = conn
             .prepare(&format!(
@@ -489,6 +505,38 @@ mod tests {
             read(&db, Some("lunch"), None, 1).unwrap().lines().count(),
             1
         );
+    }
+
+    #[test]
+    fn search_matches_plaintext_and_attributed_messages_regardless_of_unicode_case() {
+        let path = fixture("unicode-search");
+        let db = Connection::open(&path).unwrap();
+        // Plain text is searched in the whole history; the one body to decode is the newest,
+        // inside a scan of one. The Kelvin sign (U+212A) lowercases to an ASCII `k`.
+        db.execute(
+            "INSERT INTO message VALUES (8, 8, 1, 0, 'Meet at the CAFÉ?', NULL),
+                                        (9, 9, 1, 0, 'See you at the café.', NULL),
+                                        (10, ?2, 1, 0, NULL, ?1),
+                                        (11, 11, 1, 0, ?3, NULL)",
+            params![
+                blob("Leaving the Café now"),
+                1_000_000_000_000_000_000_i64,
+                "Bring the \u{212A}ey."
+            ],
+        )
+        .unwrap();
+        drop(db);
+
+        for query in ["café", "CAFÉ"] {
+            let found = read_with_scan(&path, Some(query), None, 10, 1).unwrap();
+            assert!(found.contains("Leaving the Café now"), "{found}");
+            assert!(found.contains("See you at the café."), "{found}");
+            assert!(found.contains("Meet at the CAFÉ?"), "{found}");
+            assert_eq!(found.lines().count(), 3, "{found}");
+        }
+        let found = read(&path, Some("key"), None, 10).unwrap();
+        assert!(found.contains("Bring the \u{212A}ey."), "{found}");
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

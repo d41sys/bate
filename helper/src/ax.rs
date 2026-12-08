@@ -17,9 +17,9 @@ use core_foundation_sys::data::{
 };
 use core_foundation_sys::dictionary::CFDictionaryGetValue;
 use std::ffi::{OsString, c_void};
-use std::fs::OpenOptions;
+use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr::null;
@@ -559,15 +559,18 @@ pub fn validate_png_bytes(bytes: &[u8], max_bytes: usize) -> Result<(), String> 
     Ok(())
 }
 
-/// A private `0600` temp file in `std::env::temp_dir()`, always unlinked on drop.
+/// A private `0600` temp file in a private `0700` folder of its own in `std::env::temp_dir()`,
+/// both removed on drop: whatever mode `screencapture` leaves the file in, no one else can
+/// reach it through the folder.
 struct TempCaptureFile {
+    dir: PathBuf,
     path: PathBuf,
 }
 
 impl TempCaptureFile {
     fn create() -> Result<Self, String> {
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir();
+        let tmp = std::env::temp_dir();
         let pid = std::process::id();
         for _ in 0..8 {
             let seq = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -575,20 +578,26 @@ impl TempCaptureFile {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos();
-            let path = dir.join(format!("bate-capture-{pid}-{nanos}-{seq}.png"));
-            match OpenOptions::new()
+            let dir = tmp.join(format!("bate-capture-{pid}-{nanos}-{seq}"));
+            match DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("Could not create capture temp folder: {e}")),
+            }
+            let path = dir.join("capture.png");
+            let made = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
                 .custom_flags(O_NOFOLLOW)
-                .open(&path)
-            {
-                Ok(_) => return Ok(Self { path }),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(format!("Could not create capture temp file: {e}")),
-            }
+                .open(&path);
+            let file = Self { dir, path };
+            return match made {
+                Ok(_) => Ok(file),
+                Err(e) => Err(format!("Could not create capture temp file: {e}")),
+            };
         }
-        Err("Could not allocate a unique capture temp file.".into())
+        Err("Could not allocate a unique capture temp folder.".into())
     }
 
     fn path(&self) -> &Path {
@@ -599,11 +608,12 @@ impl TempCaptureFile {
 impl Drop for TempCaptureFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir(&self.dir);
     }
 }
 
 /// Fallback capture via `/usr/sbin/screencapture` for macOS 14+/15+ where
-/// `CGWindowListCreateImage*` returns null.
+/// `CGWindowListCreateImage*` returns null. Killed when it takes over `READ_TIME`.
 fn capture_via_screencapture(window_id: Option<u32>) -> Result<Vec<u8>, String> {
     let tmp = TempCaptureFile::create()?;
     let mut child = Command::new(SCREENCAPTURE_PATH)
@@ -613,26 +623,34 @@ fn capture_via_screencapture(window_id: Option<u32>) -> Result<Vec<u8>, String> 
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Could not start screencapture: {e}"))?;
-    let mut stderr_buf = Vec::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        let mut chunk = [0u8; 512];
-        loop {
-            match stderr.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let room = MAX_STDERR_BYTES.saturating_sub(stderr_buf.len());
-                    if room > 0 {
-                        stderr_buf.extend_from_slice(&chunk[..n.min(room)]);
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+    // Read off this thread: a child that hangs with stderr open must not hold the wait.
+    let stderr = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = (&mut stderr)
+                .take(MAX_STDERR_BYTES as u64)
+                .read_to_end(&mut buf);
+            // The rest is drained so the child never blocks writing it.
+            let _ = io::copy(&mut stderr, &mut io::sink());
+            buf
+        })
+    });
+    let end = Instant::now() + READ_TIME;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("screencapture took too long and was stopped.".into());
             }
+            Err(e) => return Err(format!("Could not wait for screencapture: {e}")),
         }
-    }
-    let status = child
-        .wait()
-        .map_err(|e| format!("Could not wait for screencapture: {e}"))?;
+    };
+    let stderr_buf = stderr
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
     if !status.success() {
         let detail = String::from_utf8_lossy(&stderr_buf);
         let detail = detail.trim();
@@ -716,8 +734,21 @@ pub fn screen() -> Result<Vec<u8>, String> {
         )
     };
     if image.is_null() {
-        return capture_via_screencapture(None)
-            .map_err(|_| "Could not take a picture of the screen.".to_owned());
+        // `screencapture` draws every window, Bate's too (a Quick Ask panel, a secret's
+        // card): it is used only while none is on screen, before and after.
+        if bate_shown() {
+            return Err(
+                "Could not take a picture of the screen while a Bate window is on it.".into(),
+            );
+        }
+        let png = capture_via_screencapture(None)
+            .map_err(|_| "Could not take a picture of the screen.".to_owned())?;
+        if bate_shown() {
+            return Err(
+                "Could not take a picture of the screen while a Bate window is on it.".into(),
+            );
+        }
+        return Ok(png);
     }
     encode(image)
 }
@@ -725,6 +756,25 @@ pub fn screen() -> Result<Vec<u8>, String> {
 /// Bate's own windows: the app, its Quick Ask panel.
 fn is_bate(owner: &str) -> bool {
     owner.eq_ignore_ascii_case("bate")
+}
+
+/// Whether a window of Bate's is on screen now, at any layer. Fails closed: true when the
+/// windows cannot be listed.
+fn bate_shown() -> bool {
+    // SAFETY: plain call; the list is ours to release, which the wrapper does.
+    let list = unsafe { CGWindowListCopyWindowInfo(1, 0) };
+    if list.is_null() {
+        return true;
+    }
+    // SAFETY: the copy is ours (create rule).
+    let list = unsafe { CFType::wrap_under_create_rule(list as CFTypeRef) };
+    // SAFETY: `list` is a CFArray, which that call returns.
+    let count = unsafe { CFArrayGetCount(list.as_CFTypeRef().cast()) };
+    (0..count).any(|i| {
+        // SAFETY: `i` is in range; the entries are dictionaries.
+        let entry = unsafe { CFArrayGetValueAtIndex(list.as_CFTypeRef().cast(), i) };
+        string(get(entry, "kCGWindowOwnerName")).is_some_and(|owner| is_bate(&owner))
+    })
 }
 
 /// The windows on screen that are not Bate's, one to a line: `id`, app and title, with tabs between.
@@ -885,6 +935,7 @@ mod tests {
 
     #[test]
     fn temp_capture_file_is_private_and_removed_on_drop() {
+        use std::fs;
         use std::os::unix::fs::PermissionsExt;
 
         let path = {
@@ -893,8 +944,16 @@ mod tests {
             let meta = std::fs::metadata(&path).unwrap();
             assert!(meta.is_file());
             assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            let dir = path.parent().unwrap();
+            assert_eq!(
+                fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            // The producer can replace the file with a looser mode.
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
             path
         };
         assert!(!path.exists());
+        assert!(!path.parent().unwrap().exists());
     }
 }
