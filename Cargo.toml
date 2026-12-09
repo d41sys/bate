@@ -8,3 +8,6 @@ version = "0.1.0"
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"
+# Every `unsafe` block and `unsafe impl` says, in a `// SAFETY:` comment right above it, why it
+# is sound.
+undocumented_unsafe_blocks = "deny"
