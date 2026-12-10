@@ -1543,7 +1543,9 @@ impl Store {
                 .query_map([bot], |r| r.get(0))?
                 .collect::<Result<_>>()?;
             for name in names {
-                kc(keychain::delete(&account(bot, &name)))?;
+                let key = account(bot, &name);
+                kc(keychain::delete(&key))?;
+                crate::log::unregister_secret(&key);
             }
         }
         self.0
@@ -2984,23 +2986,56 @@ impl Store {
             .collect()
     }
 
+    /// Pre-hydrates `crate::log` with every stored bot secret that can be read immediately from
+    /// the Keychain without blocking or prompting interactively. Missing items, items waiting for
+    /// macOS authorization (`Error::Waiting`), and Keychain OS errors are silently skipped.
+    pub fn hydrate_log_secrets(&self) -> usize {
+        let rows: Vec<(String, String)> = match self
+            .0
+            .prepare("SELECT bot, name FROM secrets ORDER BY bot, name")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            }) {
+            Ok(rows) => rows,
+            Err(_) => return 0,
+        };
+        let mut hydrated = 0;
+        for (bot, name) in rows {
+            let key = secret_account(&bot, &name);
+            if let Ok(Some(value)) = keychain::get_silent(&key)
+                && !value.is_empty()
+            {
+                crate::log::register_secret(key, name, value);
+                hydrated += 1;
+            }
+        }
+        hydrated
+    }
+
     /// The value of the bot's secret `name`, from the Keychain; `None` when it has none.
     pub fn secret_value(&self, bot: &str, name: &str) -> Result<Option<String>> {
-        kc(keychain::get(&secret_account(bot, name)))
+        let key = secret_account(bot, name);
+        let value = kc(keychain::get(&key))?;
+        if let Some(ref v) = value {
+            crate::log::register_secret(key, name, v);
+        }
+        Ok(value)
     }
 
     /// Keeps a secret the person typed, for `site`, and forgets an earlier one of that name.
     /// The value goes to the Keychain and nowhere else: unlike `keep`, a Keychain that refuses
     /// it fails the call, since a value in `app.db` is what this must never be.
     pub fn put_secret(&self, bot: &str, name: &str, site: &str, value: &str) -> Result<()> {
-        kc(keychain::put(&secret_account(bot, name), value))?;
-        self.0
-            .execute(
-                "INSERT INTO secrets(bot, name, site) VALUES (?1, ?2, ?3) \
+        let key = secret_account(bot, name);
+        kc(keychain::put(&key, value))?;
+        self.0.execute(
+            "INSERT INTO secrets(bot, name, site) VALUES (?1, ?2, ?3) \
                  ON CONFLICT(bot, name) DO UPDATE SET site = ?3",
-                [bot, name, site],
-            )
-            .map(drop)
+            [bot, name, site],
+        )?;
+        crate::log::register_secret(key, name, value);
+        Ok(())
     }
 
     /// Forgets one secret. False when the bot has none of that name.
@@ -3013,7 +3048,9 @@ impl Store {
         if known.optional()?.is_none() {
             return Ok(false);
         }
-        kc(keychain::delete(&secret_account(bot, name)))?;
+        let key = secret_account(bot, name);
+        kc(keychain::delete(&key))?;
+        crate::log::unregister_secret(&key);
         self.0.execute(
             "DELETE FROM secrets WHERE bot = ?1 AND name = ?2",
             [bot, name],

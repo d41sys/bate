@@ -386,7 +386,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "browser",
-            "description": "Drive this bot's isolated Chrome browser (supports model-blind Secrets via `secret`).",
+            "description": "Drive this bot's isolated Chrome browser (supports model-blind Secrets via `secret` or `vault_fill` with `vault:<name>`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -395,6 +395,8 @@ fn tool_schemas() -> Value {
                     "element": {"type": "integer"},
                     "text": {"type": "string"},
                     "secret": {"type": "string"},
+                    "selector": {"type": "string"},
+                    "secret_ref": {"type": "string"},
                     "submit": {"type": "boolean"},
                     "direction": {"type": "string"},
                     "key": {"type": "string"},
@@ -402,6 +404,19 @@ fn tool_schemas() -> Value {
                     "seconds": {"type": "integer"}
                 },
                 "required": ["action"]
+            }
+        },
+        {
+            "name": "browser_vault_fill",
+            "description": "Blindly fill an editable input or textarea matched by CSS `selector` using an opaque `vault:<name>` Secret reference.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "selector": {"type": "string"},
+                    "secret_ref": {"type": "string"},
+                    "submit": {"type": "boolean"}
+                },
+                "required": ["selector", "secret_ref"]
             }
         },
         {

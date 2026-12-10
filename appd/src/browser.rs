@@ -160,6 +160,12 @@ pub enum Action {
         text: Typed,
         submit: bool,
     },
+    /// Selector-targeted blind autofill using an opaque `vault:<name>` reference.
+    VaultFill {
+        selector: String,
+        secret_ref: String,
+        submit: bool,
+    },
     Back,
     Forward,
     Reload,
@@ -218,6 +224,33 @@ impl Action {
                     submit,
                 })
             }
+            Some("vault_fill") => {
+                let raw_selector = args.get("selector").and_then(Value::as_str).unwrap_or("");
+                let selector = raw_selector.trim();
+                if selector.is_empty()
+                    || selector.chars().count() > 512
+                    || raw_selector.chars().any(char::is_control)
+                {
+                    return Err(
+                        "`selector` must be a non-empty CSS selector (at most 512 characters)"
+                            .into(),
+                    );
+                }
+                let secret_ref = args
+                    .get("secret_ref")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if proto::secrets::parse_vault_ref(secret_ref).is_none() {
+                    return Err("`secret_ref` must be an opaque `vault:<name>` reference".into());
+                }
+                let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+                Ok(Action::VaultFill {
+                    selector: selector.to_owned(),
+                    secret_ref: secret_ref.to_owned(),
+                    submit,
+                })
+            }
             Some("back") => Ok(Action::Back),
             Some("forward") => Ok(Action::Forward),
             Some("reload") => Ok(Action::Reload),
@@ -253,7 +286,7 @@ impl Action {
                 Some(seconds @ 1..=10) => Ok(Action::Wait(seconds)),
                 _ => Err("`seconds` must be a whole number from 1 to 10".into()),
             },
-            _ => Err("`action` must be open, look, click, type, scroll, press, select, back, forward, reload or wait".into()),
+            _ => Err("`action` must be open, look, click, type, vault_fill, scroll, press, select, back, forward, reload or wait".into()),
         }
     }
 }
@@ -288,42 +321,13 @@ pub struct Secret {
     pub value: String,
 }
 
-/// `value` as a form or an address writes it: letters, digits and a few marks as they are,
-/// the rest as `%XX`, and a space as `+` in a form.
-fn percent(value: &str, form: bool) -> String {
-    let mut out = String::new();
-    for b in value.bytes() {
-        match b {
-            b'*' if form => out.push('*'),
-            b'~' if !form => out.push('~'),
-            b' ' if form => out.push('+'),
-            b'-' | b'.' | b'_' => out.push(b as char),
-            b if b.is_ascii_alphanumeric() => out.push(b as char),
-            b => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-/// `text` with each secret's value, as it is and as a form or an address would write it,
-/// replaced by a marker: text that goes back to the model must not hold one.
-// shortcut: other forms (base64, a value split by markup) are not recognised; upgrade if a
-// page is seen to show one back.
+/// `text` with each secret's value (raw, URL/form-encoded, JSON-escaped, and base64)
+/// replaced by `[secret <name>]`: text that goes back to the model must not hold one.
 pub fn redact(text: &str, secrets: &[Secret]) -> String {
-    let mut longest_first: Vec<&Secret> = secrets.iter().filter(|s| !s.value.is_empty()).collect();
-    longest_first.sort_by_key(|s| std::cmp::Reverse(s.value.len()));
-    let mut text = text.to_owned();
-    for s in longest_first {
-        let marker = proto::secrets::marker(&s.name);
-        for form in [
-            s.value.clone(),
-            percent(&s.value, true),
-            percent(&s.value, false),
-        ] {
-            text = text.replace(&form, &marker);
-        }
-    }
-    text
+    proto::secrets::scrub(
+        text,
+        secrets.iter().map(|s| (s.name.as_str(), s.value.as_str())),
+    )
 }
 
 /// One action, and whom to tell what came of it.
@@ -476,10 +480,9 @@ pub fn draft_skill(
             }
             "type" => {
                 if step.password {
-                    let host = proto::secrets::host(&step.url);
-                    let secret_ref = host
-                        .as_deref()
-                        .and_then(|h| secrets.iter().find(|s| s.site == h))
+                    let secret_ref = secrets
+                        .iter()
+                        .find(|s| proto::secrets::origin_allowed(&s.site, &step.url))
                         .map(|s| format!("Secret: {}", s.name))
                         .unwrap_or_else(|| "Secret: <secret-name>".to_owned());
                     lines.push(format!("Type `{secret_ref}` into password field {target}."));
@@ -501,26 +504,14 @@ pub fn draft_skill(
     out
 }
 
-/// Replaces any exact or embedded bot Secret value with `Secret: <name>` so recorded skill drafts
-/// never contain raw secret values.
+/// Replaces any exact or embedded bot Secret value (raw or encoded) with `Secret: <name>`
+/// so recorded skill drafts never contain raw secret values.
 fn redact_step_value(value: &str, secrets: &[Secret]) -> String {
-    let mut longest_first: Vec<&Secret> = secrets.iter().filter(|s| !s.value.is_empty()).collect();
-    longest_first.sort_by_key(|s| std::cmp::Reverse(s.value.len()));
-    let mut out = value.to_owned();
-    for s in longest_first {
-        let placeholder = format!("Secret: {}", s.name);
-        for form in [
-            s.value.clone(),
-            percent(&s.value, true),
-            percent(&s.value, false),
-        ] {
-            if out == form {
-                return placeholder;
-            }
-            out = out.replace(&form, &placeholder);
-        }
-    }
-    out
+    proto::secrets::scrub_with_marker(
+        value,
+        secrets.iter().map(|s| (s.name.as_str(), s.value.as_str())),
+        |name| format!("Secret: {name}"),
+    )
 }
 
 /// A running Chrome, and the page it is driven on.
@@ -822,6 +813,45 @@ fn gone(n: u32) -> String {
     format!("There is no element {n} on the page now: look again.")
 }
 
+/// Atomic JS guard checking `location.hostname === site` and HTTPS (or loopback HTTP).
+/// Uses `===` and `||` only so page scripts cannot tamper with prototype methods.
+fn site_guard_js(site: &str) -> String {
+    let host = serde_json::to_string(site).expect("a string");
+    format!(
+        "location.hostname === {host} && (location.protocol === 'https:' || (location.protocol === 'http:' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1')))"
+    )
+}
+
+/// Atomic in-page script for selector-targeted blind autofill (`Action::VaultFill`).
+fn vault_fill_script(site: &str, selector: &str, value: &str, submit: bool) -> String {
+    let guard = site_guard_js(site);
+    let selector = serde_json::to_string(selector).expect("a string");
+    let text = serde_json::to_string(value).expect("a string");
+    format!(
+        "(() => {{ \
+            if (!({guard})) return 'other site'; \
+            let e; \
+            try {{ e = document.querySelector({selector}); }} catch (_) {{ return 'bad selector'; }} \
+            if (!e || !e.isConnected) return 'not found'; \
+            const isInput = e.tagName === 'INPUT' && (e.type === 'password' || e.type === 'email' || e.type === 'text' || e.type === 'tel' || e.type === 'search'); \
+            const isTextarea = e.tagName === 'TEXTAREA'; \
+            if ((!isInput && !isTextarea) || e.disabled || e.readOnly) return 'not editable'; \
+            (window.__bateSecret = window.__bateSecret || new WeakSet()).add(e); \
+            e.focus(); \
+            const kind = isTextarea ? HTMLTextAreaElement : HTMLInputElement; \
+            const set = Object.getOwnPropertyDescriptor(kind.prototype, 'value').set; \
+            set.call(e, {text}); \
+            e.dispatchEvent(new Event('input', {{bubbles: true}})); \
+            e.dispatchEvent(new Event('change', {{bubbles: true}})); \
+            if ({submit}) {{ \
+                if (e.form) e.form.requestSubmit(); \
+                else e.dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', bubbles: true}})); \
+            }} \
+            return true; \
+        }})()"
+    )
+}
+
 impl Chrome {
     /// One DevTools call; `session`: on that page, else on the browser.
     fn call(
@@ -998,10 +1028,7 @@ impl Chrome {
                         let secret = secrets.iter().find(|s| s.name == *name).ok_or_else(|| {
                             format!("You have no secret named {name}. Ask the person for it with request_secret.")
                         })?;
-                        let host = serde_json::to_string(&secret.site).expect("a string");
-                        let guard = format!(
-                            "location.hostname === {host} && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')"
-                        );
+                        let guard = site_guard_js(&secret.site);
                         let mark = "if (!(e.tagName === 'INPUT' && e.type === 'password')) return 'not password'; (window.__bateSecret = window.__bateSecret || new WeakSet()).add(e);".to_owned();
                         (secret.value.as_str(), guard, mark, secret.site.as_str())
                     }
@@ -1018,6 +1045,47 @@ impl Chrome {
                 }
                 if done != true {
                     return Err(gone(*element));
+                }
+                thread::sleep(Duration::from_millis(300));
+            }
+            Action::VaultFill {
+                selector,
+                secret_ref,
+                submit,
+            } => {
+                let name = proto::secrets::parse_vault_ref(secret_ref).ok_or_else(|| {
+                    "`secret_ref` must be an opaque `vault:<name>` reference".to_owned()
+                })?;
+                let secret = secrets.iter().find(|s| s.name == name).ok_or_else(|| {
+                    format!("You have no secret named {name}. Ask the person for it with request_secret.")
+                })?;
+                let script = vault_fill_script(&secret.site, selector, &secret.value, *submit);
+                let done = self.eval(page, &script)?;
+                if done == "other site" {
+                    return Err(format!(
+                        "Nothing was filled: this page is not on {} with https, the one place that secret may be filled.",
+                        secret.site
+                    ));
+                }
+                if done == "bad selector" {
+                    return Err(format!(
+                        "Nothing was filled: `{selector}` is not a valid CSS selector."
+                    ));
+                }
+                if done == "not found" {
+                    return Err(format!(
+                        "Nothing was filled: no element matched `{selector}` on the page."
+                    ));
+                }
+                if done == "not editable" {
+                    return Err(format!(
+                        "Nothing was filled: `{selector}` must be an editable input (password, email, text, tel, or search) or textarea."
+                    ));
+                }
+                if done != true {
+                    return Err(format!(
+                        "Nothing was filled: `{selector}` could not be filled."
+                    ));
                 }
                 thread::sleep(Duration::from_millis(300));
             }
@@ -1095,7 +1163,7 @@ impl Chrome {
             const shown = all.filter(e => {{ const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.disabled && e.type !== 'hidden'; }}).slice(0, {MAX_ELEMENTS});
             window.__bate = shown;
             const secret = e => e.type === 'password' || e.autocomplete === 'one-time-code' || (window.__bateSecret && window.__bateSecret.has(e)) === true;
-            const name = e => (e.getAttribute('aria-label') || e.innerText || (secret(e) ? '' : e.value) || e.placeholder || e.title || e.name || e.getAttribute('href') || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
+            const name = e => (e.getAttribute('aria-label') || (secret(e) ? '' : (e.innerText || e.value)) || e.placeholder || e.title || e.name || e.getAttribute('href') || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
             const kind = e => e.tagName === 'A' ? 'link' : e.tagName === 'SELECT' ? 'select' + (e.multiple || !e.selectedOptions.length ? '' : ' (' + e.selectedOptions[0].text.trim().replace(/\\s+/g, ' ') + ')') : e.tagName === 'TEXTAREA' || e.isContentEditable ? 'field' : e.tagName === 'INPUT' ? (['submit', 'button', 'reset', 'image'].includes(e.type) ? 'button' : ['checkbox', 'radio'].includes(e.type) ? e.type + (e.checked ? ' (checked)' : '') : secret(e) ? 'password field' : 'field') : 'button';
             const text = (document.body ? document.body.innerText : '').replace(/\\n{{3,}}/g, '\\n\\n');
             return {{title: document.title.slice(0, 300), url: location.href.slice(0, 2000), text: text.slice(0, {MAX_TEXT}), cut: text.length > {MAX_TEXT},
@@ -1377,5 +1445,80 @@ mod tests {
         assert!(!md.contains("s3cr3t-pass!"), "{md}");
         assert!(!md.contains("tok-998877"), "{md}");
         assert!(!md.contains("should-never-appear"), "{md}");
+    }
+
+    #[test]
+    fn vault_fill_parses_opaque_refs_and_rejects_raw_or_malformed_inputs() {
+        let parse = |value: Value| Action::parse(&args(value));
+        assert_eq!(
+            parse(json!({
+                "action": "vault_fill",
+                "selector": " #password ",
+                "secret_ref": "vault:portal-login.1"
+            })),
+            Ok(Action::VaultFill {
+                selector: "#password".into(),
+                secret_ref: "vault:portal-login.1".into(),
+                submit: false,
+            })
+        );
+        assert_eq!(
+            parse(json!({
+                "action": "vault_fill",
+                "selector": "input[name=\"pw\"]",
+                "secret_ref": "vault:shop",
+                "submit": true
+            })),
+            Ok(Action::VaultFill {
+                selector: "input[name=\"pw\"]".into(),
+                secret_ref: "vault:shop".into(),
+                submit: true,
+            })
+        );
+        let too_long_sel = "a".repeat(513);
+        for bad in [
+            json!({"action": "vault_fill", "selector": "", "secret_ref": "vault:shop"}),
+            json!({"action": "vault_fill", "selector": "   ", "secret_ref": "vault:shop"}),
+            json!({"action": "vault_fill", "selector": "#pw\n", "secret_ref": "vault:shop"}),
+            json!({"action": "vault_fill", "selector": too_long_sel, "secret_ref": "vault:shop"}),
+            json!({"action": "vault_fill", "selector": "#pw", "secret_ref": "shop"}),
+            json!({"action": "vault_fill", "selector": "#pw", "secret_ref": "vault:"}),
+            json!({"action": "vault_fill", "selector": "#pw", "secret_ref": "vault:bad name"}),
+            json!({"action": "vault_fill", "selector": "#pw", "secret_ref": "raw-password-value"}),
+            json!({"action": "vault_fill", "selector": "#pw"}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn site_guard_enforces_exact_host_and_https_or_loopback_http_only() {
+        let guard = site_guard_js("example.com");
+        assert!(guard.contains("location.hostname === \"example.com\""));
+        assert!(guard.contains("location.protocol === 'https:'"));
+        assert!(guard.contains(
+            "location.protocol === 'http:' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1')"
+        ));
+
+        let script = vault_fill_script("example.com", "#pw", "val", false);
+        assert!(script.contains("window.__bateSecret"));
+        assert!(script.contains("return 'other site'"));
+        assert!(script.contains("return 'not editable'"));
+    }
+
+    #[test]
+    fn redact_scrubs_json_escaped_and_base64_encoded_secrets() {
+        let secrets = [Secret {
+            name: "portal".into(),
+            site: "example.com".into(),
+            value: r#"ab/c"d\e"#.into(),
+        }];
+        // Base64 of `ab/c"d\e` (8 bytes: 61 62 2f 63 22 64 5c 65) = `YWIvYyJkXGU=`
+        let text =
+            r#"raw=ab/c"d\e json=ab/c\"d\\e slash=ab\/c\"d\\e b64=YWIvYyJkXGU= b64np=YWIvYyJkXGU"#;
+        assert_eq!(
+            redact(text, &secrets),
+            "raw=[secret portal] json=[secret portal] slash=[secret portal] b64=[secret portal] b64np=[secret portal]"
+        );
     }
 }

@@ -3,6 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Prefix for opaque blind-vault references (`vault:<name>`).
+pub const VAULT_PREFIX: &str = "vault:";
+
 /// Most characters of a name.
 pub const MAX_NAME: usize = 64;
 /// Most characters of a value: what one `type` action may put in a field.
@@ -10,6 +13,18 @@ pub const MAX_VALUE: usize = 10_000;
 /// What replaces a value that comes back in text for the bot.
 pub fn marker(name: &str) -> String {
     format!("[secret {name}]")
+}
+
+/// Formats a secret name as an opaque `vault:<name>` reference.
+pub fn vault_ref(name: &str) -> String {
+    format!("{VAULT_PREFIX}{name}")
+}
+
+/// Extracts and validates the secret name from an opaque `vault:<name>` reference.
+/// Returns `None` unless `reference` starts with `vault:` and the suffix satisfies [`name_ok`].
+pub fn parse_vault_ref(reference: &str) -> Option<&str> {
+    let name = reference.strip_prefix(VAULT_PREFIX)?;
+    name_ok(name).then_some(name)
 }
 
 /// What a `question` asks for when it asks for a secret.
@@ -56,6 +71,221 @@ pub fn host(site: &str) -> Option<String> {
     (host.len() <= 253 && host.split('.').all(label_ok)).then(|| host.to_owned())
 }
 
+/// True only when `url` is on the exact host `site` over `https:` (or `http:` for loopback
+/// `localhost` / `127.0.0.1`). Refuses domain/subdomain mismatches, non-HTTPS external hosts,
+/// and non-web schemes.
+pub fn origin_allowed(site: &str, url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return false;
+    }
+    let Some(url_host) = host(&format!("{scheme}://{rest}")) else {
+        return false;
+    };
+    let Some(target_host) = host(site) else {
+        return false;
+    };
+    if url_host != target_host {
+        return false;
+    }
+    scheme == "https" || url_host == "localhost" || url_host == "127.0.0.1"
+}
+
+const B64_STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn percent_encode(value: &str, form: bool, upper: bool) -> String {
+    const UPPER: &[u8; 16] = b"0123456789ABCDEF";
+    const LOWER: &[u8; 16] = b"0123456789abcdef";
+    let hex = if upper { UPPER } else { LOWER };
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'*' if form => out.push('*'),
+            b'~' if !form => out.push('~'),
+            b' ' if form => out.push('+'),
+            b'-' | b'.' | b'_' => out.push(b as char),
+            b if b.is_ascii_alphanumeric() => out.push(b as char),
+            b => {
+                out.push('%');
+                out.push(hex[(b >> 4) as usize] as char);
+                out.push(hex[(b & 0x0f) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
+fn json_escape_body(value: &str) -> String {
+    let serialized = serde_json::to_string(value).expect("string serializes to JSON");
+    serialized[1..serialized.len() - 1].to_owned()
+}
+
+fn base64_encode(input: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(alphabet[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(alphabet[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(alphabet[((triple >> 6) & 0x3f) as usize] as char);
+        } else if pad {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(alphabet[(triple & 0x3f) as usize] as char);
+        } else if pad {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn encoded_forms(value: &str) -> Vec<String> {
+    let mut forms = Vec::with_capacity(12);
+    let mut push_unique = |s: String| {
+        if !s.is_empty() && !forms.contains(&s) {
+            forms.push(s);
+        }
+    };
+    push_unique(value.to_owned());
+    push_unique(percent_encode(value, false, true));
+    push_unique(percent_encode(value, false, false));
+    push_unique(percent_encode(value, true, true));
+    push_unique(percent_encode(value, true, false));
+
+    let json_body = json_escape_body(value);
+    if json_body.contains('/') {
+        push_unique(json_body.replace('/', "\\/"));
+    }
+    push_unique(json_body);
+
+    let bytes = value.as_bytes();
+    let b64_std_pad = base64_encode(bytes, B64_STD, true);
+    push_unique(percent_encode(&b64_std_pad, false, true));
+    push_unique(percent_encode(&b64_std_pad, false, false));
+    push_unique(b64_std_pad);
+    push_unique(base64_encode(bytes, B64_URL, true));
+    // Avoid 2-character unpadded base64 false positives for 1-2 byte values; 3+ bytes yield >=4 chars.
+    if bytes.len() >= 3 {
+        push_unique(base64_encode(bytes, B64_STD, false));
+        push_unique(base64_encode(bytes, B64_URL, false));
+    }
+    forms
+}
+
+/// Replaces raw, URL percent-encoded, form-encoded (`+`/`%XX`), JSON-escaped (`\"`, `\\`, `\/`),
+/// and standard/URL-safe base64 encodings of all active secrets in `text`, longest-first, using
+/// `[secret <name>]`.
+pub fn scrub<'a, I>(text: &str, secrets: I) -> String
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    scrub_with_marker(text, secrets, marker)
+}
+
+/// Like [`scrub`], but lets callers supply a custom replacement marker for each secret name.
+pub fn scrub_with_marker<'a, I, F>(text: &str, secrets: I, format_marker: F) -> String
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+    F: Fn(&str) -> String,
+{
+    if text.is_empty() {
+        return String::new();
+    }
+    // (form, raw_len, name, marker)
+    let mut candidates: Vec<(String, usize, &str, String)> = Vec::new();
+    for (name, value) in secrets {
+        if value.is_empty() {
+            continue;
+        }
+        let replacement = format_marker(name);
+        for form in encoded_forms(value) {
+            candidates.push((form, value.len(), name, replacement.clone()));
+        }
+    }
+    if candidates.is_empty() {
+        return text.to_owned();
+    }
+    candidates.sort_by(|a, b| {
+        b.0.len()
+            .cmp(&a.0.len())
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(b.2))
+    });
+    candidates.dedup_by(|a, b| a.0 == b.0);
+
+    let mut claimed: Vec<bool> = Vec::new();
+    let mut spans: Vec<(usize, usize, &str)> = Vec::new();
+    for (form, _, _, replacement) in &candidates {
+        let mut pos = 0;
+        while let Some(rel) = text[pos..].find(form.as_str()) {
+            let start = pos + rel;
+            let end = start + form.len();
+            if claimed.is_empty() {
+                claimed.resize(text.len(), false);
+            }
+            if !claimed[start..end].iter().any(|&c| c) {
+                for slot in &mut claimed[start..end] {
+                    *slot = true;
+                }
+                spans.push((start, end, replacement.as_str()));
+                pos = end;
+            } else {
+                let step = text[start..].chars().next().map_or(1, char::len_utf8);
+                pos = start + step;
+            }
+        }
+    }
+    if spans.is_empty() {
+        return text.to_owned();
+    }
+    spans.sort_unstable_by_key(|s| s.0);
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (start, end, replacement) in spans {
+        out.push_str(&text[cursor..start]);
+        out.push_str(replacement);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// Recursively scrubs every string inside a JSON value against `secrets`.
+pub fn scrub_value(value: &mut serde_json::Value, secrets: &[(String, String)]) {
+    if secrets.is_empty() {
+        return;
+    }
+    match value {
+        serde_json::Value::String(s) => {
+            let clean = scrub(s, secrets.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+            if clean != *s {
+                *s = clean;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                scrub_value(item, secrets);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (_, v) in map.iter_mut() {
+                scrub_value(v, secrets);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +320,155 @@ mod tests {
         assert!(name_ok("work-email.2"));
         for bad in ["", "a b", "a:b", "é", &"x".repeat(MAX_NAME + 1)] {
             assert!(!name_ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn origin_allowed_refuses_domain_mismatch_and_non_https_hosts() {
+        assert!(origin_allowed("example.com", "https://example.com/login"));
+        assert!(origin_allowed(
+            "Example.COM",
+            "HTTPS://example.com:8443/auth"
+        ));
+        assert!(origin_allowed("127.0.0.1", "http://127.0.0.1:8080/login"));
+        assert!(origin_allowed("localhost", "http://localhost:3000/login"));
+        assert!(origin_allowed("localhost", "https://localhost/login"));
+        // Non-HTTPS on non-loopback host is refused.
+        assert!(!origin_allowed("example.com", "http://example.com/login"));
+        assert!(!origin_allowed("example.com", "http://example.com:80/"));
+        // Domain and subdomain mismatches are refused.
+        assert!(!origin_allowed("example.com", "https://evil.com/login"));
+        assert!(!origin_allowed(
+            "example.com",
+            "https://sub.example.com/login"
+        ));
+        assert!(!origin_allowed(
+            "sub.example.com",
+            "https://example.com/login"
+        ));
+        assert!(!origin_allowed("127.0.0.1", "http://localhost:8080/login"));
+        assert!(!origin_allowed("localhost", "http://127.0.0.1:8080/login"));
+        // Non-web schemes and bare hosts are refused.
+        assert!(!origin_allowed("localhost", "file://localhost/etc/hosts"));
+        assert!(!origin_allowed("example.com", "example.com/login"));
+        assert!(!origin_allowed("example.com", "javascript:alert(1)"));
+    }
+
+    #[test]
+    fn vault_ref_parses_valid_handles_and_rejects_malformed_ones() {
+        assert_eq!(vault_ref("work-login.1"), "vault:work-login.1");
+        assert_eq!(parse_vault_ref("vault:work-login.1"), Some("work-login.1"));
+        assert_eq!(parse_vault_ref("vault:api_key"), Some("api_key"));
+        let max_name = "a".repeat(MAX_NAME);
+        assert_eq!(
+            parse_vault_ref(&format!("vault:{max_name}")),
+            Some(max_name.as_str())
+        );
+        let too_long = format!("vault:{}", "a".repeat(MAX_NAME + 1));
+        for bad in [
+            "",
+            "work-login",
+            "vault:",
+            "VAULT:work-login",
+            "vault:a b",
+            "vault:a:b",
+            "vault:vault:x",
+            "vault:é",
+            " vault:work-login",
+            &too_long,
+        ] {
+            assert_eq!(parse_vault_ref(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn scrub_redacts_raw_url_form_json_and_base64_encodings_longest_first() {
+        let secret_val = r#"p a&s"s\/1?+"#;
+        let url_upper = percent_encode(secret_val, false, true);
+        let url_lower = percent_encode(secret_val, false, false);
+        let form_upper = percent_encode(secret_val, true, true);
+        let json_plain = json_escape_body(secret_val);
+        let json_slash = json_plain.replace('/', "\\/");
+        let b64_std_pad = base64_encode(secret_val.as_bytes(), B64_STD, true);
+        let b64_std_nopad = base64_encode(secret_val.as_bytes(), B64_STD, false);
+        let b64_url_pad = base64_encode(secret_val.as_bytes(), B64_URL, true);
+        let b64_url_nopad = base64_encode(secret_val.as_bytes(), B64_URL, false);
+        // Ensure standard and URL-safe base64 actually differ on a value with `+`/`/` bytes.
+        let bin_like = ">>??>>";
+        let bin_std = base64_encode(bin_like.as_bytes(), B64_STD, true);
+        let bin_url = base64_encode(bin_like.as_bytes(), B64_URL, true);
+        assert_ne!(bin_std, bin_url);
+
+        let secrets = [
+            ("short", "1234"),
+            ("long", "123456"),
+            ("shop", secret_val),
+            ("bin", bin_like),
+            ("word", "secret"),
+            ("empty", ""),
+        ];
+        let payload = format!(
+            "raw={secret_val} urlU={url_upper} urlL={url_lower} form={form_upper} \
+             json1={json_plain} json2={json_slash} b64s={b64_std_pad} b64sn={b64_std_nopad} \
+             b64u={b64_url_pad} b64un={b64_url_nopad} bins={bin_std} binu={bin_url} \
+             num=123456 and 1234"
+        );
+        let clean = scrub(&payload, secrets);
+        assert_eq!(
+            clean,
+            "raw=[secret shop] urlU=[secret shop] urlL=[secret shop] form=[secret shop] \
+             json1=[secret shop] json2=[secret shop] b64s=[secret shop] b64sn=[secret shop] \
+             b64u=[secret shop] b64un=[secret shop] bins=[secret bin] binu=[secret bin] \
+             num=[secret long] and [secret short]"
+        );
+        // Marker text itself must not be corrupted by a secret whose value is "secret".
+        assert!(!clean.contains("[[secret word]"));
+
+        let mut obj = serde_json::json!({
+            "output": format!("echo {b64_std_pad} and {json_slash}"),
+            "nested": [url_upper, 42]
+        });
+        let owned = vec![("shop".to_owned(), secret_val.to_owned())];
+        scrub_value(&mut obj, &owned);
+        assert_eq!(
+            obj,
+            serde_json::json!({
+                "output": "echo [secret shop] and [secret shop]",
+                "nested": ["[secret shop]", 42]
+            })
+        );
+    }
+
+    #[test]
+    fn scrub_deduplicates_equal_length_colliding_forms_deterministically() {
+        // Equal raw length: `"a b"` form-encodes to `"a+b"`, colliding with `"a+b"`.
+        // `"middle"` sorts between `"alpha"` and `"zeta"` by name and shares form length 3.
+        let equal_len_orders = [
+            [("alpha", "a+b"), ("middle", "xyz"), ("zeta", "a b")],
+            [("zeta", "a b"), ("middle", "xyz"), ("alpha", "a+b")],
+            [("middle", "xyz"), ("zeta", "a b"), ("alpha", "a+b")],
+        ];
+        for secrets in equal_len_orders {
+            assert_eq!(
+                scrub("a+b xyz", secrets),
+                "[secret alpha] [secret middle]",
+                "{secrets:?}"
+            );
+        }
+
+        // Different raw lengths colliding on `"a%20b"` (len 5), with an intervening len-5 secret:
+        // longer raw value (`"zeta"`, len 5) must deterministically beat shorter (`"alpha"`, len 3).
+        let diff_raw_len_orders = [
+            [("alpha", "a b"), ("middle", "12345"), ("zeta", "a%20b")],
+            [("zeta", "a%20b"), ("middle", "12345"), ("alpha", "a b")],
+            [("middle", "12345"), ("alpha", "a b"), ("zeta", "a%20b")],
+        ];
+        for secrets in diff_raw_len_orders {
+            assert_eq!(
+                scrub("a%20b 12345", secrets),
+                "[secret zeta] [secret middle]",
+                "{secrets:?}"
+            );
         }
     }
 }
