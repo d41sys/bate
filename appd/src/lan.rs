@@ -644,9 +644,13 @@ fn send(s: &Session, body: &[u8]) -> Answer {
                 && ["precheck", "watch", "deliverChannel", "deliverChat"]
                     .iter()
                     .any(|k| f.pointer(&format!("/routine/{k}")).is_some())
-            // The person at the window decides whether answers are checked: a device cannot turn it off.
+            // The person at the window decides whether answers are checked and which browser
+            // profile a bot uses: a device cannot turn off checking or switch into another
+            // signed-in browser profile.
             || cmd == "set_bot"
-                && ["check", "checkModel", "checkBot"].iter().any(|k| f.get(*k).is_some()))
+                && ["check", "checkModel", "checkBot", "browserProfile"]
+                    .iter()
+                    .any(|k| f.get(*k).is_some()))
     {
         let id = f.get("id").cloned().unwrap_or(Value::Null);
         let error = json!({
@@ -1147,6 +1151,7 @@ mod tests {
         "list_secrets",
         "remove_secret",
         "confirm_read_tools",
+        "list_browser_profiles",
     ];
 
     /// The commands the service knows: the arms of the `match` in `Core::request`, read from its

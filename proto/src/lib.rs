@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 pub mod apple;
+pub mod browser;
 pub mod connectors;
 #[cfg(target_os = "macos")]
 pub mod desktop;
