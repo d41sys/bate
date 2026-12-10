@@ -289,8 +289,8 @@ pub struct Secret {
 }
 
 /// `value` as a form or an address writes it: letters, digits and a few marks as they are,
-/// the rest as `%XX`, and a space as `+` in a form.
-fn percent(value: &str, form: bool) -> String {
+/// the rest as `%XX` (or `%xx` when `upper` is false), and a space as `+` in a form.
+fn percent(value: &str, form: bool, upper: bool) -> String {
     let mut out = String::new();
     for b in value.bytes() {
         match b {
@@ -299,14 +299,15 @@ fn percent(value: &str, form: bool) -> String {
             b' ' if form => out.push('+'),
             b'-' | b'.' | b'_' => out.push(b as char),
             b if b.is_ascii_alphanumeric() => out.push(b as char),
-            b => out.push_str(&format!("%{b:02X}")),
+            b if upper => out.push_str(&format!("%{b:02X}")),
+            b => out.push_str(&format!("%{b:02x}")),
         }
     }
     out
 }
 
 /// `text` with each secret's value, as it is and as a form or an address would write it,
-/// replaced by a marker: text that goes back to the model must not hold one.
+/// replaced by a marker: text that goes back to the model or a remote channel must not hold one.
 // shortcut: other forms (base64, a value split by markup) are not recognised; upgrade if a
 // page is seen to show one back.
 pub fn redact(text: &str, secrets: &[Secret]) -> String {
@@ -317,8 +318,10 @@ pub fn redact(text: &str, secrets: &[Secret]) -> String {
         let marker = proto::secrets::marker(&s.name);
         for form in [
             s.value.clone(),
-            percent(&s.value, true),
-            percent(&s.value, false),
+            percent(&s.value, true, true),
+            percent(&s.value, true, false),
+            percent(&s.value, false, true),
+            percent(&s.value, false, false),
         ] {
             text = text.replace(&form, &marker);
         }
@@ -511,8 +514,10 @@ fn redact_step_value(value: &str, secrets: &[Secret]) -> String {
         let placeholder = format!("Secret: {}", s.name);
         for form in [
             s.value.clone(),
-            percent(&s.value, true),
-            percent(&s.value, false),
+            percent(&s.value, true, true),
+            percent(&s.value, true, false),
+            percent(&s.value, false, true),
+            percent(&s.value, false, false),
         ] {
             if out == form {
                 return placeholder;

@@ -3,6 +3,7 @@
 //! between relays the messages. All of it talks to the network, so none of it runs on the
 //! service's one thread.
 
+use crate::browser;
 use crate::core::Msg;
 use crate::paths;
 use crate::sys::{self, log, now_ms};
@@ -110,12 +111,14 @@ pub struct SavedAttachment {
 /// What a channel's reader tells the service.
 pub enum Note {
     /// Someone wrote to the bot. `chat` is where the answer goes; `name` is who wrote; `text`
-    /// may be empty when only `attachments` were sent.
+    /// may be empty when only `attachments` were sent; `reply_to` is the inbound message/thread id
+    /// for in-thread replies when the channel supplies one.
     Message {
         chat: String,
         name: String,
         text: String,
         attachments: Vec<Attachment>,
+        reply_to: Option<String>,
     },
     /// Someone pressed an inline approval button (`Allow once` or `Deny`) on a question card.
     Callback {
@@ -341,11 +344,13 @@ fn telegram(mut r: Reader) {
                 let from = &message["from"];
                 let name = from["first_name"].as_str().or(from["username"].as_str());
                 let attachments = telegram_attachments(message);
+                let reply_to = message["message_id"].as_i64().map(|id| id.to_string());
                 r.note(Note::Message {
                     chat: chat.to_string(),
                     name: name.unwrap_or("someone").to_owned(),
                     text: text.to_owned(),
                     attachments,
+                    reply_to,
                 });
             }
             let cq = &update["callback_query"];
@@ -523,11 +528,13 @@ fn discord_session(r: &mut Reader, api: &str, agent: &ureq::Agent) -> Result<(),
                     let name = author["global_name"]
                         .as_str()
                         .or(author["username"].as_str());
+                    let reply_to = data["id"].as_str().map(str::to_owned);
                     r.note(Note::Message {
                         chat: chat.to_owned(),
                         name: name.unwrap_or("someone").to_owned(),
                         text: text.to_owned(),
                         attachments: discord_attachments(data),
+                        reply_to,
                     });
                 }
             }
@@ -555,55 +562,263 @@ fn discord_session(r: &mut Reader, api: &str, agent: &ureq::Agent) -> Result<(),
     }
 }
 
-/// Sends `text` to `chat`, in as many messages as it takes. Does not wait for it.
-pub fn send(kind: &'static str, token: &str, chat: &str, text: &str) {
+/// Maximum characters kept in a formatted routine finish summary before truncation.
+pub const MAX_STATUS_SUMMARY_CHARS: usize = 3500;
+/// Maximum characters kept in an approval card's target field.
+const MAX_TARGET_CHARS: usize = 500;
+/// Maximum characters per single outbound message chunk (fits both Discord 2000 and Telegram 4096).
+const MAX_PIECE_CHARS: usize = 1900;
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut out: String = text.chars().take(max_chars).collect();
+    if text.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+/// Formats a structured status update announcing that a remote-triggered routine has started.
+pub fn format_run_started(routine_name: &str, trigger: &str, run_id: Option<&str>) -> String {
+    let name = truncate_chars(&proto::reveal::mark_plain(routine_name.trim()), 120);
+    let trigger = proto::reveal::mark_plain(trigger.trim());
+    match run_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => format!(
+            "Running routine \"{name}\" (triggered by {trigger}; run {}).",
+            proto::reveal::mark_plain(id)
+        ),
+        None => format!("Running routine \"{name}\" (triggered by {trigger})."),
+    }
+}
+
+/// Formats a structured approval or attention handoff notice when a turn or remote-triggered
+/// routine pauses on a `Question`. Secret prompts never reveal secret names, sites, or buttons.
+pub fn format_run_approval_needed(
+    routine_name: Option<&str>,
+    title: &str,
+    target: Option<&str>,
+    is_secret: bool,
+    inline_actions: bool,
+) -> String {
+    if is_secret {
+        return "The bot needs a secret in Bate on your Mac.".to_owned();
+    }
+    let marked_title = truncate_chars(&proto::reveal::mark_plain(title), 500);
+    let routine_prefix = routine_name
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(|n| {
+            format!(
+                "Routine \"{}\" paused — ",
+                truncate_chars(&proto::reveal::mark_plain(n), 120)
+            )
+        });
+
+    if !inline_actions {
+        return match routine_prefix {
+            Some(prefix) => {
+                format!("{prefix}the bot waits for your answer in Bate: {marked_title}")
+            }
+            None => format!("The bot waits for your answer in Bate: {marked_title}"),
+        };
+    }
+
+    let mut card = match &routine_prefix {
+        Some(prefix) => format!("{prefix}Needs you: {marked_title}"),
+        None => format!("Needs you: {marked_title}"),
+    };
+    if let Some(t) = target.map(str::trim).filter(|t| !t.is_empty()) {
+        let marked_target = proto::reveal::mark_plain(t);
+        card.push('\n');
+        card.push_str(&truncate_chars(&marked_target, MAX_TARGET_CHARS));
+    }
+    if routine_prefix.is_some() {
+        card.push_str("\nApprove once or Deny below, or review in Bate on your Mac.");
+    }
+    if proto::reveal::has_hidden([title].into_iter().chain(target)) {
+        card.push_str("\n(Hidden or reordering characters are shown in brackets.)");
+    }
+    card
+}
+
+/// Formats a structured completion summary for a routine run, scrubbing all active bot secrets
+/// (raw and URL/form-encoded) and marking hidden Unicode before bounding length.
+pub fn format_run_finished(
+    routine_name: &str,
+    outcome: &str,
+    summary: &str,
+    secrets: &[browser::Secret],
+) -> String {
+    let name = truncate_chars(&proto::reveal::mark_plain(routine_name.trim()), 120);
+    let status = match outcome {
+        "done" | "sent" => "Finished",
+        "limit" => "Stopped at limit",
+        "aborted" => "Stopped",
+        "failed" | "error" => "Failed",
+        other => other,
+    };
+    let clean = browser::redact(summary.trim(), secrets);
+    let marked = proto::reveal::mark_plain(&clean);
+    let bounded = truncate_chars(&marked, MAX_STATUS_SUMMARY_CHARS);
+    if bounded.is_empty() {
+        format!("[Routine: {name} — {status}]")
+    } else {
+        format!("[Routine: {name} — {status}]\n{bounded}")
+    }
+}
+
+fn valid_slack_thread_ts(ts: &str) -> bool {
+    if ts.is_empty() || ts.len() > 64 {
+        return false;
+    }
+    let Some((secs, frac)) = ts.split_once('.') else {
+        return false;
+    };
+    !secs.is_empty()
+        && !frac.is_empty()
+        && secs.bytes().all(|b| b.is_ascii_digit())
+        && frac.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn valid_discord_message_id(id: &str) -> bool {
+    (1..=20).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && id.parse::<u64>().is_ok_and(|n| n > 0)
+}
+
+/// Builds a channel-specific outbound text message JSON payload with optional thread/reply
+/// correlation ID (`thread_ts` for Slack, `reply_to_message_id` for Telegram,
+/// `message_reference` for Discord).
+pub fn thread_message_payload(
+    kind: &str,
+    chat: &str,
+    text: &str,
+    thread_id: Option<&str>,
+) -> Value {
+    let thread = thread_id.map(str::trim).filter(|t| !t.is_empty());
+    match kind {
+        "slack" => {
+            let mut body = json!({"channel": chat, "text": text});
+            if let Some(ts) = thread.filter(|t| valid_slack_thread_ts(t)) {
+                body["thread_ts"] = json!(ts);
+            }
+            body
+        }
+        "telegram" => {
+            let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
+            let mut body = json!({"chat_id": chat_id, "text": text});
+            if let Some(msg_id) = thread
+                .and_then(|t| t.parse::<i64>().ok())
+                .filter(|&id| id > 0)
+            {
+                body["reply_to_message_id"] = json!(msg_id);
+                body["allow_sending_without_reply"] = json!(true);
+            }
+            body
+        }
+        _ => {
+            let mut body = json!({"content": text});
+            if let Some(msg_id) = thread.filter(|t| valid_discord_message_id(t)) {
+                body["message_reference"] =
+                    json!({"message_id": msg_id, "fail_if_not_exists": false});
+            }
+            body
+        }
+    }
+}
+
+/// Builds a channel-specific interactive approval card payload (`Allow once` and `Deny` only,
+/// never `Always`) with optional thread/reply correlation ID.
+pub fn thread_question_payload(
+    kind: &str,
+    chat: &str,
+    question_id: &str,
+    text: &str,
+    thread_id: Option<&str>,
+) -> Value {
+    let piece = truncate_chars(text, MAX_PIECE_CHARS);
+    let approve_id = format!("approve:{question_id}");
+    let deny_id = format!("deny:{question_id}");
+    let mut body = thread_message_payload(kind, chat, &piece, thread_id);
+    match kind {
+        "slack" => {
+            body["blocks"] = json!([
+                {"type": "section", "text": {"type": "mrkdwn", "text": piece}},
+                {
+                    "type": "actions",
+                    "elements": [
+                        {"type": "button", "text": {"type": "plain_text", "text": "Allow once"}, "style": "primary", "action_id": approve_id, "value": approve_id},
+                        {"type": "button", "text": {"type": "plain_text", "text": "Deny"}, "style": "danger", "action_id": deny_id, "value": deny_id}
+                    ]
+                }
+            ]);
+        }
+        "telegram" => {
+            body["reply_markup"] = json!({
+                "inline_keyboard": [[
+                    {"text": "Allow once", "callback_data": approve_id},
+                    {"text": "Deny", "callback_data": deny_id},
+                ]]
+            });
+        }
+        _ => {
+            body["components"] = json!([{
+                "type": 1,
+                "components": [
+                    {"type": 2, "style": 3, "label": "Allow once", "custom_id": approve_id},
+                    {"type": 2, "style": 4, "label": "Deny", "custom_id": deny_id},
+                ]
+            }]);
+        }
+    }
+    body
+}
+
+/// Sends `text` to `chat`, replying in-thread to `reply_to` when supported by the channel.
+/// Does not wait for the network.
+pub fn send_in_thread(
+    kind: &'static str,
+    token: &str,
+    chat: &str,
+    text: &str,
+    reply_to: Option<&str>,
+) {
     let (token, chat) = (token.to_owned(), chat.to_owned());
+    let reply_to = reply_to.map(str::to_owned);
     // shortcut: Telegram takes 4096 UTF-16 units and Discord 2000 characters; counting
     // characters with room to spare keeps every piece under both.
     let all: Vec<char> = text.chars().collect();
     let pieces: Vec<String> = all
-        .chunks(1900)
+        .chunks(MAX_PIECE_CHARS)
         .map(|piece| piece.iter().collect())
         .collect();
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
-        deliver(kind, &token, &chat, pieces);
+        deliver(kind, &token, &chat, pieces, reply_to.as_deref());
         SENDING.fetch_sub(1, Ordering::SeqCst);
     });
 }
 
-/// Sends an interactive approval card with `Allow once` and `Deny` buttons only (never `Always`).
-/// Never called for Secret prompts. Does not wait for the network.
-pub fn send_question(kind: &'static str, token: &str, chat: &str, question_id: &str, text: &str) {
+/// Sends an interactive approval card with `Allow once` and `Deny` buttons only (never `Always`),
+/// replying in-thread when `reply_to` is present. Never called for Secret prompts.
+/// Does not wait for the network.
+pub fn send_question_in_thread(
+    kind: &'static str,
+    token: &str,
+    chat: &str,
+    question_id: &str,
+    text: &str,
+    reply_to: Option<&str>,
+) {
     let (token, chat, question_id) = (token.to_owned(), chat.to_owned(), question_id.to_owned());
-    let mut piece: String = text.chars().take(1900).collect();
-    if text.chars().count() > 1900 {
-        piece.push('…');
-    }
+    let payload = thread_question_payload(kind, &chat, &question_id, text, reply_to);
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
         let agent = agent(Duration::from_secs(30));
-        let approve_id = format!("approve:{question_id}");
-        let deny_id = format!("deny:{question_id}");
         let sent = if kind == "telegram" {
-            let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
             agent
                 .post(format!("{}/bot{token}/sendMessage", api(TELEGRAM)))
                 .header("Content-Type", "application/json")
-                .send(
-                    json!({
-                        "chat_id": chat_id,
-                        "text": piece,
-                        "reply_markup": {
-                            "inline_keyboard": [[
-                                {"text": "Allow once", "callback_data": approve_id},
-                                {"text": "Deny", "callback_data": deny_id},
-                            ]]
-                        }
-                    })
-                    .to_string()
-                    .as_bytes(),
-                )
+                .send(payload.to_string().as_bytes())
         } else {
             if !chat.bytes().all(|b| b.is_ascii_digit()) {
                 SENDING.fetch_sub(1, Ordering::SeqCst);
@@ -614,20 +829,7 @@ pub fn send_question(kind: &'static str, token: &str, chat: &str, question_id: &
                 .header("Authorization", format!("Bot {token}"))
                 .header("User-Agent", DISCORD_AGENT)
                 .header("Content-Type", "application/json")
-                .send(
-                    json!({
-                        "content": piece,
-                        "components": [{
-                            "type": 1,
-                            "components": [
-                                {"type": 2, "style": 3, "label": "Allow once", "custom_id": approve_id},
-                                {"type": 2, "style": 4, "label": "Deny", "custom_id": deny_id},
-                            ]
-                        }]
-                    })
-                    .to_string()
-                    .as_bytes(),
-                )
+                .send(payload.to_string().as_bytes())
         };
         if let Err(e) = answer(sent, &token) {
             log!("{kind}: an approval card was not sent: {e}");
@@ -700,7 +902,7 @@ pub fn start_typing(kind: &'static str, token: &str, chat: &str) -> Arc<AtomicBo
     thread::spawn(move || {
         let agent = agent(Duration::from_secs(10));
         let started = Instant::now();
-        while !flag.load(Ordering::SeqCst) && started.elapsed() < TYPING_CAP {
+        loop {
             let sent = if kind == "telegram" {
                 let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
                 agent
@@ -729,23 +931,38 @@ pub fn start_typing(kind: &'static str, token: &str, chat: &str) -> Arc<AtomicBo
             while !flag.load(Ordering::SeqCst) && Instant::now() < next {
                 thread::sleep(Duration::from_millis(200));
             }
+            if flag.load(Ordering::SeqCst) || started.elapsed() >= TYPING_CAP {
+                break;
+            }
         }
     });
     stop
 }
 
+/// Inbound paired chat message whose attachments are downloaded off `Core::run`.
+pub struct AttachmentJob {
+    pub bot: String,
+    pub kind: &'static str,
+    pub token: String,
+    pub chat: String,
+    pub text: String,
+    pub reply_to: Option<String>,
+    pub attachments: Vec<Attachment>,
+}
+
 /// Downloads bounded inbound attachments for a paired chat on a background thread, runs local-only
 /// on-device transcription on voice notes, and delivers the result back to `Core` via
 /// `Msg::ChannelAttachments`.
-pub fn fetch_attachments(
-    bot: String,
-    kind: &'static str,
-    token: String,
-    chat: String,
-    text: String,
-    attachments: Vec<Attachment>,
-    tx: Sender<Msg>,
-) {
+pub fn fetch_attachments(job: AttachmentJob, tx: Sender<Msg>) {
+    let AttachmentJob {
+        bot,
+        kind,
+        token,
+        chat,
+        text,
+        reply_to,
+        attachments,
+    } = job;
     thread::spawn(move || {
         let agent = agent(Duration::from_secs(30));
         let inbox = paths::bot_dir(&bot).join("inbox");
@@ -791,6 +1008,7 @@ pub fn fetch_attachments(
             kind,
             chat,
             text,
+            reply_to,
             saved,
             skipped,
         });
@@ -994,7 +1212,7 @@ fn run_bounded_transcriber(program: &str, args: &[&str]) -> Option<String> {
     if text.is_empty() { None } else { Some(text) }
 }
 
-fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>) {
+fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>, reply_to: Option<&str>) {
     {
         let agent = agent(Duration::from_secs(30));
         for (n, piece) in pieces.into_iter().enumerate() {
@@ -1002,16 +1220,12 @@ fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>) {
             if n > 0 {
                 thread::sleep(Duration::from_secs(1));
             }
+            let payload = thread_message_payload(kind, chat, &piece, reply_to);
             let sent = if kind == "telegram" {
-                let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
                 agent
                     .post(format!("{}/bot{token}/sendMessage", api(TELEGRAM)))
                     .header("Content-Type", "application/json")
-                    .send(
-                        json!({"chat_id": chat_id, "text": piece})
-                            .to_string()
-                            .as_bytes(),
-                    )
+                    .send(payload.to_string().as_bytes())
             } else {
                 // The chat's id becomes part of the address: digits or nothing.
                 if !chat.bytes().all(|b| b.is_ascii_digit()) {
@@ -1022,12 +1236,210 @@ fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>) {
                     .header("Authorization", format!("Bot {token}"))
                     .header("User-Agent", DISCORD_AGENT)
                     .header("Content-Type", "application/json")
-                    .send(json!({"content": piece}).to_string().as_bytes())
+                    .send(payload.to_string().as_bytes())
             };
             if let Err(e) = answer(sent, token) {
                 log!("{kind}: a message was not sent: {e}");
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_secret(name: &str, value: &str) -> browser::Secret {
+        browser::Secret {
+            name: name.to_owned(),
+            site: "example.com".to_owned(),
+            value: value.to_owned(),
+        }
+    }
+
+    #[test]
+    fn thread_message_payloads_carry_correlation_ids_for_slack_discord_and_telegram() {
+        let slack = thread_message_payload("slack", "C123", "hello", Some("1700000000.000100"));
+        assert_eq!(slack["channel"], "C123");
+        assert_eq!(slack["text"], "hello");
+        assert_eq!(slack["thread_ts"], "1700000000.000100");
+
+        let tg = thread_message_payload("telegram", "42", "hello", Some("999"));
+        assert_eq!(tg["chat_id"], 42);
+        assert_eq!(tg["text"], "hello");
+        assert_eq!(tg["reply_to_message_id"], 999);
+        assert_eq!(tg["allow_sending_without_reply"], true);
+
+        let dc = thread_message_payload("discord", "123456", "hello", Some("789012"));
+        assert_eq!(dc["content"], "hello");
+        assert_eq!(dc["message_reference"]["message_id"], "789012");
+        assert_eq!(dc["message_reference"]["fail_if_not_exists"], false);
+
+        // Non-numeric thread IDs are safely ignored for Telegram and Discord.
+        let bad_tg = thread_message_payload("telegram", "42", "hello", Some("not-a-number"));
+        assert!(bad_tg.get("reply_to_message_id").is_none());
+        let bad_dc = thread_message_payload("discord", "123456", "hello", Some("abc"));
+        assert!(bad_dc.get("message_reference").is_none());
+    }
+
+    #[test]
+    fn thread_payloads_enforce_strict_thread_id_bounds() {
+        // Discord: 1..=20 ASCII digits parseable as u64 (> 0).
+        let max_u64 = u64::MAX.to_string();
+        assert_eq!(
+            thread_message_payload("discord", "123", "hi", Some(&max_u64))["message_reference"]["message_id"],
+            max_u64
+        );
+        for bad in [
+            "",
+            "0",
+            "-1",
+            "+123",
+            "18446744073709551616",  // u64::MAX + 1 (20 digits)
+            "123456789012345678901", // 21 digits
+            "123abc",
+        ] {
+            let msg = thread_message_payload("discord", "123", "hi", Some(bad));
+            assert!(
+                msg.get("message_reference").is_none(),
+                "discord message should reject `{bad}`: {msg}"
+            );
+            let q = thread_question_payload("discord", "123", "q-1", "Approve?", Some(bad));
+            assert!(
+                q.get("message_reference").is_none(),
+                "discord question should reject `{bad}`: {q}"
+            );
+        }
+
+        // Telegram: i64 > 0 only.
+        assert_eq!(
+            thread_message_payload("telegram", "42", "hi", Some("1"))["reply_to_message_id"],
+            1
+        );
+        for bad in ["", "0", "-1", "-99999", "99999999999999999999999", "abc"] {
+            let msg = thread_message_payload("telegram", "42", "hi", Some(bad));
+            assert!(
+                msg.get("reply_to_message_id").is_none(),
+                "telegram message should reject `{bad}`: {msg}"
+            );
+            let q = thread_question_payload("telegram", "42", "q-1", "Approve?", Some(bad));
+            assert!(
+                q.get("reply_to_message_id").is_none(),
+                "telegram question should reject `{bad}`: {q}"
+            );
+        }
+
+        // Slack: non-empty <= 64 bytes matching `<digits>.<digits>`.
+        let exact_64 = format!("{}.{}", "1".repeat(57), "0".repeat(6));
+        assert_eq!(exact_64.len(), 64);
+        assert_eq!(
+            thread_message_payload("slack", "C123", "hi", Some(&exact_64))["thread_ts"],
+            exact_64
+        );
+        let too_long = format!("{}.{}", "1".repeat(58), "0".repeat(6));
+        assert_eq!(too_long.len(), 65);
+        for bad in [
+            "",
+            "1700000000",
+            ".000100",
+            "1700000000.",
+            "1700000000.000100.1",
+            "1700000000.000100x",
+            "abc.def",
+            too_long.as_str(),
+        ] {
+            let msg = thread_message_payload("slack", "C123", "hi", Some(bad));
+            assert!(
+                msg.get("thread_ts").is_none(),
+                "slack message should reject `{bad}`: {msg}"
+            );
+            let q = thread_question_payload("slack", "C123", "q-1", "Approve?", Some(bad));
+            assert!(
+                q.get("thread_ts").is_none(),
+                "slack question should reject `{bad}`: {q}"
+            );
+        }
+    }
+
+    #[test]
+    fn thread_question_payloads_offer_allow_once_and_deny_only_with_thread_ids() {
+        for (kind, chat, thread) in [
+            ("slack", "C123", "1700000000.000100"),
+            ("telegram", "42", "999"),
+            ("discord", "123456", "789012"),
+        ] {
+            let p = thread_question_payload(kind, chat, "q-7", "Needs you: Run test", Some(thread));
+            let s = p.to_string();
+            assert!(s.contains("Allow once"), "{kind}: {s}");
+            assert!(s.contains("Deny"), "{kind}: {s}");
+            assert!(s.contains("approve:q-7"), "{kind}: {s}");
+            assert!(s.contains("deny:q-7"), "{kind}: {s}");
+            assert!(!s.contains("Always"), "{kind} must never offer Always: {s}");
+        }
+    }
+
+    #[test]
+    fn structured_status_formatting_handles_started_approval_and_redacted_finished() {
+        let started = format_run_started("Nightly Sync", "webhook", Some("hook-abcd"));
+        assert!(
+            started.contains("Nightly Sync")
+                && started.contains("webhook")
+                && started.contains("hook-abcd"),
+            "{started}"
+        );
+
+        let secret_card = format_run_approval_needed(
+            Some("Nightly Sync"),
+            "Enter github password",
+            Some("github.com"),
+            true,
+            true,
+        );
+        assert_eq!(secret_card, "The bot needs a secret in Bate on your Mac.");
+        assert!(!secret_card.contains("github"));
+
+        let approval = format_run_approval_needed(
+            Some("Nightly Sync"),
+            "Run deploy script?",
+            Some("deploy.sh"),
+            false,
+            true,
+        );
+        assert!(
+            approval.contains("Routine \"Nightly Sync\" paused")
+                && approval.contains("Needs you: Run deploy script?")
+                && approval.contains("deploy.sh")
+                && approval.contains("Approve once or Deny"),
+            "{approval}"
+        );
+
+        // Synthetic secret value built at runtime; verify both raw and URL-encoded forms are scrubbed.
+        let val = format!("syn-{}/key+part", std::process::id());
+        let encoded_upper = val.replace('/', "%2F").replace('+', "%2B");
+        let encoded_lower = val.replace('/', "%2f").replace('+', "%2b");
+        let secrets = vec![synthetic_secret("deploy-key", &val)];
+        let raw_summary = format!("Done. raw={val} up={encoded_upper} lo={encoded_lower}");
+        let finished = format_run_finished("Nightly Sync", "done", &raw_summary, &secrets);
+        assert!(
+            finished.starts_with("[Routine: Nightly Sync — Finished]\n"),
+            "{finished}"
+        );
+        assert!(!finished.contains(&val), "raw secret leaked: {finished}");
+        assert!(
+            !finished.contains(&encoded_upper),
+            "uppercase URL secret leaked: {finished}"
+        );
+        assert!(
+            !finished.contains(&encoded_lower),
+            "lowercase URL secret leaked: {finished}"
+        );
+        assert!(finished.contains("[secret deploy-key]"), "{finished}");
+
+        // Long summaries are bounded cleanly.
+        let huge = "a".repeat(MAX_STATUS_SUMMARY_CHARS + 500);
+        let bounded = format_run_finished("Long", "done", &huge, &[]);
+        assert!(bounded.chars().count() < MAX_STATUS_SUMMARY_CHARS + 100);
+        assert!(bounded.ends_with('…'));
     }
 }

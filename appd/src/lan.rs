@@ -582,6 +582,8 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "new_conversation",
     "set_conversation",
     "list_routines",
+    // Pure deterministic schedule parser/preview: mutates zero state and exposes no secrets.
+    "preview_schedule",
     "set_routine",
     "run_routine",
     "list_routine_runs",

@@ -229,6 +229,7 @@ pub enum Msg {
         kind: &'static str,
         chat: String,
         text: String,
+        reply_to: Option<String>,
         saved: Vec<SavedAttachment>,
         skipped: Vec<String>,
     },
@@ -595,6 +596,8 @@ enum Waiter {
         prompt: Outgoing,
         /// How many starts after another bot's turn led to this one.
         depth: u32,
+        /// True when started by a local webhook (`POST /hooks/<token>`).
+        webhook: bool,
     },
     /// The service's own `start` or `open` of this conversation.
     Open(String),
@@ -671,6 +674,8 @@ struct Running {
     call: Option<Call>,
     /// The routine whose prompt the running turn answers: its run is marked if the turn stops at its step limit.
     routine: Option<String>,
+    /// True when the running routine turn was triggered by a webhook (`POST /hooks/<token>`).
+    routine_webhook: bool,
     /// Set when the engine's model request was refused for the bot's token limit, with the
     /// reason: the turn then ends as `limit`, not as an error.
     limited: Option<String>,
@@ -733,6 +738,33 @@ struct McpInflight {
     reply: Sender<Result<String, String>>,
 }
 
+/// Inbound message from a paired (or pairing) chat channel.
+struct ChatInbound {
+    chat: String,
+    name: String,
+    text: String,
+    attachments: Vec<Attachment>,
+    reply_to: Option<String>,
+}
+
+/// Downloaded attachments for a paired chat message ready to resume on `Core::run`.
+struct ChatAttachments {
+    chat: String,
+    text: String,
+    reply_to: Option<String>,
+    saved: Vec<SavedAttachment>,
+    skipped: Vec<String>,
+}
+
+/// Text already scrubbed of all active bot secrets (or fail-closed withheld placeholder).
+struct Scrubbed(String);
+
+impl Scrubbed {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Who, other than the windows, a turn's last words go to.
 #[derive(Clone)]
 enum Caller {
@@ -752,11 +784,13 @@ enum Caller {
     Answer { mail: i64 },
     /// A message the person wrote in the room of `project`: the reply goes into the room.
     Room { project: String },
-    /// A chat on one of the bot's own channels; `routine` when its message started one.
+    /// A chat on one of the bot's own channels; `routine` when its message started one,
+    /// `reply_to` is the inbound message/thread id for in-thread replies.
     Chat {
         kind: &'static str,
         chat: String,
         routine: Option<String>,
+        reply_to: Option<String>,
     },
 }
 
@@ -1435,7 +1469,18 @@ impl Core {
                         name,
                         text,
                         attachments,
-                    } => self.on_chat(&key.0, kind, &chat, &name, &text, attachments),
+                        reply_to,
+                    } => self.on_chat(
+                        &key.0,
+                        kind,
+                        ChatInbound {
+                            chat,
+                            name,
+                            text,
+                            attachments,
+                            reply_to,
+                        },
+                    ),
                     Note::Callback {
                         chat,
                         callback_id,
@@ -1456,9 +1501,20 @@ impl Core {
                 kind,
                 chat,
                 text,
+                reply_to,
                 saved,
                 skipped,
-            } => self.on_chat_attachments(&bot, kind, &chat, &text, saved, skipped),
+            } => self.on_chat_attachments(
+                &bot,
+                kind,
+                ChatAttachments {
+                    chat,
+                    text,
+                    reply_to,
+                    saved,
+                    skipped,
+                },
+            ),
             Msg::SignIn { client, id, result } => {
                 let reply = match result {
                     Ok((url, state, pending)) => {
@@ -2144,6 +2200,58 @@ impl Core {
                 let mut routines = self.store.routines(&bot).map_err(internal)?;
                 routines.iter_mut().for_each(|r| self.decorate(&bot, r));
                 Ok(Some(json!({"routines": routines})))
+            }
+            "preview_schedule" => {
+                let now = match f.get("nowMs") {
+                    None | Some(Value::Null) => now_ms(),
+                    Some(v) => v
+                        .as_u64()
+                        .ok_or_else(|| bad("`nowMs` must be a non-negative integer"))?,
+                };
+                let preview = if let Some(text) = f.get("text").and_then(Value::as_str) {
+                    if text.len() > proto::routines::MAX_NATURAL_SCHEDULE_LEN {
+                        return Err((
+                            "invalid_schedule",
+                            format!(
+                                "Schedule description is too long (maximum {} bytes).",
+                                proto::routines::MAX_NATURAL_SCHEDULE_LEN
+                            ),
+                        ));
+                    }
+                    let default_tz = f
+                        .get("timezone")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if default_tz.len() > proto::routines::MAX_TIMEZONE_LEN {
+                        return Err((
+                            "invalid_schedule",
+                            format!(
+                                "Time zone name is too long (maximum {} bytes).",
+                                proto::routines::MAX_TIMEZONE_LEN
+                            ),
+                        ));
+                    }
+                    schedule::preview_natural(text, default_tz, now)
+                        .map_err(|e| ("invalid_schedule", e))?
+                } else if let Some(raw) = f.get("schedule") {
+                    if let Some(tz) = raw.get("timezone").and_then(Value::as_str)
+                        && tz.len() > proto::routines::MAX_TIMEZONE_LEN
+                    {
+                        return Err((
+                            "invalid_schedule",
+                            format!(
+                                "Time zone name is too long (maximum {} bytes).",
+                                proto::routines::MAX_TIMEZONE_LEN
+                            ),
+                        ));
+                    }
+                    let sched: proto::routines::Schedule = serde_json::from_value(raw.clone())
+                        .map_err(|e| ("invalid_schedule", e.to_string()))?;
+                    schedule::preview(&sched, now).map_err(|e| ("invalid_schedule", e))?
+                } else {
+                    return Err(bad("provide `text` or `schedule` to preview"));
+                };
+                Ok(Some(serde_json::to_value(&preview).expect("serializable")))
             }
             "set_routine" => {
                 let bot = self.bot_of(f)?;
@@ -4358,6 +4466,7 @@ impl Core {
                 compacting: 0,
                 call: None,
                 routine: None,
+                routine_webhook: false,
                 limited: None,
                 checking: None,
                 used: None,
@@ -5964,19 +6073,89 @@ impl Core {
         self.chat_codes.remove(key);
     }
 
-    /// Sends `text` to a chat on the bot's channel.
-    fn say(&self, bot: &str, kind: &'static str, chat: &str, text: &str) {
+    /// Scrubs all of `bot`'s active secrets (raw, URL-encoded, and form-encoded) from `text`
+    /// before sending to any remote channel or webhook status reply. Fail-closed: if the bot has
+    /// registered secrets and Keychain cannot be read, refuses to emit unscrubbed text.
+    fn scrub_for_bot(&self, bot: &str, text: &str) -> Scrubbed {
+        if text.is_empty() {
+            return Scrubbed(String::new());
+        }
+        let clean = match self.store.secrets(bot) {
+            Ok(list) if list.is_empty() => text.to_owned(),
+            Ok(_) => match self.secrets_of(bot) {
+                Ok(secrets) => browser::redact(text, &secrets),
+                Err(e) => {
+                    log!("bot {bot}: outbound secret check failed; withholding reply: {e}");
+                    "[reply withheld: secrets could not be checked]".to_owned()
+                }
+            },
+            Err(e) => {
+                log!("bot {bot}: secrets list not read; withholding reply: {e}");
+                "[reply withheld: secrets could not be checked]".to_owned()
+            }
+        };
+        Scrubbed(clean)
+    }
+
+    /// Sends already-scrubbed `clean` text to a chat on the bot's channel without re-querying
+    /// Keychain.
+    fn say_scrubbed_in_thread(
+        &self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        clean: &Scrubbed,
+        reply_to: Option<&str>,
+    ) {
         match self.store.channel(bot, kind) {
-            Ok(Some(token)) => channels::send(kind, &token, chat, text),
+            Ok(Some(token)) => {
+                channels::send_in_thread(kind, &token, chat, clean.as_str(), reply_to)
+            }
             Ok(None) => {}
             Err(e) => log!("bot {bot}: {kind} token not read: {e}"),
         }
     }
 
-    /// Sends an inline `Allow once` / `Deny` approval card to a paired chat.
-    fn ask_chat(&self, bot: &str, kind: &'static str, chat: &str, question: &str, text: &str) {
+    /// Sends `text` to a chat on the bot's channel, scrubbing all active bot secrets first.
+    fn say(&self, bot: &str, kind: &'static str, chat: &str, text: &str) {
+        self.say_in_thread(bot, kind, chat, text, None);
+    }
+
+    /// Sends `text` to a chat on the bot's channel (in-thread when `reply_to` is present),
+    /// scrubbing all active bot secrets first.
+    fn say_in_thread(
+        &self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        text: &str,
+        reply_to: Option<&str>,
+    ) {
+        let clean = self.scrub_for_bot(bot, text);
+        self.say_scrubbed_in_thread(bot, kind, chat, &clean, reply_to);
+    }
+
+    /// Sends an inline `Allow once` / `Deny` approval card to a paired chat, scrubbing all active
+    /// bot secrets first.
+    fn ask_chat_in_thread(
+        &self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        question: &str,
+        text: &str,
+        reply_to: Option<&str>,
+    ) {
+        let clean = self.scrub_for_bot(bot, text);
         match self.store.channel(bot, kind) {
-            Ok(Some(token)) => channels::send_question(kind, &token, chat, question, text),
+            Ok(Some(token)) => channels::send_question_in_thread(
+                kind,
+                &token,
+                chat,
+                question,
+                clean.as_str(),
+                reply_to,
+            ),
             Ok(None) => {}
             Err(e) => log!("bot {bot}: {kind} token not read: {e}"),
         }
@@ -5991,9 +6170,10 @@ impl Core {
         callback_token: &str,
         note: &str,
     ) {
+        let clean = self.scrub_for_bot(bot, note);
         match self.store.channel(bot, kind) {
             Ok(Some(token)) => {
-                channels::answer_callback(kind, &token, callback_id, callback_token, note)
+                channels::answer_callback(kind, &token, callback_id, callback_token, clean.as_str())
             }
             Ok(None) => {}
             Err(e) => log!("bot {bot}: {kind} token not read: {e}"),
@@ -6012,8 +6192,22 @@ impl Core {
         }
     }
 
-    /// Returns a routine's paired delivery channel target if set and still paired.
-    fn routine_delivery(&self, bot: &str, routine_id: &str) -> Option<(&'static str, String)> {
+    /// Returns a routine's name, if it still exists in the store.
+    fn routine_name(&self, bot: &str, routine_id: &str) -> Option<String> {
+        self.store
+            .routines(bot)
+            .ok()?
+            .into_iter()
+            .find(|r| r.id.as_deref() == Some(routine_id))
+            .map(|r| r.name)
+    }
+
+    /// Returns a routine's paired delivery channel target and routine name if set and still paired.
+    fn routine_delivery_info(
+        &self,
+        bot: &str,
+        routine_id: &str,
+    ) -> Option<(&'static str, String, String)> {
         let routine = self
             .store
             .routines(bot)
@@ -6032,16 +6226,22 @@ impl Core {
             .ok()?
             .iter()
             .any(|(known, _)| known == &chat);
-        paired.then_some((kind, chat))
+        paired.then_some((kind, chat, routine.name))
     }
 
-    /// Posts a finished routine's final reply to its paired delivery chat (capped and redacted;
-    /// never includes secrets).
+    /// Returns a routine's paired delivery channel target if set and still paired.
+    fn routine_delivery(&self, bot: &str, routine_id: &str) -> Option<(&'static str, String)> {
+        self.routine_delivery_info(bot, routine_id)
+            .map(|(kind, chat, _)| (kind, chat))
+    }
+
+    /// Posts a finished routine's pre-scrubbed final reply to its paired delivery chat (capped and
+    /// hidden-Unicode marked without re-querying Keychain).
     fn deliver_routine_reply(
         &self,
         bot: &str,
         routine_id: &str,
-        summary: &str,
+        scrubbed_summary: &Scrubbed,
         already_sent_to: Option<(&'static str, &str)>,
     ) {
         let Some((kind, chat)) = self.routine_delivery(bot, routine_id) else {
@@ -6050,30 +6250,64 @@ impl Core {
         if already_sent_to == Some((kind, chat.as_str())) {
             return;
         }
-        let body = summary.trim();
+        let body = scrubbed_summary.as_str().trim();
         if body.is_empty() {
             return;
         }
         let marked = proto::reveal::mark_plain(body);
-        let mut out: String = marked.chars().take(3500).collect();
-        if marked.chars().count() > 3500 {
+        let mut out: String = marked
+            .chars()
+            .take(channels::MAX_STATUS_SUMMARY_CHARS)
+            .collect();
+        if marked.chars().count() > channels::MAX_STATUS_SUMMARY_CHARS {
             out.push('…');
         }
-        self.say(bot, kind, &chat, &out);
+        self.say_scrubbed_in_thread(bot, kind, &chat, &Scrubbed(out), None);
+    }
+
+    /// Posts a structured completion status summary for a webhook-triggered routine to its paired
+    /// delivery channel, scrubbing once (or reusing `pre_scrubbed`) so Keychain is queried at most
+    /// once per message.
+    fn deliver_webhook_routine_finished(
+        &self,
+        bot: &str,
+        routine_id: &str,
+        outcome: &str,
+        summary: &str,
+        pre_scrubbed: Option<&Scrubbed>,
+    ) {
+        let Some((kind, chat, routine_name)) = self.routine_delivery_info(bot, routine_id) else {
+            return;
+        };
+        let owned;
+        let clean = match pre_scrubbed {
+            Some(s) => s,
+            None => {
+                owned = self.scrub_for_bot(bot, summary);
+                &owned
+            }
+        };
+        let formatted = Scrubbed(channels::format_run_finished(
+            &routine_name,
+            outcome,
+            clean.as_str(),
+            &[],
+        ));
+        self.say_scrubbed_in_thread(bot, kind, &chat, &formatted, None);
     }
 
     /// Someone wrote to the bot on a channel. A chat that was let in has its message sent on
     /// as a prompt, and the reply follows when the turn ends; any other must send the code
     /// the window shows first.
-    fn on_chat(
-        &mut self,
-        bot: &str,
-        kind: &'static str,
-        chat: &str,
-        name: &str,
-        text: &str,
-        attachments: Vec<Attachment>,
-    ) {
+    fn on_chat(&mut self, bot: &str, kind: &'static str, msg: ChatInbound) {
+        let ChatInbound {
+            chat,
+            name,
+            text,
+            attachments,
+            reply_to,
+        } = msg;
+        let (chat, name, text) = (chat.as_str(), name.as_str(), text.as_str());
         let known = match self.store.chats(bot, kind) {
             Ok(chats) => chats.iter().any(|(known, _)| known == chat),
             Err(e) => return log!("bot {bot}: chats not read: {e}"),
@@ -6118,11 +6352,12 @@ impl Core {
             return self.say(bot, kind, chat, reply);
         }
         if text.trim().is_empty() && attachments.is_empty() {
-            return self.say(
+            return self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 "Only text, files, or voice notes are read here.",
+                reply_to.as_deref(),
             );
         }
         // `/run <routine>`: the lines after the first go along as data.
@@ -6133,24 +6368,26 @@ impl Core {
         // A paused bot takes no prompt; `/run` is let through to record that its routine was skipped.
         let paused = self.is_paused(bot);
         if paused && run.is_none() {
-            return self.say(
+            return self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 "The bot is paused. Write again when it is resumed.",
+                reply_to.as_deref(),
             );
         }
         // One at a time, as for a webhook: whoever wrote should hear it now.
         if !paused && !self.free(bot) {
-            return self.say(
+            return self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 "The bot is busy. Write again when it is done.",
+                reply_to.as_deref(),
             );
         }
         if let Some(name) = run {
-            return self.run_from_chat(bot, kind, chat, name.trim(), data);
+            return self.run_from_chat(bot, kind, chat, name.trim(), data, reply_to);
         }
         if !attachments.is_empty() {
             let token = match self.store.channel(bot, kind) {
@@ -6159,20 +6396,30 @@ impl Core {
                 Err(e) => return log!("bot {bot}: {kind} token not read: {e}"),
             };
             channels::fetch_attachments(
-                bot.to_owned(),
-                kind,
-                token,
-                chat.to_owned(),
-                text.to_owned(),
-                attachments,
+                channels::AttachmentJob {
+                    bot: bot.to_owned(),
+                    kind,
+                    token,
+                    chat: chat.to_owned(),
+                    text: text.to_owned(),
+                    reply_to,
+                    attachments,
+                },
                 self.tx.clone(),
             );
             return;
         }
-        self.send_chat_prompt(bot, kind, chat, text.to_owned());
+        self.send_chat_prompt(bot, kind, chat, text.to_owned(), reply_to);
     }
 
-    fn send_chat_prompt(&mut self, bot: &str, kind: &'static str, chat: &str, text: String) {
+    fn send_chat_prompt(
+        &mut self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        text: String,
+        reply_to: Option<String>,
+    ) {
         let prompt = Outgoing {
             nonce: format!("chat-{}", sys::random_hex(6)),
             text,
@@ -6181,45 +6428,49 @@ impl Core {
             kind,
             chat: chat.to_owned(),
             routine: None,
+            reply_to: reply_to.clone(),
         };
         if let Err((_, e)) = self.send_prompt(bot, prompt, |p| Waiter::Peer { caller, prompt: p }) {
-            self.say(
+            self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 &format!("The bot could not be started: {e}"),
+                reply_to.as_deref(),
             );
         }
     }
 
     /// Continues a paired chat message once its attachments have been downloaded (and any voice
     /// notes transcribed locally on-device) off `Core::run`.
-    fn on_chat_attachments(
-        &mut self,
-        bot: &str,
-        kind: &'static str,
-        chat: &str,
-        text: &str,
-        saved: Vec<SavedAttachment>,
-        skipped: Vec<String>,
-    ) {
+    fn on_chat_attachments(&mut self, bot: &str, kind: &'static str, msg: ChatAttachments) {
+        let ChatAttachments {
+            chat,
+            text,
+            reply_to,
+            saved,
+            skipped,
+        } = msg;
+        let (chat, text) = (chat.as_str(), text.as_str());
         if self.store.bot(bot).ok().flatten().is_none() {
             return;
         }
         if self.is_paused(bot) {
-            return self.say(
+            return self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 "The bot is paused. Write again when it is resumed.",
+                reply_to.as_deref(),
             );
         }
         if !self.free(bot) {
-            return self.say(
+            return self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 "The bot is busy. Write again when it is done.",
+                reply_to.as_deref(),
             );
         }
         if text.trim().is_empty() && saved.is_empty() {
@@ -6228,7 +6479,7 @@ impl Core {
             } else {
                 format!("Attachment skipped: {}", skipped.join("; "))
             };
-            return self.say(bot, kind, chat, &reason);
+            return self.say_in_thread(bot, kind, chat, &reason, reply_to.as_deref());
         }
         let mut parts = Vec::new();
         if !text.trim().is_empty() {
@@ -6255,7 +6506,7 @@ impl Core {
         for reason in &skipped {
             parts.push(format!("[Attachment skipped: {reason}]"));
         }
-        self.send_chat_prompt(bot, kind, chat, parts.join("\n"));
+        self.send_chat_prompt(bot, kind, chat, parts.join("\n"), reply_to);
     }
 
     /// Handles an inline `Allow once` / `Deny` button tap from a paired channel chat.
@@ -6401,9 +6652,14 @@ impl Core {
                 mail,
             } => self.answer_mail(mail, reply, Some((generation, message))),
             Caller::Mail { seq } => self.answer_mail(seq, reply, None),
-            Caller::Chat { kind, chat, .. } => {
+            Caller::Chat {
+                kind,
+                chat,
+                reply_to,
+                ..
+            } => {
                 let text = reply.unwrap_or_else(no_reply);
-                self.say(bot, kind, &chat, &text);
+                self.say_in_thread(bot, kind, &chat, &text, reply_to.as_deref());
             }
             Caller::Answer { .. } => {}
             Caller::Room { project } => {
@@ -8306,6 +8562,11 @@ impl Core {
                 }
                 let answered = if r.busy { None } else { r.call.take() };
                 let routine = if r.busy { None } else { r.routine.take() };
+                let routine_webhook = if r.busy {
+                    false
+                } else {
+                    std::mem::take(&mut r.routine_webhook)
+                };
                 let used = if r.busy { None } else { r.used.take() };
                 if !r.busy {
                     r.later = None;
@@ -8352,7 +8613,65 @@ impl Core {
                     if let Some(used) = used {
                         self.routine_tokens(bot, id, used);
                     }
-                    if matches!(
+                    if routine_webhook {
+                        let (outcome, detail) = match &ev {
+                            Event::TurnEnd {
+                                reason: proto::TurnEnd::Done,
+                                ..
+                            } => (
+                                "done",
+                                ended
+                                    .as_ref()
+                                    .map(|(s, _)| s.as_str())
+                                    .unwrap_or("")
+                                    .to_owned(),
+                            ),
+                            Event::TurnEnd {
+                                reason: proto::TurnEnd::Limit,
+                                error,
+                            } => (
+                                "limit",
+                                error
+                                    .clone()
+                                    .unwrap_or_else(|| "Reached its step or token limit.".into()),
+                            ),
+                            Event::TurnEnd {
+                                reason: proto::TurnEnd::Aborted,
+                                ..
+                            } => ("aborted", "Stopped by user.".into()),
+                            Event::TurnEnd {
+                                reason: proto::TurnEnd::Error,
+                                error,
+                            } => (
+                                "failed",
+                                error.clone().unwrap_or_else(|| "No reason given.".into()),
+                            ),
+                            _ => ("done", String::new()),
+                        };
+                        let pre_scrubbed = if matches!(
+                            ev,
+                            Event::TurnEnd {
+                                reason: proto::TurnEnd::Done,
+                                ..
+                            }
+                        ) {
+                            let scrubbed = self.scrub_for_bot(bot, &detail);
+                            self.lan.notify_push(crate::push::payload_for_done(
+                                &self.name_of(bot),
+                                scrubbed.as_str(),
+                            ));
+                            Some(scrubbed)
+                        } else {
+                            None
+                        };
+                        self.deliver_webhook_routine_finished(
+                            bot,
+                            id,
+                            outcome,
+                            &detail,
+                            pre_scrubbed.as_ref(),
+                        );
+                    } else if matches!(
                         ev,
                         Event::TurnEnd {
                             reason: proto::TurnEnd::Done,
@@ -8360,14 +8679,15 @@ impl Core {
                         }
                     ) {
                         let summary = ended.as_ref().map(|(s, _)| s.as_str()).unwrap_or("");
+                        let scrubbed = self.scrub_for_bot(bot, summary);
                         self.lan.notify_push(crate::push::payload_for_done(
                             &self.name_of(bot),
-                            summary,
+                            scrubbed.as_str(),
                         ));
                         self.deliver_routine_reply(
                             bot,
                             id,
-                            summary,
+                            &scrubbed,
                             already_sent_to
                                 .as_ref()
                                 .map(|(kind, chat)| (*kind, chat.as_str())),
@@ -8408,54 +8728,49 @@ impl Core {
                 }
                 let chat_call = match &r.call {
                     Some(Call {
-                        caller: Caller::Chat { kind, chat, .. },
+                        caller:
+                            Caller::Chat {
+                                kind,
+                                chat,
+                                reply_to,
+                                ..
+                            },
                         ..
-                    }) => Some((*kind, chat.clone())),
+                    }) => Some((*kind, chat.clone(), reply_to.clone())),
                     _ => None,
                 };
                 let routine_id = r.routine.clone();
+                let routine_name = routine_id
+                    .as_deref()
+                    .and_then(|rid| self.routine_name(bot, rid));
                 let notify_chat = chat_call.or_else(|| {
                     routine_id
                         .as_deref()
                         .and_then(|rid| self.routine_delivery(bot, rid))
+                        .map(|(kind, chat)| (kind, chat, None))
                 });
-                if let Some((kind, chat)) = notify_chat {
-                    if secret.is_some() {
-                        // Secret prompts are never sent as approval cards and never name the secret.
-                        self.say(
+                if let Some((kind, chat, reply_to)) = notify_chat {
+                    let inline_actions = secret.is_none()
+                        && options.iter().any(|o| o == APPROVE)
+                        && options.iter().any(|o| o == DENY);
+                    let card = channels::format_run_approval_needed(
+                        routine_name.as_deref(),
+                        title,
+                        target.as_deref(),
+                        secret.is_some(),
+                        inline_actions,
+                    );
+                    if inline_actions {
+                        self.ask_chat_in_thread(
                             bot,
                             kind,
                             &chat,
-                            "The bot needs a secret in Bate on your Mac.",
+                            question,
+                            &card,
+                            reply_to.as_deref(),
                         );
-                    } else if options.iter().any(|o| o == APPROVE)
-                        && options.iter().any(|o| o == DENY)
-                    {
-                        let marked_title = proto::reveal::mark_plain(title);
-                        let mut card = format!("Needs you: {marked_title}");
-                        if let Some(t) = target.as_deref().filter(|t| !t.trim().is_empty()) {
-                            let marked_target = proto::reveal::mark_plain(t.trim());
-                            let mut truncated: String = marked_target.chars().take(500).collect();
-                            if marked_target.chars().count() > 500 {
-                                truncated.push('…');
-                            }
-                            card.push('\n');
-                            card.push_str(&truncated);
-                        }
-                        if proto::reveal::has_hidden(
-                            [title.as_str()].into_iter().chain(target.as_deref()),
-                        ) {
-                            card.push_str(
-                                "\n(Hidden or reordering characters are shown in brackets.)",
-                            );
-                        }
-                        self.ask_chat(bot, kind, &chat, question, &card);
                     } else {
-                        let note = format!(
-                            "The bot waits for your answer in Bate: {}",
-                            proto::reveal::mark_plain(title)
-                        );
-                        self.say(bot, kind, &chat, &note);
+                        self.say_in_thread(bot, kind, &chat, &card, reply_to.as_deref());
                     }
                 }
             }
@@ -8762,6 +9077,7 @@ impl Core {
                 routine,
                 prompt,
                 depth,
+                webhook,
             } => {
                 self.settle_prompt(bot, &prompt, error.is_none());
                 match error {
@@ -8769,8 +9085,20 @@ impl Core {
                     // Told at the end of the turn, if it stopped at its step limit.
                     None => {
                         if let Some(r) = self.engines.get_mut(bot) {
-                            r.routine = Some(routine);
+                            r.routine = Some(routine.clone());
+                            r.routine_webhook = webhook;
                             r.depth = depth;
+                        }
+                        if webhook
+                            && let Some((kind, chat, routine_name)) =
+                                self.routine_delivery_info(bot, &routine)
+                        {
+                            let started = channels::format_run_started(
+                                &routine_name,
+                                "webhook",
+                                Some(&prompt.nonce),
+                            );
+                            self.say(bot, kind, &chat, &started);
                         }
                     }
                 }
@@ -9383,14 +9711,15 @@ impl Core {
             return (409, "the bot is busy".into());
         }
         let start = Start::new(r, None, "hook", "webhook request", data, None, Notify::None);
-        match self.start_routine(&bot, start) {
+        let (status, line) = match self.start_routine(&bot, start) {
             // Whether a precheck, then the engine, took it shows in the routine's runs.
             Started::Run | Started::Waiting => (202, "accepted".into()),
             Started::Skipped(why) => (409, format!("skipped: {why}")),
             Started::Paused => (409, "the bot is paused".into()),
             Started::Gone => (404, "not found".into()),
             Started::Failed(_) => (503, "the bot could not be started".into()),
-        }
+        };
+        (status, self.scrub_for_bot(&bot, &line).0)
     }
 
     /// Starts a routine that something started: through its checks, then its prompt, and
@@ -9503,12 +9832,14 @@ impl Core {
                     ));
                 }
                 let id = r.id.clone().unwrap_or_default();
+                let is_webhook = from == "webhook request";
                 let waiter = |prompt| match caller {
                     Some(caller) => Waiter::Peer { caller, prompt },
                     None => Waiter::Routine {
                         routine: id,
                         prompt,
                         depth,
+                        webhook: is_webhook,
                     },
                 };
                 self.send_prompt(bot, Outgoing { nonce, text }, waiter)
@@ -9551,7 +9882,11 @@ impl Core {
                 };
                 self.reply(*client, id, command, result);
             }
-            Notify::Chat { kind, chat } => {
+            Notify::Chat {
+                kind,
+                chat,
+                reply_to,
+            } => {
                 let told = match how {
                     Started::Run | Started::Waiting => return,
                     Started::Skipped(why) => format!("The routine was skipped: {why}."),
@@ -9559,14 +9894,22 @@ impl Core {
                     Started::Paused => "The bot is paused, so the routine was skipped.".into(),
                     Started::Gone => "That routine is gone.".into(),
                 };
-                self.say(bot, kind, chat, &told);
+                self.say_in_thread(bot, kind, chat, &told, reply_to.as_deref());
             }
         }
     }
 
     /// `/run <name>` came from a paired chat: starts the routine of that name, if it may be
     /// started so; if not, says which may.
-    fn run_from_chat(&mut self, bot: &str, kind: &'static str, chat: &str, name: &str, data: &str) {
+    fn run_from_chat(
+        &mut self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        name: &str,
+        data: &str,
+        reply_to: Option<String>,
+    ) {
         let mut allowed: Vec<Routine> = match self.store.routines(bot) {
             Ok(all) => all.into_iter().filter(|r| r.enabled && r.chat).collect(),
             Err(e) => return log!("bot {bot}: routines not read: {e}"),
@@ -9578,26 +9921,29 @@ impl Core {
                 true => "This bot has no routine to run from a chat.".to_owned(),
                 false => format!("Write /run and one of: {}", names.join(", ")),
             };
-            return self.say(bot, kind, chat, &told);
+            return self.say_in_thread(bot, kind, chat, &told, reply_to.as_deref());
         };
         let r = allowed.swap_remove(at);
         if self.is_paused(bot) {
             self.skip_run(bot, r, "paused", None, None);
-            return self.say(
+            return self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 "The bot is paused, so the routine was skipped.",
+                reply_to.as_deref(),
             );
         }
         let caller = Caller::Chat {
             kind,
             chat: chat.to_owned(),
             routine: r.id.clone(),
+            reply_to: reply_to.clone(),
         };
         let reply = Notify::Chat {
             kind,
             chat: chat.to_owned(),
+            reply_to,
         };
         let start = Start::new(r, None, "chat", "chat message", data, Some(caller), reply);
         self.start_routine(bot, start);
@@ -10273,7 +10619,11 @@ enum Notify {
         command: &'static str,
     },
     /// A chat asked with `/run`.
-    Chat { kind: &'static str, chat: String },
+    Chat {
+        kind: &'static str,
+        chat: String,
+        reply_to: Option<String>,
+    },
 }
 
 /// How a start went.

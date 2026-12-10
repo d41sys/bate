@@ -225,3 +225,1151 @@ pub struct Routine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<Check>,
 }
+
+/// Maximum allowed byte length for a plain-English schedule description.
+pub const MAX_NATURAL_SCHEDULE_LEN: usize = 512;
+/// Maximum allowed byte length for an IANA time zone name.
+pub const MAX_TIMEZONE_LEN: usize = 64;
+
+/// Output of parsing a plain-English schedule description.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedSchedule {
+    pub schedule: Schedule,
+    pub canonical: String,
+    pub timezone: String,
+}
+
+/// Output of `preview_schedule`: normalized schedule, canonical English summary, IANA timezone,
+/// next three fire times (Unix ms and formatted local timestamps), and an optional DST notice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchedulePreview {
+    pub schedule: Schedule,
+    pub canonical: String,
+    pub timezone: String,
+    pub next_runs: [i64; 3],
+    pub next_runs_formatted: [String; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dst_note: Option<String>,
+}
+
+const WEEKDAYS_ALL: [Weekday; 5] = [
+    Weekday::Mon,
+    Weekday::Tue,
+    Weekday::Wed,
+    Weekday::Thu,
+    Weekday::Fri,
+];
+const WEEKENDS_ALL: [Weekday; 2] = [Weekday::Sat, Weekday::Sun];
+const WEEK_ORDERED: [Weekday; 7] = [
+    Weekday::Mon,
+    Weekday::Tue,
+    Weekday::Wed,
+    Weekday::Thu,
+    Weekday::Fri,
+    Weekday::Sat,
+    Weekday::Sun,
+];
+
+fn weekday_short(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Mon => "Mon",
+        Weekday::Tue => "Tue",
+        Weekday::Wed => "Wed",
+        Weekday::Thu => "Thu",
+        Weekday::Fri => "Fri",
+        Weekday::Sat => "Sat",
+        Weekday::Sun => "Sun",
+    }
+}
+
+fn ordinal(n: u32) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (1, m) if m != 11 => "st",
+        (2, m) if m != 12 => "nd",
+        (3, m) if m != 13 => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// Formats a normalized `Schedule` as a concise, deterministic English description.
+pub fn canonical_schedule(s: &Schedule) -> String {
+    let from = if s.time == "00:00" {
+        String::new()
+    } else {
+        format!(" from {}", s.time)
+    };
+    match s.frequency {
+        Frequency::Minutes => format!("Every {} minutes{from}", s.interval),
+        Frequency::Hourly => {
+            if s.interval == 1 {
+                format!("Every hour{from}")
+            } else {
+                format!("Every {} hours{from}", s.interval)
+            }
+        }
+        Frequency::Daily => {
+            if s.interval == 1 {
+                format!("Every day at {}", s.time)
+            } else {
+                format!("Every {} days at {}", s.interval, s.time)
+            }
+        }
+        Frequency::Weekly => {
+            let mut days = s.days_of_week.clone();
+            days.sort();
+            days.dedup();
+            if s.interval == 1 && days == WEEKDAYS_ALL {
+                format!("Weekdays at {}", s.time)
+            } else if s.interval == 1 && days == WEEKENDS_ALL {
+                format!("Weekends at {}", s.time)
+            } else if days.is_empty() {
+                if s.interval == 1 {
+                    format!("Every week at {}", s.time)
+                } else {
+                    format!("Every {} weeks at {}", s.interval, s.time)
+                }
+            } else {
+                let list: Vec<&str> = days.into_iter().map(weekday_short).collect();
+                let list = list.join(", ");
+                if s.interval == 1 {
+                    format!("{list} at {}", s.time)
+                } else {
+                    format!("Every {} weeks on {list} at {}", s.interval, s.time)
+                }
+            }
+        }
+        Frequency::Monthly => match (s.interval, s.month_day) {
+            (1, Some(d)) => format!("Monthly on the {} at {}", ordinal(d), s.time),
+            (n, Some(d)) => format!("Every {n} months on the {} at {}", ordinal(d), s.time),
+            (1, None) => format!("Monthly at {}", s.time),
+            (n, None) => format!("Every {n} months at {}", s.time),
+        },
+        Frequency::Yearly => match (s.interval, s.month, s.month_day) {
+            (1, Some(m), Some(d)) => format!("Yearly on {m:02}-{d:02} at {}", s.time),
+            (1, _, _) => format!("Yearly at {}", s.time),
+            (n, _, _) => format!("Every {n} years at {}", s.time),
+        },
+    }
+}
+
+/// Deterministically parses a plain-English schedule into a [`ParsedSchedule`].
+///
+/// Supports intervals (`"every 15 minutes"`, `"every 2 hours"`), daily/weekday/weekend schedules
+/// (`"every day at 9am"`, `"daily at 14:30"`, `"every weekday at 9:30 AM"`, `"weekends at 10am"`),
+/// specific weekdays (`"Mondays at 8am"`, `"Mondays and Fridays at 14:30"`, `"Mon, Wed, Fri at 9am"`),
+/// monthly schedules (`"1st of every month at 08:00"`, `"monthly on the 15th at 9am"`), and an
+/// optional trailing IANA time zone or common abbreviation (`"America/New_York"`, `"UTC"`, `"Europe/Berlin"`).
+pub fn parse_natural_schedule(input: &str, default_tz: &str) -> Result<ParsedSchedule, String> {
+    if input.len() > MAX_NATURAL_SCHEDULE_LEN {
+        return Err(format!(
+            "Schedule description is too long (maximum {MAX_NATURAL_SCHEDULE_LEN} bytes)."
+        ));
+    }
+    if default_tz.len() > MAX_TIMEZONE_LEN {
+        return Err(format!(
+            "Time zone name is too long (maximum {MAX_TIMEZONE_LEN} bytes)."
+        ));
+    }
+    let normalized: String = input.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return Err(
+            "Describe when this routine should run, e.g. \"every weekday at 9:30 AM\".".into(),
+        );
+    }
+
+    let (body, explicit_tz) = extract_trailing_timezone(&normalized)?;
+    if body.is_empty() {
+        return Err("Describe a frequency and time before the time zone.".into());
+    }
+
+    let mut schedule = parse_body(&body)?;
+    let tz = explicit_tz.or_else(|| {
+        let d = default_tz.trim();
+        (!d.is_empty()).then(|| d.to_owned())
+    });
+    schedule.timezone = tz.clone();
+    if schedule.frequency == Frequency::Weekly {
+        schedule.days_of_week.sort();
+        schedule.days_of_week.dedup();
+    }
+    let canonical = canonical_schedule(&schedule);
+    Ok(ParsedSchedule {
+        schedule,
+        canonical,
+        timezone: tz.unwrap_or_default(),
+    })
+}
+
+fn tz_abbreviation(token: &str) -> Option<&'static str> {
+    match token.to_ascii_uppercase().as_str() {
+        "UTC" | "GMT" | "Z" => Some("UTC"),
+        "ET" | "EST" | "EDT" => Some("America/New_York"),
+        "CT" | "CST" | "CDT" => Some("America/Chicago"),
+        "MT" | "MST" | "MDT" => Some("America/Denver"),
+        "PT" | "PST" | "PDT" => Some("America/Los_Angeles"),
+        "CET" | "CEST" => Some("Europe/Berlin"),
+        "BST" => Some("Europe/London"),
+        "JST" => Some("Asia/Tokyo"),
+        "IST" => Some("Asia/Kolkata"),
+        "AEST" | "AEDT" => Some("Australia/Sydney"),
+        _ => None,
+    }
+}
+
+fn valid_iana_shape(token: &str) -> bool {
+    let mut parts = token.split('/');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if first.is_empty()
+        || !first
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    let mut count = 1usize;
+    for part in std::iter::once(first).chain(parts) {
+        if part.is_empty()
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+'))
+        {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 3
+}
+
+fn extract_trailing_timezone(text: &str) -> Result<(String, Option<String>), String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let Some(&last) = words.last() else {
+        return Ok((String::new(), None));
+    };
+    let tz = if last.contains('/') {
+        if last.len() > MAX_TIMEZONE_LEN {
+            return Err(format!(
+                "Time zone name is too long (maximum {MAX_TIMEZONE_LEN} bytes)."
+            ));
+        }
+        if !valid_iana_shape(last) {
+            return Err(format!("`{last}` is not a valid IANA time zone name."));
+        }
+        Some(last.to_owned())
+    } else {
+        tz_abbreviation(last).map(str::to_owned)
+    };
+    let Some(tz) = tz else {
+        return Ok((text.to_owned(), None));
+    };
+    let mut end = words.len() - 1;
+    if end > 0 && words[end - 1].eq_ignore_ascii_case("in") {
+        end -= 1;
+    }
+    Ok((words[..end].join(" "), Some(tz)))
+}
+
+fn split_time_clause(body: &str) -> Option<(&str, &str)> {
+    let lower = body.to_ascii_lowercase();
+    let at_pos = lower.rfind(" at ").map(|p| (p, 4));
+    let from_pos = lower.rfind(" from ").map(|p| (p, 6));
+    let (pos, len) = match (at_pos, from_pos) {
+        (Some(a), Some(f)) => {
+            if a.0 >= f.0 {
+                a
+            } else {
+                f
+            }
+        }
+        (Some(a), None) => a,
+        (None, Some(f)) => f,
+        (None, None) => return None,
+    };
+    Some((body[..pos].trim(), body[pos + len..].trim()))
+}
+
+fn parse_body(body: &str) -> Result<Schedule, String> {
+    let (head_raw, time_raw) = match split_time_clause(body) {
+        Some((h, t)) => (h, Some(t)),
+        None => (body.trim(), None),
+    };
+    let head = head_raw.to_ascii_lowercase();
+
+    // 1. Sub-daily intervals (`every 15 minutes`, `every hour`, `every 2 hours`, `hourly`).
+    if let Some((frequency, interval)) = parse_interval_head(&head)? {
+        let time = match time_raw {
+            Some(t) => parse_clock_time(t)?,
+            None => "00:00".to_owned(),
+        };
+        return Ok(Schedule {
+            frequency,
+            interval,
+            days_of_week: Vec::new(),
+            month_day: None,
+            month: None,
+            time,
+            timezone: None,
+        });
+    }
+
+    // All remaining schedules require a time of day.
+    let Some(time_str) = time_raw else {
+        return Err(
+            "Include a time of day, e.g. \"every day at 9am\" or \"every weekday at 9:30 AM\"."
+                .into(),
+        );
+    };
+    let time = parse_clock_time(time_str)?;
+
+    // 2. Daily (`every day`, `daily`, `every 3 days`).
+    if let Some(interval) = parse_daily_head(&head)? {
+        return Ok(Schedule {
+            frequency: Frequency::Daily,
+            interval,
+            days_of_week: Vec::new(),
+            month_day: None,
+            month: None,
+            time,
+            timezone: None,
+        });
+    }
+
+    // 3. Monthly (`1st of every month`, `monthly on the 15th`, `every month on the 1st`).
+    if let Some((interval, month_day)) = parse_monthly_head(&head)? {
+        return Ok(Schedule {
+            frequency: Frequency::Monthly,
+            interval,
+            days_of_week: Vec::new(),
+            month_day,
+            month: None,
+            time,
+            timezone: None,
+        });
+    }
+
+    // 4. Weekly / weekdays / weekends / specific weekdays.
+    if let Some((interval, days_of_week)) = parse_weekly_head(&head)? {
+        return Ok(Schedule {
+            frequency: Frequency::Weekly,
+            interval,
+            days_of_week,
+            month_day: None,
+            month: None,
+            time,
+            timezone: None,
+        });
+    }
+
+    Err(format!(
+        "Could not understand schedule \"{body}\". Try e.g. \"every 15 minutes\", \"every weekday at 9:30 AM\", \"Mon, Wed, Fri at 9am\", or \"monthly on the 15th at 9am\"."
+    ))
+}
+
+fn parse_interval_head(head: &str) -> Result<Option<(Frequency, u32)>, String> {
+    if matches!(head, "hourly" | "every hour" | "each hour") {
+        return Ok(Some((Frequency::Hourly, 1)));
+    }
+    let Some(rest) = head
+        .strip_prefix("every ")
+        .or_else(|| head.strip_prefix("each "))
+    else {
+        return Ok(None);
+    };
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() != 2 {
+        return Ok(None);
+    }
+    let Ok(n) = parts[0].parse::<u32>() else {
+        return Ok(None);
+    };
+    match parts[1] {
+        "m" | "min" | "mins" | "minute" | "minutes" => {
+            if !(5..=1440).contains(&n) {
+                return Err("Minute intervals must be between 5 and 1440 minutes.".into());
+            }
+            Ok(Some((Frequency::Minutes, n)))
+        }
+        "h" | "hr" | "hrs" | "hour" | "hours" => {
+            if !(1..=99).contains(&n) {
+                return Err("Hourly intervals must be between 1 and 99 hours.".into());
+            }
+            Ok(Some((Frequency::Hourly, n)))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_daily_head(head: &str) -> Result<Option<u32>, String> {
+    if matches!(
+        head,
+        "daily"
+            | "every day"
+            | "everyday"
+            | "each day"
+            | "every morning"
+            | "every afternoon"
+            | "every evening"
+            | "every night"
+    ) {
+        return Ok(Some(1));
+    }
+    let Some(rest) = head
+        .strip_prefix("every ")
+        .or_else(|| head.strip_prefix("each "))
+    else {
+        return Ok(None);
+    };
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() == 2 && matches!(parts[1], "day" | "days") {
+        let n = parts[0]
+            .parse::<u32>()
+            .map_err(|_| format!("`{}` is not a valid day count.", parts[0]))?;
+        if !(1..=99).contains(&n) {
+            return Err("Daily intervals must be between 1 and 99 days.".into());
+        }
+        return Ok(Some(n));
+    }
+    Ok(None)
+}
+
+fn parse_ordinal_day(token: &str) -> Result<u32, String> {
+    let trimmed = token.trim_end_matches([',', '.']);
+    let digits = trimmed
+        .strip_suffix("st")
+        .or_else(|| trimmed.strip_suffix("nd"))
+        .or_else(|| trimmed.strip_suffix("rd"))
+        .or_else(|| trimmed.strip_suffix("th"))
+        .unwrap_or(trimmed);
+    let day = digits
+        .parse::<u32>()
+        .map_err(|_| format!("`{token}` is not a day of the month (1 to 31)."))?;
+    if !(1..=31).contains(&day) {
+        return Err(format!("Day of month `{day}` must be between 1 and 31."));
+    }
+    Ok(day)
+}
+
+fn parse_monthly_head(head: &str) -> Result<Option<(u32, Option<u32>)>, String> {
+    // Form A: "[on [the]] <ord> of [every|each|the] month"
+    let stripped = head
+        .strip_prefix("on the ")
+        .or_else(|| head.strip_prefix("on "))
+        .or_else(|| head.strip_prefix("the "))
+        .unwrap_or(head);
+    if let Some((day_part, after_of)) = stripped.split_once(" of ")
+        && matches!(
+            after_of.trim(),
+            "every month" | "each month" | "the month" | "month"
+        )
+    {
+        let day = parse_ordinal_day(day_part.trim())?;
+        return Ok(Some((1, Some(day))));
+    }
+
+    // Form B: "monthly" / "monthly on [the] <ord>" / "every month" / "every month on [the] <ord>"
+    if matches!(head, "monthly" | "every month" | "each month") {
+        return Ok(Some((1, None)));
+    }
+    if let Some(rest) = head
+        .strip_prefix("monthly on the ")
+        .or_else(|| head.strip_prefix("monthly on "))
+        .or_else(|| head.strip_prefix("every month on the "))
+        .or_else(|| head.strip_prefix("every month on "))
+        .or_else(|| head.strip_prefix("each month on the "))
+        .or_else(|| head.strip_prefix("each month on "))
+    {
+        let day = parse_ordinal_day(rest.trim())?;
+        return Ok(Some((1, Some(day))));
+    }
+
+    // Form C: "every <N> months [on [the] <ord>]"
+    if let Some(rest) = head.strip_prefix("every ") {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.len() >= 2 && matches!(parts[1], "month" | "months") {
+            let n = parts[0]
+                .parse::<u32>()
+                .map_err(|_| format!("`{}` is not a valid month count.", parts[0]))?;
+            if !(1..=99).contains(&n) {
+                return Err("Monthly intervals must be between 1 and 99 months.".into());
+            }
+            let tail = parts[2..].join(" ");
+            if tail.is_empty() {
+                return Ok(Some((n, None)));
+            }
+            if let Some(day_str) = tail
+                .strip_prefix("on the ")
+                .or_else(|| tail.strip_prefix("on "))
+            {
+                let day = parse_ordinal_day(day_str.trim())?;
+                return Ok(Some((n, Some(day))));
+            }
+            return Err(format!("Could not understand monthly schedule \"{head}\"."));
+        }
+    }
+
+    Ok(None)
+}
+
+fn parse_single_weekday(token: &str) -> Option<Weekday> {
+    match token.trim_end_matches([',', '.']) {
+        "mon" | "monday" | "mondays" => Some(Weekday::Mon),
+        "tue" | "tues" | "tuesday" | "tuesdays" => Some(Weekday::Tue),
+        "wed" | "weds" | "wednesday" | "wednesdays" => Some(Weekday::Wed),
+        "thu" | "thur" | "thurs" | "thursday" | "thursdays" => Some(Weekday::Thu),
+        "fri" | "friday" | "fridays" => Some(Weekday::Fri),
+        "sat" | "saturday" | "saturdays" => Some(Weekday::Sat),
+        "sun" | "sunday" | "sundays" => Some(Weekday::Sun),
+        _ => None,
+    }
+}
+
+fn parse_weekday_range(token: &str) -> Option<Vec<Weekday>> {
+    let (start, end) = token.split_once('-')?;
+    let a = parse_single_weekday(start.trim())? as usize;
+    let b = parse_single_weekday(end.trim())? as usize;
+    if a <= b {
+        Some(WEEK_ORDERED[a..=b].to_vec())
+    } else {
+        let mut out = WEEK_ORDERED[a..].to_vec();
+        out.extend_from_slice(&WEEK_ORDERED[..=b]);
+        Some(out)
+    }
+}
+
+fn parse_weekday_list(text: &str) -> Option<Vec<Weekday>> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if matches!(trimmed, "weekday" | "weekdays") {
+        return Some(WEEKDAYS_ALL.to_vec());
+    }
+    if matches!(trimmed, "weekend" | "weekends") {
+        return Some(WEEKENDS_ALL.to_vec());
+    }
+    // Support "<day> to <day>" or "<day> through <day>".
+    for sep in [" to ", " through ", " thru "] {
+        if let Some((a, b)) = trimmed.split_once(sep)
+            && let (Some(da), Some(db)) = (
+                parse_single_weekday(a.trim()),
+                parse_single_weekday(b.trim()),
+            )
+        {
+            return parse_weekday_range(&format!(
+                "{}-{}",
+                weekday_short(da).to_ascii_lowercase(),
+                weekday_short(db).to_ascii_lowercase()
+            ));
+        }
+    }
+    let normalized = trimmed
+        .replace(',', " ")
+        .replace(" & ", " ")
+        .replace(" and ", " ");
+    let mut days = Vec::new();
+    for tok in normalized.split_whitespace() {
+        if tok == "and" || tok == "&" {
+            continue;
+        }
+        if tok.contains('-') {
+            let range = parse_weekday_range(tok)?;
+            days.extend(range);
+        } else {
+            days.push(parse_single_weekday(tok)?);
+        }
+    }
+    if days.is_empty() {
+        return None;
+    }
+    days.sort();
+    days.dedup();
+    Some(days)
+}
+
+fn parse_weekly_head(head: &str) -> Result<Option<(u32, Vec<Weekday>)>, String> {
+    if matches!(head, "weekly" | "every week" | "each week") {
+        return Ok(Some((1, Vec::new())));
+    }
+    if matches!(
+        head,
+        "weekday" | "weekdays" | "every weekday" | "each weekday" | "on weekdays"
+    ) {
+        return Ok(Some((1, WEEKDAYS_ALL.to_vec())));
+    }
+    if matches!(
+        head,
+        "weekend" | "weekends" | "every weekend" | "each weekend" | "on weekends"
+    ) {
+        return Ok(Some((1, WEEKENDS_ALL.to_vec())));
+    }
+    if let Some(rest) = head
+        .strip_prefix("weekly on ")
+        .or_else(|| head.strip_prefix("every week on "))
+        .or_else(|| head.strip_prefix("each week on "))
+    {
+        let days = parse_weekday_list(rest)
+            .ok_or_else(|| format!("Could not understand weekdays \"{rest}\"."))?;
+        return Ok(Some((1, days)));
+    }
+    if let Some(rest) = head.strip_prefix("every ") {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.len() >= 2 && matches!(parts[1], "week" | "weeks") {
+            let n = parts[0]
+                .parse::<u32>()
+                .map_err(|_| format!("`{}` is not a valid week count.", parts[0]))?;
+            if !(1..=99).contains(&n) {
+                return Err("Weekly intervals must be between 1 and 99 weeks.".into());
+            }
+            let tail = parts[2..].join(" ");
+            if tail.is_empty() {
+                return Ok(Some((n, Vec::new())));
+            }
+            let days_str = tail.strip_prefix("on ").unwrap_or(&tail);
+            let days = parse_weekday_list(days_str)
+                .ok_or_else(|| format!("Could not understand weekdays \"{days_str}\"."))?;
+            return Ok(Some((n, days)));
+        }
+    }
+
+    let stripped = head
+        .strip_prefix("every ")
+        .or_else(|| head.strip_prefix("each "))
+        .or_else(|| head.strip_prefix("on "))
+        .unwrap_or(head);
+    if let Some(days) = parse_weekday_list(stripped) {
+        return Ok(Some((1, days)));
+    }
+    Ok(None)
+}
+
+fn parse_clock_time(raw: &str) -> Result<String, String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "noon" {
+        return Ok("12:00".to_owned());
+    }
+    if lower == "midnight" {
+        return Ok("00:00".to_owned());
+    }
+    let compact: String = lower
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '.')
+        .collect();
+    let (core, meridiem) = if let Some(c) = compact.strip_suffix("am") {
+        (c, Some(false))
+    } else if let Some(c) = compact.strip_suffix("pm") {
+        (c, Some(true))
+    } else {
+        (compact.as_str(), None)
+    };
+    let (hour_str, min_str) = match core.split_once(':') {
+        Some((h, m)) => (h, m),
+        None if meridiem.is_some() => (core, "00"),
+        None => {
+            return Err(format!(
+                "Could not understand time \"{raw}\". Use e.g. \"9am\", \"9:30 AM\", or \"14:30\"."
+            ));
+        }
+    };
+    if hour_str.is_empty()
+        || min_str.len() != 2
+        || !hour_str.bytes().all(|b| b.is_ascii_digit())
+        || !min_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(format!(
+            "Could not understand time \"{raw}\". Use e.g. \"9am\", \"9:30 AM\", or \"14:30\"."
+        ));
+    }
+    let h: u32 = hour_str
+        .parse()
+        .map_err(|_| format!("Invalid hour in \"{raw}\"."))?;
+    let m: u32 = min_str
+        .parse()
+        .map_err(|_| format!("Invalid minute in \"{raw}\"."))?;
+    if m >= 60 {
+        return Err(format!("Minute in \"{raw}\" must be 00 to 59."));
+    }
+    let hour24 = match meridiem {
+        Some(is_pm) => {
+            if !(1..=12).contains(&h) {
+                return Err(format!(
+                    "12-hour clock time \"{raw}\" must use hour 1 to 12."
+                ));
+            }
+            match (h, is_pm) {
+                (12, false) => 0,
+                (12, true) => 12,
+                (h, false) => h,
+                (h, true) => h + 12,
+            }
+        }
+        None => {
+            if h >= 24 {
+                return Err(format!(
+                    "24-hour clock time \"{raw}\" must use hour 0 to 23."
+                ));
+            }
+            h
+        }
+    };
+    Ok(format!("{hour24:02}:{m:02}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_intervals_daily_weekdays_weekends_multiday_monthly_and_timezones() {
+        type Case<'a> = (
+            &'a str,
+            &'a str,
+            Frequency,
+            u32,
+            &'a str,
+            &'a [Weekday],
+            Option<u32>,
+            &'a str,
+        );
+        let cases: &[Case<'_>] = &[
+            // Intervals
+            (
+                "every 15 minutes",
+                "UTC",
+                Frequency::Minutes,
+                15,
+                "00:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "every 30 mins",
+                "UTC",
+                Frequency::Minutes,
+                30,
+                "00:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "every 5 min",
+                "UTC",
+                Frequency::Minutes,
+                5,
+                "00:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "every hour",
+                "UTC",
+                Frequency::Hourly,
+                1,
+                "00:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "hourly",
+                "UTC",
+                Frequency::Hourly,
+                1,
+                "00:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "every 2 hours",
+                "UTC",
+                Frequency::Hourly,
+                2,
+                "00:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "every 3 hrs from 08:30",
+                "UTC",
+                Frequency::Hourly,
+                3,
+                "08:30",
+                &[],
+                None,
+                "UTC",
+            ),
+            // Daily / Weekdays / Weekends
+            (
+                "every day at 9am",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "09:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "daily at 14:30",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "14:30",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "everyday at 8:15 pm",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "20:15",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "every 3 days at 07:00",
+                "UTC",
+                Frequency::Daily,
+                3,
+                "07:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "every day at noon",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "12:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "every day at midnight",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "00:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "daily at 12am",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "00:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "daily at 12pm",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "12:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "daily at 12:30am",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "00:30",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "daily at 12:30pm",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "12:30",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "every weekday at 9:30 AM",
+                "UTC",
+                Frequency::Weekly,
+                1,
+                "09:30",
+                &[
+                    Weekday::Mon,
+                    Weekday::Tue,
+                    Weekday::Wed,
+                    Weekday::Thu,
+                    Weekday::Fri,
+                ],
+                None,
+                "UTC",
+            ),
+            (
+                "weekends at 10am",
+                "UTC",
+                Frequency::Weekly,
+                1,
+                "10:00",
+                &[Weekday::Sat, Weekday::Sun],
+                None,
+                "UTC",
+            ),
+            // Specific weekdays
+            (
+                "Mondays at 8am",
+                "UTC",
+                Frequency::Weekly,
+                1,
+                "08:00",
+                &[Weekday::Mon],
+                None,
+                "UTC",
+            ),
+            (
+                "Mondays and Fridays at 14:30",
+                "UTC",
+                Frequency::Weekly,
+                1,
+                "14:30",
+                &[Weekday::Mon, Weekday::Fri],
+                None,
+                "UTC",
+            ),
+            (
+                "Mon, Wed, Fri at 9am",
+                "UTC",
+                Frequency::Weekly,
+                1,
+                "09:00",
+                &[Weekday::Mon, Weekday::Wed, Weekday::Fri],
+                None,
+                "UTC",
+            ),
+            (
+                "Mon-Fri at 09:00",
+                "UTC",
+                Frequency::Weekly,
+                1,
+                "09:00",
+                &[
+                    Weekday::Mon,
+                    Weekday::Tue,
+                    Weekday::Wed,
+                    Weekday::Thu,
+                    Weekday::Fri,
+                ],
+                None,
+                "UTC",
+            ),
+            (
+                "every 2 weeks on Tue and Thu at 11:15am",
+                "UTC",
+                Frequency::Weekly,
+                2,
+                "11:15",
+                &[Weekday::Tue, Weekday::Thu],
+                None,
+                "UTC",
+            ),
+            // Monthly
+            (
+                "1st of every month at 08:00",
+                "UTC",
+                Frequency::Monthly,
+                1,
+                "08:00",
+                &[],
+                Some(1),
+                "UTC",
+            ),
+            (
+                "monthly on the 15th at 9am",
+                "UTC",
+                Frequency::Monthly,
+                1,
+                "09:00",
+                &[],
+                Some(15),
+                "UTC",
+            ),
+            (
+                "every month on the 31st at 18:00",
+                "UTC",
+                Frequency::Monthly,
+                1,
+                "18:00",
+                &[],
+                Some(31),
+                "UTC",
+            ),
+            // Explicit IANA timezones and abbreviations
+            (
+                "every weekday at 9:30 AM America/New_York",
+                "UTC",
+                Frequency::Weekly,
+                1,
+                "09:30",
+                &[
+                    Weekday::Mon,
+                    Weekday::Tue,
+                    Weekday::Wed,
+                    Weekday::Thu,
+                    Weekday::Fri,
+                ],
+                None,
+                "America/New_York",
+            ),
+            (
+                "daily at 08:00 UTC",
+                "America/New_York",
+                Frequency::Daily,
+                1,
+                "08:00",
+                &[],
+                None,
+                "UTC",
+            ),
+            (
+                "every day at 9am Europe/Berlin",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "09:00",
+                &[],
+                None,
+                "Europe/Berlin",
+            ),
+            (
+                "every day at 9am in Asia/Tokyo",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "09:00",
+                &[],
+                None,
+                "Asia/Tokyo",
+            ),
+            (
+                "every day at 9am PT",
+                "UTC",
+                Frequency::Daily,
+                1,
+                "09:00",
+                &[],
+                None,
+                "America/Los_Angeles",
+            ),
+        ];
+
+        for &(input, default_tz, freq, interval, time, days, month_day, tz) in cases {
+            let parsed = parse_natural_schedule(input, default_tz)
+                .unwrap_or_else(|e| panic!("failed on `{input}`: {e}"));
+            assert_eq!(parsed.schedule.frequency, freq, "input: {input}");
+            assert_eq!(parsed.schedule.interval, interval, "input: {input}");
+            assert_eq!(parsed.schedule.time, time, "input: {input}");
+            assert_eq!(parsed.schedule.days_of_week, days, "input: {input}");
+            assert_eq!(parsed.schedule.month_day, month_day, "input: {input}");
+            assert_eq!(parsed.timezone, tz, "input: {input}");
+            assert_eq!(
+                parsed.schedule.timezone.as_deref(),
+                Some(tz),
+                "input: {input}"
+            );
+            assert!(!parsed.canonical.is_empty(), "input: {input}");
+        }
+    }
+
+    #[test]
+    fn canonical_formatting_is_clean_and_deterministic() {
+        let p = parse_natural_schedule("every weekday at 9:30 AM America/New_York", "UTC").unwrap();
+        assert_eq!(p.canonical, "Weekdays at 09:30");
+        let p = parse_natural_schedule("1st of every month at 08:00", "UTC").unwrap();
+        assert_eq!(p.canonical, "Monthly on the 1st at 08:00");
+        let p = parse_natural_schedule("Mon, Wed, Fri at 9am", "UTC").unwrap();
+        assert_eq!(p.canonical, "Mon, Wed, Fri at 09:00");
+        let p = parse_natural_schedule("every 15 minutes", "UTC").unwrap();
+        assert_eq!(p.canonical, "Every 15 minutes");
+    }
+
+    #[test]
+    fn rejects_invalid_natural_schedules_cleanly() {
+        for bad in [
+            "",
+            "   ",
+            "whenever",
+            "next tuesday maybe",
+            "every 0 minutes",
+            "every 2 minutes",
+            "every 1441 minutes",
+            "every 0 hours",
+            "every 100 hours",
+            "every 0 days at 9am",
+            "daily",
+            "Mondays",
+            "monthly on the 15th",
+            "daily at 24:00",
+            "daily at 25:00",
+            "daily at 09:60",
+            "daily at 0am",
+            "daily at 13pm",
+            "daily at 14:30pm",
+            "32nd of every month at 9am",
+            "monthly on the 0th at 9am",
+            "every day at 9am NotAZone",
+            "every day at 9am /America/New_York",
+            "every day at 9am America/",
+        ] {
+            assert!(
+                parse_natural_schedule(bad, "UTC").is_err(),
+                "expected `{bad}` to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_oversized_inputs_with_bounded_errors() {
+        let huge_text = format!("every day at 9am {}", "x".repeat(MAX_NATURAL_SCHEDULE_LEN));
+        let err = parse_natural_schedule(&huge_text, "UTC").unwrap_err();
+        assert!(err.contains("too long"), "{err}");
+        assert!(err.len() < 128, "error must be bounded: {err}");
+        assert!(
+            !err.contains("xxxx"),
+            "error must not echo giant input: {err}"
+        );
+
+        let huge_tz = format!("America/{}", "Z".repeat(MAX_TIMEZONE_LEN));
+        let err = parse_natural_schedule("every day at 9am", &huge_tz).unwrap_err();
+        assert!(err.contains("too long"), "{err}");
+        assert!(err.len() < 128, "error must be bounded: {err}");
+        assert!(!err.contains("ZZZZ"), "error must not echo giant tz: {err}");
+
+        let embedded_huge_tz = format!("every day at 9am America/{}", "Z".repeat(MAX_TIMEZONE_LEN));
+        let err = parse_natural_schedule(&embedded_huge_tz, "UTC").unwrap_err();
+        assert!(err.contains("too long"), "{err}");
+        assert!(err.len() < 128, "error must be bounded: {err}");
+        assert!(
+            !err.contains("ZZZZ"),
+            "error must not echo giant embedded tz: {err}"
+        );
+    }
+}
