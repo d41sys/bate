@@ -356,7 +356,73 @@ fn write_empty(mut stream: &TcpStream, status: u16) {
     );
 }
 
-fn tool_schemas() -> Value {
+/// Which subset of Bate's local tools an MCP server exposes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpMode {
+    #[default]
+    All,
+    Browser,
+    Memory,
+    Desktop,
+}
+
+impl McpMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => Ok(Self::All),
+            "browser" => Ok(Self::Browser),
+            "memory" => Ok(Self::Memory),
+            "desktop" => Ok(Self::Desktop),
+            other => Err(format!(
+                "unknown mode `{other}` (expected all, browser, memory, or desktop)"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Browser => "browser",
+            Self::Memory => "memory",
+            Self::Desktop => "desktop",
+        }
+    }
+
+    pub fn allows(self, tool: &str) -> bool {
+        match self {
+            Self::All => tool_schemas()
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|schema| schema.get("name").and_then(Value::as_str) == Some(tool)),
+            Self::Browser => matches!(tool, "browser" | "browser_vault_fill"),
+            Self::Memory => matches!(tool, "memory_list" | "memory_read" | "memory_write"),
+            Self::Desktop => tool == "desktop",
+        }
+    }
+}
+
+/// JSON Schema list for Bate's local MCP tools, filtered by `mode`.
+pub fn tool_schemas_for(mode: McpMode) -> Value {
+    let all = tool_schemas();
+    if mode == McpMode::All {
+        return all;
+    }
+    let filtered: Vec<Value> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|tool| {
+            tool.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| mode.allows(name))
+        })
+        .cloned()
+        .collect();
+    Value::Array(filtered)
+}
+
+pub fn tool_schemas() -> Value {
     json!([
         {
             "name": "memory_list",
@@ -571,5 +637,64 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn browser_mode_allows_browser_and_vault_fill_only() {
+        assert!(McpMode::Browser.allows("browser"));
+        assert!(McpMode::Browser.allows("browser_vault_fill"));
+        for disallowed in [
+            "bot_send",
+            "desktop",
+            "desktop_click",
+            "memory_list",
+            "memory_read",
+            "memory_write",
+            "apple",
+            "list_surfaces",
+            "read_surface",
+            "list_peers",
+            "message_bot",
+            "",
+        ] {
+            assert!(
+                !McpMode::Browser.allows(disallowed),
+                "browser mode must reject `{disallowed}`"
+            );
+        }
+
+        let browser_schemas = tool_schemas_for(McpMode::Browser);
+        let browser_names: Vec<&str> = browser_schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(browser_names.contains(&"browser"));
+        assert!(
+            browser_names
+                .iter()
+                .all(|name| McpMode::Browser.allows(name))
+        );
+    }
+
+    #[test]
+    fn all_mode_allows_every_tool_in_tool_schemas() {
+        let schemas = tool_schemas();
+        let schema_names: Vec<&str> = schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(!schema_names.is_empty());
+        for name in &schema_names {
+            assert!(
+                McpMode::All.allows(name),
+                "All mode must allow tool `{name}` from tool_schemas()"
+            );
+        }
+        assert!(!McpMode::All.allows("unknown_tool"));
+        assert_eq!(tool_schemas_for(McpMode::All), schemas);
     }
 }
