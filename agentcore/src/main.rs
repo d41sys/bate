@@ -109,6 +109,8 @@ struct Engine {
     model: Option<String>,
     effort: Option<String>,
     fallback_model: Option<String>,
+    browser_ctx: Arc<Mutex<Option<proto::risk::BrowserContext>>>,
+    desktop_ctx: Arc<Mutex<std::collections::HashMap<String, proto::risk::DesktopContext>>>,
 }
 
 /// The model from the environment (`BATE_MODEL`), if any.
@@ -193,6 +195,8 @@ fn main() {
         model: default_model(),
         effort: None,
         fallback_model: None,
+        browser_ctx: Arc::default(),
+        desktop_ctx: Arc::default(),
     };
     while let Ok(input) = rx.recv() {
         match input {
@@ -630,6 +634,8 @@ impl Engine {
             control,
             answers: answers_rx,
             steer: steer_rx,
+            browser_ctx: self.browser_ctx.clone(),
+            desktop_ctx: self.desktop_ctx.clone(),
         };
         let mcp = std::mem::take(&mut self.mcp);
         Ok((turn, Work { session, mcp }))

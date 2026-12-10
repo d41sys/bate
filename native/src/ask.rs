@@ -8,6 +8,7 @@ use crate::icons::{Glyph, sign};
 use crate::reveal::{self, Piece};
 use crate::state::Queued;
 use crate::tokens::*;
+use proto::risk::{RiskCategory, RiskSummary};
 use weft::motion::Motion;
 use weft::{
     Align, Color, ColorExt, Cursor, Edges, El, Justify, Role, Shadow, Span, col, el, rich, row,
@@ -156,6 +157,130 @@ fn choice_button(
     b
 }
 
+/// The danger/warning accent color and subtle surface fill for a high-risk category.
+fn risk_palette(category: RiskCategory, k: &Tokens) -> (Color, Color, Color) {
+    match category {
+        RiskCategory::Payment | RiskCategory::Delete => (
+            k.danger,
+            k.danger.with_alpha(0.14),
+            k.bg_raised.mix(k.diff_del, 0.45),
+        ),
+        RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => {
+            (k.warn, k.warn_soft, k.bg_raised.mix(k.warn_soft, 0.45))
+        }
+    }
+}
+
+/// Top risk badge pill and "confirm every time" cue for high-risk approval cards.
+fn risk_badge(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
+    let (ink, pill_fill, _) = risk_palette(risk.category, k);
+    let badge = row()
+        .key(format!("risk-badge-{}", q.question))
+        .role(Role::Group)
+        .label(risk.category.label())
+        .gap(SPACE_1)
+        .align(Align::Center)
+        .pad_xy(SPACE_2, SPACE_0)
+        .radius(RADIUS_PILL)
+        .fill(pill_fill)
+        .shrink(0.0)
+        .child(sign(Glyph::CircleAlert, SIZE_SMALL, ink).shrink(0.0))
+        .child(
+            text(risk.category.label())
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .weight(WEIGHT_STRONG)
+                .color(ink),
+        );
+    row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .shrink(0.0)
+        .child(badge)
+        .child(
+            text("Requires confirmation every time")
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .color(k.fg_muted),
+        )
+}
+
+/// Structured Action / Target / Impact summary block on high-risk approval cards.
+fn risk_summary(q: &Question, risk: &RiskSummary, fill: Color, k: &Tokens) -> V {
+    let (ink, _, _) = risk_palette(risk.category, k);
+    let label_col = |name: &'static str| {
+        text(name)
+            .w(56.0)
+            .shrink(0.0)
+            .font_size(SIZE_SMALL)
+            .line_height(LEADING)
+            .weight(500)
+            .color(k.fg_muted)
+    };
+    let action_row = row()
+        .key(format!("risk-action-{}", q.question))
+        .gap(SPACE_2)
+        .align(Align::Start)
+        .shrink(0.0)
+        .child(label_col("Action"))
+        .child(
+            rich(
+                revealed(&risk.action, k)
+                    .into_iter()
+                    .map(|s| s.weight(WEIGHT_STRONG))
+                    .collect::<Vec<_>>(),
+            )
+            .min_w(0.0)
+            .grow(1.0)
+            .font_size(SIZE_SMALL)
+            .line_height(LEADING)
+            .color(k.fg),
+        );
+    let target_row = row()
+        .key(format!("risk-target-{}", q.question))
+        .gap(SPACE_2)
+        .align(Align::Start)
+        .shrink(0.0)
+        .child(label_col("Target"))
+        .child(
+            rich(
+                revealed(&risk.target, k)
+                    .into_iter()
+                    .map(Span::mono)
+                    .collect::<Vec<_>>(),
+            )
+            .min_w(0.0)
+            .grow(1.0)
+            .font_size(SIZE_SMALL)
+            .line_height(LEADING)
+            .color(k.fg),
+        );
+    let impact_row = row()
+        .key(format!("risk-impact-{}", q.question))
+        .gap(SPACE_2)
+        .align(Align::Start)
+        .shrink(0.0)
+        .child(label_col("Impact"))
+        .child(
+            text(&risk.impact)
+                .min_w(0.0)
+                .grow(1.0)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING)
+                .color(ink),
+        );
+    col()
+        .key(format!("risk-summary-{}", q.question))
+        .shrink(0.0)
+        .gap(SPACE_1)
+        .pad_xy(SPACE_3, SPACE_2)
+        .radius(RADIUS_M)
+        .fill(fill)
+        .child(action_row)
+        .child(target_row)
+        .child(impact_row)
+}
+
 /// The card of a bot's question: what it asks, all of what will run, where, who asked for it, and
 /// the choices the service offered. `place` is the bot and conversation it is of when that is not
 /// the open one, as on a card of Activity; `framed` is false there too, where the card of the
@@ -183,11 +308,18 @@ pub fn card(
         .gap(SPACE_2);
     if framed {
         let mut shadows = shadow_1(k.scheme);
-        shadows.push(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.warn.with_alpha(0.32)));
+        let (ring, surface) = match &q.risk {
+            Some(risk) => {
+                let (ink, _, bg) = risk_palette(risk.category, k);
+                (ink.with_alpha(0.42), bg)
+            }
+            None => (k.warn.with_alpha(0.32), k.bg_raised.mix(k.warn_soft, 0.35)),
+        };
+        shadows.push(Shadow::inset(0.0, 0.0, 0.0, 1.0, ring));
         c = c
             .pad(SPACE_4)
             .radius(RADIUS_L)
-            .fill(k.bg_raised.mix(k.warn_soft, 0.35))
+            .fill(surface)
             .shadows(shadows);
     } else {
         c = c.pad_edges(Edges {
@@ -196,6 +328,9 @@ pub fn card(
             bottom: 0.0,
             left: SPACE_2,
         });
+    }
+    if let Some(risk) = &q.risk {
+        c = c.child(risk_badge(q, risk, k));
     }
     let title: Vec<Span> = revealed(&q.title, k)
         .into_iter()
@@ -208,6 +343,9 @@ pub fn card(
             .color(k.fg),
         5.0,
     ));
+    if let Some(risk) = &q.risk {
+        c = c.child(risk_summary(q, risk, fill, k));
+    }
     let target = q.target.as_deref().filter(|t| !t.is_empty());
     if let Some(target) = target {
         c = c.child(
@@ -230,7 +368,12 @@ pub fn card(
                 )),
         );
     }
-    if reveal::has_hidden([q.title.as_str()].into_iter().chain(target)) {
+    let hidden_texts = [q.title.as_str()]
+        .into_iter()
+        .chain(target)
+        .chain(q.risk.as_ref().map(|r| r.action.as_str()))
+        .chain(q.risk.as_ref().map(|r| r.target.as_str()));
+    if reveal::has_hidden(hidden_texts) {
         c = c.child(
             text(
                 "Some characters here cannot be seen or change the order of the text. They are marked, like U+200B. Check what you allow.",
@@ -272,7 +415,7 @@ pub fn card(
         c = c.child(secret_field(app, q, place.clone(), k));
     }
     // The ones that allow, in the order offered; Deny apart, at the end. A secret is given, not
-    // allowed: its card offers Save and Deny.
+    // allowed: its card offers Save and Deny. High-risk cards offer only Allow once and Deny.
     let mut actions = wrap_row()
         .gap(SPACE_2)
         .line_gap(SPACE_2)
@@ -281,7 +424,11 @@ pub fn card(
     if q.secret.is_some() {
         actions = actions.child(save_button(app, q, place.clone(), k));
     }
-    let offered = |choice: &&String| choice.as_str() != "Deny" && q.secret.is_none();
+    let offered = |choice: &&String| {
+        choice.as_str() != "Deny"
+            && q.secret.is_none()
+            && (q.risk.is_none() || choice.as_str() == "Approve")
+    };
     for choice in q.options.iter().filter(offered) {
         actions = actions.child(choice_button(q, choice, place.clone(), keys, k));
     }
@@ -430,4 +577,118 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
                         .child(sign(Glyph::X, SIZE_SMALL, k.fg)),
                 )
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::{App, picture_now};
+    use crate::bridge::Bridge;
+    use crate::fixture::{Data, Fixture};
+    use crate::window::{runtime, settle};
+    use crate::zone::Zone;
+    use serde_json::{Value, json};
+
+    fn find<'a>(node: &'a Value, pred: &dyn Fn(&Value) -> bool) -> Option<&'a Value> {
+        if pred(node) {
+            return Some(node);
+        }
+        node.get("children")
+            .and_then(Value::as_array)?
+            .iter()
+            .find_map(|c| find(c, pred))
+    }
+
+    fn collect_text(node: &Value, out: &mut String) {
+        if let Some(t) = node.get("text").and_then(Value::as_str) {
+            out.push_str(t);
+            out.push('\n');
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            for c in children {
+                collect_text(c, out);
+            }
+        }
+    }
+
+    #[test]
+    fn high_risk_card_renders_badge_structured_impact_and_only_allow_once_and_deny() {
+        let mut data = Data::sample();
+        // Deliberately include Conversation and Always in options to verify defense-in-depth UI omission.
+        let risky = json!({
+            "type": "question",
+            "question": "q-risk-1",
+            "title": "Browser: click element 2",
+            "options": ["Approve", "Conversation", "Always", "Deny"],
+            "kind": "connector",
+            "target": "browser",
+            "risk": {
+                "category": "payment",
+                "action": "Click \"Place order\"",
+                "target": "shop.example/checkout",
+                "impact": "May charge money, authorize a transfer, or complete a purchase. This cannot be undone."
+            }
+        });
+        data.questions.insert("b3".into(), vec![risky]);
+
+        let service = Fixture::start(data);
+        let bridge = Bridge::start(service.socket().to_path_buf());
+        let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
+        let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+        settle(&mut rt, |a| a.connected() && !a.state.bots.is_empty());
+        assert!(rt.press_key("bot-b3"));
+        settle(&mut rt, |a| {
+            a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b3")
+        });
+        rt.finish_rows();
+
+        let tree = rt.tree();
+        let card = find(&tree, &|n| n["key"] == "question-q-risk-1")
+            .expect("high-risk question card rendered");
+
+        // Badge + structured Action/Target/Impact rows are present.
+        assert!(find(card, &|n| n["key"] == "risk-badge-q-risk-1").is_some());
+        assert!(find(card, &|n| n["key"] == "risk-action-q-risk-1").is_some());
+        assert!(find(card, &|n| n["key"] == "risk-target-q-risk-1").is_some());
+        assert!(find(card, &|n| n["key"] == "risk-impact-q-risk-1").is_some());
+
+        let mut all_text = String::new();
+        collect_text(card, &mut all_text);
+        assert!(all_text.contains("Payment"), "{all_text}");
+        assert!(all_text.contains("Click \"Place order\""), "{all_text}");
+        assert!(all_text.contains("shop.example/checkout"), "{all_text}");
+        assert!(
+            all_text.contains("May charge money"),
+            "impact text missing: {all_text}"
+        );
+
+        // Allow once and Deny buttons are present; Conversation and Always are strictly omitted.
+        assert!(find(card, &|n| n["key"] == "answer-q-risk-1-Approve").is_some());
+        assert!(find(card, &|n| n["key"] == "answer-q-risk-1-Deny").is_some());
+        assert!(find(card, &|n| n["key"] == "answer-q-risk-1-Conversation").is_none());
+        assert!(find(card, &|n| n["key"] == "answer-q-risk-1-Always").is_none());
+    }
+
+    #[test]
+    fn non_risk_card_omits_risk_sections_and_keeps_grant_buttons() {
+        let data = Data::sample();
+        let service = Fixture::start(data);
+        let bridge = Bridge::start(service.socket().to_path_buf());
+        let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
+        let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+        settle(&mut rt, |a| a.connected() && !a.state.bots.is_empty());
+        assert!(rt.press_key("bot-b3"));
+        settle(&mut rt, |a| {
+            a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b3")
+        });
+        rt.finish_rows();
+
+        let tree = rt.tree();
+        let card = find(&tree, &|n| n["key"] == "question-q-bram")
+            .expect("standard question card rendered");
+        assert!(find(card, &|n| n["key"] == "risk-badge-q-bram").is_none());
+        assert!(find(card, &|n| n["key"] == "risk-summary-q-bram").is_none());
+        assert!(find(card, &|n| n["key"] == "answer-q-bram-Approve").is_some());
+        assert!(find(card, &|n| n["key"] == "answer-q-bram-Deny").is_some());
+        assert!(find(card, &|n| n["key"] == "answer-q-bram-Always").is_some());
+    }
 }

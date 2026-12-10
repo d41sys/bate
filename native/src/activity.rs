@@ -4,8 +4,10 @@
 use crate::app::{App, COMPOSER};
 use crate::ask;
 use crate::attention::{self, AttentionItem, Section};
+use crate::icons::{Glyph, sign};
 use crate::tokens::*;
 use crate::view::avatar;
+use proto::risk::RiskCategory;
 use weft::motion::Motion;
 use weft::{Align, ColorExt, Cursor, El, Role, col, row, text};
 
@@ -70,14 +72,52 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
         return col().shrink(0.0);
     };
     let needs = section == Section::Needs;
+    let risk = needs.then(|| attention::risk_category(item)).flatten();
     let (bot_id, conversation) = (item.bot.clone(), item.conversation.clone());
-    let mut label = col().gap(SPACE_0).w(0.0).grow(1.0).child(
+    let mut title_row = row().gap(SPACE_2).align(Align::Center).child(
         text(&bot.name)
             .max_lines(1)
             .font_size(SIZE_UI)
             .line_height(LEADING)
             .color(k.fg),
     );
+    if let Some(category) = risk {
+        let (ink, pill_fill) = match category {
+            RiskCategory::Payment | RiskCategory::Delete => (k.danger, k.danger.with_alpha(0.14)),
+            RiskCategory::ExternalSend | RiskCategory::SensitiveSubmit => (k.warn, k.warn_soft),
+        };
+        title_row = title_row.child(
+            row()
+                .key(format!("activity-risk-{}", item.conversation))
+                .gap(SPACE_1)
+                .align(Align::Center)
+                .pad_xy(SPACE_2, SPACE_0)
+                .radius(RADIUS_PILL)
+                .fill(pill_fill)
+                .shrink(0.0)
+                .child(sign(Glyph::CircleAlert, SIZE_SMALL, ink).shrink(0.0))
+                .child(
+                    text(category.label())
+                        .font_size(SIZE_SMALL)
+                        .line_height(LEADING_SMALL)
+                        .weight(WEIGHT_STRONG)
+                        .color(ink),
+                ),
+        );
+    }
+    let mut label = col()
+        .gap(SPACE_0)
+        .w(0.0)
+        .grow(1.0)
+        .child(if risk.is_some() {
+            title_row
+        } else {
+            text(&bot.name)
+                .max_lines(1)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .color(k.fg)
+        });
     label = label.child(
         text(if item.title.is_empty() {
             "Untitled"
@@ -138,10 +178,12 @@ fn card(app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
             left: SPACE_2,
         })
         .radius(RADIUS_L)
-        .fill(if needs {
-            k.bg_raised.mix(k.warn_soft, 0.55)
-        } else {
-            k.bg_soft
+        .fill(match (needs, risk) {
+            (true, Some(RiskCategory::Payment | RiskCategory::Delete)) => {
+                k.bg_raised.mix(k.diff_del, 0.55)
+            }
+            (true, _) => k.bg_raised.mix(k.warn_soft, 0.55),
+            (false, _) => k.bg_soft,
         })
         .child(open);
     for q in &item.questions {

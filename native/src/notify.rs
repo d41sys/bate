@@ -511,6 +511,7 @@ mod tests {
             secret: None,
             folder: None,
             asked_by: None,
+            risk: None,
         };
         over(&mut q);
         q

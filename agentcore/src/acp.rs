@@ -604,6 +604,7 @@ impl Bridge {
             target: kind.map(|_| target),
             kind,
             secret: None,
+            risk: None,
         });
     }
 }
