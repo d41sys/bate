@@ -449,11 +449,22 @@ impl Window {
     }
 }
 
+/// Only `\n`-terminated lines of `path`, ignoring any trailing partial write.
+fn complete_lines(path: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Some(end) = text.rfind('\n') else {
+        return Vec::new();
+    };
+    text[..end].split('\n').map(str::to_owned).collect()
+}
+
 fn prompts_received(home: &Path, bot: &str, nonce: &str) -> usize {
-    let log =
-        fs::read_to_string(home.join("bots").join(bot).join("prompts.log")).unwrap_or_default();
-    log.lines()
-        .filter(|l| l.contains(&format!("\"nonce\":\"{nonce}\"")))
+    let needle = format!("\"nonce\":\"{nonce}\"");
+    complete_lines(&home.join("bots").join(bot).join("prompts.log"))
+        .into_iter()
+        .filter(|l| l.contains(&needle))
         .count()
 }
 
@@ -2689,11 +2700,7 @@ fn has_entry(entries: &[Value], kind: &str, field: &str, value: &str) -> bool {
 
 /// What the engine of `bot` was asked, in order, by the name of each request.
 fn ops_of(home: &Path, bot: &str) -> Vec<String> {
-    fs::read_to_string(home.join("bots").join(bot).join("ops.log"))
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect()
+    complete_lines(&home.join("bots").join(bot).join("ops.log"))
 }
 
 fn session_of(home: &Path, conversation: &Value) -> Option<String> {
@@ -11663,8 +11670,9 @@ fn install_refused(w: &mut Window, path: &Path) -> Value {
 
 /// The bot's last `connectors` and `skill_folders` operations, as logged by the fake engine.
 fn last_logged(home: &Path, bot: &str, log: &str) -> String {
-    let all = fs::read_to_string(home.join("bots").join(bot).join(log)).unwrap_or_default();
-    all.lines().last().unwrap_or_default().to_owned()
+    complete_lines(&home.join("bots").join(bot).join(log))
+        .pop()
+        .unwrap_or_default()
 }
 
 fn ask_prompt(w: &mut Window, bot: &str, nonce: &str) {
@@ -15899,7 +15907,7 @@ fn routine_row(w: &mut Window, bot: &str, id: &str) -> Value {
 }
 
 fn prompt_count(home: &Path, bot: &str) -> usize {
-    ops_of(home, bot).iter().filter(|o| *o == "prompt").count()
+    complete_lines(&home.join("bots").join(bot).join("prompts.log")).len()
 }
 
 #[test]
@@ -16563,8 +16571,7 @@ fn watching(name: &str) -> Value {
 }
 
 fn calls_made(folder: &Path) -> usize {
-    let log = fs::read_to_string(folder.join("calls.log")).unwrap_or_default();
-    log.lines().count()
+    complete_lines(&folder.join("calls.log")).len()
 }
 
 #[test]
@@ -16610,10 +16617,7 @@ fn a_watch_starts_its_routine_once_per_change_and_an_error_never_does() {
     assert_eq!(row["lastCheck"]["changed"], true);
     assert_eq!(row["lastCheck"]["last"], "four open");
     eventually("the routine's prompt", || prompt_count(&home, &bot) == 1);
-    // The count comes from another file than the text: wait for the text itself.
-    let sent = || fs::read_to_string(folder.join("prompts.log")).unwrap_or_default();
-    eventually("the prompt's text", || sent().contains("Say what changed."));
-    let sent = sent();
+    let sent = prompts_log(&home, &bot);
     let (at_answer, at_prompt) = (
         sent.find("four open").unwrap(),
         sent.find("Say what changed.").unwrap(),
@@ -17800,9 +17804,10 @@ fn only_what_the_person_started_is_checked_and_the_reply_to_a_room_is_the_one_th
         .clone();
     let pid = project["id"].as_str().unwrap().to_owned();
     let checked = |bot: &str, what: &str| {
-        let log = prompts_log(&home, bot);
-        let line = log.lines().find(|l| l.contains(what)).unwrap_or_default();
-        assert!(!line.is_empty(), "{what} in {log}");
+        let lines = complete_lines(&home.join("bots").join(bot).join("prompts.log"));
+        let Some(line) = lines.iter().find(|l| l.contains(what)) else {
+            panic!("{what} in {lines:?}");
+        };
         line.contains("\"check\":true")
     };
 
@@ -17837,7 +17842,9 @@ fn only_what_the_person_started_is_checked_and_the_reply_to_a_room_is_the_one_th
         .to_owned();
     w.ok("run_routine", json!({"bot": lead, "routineId": made}));
     eventually("the routine's prompt", || {
-        prompts_log(&home, &lead).contains("Routine")
+        complete_lines(&home.join("bots").join(&lead).join("prompts.log"))
+            .iter()
+            .any(|l| l.contains("Routine"))
     });
     assert!(!checked(&lead, "Routine"));
 }
@@ -18119,8 +18126,7 @@ fn a_check_by_another_bot_of_the_project_uses_its_model_and_instructions_only_an
 
 /// What the service told the bot's `check_back` calls, oldest first (the fake engine logs it).
 fn told_of(home: &Path, bot: &str) -> Vec<String> {
-    let log = fs::read_to_string(home.join("bots").join(bot).join("later.log"));
-    log.unwrap_or_default().lines().map(str::to_owned).collect()
+    complete_lines(&home.join("bots").join(bot).join("later.log"))
 }
 
 /// Waits for the `count`th answer to a `check_back` call and returns it.
@@ -18434,6 +18440,7 @@ fn a_routine_after_another_bot_starts_on_the_outcome_it_names_with_the_last_line
     eventually("the routines that follow a finished turn", || {
         prompt_count(&home, done) == 1 && prompt_count(&home, any) == 1
     });
+    turns_ended(&mut w, done, "done", 1);
     turns_ended(&mut w, any, "done", 1);
     let got = prompts_log(&home, done);
     assert!(
@@ -18452,8 +18459,13 @@ fn a_routine_after_another_bot_starts_on_the_outcome_it_names_with_the_last_line
     eventually("the routines that follow a failed turn", || {
         prompt_count(&home, failed) == 1 && prompt_count(&home, any) == 2
     });
+    turns_ended(&mut w, failed, "done", 1);
     turns_ended(&mut w, any, "done", 2);
-    assert!(prompts_log(&home, failed).contains("It failed: stopped after 3 tool rounds"));
+    let got = prompts_log(&home, failed);
+    assert!(
+        got.contains("It failed: stopped after 3 tool rounds"),
+        "{got}"
+    );
 
     // A turn the person stops starts only `any`.
     w.ok("prompt", json!({"bot": a, "nonce": "n3", "text": "work"}));
@@ -18626,10 +18638,10 @@ impl Duo {
     /// What Ann's engine was told in reply to its message, once it has been: the text, or the error.
     fn told(&self, nth: usize) -> String {
         let log = self.home.join("bots").join(&self.ann).join("input.log");
-        let log = fs::read_to_string(log).unwrap_or_default();
-        let replies: Vec<Value> = (log.lines())
+        let replies: Vec<Value> = complete_lines(&log)
+            .into_iter()
             .filter(|l| l.contains("\"type\":\"reply\""))
-            .map(|l| serde_json::from_str(l).unwrap())
+            .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
             .collect();
         let reply = replies.get(nth).unwrap_or(&Value::Null);
         reply["text"]
