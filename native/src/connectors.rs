@@ -26,7 +26,10 @@ const REACHED: &str = "addons:sheet:type";
 const URL: &str = "addons:sheet:url";
 const COMMAND: &str = "addons:sheet:command";
 const ARGS: &str = "addons:sheet:args";
+const ENV: &str = "addons:sheet:env";
+const HEADERS: &str = "addons:sheet:headers";
 const OAUTH: &str = "addons:sheet:oauth";
+const CLIENT_ID: &str = "addons:sheet:client_id";
 const CHOOSE: &str = "addons:sheet:choose";
 
 #[derive(Debug, Default)]
@@ -37,8 +40,15 @@ pub struct Page {
 /// How a connector is reached.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Transport {
-    Http { url: String },
-    Stdio { command: String, args: Vec<String> },
+    Http {
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    },
 }
 
 /// A connector as one bot has it (`Connector` in `types.ts`). `raw` is what the service said: what
@@ -49,6 +59,7 @@ pub struct Connector {
     pub enabled: bool,
     pub transport: Transport,
     pub oauth: bool,
+    pub client_id: Option<String>,
     pub signed_in: bool,
     pub error: Option<String>,
     pub tools: Option<u64>,
@@ -67,14 +78,171 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 
+fn kv_map(v: &Value) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = v
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_owned())))
+        .collect();
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    pairs
+}
+
+fn kv_object(pairs: &[(String, String)]) -> Value {
+    let mut map = serde_json::Map::new();
+    for (k, v) in pairs {
+        map.insert(k.clone(), Value::String(v.clone()));
+    }
+    Value::Object(map)
+}
+
+fn is_http_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            '!' | '#'
+                | '$'
+                | '%'
+                | '&'
+                | '\''
+                | '*'
+                | '+'
+                | '-'
+                | '.'
+                | '^'
+                | '_'
+                | '`'
+                | '|'
+                | '~'
+        )
+}
+
+/// Parses multiline `KEY=VALUE` environment entries, ignoring blank lines.
+/// Trims spaces/tabs around keys and rejects empty keys, whitespace/`=`/control characters in
+/// keys, and NUL/CR/LF characters in values.
+pub fn parse_env_lines(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        if raw_line.contains(['\0', '\r']) {
+            return Err(format!(
+                "Line {line_no}: control characters (NUL/CR/LF) are not allowed"
+            ));
+        }
+        if raw_line.trim_matches([' ', '\t']).is_empty() {
+            continue;
+        }
+        let Some((raw_key, value)) = raw_line.split_once('=') else {
+            return Err(format!("Line {line_no}: expected KEY=VALUE"));
+        };
+        let key = raw_key.trim_matches([' ', '\t']);
+        if key.is_empty() {
+            return Err(format!(
+                "Line {line_no}: environment variable name is empty"
+            ));
+        }
+        if key
+            .chars()
+            .any(|c| c.is_whitespace() || c == '=' || c.is_control())
+        {
+            return Err(format!(
+                "Line {line_no}: invalid environment variable name `{key}`"
+            ));
+        }
+        if let Some(existing) = pairs.iter_mut().find(|(k, _)| k.as_str() == key) {
+            existing.1 = value.to_owned();
+        } else {
+            pairs.push((key.to_owned(), value.to_owned()));
+        }
+    }
+    Ok(pairs)
+}
+
+/// Parses multiline `Header: Value` HTTP header entries, ignoring blank lines.
+/// Validates HTTP header token name characters and rejects empty names or control characters.
+pub fn parse_header_lines(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        if raw_line.contains(['\0', '\r']) {
+            return Err(format!(
+                "Line {line_no}: control characters are not allowed in headers"
+            ));
+        }
+        if raw_line.trim_matches([' ', '\t']).is_empty() {
+            continue;
+        }
+        let Some((raw_name, raw_value)) = raw_line.split_once(':') else {
+            return Err(format!("Line {line_no}: expected Header: Value"));
+        };
+        let name = raw_name.trim_matches([' ', '\t']);
+        if name.is_empty() {
+            return Err(format!("Line {line_no}: header name is empty"));
+        }
+        if !name.chars().all(is_http_token_char) {
+            return Err(format!("Line {line_no}: invalid header name `{name}`"));
+        }
+        let value = raw_value.trim_matches([' ', '\t']);
+        if value.chars().any(char::is_control) {
+            return Err(format!(
+                "Line {line_no}: header value contains control characters"
+            ));
+        }
+        if let Some(existing) = pairs.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+            *existing = (name.to_owned(), value.to_owned());
+        } else {
+            pairs.push((name.to_owned(), value.to_owned()));
+        }
+    }
+    Ok(pairs)
+}
+
+/// Formats `(key, value)` pairs as one `key{sep}value` line each.
+pub fn format_kv_lines(pairs: &[(String, String)], sep: &str) -> String {
+    pairs
+        .iter()
+        .map(|(k, v)| format!("{k}{sep}{v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Summarises configured key/value pairs using key names only so values are never exposed.
+pub fn masked_kv_summary(pairs: &[(String, String)]) -> Option<String> {
+    if pairs.is_empty() {
+        return None;
+    }
+    const SHOWN: usize = 3;
+    let keys: Vec<&str> = pairs.iter().take(SHOWN).map(|(k, _)| k.as_str()).collect();
+    let rest = pairs.len().saturating_sub(SHOWN);
+    let list = if rest > 0 {
+        format!("{}, +{rest} more", keys.join(", "))
+    } else {
+        keys.join(", ")
+    };
+    let noun = if pairs.len() == 1 { "entry" } else { "entries" };
+    Some(format!("{} {noun} ({list})", pairs.len()))
+}
+
+fn transport_kv_summary(t: &Transport) -> Option<String> {
+    match t {
+        Transport::Stdio { env, .. } => masked_kv_summary(env).map(|s| format!("Environment: {s}")),
+        Transport::Http { headers, .. } => {
+            masked_kv_summary(headers).map(|s| format!("Headers: {s}"))
+        }
+    }
+}
+
 fn transport_of(v: &Value) -> Option<Transport> {
     match v["type"].as_str()? {
         "http" => Some(Transport::Http {
             url: v["url"].as_str()?.to_owned(),
+            headers: kv_map(&v["headers"]),
         }),
         "stdio" => Some(Transport::Stdio {
             command: v["command"].as_str()?.to_owned(),
             args: strings(&v["args"]),
+            env: kv_map(&v["env"]),
         }),
         _ => None,
     }
@@ -87,6 +255,11 @@ impl Connector {
             enabled: v["enabled"].as_bool().unwrap_or(false),
             transport: transport_of(&v["transport"])?,
             oauth: v["oauth"].as_bool().unwrap_or(false),
+            client_id: v["clientId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             signed_in: v["signedIn"].as_bool().unwrap_or(false),
             error: v["error"].as_str().map(str::to_owned),
             tools: v["tools"].as_u64(),
@@ -118,6 +291,35 @@ impl Connector {
             ] {
                 o.remove(gone);
             }
+            if self.oauth
+                && let Some(id) = self
+                    .client_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                o.insert("clientId".to_owned(), Value::String(id.to_owned()));
+            } else {
+                o.remove("clientId");
+            }
+        }
+        if let Some(transport) = v.get_mut("transport").and_then(Value::as_object_mut) {
+            match &self.transport {
+                Transport::Http { headers, .. } => {
+                    if headers.is_empty() {
+                        transport.remove("headers");
+                    } else {
+                        transport.insert("headers".to_owned(), kv_object(headers));
+                    }
+                }
+                Transport::Stdio { env, .. } => {
+                    if env.is_empty() {
+                        transport.remove("env");
+                    } else {
+                        transport.insert("env".to_owned(), kv_object(env));
+                    }
+                }
+            }
         }
         v
     }
@@ -125,8 +327,8 @@ impl Connector {
 
 fn address(t: &Transport) -> String {
     match t {
-        Transport::Http { url } => url.clone(),
-        Transport::Stdio { command, args } => std::iter::once(command.as_str())
+        Transport::Http { url, .. } => url.clone(),
+        Transport::Stdio { command, args, .. } => std::iter::once(command.as_str())
             .chain(args.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" "),
@@ -198,7 +400,7 @@ pub fn summary(copies: &[&Connector], bots: usize) -> (String, usize) {
 pub fn may(c: &Connector) -> Vec<String> {
     vec![
         match &c.transport {
-            Transport::Http { url } => format!(
+            Transport::Http { url, .. } => format!(
                 "The bot calls the server at {url}: what it sends a tool goes there.{}",
                 if c.oauth {
                     " The server signs you in."
@@ -223,7 +425,10 @@ pub struct Form {
     pub url: String,
     pub command: String,
     pub args: String,
+    pub env: String,
+    pub headers: String,
     pub oauth: bool,
+    pub client_id: String,
 }
 
 impl Form {
@@ -232,7 +437,7 @@ impl Form {
     pub fn of_listed(e: &Value) -> Form {
         let name = e["name"].as_str().unwrap_or_default().to_owned();
         match transport_of(&e["transport"]) {
-            Some(Transport::Stdio { command, args }) => Form {
+            Some(Transport::Stdio { command, args, env }) => Form {
                 name,
                 stdio: true,
                 url: String::new(),
@@ -243,15 +448,21 @@ impl Form {
                     } else {
                         ""
                     },
+                env: format_kv_lines(&env, "="),
+                headers: String::new(),
                 oauth: false,
+                client_id: String::new(),
             },
-            Some(Transport::Http { url }) => Form {
+            Some(Transport::Http { url, headers }) => Form {
                 name,
                 stdio: false,
                 url,
                 command: String::new(),
                 args: String::new(),
+                env: String::new(),
+                headers: format_kv_lines(&headers, ": "),
                 oauth: e["oauth"].as_bool().unwrap_or(false),
+                client_id: e["clientId"].as_str().unwrap_or_default().to_owned(),
             },
             None => Form::blank(),
         }
@@ -264,7 +475,10 @@ impl Form {
             url: String::new(),
             command: String::new(),
             args: String::new(),
+            env: String::new(),
+            headers: String::new(),
             oauth: false,
+            client_id: String::new(),
         }
     }
 
@@ -272,18 +486,42 @@ impl Form {
     /// at a space.
     pub fn connector(&self) -> Connector {
         let transport = if self.stdio {
-            json!({"type": "stdio", "command": self.command.trim(),
-                "args": self.args.split('\n').filter(|l| !l.is_empty()).collect::<Vec<_>>()})
+            let mut t = json!({
+                "type": "stdio",
+                "command": self.command.trim(),
+                "args": self.args.split('\n').filter(|l| !l.is_empty()).collect::<Vec<_>>(),
+            });
+            if let Ok(env) = parse_env_lines(&self.env)
+                && !env.is_empty()
+            {
+                t["env"] = kv_object(&env);
+            }
+            t
         } else {
-            json!({"type": "http", "url": self.url.trim()})
+            let mut t = json!({"type": "http", "url": self.url.trim()});
+            if let Ok(headers) = parse_header_lines(&self.headers)
+                && !headers.is_empty()
+            {
+                t["headers"] = kv_object(&headers);
+            }
+            t
         };
-        let raw = json!({"name": self.name.trim(), "enabled": true, "transport": transport,
-            "oauth": !self.stdio && self.oauth});
+        let oauth = !self.stdio && self.oauth;
+        let mut raw = json!({
+            "name": self.name.trim(),
+            "enabled": true,
+            "transport": transport,
+            "oauth": oauth,
+        });
+        let client_id = self.client_id.trim();
+        if oauth && !client_id.is_empty() {
+            raw["clientId"] = json!(client_id);
+        }
         Connector::from_value(&raw).expect("a form makes a connector")
     }
 
     /// What the page's own checks of the form's boxes ask for: a name of `a-z`, `0-9`, `_` and `-`
-    /// (at most 40), an address, or a program.
+    /// (at most 40), an address, or a program, plus valid optional environment/headers/client ID.
     pub fn valid(&self) -> bool {
         let name = self.name.trim();
         let named = !name.is_empty()
@@ -298,7 +536,13 @@ impl Form {
             url.split_once("://")
                 .is_some_and(|(scheme, rest)| !scheme.is_empty() && !rest.is_empty())
         };
-        named && reached
+        let extras = if self.stdio {
+            parse_env_lines(&self.env).is_ok()
+        } else {
+            parse_header_lines(&self.headers).is_ok()
+                && (!self.oauth || !self.client_id.chars().any(char::is_control))
+        };
+        named && reached && extras
     }
 }
 
@@ -309,7 +553,10 @@ fn form(app: &App) -> Form {
         url: app.forms.value(URL, "").to_owned(),
         command: app.forms.value(COMMAND, "").to_owned(),
         args: app.forms.value(ARGS, "").to_owned(),
+        env: app.forms.value(ENV, "").to_owned(),
+        headers: app.forms.value(HEADERS, "").to_owned(),
         oauth: app.forms.is_open(OAUTH),
+        client_id: app.forms.value(CLIENT_ID, "").to_owned(),
     }
 }
 
@@ -320,7 +567,10 @@ fn fill_form(app: &mut App, f: &Form) {
     app.forms.set(URL, &f.url);
     app.forms.set(COMMAND, &f.command);
     app.forms.set(ARGS, &f.args);
+    app.forms.set(ENV, &f.env);
+    app.forms.set(HEADERS, &f.headers);
     app.forms.set_open(OAUTH, f.oauth);
+    app.forms.set(CLIENT_ID, &f.client_id);
 }
 
 /// What opened the sheet.
@@ -432,8 +682,9 @@ fn put(c: &Connector) -> sheet::Steps {
 pub fn sheet(app: &App, ui: &Cx, k: &Tokens, ask: &Ask) -> Option<Content> {
     Some(match ask {
         Ask::New { listed } => {
-            let draft = form(app).connector();
-            let valid = form(app).valid();
+            let f = form(app);
+            let draft = f.connector();
+            let valid = f.valid();
             Content {
                 title: "New connector".to_owned(),
                 about: listed
@@ -623,6 +874,18 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
                 forms::area(app, k, ARGS, "Arguments, one on each line", "", 3),
             ),
         ));
+        out.push((
+            SPACE_3,
+            SPACE_3,
+            labelled(
+                k,
+                "Environment, KEY=VALUE on each line",
+                forms::area(app, k, ENV, "Environment, KEY=VALUE on each line", "", 3),
+            ),
+        ));
+        if let Err(why) = parse_env_lines(&f.env) {
+            out.push((SPACE_1, SPACE_2, addons::small_error(k, &why)));
+        }
     } else {
         out.push((
             SPACE_3,
@@ -640,6 +903,38 @@ fn fields(app: &App, ui: &Cx, k: &Tokens, listed: Option<&Value>) -> Vec<(f32, f
             SPACE_3,
             sheet_checkbox(k, OAUTH, "The server signs me in", f.oauth),
         ));
+        if f.oauth || !f.client_id.is_empty() {
+            out.push((
+                SPACE_3,
+                SPACE_3,
+                labelled(
+                    k,
+                    "Client ID (optional)",
+                    forms::field(app, k, CLIENT_ID, "Client ID (optional)", "")
+                        .placeholder("app-client-id")
+                        .on_submit(submit),
+                ),
+            ));
+        }
+        out.push((
+            SPACE_3,
+            SPACE_3,
+            labelled(
+                k,
+                "Headers, Header: Value on each line",
+                forms::area(
+                    app,
+                    k,
+                    HEADERS,
+                    "Headers, Header: Value on each line",
+                    "",
+                    3,
+                ),
+            ),
+        ));
+        if let Err(why) = parse_header_lines(&f.headers) {
+            out.push((SPACE_1, SPACE_2, addons::small_error(k, &why)));
+        }
     }
     out
 }
@@ -956,6 +1251,10 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                 )]
             },
         );
+        let mut lines = vec![addons::small_code(k, &first.address())];
+        if let Some(meta) = transport_kv_summary(&first.transport) {
+            lines.push(addons::small(k, &meta));
+        }
         tiles.push(addons::tile(
             k,
             format!("connector-{rid}"),
@@ -964,7 +1263,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                     k,
                     brand_mark(k, BrandNamespace::Connector, &r.name, &r.name),
                     &r.name,
-                    vec![addons::small_code(k, &first.address())],
+                    lines,
                 ),
                 buttons,
             ),
@@ -1044,4 +1343,296 @@ fn page_error(app: &App, k: &Tokens) -> Option<V> {
         .or_else(|| catalog::failure(app, "connectors"))
         .or_else(|| lists(app).1.error)?;
     Some(addons::error_line(k, &message).key("addons-error"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_env_lines_accepts_valid_entries_and_ignores_blanks() {
+        let parsed = parse_env_lines(
+            "\n  API_KEY =secret=with=equals\n\t\nREGION=eu-west-1\nEMPTY=\nREGION=us-east-1\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                ("API_KEY".to_owned(), "secret=with=equals".to_owned()),
+                ("REGION".to_owned(), "us-east-1".to_owned()),
+                ("EMPTY".to_owned(), String::new()),
+            ]
+        );
+        assert_eq!(parse_env_lines("   \n\t\n").unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn parse_env_lines_rejects_malformed_keys_and_control_chars() {
+        for bad in [
+            "NO_EQUALS",
+            "=value",
+            "   =value",
+            "BAD KEY=1",
+            "BAD\tKEY=1",
+            "BAD\x07KEY=1",
+            "KEY=val\0rest",
+            "KEY=val\rrest",
+            "KEY=val\r",
+            "KEY\x0b=val",
+        ] {
+            assert!(parse_env_lines(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn parse_header_lines_accepts_valid_headers_and_dedups_case_insensitively() {
+        let parsed = parse_header_lines(
+            "\nAuthorization: Bearer tok-123\n  X-Url : https://example.com:8443/path  \nX-Empty:\nauthorization: Bearer tok-456\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                ("authorization".to_owned(), "Bearer tok-456".to_owned()),
+                (
+                    "X-Url".to_owned(),
+                    "https://example.com:8443/path".to_owned()
+                ),
+                ("X-Empty".to_owned(), String::new()),
+            ]
+        );
+        assert_eq!(parse_header_lines("").unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn parse_header_lines_rejects_invalid_names_and_control_chars() {
+        for bad in [
+            "MissingColon",
+            ": value",
+            "   : value",
+            "Bad Header: value",
+            "Bad/Header: value",
+            "Bad(Header): value",
+            "Bad=Header: value",
+            "X-NonAscii-\u{00e9}: value",
+            "X-Ctrl\x07: value",
+            "X-Header: bad\rvalue",
+            "X-Header: bad\r",
+            "X-Header: bad\0value",
+            "X-Header: bad\x1bvalue",
+            "X-Header: bad\tvalue",
+        ] {
+            assert!(
+                parse_header_lines(bad).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pasted_connector_entries_accept_crlf_line_endings() {
+        assert_eq!(
+            parse_env_lines("REGION=eu\r\n\r\nMODE=dry\r\n").unwrap(),
+            [
+                ("REGION".to_owned(), "eu".to_owned()),
+                ("MODE".to_owned(), "dry".to_owned()),
+            ]
+        );
+        assert_eq!(
+            parse_header_lines("X-Team: orchard\r\n\r\nX-Mode: dry\r\n").unwrap(),
+            [
+                ("X-Team".to_owned(), "orchard".to_owned()),
+                ("X-Mode".to_owned(), "dry".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn format_kv_lines_round_trips_env_and_headers() {
+        let env = vec![
+            ("API_KEY".to_owned(), "val-1".to_owned()),
+            ("REGION".to_owned(), "eu-west-1".to_owned()),
+        ];
+        let env_text = format_kv_lines(&env, "=");
+        assert_eq!(env_text, "API_KEY=val-1\nREGION=eu-west-1");
+        assert_eq!(parse_env_lines(&env_text).unwrap(), env);
+
+        let headers = vec![
+            ("Authorization".to_owned(), "Bearer tok".to_owned()),
+            ("X-Team".to_owned(), "orchard".to_owned()),
+        ];
+        let hdr_text = format_kv_lines(&headers, ": ");
+        assert_eq!(hdr_text, "Authorization: Bearer tok\nX-Team: orchard");
+        assert_eq!(parse_header_lines(&hdr_text).unwrap(), headers);
+        assert_eq!(format_kv_lines(&[], "="), "");
+    }
+
+    #[test]
+    fn masked_kv_summary_hides_values_and_truncates_long_lists() {
+        assert_eq!(masked_kv_summary(&[]), None);
+        let one = vec![("API_KEY".to_owned(), "super-secret-value-999".to_owned())];
+        let s1 = masked_kv_summary(&one).unwrap();
+        assert_eq!(s1, "1 entry (API_KEY)");
+        assert!(!s1.contains("super-secret-value-999"));
+
+        let two = vec![
+            ("API_KEY".to_owned(), "tok-a".to_owned()),
+            ("REGION".to_owned(), "tok-b".to_owned()),
+        ];
+        let s2 = masked_kv_summary(&two).unwrap();
+        assert_eq!(s2, "2 entries (API_KEY, REGION)");
+        assert!(!s2.contains("tok-a") && !s2.contains("tok-b"));
+
+        let four = vec![
+            ("A".to_owned(), "s1".to_owned()),
+            ("B".to_owned(), "s2".to_owned()),
+            ("C".to_owned(), "s3".to_owned()),
+            ("D".to_owned(), "s4".to_owned()),
+        ];
+        let s4 = masked_kv_summary(&four).unwrap();
+        assert_eq!(s4, "4 entries (A, B, C, +1 more)");
+        for secret in ["s1", "s2", "s3", "s4"] {
+            assert!(!s4.contains(secret));
+        }
+    }
+
+    #[test]
+    fn connector_parses_and_serializes_env_headers_and_client_id() {
+        let stdio = Connector::from_value(&json!({
+            "name": "tracker",
+            "enabled": true,
+            "transport": {
+                "type": "stdio",
+                "command": "tracker-mcp",
+                "args": ["--stdio"],
+                "env": {"REGION": "eu", "API_KEY": "secret-val"}
+            },
+            "tools": 2,
+            "toolNames": ["tracker__list"],
+            "error": null
+        }))
+        .unwrap();
+        assert_eq!(
+            stdio.transport,
+            Transport::Stdio {
+                command: "tracker-mcp".to_owned(),
+                args: vec!["--stdio".to_owned()],
+                env: vec![
+                    ("API_KEY".to_owned(), "secret-val".to_owned()),
+                    ("REGION".to_owned(), "eu".to_owned()),
+                ],
+            }
+        );
+        assert_eq!(stdio.client_id, None);
+        let sent_stdio = stdio.sent();
+        assert!(sent_stdio.get("tools").is_none());
+        assert!(sent_stdio.get("clientId").is_none());
+        assert_eq!(
+            sent_stdio["transport"]["env"],
+            json!({"API_KEY": "secret-val", "REGION": "eu"})
+        );
+        let summary = transport_kv_summary(&stdio.transport).unwrap();
+        assert_eq!(summary, "Environment: 2 entries (API_KEY, REGION)");
+        assert!(!summary.contains("secret-val"));
+
+        let http = Connector::from_value(&json!({
+            "name": "docs",
+            "enabled": true,
+            "transport": {
+                "type": "http",
+                "url": "https://docs.example.net/mcp",
+                "headers": {"Authorization": "Bearer secret-tok", "X-Team": "orchard"}
+            },
+            "oauth": true,
+            "clientId": "docs-app-id",
+            "signedIn": true
+        }))
+        .unwrap();
+        assert_eq!(http.client_id.as_deref(), Some("docs-app-id"));
+        assert_eq!(
+            http.transport,
+            Transport::Http {
+                url: "https://docs.example.net/mcp".to_owned(),
+                headers: vec![
+                    ("Authorization".to_owned(), "Bearer secret-tok".to_owned()),
+                    ("X-Team".to_owned(), "orchard".to_owned()),
+                ],
+            }
+        );
+        let sent_http = http.sent();
+        assert!(sent_http.get("signedIn").is_none());
+        assert_eq!(sent_http["clientId"], json!("docs-app-id"));
+        assert_eq!(
+            sent_http["transport"]["headers"],
+            json!({"Authorization": "Bearer secret-tok", "X-Team": "orchard"})
+        );
+        let hdr_summary = transport_kv_summary(&http.transport).unwrap();
+        assert_eq!(hdr_summary, "Headers: 2 entries (Authorization, X-Team)");
+        assert!(!hdr_summary.contains("secret-tok"));
+    }
+
+    #[test]
+    fn form_builds_set_connector_payload_and_omits_empty_extras() {
+        let plain = Form {
+            name: "weather".to_owned(),
+            stdio: false,
+            url: "https://weather.example.net/mcp".to_owned(),
+            ..Form::blank()
+        };
+        assert!(plain.valid());
+        let plain_sent = plain.connector().sent();
+        assert!(plain_sent["transport"].get("headers").is_none());
+        assert!(plain_sent.get("clientId").is_none());
+
+        let with_http_extras = Form {
+            name: "docs".to_owned(),
+            stdio: false,
+            url: "https://docs.example.net/mcp".to_owned(),
+            headers: "X-Team: orchard\nAuthorization: Bearer tok".to_owned(),
+            oauth: true,
+            client_id: "my-client-id".to_owned(),
+            ..Form::blank()
+        };
+        assert!(with_http_extras.valid());
+        let http_sent = with_http_extras.connector().sent();
+        assert_eq!(http_sent["clientId"], json!("my-client-id"));
+        assert_eq!(
+            http_sent["transport"]["headers"],
+            json!({"Authorization": "Bearer tok", "X-Team": "orchard"})
+        );
+
+        let with_stdio_env = Form {
+            name: "files".to_owned(),
+            stdio: true,
+            command: "npx".to_owned(),
+            args: "files-mcp\n--root".to_owned(),
+            env: "API_KEY=secret-1\nMODE=strict".to_owned(),
+            ..Form::blank()
+        };
+        assert!(with_stdio_env.valid());
+        let stdio_sent = with_stdio_env.connector().sent();
+        assert_eq!(
+            stdio_sent["transport"]["env"],
+            json!({"API_KEY": "secret-1", "MODE": "strict"})
+        );
+        assert!(stdio_sent.get("clientId").is_none());
+
+        let invalid_env = Form {
+            env: "BAD LINE".to_owned(),
+            ..with_stdio_env
+        };
+        assert!(!invalid_env.valid());
+
+        let invalid_hdr = Form {
+            headers: "Bad Header: val".to_owned(),
+            ..with_http_extras.clone()
+        };
+        assert!(!invalid_hdr.valid());
+
+        let invalid_client_id = Form {
+            client_id: "bad\nid".to_owned(),
+            ..with_http_extras
+        };
+        assert!(!invalid_client_id.valid());
+    }
 }

@@ -15,6 +15,7 @@ pub fn answer(command: &str) -> Option<Value> {
         "sign_in_chatgpt" => json!({"url": "https://auth.example.net/sign-in"}),
         "get_keychain" => json!({"refused": false}),
         "get_provider" => json!({"url": null, "hasKey": false, "fromEnv": false}),
+        "list_providers" => json!({"providers": []}),
         "lan_status" => json!({
             "on": true,
             "port": 8443,
