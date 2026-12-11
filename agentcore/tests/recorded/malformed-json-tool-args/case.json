@@ -1,0 +1,11 @@
+{
+  "about": "A tool call finishes normally with syntactically invalid JSON arguments; the engine returns an error and the model recovers.",
+  "style": "OpenAI",
+  "files": {
+    "notes.txt": "alpha\n"
+  },
+  "prompts": [
+    "Read notes.txt."
+  ],
+  "answers": []
+}

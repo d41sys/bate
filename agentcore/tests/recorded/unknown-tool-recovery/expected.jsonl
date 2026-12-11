@@ -1,0 +1,4 @@
+{"type":"tool_start","call":"call_u1","tool":"nonexistent_tool","args":{}}
+{"type":"tool_end","call":"call_u1","output":"there is no tool `nonexistent_tool`","isError":true}
+{"type":"text","delta":"No such tool."}
+{"type":"turn_end","reason":"done"}

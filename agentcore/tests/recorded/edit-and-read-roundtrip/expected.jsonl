@@ -1,0 +1,9 @@
+{"type":"tool_start","call":"call_r1","tool":"read","args":{"path":"notes.txt"}}
+{"type":"question","question":"q1","title":"Read notes.txt","options":["Approve","Deny"],"kind":"read","target":"notes.txt"}
+{"type":"tool_end","call":"call_r1","output":"     1\talpha\n     2\tbeta\n     3\tgamma\n","isError":false}
+{"type":"tool_start","call":"call_e2","tool":"edit","args":{"new":"BETA","old":"beta","path":"notes.txt"}}
+{"type":"question","question":"q2","title":"Edit notes.txt","options":["Approve","Deny"],"kind":"write","target":"notes.txt"}
+{"type":"kept","id":"u1","path":"<WORKDIR>/notes.txt","earlier":"alpha\nbeta\ngamma\n","after":"b0d5fcac7492427d0767380786c6d7843c342299a8a447ac2ccc8deaa78ca153"}
+{"type":"tool_end","call":"call_e2","output":"edited <WORKDIR>/notes.txt","isError":false,"undo":"u1"}
+{"type":"text","delta":"Updated notes.txt."}
+{"type":"turn_end","reason":"done"}
