@@ -174,6 +174,8 @@ pub fn listen(app: &AppHandle) {
     }
     let delegate = DELEGATE.get_or_init(|| {
         let this = Delegate::alloc().set_ivars(Ivars { app: app.clone() });
+        // SAFETY: `this` was allocated just above with its ivars set, and the superclass is
+        // `NSObject`, whose `init` takes no argument and returns the object it is sent to.
         unsafe { msg_send![super(this), init] }
     });
     let center = UNUserNotificationCenter::currentNotificationCenter();

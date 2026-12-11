@@ -7,6 +7,8 @@ mod loop_guard;
 mod mcp;
 mod memory;
 mod model;
+mod safety;
+mod schema;
 mod session;
 mod skills;
 mod tools;
@@ -16,7 +18,7 @@ use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request};
 use session::Session;
 use std::io::{self, BufReader};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -102,19 +104,27 @@ struct Engine {
     steps: u32,
     /// Whether the provider's web search tool is offered; set by the service.
     web_search: bool,
-    /// Set once the provider refused that tool: it stays out until the engine ends.
-    search_refused: Arc<AtomicBool>,
-    usage_refused: Arc<AtomicBool>,
-    effort_refused: Arc<AtomicBool>,
+    /// What each model server refused (its web search tool, the usage option, reasoning
+    /// effort): left out of that server's requests until the engine ends.
+    refused: Arc<model::Refused>,
     running: Option<Running>,
     model: Option<String>,
     effort: Option<String>,
     fallback_model: Option<String>,
+    fallback: Option<(model::FallbackPolicy, Arc<Mutex<model::CircuitBreaker>>)>,
+    fast_model: Option<String>,
 }
 
 /// The model from the environment (`BATE_MODEL`), if any.
 fn default_model() -> Option<String> {
     std::env::var("BATE_MODEL").ok().filter(|m| !m.is_empty())
+}
+
+/// Optional Fast-slot model from the environment (`BATE_FAST_MODEL`), if any.
+fn default_fast_model() -> Option<String> {
+    std::env::var("BATE_FAST_MODEL")
+        .ok()
+        .filter(|m| !m.is_empty())
 }
 
 /// The folder the tools work in: `BATE_WORK_DIR`, the folder of the bot's project, or else the
@@ -172,6 +182,13 @@ fn main() {
             }
         }
     });
+    let fallback = model::FallbackPolicy::from_env().map(|policy| {
+        let breaker = Arc::new(Mutex::new(model::CircuitBreaker::new(
+            policy.failure_threshold,
+            policy.cooldown,
+        )));
+        (policy, breaker)
+    });
     let mut engine = Engine {
         out,
         inputs,
@@ -187,13 +204,13 @@ fn main() {
         instructions: String::new(),
         steps: proto::STEP_LIMIT,
         web_search: true,
-        search_refused: Arc::default(),
-        usage_refused: Arc::default(),
-        effort_refused: Arc::default(),
+        refused: Arc::default(),
         running: None,
         model: default_model(),
         effort: None,
         fallback_model: None,
+        fallback,
+        fast_model: default_fast_model(),
     };
     while let Ok(input) = rx.recv() {
         match input {
@@ -366,6 +383,12 @@ impl Engine {
                 self.fallback_model = Some(model).filter(|m| !m.is_empty());
                 self.respond(id, Ok(()));
             }
+            Op::FastModel { model } => {
+                self.fast_model = Some(model)
+                    .filter(|m| !m.is_empty())
+                    .or_else(default_fast_model);
+                self.respond(id, Ok(()));
+            }
             Op::Rewind { entry, fork } => {
                 let rewound = self.idle().and_then(|()| {
                     let session = self.session.as_mut().ok_or(NO_SESSION)?;
@@ -412,11 +435,14 @@ impl Engine {
                     let (out, inputs) = (self.out.clone(), self.inputs.clone());
                     let (connectors, dir) = (self.connectors.clone(), self.dir.clone());
                     thread::spawn(move || {
-                        for (name, names, read_only) in mcp.sync(&connectors, &dir, &control) {
+                        for (name, names, read_only, destructive) in
+                            mcp.sync(&connectors, &dir, &control)
+                        {
                             out.send(&Event::ConnectorLoaded {
                                 name,
                                 names,
                                 read_only,
+                                destructive,
                             });
                         }
                         let mut events = Vec::new();
@@ -471,17 +497,55 @@ impl Engine {
                     self.respond(id, Ok(()));
                 }
             },
+            Op::BrowserResult {
+                request: message,
+                output: text,
+                error,
+                images,
+            } => {
+                let open = self.running.as_ref().map(|r| lock(&r.control.question));
+                match open {
+                    Some(mut open)
+                        if open.as_deref() == Some(message.as_str())
+                            && message.starts_with(prefix) =>
+                    {
+                        *open = None;
+                        drop(open);
+                        self.respond(id, Ok(()));
+                        let r = self.running.as_ref().expect("checked above");
+                        if error.is_none()
+                            && let Some(first) = images.into_iter().next()
+                            && let Some(mime) = match first.media_type.as_str() {
+                                "image/png" => Some("image/png"),
+                                "image/jpeg" => Some("image/jpeg"),
+                                "image/gif" => Some("image/gif"),
+                                "image/webp" => Some("image/webp"),
+                                _ => None,
+                            }
+                        {
+                            *lock(&r.control.image) = Some(tools::ImageData {
+                                mime,
+                                data: first.data,
+                            });
+                        }
+                        let reply = match (text, error) {
+                            (Some(text), None) => Ok(text),
+                            (_, error) => Err(error.unwrap_or_else(|| "no reply".into())),
+                        };
+                        let _ = r.answers.send((message, reply));
+                    }
+                    open => {
+                        drop(open);
+                        self.respond(id, Err(format!("message {message} is not open")));
+                    }
+                }
+            }
             Op::Reply {
                 message,
                 text,
                 error,
             }
-            // What the browser, the desktop, an app or a later turn did is waited on as a message is (`b…`, `d…`, `a…` or `c…` in place of `m…`).
-            | Op::BrowserResult {
-                request: message,
-                output: text,
-                error,
-            }
+            // What the desktop, an app or a later turn did is waited on as a message is (`d…`, `a…` or `c…` in place of `m…`).
             | Op::DesktopResult {
                 request: message,
                 output: text,
@@ -585,11 +649,7 @@ impl Engine {
     fn begin_turn(&mut self, check: bool) -> Result<(turn::Turn, Work), String> {
         self.idle()?;
         let model = self.model.clone();
-        let provider = model::Provider::new(
-            self.search_refused.clone(),
-            self.usage_refused.clone(),
-            self.effort_refused.clone(),
-        );
+        let provider = model::Provider::new(self.refused.clone());
         let context = match std::env::var("BATE_MODEL_CONTEXT") {
             Ok(tokens) => Some(
                 tokens
@@ -607,7 +667,7 @@ impl Engine {
             answers,
             steer,
         });
-        let turn = turn::Turn {
+        let mut turn = turn::Turn {
             out: self.out.clone(),
             dir: self.dir.clone(),
             work: self.work.clone(),
@@ -615,7 +675,11 @@ impl Engine {
             model,
             effort: self.effort.clone(),
             fallback_model: self.fallback_model.clone(),
+            fast_model: self.fast_model.clone(),
             used_fallback: AtomicBool::new(false),
+            fallback: None,
+            subagents_spawned: AtomicUsize::new(0),
+            hydrated_tools: std::sync::Mutex::new(std::collections::HashSet::new()),
             context,
             check_back: false,
             connectors: self.connectors.clone(),
@@ -629,9 +693,12 @@ impl Engine {
             web_search: self.web_search,
             check,
             control,
-            answers: answers_rx,
-            steer: steer_rx,
+            answers: turn::AnswerBox::new(answers_rx),
+            steer: std::sync::Mutex::new(steer_rx),
         };
+        if let Some((policy, breaker)) = &self.fallback {
+            turn.set_fallback_policy(policy.clone(), breaker.clone());
+        }
         let mcp = std::mem::take(&mut self.mcp);
         Ok((turn, Work { session, mcp }))
     }
