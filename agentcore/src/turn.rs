@@ -18,7 +18,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Thread-safe holder for the engine's `Answer` channel, allowing concurrent read-only `fan_out`
@@ -219,6 +219,61 @@ const FAN_OUT_MAX_STEPS: u32 = 10;
 const FAN_OUT_OUTPUT_CAP: usize = 8 * 1024;
 const FAN_OUT_SYSTEM: &str = "\n\nYou are a disposable read-only research worker. Only use read-only tools (`read`, `search`, `web_fetch`) to gather facts for your single assigned item, then return a concise factual summary.";
 
+/// The JSON Schema for `browser`'s parameters.
+fn browser_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        json!({"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["open", "look", "click", "click_at", "type", "scroll", "press", "select", "back", "forward", "reload", "wait", "wait_for", "screenshot", "tabs", "open_tab", "switch_tab", "close_tab", "hover", "page_watch_hash"]},
+            "url": {"type": "string", "description": "For `open`, `open_tab`, `page_watch_hash`: an http or https address"},
+            "element": {"type": "integer", "description": "For `click`, `type`, `select`, `hover`, and optionally `press`: the element's number"},
+            "x": {"type": "number", "description": "For `click_at`: horizontal viewport coordinate (0 to 16384)"},
+            "y": {"type": "number", "description": "For `click_at`: vertical viewport coordinate (0 to 16384)"},
+            "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "For `click_at`: mouse button (default `left`)"},
+            "clickCount": {"type": "integer", "minimum": 1, "maximum": 2, "description": "For `click_at`: 1 for single click (default) or 2 for double click"},
+            "text": {"type": "string", "description": "For `type` or `wait_for`: text to type or wait for"},
+            "selector": {"type": "string", "description": "For `wait_for` or `page_watch_hash`: CSS selector"},
+            "secret": {"type": "string", "description": "For `type`, instead of `text`: the name of a secret the person gave you with request_secret; the service types its value, and only on the site it was saved for, and only into a password field (shown as `password field`; never a text field, a text area or an editable page). You never see it, and it is hidden if the page shows it back."},
+            "submit": {"type": "boolean", "description": "For `type`: send the form afterwards (Tier-3 hard-stop)"},
+            "direction": {"type": "string", "enum": ["up", "down"], "description": "For `scroll`"},
+            "key": {"type": "string", "enum": ["Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown"], "description": "For `press`"},
+            "option": {"type": "string", "description": "For `select`: the option's visible text"},
+            "seconds": {"type": "integer", "minimum": 1, "maximum": 10, "description": "For `wait` or `wait_for` timeout"},
+            "tab": {"type": "integer", "description": "For `switch_tab` or `close_tab`: 1-based tab index"},
+            "profile": {"type": "string", "description": "Optional browser sub-profile name (`default`, `work`, `ephemeral`)"},
+            "som": {"type": "boolean", "description": "For `screenshot`: draw numbered Set-of-Mark overlays matching element indices"}},
+            "required": ["action"]})
+    })
+}
+
+/// The JSON Schema for `desktop`'s parameters.
+fn desktop_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        json!({"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["apps", "look", "screenshot", "press", "set_value", "type"]},
+            "app": {"type": "string", "description": "The app's name, as `apps` lists it (all but `apps`)"},
+            "window": {"type": "integer", "description": "A window id from `apps` (default: the app's front window)"},
+            "element": {"type": "integer", "description": "For `press` and `set_value`, and optionally `type`: the element's number"},
+            "text": {"type": "string", "description": "For `type`"},
+            "value": {"type": "string", "description": "For `set_value`"}},
+            "required": ["action"]})
+    })
+}
+
+/// Validates `args` against `schema` before asking for approval or invoking the tool.
+fn validate_args(tool: &str, schema: &Value, args: &Map<String, Value>) -> Result<(), String> {
+    let errors = crate::schema::validate(schema, &Value::Object(args.clone()));
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Invalid arguments for `{tool}`: {}",
+            errors.join("; ")
+        ))
+    }
+}
+
 /// Whether deferred MCP tool-schema loading is active for this turn.
 fn should_defer_schemas(mcp: &Servers, blocked: &[String]) -> bool {
     let total = mcp.tool_count(blocked);
@@ -266,26 +321,7 @@ fn tool_list(
         }
         list.push(json!({"type": "function", "function": {"name": BROWSER,
             "description": "Use your own web browser, which the user can watch. Read actions (`open`, `look`, `scroll`, `back`, `forward`, `reload`, `wait`, `wait_for`, `screenshot` (PNG attached inline), `tabs`, `page_watch_hash`) are Tier-1; mutating actions (`click`, `click_at` viewport coordinates `(x, y)` for canvas or custom controls, `type`, `press`, `select`, `hover`, `open_tab`, `switch_tab`, `close_tab`) are Tier-2; form submits and payment/delete/send actions are Tier-3 hard-stops. Supports named `profile` (`default`, `work`, `ephemeral`).",
-            "parameters": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["open", "look", "click", "click_at", "type", "scroll", "press", "select", "back", "forward", "reload", "wait", "wait_for", "screenshot", "tabs", "open_tab", "switch_tab", "close_tab", "hover", "page_watch_hash"]},
-                "url": {"type": "string", "description": "For `open`, `open_tab`, `page_watch_hash`: an http or https address"},
-                "element": {"type": "integer", "description": "For `click`, `type`, `select`, `hover`, and optionally `press`: the element's number"},
-                "x": {"type": "number", "description": "For `click_at`: horizontal viewport coordinate (0 to 16384)"},
-                "y": {"type": "number", "description": "For `click_at`: vertical viewport coordinate (0 to 16384)"},
-                "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "For `click_at`: mouse button (default `left`)"},
-                "clickCount": {"type": "integer", "minimum": 1, "maximum": 2, "description": "For `click_at`: 1 for single click (default) or 2 for double click"},
-                "text": {"type": "string", "description": "For `type` or `wait_for`: text to type or wait for"},
-                "selector": {"type": "string", "description": "For `wait_for` or `page_watch_hash`: CSS selector"},
-                "secret": {"type": "string", "description": "For `type`, instead of `text`: the name of a secret the person gave you with request_secret; the service types its value, and only on the site it was saved for, and only into a password field (shown as `password field`; never a text field, a text area or an editable page). You never see it, and it is hidden if the page shows it back."},
-                "submit": {"type": "boolean", "description": "For `type`: send the form afterwards (Tier-3 hard-stop)"},
-                "direction": {"type": "string", "enum": ["up", "down"], "description": "For `scroll`"},
-                "key": {"type": "string", "enum": ["Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown"], "description": "For `press`"},
-                "option": {"type": "string", "description": "For `select`: the option's visible text"},
-                "seconds": {"type": "integer", "minimum": 1, "maximum": 10, "description": "For `wait` or `wait_for` timeout"},
-                "tab": {"type": "integer", "description": "For `switch_tab` or `close_tab`: 1-based tab index"},
-                "profile": {"type": "string", "description": "Optional browser sub-profile name (`default`, `work`, `ephemeral`)"},
-                "som": {"type": "boolean", "description": "For `screenshot`: draw numbered Set-of-Mark overlays matching element indices"}},
-                "required": ["action"]}}}));
+            "parameters": browser_schema()}}));
         list.push(json!({"type": "function", "function": {"name": REQUEST_SECRET,
             "description": "Ask the person for a secret, such as a password, to use on one site. They type it in a card; it goes to the Keychain and you never see it. You are told only whether it was saved. Then use the browser's `type` with `secret` set to the name. Ask only when a page needs a sign-in that you cannot do otherwise.",
             "parameters": {"type": "object", "properties": {
@@ -295,14 +331,7 @@ fn tool_list(
                 "required": ["name", "site", "why"]}}}));
         list.push(json!({"type": "function", "function": {"name": DESKTOP,
             "description": "See and control other apps on this Mac without taking the focus from the user. `apps` lists the apps and their windows (window ids). `look` reads a window as a tree of numbered elements; `press` or `set_value` act on an element by its number from the latest `look` of that window, and `type` types text into an element or into whatever has the focus. `screenshot` saves a picture of a window in your folder and gives its path. Look again after any action: the numbers change. If the user lacks a macOS permission, the result says which.",
-            "parameters": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["apps", "look", "screenshot", "press", "set_value", "type"]},
-                "app": {"type": "string", "description": "The app's name, as `apps` lists it (all but `apps`)"},
-                "window": {"type": "integer", "description": "A window id from `apps` (default: the app's front window)"},
-                "element": {"type": "integer", "description": "For `press` and `set_value`, and optionally `type`: the element's number"},
-                "text": {"type": "string", "description": "For `type`"},
-                "value": {"type": "string", "description": "For `set_value`"}},
-                "required": ["action"]}}}));
+            "parameters": desktop_schema()}}));
         list.extend(proto::apple::APPS.iter().map(apple_tool));
         if peers {
             list.push(json!({"type": "function", "function": {"name": MESSAGE,
@@ -1804,6 +1833,13 @@ impl Turn {
         if connector.is_some() && self.blocked_tools.iter().any(|b| b == tool) {
             return Err("This tool is blocked: the user does not allow it.".into());
         }
+        let schema = match &connector {
+            Some(_) => mcp.schema(tool),
+            None => tools::schema(tool),
+        };
+        if let Some(schema) = schema {
+            validate_args(tool, schema, args)?;
+        }
         let action = match &connector {
             Some(title) => Some((Kind::Connector, tool.to_owned(), title.clone())),
             None => tools::action(tool, args),
@@ -1901,6 +1937,7 @@ impl Turn {
                 ));
             }
         };
+        validate_args(BROWSER, browser_schema(), args)?;
         let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
         let (kind, target) = if is_read {
             (Kind::BrowserRead, format!("browser_read:{action_name}"))
@@ -1930,6 +1967,7 @@ impl Turn {
         // The whole action is the target, never cut: a grant is for exactly this, and the user
         // reads all of it.
         let what = proto::desktop::permission_target(args)?;
+        validate_args(DESKTOP, desktop_schema(), args)?;
         self.allowed(Kind::Desktop, what.clone(), format!("Desktop: {what}"))?;
         let id = self.wait_on("d");
         self.out.send(&Event::Desktop {

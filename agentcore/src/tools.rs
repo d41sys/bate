@@ -12,7 +12,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 /// Most output a `run`, `search`, or `web_fetch` returns; the rest is drained and dropped.
@@ -174,6 +174,16 @@ pub fn definitions() -> Value {
             &["url"]
         ),
     ])
+}
+
+/// The JSON Schema for a built-in tool's `parameters`, if `tool` is one of ours.
+pub fn schema(tool: &str) -> Option<&'static Value> {
+    static DEFS: OnceLock<Value> = OnceLock::new();
+    DEFS.get_or_init(definitions)
+        .as_array()?
+        .iter()
+        .find(|d| d["function"]["name"].as_str() == Some(tool))
+        .and_then(|d| d["function"].get("parameters"))
 }
 
 /// What a call would do, for the permission question: the kind of action, its exact target
