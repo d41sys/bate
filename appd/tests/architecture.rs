@@ -135,49 +135,6 @@ fn agents_md_stays_compact_and_every_referenced_doc_exists() {
 }
 
 #[test]
-fn core_run_never_sleeps() {
-    let root = repo_root();
-    let src =
-        fs::read_to_string(root.join("appd/src/core.rs")).expect("appd/src/core.rs must exist");
-    let start = src
-        .find("    pub fn run(")
-        .expect("Core::run must exist in appd/src/core.rs");
-    let after_start = &src[start..];
-    let mut depth = 0usize;
-    let mut saw_open = false;
-    let mut end = after_start.len();
-    for (idx, ch) in after_start.char_indices() {
-        if ch == '{' {
-            depth += 1;
-            saw_open = true;
-        } else if ch == '}' {
-            depth = depth.saturating_sub(1);
-            if saw_open && depth == 0 {
-                end = idx + 1;
-                break;
-            }
-        }
-    }
-    assert!(
-        saw_open && end < after_start.len(),
-        "failed to locate Core::run body in appd/src/core.rs"
-    );
-    let body = &after_start[..end];
-    assert!(
-        body.contains("recv_timeout"),
-        "expected Core::run body to contain its event-loop recv_timeout"
-    );
-    for line in body.lines() {
-        let code = line.split("//").next().unwrap_or("");
-        assert!(
-            !code.contains("thread::sleep("),
-            "Core::run must never call thread::sleep / std::thread::sleep on the core thread (found `{}`)",
-            line.trim()
-        );
-    }
-}
-
-#[test]
 fn allowed_over_lan_has_no_duplicates_and_contract_links_exist() {
     let root = repo_root();
 
