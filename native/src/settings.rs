@@ -19,7 +19,7 @@ use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
-use weft::{Act, Align, Cx, Edges, El, Justify, Role, SchemeChoice, col, rich, row, span};
+use weft::{Act, Align, Cx, Edges, El, Justify, Role, SchemeChoice, Shadow, col, rich, row, span};
 
 type V = El<App>;
 
@@ -32,6 +32,7 @@ pub const PAGE: &str = "settings-page";
 pub const CHATGPT: &str = "settings:chatgpt";
 pub const KEYCHAIN: &str = "settings:keychain";
 pub const PROVIDER: &str = "settings:provider";
+pub const PROVIDERS: &str = "settings:providers";
 pub const LAN: &str = "settings:lan";
 pub const HELPER: &str = "settings:helper";
 pub const QUICK: &str = "settings:quick";
@@ -206,6 +207,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     );
     watch(app, KEYCHAIN, "get_keychain", &["keychain_changed"]);
     watch(app, PROVIDER, "get_provider", &[]);
+    watch(app, PROVIDERS, "list_providers", &[]);
     app.watch(lan_resource());
     watch(app, HELPER, "get_helper", &["helper_changed"]);
     watch(app, QUICK, "get_quick_ask", &["quick_ask_changed"]);
@@ -645,6 +647,124 @@ struct Provider {
     from_env: bool,
 }
 
+/// A saved model-server profile returned by `list_providers`.
+///
+/// Holds strictly non-secret fields; raw API keys are never parsed or stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderProfile {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub default_model: Option<String>,
+    pub has_key: bool,
+}
+
+/// Parses a `list_providers` response (`{ "providers": [...] }`).
+///
+/// Only non-secret metadata fields are read; any secret/key fields and malformed rows are ignored.
+pub fn parse_provider_profiles(value: &Value) -> Vec<ProviderProfile> {
+    value
+        .get("providers")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let id = obj.get("id")?.as_str()?.trim();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let name = obj
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(id)
+                        .to_owned();
+                    let url = obj
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
+                    let default_model = obj
+                        .get("defaultModel")
+                        .or_else(|| obj.get("default_model"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let has_key = obj
+                        .get("hasKey")
+                        .or_else(|| obj.get("has_key"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    Some(ProviderProfile {
+                        id: id.to_owned(),
+                        name,
+                        url,
+                        default_model,
+                        has_key,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Renders a compact list of saved model-server profiles, or `None` when `profiles` is empty.
+pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Option<V> {
+    if profiles.is_empty() {
+        return None;
+    }
+    let items: Vec<V> = profiles
+        .iter()
+        .map(|profile| {
+            let mut header = row()
+                .gap(SPACE_2)
+                .align(Align::Center)
+                .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
+            if profile.has_key {
+                header = header.child(
+                    controls::kit_cx(k.scheme, |cx| {
+                        weft_kit::Badge::new("Key saved")
+                            .tone(weft_kit::Tone::Neutral)
+                            .build(cx)
+                    })
+                    .pad_xy(SPACE_2, 0.0)
+                    .radius(RADIUS_S),
+                );
+            }
+            let subtitle = match (&profile.default_model, profile.url.is_empty()) {
+                (Some(model), false) => format!("{} · {model}", profile.url),
+                (Some(model), true) => model.clone(),
+                (None, _) => profile.url.clone(),
+            };
+            let mut card = col()
+                .key(format!("settings-provider-profile-{}", profile.id))
+                .pad_xy(SPACE_3, SPACE_2)
+                .gap(SPACE_0)
+                .radius(RADIUS_M)
+                .fill(k.bg_soft)
+                .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+                .child(header);
+            if !subtitle.is_empty() {
+                card = card.child(words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+            }
+            card
+        })
+        .collect();
+    Some(
+        col()
+            .key("settings-provider-profiles")
+            .pad_xy(0.0, SPACE_2)
+            .gap(SPACE_2)
+            .child(words("Saved profiles", SIZE_SMALL, LEADING_SMALL, k.fg_muted).weight(500))
+            .children(items),
+    )
+}
+
 /// The room weft keeps at each end of a field's line for the caret, inside its padding.
 const CARET_ROOM: f32 = 2.0;
 
@@ -743,6 +863,11 @@ fn model(app: &App, k: &Tokens) -> V {
         rows.push(forms::actions(buttons).pad_xy(0.0, SPACE_2));
         rows.extend(run_problem(app, k, REMOVE));
     }
+    if let Some(profiles) = app.state.pages.get(PROVIDERS).map(parse_provider_profiles)
+        && let Some(section) = provider_profiles_section(k, &profiles)
+    {
+        rows.push(section);
+    }
     forms::group(k, Section::Model.id(), Section::Model.title(), rows)
 }
 
@@ -783,4 +908,92 @@ fn report(app: &App, k: &Tokens) -> V {
     }
     rows.extend(run_problem(app, k, REPORT));
     forms::group(k, Section::Report.id(), Section::Report.title(), rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weft::Scheme;
+
+    #[test]
+    fn parse_provider_profiles_ignores_secret_keys_and_malformed_rows() {
+        assert!(parse_provider_profiles(&json!({})).is_empty());
+        assert!(parse_provider_profiles(&json!({"providers": []})).is_empty());
+        assert!(parse_provider_profiles(&json!({"providers": "bad"})).is_empty());
+
+        let payload = json!({
+            "providers": [
+                {
+                    "id": "local",
+                    "name": "Local server",
+                    "url": "http://127.0.0.1:1234/v1",
+                    "defaultModel": "model-one",
+                    "hasKey": true,
+                    "apiKey": "sk-must-never-be-kept",
+                    "key": "sk-raw-secret"
+                },
+                {
+                    "id": "staging",
+                    "name": "Staging server",
+                    "url": "https://models.example.net/v1",
+                    "default_model": "",
+                    "has_key": false,
+                    "secret": "top-secret-value"
+                },
+                {"id": "", "name": "Empty id"},
+                {"name": "Missing id"},
+                null
+            ]
+        });
+
+        let profiles = parse_provider_profiles(&payload);
+        assert_eq!(
+            profiles,
+            vec![
+                ProviderProfile {
+                    id: "local".to_owned(),
+                    name: "Local server".to_owned(),
+                    url: "http://127.0.0.1:1234/v1".to_owned(),
+                    default_model: Some("model-one".to_owned()),
+                    has_key: true,
+                },
+                ProviderProfile {
+                    id: "staging".to_owned(),
+                    name: "Staging server".to_owned(),
+                    url: "https://models.example.net/v1".to_owned(),
+                    default_model: None,
+                    has_key: false,
+                },
+            ]
+        );
+        let debug = format!("{profiles:?}");
+        assert!(!debug.contains("sk-must-never-be-kept"));
+        assert!(!debug.contains("sk-raw-secret"));
+        assert!(!debug.contains("top-secret-value"));
+    }
+
+    #[test]
+    fn provider_profiles_section_is_none_when_empty_and_some_when_populated() {
+        let k = Tokens::of(Scheme::Light);
+        assert!(provider_profiles_section(&k, &[]).is_none());
+
+        let profiles = vec![
+            ProviderProfile {
+                id: "local".to_owned(),
+                name: "Local server".to_owned(),
+                url: "http://127.0.0.1:1234/v1".to_owned(),
+                default_model: Some("model-one".to_owned()),
+                has_key: true,
+            },
+            ProviderProfile {
+                id: "backup".to_owned(),
+                name: "Backup server".to_owned(),
+                url: "https://backup.example.net/v1".to_owned(),
+                default_model: None,
+                has_key: false,
+            },
+        ];
+        assert!(provider_profiles_section(&k, &profiles).is_some());
+        assert!(provider_profiles_section(&Tokens::of(Scheme::Dark), &profiles).is_some());
+    }
 }
