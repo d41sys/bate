@@ -14,15 +14,11 @@ jobs:
     runs-on: macos-latest # the service is macOS-only (launchd); the toolchain comes from rust-toolchain.toml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # The window's page is built first: the shell takes its files in at compile time.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 24
-      - run: npm ci && npm run build && npm test
-        working-directory: window/ui
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+          node-version-file: .nvmrc
+      # The gate is defined once, in the Makefile.
+      - run: make check
 
   # The engine alone also builds for Linux: benchmark tasks run it inside Linux containers.
   engine-linux:
@@ -44,7 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 24
+          node-version-file: .nvmrc
       # The tag is the version the running programs report; if the two differ, an updated
       # app would be offered the same release again.
       - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
