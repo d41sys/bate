@@ -309,10 +309,12 @@ fn moved(from: &Path, to: &Path) {
 
 /// SHA-256 over the folder's entries, each folder's in order of name, depth first: for each,
 /// its path from `root`, its kind, and for a file whether it runs, its length and the SHA-256
-/// of its bytes. A link or special file counts as itself, so one added later changes it.
+/// of its bytes. A symlink hashes its target (`read_link`), and other special files count as
+/// themselves, so adding or retargeting one changes it.
 /// A file's bytes are read again only when its inode, length, mtime or ctime moved: the
 /// service's one thread checks a workplace at each listing and each start of its program, and
-/// ctime cannot be set back by the file's owner.
+/// ctime cannot be set back by the file's owner. The `READ` cache lock is never held across
+/// disk I/O so background `prepare()` never stalls `Core::run`.
 pub fn fingerprint(root: &Path) -> io::Result<String> {
     fn walk(
         root: &Path,
@@ -357,29 +359,40 @@ pub fn fingerprint(root: &Path) -> io::Result<String> {
                     meta.ctime(),
                     meta.ctime_nsec(),
                 );
-                let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
-                let read = read.get_or_insert_default();
-                match read.get(&path) {
-                    Some((k, sum)) if *k == key => hash.update(sum),
-                    _ => {
-                        let mut file = fs::File::open(&path)?;
-                        let mut sum = digest::Context::new(&digest::SHA256);
-                        let mut buf = [0u8; 64 * 1024];
-                        let mut left = meta.len();
-                        while left > 0 {
-                            let take = buf.len().min(left as usize);
-                            let n = file.read(&mut buf[..take])?;
-                            if n == 0 {
-                                return Err(io::Error::other("a file got shorter"));
-                            }
-                            sum.update(&buf[..n]);
-                            left -= n as u64;
+                let cached = {
+                    let read = READ.lock().unwrap_or_else(|e| e.into_inner());
+                    read.as_ref()
+                        .and_then(|map| map.get(&path))
+                        .filter(|(k, _)| *k == key)
+                        .map(|(_, sum)| sum.clone())
+                };
+                if let Some(sum) = cached {
+                    hash.update(&sum);
+                } else {
+                    let mut file = fs::File::open(&path)?;
+                    let mut sum = digest::Context::new(&digest::SHA256);
+                    let mut buf = [0u8; 64 * 1024];
+                    let mut left = meta.len();
+                    while left > 0 {
+                        let take = buf.len().min(left as usize);
+                        let n = file.read(&mut buf[..take])?;
+                        if n == 0 {
+                            return Err(io::Error::other("a file got shorter"));
                         }
-                        let sum = sum.finish().as_ref().to_vec();
-                        hash.update(&sum);
-                        read.insert(path.clone(), (key, sum));
+                        sum.update(&buf[..n]);
+                        left -= n as u64;
                     }
+                    let sum = sum.finish().as_ref().to_vec();
+                    hash.update(&sum);
+                    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+                    read.get_or_insert_default().insert(path, (key, sum));
                 }
+            } else if meta.is_symlink() {
+                let target = fs::read_link(&path)?;
+                let target_bytes = target.as_os_str().as_bytes();
+                hash.update(b"l");
+                hash.update(&(target_bytes.len() as u64).to_le_bytes());
+                hash.update(target_bytes);
             } else {
                 hash.update(b"o");
             }
@@ -794,13 +807,22 @@ fn unpack_with_limits(
     run(&extract).map(drop)
 }
 
-/// A program that is a file of the workplace must be there and run.
+/// A program that is a file of the workplace must be there and run (and never a symlink).
 fn check_program(manifest: &Manifest, root: &Path) -> Result<(), String> {
     let command = &manifest.program.command;
     if !command.contains('/') {
         return Ok(());
     }
-    match fs::metadata(root.join(command)) {
+    let mut cur = root.to_path_buf();
+    for comp in Path::new(command).components() {
+        cur.push(comp);
+        let meta = fs::symlink_metadata(&cur)
+            .map_err(|_| format!("`{command}` is not in the workplace's folder"))?;
+        if meta.is_symlink() {
+            return Err(format!("`{command}` is not a file that can run"));
+        }
+    }
+    match fs::symlink_metadata(&cur) {
         Ok(meta) if meta.is_file() && meta.mode() & 0o100 != 0 => Ok(()),
         Ok(_) => Err(format!("`{command}` is not a file that can run")),
         Err(_) => Err(format!("`{command}` is not in the workplace's folder")),
@@ -1184,6 +1206,115 @@ Zip file size: 600000000 bytes, number of entries: 1
             LARGEST_DOWNLOAD,
         )
         .unwrap();
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn retargeting_a_symlink_changes_the_fingerprint() {
+        let root = std::env::temp_dir().join(format!("appd-{}-symlink-fp", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a"), "one").unwrap();
+        fs::write(root.join("b"), "two").unwrap();
+        std::os::unix::fs::symlink("a", root.join("link")).unwrap();
+        let before = fingerprint(&root).unwrap();
+        fs::remove_file(root.join("link")).unwrap();
+        std::os::unix::fs::symlink("b", root.join("link")).unwrap();
+        let after = fingerprint(&root).unwrap();
+        assert_ne!(before, after);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn check_program_rejects_symlinks() {
+        let root = std::env::temp_dir().join(format!("appd-{}-check-prog", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("real/run"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(root.join("real/run"), fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("../real/run", root.join("bin/run")).unwrap();
+        std::os::unix::fs::symlink("real", root.join("dirlink")).unwrap();
+
+        let make = |cmd: &str| Manifest {
+            name: "demo".into(),
+            version: "1".into(),
+            description: None,
+            author: None,
+            program: Program {
+                command: cmd.into(),
+                args: Vec::new(),
+            },
+            needs: Needs::default(),
+            downloads: Vec::new(),
+        };
+
+        assert!(check_program(&make("real/run"), &root).is_ok());
+        assert!(check_program(&make("bin/run"), &root).is_err());
+        assert!(check_program(&make("dirlink/run"), &root).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn unpack_rejects_archive_bombs_before_extracting() {
+        let root = std::env::temp_dir().join(format!("appd-{}-bomb", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        // 2 MiB of zeros compresses to ~2.5 KiB in both zip and tar.gz.
+        fs::write(src.join("zeros.bin"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+
+        let zip_path = root.join("bomb.zip");
+        let tar_path = root.join("bomb.tar.gz");
+        assert!(
+            Command::new("/usr/bin/zip")
+                .args(["-q", zip_path.to_str().unwrap(), "zeros.bin"])
+                .current_dir(&src)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("/usr/bin/tar")
+                .args(["-czf", tar_path.to_str().unwrap(), "zeros.bin"])
+                .current_dir(&src)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(fs::metadata(&zip_path).unwrap().len() < 50 * 1024);
+        assert!(fs::metadata(&tar_path).unwrap().len() < 50 * 1024);
+
+        let cap = 1024 * 1024;
+        let dest_zip = root.join("out-zip");
+        fs::create_dir(&dest_zip).unwrap();
+        let err =
+            unpack_with_limits("zip", &zip_path, &dest_zip, MAX_UNPACKED_ENTRIES, cap).unwrap_err();
+        assert!(err.contains("more than"), "{err}");
+        assert!(fs::read_dir(&dest_zip).unwrap().next().is_none());
+
+        let dest_tar = root.join("out-tar");
+        fs::create_dir(&dest_tar).unwrap();
+        let err = unpack_with_limits("tar.gz", &tar_path, &dest_tar, MAX_UNPACKED_ENTRIES, cap)
+            .unwrap_err();
+        assert!(err.contains("more than"), "{err}");
+        assert!(fs::read_dir(&dest_tar).unwrap().next().is_none());
+
+        let dest_ok = root.join("out-ok");
+        fs::create_dir(&dest_ok).unwrap();
+        unpack_with_limits(
+            "tar.gz",
+            &tar_path,
+            &dest_ok,
+            MAX_UNPACKED_ENTRIES,
+            4 * 1024 * 1024,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::metadata(dest_ok.join("zeros.bin")).unwrap().len(),
+            2 * 1024 * 1024
+        );
 
         fs::remove_dir_all(&root).unwrap();
     }

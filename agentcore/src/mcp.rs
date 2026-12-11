@@ -1,7 +1,7 @@
 //! MCP connectors: the bot's servers, their tools, and calls to them.
 //! JSON-RPC 2.0, over a child's stdin/stdout (one message per line) or over HTTP.
 
-use crate::tools::{Control, OUTPUT_CAP, kill_group};
+use crate::tools::{Control, ImageData, OUTPUT_CAP, kill_group};
 use proto::connectors::{Connector, Transport};
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -45,6 +45,10 @@ struct Tool {
     exposed: String,
     /// The server marks it read-only (`annotations.readOnlyHint`): its claim, not checked.
     read_only: bool,
+    /// The server marks it destructive (`annotations.destructiveHint`): triggers Tier-3 hard-stop.
+    destructive: bool,
+    /// One-line summary for deferred schema catalogs.
+    summary: String,
     /// In the OpenAI function-calling shape.
     definition: Value,
 }
@@ -74,17 +78,19 @@ impl Drop for Link {
     }
 }
 
+/// `(connector_name, tool_names, read_only_tools, destructive_tools)` reported after sync.
+pub type SyncedConnector = (String, Vec<String>, Vec<String>, Vec<String>);
+
 impl Servers {
     /// Makes the running servers match `connectors`: stops those removed, changed or disabled, and
     /// starts the new enabled ones. A connector that fails is reported on stderr (the service log);
-    /// the ones that loaded are returned with the model's names for their tools, and those of them
-    /// the server marks read-only, for the service to be told.
+    /// the ones that loaded are returned with `(connector, tool_names, read_only, destructive)`.
     pub fn sync(
         &mut self,
         connectors: &[Connector],
         dir: &Path,
         control: &Control,
-    ) -> Vec<(String, Vec<String>, Vec<String>)> {
+    ) -> Vec<SyncedConnector> {
         // A server that has stopped is forgotten here, so it is started again below.
         self.0.retain_mut(|(known, server)| {
             connectors.contains(known) && server.as_mut().is_none_or(Server::alive)
@@ -133,7 +139,13 @@ impl Servers {
                     .filter(|t| t.read_only)
                     .map(|t| t.exposed.clone())
                     .collect();
-                loaded.push((connector.name.clone(), names, read_only));
+                let destructive = server
+                    .tools
+                    .iter()
+                    .filter(|t| t.destructive)
+                    .map(|t| t.exposed.clone())
+                    .collect();
+                loaded.push((connector.name.clone(), names, read_only, destructive));
             }
             let server = server
                 .map_err(|e| eprintln!("connector {}: {e}", connector.name))
@@ -150,10 +162,43 @@ impl Servers {
             .flat_map(|(c, server)| server.tools.iter().map(move |t| (c, t)))
     }
 
-    /// What the model is offered: every tool but the `blocked` ones (by the model's name).
-    pub fn definitions<'a>(&'a self, blocked: &'a [String]) -> impl Iterator<Item = &'a Value> {
+    /// What the model is offered: every tool but the `blocked` ones (by the model's name),
+    /// optionally restricted to a `hydrated` set when deferred schema loading is active.
+    pub fn definitions<'a>(
+        &'a self,
+        blocked: &'a [String],
+        hydrated: Option<&'a std::collections::HashSet<String>>,
+    ) -> impl Iterator<Item = &'a Value> + 'a {
+        self.tools()
+            .filter(move |(_, t)| {
+                !blocked.contains(&t.exposed) && hydrated.is_none_or(|set| set.contains(&t.exposed))
+            })
+            .map(|(_, t)| &t.definition)
+    }
+
+    /// Number of non-blocked MCP tools currently available across all loaded servers.
+    pub fn tool_count(&self, blocked: &[String]) -> usize {
         self.tools()
             .filter(|(_, t)| !blocked.contains(&t.exposed))
+            .count()
+    }
+
+    /// One-line summaries of all non-blocked MCP tools `(exposed_name, summary)` for deferred
+    /// schema loading so installing 30+ plugins causes zero prompt bloat.
+    pub fn catalog(&self, blocked: &[String]) -> Vec<(String, String)> {
+        self.tools()
+            .filter(|(_, t)| !blocked.contains(&t.exposed))
+            .map(|(_, t)| (t.exposed.clone(), t.summary.clone()))
+            .collect()
+    }
+
+    /// Returns the full JSON tool definition for `tool` if it exists and is not blocked.
+    pub fn definition_of(&self, tool: &str, blocked: &[String]) -> Option<&Value> {
+        if blocked.iter().any(|b| b == tool) {
+            return None;
+        }
+        self.tools()
+            .find(|(_, t)| t.exposed == tool)
             .map(|(_, t)| &t.definition)
     }
 
@@ -328,9 +373,17 @@ impl Server {
                 }
                 let description = tool["description"].as_str().unwrap_or("");
                 let description = &description[..description.floor_char_boundary(MAX_DESCRIPTION)];
+                let summary_raw = description
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim();
+                let summary = summary_raw[..summary_raw.floor_char_boundary(120)].to_owned();
                 server.tools.push(Tool {
                     name: name.to_owned(),
                     read_only: tool["annotations"]["readOnlyHint"] == true,
+                    destructive: tool["annotations"]["destructiveHint"] == true,
+                    summary,
                     definition: json!({"type": "function", "function":
                         {"name": exposed, "description": description, "parameters": parameters}}),
                     exposed,
@@ -460,17 +513,44 @@ impl Server {
             timeout,
             control,
         )?;
+        /// Largest base64-encoded image accepted from an MCP tool result (~5 MiB decoded).
+        const MAX_IMAGE_B64: usize = 7 << 20;
         let mut text = String::new();
         for part in result["content"].as_array().into_iter().flatten() {
             if !text.is_empty() {
                 text.push('\n');
             }
-            match part["text"].as_str() {
-                Some(t) => text.push_str(t),
-                None => text.push_str(&format!(
-                    "[{} content]",
-                    part["type"].as_str().unwrap_or("unknown")
-                )),
+            match part["type"].as_str() {
+                Some("image") => {
+                    let mime_static = match part["mimeType"].as_str().unwrap_or("") {
+                        "image/png" => Some("image/png"),
+                        "image/jpeg" => Some("image/jpeg"),
+                        "image/webp" => Some("image/webp"),
+                        "image/gif" => Some("image/gif"),
+                        _ => None,
+                    };
+                    let data = part["data"].as_str().unwrap_or("");
+                    if let Some(mime) = mime_static
+                        && !data.is_empty()
+                        && data.len() <= MAX_IMAGE_B64
+                    {
+                        *control.image.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(ImageData {
+                                mime,
+                                data: data.to_owned(),
+                            });
+                        text.push_str(&format!("[image attached: {mime}]"));
+                    } else {
+                        text.push_str("[image content omitted: unsupported type or exceeds 5 MiB]");
+                    }
+                }
+                _ => match part["text"].as_str() {
+                    Some(t) => text.push_str(t),
+                    None => text.push_str(&format!(
+                        "[{} content]",
+                        part["type"].as_str().unwrap_or("unknown")
+                    )),
+                },
             }
         }
         if text.len() > OUTPUT_CAP {
