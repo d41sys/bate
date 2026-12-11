@@ -275,6 +275,7 @@ impl Server {
                 let mut child = Command::new(command)
                     .args(args)
                     .env_remove(crate::model::KEY)
+                    .env_remove(crate::model::FALLBACK_KEY)
                     .envs(env)
                     .current_dir(dir)
                     .stdin(Stdio::piped())
