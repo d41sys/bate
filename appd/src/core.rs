@@ -2623,10 +2623,8 @@ impl Core {
                 let name = str_field(f, "name")?.to_owned();
                 self.reply_later(client, id, "preview_skill_catalog", move || {
                     let entry = catalog::skill_entry(&name)?;
-                    catalog::skill_unpacked(&entry, |folder| {
-                        let (skill, entries, bytes) = skills::preview(folder)?;
-                        Ok(json!({"entry": entry, "skill": skill, "entries": entries, "bytes": bytes}))
-                    })
+                    let (skill, entries, bytes) = catalog::skill_preview(&entry)?;
+                    Ok(json!({"entry": entry, "skill": skill, "entries": entries, "bytes": bytes}))
                 });
                 Ok(None)
             }
@@ -2644,7 +2642,7 @@ impl Core {
                                 format!("the catalog now lists another {name} than the one shown: look at it again"),
                             ));
                         }
-                        catalog::skill_unpacked(&entry, |folder| skills::install(&bot, folder))
+                        catalog::install_skill(&bot, &entry)
                     });
                     let _ = tx.send(Msg::SkillInstalled {
                         client,
@@ -4146,7 +4144,7 @@ impl Core {
                 let now = now_ms();
                 // Reading the logs and packing them is not for this thread.
                 self.reply_later(client, id, "export_report", move || {
-                    let path = crate::report::write(&settings, &secrets, now).map_err(failed)?;
+                    let path = crate::report::write(settings, &secrets, now).map_err(failed)?;
                     Ok(json!({"path": path}))
                 });
                 Ok(None)
@@ -9694,7 +9692,7 @@ impl Core {
                 conversation,
                 path: path.clone(),
                 earlier: earlier.clone().map(String::into_bytes),
-                after: Some(after.clone()),
+                after: after.clone(),
                 who: "bot",
                 at: now_ms(),
                 bot: None,
@@ -10996,7 +10994,10 @@ impl Core {
             egress.as_ref(),
         )
         .map_err(|e| e.to_string())?;
-        run.arg("-c").arg(command).current_dir(&work);
+        run.arg("-c")
+            .arg(command)
+            .current_dir(&work)
+            .env_remove(limit::FALLBACK_KEY);
         Ok(run)
     }
 
