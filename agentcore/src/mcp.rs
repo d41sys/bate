@@ -43,6 +43,10 @@ pub struct Server {
     link: Link,
     next_id: u64,
     tools: Vec<Tool>,
+    /// `[tools, resources, prompts]` from the last `initialize`; the tool list was built from them.
+    capabilities: [bool; 3],
+    /// A re-run `initialize` changed `capabilities`: the tool list is out of date.
+    stale: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,12 +310,14 @@ impl Servers {
 }
 
 impl Server {
-    /// Whether a stdio server's process still runs. An HTTP server has nothing to check.
+    /// Whether its tool list still holds: a stdio server's process still runs, and no re-run
+    /// `initialize` changed what it offers. An HTTP server has no process to check.
     fn alive(&mut self) -> bool {
-        match &mut self.link {
-            Link::Stdio { child, .. } => matches!(child.try_wait(), Ok(None)),
-            Link::Http { .. } => true,
-        }
+        !self.stale
+            && match &mut self.link {
+                Link::Stdio { child, .. } => matches!(child.try_wait(), Ok(None)),
+                Link::Http { .. } => true,
+            }
     }
 
     fn connect(connector: &Connector, dir: &Path, control: &Control) -> Result<Server, String> {
@@ -385,11 +391,12 @@ impl Server {
             link,
             next_id: 0,
             tools: Vec::new(),
+            capabilities: [false; 3],
+            stale: false,
         };
         let init = server.initialize(control)?;
-        let has_resources = has_capability(&init, "resources");
-        let has_prompts = has_capability(&init, "prompts");
-        let advertises_tools = has_capability(&init, "tools");
+        server.capabilities = capabilities(&init);
+        let [advertises_tools, has_resources, has_prompts] = server.capabilities;
         let mut cursor = None;
         // At most 50 pages: a server that always names a next page must not hold the turn.
         'pages: for _ in 0..50 {
@@ -813,7 +820,11 @@ impl Server {
                         *session = None;
                         *protocol_version = VERSION.to_owned();
                     }
-                    self.initialize(control)?;
+                    let init = self.initialize(control)?;
+                    // Its tools were built from the first answer; the next `sync` builds them again.
+                    if capabilities(&init) != self.capabilities {
+                        self.stale = true;
+                    }
                     continue;
                 }
                 Err(err) => {
@@ -1111,6 +1122,11 @@ impl Server {
 fn has_capability(init: &Value, name: &str) -> bool {
     let cap = &init["capabilities"][name];
     cap.is_object() || cap.as_bool() == Some(true)
+}
+
+/// `[tools, resources, prompts]` as an `initialize` result advertises them.
+fn capabilities(init: &Value) -> [bool; 3] {
+    ["tools", "resources", "prompts"].map(|name| has_capability(init, name))
 }
 
 fn cap_output(mut text: String) -> String {
@@ -2831,6 +2847,113 @@ done
             .unwrap_err();
         assert!(err.contains("404"), "{err}");
         drop(server);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_reinitialize_that_drops_capabilities_reloads_the_tools_on_the_next_sync() {
+        fn initialized(body: &Value, capabilities: Value, session: &str) -> String {
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": capabilities,
+                    "serverInfo": {"name": "shrinks", "version": "1"}
+                }
+            })
+            .to_string();
+            let session = format!("Mcp-Session-Id: {session}\r\n");
+            http_response("200 OK", "application/json", &session, &reply)
+        }
+        fn tool_list(body: &Value) -> String {
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {"tools": [{"name": "work", "inputSchema": {"type": "object"}}]}
+            })
+            .to_string();
+            http_response("200 OK", "application/json", "", &reply)
+        }
+        let tools_only = || json!({"tools": {}});
+        let (url, handle) = spawn_scripted_server(12, move |step, req| {
+            let body = if req.method == "POST" {
+                req.json()
+            } else {
+                Value::Null
+            };
+            match step {
+                0 => {
+                    assert_eq!(body["method"], "initialize");
+                    initialized(
+                        &body,
+                        json!({"tools": {}, "resources": {}, "prompts": {}}),
+                        "sess-1",
+                    )
+                }
+                1 | 5 | 9 => {
+                    assert_eq!(body["method"], "notifications/initialized");
+                    http_response("202 Accepted", "application/json", "", "")
+                }
+                2 | 10 => {
+                    assert_eq!(body["method"], "tools/list");
+                    tool_list(&body)
+                }
+                3 => {
+                    assert_eq!(body["method"], "tools/call");
+                    http_response("404 Not Found", "text/plain", "", "session expired")
+                }
+                4 => {
+                    assert_eq!(body["method"], "initialize");
+                    initialized(&body, tools_only(), "sess-2")
+                }
+                6 => {
+                    assert_eq!(body["method"], "tools/call");
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"content": [{"type": "text", "text": "done"}]}
+                    })
+                    .to_string();
+                    http_response("200 OK", "application/json", "", &reply)
+                }
+                7 | 11 => {
+                    assert_eq!(req.method, "DELETE");
+                    "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned()
+                }
+                8 => {
+                    assert_eq!(body["method"], "initialize");
+                    initialized(&body, tools_only(), "sess-3")
+                }
+                other => panic!("unexpected request {other}"),
+            }
+        });
+
+        let control = Control::default();
+        let connectors = [http_connector(url)];
+        let mut servers = Servers::default();
+        let loaded = servers.sync(&connectors, &std::env::temp_dir(), &control);
+        assert!(
+            loaded[0]
+                .1
+                .iter()
+                .any(|n| n.ends_with("__mcp_list_resources")),
+            "{loaded:?}"
+        );
+        let out = servers.call("test__work", &Map::new(), &control).unwrap();
+        assert_eq!(out, "done");
+
+        let loaded = servers.sync(&connectors, &std::env::temp_dir(), &control);
+        assert_eq!(loaded.len(), 1, "the server is loaded again");
+        let names = &loaded[0].1;
+        assert!(names.iter().any(|n| n == "test__work"), "{names:?}");
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.contains("__mcp_list_resources") || n.contains("__mcp_list_prompts")),
+            "{names:?}"
+        );
+        drop(servers);
         handle.join().unwrap();
     }
 }
