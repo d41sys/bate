@@ -132,10 +132,10 @@ function ModelServer() {
           }}
         >
           <Setting id="provider-url" title="URL" hint="For when you are not signed in to ChatGPT. http:// or https:// with a host, and no user name, password or query." error={error("save")}>
-            <input placeholder="http://127.0.0.1:1234/v1" value={url} onChange={(e) => (edit("save"), setUrl(e.target.value))} />
+            <input placeholder="http://127.0.0.1:1234/v1" value={url} onChange={(e) => (edit("save"), edit("remove"), setUrl(e.target.value))} />
           </Setting>
           <Setting id="provider-key" title="API key" hint="Optional. A saved key is never shown again; enter a new one to change it.">
-            <input type="password" autoComplete="off" placeholder={provider.hasKey ? (provider.fromEnv ? "(key from the environment)" : "(key saved; enter new to change)") : "optional"} value={key} onChange={(e) => (edit("save"), setKey(e.target.value))} />
+            <input type="password" autoComplete="off" placeholder={provider.hasKey ? (provider.fromEnv ? "(key from the environment)" : "(key saved; enter new to change)") : "optional"} value={key} onChange={(e) => (edit("save"), edit("remove"), setKey(e.target.value))} />
           </Setting>
           <div className="actions">
             <button>Save</button>

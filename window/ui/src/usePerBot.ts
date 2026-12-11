@@ -8,15 +8,30 @@ export function usePerBot<T>(bots: Bot[], command: string, key: string, changed:
   const [error, setError] = useState("");
   const ids = bots.map((b) => b.id).join();
   useEffect(() => {
-    const load = () =>
-      Promise.all(bots.map((b) => request<Record<string, T[]>>(command, { bot: b.id }).then((d) => ({ bot: b.id, items: d[key] })))).then(
-        (all) => (setLists(all), setError("")),
-        (e: Error) => setError(e.message),
+    let gone = false;
+    let seq = 0;
+    const load = () => {
+      const mine = ++seq;
+      return Promise.all(bots.map((b) => request<Record<string, T[]>>(command, { bot: b.id }).then((d) => ({ bot: b.id, items: d[key] })))).then(
+        (all) => {
+          if (gone || mine !== seq) return;
+          setLists(all);
+          setError("");
+        },
+        (e: Error) => {
+          if (gone || mine !== seq) return;
+          setError(e.message);
+        },
       );
+    };
     void load();
-    return listen((frame) => {
+    const stop = listen((frame) => {
       if (frame.type === changed) void load();
     });
+    return () => {
+      gone = true;
+      stop();
+    };
   }, [ids, command, key, changed]);
   return { lists, error };
 }
