@@ -1270,4 +1270,27 @@ extra:
             })
         );
     }
+
+    #[test]
+    fn unquoting_preserves_trailing_and_mismatched_quotes() {
+        let skill =
+            parse("---\nname: quote-test\ndescription: Use 'foo'\nauthor: O'Brien'\n---\nBody\n")
+                .unwrap();
+        assert_eq!(skill.description, "Use 'foo'");
+        assert_eq!(skill.author.as_deref(), Some("O'Brien'"));
+
+        // A quote left open is refused instead of being silently stripped.
+        assert!(parse("---\nname: quote-test\ndescription: \"foo'\n---\nBody\n").is_err());
+        assert!(
+            parse("---\nname: quote-test\ndescription: ok\nauthor: 'bar\"\n---\nBody\n").is_err()
+        );
+
+        let matched = parse(
+            "---\nname: 'quote-test'\ndescription: \"Use 'foo'\"\nauthor: 'O''Brien'\n---\nBody\n",
+        )
+        .unwrap();
+        assert_eq!(matched.name, "quote-test");
+        assert_eq!(matched.description, "Use 'foo'");
+        assert_eq!(matched.author.as_deref(), Some("O'Brien"));
+    }
 }
