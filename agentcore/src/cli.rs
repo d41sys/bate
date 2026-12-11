@@ -339,6 +339,7 @@ fn handle_claude(v: &Value, st: &mut ParseState) {
                 st.usage = Some(Tokens {
                     input: base_in + cache_create + cache_read,
                     cached: cache_read,
+                    cache_write: cache_create,
                     output: out_tok,
                 });
             }
@@ -454,6 +455,7 @@ fn handle_codex(v: &Value, st: &mut ParseState) {
                 st.usage = Some(Tokens {
                     input: u["input_tokens"].as_u64().unwrap_or(0),
                     cached: u["cached_input_tokens"].as_u64().unwrap_or(0),
+                    cache_write: 0,
                     output: u["output_tokens"].as_u64().unwrap_or(0),
                 });
             }
@@ -531,14 +533,11 @@ fn handle_pi(v: &Value, st: &mut ParseState) {
             if msg["role"] == "assistant" {
                 let u = &msg["usage"];
                 if u.is_object() {
-                    let prev = st.usage.unwrap_or(Tokens {
-                        input: 0,
-                        cached: 0,
-                        output: 0,
-                    });
+                    let prev = st.usage.unwrap_or_default();
                     st.usage = Some(Tokens {
                         input: prev.input + u["input"].as_u64().unwrap_or(0),
                         cached: prev.cached + u["cacheRead"].as_u64().unwrap_or(0),
+                        cache_write: prev.cache_write + u["cacheWrite"].as_u64().unwrap_or(0),
                         output: prev.output + u["output"].as_u64().unwrap_or(0),
                     });
                 }
@@ -587,14 +586,11 @@ fn handle_opencode(v: &Value, st: &mut ParseState) {
         "step_finish" => {
             let u = &v["part"]["tokens"];
             if u.is_object() {
-                let prev = st.usage.unwrap_or(Tokens {
-                    input: 0,
-                    cached: 0,
-                    output: 0,
-                });
+                let prev = st.usage.unwrap_or_default();
                 st.usage = Some(Tokens {
                     input: prev.input + u["input"].as_u64().unwrap_or(0),
                     cached: prev.cached + u["cache"]["read"].as_u64().unwrap_or(0),
+                    cache_write: prev.cache_write + u["cache"]["write"].as_u64().unwrap_or(0),
                     output: prev.output + u["output"].as_u64().unwrap_or(0),
                 });
             }
@@ -1004,6 +1000,7 @@ mod tests {
             Some(Tokens {
                 input: 160,
                 cached: 30,
+                cache_write: 10,
                 output: 45
             })
         );
@@ -1029,6 +1026,7 @@ mod tests {
             Some(Tokens {
                 input: 500,
                 cached: 200,
+                cache_write: 0,
                 output: 80
             })
         );
@@ -1054,6 +1052,7 @@ mod tests {
             Some(Tokens {
                 input: 250,
                 cached: 70,
+                cache_write: 0,
                 output: 40
             })
         );

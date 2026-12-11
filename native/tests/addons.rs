@@ -266,6 +266,11 @@ fn a_new_connector_is_made_in_the_sheet_and_goes_to_each_bot_ticked() {
         "addons:sheet:url",
         "https://weather.example.net/mcp",
     );
+    type_into(
+        &mut w,
+        "addons:sheet:headers",
+        "X-Team: orchard\nX-Mode: dry",
+    );
     assert!(!w.rt.press_key("sheet-go"), "no bot is ticked");
     press(&mut w, "sheet-who-b4");
     press(&mut w, "sheet-who-b5");
@@ -279,6 +284,10 @@ fn a_new_connector_is_made_in_the_sheet_and_goes_to_each_bot_ticked() {
     assert_eq!(
         sets[0]["connector"]["transport"]["url"],
         "https://weather.example.net/mcp"
+    );
+    assert_eq!(
+        sets[0]["connector"]["transport"]["headers"],
+        json!({"X-Team": "orchard", "X-Mode": "dry"})
     );
     assert_eq!(sets[1]["bot"], "b5");
     assert!(shows(&mut w.rt, "weather"));
@@ -307,6 +316,7 @@ fn a_program_is_one_argument_on_each_line() {
     type_into(&mut w, "addons:sheet:name", "files");
     type_into(&mut w, "addons:sheet:command", "npx");
     type_into(&mut w, "addons:sheet:args", "files-mcp\n--root\nmy folder");
+    type_into(&mut w, "addons:sheet:env", "REGION=eu\nMODE=dry");
     press(&mut w, "sheet-who-b6");
     confirm(&mut w);
     let set = requests_of(&w.service, "set_connector").remove(0);
@@ -316,6 +326,10 @@ fn a_program_is_one_argument_on_each_line() {
     assert_eq!(
         set["connector"]["transport"]["args"],
         json!(["files-mcp", "--root", "my folder"])
+    );
+    assert_eq!(
+        set["connector"]["transport"]["env"],
+        json!({"REGION": "eu", "MODE": "dry"})
     );
 }
 

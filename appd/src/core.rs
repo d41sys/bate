@@ -9694,7 +9694,7 @@ impl Core {
                 conversation,
                 path: path.clone(),
                 earlier: earlier.clone().map(String::into_bytes),
-                after: Some(after.clone()),
+                after: after.clone(),
                 who: "bot",
                 at: now_ms(),
                 bot: None,
