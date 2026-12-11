@@ -11761,13 +11761,20 @@ fn a_workplace_is_installed_from_a_folder_with_the_care_a_skill_gets() {
         fs::read_dir(home.join("staging")).map_or(true, |mut d| d.next().is_none())
     });
 
+    let counter_ver = {
+        let m: Value = serde_json::from_str(
+            &fs::read_to_string(example_workplace().join("workplace.json")).unwrap(),
+        )
+        .unwrap();
+        m["version"].as_str().unwrap().to_owned()
+    };
     let made = w.ok("install_workplace", json!({"path": example_workplace()}))["workplace"].clone();
     assert_eq!(made["name"], "counter");
     assert_eq!(made["manifest"]["program"]["command"], "python3");
     let listed = w.ok("list_workplaces", json!({}))["workplaces"].clone();
     let one = &listed[0];
     assert_eq!(listed.as_array().unwrap().len(), 1);
-    assert_eq!(one["version"], "1.0.0");
+    assert_eq!(one["version"], counter_ver.as_str());
     assert_eq!(one["manifest"]["needs"]["commands"], json!(["python3"]));
     assert_eq!(one["skills"][0]["name"], "count-things");
     assert_eq!(one["roles"].as_array().unwrap().len(), 1);
@@ -11788,7 +11795,7 @@ fn a_workplace_is_installed_from_a_folder_with_the_care_a_skill_gets() {
     let newer = copied_workplace("wp-newer");
     let text = fs::read_to_string(newer.join("workplace.json")).unwrap();
     let text = text
-        .replace("1.0.0", "2.0.0")
+        .replace(counter_ver.as_str(), "2.0.0")
         .replace("\"program\"", "\"author\": \"Ada L.\", \"program\"");
     fs::write(newer.join("workplace.json"), text).unwrap();
     // Shown before it is installed, and in the list after.
@@ -13065,10 +13072,17 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
     let _ = fs::remove_dir_all(&site.0);
     fs::create_dir_all(&site.0).unwrap();
     let (host, files) = changing_host();
+    let counter_ver = {
+        let m: Value = serde_json::from_str(
+            &fs::read_to_string(example_workplace().join("workplace.json")).unwrap(),
+        )
+        .unwrap();
+        m["version"].as_str().unwrap().to_owned()
+    };
     let v1 = packed(&example_workplace(), "v1");
-    let url1 = host.url("/counter-1.0.0.tar.gz");
-    serve(&files, "/counter-1.0.0.tar.gz", &v1);
-    let mut signed = catalog_entry("counter", "1.0.0", &url1, &v1);
+    let url1 = host.url(&format!("/counter-{counter_ver}.tar.gz"));
+    serve(&files, &format!("/counter-{counter_ver}.tar.gz"), &v1);
+    let mut signed = catalog_entry("counter", &counter_ver, &url1, &v1);
     signed["author"] = json!("Ada L.");
     serve_catalog(&files, vec![signed.clone()]);
     let _service = catalog_service(&home, &host);
@@ -13100,7 +13114,7 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
 
     // Shown before it is installed: all its needs are new, and nothing is kept.
     let preview = w.ok("preview_catalog", json!({"name": "counter"}));
-    assert_eq!(preview["manifest"]["version"], "1.0.0");
+    assert_eq!(preview["manifest"]["version"], counter_ver.as_str());
     assert_eq!(preview["newly"]["commands"], json!(["python3"]));
     assert_eq!(preview["newly"]["downloads"], json!([]));
     assert_eq!(preview["downloadBytes"], 0);
@@ -13116,7 +13130,7 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
         json!({"name": "counter", "sha256": sha256_of(&v1)}),
     )["workplace"]
         .clone();
-    assert_eq!(made["version"], "1.0.0");
+    assert_eq!(made["version"], counter_ver.as_str());
     assert_eq!(made["archive"], sha256_of(&v1));
     let installed = home.join("workplaces").join("counter");
     assert!(
@@ -13124,7 +13138,7 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
             && installed.join("skills/count-things/SKILL.md").exists()
     );
     let listed = w.ok("list_catalog", json!({}))["catalog"].clone();
-    assert_eq!(listed[0]["installedVersion"], "1.0.0");
+    assert_eq!(listed[0]["installedVersion"], counter_ver.as_str());
     assert_eq!(listed[0]["update"], false);
     staging_is_empty(&home);
 
@@ -13158,7 +13172,7 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
     serve_catalog(&files, vec![catalog_entry("counter", "2.0.0", &url2, &v2)]);
     let listed = w.ok("list_catalog", json!({}))["catalog"].clone();
     assert_eq!(listed[0]["version"], "2.0.0");
-    assert_eq!(listed[0]["installedVersion"], "1.0.0");
+    assert_eq!(listed[0]["installedVersion"], counter_ver.as_str());
     assert_eq!(listed[0]["update"], true);
     let preview = w.ok("preview_catalog", json!({"name": "counter"}));
     assert_eq!(preview["newly"]["folders"], json!(["~/data"]));
@@ -13168,7 +13182,7 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
     assert_eq!(preview["downloadBytes"], model.len());
     assert_eq!(preview["hosts"], json!([host.addr()]));
     let installed_now = w.ok("list_workplaces", json!({}))["workplaces"][0].clone();
-    assert_eq!(installed_now["version"], "1.0.0");
+    assert_eq!(installed_now["version"], counter_ver.as_str());
     assert_eq!(installed_now["archive"], sha256_of(&v1));
 
     // Only the command applies it, once the downloads are agreed to and the entry is the one shown.
@@ -13225,8 +13239,16 @@ fn a_catalog_archive_that_is_not_what_the_catalog_pins_is_refused_and_leaves_not
     let _service = catalog_service(&home, &host);
     let mut w = Window::connect(&home);
 
+    let counter_ver = {
+        let m: Value = serde_json::from_str(
+            &fs::read_to_string(example_workplace().join("workplace.json")).unwrap(),
+        )
+        .unwrap();
+        m["version"].as_str().unwrap().to_owned()
+    };
+    let holds_ver = format!("holds counter {counter_ver}");
     let entry = |f: &dyn Fn(&mut Value)| {
-        let mut e = catalog_entry("counter", "1.0.0", &url, &good);
+        let mut e = catalog_entry("counter", &counter_ver, &url, &good);
         f(&mut e);
         e
     };
@@ -13254,7 +13276,7 @@ fn a_catalog_archive_that_is_not_what_the_catalog_pins_is_refused_and_leaves_not
         (
             "other version",
             entry(&|e| e["version"] = json!("9")),
-            "holds counter 1.0.0",
+            holds_ver.as_str(),
         ),
         (
             "missing",
@@ -13263,7 +13285,7 @@ fn a_catalog_archive_that_is_not_what_the_catalog_pins_is_refused_and_leaves_not
         ),
         (
             "a link",
-            catalog_entry("counter", "1.0.0", &host.url("/link.tar.gz"), &linked),
+            catalog_entry("counter", &counter_ver, &host.url("/link.tar.gz"), &linked),
             "not a plain file",
         ),
     ];

@@ -33,28 +33,56 @@ public class BateServer extends GhidraScript {
 	protected void run() throws Exception {
 		BufferedReader in =
 			new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-		say(Map.of("ready", true));
-		String line;
-		while ((line = in.readLine()) != null) {
-			if (line.isBlank()) {
-				continue;
+		try {
+			say(Map.of("ready", true));
+			String line;
+			while ((line = in.readLine()) != null) {
+				if (line.isBlank()) {
+					continue;
+				}
+				Map<String, Object> answer = new LinkedHashMap<>();
+				JsonElement id = null;
+				try {
+					JsonElement parsed = JsonParser.parseString(line);
+					if (!parsed.isJsonObject()) {
+						throw new IllegalArgumentException("request must be a JSON object");
+					}
+					JsonObject request = parsed.getAsJsonObject();
+					id = request.get("id");
+					answer.put("id", id);
+					JsonElement opElem = request.get("op");
+					if (opElem == null || !opElem.isJsonPrimitive()
+							|| !opElem.getAsJsonPrimitive().isString()) {
+						throw new IllegalArgumentException("missing or non-string op");
+					}
+					answer.put("result", handle(opElem.getAsString(), request));
+				}
+				catch (Exception e) {
+					if (!answer.containsKey("id")) {
+						answer.put("id", id);
+					}
+					answer.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
+				}
+				say(answer);
 			}
-			JsonObject request = JsonParser.parseString(line).getAsJsonObject();
-			Map<String, Object> answer = new LinkedHashMap<>();
-			answer.put("id", request.get("id"));
-			try {
-				answer.put("result", handle(request.get("op").getAsString(), request));
-			}
-			catch (Exception e) {
-				answer.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
-			}
-			say(answer);
 		}
-		for (DecompInterface d : decompilers.values()) {
-			d.dispose();
-		}
-		for (Program p : programs.values()) {
-			p.release(this);
+		finally {
+			for (DecompInterface d : decompilers.values()) {
+				try {
+					d.dispose();
+				}
+				catch (Exception ignored) {
+				}
+			}
+			decompilers.clear();
+			for (Program p : programs.values()) {
+				try {
+					p.release(this);
+				}
+				catch (Exception ignored) {
+				}
+			}
+			programs.clear();
 		}
 	}
 
@@ -65,7 +93,13 @@ public class BateServer extends GhidraScript {
 
 	private static String text(JsonObject r, String key) {
 		JsonElement e = r.get(key);
-		return e == null || e.isJsonNull() ? null : e.getAsString();
+		if (e == null || e.isJsonNull()) {
+			return null;
+		}
+		if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isString()) {
+			throw new IllegalArgumentException(key + " must be a string");
+		}
+		return e.getAsString();
 	}
 
 	private Object handle(String op, JsonObject r) throws Exception {
@@ -119,6 +153,9 @@ public class BateServer extends GhidraScript {
 	}
 
 	private Object importBinary(String path) throws Exception {
+		if (path == null || path.isEmpty()) {
+			throw new IllegalArgumentException("path is required");
+		}
 		Program p;
 		try (LoadResults<Program> loaded = ProgramLoader.builder()
 				.source(new File(path)).project(state.getProject()).monitor(monitor).load()) {
@@ -129,16 +166,34 @@ public class BateServer extends GhidraScript {
 			throw new IllegalArgumentException(
 				"Ghidra cannot read " + path + " as a program: " + e.getMessage());
 		}
-		programs.put(p.getName(), p);
-		// With no program of its own, the script is not in a transaction: analysis needs one.
-		int tx = p.startTransaction("analyse");
+		boolean kept = false;
 		try {
-			analyzeAll(p);
+			// With no program of its own, the script is not in a transaction: analysis needs one.
+			int tx = p.startTransaction("analyse");
+			boolean ok = false;
+			try {
+				analyzeAll(p);
+				ok = true;
+			}
+			finally {
+				p.endTransaction(tx, ok);
+			}
+			p.save("analysed by Bate", monitor);
+			Program prev = programs.put(p.getName(), p);
+			if (prev != null && prev != p) {
+				DecompInterface oldDecomp = decompilers.remove(p.getName());
+				if (oldDecomp != null) {
+					oldDecomp.dispose();
+				}
+				prev.release(this);
+			}
+			kept = true;
 		}
 		finally {
-			p.endTransaction(tx, true);
+			if (!kept) {
+				p.release(this);
+			}
 		}
-		p.save("analysed by Bate", monitor);
 		return Map.of("program", p.getName(), "functions",
 			p.getFunctionManager().getFunctionCount());
 	}
@@ -180,14 +235,20 @@ public class BateServer extends GhidraScript {
 			ExternalLocationIterator it = em.getExternalLocations(library);
 			while (it.hasNext()) {
 				ExternalLocation loc = it.next();
-				out.add(Map.of("library", library, "name", loc.getLabel(), "address",
-					where(loc.getAddress())));
+				String label = loc.getLabel();
+				out.add(Map.of(
+					"library", library == null ? "" : library,
+					"name", label == null ? "" : label,
+					"address", where(loc.getAddress())));
 			}
 		}
 		return out;
 	}
 
 	private Function function(Program p, String what) {
+		if (what == null || what.isEmpty()) {
+			throw new IllegalArgumentException("function is required");
+		}
 		Address a = null;
 		try {
 			a = p.getAddressFactory().getAddress(what);
@@ -231,26 +292,38 @@ public class BateServer extends GhidraScript {
 		if (ifc == null) {
 			ifc = new DecompInterface();
 			if (!ifc.openProgram(p)) {
+				String msg = ifc.getLastMessage();
+				ifc.dispose();
 				throw new IllegalStateException(
-					"the decompiler does not start: " + ifc.getLastMessage());
+					"the decompiler does not start: " + msg);
 			}
 			decompilers.put(p.getName(), ifc);
 		}
 		DecompileResults res = ifc.decompileFunction(f, 60, monitor);
-		if (!res.decompileCompleted()) {
+		if (res == null || !res.decompileCompleted()) {
 			throw new IllegalStateException(
-				"cannot decompile " + f.getName() + ": " + res.getErrorMessage());
+				"cannot decompile " + f.getName() + ": "
+					+ (res == null ? "no results" : res.getErrorMessage()));
+		}
+		DecompiledFunction df = res.getDecompiledFunction();
+		String cCode = df == null ? null : df.getC();
+		if (cCode == null) {
+			throw new IllegalStateException(
+				"cannot decompile " + f.getName() + ": decompiler produced no C output");
 		}
 		Map<String, Object> m = new LinkedHashMap<>();
 		m.put("address", where(f.getEntryPoint()));
 		m.put("name", f.getName());
 		m.put("signature", f.getPrototypeString(false, false));
-		m.put("code", res.getDecompiledFunction().getC());
+		m.put("code", cCode);
 		m.put("comments", comments(p, f));
 		return m;
 	}
 
 	private Object refs(Program p, String what) {
+		if (what == null || what.isEmpty()) {
+			throw new IllegalArgumentException("target is required");
+		}
 		Address a = null;
 		try {
 			a = p.getAddressFactory().getAddress(what);
@@ -274,34 +347,44 @@ public class BateServer extends GhidraScript {
 	}
 
 	private Object rename(Program p, String what, String name) throws Exception {
+		if (name == null || name.isEmpty()) {
+			throw new IllegalArgumentException("name is required");
+		}
 		Function f = function(p, what);
 		String before = f.getName();
 		int tx = p.startTransaction("rename " + before);
+		boolean ok = false;
 		try {
 			f.setName(name, SourceType.USER_DEFINED);
+			ok = true;
 		}
 		finally {
-			p.endTransaction(tx, true);
+			p.endTransaction(tx, ok);
 		}
 		p.save("renamed by Bate", monitor);
 		return Map.of("address", where(f.getEntryPoint()), "was", before, "name", f.getName());
 	}
 
 	private Object comment(Program p, String what, String address, String text) throws Exception {
+		if (text == null) {
+			throw new IllegalArgumentException("text is required");
+		}
 		Function f = function(p, what);
 		Address a = address == null ? f.getEntryPoint() : p.getAddressFactory().getAddress(address);
 		if (a == null || !f.getBody().contains(a)) {
 			throw new IllegalArgumentException(address + " is not in " + f.getName());
 		}
 		int tx = p.startTransaction("comment " + f.getName());
+		boolean ok = false;
 		try {
 			// A comment at the entry heads the function; elsewhere it stands above its line.
 			p.getListing().setComment(a,
 				a.equals(f.getEntryPoint()) ? CommentType.PLATE : CommentType.PRE,
 				text.isEmpty() ? null : text);
+			ok = true;
 		}
 		finally {
-			p.endTransaction(tx, true);
+			p.endTransaction(tx, ok);
 		}
 		p.save("commented by Bate", monitor);
 		return Map.of("address", where(a), "function", f.getName());
