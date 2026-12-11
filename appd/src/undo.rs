@@ -150,6 +150,7 @@ fn replace(
             who: "user",
             at: now_ms(),
             change: None,
+            copies: 1,
             bot: None,
             undone: false,
         };

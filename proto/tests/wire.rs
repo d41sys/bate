@@ -77,6 +77,7 @@ fn engine_events_parse_from_the_documented_json() {
             earlier: None,
             after: Some("ab".into()),
             change: None,
+            copies: None,
         }
     );
     let ev: Event = serde_json::from_value(
@@ -91,6 +92,22 @@ fn engine_events_parse_from_the_documented_json() {
             earlier: Some("x".into()),
             after: None,
             change: Some("k1".into()),
+            copies: None,
+        }
+    );
+    let ev: Event = serde_json::from_value(
+        json!({"type": "kept", "id": "k1", "path": "/w/a.txt", "earlier": "y", "after": "ab", "copies": 3}),
+    )
+    .unwrap();
+    assert_eq!(
+        ev,
+        Event::Kept {
+            id: "k1".into(),
+            path: "/w/a.txt".into(),
+            earlier: Some("y".into()),
+            after: Some("ab".into()),
+            change: None,
+            copies: Some(3),
         }
     );
     let ev: Event = serde_json::from_value(

@@ -4546,6 +4546,7 @@ impl Core {
                                 who: "user",
                                 at: now_ms(),
                                 change: None,
+                                copies: 1,
                                 undone: false,
                             };
                             let _ = self.store.keep(Owner::Bot(&bot), &copy);
@@ -6034,7 +6035,10 @@ impl Core {
         let force = f.get("force").and_then(Value::as_bool).unwrap_or(false);
         let copies = self.store.change(&bot, id).map_err(internal)?;
         let Some(kept) = copies.first() else {
-            return Err(("no_such_change", "that change is no longer kept".into()));
+            return Err((
+                "no_such_change",
+                "that change, or one of its files, is no longer kept".into(),
+            ));
         };
         if kept.undone {
             return Err(bad("that change was undone already"));
@@ -6105,6 +6109,7 @@ impl Core {
             at: now_ms(),
             bot: None,
             change: None,
+            copies: 1,
             undone: false,
         };
         self.store.keep(owner, &copy).map_err(internal)
@@ -9682,6 +9687,7 @@ impl Core {
             earlier,
             after,
             change,
+            copies,
         } = &ev
         {
             // Not for the transcript: the `undo` of the call's `tool_end` names it, or its `change`.
@@ -9699,6 +9705,7 @@ impl Core {
                 at: now_ms(),
                 bot: None,
                 change: change.clone(),
+                copies: copies.unwrap_or(1),
                 undone: false,
             };
             let too_long = copy

@@ -262,6 +262,10 @@ pub enum Event {
         /// `tool_end` names, so one undo puts back every file of the call.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         change: Option<String>,
+        /// Set on a call's first copy when the call kept more than one: how many it kept, so
+        /// the service can refuse to undo the call when it does not hold every one of them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copies: Option<u32>,
     },
     /// The engine waits until the service sends `answer` for `question`.
     Question {
