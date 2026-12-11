@@ -632,6 +632,7 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
         }
         None => {}
     }
+    rows.extend(run_problem(app, k, &run_key("keychain")));
     rows.extend(run_problem(app, k, SIGN));
     forms::group(k, Section::ChatGpt.id(), Section::ChatGpt.title(), rows)
 }
@@ -768,15 +769,18 @@ pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Op
 /// The room weft keeps at each end of a field's line for the caret, inside its padding.
 const CARET_ROOM: f32 = 2.0;
 
+fn edit_model_field(app: &mut App, key: &str, new: &str) {
+    app.state.pages.saves.edit(SAVE);
+    app.state.pages.saves.edit(REMOVE);
+    app.forms.set(key, new);
+}
+
 /// A text field whose edit takes the "Saved" of the change `saves` away. Its words start
 /// `--space-3` in, as the stylesheet's `input` padding has them, which the caret's room is part of.
 fn typed_field(app: &App, k: &Tokens, key: &'static str, label: &str, saved: &str) -> V {
     forms::field(app, k, key, label, saved)
         .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
-        .on_change(move |app: &mut App, _, new| {
-            app.state.pages.saves.edit(SAVE);
-            app.forms.set(key, new);
-        })
+        .on_change(move |app: &mut App, _, new| edit_model_field(app, key, new))
         .w_full()
 }
 
@@ -913,7 +917,68 @@ fn report(app: &App, k: &Tokens) -> V {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::Bridge;
+    use crate::resource::Failure;
+    use crate::zone::Zone;
+    use std::path::PathBuf;
     use weft::Scheme;
+
+    fn test_app() -> App {
+        let mut app = App::new(
+            Bridge::start(PathBuf::from("/nonexistent-bate-test.sock")),
+            Zone::Fixed(0),
+            Some(crate::app::picture_now()),
+            None,
+        );
+        app.screen = Screen::Settings;
+        app
+    }
+
+    #[test]
+    fn editing_url_or_key_after_remove_clears_remove_saved_so_polls_keep_typed_input() {
+        let mut app = test_app();
+        app.state.pages.saves.done(REMOVE, json!({}));
+        assert!(app.state.pages.saves.saved(REMOVE));
+
+        app.forms.set(URL, "https://old.example/v1");
+        app.forms.set(KEY, "sk-old");
+        after_lines(&mut app);
+        assert_eq!(app.forms.typed(URL), None);
+        assert_eq!(app.forms.typed(KEY), None);
+
+        edit_model_field(&mut app, URL, "https://new.example/v1");
+        assert!(!app.state.pages.saves.saved(REMOVE));
+        edit_model_field(&mut app, KEY, "sk-new");
+        after_lines(&mut app);
+        assert_eq!(app.forms.typed(URL), Some("https://new.example/v1"));
+        assert_eq!(app.forms.typed(KEY), Some("sk-new"));
+    }
+
+    #[test]
+    fn editing_key_after_remove_clears_remove_saved_so_polls_keep_typed_key() {
+        let mut app = test_app();
+        app.state.pages.saves.done(REMOVE, json!({}));
+        edit_model_field(&mut app, KEY, "sk-fresh");
+        assert!(!app.state.pages.saves.saved(REMOVE));
+        after_lines(&mut app);
+        assert_eq!(app.forms.typed(KEY), Some("sk-fresh"));
+    }
+
+    #[test]
+    fn keychain_run_problem_renders_only_when_ask_keychain_failed() {
+        let mut app = test_app();
+        let k = Tokens::of(Scheme::Light);
+        let key = run_key("keychain");
+        assert!(run_problem(&app, &k, &key).is_none());
+        app.state.pages.saves.failed(
+            &key,
+            Failure {
+                message: "keychain locked".to_owned(),
+                code: "keychain_refused".to_owned(),
+            },
+        );
+        assert!(run_problem(&app, &k, &key).is_some());
+    }
 
     #[test]
     fn parse_provider_profiles_ignores_secret_keys_and_malformed_rows() {

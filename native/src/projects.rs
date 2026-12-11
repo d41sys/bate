@@ -465,6 +465,10 @@ fn read_role(app: &mut App) {
         Outcome::Done(reply) => reply,
     };
     let Some(role) = reply["roles"].get(0) else {
+        if let Some(d) = &mut app.projects.dialog {
+            d.reading = None;
+            d.error = "the service returned no role".to_owned();
+        }
         return;
     };
     let strings = |v: &Value| -> Vec<String> {
@@ -1185,5 +1189,26 @@ mod tests {
         assert_eq!(wire(&q)["id"], "p9");
         assert_eq!(wire(&q)["lead"], "b1");
         assert!(wire(&q).get("connectorError").is_none());
+    }
+
+    #[test]
+    fn an_empty_read_roles_reply_clears_reading_and_sets_error() {
+        let mut app = App::new(
+            crate::bridge::Bridge::start(std::path::PathBuf::from("/nonexistent-bate-test.sock")),
+            crate::zone::Zone::Fixed(0),
+            Some(crate::app::picture_now()),
+            None,
+        );
+        open_dialog(&mut app, None, "projects:");
+        let key = "projects:dialog:role:1";
+        app.projects.dialog.as_mut().unwrap().reading = Some(key.to_owned());
+        app.state.pages.saves.done(key, json!({"roles": []}));
+
+        read_role(&mut app);
+
+        let d = app.projects.dialog.as_ref().unwrap();
+        assert_eq!(d.reading, None);
+        assert_eq!(d.error, "the service returned no role");
+        assert!(d.fresh.is_empty());
     }
 }

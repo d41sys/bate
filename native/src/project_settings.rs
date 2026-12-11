@@ -44,6 +44,23 @@ pub struct Page {
     job: Option<Delete>,
 }
 
+impl Page {
+    fn open_delete(&mut self) {
+        self.asking = true;
+        self.with_bots = false;
+        self.error.clear();
+    }
+
+    fn cancel_delete(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        self.asking = false;
+        self.with_bots = false;
+        self.error.clear();
+    }
+}
+
 /// The requests of a deleting, one after the other: the bots first, then the project, so that a bot
 /// that cannot go leaves the project there to show why.
 struct Delete {
@@ -559,10 +576,10 @@ fn delete(app: &App, k: &Tokens, project: &Project) -> V {
                 "Cancel",
                 Kind::Fill,
                 false,
-                true,
+                page.job.is_none(),
             )
             .on_press(|app: &mut App| {
-                app.projects.settings.asking = false;
+                app.projects.settings.cancel_delete();
             }),
         ]));
     } else {
@@ -580,7 +597,7 @@ fn delete(app: &App, k: &Tokens, project: &Project) -> V {
                 true,
             )
             .on_press(|app: &mut App| {
-                app.projects.settings.asking = true;
+                app.projects.settings.open_delete();
             }),
         ));
     }
@@ -646,5 +663,50 @@ pub fn advance(app: &mut App) {
         let key = format!("{DELETE}:{}", job.serial);
         job.out = Some((key.clone(), job.queue.is_empty()));
         app.run(&key, command, fields, &[]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_or_reopening_delete_resets_with_bots_and_error() {
+        let mut page = Page {
+            asking: true,
+            with_bots: true,
+            error: "Quill is working".to_owned(),
+            ..Page::default()
+        };
+
+        page.cancel_delete();
+        assert!(!page.asking);
+        assert!(!page.with_bots);
+        assert!(page.error.is_empty());
+
+        page.with_bots = true;
+        page.error = "stale error".to_owned();
+        page.open_delete();
+        assert!(page.asking);
+        assert!(!page.with_bots);
+        assert!(page.error.is_empty());
+    }
+
+    #[test]
+    fn cancel_delete_does_not_dismiss_while_delete_is_in_flight() {
+        let mut page = Page {
+            asking: true,
+            with_bots: true,
+            job: Some(Delete {
+                queue: VecDeque::new(),
+                out: None,
+                serial: 1,
+            }),
+            ..Page::default()
+        };
+
+        page.cancel_delete();
+        assert!(page.asking);
+        assert!(page.with_bots);
     }
 }
