@@ -1,0 +1,18 @@
+{
+  "id": "messaging",
+  "name": "Messaging Channel",
+  "version": "1.0.0",
+  "description": "Telegram and macOS iMessage channel adapter with owner-only allowlist, read-only history lookup, and Tier-3 hard-stopped external send.",
+  "author": "Bate",
+  "scope": "bot",
+  "server": {
+    "command": "python3",
+    "args": ["server.py"]
+  },
+  "needs": {
+    "folders": [],
+    "hosts": ["api.telegram.org"],
+    "commands": ["python3", "osascript"],
+    "secrets": ["telegram_bot_token"]
+  }
+}

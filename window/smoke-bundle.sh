@@ -1,0 +1,50 @@
+#!/bin/sh
+# Verifies a built Bate.app bundle layout, plists, deep code signature, and Hardened Runtime.
+#
+#   window/smoke-bundle.sh [path/to/Bate.app]
+#                                 defaults to ${CARGO_TARGET_DIR:-target}/release/Bate.app
+set -eu
+
+target=${CARGO_TARGET_DIR:-target}
+app=${1:-"$target/release/Bate.app"}
+
+fail() {
+    printf 'smoke-bundle: %s\n' "$1" >&2
+    exit 1
+}
+
+[ -d "$app" ] || fail "missing bundle directory: $app"
+
+for rel in \
+    "Contents/Info.plist" \
+    "Contents/Library/LaunchAgents/com.oursnever.bate.appd.plist" \
+    "Contents/Resources/Bate.icns"
+do
+    [ -f "$app/$rel" ] || fail "missing required file: $app/$rel"
+done
+
+[ -d "$app/Contents/Helpers/Bate Helper.app" ] || fail "missing helper bundle: $app/Contents/Helpers/Bate Helper.app"
+
+for bin in bate appd agentcore; do
+    path="$app/Contents/MacOS/$bin"
+    [ -f "$path" ] || fail "missing executable: $path"
+    [ -x "$path" ] || fail "not executable: $path"
+done
+
+plutil -lint "$app/Contents/Info.plist" > /dev/null
+plutil -lint "$app/Contents/Library/LaunchAgents/com.oursnever.bate.appd.plist" > /dev/null
+
+codesign --verify --strict --deep --verbose=2 "$app"
+
+check_runtime() {
+    signed_path=$1
+    details=$(codesign -d --verbose=2 "$signed_path" 2>&1)
+    printf '%s\n' "$details" | grep -Eq 'flags=.*runtime' || fail "hardened runtime flag missing on: $signed_path"
+}
+
+check_runtime "$app"
+check_runtime "$app/Contents/MacOS/appd"
+check_runtime "$app/Contents/MacOS/agentcore"
+check_runtime "$app/Contents/Helpers/Bate Helper.app"
+
+printf 'smoke-bundle: OK (%s)\n' "$app"

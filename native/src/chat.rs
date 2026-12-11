@@ -241,6 +241,14 @@ pub enum Entry {
         note: String,
         by: Option<String>,
     },
+    /// Declarative Actionable Brief Card emitted by `emit_brief_card`.
+    BriefCard {
+        id: String,
+        title: String,
+        summary: String,
+        #[serde(default)]
+        actions: Vec<proto::brief::BriefAction>,
+    },
     Fork {
         nonce: String,
     },
@@ -332,6 +340,13 @@ pub enum Item {
     Forked {
         id: i64,
     },
+    BriefCard {
+        id: i64,
+        brief_id: String,
+        title: String,
+        summary: String,
+        actions: Vec<proto::brief::BriefAction>,
+    },
 }
 
 impl Item {
@@ -346,6 +361,7 @@ impl Item {
             | Item::Checked { id, .. }
             | Item::Retrying { id, .. }
             | Item::Fallback { id, .. }
+            | Item::BriefCard { id, .. }
             | Item::Forked { id } => *id,
         }
     }
@@ -361,6 +377,7 @@ impl Item {
             Item::Checked { .. } => "checked",
             Item::Retrying { .. } => "retrying",
             Item::Fallback { .. } => "fallback",
+            Item::BriefCard { .. } => "brief_card",
             Item::Forked { .. } => "forked",
         }
     }
@@ -553,6 +570,18 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
             result: *result,
             note: note.clone(),
             by: by.clone(),
+        }),
+        Entry::BriefCard {
+            id: brief_id,
+            title,
+            summary,
+            actions,
+        } => items.push(Item::BriefCard {
+            id,
+            brief_id: brief_id.clone(),
+            title: title.clone(),
+            summary: summary.clone(),
+            actions: actions.clone(),
         }),
         Entry::Text { delta } => match items.last_mut() {
             Some(Item::Reply { text, .. }) => text.push_str(delta),
