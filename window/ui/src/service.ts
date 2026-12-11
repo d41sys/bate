@@ -101,6 +101,39 @@ export const startDictation = () => invoke("start_dictation");
 /** What the shell says of starting the service with the app, if macOS wants the user's approval (the shell's). */
 export const serviceNote = () => invoke("service_note") as Promise<string | null>;
 
+/** The version built into Bate's own window, or `null` outside the desktop shell. */
+export const windowVersion = (): Promise<string | null> =>
+  inShell
+    ? (invoke("window_version") as Promise<string | null>).then(
+        (v) => (typeof v === "string" ? v : null),
+        () => null,
+      )
+    : Promise.resolve(null);
+
+const botfileNonces = new Map<string, Promise<string>>();
+
+/** Returns the per-bot session nonce for `botfile://` frames (the shell's). */
+export const botfileNonce = (bot: string): Promise<string> => {
+  if (!inShell) return Promise.reject(new Error("botfile nonces require the desktop shell"));
+  const cached = botfileNonces.get(bot);
+  if (cached) return cached;
+  const req = (invoke("botfile_nonce", { bot }) as Promise<string>).then(
+    (nonce) => {
+      if (typeof nonce !== "string" || !nonce) {
+        botfileNonces.delete(bot);
+        throw new Error("missing botfile nonce");
+      }
+      return nonce;
+    },
+    (err) => {
+      botfileNonces.delete(bot);
+      throw err;
+    },
+  );
+  botfileNonces.set(bot, req);
+  return req;
+};
+
 /** The Dock icon's badge: how many bots wait for the person; 0 clears it (the shell's). */
 export const setBadge = (count: number) => invoke("set_badge", { count }) as Promise<void>;
 

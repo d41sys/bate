@@ -121,6 +121,22 @@ pub fn app(tool: &str) -> Option<&'static App> {
     APPS.iter().find(|a| a.tool == tool)
 }
 
+/// What a permission is for when running `tool` with `args`: `(kind, target, title)`.
+/// Shared between the engine (which asks) and the service (which verifies before running).
+pub fn permission_target(
+    tool: &str,
+    args: &Map<String, Value>,
+) -> Result<(Kind, String, String), String> {
+    let app = app(tool).ok_or_else(|| format!("there is no app `{tool}`"))?;
+    let call = app.parse(args)?;
+    let title = format!("{}: {}", app.tool, call.action);
+    // The target names the action too, so an "Always" for one read is not one for another.
+    let target = format!("{} {}\n{}", app.tool, call.action, call.shown)
+        .trim_end()
+        .to_owned();
+    Ok((call.kind, target, title))
+}
+
 /// What one call asks for, checked.
 pub struct Call {
     pub kind: Kind,
@@ -160,7 +176,11 @@ impl App {
                     "`{name}` must be at most {MAX_FIELD} bytes with no NUL."
                 ));
             }
-            if value.contains(['\n', '\r']) && !MULTILINE.contains(name) {
+            if !MULTILINE.contains(name)
+                && value
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
                 return Err(format!("`{name}` must be one line."));
             }
             if !value.is_empty() {
@@ -233,5 +253,85 @@ mod tests {
                 app.tool
             );
         }
+    }
+
+    #[test]
+    fn single_line_fields_reject_controls_and_unicode_line_breaks_while_multiline_keeps_newlines() {
+        for bad in [
+            "a\u{000B}b",
+            "a\u{000C}b",
+            "a\u{0085}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "a\x1bb",
+            "a\tb",
+        ] {
+            assert!(
+                parse(
+                    "messages",
+                    json!({"action": "send", "to": bad, "text": "hi"})
+                )
+                .is_err(),
+                "{bad:?}"
+            );
+            assert!(
+                parse("mail", json!({"action": "search", "query": bad})).is_err(),
+                "{bad:?}"
+            );
+        }
+        // Multiline fields still allow newlines and tabs.
+        assert!(
+            parse(
+                "messages",
+                json!({"action": "send", "to": "+49", "text": "line 1\n\tline 2"})
+            )
+            .is_ok()
+        );
+        assert!(
+            parse(
+                "mail",
+                json!({
+                    "action": "draft",
+                    "to": "a@example.com",
+                    "subject": "hello",
+                    "body": "first\n\tsecond"
+                })
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn permission_target_matches_kind_target_and_title() {
+        let send = json!({"action": "send", "to": "+49", "text": "hi"});
+        assert_eq!(
+            permission_target("messages", send.as_object().unwrap()),
+            Ok((
+                Kind::AppleChange,
+                "messages send\nto: +49\ntext: hi".to_owned(),
+                "messages: send".to_owned(),
+            ))
+        );
+        let read = json!({"action": "search", "to": "+49", "query": "lunch", "limit": "5"});
+        assert_eq!(
+            permission_target("messages", read.as_object().unwrap()),
+            Ok((
+                Kind::AppleRead,
+                "messages search\nto: +49\nquery: lunch\nlimit: 5".to_owned(),
+                "messages: search".to_owned(),
+            ))
+        );
+        let list = json!({"action": "list"});
+        assert_eq!(
+            permission_target("notes", list.as_object().unwrap()),
+            Ok((
+                Kind::AppleRead,
+                "notes list".to_owned(),
+                "notes: list".to_owned(),
+            ))
+        );
+        assert!(permission_target("safari", list.as_object().unwrap()).is_err());
+        let wipe = json!({"action": "wipe"});
+        assert!(permission_target("notes", wipe.as_object().unwrap()).is_err());
     }
 }

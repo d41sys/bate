@@ -1,7 +1,7 @@
 import type { Frequency, Routine } from "./types.ts";
 
-/** The unit of each frequency, in the plural. */
-export const EVERY: Record<Frequency, string> = {
+/** The unit of each recurring frequency, in the plural. */
+export const EVERY: Partial<Record<Frequency, string>> = {
   minutes: "minutes",
   hourly: "hours",
   daily: "days",
@@ -11,7 +11,21 @@ export const EVERY: Record<Frequency, string> = {
 };
 
 /** When a routine runs, in words. */
-export const when = (r: Pick<Routine, "schedule">) => (r.schedule ? `Every ${r.schedule.interval === 1 ? EVERY[r.schedule.frequency].replace(/s$/, "") : `${r.schedule.interval} ${EVERY[r.schedule.frequency]}`} from ${r.schedule.time}` : "Not on a schedule");
+export function when(r: Pick<Routine, "schedule">, now = Date.now()): string {
+  const s = r.schedule;
+  if (!s) return "Not on a schedule";
+  if (s.frequency === "once") {
+    if (typeof s.runAtMs === "number" && Number.isFinite(s.runAtMs) && s.runAtMs > 0) {
+      return `Once · ${dayTime(s.runAtMs, now)}`;
+    }
+    const time = s.time?.trim();
+    return time ? `Once at ${time}` : "Once";
+  }
+  const unit = EVERY[s.frequency] ?? s.frequency;
+  const every = s.interval === 1 ? unit.replace(/s$/, "") : `${s.interval} ${unit}`;
+  const time = s.time?.trim();
+  return time ? `Every ${every} from ${time}` : `Every ${every}`;
+}
 
 const DAY = 86_400_000;
 export const clock = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
