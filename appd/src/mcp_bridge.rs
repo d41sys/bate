@@ -72,7 +72,7 @@ impl BridgeHandle {
                     open.clone(),
                 );
                 thread::spawn(move || {
-                    handle_connection(&stream, &bot, generation, &tx, &expected_auth, &stop);
+                    handle_connection(&stream, port, &bot, generation, &tx, &expected_auth, &stop);
                     let _ = stream.shutdown(Shutdown::Both);
                     open.fetch_sub(1, Ordering::SeqCst);
                 });
@@ -131,8 +131,52 @@ fn token_matches(header: &str, expected: &str) -> bool {
     std::hint::black_box(diff) == 0
 }
 
+fn split_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        if after.is_empty() {
+            Some((host, None))
+        } else {
+            let port = after.strip_prefix(':')?.parse::<u16>().ok()?;
+            Some((host, Some(port)))
+        }
+    } else if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if host.contains(':') {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok()?;
+        Some((host, Some(port)))
+    } else {
+        Some((authority, None))
+    }
+}
+
+fn valid_host(header: &str, listen_port: u16) -> bool {
+    if !crate::hooks::is_loopback_host(header) {
+        return false;
+    }
+    let Some((_, port)) = split_host_port(header.trim()) else {
+        return false;
+    };
+    port.is_none_or(|p| p == listen_port)
+}
+
+fn is_json_content_type(header: &str) -> bool {
+    let media_type = header.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case("application/json")
+}
+
+fn write_invalid_request(stream: &TcpStream) {
+    write_json(
+        stream,
+        400,
+        &json!({"jsonrpc": "2.0", "id": Value::Null, "error": {"code": -32600, "message": "invalid request"}}),
+    );
+}
+
 fn handle_connection(
     stream: &TcpStream,
+    port: u16,
     bot: &str,
     generation: u64,
     tx: &Sender<Msg>,
@@ -141,33 +185,68 @@ fn handle_connection(
 ) {
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
-    let RawRequest {
-        method,
-        path,
-        auth,
-        body,
-    } = match read_request(stream) {
-        Ok(req) => req,
+    let (head, reader) = match read_head(stream) {
+        Ok(parsed) => parsed,
         Err((status, msg)) => {
             write_json(stream, status, &json!({"error": msg}));
             return;
         }
     };
-    if path != "/mcp" {
+    if head.origin.is_some() {
+        write_json(stream, 403, &json!({"error": "origin not allowed"}));
+        return;
+    }
+    match head.host.as_deref() {
+        Some(host) if !valid_host(host, port) => {
+            write_json(stream, 403, &json!({"error": "forbidden host"}));
+            return;
+        }
+        None if head.version.eq_ignore_ascii_case("HTTP/1.1") => {
+            write_json(stream, 400, &json!({"error": "missing host"}));
+            return;
+        }
+        _ => {}
+    }
+    if head.method != "POST" {
+        write_json_with_headers(
+            stream,
+            405,
+            "Allow: POST\r\n",
+            &json!({"error": "method not allowed"}),
+        );
+        return;
+    }
+    if head.path != "/mcp" {
         write_json(stream, 404, &json!({"error": "not found"}));
         return;
     }
-    if method != "POST" {
-        write_json(stream, 405, &json!({"error": "method not allowed"}));
-        return;
-    }
-    if !auth
+    if !head
+        .auth
         .as_deref()
         .is_some_and(|h| token_matches(h, expected_auth))
     {
         write_json(stream, 401, &json!({"error": "unauthorized"}));
         return;
     }
+    if !head
+        .content_type
+        .as_deref()
+        .is_some_and(is_json_content_type)
+    {
+        write_json(stream, 415, &json!({"error": "unsupported media type"}));
+        return;
+    }
+    if head.length > MAX_BODY {
+        write_json(stream, 413, &json!({"error": "body too large"}));
+        return;
+    }
+    let body = match read_body(reader, head.length) {
+        Ok(body) => body,
+        Err((status, msg)) => {
+            write_json(stream, status, &json!({"error": msg}));
+            return;
+        }
+    };
     let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
         write_json(
             stream,
@@ -176,16 +255,43 @@ fn handle_connection(
         );
         return;
     };
-    let id = msg.get("id").cloned();
-    let rpc_method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-    let params = msg.get("params").cloned().unwrap_or(Value::Null);
-
-    // Notifications (no id) get 202 Accepted.
-    if id.is_none() || rpc_method.starts_with("notifications/") {
+    let Some(obj) = msg.as_object() else {
+        write_invalid_request(stream);
+        return;
+    };
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        write_invalid_request(stream);
+        return;
+    }
+    let Some(rpc_method) = obj
+        .get("method")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+    else {
+        write_invalid_request(stream);
+        return;
+    };
+    let id = match obj.get("id") {
+        None => None,
+        Some(v) if v.is_string() || v.is_number() => Some(v.clone()),
+        Some(_) => {
+            write_invalid_request(stream);
+            return;
+        }
+    };
+    if rpc_method.starts_with("notifications/") {
+        if id.is_some() {
+            write_invalid_request(stream);
+            return;
+        }
         write_empty(stream, 202);
         return;
     }
-    let id = id.unwrap_or(Value::Null);
+    let Some(id) = id else {
+        write_empty(stream, 202);
+        return;
+    };
+    let params = obj.get("params").cloned().unwrap_or(Value::Null);
     let reply = match rpc_method {
         "initialize" => json!({
             "jsonrpc": "2.0",
@@ -271,14 +377,21 @@ fn dispatch_call(
     }
 }
 
-struct RawRequest {
+struct RawHead {
     method: String,
     path: String,
+    version: String,
+    length: usize,
     auth: Option<String>,
-    body: Vec<u8>,
+    origin: Option<String>,
+    host: Option<String>,
+    content_type: Option<String>,
 }
 
-fn read_request(stream: &TcpStream) -> Result<RawRequest, (u16, &'static str)> {
+type HeadReader<'a> = BufReader<io::Take<&'a TcpStream>>;
+type HttpErr = (u16, &'static str);
+
+fn read_head(stream: &TcpStream) -> Result<(RawHead, HeadReader<'_>), HttpErr> {
     let mut reader = BufReader::new(stream.take(MAX_HEAD));
     let mut first = String::new();
     let n = reader
@@ -290,9 +403,16 @@ fn read_request(stream: &TcpStream) -> Result<RawRequest, (u16, &'static str)> {
     let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("").to_owned();
     let target = parts.next().unwrap_or("");
+    let version = parts.next().unwrap_or("").to_owned();
+    if method.is_empty() || target.is_empty() {
+        return Err((400, "bad request"));
+    }
     let path = target.split_once('?').map_or(target, |(p, _)| p).to_owned();
-    let mut length = 0usize;
+    let mut length = None;
     let mut auth = None;
+    let mut origin = None;
+    let mut host = None;
+    let mut content_type = None;
     loop {
         let mut line = String::new();
         let n = reader
@@ -309,15 +429,52 @@ fn read_request(stream: &TcpStream) -> Result<RawRequest, (u16, &'static str)> {
         };
         let (name, value) = (name.trim().to_ascii_lowercase(), value.trim().to_owned());
         match name.as_str() {
-            "content-length" => length = value.parse().map_err(|_| (400, "bad content-length"))?,
+            "content-length" => {
+                if length.is_some() {
+                    return Err((400, "duplicate content-length"));
+                }
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err((400, "bad content-length"));
+                }
+                length = Some(value.parse().map_err(|_| (400, "bad content-length"))?);
+            }
             "transfer-encoding" => return Err((411, "content-length required")),
             "authorization" => auth = Some(value),
+            "origin" => {
+                if origin.is_some() {
+                    return Err((400, "duplicate origin"));
+                }
+                origin = Some(value);
+            }
+            "host" => {
+                if host.is_some() {
+                    return Err((400, "duplicate host"));
+                }
+                host = Some(value);
+            }
+            "content-type" => content_type = Some(value),
             _ => {}
         }
     }
-    if length > MAX_BODY {
-        return Err((413, "body too large"));
-    }
+    Ok((
+        RawHead {
+            method,
+            path,
+            version,
+            length: length.unwrap_or(0),
+            auth,
+            origin,
+            host,
+            content_type,
+        },
+        reader,
+    ))
+}
+
+fn read_body(
+    reader: BufReader<io::Take<&TcpStream>>,
+    length: usize,
+) -> Result<Vec<u8>, (u16, &'static str)> {
     let mut body = reader.buffer().to_vec();
     if body.len() > length {
         body.truncate(length);
@@ -332,19 +489,18 @@ fn read_request(stream: &TcpStream) -> Result<RawRequest, (u16, &'static str)> {
             .map_err(|_| (400, "short body"))?;
         body.extend(rest);
     }
-    Ok(RawRequest {
-        method,
-        path,
-        auth,
-        body,
-    })
+    Ok(body)
 }
 
-fn write_json(mut stream: &TcpStream, status: u16, body: &Value) {
+fn write_json(stream: &TcpStream, status: u16, body: &Value) {
+    write_json_with_headers(stream, status, "", body);
+}
+
+fn write_json_with_headers(mut stream: &TcpStream, status: u16, extra_headers: &str, body: &Value) {
     let text = body.to_string();
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} -\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+        "HTTP/1.1 {status} -\r\n{extra_headers}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
         text.len()
     );
 }
@@ -356,7 +512,7 @@ fn write_empty(mut stream: &TcpStream, status: u16) {
     );
 }
 
-fn tool_schemas() -> Value {
+pub(crate) fn tool_schemas() -> Value {
     json!([
         {
             "name": "memory_list",
@@ -467,12 +623,25 @@ fn tool_schemas() -> Value {
 mod tests {
     use super::*;
 
-    fn post_mcp(port: u16, auth: Option<&str>, body: &str) -> (u16, String) {
+    fn post_mcp_with(
+        port: u16,
+        host: Option<&str>,
+        origin: Option<&str>,
+        auth: Option<&str>,
+        body: &str,
+    ) -> (u16, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let mut req = format!(
-            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        let mut req = "POST /mcp HTTP/1.1\r\n".to_owned();
+        if let Some(h) = host {
+            req.push_str(&format!("Host: {h}\r\n"));
+        }
+        if let Some(o) = origin {
+            req.push_str(&format!("Origin: {o}\r\n"));
+        }
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
             body.len()
-        );
+        ));
         if let Some(a) = auth {
             req.push_str(&format!("Authorization: {a}\r\n"));
         }
@@ -492,6 +661,10 @@ mod tests {
             .unwrap();
         let body = resp.split_once("\r\n\r\n").unwrap().1.to_owned();
         (status, body)
+    }
+
+    fn post_mcp(port: u16, auth: Option<&str>, body: &str) -> (u16, String) {
+        post_mcp_with(port, Some(&format!("127.0.0.1:{port}")), None, auth, body)
     }
 
     #[test]
@@ -574,6 +747,223 @@ mod tests {
                 "bridge port still open after drop"
             );
             thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn send_raw(port: u16, raw: &str) -> (u16, String, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(raw.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        let (head, body) = resp.split_once("\r\n\r\n").unwrap();
+        let status: u16 = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, head.to_owned(), body.to_owned())
+    }
+
+    #[test]
+    fn validates_origin_host_content_type_duplicate_cl_and_method_allow() {
+        let (tx, _rx) = mpsc::channel();
+        let bridge = BridgeHandle::start("b1".into(), 1, tx).unwrap();
+        let port = bridge.port();
+        let auth = match &bridge.connector().transport {
+            Transport::Http { headers, .. } => headers["Authorization"].clone(),
+            _ => panic!("expected http connector"),
+        };
+        let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+
+        // Any Origin header (including loopback) is rejected with 403.
+        for bad_origin in [
+            "https://evil.example",
+            "http://evil.example",
+            "null",
+            "http://127.0.0.1:1",
+            "https://127.0.0.1",
+            &format!("http://127.0.0.1:{port}"),
+        ] {
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {bad_origin}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ping}",
+                ping.len()
+            );
+            assert_eq!(send_raw(port, &req).0, 403, "origin {bad_origin}");
+        }
+
+        // Valid loopback Host with charset parameter on Content-Type and no Origin is accepted.
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n\r\n{ping}",
+            ping.len()
+        );
+        assert_eq!(send_raw(port, &req).0, 200);
+
+        // Non-loopback or mismatched-port Host is rejected with 403; missing Host on HTTP/1.1 is 400.
+        for bad_host in ["evil.example", "127.0.0.1.evil.example", "127.0.0.1:1"] {
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {bad_host}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ping}",
+                ping.len()
+            );
+            assert_eq!(send_raw(port, &req).0, 403, "host {bad_host}");
+        }
+        let no_host = format!(
+            "POST /mcp HTTP/1.1\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ping}",
+            ping.len()
+        );
+        assert_eq!(send_raw(port, &no_host).0, 400);
+
+        // Non-JSON Content-Type and missing Content-Type are rejected with 415.
+        let plain = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{ping}",
+            ping.len()
+        );
+        assert_eq!(send_raw(port, &plain).0, 415);
+        let no_ct = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth}\r\nContent-Length: {}\r\n\r\n{ping}",
+            ping.len()
+        );
+        assert_eq!(send_raw(port, &no_ct).0, 415);
+
+        // Duplicate Content-Length is rejected with 400.
+        let dup_cl = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nContent-Length: {}\r\n\r\n{ping}",
+            ping.len(),
+            ping.len()
+        );
+        assert_eq!(send_raw(port, &dup_cl).0, 400);
+
+        // Non-POST method returns 405 with Allow: POST.
+        let get_req = format!("GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let (status, head, _) = send_raw(port, &get_req);
+        assert_eq!(status, 405);
+        assert!(
+            head.lines().any(|l| l.eq_ignore_ascii_case("allow: post")),
+            "missing Allow: POST in {head}"
+        );
+    }
+
+    #[test]
+    fn rejects_unauthenticated_request_before_reading_body() {
+        let (tx, _rx) = mpsc::channel();
+        let bridge = BridgeHandle::start("b1".into(), 1, tx).unwrap();
+        let port = bridge.port();
+
+        let started = Instant::now();
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        // Advertise a 1 MiB body but send zero body bytes and keep the socket open.
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "server waited for body before checking auth"
+        );
+        assert!(resp.starts_with("HTTP/1.1 401"), "{resp}");
+    }
+
+    #[test]
+    fn enforces_jsonrpc_2_0_request_validation() {
+        let (tx, _rx) = mpsc::channel();
+        let bridge = BridgeHandle::start("b1".into(), 1, tx).unwrap();
+        let port = bridge.port();
+        let auth = match &bridge.connector().transport {
+            Transport::Http { headers, .. } => headers["Authorization"].clone(),
+            _ => panic!("expected http connector"),
+        };
+
+        for invalid in [
+            "[]",
+            "null",
+            r#"{"id":1,"method":"ping"}"#,
+            r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":true,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":[],"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":""}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"notifications/initialized"}"#,
+        ] {
+            let (status, body) = post_mcp(port, Some(&auth), invalid);
+            assert_eq!(status, 400, "payload {invalid}: {body}");
+            let parsed: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(parsed["error"]["code"], -32600, "payload {invalid}: {body}");
+        }
+
+        // Valid notification without id returns 202 Accepted.
+        let (status, body) = post_mcp(
+            port,
+            Some(&auth),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        );
+        assert_eq!(status, 202);
+        assert!(body.is_empty());
+    }
+
+    #[test]
+    fn rejects_non_loopback_host_and_origin_header() {
+        let (tx, _rx) = mpsc::channel();
+        let bridge = BridgeHandle::start("b1".into(), 1, tx).unwrap();
+        let port = bridge.port();
+        let auth = match &bridge.connector().transport {
+            Transport::Http { headers, .. } => headers["Authorization"].clone(),
+            _ => panic!("expected http connector"),
+        };
+        let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}}).to_string();
+
+        // Non-loopback Host is rejected with 403 even with a valid bearer token.
+        assert_eq!(
+            post_mcp_with(port, Some("evil.com"), None, Some(&auth), &ping).0,
+            403
+        );
+        // Any Origin header is rejected with 403 (DNS-rebinding defense).
+        assert_eq!(
+            post_mcp_with(
+                port,
+                Some(&format!("127.0.0.1:{port}")),
+                Some("https://evil.com"),
+                Some(&auth),
+                &ping
+            )
+            .0,
+            403
+        );
+        assert_eq!(
+            post_mcp_with(
+                port,
+                Some(&format!("127.0.0.1:{port}")),
+                Some(&format!("http://127.0.0.1:{port}")),
+                Some(&auth),
+                &ping
+            )
+            .0,
+            403
+        );
+        // Missing Host on HTTP/1.1 is rejected with 400.
+        assert_eq!(post_mcp_with(port, None, None, Some(&auth), &ping).0, 400);
+
+        // Valid loopback Host variants without Origin succeed.
+        for host in [
+            format!("127.0.0.1:{port}"),
+            format!("localhost:{port}"),
+            format!("[::1]:{port}"),
+        ] {
+            assert_eq!(
+                post_mcp_with(port, Some(&host), None, Some(&auth), &ping).0,
+                200,
+                "host {host} should be accepted"
+            );
         }
     }
 }
