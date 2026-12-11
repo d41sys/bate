@@ -10996,7 +10996,10 @@ impl Core {
             egress.as_ref(),
         )
         .map_err(|e| e.to_string())?;
-        run.arg("-c").arg(command).current_dir(&work);
+        run.arg("-c")
+            .arg(command)
+            .current_dir(&work)
+            .env_remove(limit::FALLBACK_KEY);
         Ok(run)
     }
 

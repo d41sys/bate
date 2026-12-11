@@ -4054,10 +4054,12 @@ fn search_finds_words_in_prompts_and_whole_replies_of_one_bot_or_all() {
 #[test]
 fn a_bug_report_archive_has_logs_and_settings_and_no_secret() {
     let home = home("report");
+    let fallback_key = format!("fallback-SECRET-{}", std::process::id());
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
             // Nothing listens there: the token below goes nowhere.
-            .env("BATE_TELEGRAM_API", "http://127.0.0.1:9");
+            .env("BATE_TELEGRAM_API", "http://127.0.0.1:9")
+            .env("BATE_FALLBACK_API_KEY", &fallback_key);
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
@@ -4094,7 +4096,8 @@ fn a_bug_report_archive_has_logs_and_settings_and_no_secret() {
          bot x: sent Authorization: Bearer hdr-SECRET-999 and env-SECRET-12345\n\
          bot x: the server says hdr-SECRET-999 expired; ran with arg-SECRET-777\n\
          bot x: access_token=unknown-SECRET-000 model-key-SECRET-888 harmless-marker\n\
-         bot x: telegram: GET /bot1234:chat-SECRET-222/getUpdates"
+         bot x: telegram: GET /bot1234:chat-SECRET-222/getUpdates\n\
+         bot x: fallback provider refused {fallback_key} in this request"
     )
     .unwrap();
 
@@ -4122,6 +4125,7 @@ fn a_bug_report_archive_has_logs_and_settings_and_no_secret() {
         log.contains("harmless-marker") && log.contains("serving") && log.contains("serve ok"),
         "{log}"
     );
+    assert!(log.contains("fallback provider refused [removed] in this request"));
     let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     let settings: Value = serde_json::from_str(&settings).unwrap();
@@ -15873,6 +15877,48 @@ fn a_precheck_runs_first_in_the_bots_limits_and_decides_whether_the_bot_runs() {
             .unwrap()
             .contains("precheck could not be started")
     );
+}
+
+#[test]
+fn a_precheck_never_gets_the_fallback_provider_key_even_with_the_whole_disk() {
+    let home = home("routine-precheck-fallback-key");
+    let key = format!("fallback-for-test-{}", std::process::id());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_FALLBACK_API_KEY", key)
+            .env("BATE_FALLBACK_MODEL", "kept");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    for whole_disk in [false, true] {
+        w.ok(
+            "set_disk_access",
+            json!({"bot": bot, "wholeDisk": whole_disk}),
+        );
+        let routine = w.ok(
+            "set_routine",
+            json!({"bot": bot, "routine": {
+                "name": format!("Check {whole_disk}"),
+                "prompt": "Never sent.",
+                "enabled": true,
+                "webhook": true,
+                "precheck": "if [ \"${BATE_FALLBACK_API_KEY+x}\" = x ]; then echo leaked; \
+                    else echo \"no fallback key, setting $BATE_FALLBACK_MODEL\"; fi; exit 1"
+            }}),
+        )["routine"]
+            .clone();
+        let id = routine["id"].as_str().unwrap();
+        let url = routine["hookUrl"].as_str().unwrap();
+        assert_eq!(http(url, "POST", None, "content-length: 0\r\n", ""), 202);
+        eventually("the skipped precheck", || {
+            !runs_of(&mut w, &bot, id).is_empty()
+        });
+        assert_eq!(
+            runs_of(&mut w, &bot, id)[0]["detail"],
+            "no fallback key, setting kept",
+            "whole disk: {whole_disk}"
+        );
+    }
 }
 
 /// A routine whose precheck waits until the file `gate` is in the bot's folder; it writes its
