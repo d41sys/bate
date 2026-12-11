@@ -5331,6 +5331,7 @@ fn untrusted_tool_outputs_and_workspace_files_are_wrapped_for_the_model_only() {
             request: request.clone(),
             output: Some(browser_raw.into()),
             error: None,
+            images: Vec::new(),
         }),
         None
     );
