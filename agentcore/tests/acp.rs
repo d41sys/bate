@@ -19,7 +19,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// is answered with a thought and two pieces of text.
 /// With a file `signed-out` in the folder, no conversation is opened; with `no-load`, none is
 /// reopened; with `slow-load`, reopening takes a while; with `ignore-cancel`, `session/cancel`
-/// is ignored.
+/// is ignored; with `advertise-config`, `session/new`
+/// advertises `configOptions` and `modes`; with `late-config`, `session/new` emits a
+/// `config_option_update` before answering.
 const AGENT: &str = r#"#!/bin/sh
 echo $$ > agent.pid
 say() { printf '%s\n' "$1"; }
@@ -36,6 +38,11 @@ while IFS= read -r line; do
     *'"method":"session/new"'*)
       if [ -e signed-out ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}"
+      elif [ -e advertise-config ]; then
+        result "$id" '{"sessionId":"s1","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]},{"id":"thought_level","name":"Effort","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}],"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}}'
+      elif [ -e late-config ]; then
+        update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"llm","category":"model","options":[{"group":"g","options":[{"value":"m-late","name":"Late"}]}]},{"id":"reasoning_effort","options":[{"value":"medium","name":"Medium"}]}]}'
+        result "$id" '{"sessionId":"s1"}'
       else
         result "$id" '{"sessionId":"s1"}'
       fi ;;
@@ -47,6 +54,8 @@ while IFS= read -r line; do
         chunk agent_message_chunk "words from before"
         result "$id" null
       fi ;;
+    *'"method":"session/set_config_option"'*) result "$id" '{}' ;;
+    *'"method":"session/set_mode"'*) result "$id" '{}' ;;
     *'"method":"session/prompt"'*)
       prompt=$id
       case "$line" in
@@ -68,6 +77,9 @@ while IFS= read -r line; do
           update '{"sessionUpdate":"tool_call","toolCallId":"t4","title":"Edit file","kind":"edit","status":"pending"}'
           update '{"sessionUpdate":"tool_call_update","toolCallId":"t4","status":"in_progress","content":[{"type":"diff","path":"src/lib.rs","oldText":"old\n","newText":"new\n"}]}'
           update '{"sessionUpdate":"tool_call_update","toolCallId":"t4","status":"completed"}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'update config'*)
+          update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"llm","category":"model","options":[{"group":"g","options":[{"value":"m-live","name":"Live"}]}]},{"id":"effort","options":[{"value":"high","name":"High"}]}]}'
           result "$id" '{"stopReason":"end_turn"}' ;;
         *'hang'*) chunk agent_message_chunk "working" ;;
         *'stop early'*) result "$id" '{"stopReason":"max_tokens"}' ;;
@@ -731,6 +743,312 @@ fn abort_escalates_when_agent_ignores_cancellation() {
     );
     // The hung agent process was killed and reaped before `agentcore` exited.
     assert_eq!(unsafe { libc::kill(agent_pid, 0) }, -1);
+}
+
+fn log_messages(bridge: &Bridge) -> Vec<Value> {
+    bridge
+        .log()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+#[test]
+fn set_model_dispatches_config_options_and_modes_when_advertised() {
+    let mut bridge = Bridge::start_in("config-options", |dir| {
+        fs::write(dir.join("advertise-config"), "").unwrap();
+    });
+    // Configured before session/new: deferred until the session opens and advertises its options.
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m2".into(),
+            effort: Some("high".into()),
+        }),
+        None
+    );
+    bridge.prompt("hello");
+    bridge.rest();
+
+    let messages = log_messages(&bridge);
+    let config_calls: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/set_config_option")
+        .collect();
+    assert_eq!(config_calls.len(), 2, "{messages:?}");
+    assert_eq!(
+        config_calls[0]["params"],
+        json!({"sessionId": "s1", "configId": "model", "value": "m2"})
+    );
+    assert_eq!(
+        config_calls[1]["params"],
+        json!({"sessionId": "s1", "configId": "thought_level", "value": "high"})
+    );
+    assert!(
+        !messages.iter().any(|m| m["method"] == "session/set_mode"),
+        "{messages:?}"
+    );
+
+    // Repeating the same model and effort on an open session does not resend duplicates.
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m2".into(),
+            effort: Some("high".into()),
+        }),
+        None
+    );
+    bridge.turn("hello");
+    bridge.rest();
+    let messages = log_messages(&bridge);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["method"] == "session/set_config_option")
+            .count(),
+        2,
+        "{messages:?}"
+    );
+
+    // Updating model and selecting an advertised mode id dispatches both on the open session.
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m1".into(),
+            effort: Some("plan".into()),
+        }),
+        None
+    );
+    bridge.turn("hello");
+    bridge.rest();
+    let messages = log_messages(&bridge);
+    let config_calls: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/set_config_option")
+        .collect();
+    assert_eq!(config_calls.len(), 3, "{messages:?}");
+    assert_eq!(
+        config_calls[2]["params"],
+        json!({"sessionId": "s1", "configId": "model", "value": "m1"})
+    );
+    let mode_calls: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/set_mode")
+        .collect();
+    assert_eq!(mode_calls.len(), 1, "{messages:?}");
+    assert_eq!(
+        mode_calls[0]["params"],
+        json!({"sessionId": "s1", "modeId": "plan"})
+    );
+
+    // Unadvertised values gracefully no-op without sending invalid config or mode requests.
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "unknown-model".into(),
+            effort: Some("unknown-effort".into()),
+        }),
+        None
+    );
+    bridge.turn("hello");
+    bridge.rest();
+    let messages = log_messages(&bridge);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["method"] == "session/set_config_option")
+            .count(),
+        3,
+        "{messages:?}"
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["method"] == "session/set_mode")
+            .count(),
+        1,
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn set_model_is_a_noop_when_agent_advertises_no_config_options() {
+    let mut bridge = Bridge::start("config-unadvertised");
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m2".into(),
+            effort: Some("high".into()),
+        }),
+        None
+    );
+    bridge.prompt("hello");
+    bridge.rest();
+    let log = bridge.log();
+    assert!(!log.contains("session/set_config_option"), "{log}");
+    assert!(!log.contains("session/set_mode"), "{log}");
+}
+
+#[test]
+fn config_option_update_triggers_sync_for_grouped_and_live_options() {
+    let mut bridge = Bridge::start_in("config-late", |dir| {
+        fs::write(dir.join("late-config"), "").unwrap();
+    });
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m-late".into(),
+            effort: Some("medium".into()),
+        }),
+        None
+    );
+    // `late-config` emits `config_option_update` before `session/new` finishes (outside a turn).
+    bridge.prompt("hello");
+    bridge.rest();
+    let messages = log_messages(&bridge);
+    let config_calls: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/set_config_option")
+        .collect();
+    assert_eq!(config_calls.len(), 2, "{messages:?}");
+    assert_eq!(
+        config_calls[0]["params"],
+        json!({"sessionId": "s1", "configId": "llm", "value": "m-late"})
+    );
+    assert_eq!(
+        config_calls[1]["params"],
+        json!({"sessionId": "s1", "configId": "reasoning_effort", "value": "medium"})
+    );
+
+    // Live `config_option_update` during a turn also syncs previously unmatched desired values.
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m-live".into(),
+            effort: Some("high".into()),
+        }),
+        None
+    );
+    bridge.turn("update config");
+    bridge.rest();
+    // Flush the agent's stdin queue so the set_config_option calls are logged before reading.
+    bridge.turn("hello");
+    bridge.rest();
+    let messages = log_messages(&bridge);
+    let config_calls: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/set_config_option")
+        .collect();
+    assert_eq!(config_calls.len(), 4, "{messages:?}");
+    assert_eq!(
+        config_calls[2]["params"],
+        json!({"sessionId": "s1", "configId": "llm", "value": "m-live"})
+    );
+    assert_eq!(
+        config_calls[3]["params"],
+        json!({"sessionId": "s1", "configId": "effort", "value": "high"})
+    );
+}
+
+#[test]
+fn fresh_session_injects_bate_context_once_and_reopen_does_not() {
+    let mut bridge = Bridge::start_in("context-inject", |dir| {
+        fs::create_dir_all(dir.join("memory")).unwrap();
+        fs::write(
+            dir.join("memory/prefs.md"),
+            "Prefers concise Rust answers.\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("skills/bot-skill")).unwrap();
+        fs::write(
+            dir.join("skills/bot-skill/SKILL.md"),
+            "---\nname: bot-skill\ndescription: Bot skill description.\n---\nSecret body.\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("skills/muted-skill")).unwrap();
+        fs::write(
+            dir.join("skills/muted-skill/SKILL.md"),
+            "---\nname: muted-skill\ndescription: Should not appear.\n---\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("extra/skills/team-skill")).unwrap();
+        fs::write(
+            dir.join("extra/skills/team-skill/SKILL.md"),
+            "---\nname: team-skill\ndescription: Team skill description.\n---\n",
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        bridge.request(Op::Instructions {
+            text: "Always answer in haiku.".into(),
+        }),
+        None
+    );
+    let extra = bridge.dir.join("extra");
+    assert_eq!(
+        bridge.request(Op::SkillFolders {
+            folders: vec![extra],
+        }),
+        None
+    );
+    assert_eq!(
+        bridge.request(Op::SkillsOff {
+            names: vec!["muted-skill".into()],
+        }),
+        None
+    );
+
+    // Fresh session/new: first prompt receives framed Bate context; second prompt does not.
+    bridge.prompt("first question");
+    bridge.rest();
+    bridge.turn("second question");
+    bridge.rest();
+
+    // Reopened session/load: must not inject duplicate context.
+    assert_eq!(
+        bridge.request(Op::Open {
+            bot: "b".into(),
+            session: "s7".into(),
+        }),
+        None
+    );
+    assert_eq!(
+        bridge.next(),
+        Event::Session {
+            session: "s7".into()
+        }
+    );
+    bridge.turn("reopened question");
+    bridge.rest();
+
+    let messages = log_messages(&bridge);
+    let prompts: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/prompt")
+        .collect();
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+
+    let first = prompts[0]["params"]["prompt"].as_array().unwrap();
+    assert_eq!(first.len(), 2, "{first:?}");
+    let ctx = first[0]["text"].as_str().unwrap();
+    assert_eq!(first[0]["type"], "text");
+    assert!(
+        ctx.starts_with("[Bate context for this conversation"),
+        "{ctx}"
+    );
+    assert!(ctx.contains("Always answer in haiku."), "{ctx}");
+    assert!(ctx.contains("bot-skill"), "{ctx}");
+    assert!(ctx.contains("Bot skill description."), "{ctx}");
+    assert!(ctx.contains("team-skill"), "{ctx}");
+    assert!(ctx.contains("Team skill description."), "{ctx}");
+    assert!(ctx.contains("memory/prefs.md"), "{ctx}");
+    assert!(ctx.contains("Prefers concise Rust answers."), "{ctx}");
+    assert!(!ctx.contains("muted-skill"), "{ctx}");
+    assert!(!ctx.contains("Should not appear."), "{ctx}");
+    assert!(!ctx.contains("Secret body."), "{ctx}");
+    assert_eq!(first[1], json!({"type": "text", "text": "first question"}));
+
+    assert_eq!(
+        prompts[1]["params"]["prompt"],
+        json!([{"type": "text", "text": "second question"}])
+    );
+    assert_eq!(
+        prompts[2]["params"]["prompt"],
+        json!([{"type": "text", "text": "reopened question"}])
+    );
 }
 
 const CLIENT_FS_AGENT: &str = r#"#!/bin/sh
