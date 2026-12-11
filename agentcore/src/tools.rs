@@ -447,7 +447,7 @@ pub fn run(
             let max_results = number("maxResults").map_or(FIND_MAX_RESULTS, |n| {
                 (n as usize).clamp(1, FIND_MAX_RESULTS)
             });
-            find_files(dir, rel_root, pattern, max_results, control)
+            find_files(dir, rel_root, pattern, max_results, FIND_VISIT_CAP, control)
         }
         "apply_patch" => {
             let patch = text("patch")?;
@@ -1271,6 +1271,15 @@ fn keep(control: &Control, p: &Path, earlier: Option<Option<String>>, after: Opt
     lock(&control.kept).push(kept);
 }
 
+/// Why a `find_files` walk stopped before looking at everything.
+#[derive(Clone, Copy, PartialEq)]
+enum Stop {
+    /// `visit_cap` entries were looked at.
+    Visits,
+    /// `FIND_COLLECT_CAP` matches were collected.
+    Collected,
+}
+
 struct FindWalker<'a> {
     pattern: Option<&'a str>,
     control: &'a Control,
@@ -1279,7 +1288,9 @@ struct FindWalker<'a> {
     results: Vec<String>,
     /// Entries looked at so far, matched or not.
     visited: usize,
-    hit_collect_cap: bool,
+    /// Entries looked at before the walk stops.
+    visit_cap: usize,
+    stop: Option<Stop>,
 }
 
 impl FindWalker<'_> {
@@ -1287,7 +1298,7 @@ impl FindWalker<'_> {
         if self.control.aborted() {
             return Err("Aborted by the user".into());
         }
-        if self.hit_collect_cap {
+        if self.stop.is_some() {
             return Ok(());
         }
         let Ok(read_dir) = fs::read_dir(current) else {
@@ -1312,12 +1323,12 @@ impl FindWalker<'_> {
             if self.control.aborted() {
                 return Err("Aborted by the user".into());
             }
-            if self.hit_collect_cap {
+            if self.stop.is_some() {
                 return Ok(());
             }
             self.visited += 1;
-            if self.visited > FIND_VISIT_CAP {
-                self.hit_collect_cap = true;
+            if self.visited > self.visit_cap {
+                self.stop = Some(Stop::Visits);
                 return Ok(());
             }
             let rel = if prefix.is_empty() {
@@ -1345,7 +1356,7 @@ impl FindWalker<'_> {
             }
             if self.pattern.is_none_or(|p| glob_match(p, &rel)) {
                 if self.results.len() >= FIND_COLLECT_CAP {
-                    self.hit_collect_cap = true;
+                    self.stop = Some(Stop::Collected);
                     return Ok(());
                 }
                 self.results.push(rel);
@@ -1362,6 +1373,7 @@ fn find_files(
     rel_root: &str,
     pattern: Option<&str>,
     max_results: usize,
+    visit_cap: usize,
     control: &Control,
 ) -> Result<String, String> {
     let home = fs::canonicalize(dir).map_err(at(dir))?;
@@ -1382,31 +1394,50 @@ fn find_files(
         home,
         results: Vec::new(),
         visited: 0,
-        hit_collect_cap: false,
+        visit_cap,
+        stop: None,
     };
     walker.walk(&root, "", 0)?;
-    walker.results.sort();
-    let mut truncated = walker.hit_collect_cap || walker.results.len() > max_results;
-    walker.results.truncate(max_results);
+    let visit_note =
+        format!("[stopped after looking at {visit_cap} entries; narrow path or pattern]");
     if walker.results.is_empty() {
-        return Ok("no files found".into());
+        return Ok(if walker.stop == Some(Stop::Visits) {
+            visit_note
+        } else {
+            "no files found".into()
+        });
     }
-    let note = format!("\n[truncated at {max_results} files]");
+    walker.results.sort();
+    let limited = walker.stop == Some(Stop::Collected) || walker.results.len() > max_results;
+    walker.results.truncate(max_results);
+    // Room for the longest note that may follow.
+    let reserve = 1 + visit_note
+        .len()
+        .max(format!("[output cut at {max_results} files]").len());
     let mut out = String::new();
-    for (i, rel) in walker.results.iter().enumerate() {
-        let sep = usize::from(i > 0);
-        if out.len() + sep + rel.len() + note.len() > OUTPUT_CAP {
-            truncated = true;
+    let mut shown = 0;
+    for rel in &walker.results {
+        let sep = usize::from(shown > 0);
+        if out.len() + sep + rel.len() + reserve > OUTPUT_CAP {
             break;
         }
         if sep == 1 {
             out.push('\n');
         }
         out.push_str(rel);
+        shown += 1;
     }
-    if truncated {
-        out.push_str(&note);
-    }
+    let note = if walker.stop == Some(Stop::Visits) {
+        visit_note
+    } else if shown < walker.results.len() {
+        format!("[output cut at {shown} files]")
+    } else if limited {
+        format!("[truncated at {max_results} files]")
+    } else {
+        return Ok(out);
+    };
+    out.push('\n');
+    out.push_str(&note);
     Ok(out)
 }
 
@@ -3306,9 +3337,40 @@ mod tests {
         }
         let out = call("find_files", json!({}), &d).unwrap();
         assert!(out.len() <= OUTPUT_CAP, "{} bytes", out.len());
-        assert!(out.contains("[truncated"));
+        let listed = out.lines().count() - 1;
+        assert!(listed < FIND_MAX_RESULTS, "{listed} files listed");
+        assert_eq!(
+            out.lines().last().unwrap(),
+            format!("[output cut at {listed} files]")
+        );
         assert!(out.lines().next().is_some_and(|p| d.join(p).is_file()));
         fs::remove_dir_all(&outside).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn find_files_names_the_visit_limit_when_it_stops_the_walk() {
+        let d = dir("find-visit-cap");
+        for i in 0..10 {
+            fs::write(d.join(format!("f_{i}.txt")), "").unwrap();
+        }
+        let visit_note = "[stopped after looking at 3 entries; narrow path or pattern]";
+        let found = find_files(&d, ".", None, FIND_MAX_RESULTS, 3, &Control::default()).unwrap();
+        assert_eq!(found, format!("f_0.txt\nf_1.txt\nf_2.txt\n{visit_note}"));
+        let none = find_files(
+            &d,
+            ".",
+            Some("*.rs"),
+            FIND_MAX_RESULTS,
+            3,
+            &Control::default(),
+        )
+        .unwrap();
+        assert_eq!(none, visit_note);
+        for out in [found, none] {
+            assert!(!out.contains("truncated at 200 files"), "{out}");
+            assert!(!out.contains("no files found"), "{out}");
+        }
         fs::remove_dir_all(&d).unwrap();
     }
 
