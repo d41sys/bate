@@ -244,6 +244,7 @@ fn what_the_agent_says_it_used_is_reported_and_its_silence_is_said_so() {
     let used = Tokens {
         input: 100,
         cached: 40,
+        cache_write: 0,
         output: 20,
     };
     assert_eq!(
