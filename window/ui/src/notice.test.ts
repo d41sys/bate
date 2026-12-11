@@ -22,12 +22,27 @@ test("a question without both plain choices has no buttons", () => {
 });
 
 test("hidden or direction-changing characters anywhere in what it shows leave out the buttons and the text", () => {
-  for (const over of [{ target: "rm\u200B -rf x" }, { title: "Run\u202E?" }, { folder: "/a\u2066b" }, { askedBy: ["Bo\u200Db"] }]) {
+  for (const over of [
+    { target: "rm\u200B -rf x" },
+    { title: "Run\u202E?" },
+    { folder: "/a\u2066b" },
+    { askedBy: ["Bo\u200Db"] },
+    { secret: { name: "entry", site: "bank\u202E.example" } },
+    { secret: { name: "field\u200Blabel", site: "example.test" } },
+  ]) {
     const n = noticeFor("A", ask(over));
+    assert.equal(n.title, "A bot needs you");
     assert.equal(n.actions, false);
-    assert.doesNotMatch(n.body, /rm|Run|\/a|Bo/);
+    assert.doesNotMatch(n.body, /rm|Run|\/a|Bo|bank|example|field/);
   }
   assert.equal(noticeFor("Bo\u200Eb", ask()).actions, false);
+});
+
+test("a secret prompt opens the window and names the site when clean", () => {
+  const n = noticeFor("Maple", ask({ secret: { name: "entry", site: "example.test" } }));
+  assert.equal(n.title, "Needs you");
+  assert.equal(n.actions, false);
+  assert.equal(n.body, "Maple asks for a secret for example.test. Open Bate to give or refuse it.");
 });
 
 test("a long target is cut by characters, the notification says so and has no buttons; a short one is whole", () => {

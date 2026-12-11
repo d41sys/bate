@@ -59,3 +59,13 @@ export function endsUnseen(frame: { type: string; bot?: string; entry?: unknown 
   const entry = frame.entry as { type?: string; reason?: string } | undefined;
   return frame.type === "transcript" && !!frame.bot && frame.bot !== looking && entry?.type === "turn_end" && entry.reason !== "aborted";
 }
+
+/** Clamps a list selection index into `0..count - 1`, or `0` when the list is empty. */
+export const clampChoice = (at: number, count: number): number => (count <= 0 ? 0 : Math.max(0, Math.min(at, count - 1)));
+
+/** Steps a list selection on ArrowDown / ArrowUp, clamping stale indices first. */
+export function stepChoice(at: number, count: number, key: "ArrowDown" | "ArrowUp"): number {
+  if (count <= 0) return 0;
+  const cur = clampChoice(at, count);
+  return key === "ArrowDown" ? Math.min(cur + 1, count - 1) : Math.max(cur - 1, 0);
+}

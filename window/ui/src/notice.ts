@@ -21,7 +21,7 @@ const TARGET = 160;
  * allow text the person was not shown. "Always" is never offered here: it is a card's choice.
  */
 export function noticeFor(bot: string, q: Question): Notice {
-  if (hasHidden(bot, q.title, q.target, q.folder, ...(q.askedBy ?? []))) {
+  if (hasHidden(bot, q.title, q.target, q.folder, q.secret?.site, q.secret?.name, ...(q.askedBy ?? []))) {
     return { title: "A bot needs you", body: "Open Bate to read what it asks: some characters in it cannot be seen.", actions: false };
   }
   // A secret is typed in the card, never answered from a notification; the why is the bot's text, so it stays in the window.
