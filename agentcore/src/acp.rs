@@ -38,6 +38,8 @@ const MIN_CANCEL_MS: u64 = 50;
 const MAX_CANCEL_MS: u64 = 60_000;
 /// Most concurrent client terminals the bridge will keep alive at once.
 const MAX_TERMINALS: usize = 8;
+/// Most serialized bytes kept for one argument field in `Event::ToolStart`.
+const MAX_TOOL_ARGS: usize = 256 << 10;
 
 enum Input {
     Op(Request),
@@ -409,8 +411,16 @@ fn write_text_file(path: &str, content: &str) -> Result<Option<KeptWrite>, Strin
     Ok(kept)
 }
 
-/// The agent's process, so that it is not left running when this one ends.
+/// The agent's process group (equal to its pid), so neither it nor its children survive exit.
 static AGENT_PID: AtomicI32 = AtomicI32::new(0);
+
+fn kill_child(child: &mut Child) {
+    #[cfg(unix)]
+    kill_group(child.id() as i32);
+    let _ = child.kill();
+    let _ = child.wait();
+    AGENT_PID.store(0, Ordering::SeqCst);
+}
 
 fn out(event: &Event) {
     let mut stdout = io::stdout().lock();
@@ -682,9 +692,24 @@ fn text_of(content: &Value) -> String {
 }
 
 /// What Bate's permissions call the agent's kind of tool, and what exactly it acts on.
-fn action(call: &Value) -> (Option<Kind>, String) {
+fn action(call: &Value) -> (Option<Kind>, Option<String>) {
     let title = call["title"].as_str().unwrap_or("a tool").to_owned();
     let input = &call["rawInput"];
+    let multi = call["locations"]
+        .as_array()
+        .filter(|locs| locs.len() > 1)
+        .map(|locs| {
+            let mut joined = locs
+                .iter()
+                .map(|loc| loc["path"].as_str().unwrap_or("?"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if joined.len() > MAX_TOOL_ARGS {
+                joined.truncate(joined.floor_char_boundary(MAX_TOOL_ARGS));
+                joined.push_str("\n[truncated]");
+            }
+            joined
+        });
     let path = || {
         let found = call["locations"][0]["path"].as_str();
         let found = found
@@ -693,14 +718,17 @@ fn action(call: &Value) -> (Option<Kind>, String) {
         found.or(input["filePath"].as_str()).map(str::to_owned)
     };
     match call["kind"].as_str() {
-        Some("read" | "search") => (Some(Kind::Read), path().unwrap_or(title)),
-        Some("edit" | "delete" | "move") => (Some(Kind::Write), path().unwrap_or(title)),
+        // Multiple locations cannot be matched by a single-path grant: force an explicit prompt
+        // showing every path.
+        Some("read" | "search" | "edit" | "delete" | "move") if multi.is_some() => (None, multi),
+        Some("read" | "search") => (Some(Kind::Read), Some(path().unwrap_or(title))),
+        Some("edit" | "delete" | "move") => (Some(Kind::Write), Some(path().unwrap_or(title))),
         Some("execute") => {
             let command = input["command"].as_str().map(str::to_owned);
-            (Some(Kind::Run), command.unwrap_or(title))
+            (Some(Kind::Run), Some(command.unwrap_or(title)))
         }
         // No kind Bate knows: the user is asked each time.
-        _ => (None, title),
+        _ => (None, multi),
     }
 }
 
@@ -785,6 +813,36 @@ fn build_bate_context(
         "[Bate context for this conversation — follow these instructions and use the listed skills/memory notes when relevant:]\n\n{}",
         parts.join("\n\n")
     ))
+}
+
+fn bound_tool_arg(value: &Value, cap: usize) -> Value {
+    let serialized = value.to_string();
+    if serialized.len() <= cap {
+        return value.clone();
+    }
+    Value::String(format!(
+        "[truncated: {} bytes exceeds {} KiB limit]",
+        serialized.len(),
+        cap >> 10
+    ))
+}
+
+fn tool_args(call: &Value) -> Map<String, Value> {
+    let mut args = Map::new();
+    for key in ["title", "rawInput", "locations"] {
+        if let Some(value) = call.get(key).filter(|v| !v.is_null()) {
+            args.insert(key.to_owned(), bound_tool_arg(value, MAX_TOOL_ARGS));
+        }
+    }
+    args
+}
+
+fn pick_option(params: &Value, kinds: &[&str]) -> Option<Value> {
+    let options = params["options"].as_array()?;
+    let found = kinds
+        .iter()
+        .find_map(|kind| options.iter().find(|o| o["kind"] == *kind))?;
+    found.get("optionId").filter(|v| !v.is_null()).cloned()
 }
 
 impl Bridge {
@@ -1182,7 +1240,7 @@ impl Bridge {
     fn agent(&mut self, message: Value) -> Result<(), String> {
         let method = message["method"].as_str();
         match (method, message.get("id").filter(|id| !id.is_null())) {
-            (Some("session/update"), _) => self.update(&message["params"]["update"]),
+            (Some("session/update"), _) => self.update(&message["params"]),
             (Some("session/request_permission"), Some(id)) => {
                 self.permission(id.clone(), &message["params"])
             }
@@ -1208,7 +1266,7 @@ impl Bridge {
             (Some(_), None) => {}
             (None, Some(id)) => {
                 let asked = id.as_u64().and_then(|id| self.asked.remove(&id));
-                let result = match message.get("error") {
+                let result = match message.get("error").filter(|e| !e.is_null()) {
                     Some(error) => Err(error["message"].as_str().unwrap_or("it failed").to_owned()),
                     None => Ok(&message["result"]),
                 };
@@ -1310,6 +1368,13 @@ impl Bridge {
         Ok(())
     }
 
+    fn wrong_session(&self, params: &Value) -> bool {
+        matches!(
+            (params["sessionId"].as_str(), self.session.as_deref()),
+            (Some(incoming), Some(active)) if incoming != active
+        )
+    }
+
     fn start_tool(&mut self, call: &Value) {
         let Some(id) = call["toolCallId"].as_str() else {
             return;
@@ -1318,20 +1383,18 @@ impl Bridge {
             return;
         }
         self.started.push(id.to_owned());
-        let mut args = Map::new();
-        for key in ["title", "rawInput", "locations"] {
-            if let Some(value) = call.get(key).filter(|v| !v.is_null()) {
-                args.insert(key.to_owned(), value.clone());
-            }
-        }
         out(&Event::ToolStart {
             call: id.to_owned(),
             tool: call["kind"].as_str().unwrap_or("tool").to_owned(),
-            args,
+            args: tool_args(call),
         });
     }
 
-    fn update(&mut self, update: &Value) {
+    fn update(&mut self, params: &Value) {
+        if self.wrong_session(params) {
+            return;
+        }
+        let update = &params["update"];
         if update["sessionUpdate"] == "config_option_update" {
             if self.capture_config_options(update) {
                 self.sync_config();
@@ -1440,26 +1503,20 @@ impl Bridge {
     /// The agent asks whether a tool may run: a question for the service, which decides from
     /// the bot's permissions or asks the user.
     fn permission(&mut self, request: Value, params: &Value) {
-        if !self.turn {
+        if !self.turn || self.aborted || self.wrong_session(params) {
             let result = json!({"outcome": {"outcome": "cancelled"}});
             return self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
         }
         let call = &params["toolCall"];
         self.start_tool(call);
-        let option = |kinds: [&str; 2]| {
-            let options = params["options"].as_array()?;
-            // This once, if the agent offers it: what is remembered, Bate remembers.
-            let found = kinds
-                .iter()
-                .find_map(|kind| options.iter().find(|o| o["kind"] == *kind))?;
-            Some(found["optionId"].clone())
-        };
         self.questions += 1;
         let question = format!("q{}", self.questions);
+        // Never fall back from `allow_once` to `allow_always`: a one-time approval in Bate must
+        // not silently grant permanent permission inside the agent.
         let permission = Permission {
             request,
-            allow: option(["allow_once", "allow_always"]),
-            reject: option(["reject_once", "reject_always"]),
+            allow: pick_option(params, &["allow_once"]),
+            reject: pick_option(params, &["reject_once", "reject_always"]),
         };
         self.permissions
             .insert(question.clone(), Pending::AgentPermission(permission));
@@ -1468,7 +1525,7 @@ impl Bridge {
             question,
             title: call["title"].as_str().unwrap_or("Use a tool").to_owned(),
             options: vec![APPROVE.into(), DENY.into()],
-            target: kind.map(|_| target),
+            target,
             kind,
             secret: None,
         });
@@ -1884,7 +1941,8 @@ impl Bridge {
 }
 
 fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env_remove(crate::model::KEY)
         .env_remove(crate::model::FALLBACK_KEY)
@@ -1892,8 +1950,8 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         .stdout(Stdio::piped())
         // The agent's own diagnostics go where ours go: into the service's log.
         .stderr(Stdio::inherit())
-        .process_group(0)
-        .spawn()?;
+        .process_group(0);
+    let mut child = command.spawn()?;
     AGENT_PID.store(child.id() as i32, Ordering::SeqCst);
     let agent = child.stdin.take().expect("piped");
     let from_agent = child.stdout.take().expect("piped");
@@ -2050,9 +2108,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
     bridge.cleanup_terminals();
-    kill_group(child.id() as i32);
-    let _ = child.kill();
-    let _ = child.wait();
+    kill_child(&mut child);
     code
 }
 
@@ -2240,5 +2296,67 @@ mod tests {
             parse_cancel_timeout(Some("not-a-number")),
             Duration::from_millis(DEFAULT_CANCEL_MS)
         );
+    }
+
+    #[test]
+    fn multi_location_edit_forces_prompt_and_lists_every_path() {
+        let call = json!({
+            "title": "Edit files",
+            "kind": "edit",
+            "locations": [{"path": "a.rs"}, {"path": "b.rs"}]
+        });
+        let (kind, target) = action(&call);
+        assert_eq!(kind, None);
+        let target = target.expect("all paths shown in target");
+        assert!(
+            target.contains("a.rs") && target.contains("b.rs"),
+            "{target}"
+        );
+
+        let single = json!({
+            "title": "Edit file",
+            "kind": "edit",
+            "locations": [{"path": "a.rs"}]
+        });
+        assert_eq!(action(&single), (Some(Kind::Write), Some("a.rs".into())));
+    }
+
+    #[test]
+    fn allow_once_never_falls_back_to_allow_always() {
+        let only_always = json!({
+            "options": [
+                {"optionId": "ever", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"}
+            ]
+        });
+        assert_eq!(pick_option(&only_always, &["allow_once"]), None);
+        assert_eq!(
+            pick_option(&only_always, &["reject_once", "reject_always"]),
+            Some(json!("no"))
+        );
+
+        let with_once = json!({
+            "options": [
+                {"optionId": "ever", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "yes", "name": "Allow", "kind": "allow_once"}
+            ]
+        });
+        assert_eq!(pick_option(&with_once, &["allow_once"]), Some(json!("yes")));
+    }
+
+    #[test]
+    fn oversized_tool_args_are_truncated_within_cap() {
+        let big = "x".repeat(MAX_TOOL_ARGS + 1024);
+        let call = json!({
+            "title": "Write",
+            "rawInput": {"content": big},
+            "locations": [{"path": "a.txt"}]
+        });
+        let args = tool_args(&call);
+        assert_eq!(args["title"], json!("Write"));
+        assert_eq!(args["locations"], json!([{"path": "a.txt"}]));
+        let raw = args["rawInput"].as_str().expect("truncated placeholder");
+        assert!(raw.contains("truncated"), "{raw}");
+        assert!(raw.len() < 128, "{raw}");
     }
 }
