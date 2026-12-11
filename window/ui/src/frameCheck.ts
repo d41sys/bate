@@ -1,6 +1,6 @@
 // Built in only by `window/check-frames.sh` (VITE_FRAME_CHECK): a bot's page tries every way it
 // could reach the service from its frame; the outcome goes to `frame-check.md` in its memory.
-import { listen, openInBrowser, request } from "./service.ts";
+import { botfileNonce, listen, openInBrowser, request } from "./service.ts";
 import { SANDBOX, fileUrl } from "./frame.ts";
 
 const ATTACK = `<!doctype html><script>
@@ -38,11 +38,12 @@ const off = listen(async (frame) => {
   const { bot } = await request<{ bot: { id: string } }>("create_bot", { name: "frame-check" });
   const data = btoa(ATTACK);
   const { path } = await request<{ path: string }>("attach", { bot: bot.id, name: "attack.html", data, last: true });
+  const nonce = await botfileNonce(bot.id);
   const tried = await new Promise<Record<string, string>>((done) => {
     addEventListener("message", (e) => e.data?.frameCheck && done(e.data.frameCheck));
     const iframe = document.createElement("iframe");
     iframe.sandbox.value = SANDBOX;
-    iframe.src = fileUrl(bot.id, path.slice(path.indexOf("attachments/")));
+    iframe.src = fileUrl(bot.id, path.slice(path.indexOf("attachments/")), nonce);
     document.body.append(iframe);
   });
   // The way out the page itself has: the script checks this one did get to the opener.

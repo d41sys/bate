@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Requests and their ids arrive as `{"id":N,"jsonrpc":"2.0","method":…}`. What the agent is
 /// sent goes to `agent.log` in its folder. Prompts: `use a tool` asks for permission (request
@@ -107,15 +108,36 @@ impl Bridge {
     }
 
     fn start_in(name: &str, prepare: impl FnOnce(&Path)) -> Bridge {
-        let dir = std::env::temp_dir().join(format!("bate-acp-{name}-{}", std::process::id()));
+        Bridge::start_custom(name, AGENT, &[], prepare)
+    }
+
+    fn start_custom(
+        name: &str,
+        script: &str,
+        envs: &[(&str, &str)],
+        prepare: impl FnOnce(&Path),
+    ) -> Bridge {
+        // Tests run in parallel in one process, and two may pass the same `name` (the abort
+        // test and this file's terminal test both use "abort"): a count keeps every bridge's
+        // folder its own, so none deletes another's or overwrites its `agent.sh`.
+        static BRIDGES: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bate-acp-{name}-{}-{}",
+            std::process::id(),
+            BRIDGES.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("agent.sh"), AGENT).unwrap();
+        fs::write(dir.join("agent.sh"), script).unwrap();
         prepare(&dir);
         let mut command = Command::new(env!("CARGO_BIN_EXE_agentcore"));
         command
             .args(["acp", "/bin/sh", "agent.sh"])
-            .current_dir(&dir);
+            .current_dir(&dir)
+            .env_remove("BATE_ACP_CLIENT_FS");
+        for (key, value) in envs {
+            command.env(key, value);
+        }
         let mut bridge = Bridge {
             engine: Engine::run(command).unwrap(),
             dir,
@@ -193,6 +215,22 @@ impl Bridge {
     fn log(&self) -> String {
         fs::read_to_string(self.dir.join("agent.log")).unwrap()
     }
+
+    fn last_reply(&self, id: u64) -> Value {
+        self.log()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .rfind(|msg| msg["id"].as_u64() == Some(id))
+            .unwrap_or_else(|| panic!("no reply with id {id} in log:\n{}", self.log()))
+    }
+
+    fn method_request(&self, method: &str) -> Value {
+        self.log()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|msg| msg["method"].as_str() == Some(method))
+            .unwrap_or_else(|| panic!("no `{method}` request in log:\n{}", self.log()))
+    }
 }
 
 fn text(delta: &str) -> Event {
@@ -218,6 +256,7 @@ fn what_the_agent_says_it_used_is_reported_and_its_silence_is_said_so() {
     let used = Tokens {
         input: 100,
         cached: 40,
+        cache_write: 0,
         output: 20,
     };
     assert_eq!(
@@ -919,4 +958,524 @@ fn fresh_session_injects_bate_context_once_and_reopen_does_not() {
         prompts[2]["params"]["prompt"],
         json!([{"type": "text", "text": "reopened question"}])
     );
+}
+
+const CLIENT_FS_AGENT: &str = r#"#!/bin/sh
+say() { printf '%s\n' "$1"; }
+result() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> agent.log
+  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      result "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
+    *'"method":"session/new"'*)
+      result "$id" '{"sessionId":"s1"}' ;;
+    *'"method":"session/load"'*)
+      result "$id" null ;;
+    *'"method":"session/prompt"'*)
+      prompt=$id
+      case "$line" in
+        *'read full'*)
+          say '{"jsonrpc":"2.0","id":910,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"note.txt"}}' ;;
+        *'read slice'*)
+          say '{"jsonrpc":"2.0","id":911,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"note.txt","line":2,"limit":2}}' ;;
+        *'write new'*)
+          say '{"jsonrpc":"2.0","id":912,"method":"fs/write_text_file","params":{"sessionId":"s1","path":"sub/created.txt","content":"fresh text"}}' ;;
+        *'write over'*)
+          say '{"jsonrpc":"2.0","id":913,"method":"fs/write_text_file","params":{"sessionId":"s1","path":"existing.txt","content":"updated text"}}' ;;
+        *'run term'*)
+          say '{"jsonrpc":"2.0","id":920,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","printf out:%s:%s \"$CUSTOM_VAR\" \"$BATE_MODEL_API_KEY\"; printf err-stream >&2"],"cwd":".","env":[{"name":"CUSTOM_VAR","value":"ok"},{"name":"BATE_MODEL_API_KEY","value":"leaked"}]}}' ;;
+        *'deny term'*)
+          say '{"jsonrpc":"2.0","id":925,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","printf ran > touched.txt"]}}' ;;
+        *'kill term'*)
+          say '{"jsonrpc":"2.0","id":930,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","sleep 30"]}}' ;;
+        *'hold term'*)
+          finish_prompt=false
+          case "$line" in *'hold term past turn'*) finish_prompt=true ;; esac
+          say '{"jsonrpc":"2.0","id":940,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","echo $$ > terminal-pid; read -r gate < terminal-gate"]}}' ;;
+        *'probe term'*)
+          say "{\"jsonrpc\":\"2.0\",\"id\":943,\"method\":\"terminal/output\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
+      esac ;;
+    *'"method":"session/cancel"'*)
+      result "$prompt" '{"stopReason":"cancelled"}' ;;
+    *'"Request cancelled"'*) ;;
+    *'"id":910,'*|*'"id":911,'*|*'"id":912,'*|*'"id":913,'*|*'"id":925,'*)
+      result "$prompt" '{"stopReason":"end_turn"}' ;;
+    *'"id":920,'*)
+      case "$line" in
+        *'"error"'*)
+          result "$prompt" '{"stopReason":"end_turn"}' ;;
+        *)
+          tid=$(printf '%s' "$line" | sed -n 's/.*"terminalId":"\([^"]*\)".*/\1/p')
+          say "{\"jsonrpc\":\"2.0\",\"id\":921,\"method\":\"terminal/wait_for_exit\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
+      esac ;;
+    *'"id":921,'*)
+      say "{\"jsonrpc\":\"2.0\",\"id\":922,\"method\":\"terminal/output\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
+    *'"id":922,'*)
+      say "{\"jsonrpc\":\"2.0\",\"id\":923,\"method\":\"terminal/release\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
+    *'"id":923,'*)
+      result "$prompt" '{"stopReason":"end_turn"}' ;;
+    *'"id":930,'*)
+      case "$line" in
+        *'"error"'*)
+          result "$prompt" '{"stopReason":"end_turn"}' ;;
+        *)
+          tid=$(printf '%s' "$line" | sed -n 's/.*"terminalId":"\([^"]*\)".*/\1/p')
+          say "{\"jsonrpc\":\"2.0\",\"id\":931,\"method\":\"terminal/wait_for_exit\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}"
+          say "{\"jsonrpc\":\"2.0\",\"id\":932,\"method\":\"terminal/kill\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
+      esac ;;
+    *'"id":931,'*)
+      say "{\"jsonrpc\":\"2.0\",\"id\":933,\"method\":\"terminal/release\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
+    *'"id":933,'*)
+      result "$prompt" '{"stopReason":"end_turn"}' ;;
+    *'"id":940,'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"terminalId":"\([^"]*\)".*/\1/p')
+      if [ -z "$tid" ]; then
+        result "$prompt" '{"stopReason":"end_turn"}'
+        continue
+      fi
+      IFS= read -r pid < terminal-pid
+      for waiter in 941 942; do
+        say "{\"jsonrpc\":\"2.0\",\"id\":$waiter,\"method\":\"terminal/wait_for_exit\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}"
+      done
+      say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$pid\"}}}}"
+      if "$finish_prompt"; then result "$prompt" '{"stopReason":"end_turn"}'; fi ;;
+    *'"id":943,'*)
+      result "$prompt" '{"stopReason":"end_turn"}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn default_capabilities_keep_client_fs_and_terminal_disabled() {
+    let mut bridge = Bridge::start("caps-default");
+    let init = bridge.method_request("initialize");
+    assert_eq!(
+        init["params"]["clientCapabilities"],
+        json!({
+            "fs": {"readTextFile": false, "writeTextFile": false},
+            "terminal": false,
+        })
+    );
+    assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn client_fs_read_text_file_is_permission_gated_and_supports_slicing() {
+    let mut bridge = Bridge::start_custom(
+        "client-fs-read",
+        CLIENT_FS_AGENT,
+        &[("BATE_ACP_CLIENT_FS", "1")],
+        |dir| {
+            fs::write(dir.join("note.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        },
+    );
+    let init = bridge.method_request("initialize");
+    assert_eq!(
+        init["params"]["clientCapabilities"],
+        json!({
+            "fs": {"readTextFile": true, "writeTextFile": true},
+            "terminal": true,
+        })
+    );
+
+    bridge.prompt("read full");
+    assert_eq!(
+        bridge.next(),
+        Event::Question {
+            question: "q1".into(),
+            title: "Read note.txt".into(),
+            options: vec!["Approve".into(), "Deny".into()],
+            kind: Some(Kind::Read),
+            target: Some("note.txt".into()),
+            secret: None,
+        }
+    );
+    assert_eq!(
+        bridge.request(Op::Answer {
+            question: "q1".into(),
+            choice: "Approve".into(),
+        }),
+        None
+    );
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    assert_eq!(
+        bridge.last_reply(910)["result"]["content"],
+        "one\ntwo\nthree\nfour\n"
+    );
+
+    // 1-based line + limit slicing.
+    bridge.turn("read slice");
+    assert_eq!(
+        bridge.next(),
+        Event::Question {
+            question: "q2".into(),
+            title: "Read note.txt".into(),
+            options: vec!["Approve".into(), "Deny".into()],
+            kind: Some(Kind::Read),
+            target: Some("note.txt".into()),
+            secret: None,
+        }
+    );
+    assert_eq!(
+        bridge.request(Op::Answer {
+            question: "q2".into(),
+            choice: "Approve".into(),
+        }),
+        None
+    );
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    assert_eq!(bridge.last_reply(911)["result"]["content"], "two\nthree\n");
+
+    // Denied read returns JSON-RPC error without reading file content.
+    bridge.turn("read full");
+    assert!(matches!(bridge.next(), Event::Question { question, .. } if question == "q3"));
+    assert_eq!(
+        bridge.request(Op::Answer {
+            question: "q3".into(),
+            choice: "Deny".into(),
+        }),
+        None
+    );
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    let denied = bridge.last_reply(910);
+    assert_eq!(denied["error"]["code"], -32000);
+    assert!(denied["result"].is_null());
+
+    // Abort cancels a pending client request cleanly.
+    bridge.turn("read full");
+    assert!(matches!(bridge.next(), Event::Question { question, .. } if question == "q4"));
+    assert_eq!(bridge.request(Op::Abort), None);
+    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+    assert_eq!(bridge.last_reply(910)["error"]["code"], -32000);
+    assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
+    let mut bridge = Bridge::start_custom(
+        "client-fs-write",
+        CLIENT_FS_AGENT,
+        &[("BATE_ACP_CLIENT_FS", "1")],
+        |dir| {
+            fs::write(dir.join("existing.txt"), "old text").unwrap();
+        },
+    );
+    let canon_dir = bridge.dir.canonicalize().unwrap();
+
+    // Denied write must not touch disk or emit Event::Kept.
+    bridge.prompt("write new");
+    assert_eq!(
+        bridge.next(),
+        Event::Question {
+            question: "q1".into(),
+            title: "Write sub/created.txt".into(),
+            options: vec!["Approve".into(), "Deny".into()],
+            kind: Some(Kind::Write),
+            target: Some("sub/created.txt".into()),
+            secret: None,
+        }
+    );
+    assert_eq!(
+        bridge.request(Op::Answer {
+            question: "q1".into(),
+            choice: "Deny".into(),
+        }),
+        None
+    );
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    assert!(!bridge.dir.join("sub/created.txt").exists());
+    assert_eq!(bridge.last_reply(912)["error"]["code"], -32000);
+
+    // Approved new file write creates parent dirs, writes content, and emits Event::Kept (earlier: None).
+    bridge.turn("write new");
+    assert!(matches!(bridge.next(), Event::Question { question, .. } if question == "q2"));
+    assert_eq!(
+        bridge.request(Op::Answer {
+            question: "q2".into(),
+            choice: "Approve".into(),
+        }),
+        None
+    );
+    let events = bridge.rest();
+    assert_eq!(events.len(), 2, "{events:?}");
+    let Event::Kept {
+        id,
+        path,
+        earlier,
+        after,
+        change,
+        copies,
+    } = &events[0]
+    else {
+        panic!("expected Event::Kept, got {events:?}");
+    };
+    assert!(!id.is_empty());
+    assert_eq!(path, canon_dir.join("sub/created.txt").to_str().unwrap());
+    assert_eq!(earlier, &None);
+    assert_eq!(after, &Some(proto::undo::digest(b"fresh text")));
+    assert_eq!((change, copies), (&None, &None));
+    assert_eq!(events[1], end(TurnEnd::Done, None));
+    assert_eq!(
+        fs::read_to_string(bridge.dir.join("sub/created.txt")).unwrap(),
+        "fresh text"
+    );
+    assert_eq!(bridge.last_reply(912)["result"], json!({}));
+
+    // Approved overwrite emits Event::Kept with the previous content as `earlier`.
+    bridge.turn("write over");
+    assert_eq!(
+        bridge.next(),
+        Event::Question {
+            question: "q3".into(),
+            title: "Write existing.txt".into(),
+            options: vec!["Approve".into(), "Deny".into()],
+            kind: Some(Kind::Write),
+            target: Some("existing.txt".into()),
+            secret: None,
+        }
+    );
+    assert_eq!(
+        bridge.request(Op::Answer {
+            question: "q3".into(),
+            choice: "Approve".into(),
+        }),
+        None
+    );
+    let events = bridge.rest();
+    assert_eq!(events.len(), 2, "{events:?}");
+    let Event::Kept {
+        id,
+        path,
+        earlier,
+        after,
+        change,
+        copies,
+    } = &events[0]
+    else {
+        panic!("expected Event::Kept, got {events:?}");
+    };
+    assert!(!id.is_empty());
+    assert_eq!(path, canon_dir.join("existing.txt").to_str().unwrap());
+    assert_eq!(earlier.as_deref(), Some("old text"));
+    assert_eq!(after, &Some(proto::undo::digest(b"updated text")));
+    assert_eq!((change, copies), (&None, &None));
+    assert_eq!(events[1], end(TurnEnd::Done, None));
+    assert_eq!(
+        fs::read_to_string(bridge.dir.join("existing.txt")).unwrap(),
+        "updated text"
+    );
+    assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn client_terminal_lifecycle_is_permission_gated_and_strips_api_key() {
+    let mut bridge = Bridge::start_custom(
+        "client-terminal",
+        CLIENT_FS_AGENT,
+        &[
+            ("BATE_ACP_CLIENT_FS", "1"),
+            ("BATE_MODEL_API_KEY", "super-secret-value"),
+        ],
+        |_| {},
+    );
+
+    // Denied terminal/create returns JSON-RPC error without spawning the command.
+    bridge.prompt("deny term");
+    assert_eq!(
+        bridge.next(),
+        Event::Question {
+            question: "q1".into(),
+            title: "Run: /bin/sh -c printf ran > touched.txt".into(),
+            options: vec!["Approve".into(), "Deny".into()],
+            kind: Some(Kind::Run),
+            target: Some("/bin/sh -c printf ran > touched.txt".into()),
+            secret: None,
+        }
+    );
+    assert_eq!(
+        bridge.request(Op::Answer {
+            question: "q1".into(),
+            choice: "Deny".into(),
+        }),
+        None
+    );
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    assert!(!bridge.dir.join("touched.txt").exists());
+    assert_eq!(bridge.last_reply(925)["error"]["code"], -32000);
+
+    // Approved terminal/create -> wait_for_exit -> output -> release.
+    bridge.turn("run term");
+    let q2 = bridge.next();
+    let Event::Question {
+        question,
+        title,
+        kind: Some(Kind::Run),
+        target: Some(target),
+        ..
+    } = q2
+    else {
+        panic!("expected Run Question q2, got {q2:?}");
+    };
+    assert_eq!(question, "q2");
+    assert!(
+        target.starts_with("cd . && CUSTOM_VAR=ok /bin/sh "),
+        "{target:?}"
+    );
+    assert!(
+        title.starts_with("Run: cd . && CUSTOM_VAR=ok /bin/sh "),
+        "{title:?}"
+    );
+    assert!(
+        !target.contains("BATE_MODEL_API_KEY=") && !target.contains("leaked"),
+        "{target:?}"
+    );
+    assert!(
+        !title.contains("BATE_MODEL_API_KEY=") && !title.contains("leaked"),
+        "{title:?}"
+    );
+    assert_eq!(
+        bridge.request(Op::Answer {
+            question: "q2".into(),
+            choice: "Approve".into(),
+        }),
+        None
+    );
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    assert!(bridge.last_reply(920)["result"]["terminalId"].is_string());
+    let waited = bridge.last_reply(921);
+    assert_eq!(waited["result"]["exitCode"], 0);
+    assert!(waited["result"]["signal"].is_null());
+    let output = bridge.last_reply(922);
+    let text = output["result"]["output"].as_str().unwrap();
+    assert!(text.contains("out:ok:"), "{text:?}");
+    assert!(text.contains("err-stream"), "{text:?}");
+    assert!(!text.contains("super-secret-value"), "{text:?}");
+    assert!(!text.contains("leaked"), "{text:?}");
+    assert_eq!(output["result"]["truncated"], false);
+    assert_eq!(output["result"]["exitStatus"]["exitCode"], 0);
+    assert_eq!(bridge.last_reply(923)["result"], json!({}));
+
+    // Non-blocking wait_for_exit + terminal/kill + terminal/release.
+    bridge.turn("kill term");
+    assert!(matches!(
+        bridge.next(),
+        Event::Question {
+            question,
+            kind: Some(Kind::Run),
+            ..
+        } if question == "q3"
+    ));
+    assert_eq!(
+        bridge.request(Op::Answer {
+            question: "q3".into(),
+            choice: "Approve".into(),
+        }),
+        None
+    );
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    assert_eq!(bridge.last_reply(931)["result"]["signal"], "SIGKILL");
+    assert_eq!(bridge.last_reply(932)["result"], json!({}));
+    assert_eq!(bridge.last_reply(933)["result"], json!({}));
+    assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn client_terminals_are_cancelled_on_abort_start_and_open() {
+    for (name, op) in [
+        ("abort", Op::Abort),
+        ("start", Op::Start { bot: "b".into() }),
+        (
+            "open",
+            Op::Open {
+                bot: "b".into(),
+                session: "s2".into(),
+            },
+        ),
+    ] {
+        let mut bridge = Bridge::start_custom(
+            name,
+            CLIENT_FS_AGENT,
+            &[("BATE_ACP_CLIENT_FS", "1")],
+            |dir| {
+                assert!(
+                    Command::new("mkfifo")
+                        .args(["terminal-pid", "terminal-gate"])
+                        .current_dir(dir)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            },
+        );
+        let abort = matches!(op, Op::Abort);
+        bridge.prompt(if abort {
+            "hold term"
+        } else {
+            "hold term past turn"
+        });
+        let Event::Question { question, .. } = bridge.next() else {
+            panic!("expected permission to create a terminal");
+        };
+        assert_eq!(
+            bridge.request(Op::Answer {
+                question,
+                choice: "Approve".into(),
+            }),
+            None
+        );
+        let Event::Text { delta } = bridge.next() else {
+            panic!("expected the running terminal's PID");
+        };
+        let pid: libc::pid_t = delta.parse().unwrap();
+        if !abort {
+            assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+        }
+
+        assert_eq!(bridge.request(op), None);
+        if abort {
+            assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+        } else {
+            assert_eq!(
+                bridge.next(),
+                Event::Session {
+                    session: if name == "open" { "s2" } else { "s1" }.into(),
+                }
+            );
+        }
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            -1,
+            "{name} left terminal process {pid} running"
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        bridge.turn("probe term");
+        assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+        assert!(
+            bridge.last_reply(943)["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("unknown terminal")),
+            "{name} left the old terminal registered"
+        );
+        for id in [941, 942] {
+            let replies = bridge
+                .log()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|message| message["id"] == id)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                replies,
+                [json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32000, "message": "Request cancelled"
+                }})],
+                "{name} must cancel each pending wait exactly once"
+            );
+        }
+        assert_eq!(bridge.request(Op::Stop), None);
+    }
 }

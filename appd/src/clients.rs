@@ -26,12 +26,31 @@ pub struct ClientHandle {
     stream: UnixStream,
 }
 
+fn try_reserve(queued: &AtomicUsize, add: usize, limit: usize) -> bool {
+    let mut current = queued.load(Ordering::Acquire);
+    loop {
+        let Some(next) = current.checked_add(add).filter(|&next| next <= limit) else {
+            return false;
+        };
+        match queued.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(observed) => current = observed,
+        }
+    }
+}
+
 impl ClientHandle {
     /// Queues one encoded frame. `false` means the client is gone or too slow
     /// and must be dropped.
     pub fn send(&self, bytes: &Arc<[u8]>) -> bool {
-        let total = self.queued.fetch_add(bytes.len(), Ordering::Relaxed) + bytes.len();
-        total <= MAX_QUEUED_BYTES && self.tx.send(Arc::clone(bytes)).is_ok()
+        if !try_reserve(&self.queued, bytes.len(), MAX_QUEUED_BYTES) {
+            return false;
+        }
+        if self.tx.send(Arc::clone(bytes)).is_err() {
+            self.queued.fetch_sub(bytes.len(), Ordering::AcqRel);
+            return false;
+        }
+        true
     }
 
     /// Closes the socket; both client threads then end.
@@ -89,7 +108,7 @@ fn serve(stream: UnixStream, id: u64, tx: &Sender<Msg>) -> io::Result<()> {
 fn write_loop(mut stream: UnixStream, rx: mpsc::Receiver<Arc<[u8]>>, queued: Arc<AtomicUsize>) {
     for bytes in rx {
         let sent = stream.write_all(&bytes).and_then(|()| stream.flush());
-        queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+        queued.fetch_sub(bytes.len(), Ordering::AcqRel);
         if sent.is_err() {
             break;
         }
@@ -117,4 +136,69 @@ fn read_loop(stream: UnixStream, id: u64, tx: Sender<Msg>) {
         }
     }
     let _ = tx.send(Msg::ClientGone { id });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn try_reserve_enforces_limit_without_overflow_or_leak() {
+        let queued = AtomicUsize::new(0);
+        assert!(!try_reserve(&queued, 101, 100));
+        assert_eq!(queued.load(Ordering::Acquire), 0);
+        assert!(!try_reserve(&queued, usize::MAX, 100));
+        assert_eq!(queued.load(Ordering::Acquire), 0);
+
+        assert!(try_reserve(&queued, 64, 100));
+        assert_eq!(queued.load(Ordering::Acquire), 64);
+        assert!(!try_reserve(&queued, 37, 100));
+        assert_eq!(queued.load(Ordering::Acquire), 64);
+        assert!(!try_reserve(&queued, usize::MAX, 100));
+        assert_eq!(queued.load(Ordering::Acquire), 64);
+
+        assert!(try_reserve(&queued, 36, 100));
+        assert_eq!(queued.load(Ordering::Acquire), 100);
+        assert!(!try_reserve(&queued, 1, 100));
+        assert_eq!(queued.load(Ordering::Acquire), 100);
+    }
+
+    #[test]
+    fn send_over_cap_rejects_and_keeps_queued_at_zero() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let handle = ClientHandle {
+            tx,
+            queued: Arc::clone(&queued),
+            stream,
+        };
+
+        let oversized: Arc<[u8]> = Arc::from(vec![0u8; MAX_QUEUED_BYTES + 1]);
+        assert!(!handle.send(&oversized));
+        assert_eq!(queued.load(Ordering::Acquire), 0);
+        assert!(rx.try_recv().is_err());
+
+        let small: Arc<[u8]> = Arc::from(b"hello".as_slice());
+        assert!(handle.send(&small));
+        assert_eq!(queued.load(Ordering::Acquire), 5);
+        assert_eq!(rx.try_recv().unwrap().as_ref(), b"hello");
+    }
+
+    #[test]
+    fn send_to_dropped_receiver_rolls_back_queued_to_zero() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let handle = ClientHandle {
+            tx,
+            queued: Arc::clone(&queued),
+            stream,
+        };
+
+        let frame: Arc<[u8]> = Arc::from(b"frame".as_slice());
+        assert!(!handle.send(&frame));
+        assert_eq!(queued.load(Ordering::Acquire), 0);
+    }
 }
