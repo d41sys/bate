@@ -110,7 +110,7 @@ fn the_service_runs_the_engine_named_by_appd_engine_over_stdio() {
     assert!(rel_script.is_relative());
     assert!(rel_script.components().count() > 1);
     let workdir = TempDir::new("proto-bot");
-    // Only test in this binary, so no other thread reads the environment.
+    // SAFETY: the only test in this binary, so no other thread reads the environment.
     unsafe { std::env::set_var("APPD_ENGINE", &rel_script) };
 
     let program = proto::engine_program();

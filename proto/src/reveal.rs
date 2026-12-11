@@ -19,7 +19,7 @@ pub enum Piece {
 }
 
 /// Each kind of character that is marked, by the ranges it covers (newline and tab are not among them).
-const KINDS: [(&str, &[(u32, u32)]); 6] = [
+const KINDS: [(&str, &[(u32, u32)]); 8] = [
     (
         "control character",
         &[(0x0000, 0x0008), (0x000B, 0x001F), (0x007F, 0x009F)],
@@ -28,7 +28,7 @@ const KINDS: [(&str, &[(u32, u32)]); 6] = [
         "zero-width or joining character",
         &[
             (0x034F, 0x034F),
-            (0x180B, 0x180E),
+            (0x180B, 0x180F),
             (0x200B, 0x200D),
             (0x2060, 0x2064),
             (0xFE00, 0xFE0F),
@@ -70,6 +70,25 @@ const KINDS: [(&str, &[(u32, u32)]); 6] = [
             (0x206A, 0x206F),
             (0xFFF9, 0xFFFC),
         ],
+    ),
+    (
+        "format character",
+        &[
+            (0x0600, 0x0605),
+            (0x06DD, 0x06DD),
+            (0x070F, 0x070F),
+            (0x0890, 0x0891),
+            (0x08E2, 0x08E2),
+            (0x110BD, 0x110BD),
+            (0x110CD, 0x110CD),
+            (0x13430, 0x1343F),
+            (0x1BCA0, 0x1BCA3),
+            (0x1D173, 0x1D17A),
+        ],
+    ),
+    (
+        "unassigned invisible character",
+        &[(0xFFF0, 0xFFF8), (0xE0080, 0xE00FF), (0xE01F0, 0xE0FFF)],
     ),
     ("tag character", &[(0xE0000, 0xE007F)]),
 ];
@@ -203,5 +222,65 @@ mod tests {
                 "blank letter or soft hyphen",
             ]
         );
+    }
+
+    #[test]
+    fn unicode_17_format_and_default_ignorable_characters_are_marked() {
+        let cases = [
+            ('\u{180F}', "zero-width or joining character"),
+            ('\u{0600}', "format character"),
+            ('\u{0605}', "format character"),
+            ('\u{06DD}', "format character"),
+            ('\u{070F}', "format character"),
+            ('\u{0890}', "format character"),
+            ('\u{0891}', "format character"),
+            ('\u{08E2}', "format character"),
+            ('\u{110BD}', "format character"),
+            ('\u{110CD}', "format character"),
+            ('\u{13430}', "format character"),
+            ('\u{1343F}', "format character"),
+            ('\u{1BCA0}', "format character"),
+            ('\u{1BCA3}', "format character"),
+            ('\u{1D173}', "format character"),
+            ('\u{1D17A}', "format character"),
+            ('\u{FFF0}', "unassigned invisible character"),
+            ('\u{FFF8}', "unassigned invisible character"),
+            ('\u{E0080}', "unassigned invisible character"),
+            ('\u{E00FF}', "unassigned invisible character"),
+            ('\u{E01F0}', "unassigned invisible character"),
+            ('\u{E0FFF}', "unassigned invisible character"),
+        ];
+        for (ch, expected_kind) in cases {
+            let text = format!("a{ch}b");
+            let code = format!("U+{:04X}", ch as u32);
+            assert!(has_hidden([text.as_str()]), "{code}");
+            assert_eq!(
+                reveal(&text),
+                [
+                    Piece::Plain("a".into()),
+                    Piece::Hidden {
+                        code: code.clone(),
+                        kind: expected_kind,
+                    },
+                    Piece::Plain("b".into()),
+                ],
+                "{code}"
+            );
+            assert_eq!(mark_plain(&text), format!("a[{code}]b"));
+        }
+        // Adjacent visible or non-ignorable code points remain unmarked.
+        for visible in [
+            '\u{0606}',
+            '\u{0621}',
+            '\u{1810}',
+            '\u{13440}',
+            '\u{1BCA4}',
+            '\u{1D172}',
+            '\u{1D17B}',
+            '\u{FFFD}',
+        ] {
+            let text = visible.to_string();
+            assert!(!has_hidden([text.as_str()]), "U+{:04X}", visible as u32);
+        }
     }
 }

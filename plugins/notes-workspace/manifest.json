@@ -1,0 +1,18 @@
+{
+  "id": "notes-workspace",
+  "name": "Notes & Workspace",
+  "version": "1.0.0",
+  "description": "Local Markdown / Obsidian vault & Apple Notes reader/writer with automatic versioned Undo snapshots and strict vault path jail.",
+  "author": "Bate",
+  "scope": "bot",
+  "server": {
+    "command": "python3",
+    "args": ["server.py"]
+  },
+  "needs": {
+    "folders": ["notes"],
+    "hosts": [],
+    "commands": ["python3"],
+    "secrets": []
+  }
+}
