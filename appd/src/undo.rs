@@ -13,8 +13,8 @@ use std::path::{Component, Path, PathBuf};
 
 /// Why a change was not undone.
 pub enum Failure {
-    /// The file is no longer as the change left it.
-    Changed,
+    /// The file at this path is no longer as the change left it.
+    Changed(String),
     Other(String),
 }
 
@@ -149,6 +149,7 @@ fn replace(
             after: None,
             who: "user",
             at: now_ms(),
+            change: None,
             bot: None,
             undone: false,
         };
@@ -165,34 +166,53 @@ fn replace(
     Ok(())
 }
 
-/// Undoes the change `kept` of `bot`. Without `force`, only while the file is as the change
-/// left it.
+/// Undoes the change of `bot` whose copies are `copies` (every file of one call). Without
+/// `force`, only while each file is as the change left it: all are looked at before any is
+/// touched, so a file changed since leaves every one of them as it is.
 pub fn undo(
     store: &Store,
     bot: &str,
-    kept: &Kept,
+    copies: &[Kept],
     roots: &[PathBuf],
     whole: bool,
     force: bool,
 ) -> Result<(), Failure> {
-    let earlier = kept.earlier.as_deref();
-    let (dir, name) = match parent(&kept.path, roots, whole, earlier.is_some()) {
-        Ok(found) => found,
-        // A folder that is gone has no file in it.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return if force { Ok(()) } else { Err(Failure::Changed) };
+    let mut found = Vec::with_capacity(copies.len());
+    for kept in copies {
+        let (place, now) = match parent(&kept.path, roots, whole, false) {
+            Ok((dir, name)) => {
+                let now = look(&dir, &name)?;
+                (Some((dir, name)), now)
+            }
+            // A folder that is gone has no file in it.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (
+                None,
+                Now {
+                    sum: None,
+                    bytes: None,
+                    mode: None,
+                },
+            ),
+            Err(e) => return Err(e.into()),
+        };
+        if !force && now.sum != kept.after {
+            return Err(Failure::Changed(kept.path.clone()));
         }
-        Err(e) => return Err(e.into()),
-    };
-    let now = look(&dir, &name)?;
-    if !force && now.sum != kept.after {
-        return Err(Failure::Changed);
+        found.push((kept, place, now));
     }
-    // Forced, over a file that is not there: nothing to remove.
-    if earlier.is_none() && now.sum.is_none() {
-        return Ok(());
+    for (kept, place, now) in found {
+        let earlier = kept.earlier.as_deref();
+        // Nothing to remove where the change made a file that is not there (forced).
+        if earlier.is_none() && now.sum.is_none() {
+            continue;
+        }
+        let (dir, name) = match place {
+            Some(place) => place,
+            None => parent(&kept.path, roots, whole, true)?,
+        };
+        replace(store, Owner::Bot(bot), kept, (&dir, &name), &now, earlier)?;
     }
-    replace(store, Owner::Bot(bot), kept, (&dir, &name), &now, earlier)
+    Ok(())
 }
 
 #[cfg(test)]

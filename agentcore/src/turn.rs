@@ -1124,9 +1124,10 @@ impl Turn {
             Err(out) => (out, true),
         };
         let image = lock(&self.control.image).take();
-        // The copies go before the result, which names the first (for single-file tools, the only one).
+        // The copies go before the result, which names the first; the others name it in
+        // `change`, so one undo puts back every file the call changed.
         let kept_list = std::mem::take(&mut *lock(&self.control.kept));
-        let mut undo = None;
+        let mut undo: Option<String> = None;
         for k in kept_list {
             if let Ok(id) = crate::session::new_id() {
                 self.out.send(&Event::Kept {
@@ -1134,10 +1135,9 @@ impl Turn {
                     path: k.path,
                     earlier: k.earlier,
                     after: k.after,
+                    change: undo.clone(),
                 });
-                if undo.is_none() {
-                    undo = Some(id);
-                }
+                undo.get_or_insert(id);
             }
         }
         self.out.send(&Event::ToolEnd {

@@ -4338,6 +4338,8 @@ fn a_write_or_edit_keeps_the_earlier_text_under_an_id_the_tool_end_names_and_a_l
                 path,
                 earlier,
                 after,
+                // Each call kept one file: each copy is its call's first.
+                change: None,
             } => Some((id.clone(), path.clone(), earlier.clone(), after.clone())),
             _ => None,
         })
@@ -5087,7 +5089,14 @@ fn find_files_and_apply_patch_emit_kept_snapshots_for_every_touched_file() {
                 path,
                 earlier,
                 after,
-            } => Some((id.clone(), path.clone(), earlier.clone(), after.clone())),
+                change,
+            } => Some((
+                id.clone(),
+                path.clone(),
+                earlier.clone(),
+                after.clone(),
+                change.clone(),
+            )),
             _ => None,
         })
         .collect();
@@ -5119,6 +5128,10 @@ fn find_files_and_apply_patch_emit_kept_snapshots_for_every_touched_file() {
             ..
         } if *id == kept[0].0
     ));
+    // The copies after the first name it: the one Undo the call's line offers puts back all three.
+    assert_eq!(kept[0].4, None);
+    assert_eq!(kept[1].4.as_ref(), Some(&kept[0].0));
+    assert_eq!(kept[2].4.as_ref(), Some(&kept[0].0));
     assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
     assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "hi\n");
     assert!(!dir.join("gone.txt").exists());

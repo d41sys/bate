@@ -75,7 +75,22 @@ fn engine_events_parse_from_the_documented_json() {
             id: "k1".into(),
             path: "/w/a.txt".into(),
             earlier: None,
-            after: Some("ab".into())
+            after: Some("ab".into()),
+            change: None,
+        }
+    );
+    let ev: Event = serde_json::from_value(
+        json!({"type": "kept", "id": "k2", "path": "/w/b.txt", "earlier": "x", "after": null, "change": "k1"}),
+    )
+    .unwrap();
+    assert_eq!(
+        ev,
+        Event::Kept {
+            id: "k2".into(),
+            path: "/w/b.txt".into(),
+            earlier: Some("x".into()),
+            after: None,
+            change: Some("k1".into()),
         }
     );
     let ev: Event = serde_json::from_value(

@@ -242,13 +242,14 @@ pub enum Event {
         call: String,
         output: String,
         is_error: bool,
-        /// The id of the copy a `write` or `edit` kept (`Kept`), which the window's Undo names.
+        /// The id of the first copy the call kept (`Kept`), which the window's Undo names: undoing
+        /// it undoes every file the call changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<String>,
     },
-    /// The file a `write` or `edit` has just changed, as it was before, kept by the service
-    /// under `id` (`undo::MAX_FILE` at most; not for a file that was longer, a link or one that
-    /// is not text). Sent before the call's `tool_end`; not part of the transcript.
+    /// The file a `write`, `edit` or `apply_patch` has just changed, as it was before, kept by
+    /// the service under `id` (`undo::MAX_FILE` at most; not for a file that was longer, a link
+    /// or one that is not text). Sent before the call's `tool_end`; not part of the transcript.
     Kept {
         id: String,
         /// Full path of the file, with no link in the folders above it.
@@ -257,6 +258,10 @@ pub enum Event {
         earlier: Option<String>,
         /// `undo::digest` of the file as the change left it; `null`: the change removed it.
         after: Option<String>,
+        /// Set on the copies after a call's first: that first copy's `id`, which the call's
+        /// `tool_end` names, so one undo puts back every file of the call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<String>,
     },
     /// The engine waits until the service sends `answer` for `question`.
     Question {
