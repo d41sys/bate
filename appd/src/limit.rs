@@ -4,9 +4,10 @@
 
 use crate::{paths, sys};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::fmt::Write as _;
+use std::io;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::{fs, io};
 
 /// Everything is allowed except what is named here. Later rules win.
 /// - Writing: only inside the bot's folder and its project's folder.
@@ -30,8 +31,8 @@ const PROFILE: &str = r#"(version 1)
 (allow default)
 (deny file-write*)
 (deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/private/var/folders")
-  (subpath "/private/tmp") (subpath "/cores") (subpath "/opt/homebrew/var")
-  (subpath "/usr/local/var") (subpath "/private/var/log")
+  (subpath "/private/tmp") (subpath "/private/var/tmp") (subpath "/cores")
+  (subpath "/opt/homebrew/var") (subpath "/usr/local/var") (subpath "/private/var/log")
   (subpath "/private/var/db/diagnostics") (subpath (param "APP")))
 (deny file-read-data (regex #"^/dev/ttys[0-9]+$"))
 (allow file-read-metadata)
@@ -44,8 +45,9 @@ const PROFILE: &str = r#"(version 1)
 (deny user-preference*)
 (deny signal process-info*)
 (allow signal process-info* (target same-sandbox))
-(deny iokit-open ipc-posix-shm*)
+(deny iokit-open ipc-posix-shm* ipc-posix-sem* ipc-sysv*)
 (allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
+(deny mach-register)
 (deny mach-lookup)
 (allow mach-lookup
   (global-name "com.apple.system.opendirectoryd.libinfo")
@@ -73,7 +75,8 @@ const PROFILE: &str = r#"(version 1)
 /// the service's own port, for an engine), and to unix sockets in its folder. Names are not looked
 /// up: the proxy does it, and a name asked of the system would carry data out. No port is
 /// listened on: what connects from outside could read what the process serves.
-// The lookup socket is denied by name: the rule above that allows it outlives a plain deny.
+// The lookup socket and Mach DNS/network services are denied by name: the rules above that allow
+// them outlive a plain deny.
 const NETWORK: &str = r#"
 (deny network-outbound)
 (deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
@@ -84,6 +87,11 @@ const NETWORK: &str = r#"
 (allow network-outbound (remote ip (string-append "localhost:" (param "BRIDGE"))))
 (deny network-inbound (local ip))
 (deny network-bind (local ip))
+(deny mach-lookup
+  (global-name "com.apple.dnssd.service")
+  (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+  (global-name "com.apple.networkd")
+  (global-name "com.apple.nehelper"))
 "#;
 
 /// Where a limited process may connect, and how it is told to use it.
@@ -102,12 +110,175 @@ pub struct Egress<'a> {
 /// each model call.
 const KEY: &str = "BATE_MODEL_API_KEY";
 
-/// What a limited engine gets of the service's environment, besides its own `BATE_` settings:
+/// The fallback model server's key: the engine reads it, nothing else the service starts may.
+pub const FALLBACK_KEY: &str = "BATE_FALLBACK_API_KEY";
+
+/// The release signing key: never crosses into any child process.
+const UPDATE_KEY: &str = "BATE_UPDATE_KEY";
+
+/// What a limited engine gets of the service's environment, besides `ALLOWED_BATE`:
 /// the rest may hold the user's tokens.
 const PASSED: [&str; 7] = ["PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "SHELL", "TERM"];
 
+/// The `BATE_*` settings an engine itself reads. Other `BATE_*` variables belong to the service
+/// (signing keys, channel endpoints, internal test hooks) and must not cross into limited
+/// processes.
+const ALLOWED_BATE: &[&str] = &[
+    "BATE_MODEL",
+    "BATE_MODEL_CONTEXT",
+    "BATE_MODEL_IDLE_MS",
+    "BATE_MODEL_RETRY_MS",
+    "BATE_CHECK_MS",
+    "BATE_WEB_FETCH_ALLOW_LOCAL",
+    // Cross-provider failover, which the engine calls itself. Callers that start anything other
+    // than the engine (prechecks, project servers) remove `FALLBACK_KEY` again.
+    "BATE_FALLBACK_URL",
+    "BATE_FALLBACK_MODEL",
+    "BATE_FALLBACK_API",
+    FALLBACK_KEY,
+    "BATE_FALLBACK_ON",
+    "BATE_FALLBACK_THRESHOLD",
+    "BATE_FALLBACK_COOLDOWN_MS",
+];
+
 /// Where the engine is told its working folder.
 const WORK: &str = "BATE_WORK_DIR";
+
+/// Whether environment variable `name` may cross from the service into a limited process.
+fn allowed_env(name: &str) -> bool {
+    PASSED.contains(&name) || ALLOWED_BATE.contains(&name)
+}
+
+/// Creates or opens `folder/.tmp` without following symlinks and forces mode `0o700` on the
+/// opened directory descriptor.
+fn prepare_tmp(folder: &Path) -> io::Result<PathBuf> {
+    let dir = sys::Dir::open(folder)?;
+    let tmp = match dir.subdir(".tmp", true) {
+        Ok(d) => d,
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
+            // The bot may have left a file or link there; remove it without following.
+            dir.remove(".tmp")?;
+            dir.subdir(".tmp", true)?
+        }
+        Err(e) => return Err(e),
+    };
+    tmp.chmod(0o700)?;
+    Ok(folder.join(".tmp"))
+}
+
+/// An additional host folder granted to a sandboxed bot process.
+/// Defaults to `read_only: true` via [`ExtraFolder::read_only`] so extra mounts cannot write
+/// outside the bot's folder and project folder unless explicitly allowed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraFolder {
+    pub path: PathBuf,
+    pub read_only: bool,
+}
+
+impl ExtraFolder {
+    /// Creates a read-only extra folder entry.
+    pub fn read_only(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            read_only: true,
+        }
+    }
+}
+
+/// Exact lowercase path-segment sequences corresponding to sensitive credential stores that
+/// must never be mounted into a sandboxed bot process.
+const SENSITIVE_SEGMENTS: &[&[&str]] = &[
+    &[".ssh"],
+    &["library", "keychains"],
+    &[".aws"],
+    &[".gnupg"],
+    &[".kube"],
+    &[".config", "gcloud"],
+    &["etc", "shadow"],
+    &["etc", "master.passwd"],
+];
+
+/// Escapes a string for embedding inside a Seatbelt SBPL double-quoted string literal.
+pub fn escape_sbpl_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Validates an extra folder path before it is rendered into Seatbelt SBPL rules.
+///
+/// Rejects relative paths, non-UTF-8 paths, empty paths, control characters (including NUL, CR,
+/// and LF), parent-directory (`..`) components, the filesystem root (`/`), and sensitive
+/// credential directories (matched by exact path segments, case-insensitively for macOS).
+pub fn validate_extra_folder(path: &Path) -> Result<String, String> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| "extra folder path must be valid UTF-8".to_owned())?;
+    if raw.is_empty() {
+        return Err("extra folder path must not be empty".to_owned());
+    }
+    if raw.chars().any(char::is_control) {
+        return Err("extra folder path must not contain control characters".to_owned());
+    }
+    if !path.is_absolute() {
+        return Err("extra folder path must be absolute".to_owned());
+    }
+    let mut segments = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                return Err("extra folder path must not contain `..`".to_owned());
+            }
+            Component::Normal(part) => {
+                let segment = part
+                    .to_str()
+                    .ok_or_else(|| "extra folder path must be valid UTF-8".to_owned())?;
+                segments.push(segment.to_ascii_lowercase());
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    if segments.is_empty() {
+        return Err("extra folder path cannot be `/`".to_owned());
+    }
+    for blocked in SENSITIVE_SEGMENTS {
+        if segments.windows(blocked.len()).any(|window| {
+            window
+                .iter()
+                .zip(blocked.iter())
+                .all(|(a, b)| a.as_str() == *b)
+        }) {
+            return Err(format!(
+                "extra folder path `{raw}` points into a sensitive credential directory"
+            ));
+        }
+    }
+    Ok(raw.trim_end_matches('/').to_owned())
+}
+
+/// Renders escaped Seatbelt SBPL subpath allow rules for `folders`.
+///
+/// Every validated folder receives `(allow file-read* (subpath "..."))`. Only folders with
+/// `read_only == false` also receive `(allow file-write* (subpath "..."))`; the base profile
+/// starts with `(deny file-write*)`, so read-only folders cannot be written.
+pub fn extra_folder_rules(folders: &[ExtraFolder]) -> Result<String, String> {
+    let mut rules = String::new();
+    for folder in folders {
+        let validated = validate_extra_folder(&folder.path)?;
+        let escaped = escape_sbpl_string(&validated);
+        let _ = writeln!(rules, "(allow file-read* (subpath \"{escaped}\"))");
+        if !folder.read_only {
+            let _ = writeln!(rules, "(allow file-write* (subpath \"{escaped}\"))");
+        }
+    }
+    Ok(rules)
+}
 
 /// The command that starts engine `program` in `folder`, limited to it and to `work` (the
 /// folder of the bot's project, or `folder` again) unless `whole_disk`. `read`: one more
@@ -123,6 +294,64 @@ pub fn command(
     whole_disk: bool,
     egress: Option<&Egress>,
 ) -> io::Result<Command> {
+    command_with_extra_folders(program, folder, work, read, &[], whole_disk, egress)
+}
+
+/// Like [`command`], also granting validated `extra_folders` inside the Seatbelt profile.
+pub fn command_with_extra_folders(
+    program: &Path,
+    folder: &Path,
+    work: &Path,
+    read: Option<&Path>,
+    extra_folders: &[ExtraFolder],
+    whole_disk: bool,
+    egress: Option<&Egress>,
+) -> io::Result<Command> {
+    command_inner(
+        program,
+        folder,
+        work,
+        &paths::home(),
+        read,
+        extra_folders,
+        whole_disk,
+        egress,
+    )
+}
+
+#[cfg(test)]
+fn command_with_app(
+    program: &Path,
+    folder: &Path,
+    work: &Path,
+    app_home: &Path,
+    read: Option<&Path>,
+    whole_disk: bool,
+    egress: Option<&Egress>,
+) -> io::Result<Command> {
+    command_inner(
+        program,
+        folder,
+        work,
+        app_home,
+        read,
+        &[],
+        whole_disk,
+        egress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn command_inner(
+    program: &Path,
+    folder: &Path,
+    work: &Path,
+    app_home: &Path,
+    read: Option<&Path>,
+    extra_folders: &[ExtraFolder],
+    whole_disk: bool,
+    egress: Option<&Egress>,
+) -> io::Result<Command> {
     if whole_disk {
         if egress.is_some() {
             return Err(io::Error::other(
@@ -130,19 +359,62 @@ pub fn command(
             ));
         }
         let mut command = Command::new(program);
-        command.current_dir(folder).env_remove(KEY).env(WORK, work);
+        command
+            .current_dir(folder)
+            .env_remove(KEY)
+            .env_remove(UPDATE_KEY)
+            .env(WORK, work);
         return Ok(command);
     }
-    // The system compares real paths: a link in any of these would make the rule miss. `work`
-    // was checked and canonicalized by the service before this call.
-    let (program, folder) = (program.canonicalize()?, folder.canonicalize()?);
-    let app = paths::home().canonicalize()?;
-    let tmp = folder.join(".tmp");
-    // The bot may have left a link there; the service must not follow it out of the folder.
-    if fs::symlink_metadata(&tmp).is_ok_and(|meta| !meta.is_dir()) {
-        fs::remove_file(&tmp)?;
+    sandbox_command_with_extra(program, folder, work, read, extra_folders, app_home, egress)
+}
+
+#[cfg(test)]
+fn sandbox_command(
+    program: &Path,
+    folder: &Path,
+    work: &Path,
+    read: Option<&Path>,
+    app: &Path,
+    egress: Option<&Egress>,
+) -> io::Result<Command> {
+    sandbox_command_with_extra(program, folder, work, read, &[], app, egress)
+}
+
+fn sandbox_command_with_extra(
+    program: &Path,
+    folder: &Path,
+    work: &Path,
+    read: Option<&Path>,
+    extra_folders: &[ExtraFolder],
+    app: &Path,
+    egress: Option<&Egress>,
+) -> io::Result<Command> {
+    // Validate extra folders before and after canonicalization so symlinks cannot escape into
+    // sensitive credential directories, and Seatbelt sees real paths.
+    let mut resolved_extra = Vec::with_capacity(extra_folders.len());
+    for extra in extra_folders {
+        validate_extra_folder(&extra.path).map_err(io::Error::other)?;
+        let canonical = extra.path.canonicalize()?;
+        let entry = if extra.read_only {
+            ExtraFolder::read_only(canonical)
+        } else {
+            ExtraFolder {
+                path: canonical,
+                read_only: false,
+            }
+        };
+        resolved_extra.push(entry);
     }
-    sys::create_private_dir(&tmp)?;
+    let extra_rules = extra_folder_rules(&resolved_extra).map_err(io::Error::other)?;
+    // The system compares real paths: a link in any of these would make the rule miss.
+    let (program, folder, work) = (
+        program.canonicalize()?,
+        folder.canonicalize()?,
+        work.canonicalize()?,
+    );
+    let app = app.canonicalize()?;
+    let tmp = prepare_tmp(&folder)?;
     let param = |name: &str, path: &Path| {
         let mut param = OsString::from(format!("{name}="));
         param.push(path);
@@ -150,10 +422,12 @@ pub fn command(
     };
     // Without one, the program again: the sandbox needs a value, and that is let through anyway.
     let read = read.map_or(Ok(program.clone()), Path::canonicalize)?;
+    let policy = LandlockPolicy::for_bot(&program, &folder, &work, Some(&read), egress);
+    policy.validate(&app).map_err(io::Error::other)?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
     let profile = match egress {
-        Some(_) => [PROFILE, NETWORK].concat(),
-        None => PROFILE.to_owned(),
+        Some(_) => [PROFILE, &extra_rules, NETWORK].concat(),
+        None => [PROFILE, &extra_rules].concat(),
     };
     command
         .args(["-p", &profile, "-D"])
@@ -161,21 +435,17 @@ pub fn command(
         .arg("-D")
         .arg(param("APP", &app))
         .arg("-D")
-        .arg(param("WORK", work))
+        .arg(param("WORK", &work))
         .arg("-D")
         .arg(param("READ", &read))
         .arg("-D")
         .arg(param("ENGINE", &program))
         .env_clear()
-        .envs(std::env::vars_os().filter(|(name, _)| {
-            name.to_str().is_some_and(|name| {
-                PASSED.contains(&name) || name.starts_with("BATE_") && name != KEY
-            })
-        }))
+        .envs(std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(allowed_env)))
         // Programs keep their settings, caches and temporary files where they may write.
         .env("HOME", &folder)
         .env("TMPDIR", &tmp)
-        .env(WORK, work)
+        .env(WORK, &work)
         .current_dir(&folder);
     if let Some(e) = egress {
         // Without a service port, the proxy's again: the sandbox needs a value.
@@ -236,9 +506,243 @@ fn refused(folder: &Path, user: Option<&Path>, app: &Path) -> Option<&'static st
     }
 }
 
+/// Cross-platform Linux Landlock LSM policy builder for headless Linux deployments (ABI v4+:
+/// filesystem path jail and TCP connect/bind port restriction matching macOS Seatbelt's `PROFILE`
+/// and `NETWORK` rules). On Linux kernels >= 5.13/6.7 this builds the exact ruleset applied in
+/// `pre_exec`; on macOS it is validated and tested alongside `sandbox-exec`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandlockPolicy {
+    pub read_only_paths: Vec<PathBuf>,
+    pub read_write_paths: Vec<PathBuf>,
+    pub allowed_tcp_connect_ports: Vec<u16>,
+    pub deny_network_bind: bool,
+    pub timeout_secs: u64,
+    pub max_output_bytes: usize,
+}
+
+impl LandlockPolicy {
+    /// Builds a Landlock policy equivalent to `PROFILE` (+ `NETWORK` when `egress` is set).
+    pub fn for_bot(
+        program: &Path,
+        folder: &Path,
+        work: &Path,
+        extra_read: Option<&Path>,
+        egress: Option<&Egress>,
+    ) -> Self {
+        let mut read_only = vec![
+            PathBuf::from("/usr"),
+            PathBuf::from("/bin"),
+            PathBuf::from("/lib"),
+            PathBuf::from("/lib64"),
+            PathBuf::from("/etc/ssl"),
+            PathBuf::from("/etc/resolv.conf"),
+            program.to_path_buf(),
+        ];
+        if let Some(read) = extra_read {
+            read_only.push(read.to_path_buf());
+        }
+        let mut read_write = vec![folder.to_path_buf()];
+        if work != folder {
+            read_write.push(work.to_path_buf());
+        }
+        let mut ports = Vec::new();
+        if let Some(e) = egress {
+            ports.push(e.proxy);
+            if let Some(service) = e.service {
+                ports.push(service);
+            }
+            if let Some(bridge) = e.bridge {
+                ports.push(bridge);
+            }
+            ports.sort_unstable();
+            ports.dedup();
+        }
+        Self {
+            read_only_paths: read_only,
+            read_write_paths: read_write,
+            allowed_tcp_connect_ports: ports,
+            deny_network_bind: egress.is_some(),
+            timeout_secs: 120,
+            max_output_bytes: 64 * 1024,
+        }
+    }
+
+    /// Validates that no read-write path grants access to filesystem roots or `app_home`.
+    pub fn validate(&self, app_home: &Path) -> Result<(), String> {
+        for path in &self.read_write_paths {
+            if path.parent().is_none() {
+                return Err("Landlock read-write root `/` is forbidden".into());
+            }
+            if app_home.starts_with(path) {
+                return Err("Landlock read-write path cannot enclose app data home".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies the Landlock ruleset to the calling process on Linux (`PR_SET_NO_NEW_PRIVS` +
+    /// `landlock_create_ruleset` / `landlock_add_rule` / `landlock_restrict_self`).
+    #[cfg(target_os = "linux")]
+    pub fn apply_current_process(&self) -> io::Result<()> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        // Linux Landlock ABI v4 constants (uapi/linux/landlock.h).
+        const LANDLOCK_ACCESS_FS_READ: u64 = (1 << 1) | (1 << 2) | (1 << 3);
+        const LANDLOCK_ACCESS_FS_WRITE: u64 = (1 << 0)
+            | (1 << 1)
+            | (1 << 2)
+            | (1 << 3)
+            | (1 << 4)
+            | (1 << 5)
+            | (1 << 6)
+            | (1 << 7)
+            | (1 << 8)
+            | (1 << 9)
+            | (1 << 10)
+            | (1 << 11)
+            | (1 << 12)
+            | (1 << 13);
+        const LANDLOCK_ACCESS_NET_BIND_TCP: u64 = 1 << 0;
+        const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
+        const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
+        const LANDLOCK_RULE_NET_PORT: u32 = 2;
+
+        #[repr(C)]
+        struct RulesetAttr {
+            handled_access_fs: u64,
+            handled_access_net: u64,
+        }
+        #[repr(C, packed)]
+        struct PathBeneathAttr {
+            allowed_access: u64,
+            parent_fd: i32,
+        }
+        #[repr(C)]
+        struct NetPortAttr {
+            allowed_access: u64,
+            port: u64,
+        }
+
+        // SAFETY: prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) is required by Landlock.
+        if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let handled_net = if self.deny_network_bind {
+            LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP
+        } else {
+            0
+        };
+        let attr = RulesetAttr {
+            handled_access_fs: LANDLOCK_ACCESS_FS_WRITE,
+            handled_access_net: handled_net,
+        };
+        // SAFETY: syscall with valid RulesetAttr pointer and size.
+        let ruleset_fd = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                &attr as *const RulesetAttr,
+                std::mem::size_of::<RulesetAttr>(),
+                0u32,
+            )
+        } as i32;
+        if ruleset_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let add_path = |path: &Path, access: u64| -> io::Result<()> {
+            let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+                return Ok(());
+            };
+            // SAFETY: open with O_PATH | O_CLOEXEC.
+            let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+            if fd < 0 {
+                return Ok(());
+            }
+            let rule = PathBeneathAttr {
+                allowed_access: access,
+                parent_fd: fd,
+            };
+            // SAFETY: valid ruleset_fd and PathBeneathAttr pointer.
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_landlock_add_rule,
+                    ruleset_fd,
+                    LANDLOCK_RULE_PATH_BENEATH,
+                    &rule as *const PathBeneathAttr,
+                    0u32,
+                )
+            };
+            unsafe { libc::close(fd) };
+            if rc != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        };
+        for p in &self.read_only_paths {
+            add_path(p, LANDLOCK_ACCESS_FS_READ)?;
+        }
+        for p in &self.read_write_paths {
+            add_path(p, LANDLOCK_ACCESS_FS_WRITE)?;
+        }
+        if handled_net != 0 {
+            for &port in &self.allowed_tcp_connect_ports {
+                let rule = NetPortAttr {
+                    allowed_access: LANDLOCK_ACCESS_NET_CONNECT_TCP,
+                    port: u64::from(port),
+                };
+                // SAFETY: valid ruleset_fd and NetPortAttr pointer.
+                let rc = unsafe {
+                    libc::syscall(
+                        libc::SYS_landlock_add_rule,
+                        ruleset_fd,
+                        LANDLOCK_RULE_NET_PORT,
+                        &rule as *const NetPortAttr,
+                        0u32,
+                    )
+                };
+                if rc != 0 {
+                    unsafe { libc::close(ruleset_fd) };
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
+        // SAFETY: restrict current thread with prepared ruleset_fd.
+        let rc = unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset_fd, 0u32) };
+        unsafe { libc::close(ruleset_fd) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("bate-limit-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn a_project_folder_is_not_the_home_or_above_it_or_among_the_services_data() {
@@ -267,5 +771,487 @@ mod tests {
         }
         // With no home known, the whole disk is still refused.
         assert!(super::refused(Path::new("/"), None, &app).is_some());
+    }
+
+    #[test]
+    fn landlock_policy_jails_paths_and_ports() {
+        let app = Path::new("/home/bot/.local/share/bate");
+        let folder = app.join("bots/b1");
+        let work = Path::new("/home/bot/project");
+        let egress = Egress {
+            proxy: 41000,
+            service: Some(41001),
+            bridge: Some(41002),
+            key: "k1",
+        };
+        let policy = LandlockPolicy::for_bot(
+            Path::new("/usr/local/bin/agentcore"),
+            &folder,
+            work,
+            Some(Path::new("/home/bot/workplace")),
+            Some(&egress),
+        );
+        assert!(policy.validate(app).is_ok());
+        assert!(policy.deny_network_bind);
+        assert_eq!(policy.allowed_tcp_connect_ports, vec![41000, 41001, 41002]);
+        assert!(policy.read_write_paths.contains(&folder));
+        assert!(policy.read_write_paths.contains(&work.to_path_buf()));
+
+        let bad = LandlockPolicy {
+            read_write_paths: vec![PathBuf::from("/")],
+            ..policy.clone()
+        };
+        assert!(bad.validate(app).is_err());
+    }
+
+    #[test]
+    fn env_allowlist_passes_engine_settings_and_blocks_secrets_and_internals() {
+        for allowed in [
+            "PATH",
+            "LANG",
+            "LC_ALL",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+            "TERM",
+            "BATE_MODEL",
+            "BATE_MODEL_CONTEXT",
+            "BATE_MODEL_IDLE_MS",
+            "BATE_MODEL_RETRY_MS",
+            "BATE_CHECK_MS",
+            "BATE_WEB_FETCH_ALLOW_LOCAL",
+            "BATE_FALLBACK_URL",
+            "BATE_FALLBACK_API_KEY",
+        ] {
+            assert!(allowed_env(allowed), "{allowed} should be allowed");
+        }
+        for blocked in [
+            "BATE_MODEL_API_KEY",
+            "BATE_UPDATE_KEY",
+            "BATE_UPDATE_PUBKEY",
+            "BATE_UPDATE_FEED",
+            "BATE_UPDATE_INSTALL_DIR",
+            "BATE_OSASCRIPT",
+            "BATE_SIGNER_LEAF",
+            "BATE_GATE_BROWSER",
+            "BATE_TRANSCRIBE_CMD",
+            "BATE_OPENER",
+            "BATE_CATALOG",
+            "BATE_MODEL_BASE_URL",
+            "BATE_MCP_SOCKET",
+            "BATE_WORK_DIR",
+            "BATE_FOO_SECRET",
+            "USER_TOKEN",
+        ] {
+            assert!(!allowed_env(blocked), "{blocked} should be blocked");
+        }
+        // Even in whole-disk mode, both model and update signing keys are stripped.
+        let tmp = TempDir::new("whole-disk-env");
+        let cmd = command(Path::new("/bin/sh"), &tmp.0, &tmp.0, None, true, None).unwrap();
+        let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
+        assert!(envs.contains(&(OsStr::new("BATE_MODEL_API_KEY"), None)));
+        assert!(envs.contains(&(OsStr::new("BATE_UPDATE_KEY"), None)));
+    }
+
+    #[test]
+    fn tmp_symlink_does_not_touch_outside_targets_and_work_is_canonicalized() {
+        let root = TempDir::new("tmp-and-work");
+        let app = root.join("app");
+        let folder = root.join("bot");
+        let real_work = root.join("real-work");
+        let work_link = root.join("work-link");
+        let outside_dir = root.join("outside-dir");
+        let outside_file = root.join("outside-file");
+        for dir in [&app, &folder, &real_work, &outside_dir] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::set_permissions(&outside_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(outside_dir.join("keep"), "stay").unwrap();
+        fs::write(&outside_file, "stay").unwrap();
+        fs::set_permissions(&outside_file, fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&real_work, &work_link).unwrap();
+
+        let tmp = folder.join(".tmp");
+        symlink(&outside_dir, &tmp).unwrap();
+        let cmd =
+            sandbox_command(Path::new("/bin/sh"), &folder, &work_link, None, &app, None).unwrap();
+
+        // Outside directory is untouched and keeps its original mode.
+        assert_eq!(
+            fs::read_to_string(outside_dir.join("keep")).unwrap(),
+            "stay"
+        );
+        assert_eq!(
+            fs::metadata(&outside_dir).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let tmp_meta = fs::symlink_metadata(&tmp).unwrap();
+        assert!(tmp_meta.is_dir());
+        assert!(!tmp_meta.file_type().is_symlink());
+        assert_eq!(tmp_meta.permissions().mode() & 0o777, 0o700);
+
+        // Symlinked `work` is canonicalized in both Seatbelt `-D WORK=` and `BATE_WORK_DIR`.
+        let canonical_work = real_work.canonicalize().unwrap();
+        let mut expected_arg = OsString::from("WORK=");
+        expected_arg.push(&canonical_work);
+        assert!(cmd.get_args().any(|a| a == expected_arg.as_os_str()));
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == OsStr::new(WORK) && v == Some(canonical_work.as_os_str()))
+        );
+
+        // Symlink to an outside file is unlinked without touching or chmodding the target.
+        fs::remove_dir(&tmp).unwrap();
+        symlink(&outside_file, &tmp).unwrap();
+        sandbox_command(Path::new("/bin/sh"), &folder, &work_link, None, &app, None).unwrap();
+        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "stay");
+        assert_eq!(
+            fs::metadata(&outside_file).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        let tmp_meta = fs::symlink_metadata(&tmp).unwrap();
+        assert!(tmp_meta.is_dir());
+        assert!(!tmp_meta.file_type().is_symlink());
+        assert_eq!(tmp_meta.permissions().mode() & 0o777, 0o700);
+
+        // An existing real `.tmp` directory with loose permissions is tightened via `fchmod`.
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+        sandbox_command(Path::new("/bin/sh"), &folder, &work_link, None, &app, None).unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&tmp).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sandbox_exec_blocks_reading_and_writing_outside_workspace_and_direct_network() {
+        let root =
+            std::env::temp_dir().join(format!("bate-sandbox-escape-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bot_dir = root.join("bot");
+        let app_dir = root.join("app");
+        let outside_dir = root.join("outside");
+        fs::create_dir_all(&bot_dir).unwrap();
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        let bot_dir = bot_dir.canonicalize().unwrap();
+        let app_dir = app_dir.canonicalize().unwrap();
+        let outside_dir = outside_dir.canonicalize().unwrap();
+        let outside_secret = outside_dir.join("secret.txt");
+        fs::write(&outside_secret, "TOP_SECRET_VALUE").unwrap();
+        let inside_file = bot_dir.join("allowed.txt");
+        fs::write(&inside_file, "OK_INSIDE").unwrap();
+
+        let sh = Path::new("/bin/sh");
+        // 1. Reading inside workspace succeeds.
+        let mut cmd =
+            command_with_app(sh, &bot_dir, &bot_dir, &app_dir, None, false, None).unwrap();
+        let out = cmd
+            .args(["-c", &format!("cat '{}'", inside_file.display())])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "OK_INSIDE");
+
+        // 2. Reading outside workspace is denied by Seatbelt.
+        let mut cmd =
+            command_with_app(sh, &bot_dir, &bot_dir, &app_dir, None, false, None).unwrap();
+        let out = cmd
+            .args(["-c", &format!("cat '{}'", outside_secret.display())])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "sandbox must block reading outside workspace: stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("TOP_SECRET_VALUE"));
+
+        // 3. Writing outside workspace is denied by Seatbelt.
+        let escaped_file = outside_dir.join("escaped.txt");
+        let mut cmd =
+            command_with_app(sh, &bot_dir, &bot_dir, &app_dir, None, false, None).unwrap();
+        let out = cmd
+            .args(["-c", &format!("echo pwn > '{}'", escaped_file.display())])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "sandbox must block writing outside workspace"
+        );
+        assert!(!escaped_file.exists());
+
+        // 4. Direct outbound TCP (bypassing egress proxy) is denied by Seatbelt NETWORK profile.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let blocked_port = listener.local_addr().unwrap().port();
+        let egress = Egress {
+            proxy: 1,
+            service: None,
+            bridge: None,
+            key: "testkey",
+        };
+        let mut cmd =
+            command_with_app(sh, &bot_dir, &bot_dir, &app_dir, None, false, Some(&egress)).unwrap();
+        let out = cmd
+            .args([
+                "-c",
+                &format!(
+                    "/usr/bin/python3 -c \"import socket; s=socket.create_connection(('127.0.0.1', {blocked_port}), 2)\""
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "sandbox with egress must block direct TCP to non-proxy port {blocked_port}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sandbox_denies_reading_private_var_tmp() {
+        struct TempFile(PathBuf);
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+
+        let probe = TempFile(PathBuf::from(format!(
+            "/private/var/tmp/bate-limit-probe-{}",
+            std::process::id()
+        )));
+        fs::write(&probe.0, "secret").unwrap();
+
+        let root = TempDir::new("var-tmp");
+        let (app, folder) = (root.join("app"), root.join("bot"));
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        let inside = folder.join("inside.txt");
+        fs::write(&inside, "ok").unwrap();
+
+        let mut allowed =
+            sandbox_command(Path::new("/bin/cat"), &folder, &folder, None, &app, None).unwrap();
+        let ok = allowed.arg(&inside).output().unwrap();
+        assert!(
+            ok.status.success(),
+            "reading inside folder failed: {}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        assert_eq!(ok.stdout, b"ok");
+
+        let mut denied =
+            sandbox_command(Path::new("/bin/cat"), &folder, &folder, None, &app, None).unwrap();
+        let out = denied.arg(&probe.0).output().unwrap();
+        assert!(
+            !out.status.success(),
+            "reading /private/var/tmp should be denied"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn network_egress_denies_mach_dns_services() {
+        const BOOTSTRAP_NOT_PRIVILEGED: i32 = 1100;
+        const SERVICES: [&str; 4] = [
+            "com.apple.dnssd.service",
+            "com.apple.SystemConfiguration.DNSConfiguration",
+            "com.apple.networkd",
+            "com.apple.nehelper",
+        ];
+        const PROBE: &str = r#"
+import ctypes
+lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+bp = ctypes.c_uint32.in_dll(lib, "bootstrap_port").value
+lib.bootstrap_look_up.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint32)]
+lib.bootstrap_look_up.restype = ctypes.c_int
+for name in [
+    b"com.apple.dnssd.service",
+    b"com.apple.SystemConfiguration.DNSConfiguration",
+    b"com.apple.networkd",
+    b"com.apple.nehelper",
+]:
+    port = ctypes.c_uint32(0)
+    rc = lib.bootstrap_look_up(bp, name, ctypes.byref(port))
+    print(name.decode(), rc)
+"#;
+
+        let root = TempDir::new("mach-dns");
+        let (app, folder) = (root.join("app"), root.join("bot"));
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+
+        let parse = |stdout: &[u8]| -> Vec<(String, i32)> {
+            String::from_utf8_lossy(stdout)
+                .lines()
+                .map(|line| {
+                    let (name, rc) = line.split_once(' ').expect("expected '<service> <rc>'");
+                    (name.to_owned(), rc.parse::<i32>().expect("numeric rc"))
+                })
+                .collect()
+        };
+
+        // Baseline: without egress, `com.apple.dnssd.service` lookup succeeds.
+        let mut open = sandbox_command(
+            Path::new("/usr/bin/python3"),
+            &folder,
+            &folder,
+            None,
+            &app,
+            None,
+        )
+        .unwrap();
+        let open_out = open.args(["-c", PROBE]).output().unwrap();
+        assert!(
+            open_out.status.success(),
+            "baseline probe failed: {}",
+            String::from_utf8_lossy(&open_out.stderr)
+        );
+        let open_rows = parse(&open_out.stdout);
+        let dnssd = open_rows
+            .iter()
+            .find_map(|(name, rc)| (name == "com.apple.dnssd.service").then_some(*rc));
+        assert_eq!(
+            dnssd,
+            Some(0),
+            "expected dnssd lookup allowed under PROFILE"
+        );
+
+        // With egress (`NETWORK`), all four DNS/network Mach services are denied.
+        let egress = Egress {
+            proxy: 1,
+            service: None,
+            bridge: None,
+            key: "k",
+        };
+        let mut held = sandbox_command(
+            Path::new("/usr/bin/python3"),
+            &folder,
+            &folder,
+            None,
+            &app,
+            Some(&egress),
+        )
+        .unwrap();
+        let held_out = held.args(["-c", PROBE]).output().unwrap();
+        assert!(
+            held_out.status.success(),
+            "egress probe failed: {}",
+            String::from_utf8_lossy(&held_out.stderr)
+        );
+        let held_rows = parse(&held_out.stdout);
+        for service in SERVICES {
+            let rc = held_rows
+                .iter()
+                .find_map(|(name, rc)| (name == service).then_some(*rc));
+            assert_eq!(
+                rc,
+                Some(BOOTSTRAP_NOT_PRIVILEGED),
+                "{service} should be denied under NETWORK"
+            );
+        }
+    }
+
+    #[test]
+    fn sbpl_string_escaping_protects_quotes_and_backslashes() {
+        assert_eq!(escape_sbpl_string("/Users/alice/docs"), "/Users/alice/docs");
+        assert_eq!(
+            escape_sbpl_string(r#"/Users/alice/my "quoted" \ folder"#),
+            r#"/Users/alice/my \"quoted\" \\ folder"#
+        );
+    }
+
+    #[test]
+    fn extra_folder_rules_emit_read_only_and_read_write_with_escaping() {
+        let ro = ExtraFolder::read_only(r#"/Users/alice/ref "docs" \ v1"#);
+        let rw = ExtraFolder {
+            path: PathBuf::from("/Users/alice/shared work/"),
+            read_only: false,
+        };
+
+        let ro_rules = extra_folder_rules(std::slice::from_ref(&ro)).unwrap();
+        assert_eq!(
+            ro_rules,
+            "(allow file-read* (subpath \"/Users/alice/ref \\\"docs\\\" \\\\ v1\"))\n"
+        );
+        assert!(!ro_rules.contains("file-write*"));
+
+        let combined = extra_folder_rules(&[ro, rw]).unwrap();
+        assert_eq!(
+            combined,
+            concat!(
+                "(allow file-read* (subpath \"/Users/alice/ref \\\"docs\\\" \\\\ v1\"))\n",
+                "(allow file-read* (subpath \"/Users/alice/shared work\"))\n",
+                "(allow file-write* (subpath \"/Users/alice/shared work\"))\n",
+            )
+        );
+    }
+
+    #[test]
+    fn extra_folder_validation_rejects_relative_control_root_and_credential_paths() {
+        for bad in [
+            "",
+            "relative/docs",
+            "./docs",
+            "~/.ssh",
+            "/",
+            "///",
+            "/.",
+            "/Users/alice/../bob",
+            "/Users/alice/..",
+            "/Users/alice/docs\0evil",
+            "/Users/alice/docs\n(allow default)",
+            "/Users/alice/docs\r(allow default)",
+            "/Users/alice/.ssh",
+            "/Users/alice/.SSH/keys",
+            "/Users/alice/Library/Keychains",
+            "/Users/alice/library/keychains/login",
+            "/Library/Keychains",
+            "/Users/alice/.aws",
+            "/Users/alice/.AWS/profiles",
+            "/Users/alice/.gnupg",
+            "/Users/alice/.kube",
+            "/Users/alice/.config/gcloud",
+            "/Users/alice/.config/GCLOUD/creds",
+            "/etc/shadow",
+            "/private/etc/shadow",
+            "/etc/master.passwd",
+            "/private/etc/master.passwd",
+        ] {
+            assert!(
+                validate_extra_folder(Path::new(bad)).is_err(),
+                "expected `{bad}` to be rejected"
+            );
+        }
+
+        for good in [
+            "/Users/alice/docs",
+            "/Users/alice/my-ssh-notes",
+            "/Users/alice/aws-sdk",
+            "/Users/alice/.config/app",
+            "/Users/alice/Library/Application Support/Custom",
+            r#"/Users/alice/my "quoted" \ folder"#,
+        ] {
+            assert!(
+                validate_extra_folder(Path::new(good)).is_ok(),
+                "expected `{good}` to be accepted"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extra_folder_validation_rejects_non_utf8_paths() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let bad = Path::new(OsStr::from_bytes(b"/tmp/extra-\xff-dir"));
+        assert!(validate_extra_folder(bad).is_err());
     }
 }

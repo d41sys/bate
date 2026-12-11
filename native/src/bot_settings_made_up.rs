@@ -129,6 +129,21 @@ pub fn install(service: &Fixture) {
             then: vec![json!({"type": "bots_changed"})],
         }
     });
+    service.answer_with("set_bot_provider", |data, request| {
+        let id = request["bot"].as_str().unwrap_or_default();
+        if let Some(bot) = bot_of(&mut data.bots, id)
+            && let Some(fields) = bot.as_object_mut()
+        {
+            match &request["providerId"] {
+                Value::Null => fields.remove("providerId"),
+                provider_id => fields.insert("providerId".to_owned(), provider_id.clone()),
+            };
+        }
+        Reply {
+            data: json!({}),
+            then: vec![json!({"type": "bots_changed"})],
+        }
+    });
     service.answer_with("hand_back_browser", |data, request| {
         let id = request["bot"].as_str().unwrap_or_default().to_owned();
         if let Some(bot) = bot_of(&mut data.bots, &id) {
