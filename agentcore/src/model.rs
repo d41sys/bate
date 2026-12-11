@@ -333,6 +333,40 @@ fn transient(why: String) -> Fail {
     }
 }
 
+fn is_transient_stream_error(code: &str) -> bool {
+    const TRANSIENT: &[&str] = &[
+        "overloaded_error",
+        "rate_limit_error",
+        "api_error",
+        "server_error",
+        "rate_limit_exceeded",
+        "model_overloaded",
+        "slow_down",
+    ];
+    TRANSIENT.iter().any(|t| code.eq_ignore_ascii_case(t))
+}
+
+/// A stream's `error` event. A transient `code` is retried by `Provider::stream` only while
+/// nothing has streamed yet; the caller's retry loop decides that, not the parser.
+fn stream_fail(why: String, code: Option<&str>) -> Fail {
+    let Some(code) = code.filter(|c| is_transient_stream_error(c)) else {
+        return Fail::from(why);
+    };
+    let rate_limited = ["rate_limit_error", "rate_limit_exceeded", "slow_down"]
+        .iter()
+        .any(|r| code.eq_ignore_ascii_case(r));
+    Fail {
+        transient: true,
+        fallback_eligible: true,
+        reason: Some(if rate_limited {
+            FallbackReason::RateLimit
+        } else {
+            FallbackReason::ServerError
+        }),
+        ..Fail::from(why)
+    }
+}
+
 /// The lines of an answer, as the thread that reads them sends them.
 type Lines = mpsc::Receiver<Result<String, Fail>>;
 
@@ -1175,13 +1209,14 @@ impl Provider {
                     let quota = ["usage_limit_exceeded", "insufficient_quota"]
                         .iter()
                         .any(|q| text.contains(q));
-                    let retryable = (status.as_u16() == 429 && !quota) || status.is_server_error();
-                    let reason = if status.as_u16() == 429 {
-                        Some(FallbackReason::RateLimit)
-                    } else if status.is_server_error() {
-                        Some(FallbackReason::ServerError)
-                    } else {
-                        None
+                    let retryable = status.as_u16() == 408
+                        || (status.as_u16() == 429 && !quota)
+                        || status.is_server_error();
+                    let reason = match status.as_u16() {
+                        408 => Some(FallbackReason::Transport),
+                        429 => Some(FallbackReason::RateLimit),
+                        _ if status.is_server_error() => Some(FallbackReason::ServerError),
+                        _ => None,
                     };
                     return Err(Fail {
                         why: format!("the model server answered {status}: {}", text.trim()),
@@ -1334,7 +1369,16 @@ fn responses(
                     ),
                     None => reason.as_str().unwrap_or(kind).to_owned(),
                 };
-                return Err(format!("the model server failed: {why}").into());
+                let err_code = error.and_then(|e| {
+                    e["code"]
+                        .as_str()
+                        .filter(|s| is_transient_stream_error(s))
+                        .or_else(|| e["type"].as_str().filter(|s| is_transient_stream_error(s)))
+                });
+                return Err(stream_fail(
+                    format!("the model server failed: {why}"),
+                    err_code,
+                ));
             }
             _ => {}
         }
@@ -1371,6 +1415,9 @@ fn chat(
         let Some(data) = data(&line) else {
             continue;
         };
+        if data.is_empty() {
+            continue;
+        }
         if data == DONE {
             break;
         }
@@ -1382,12 +1429,22 @@ fn chat(
         // The last chunk before `[DONE]` has it and no choice; some servers repeat it with each
         // chunk, adding up as they go, so the newest is the whole.
         reply.usage = tokens(&chunk["usage"], "prompt_tokens", "completion_tokens").or(reply.usage);
-        if let Some(error) = chunk.get("error") {
-            return Err(format!(
-                "the model server failed: {}",
-                error["message"].as_str().unwrap_or(&error.to_string())
-            )
-            .into());
+        if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
+            let err_code = error["code"]
+                .as_str()
+                .filter(|s| is_transient_stream_error(s))
+                .or_else(|| {
+                    error["type"]
+                        .as_str()
+                        .filter(|s| is_transient_stream_error(s))
+                });
+            return Err(stream_fail(
+                format!(
+                    "the model server failed: {}",
+                    error["message"].as_str().unwrap_or(&error.to_string())
+                ),
+                err_code,
+            ));
         }
         let delta = &chunk["choices"][0]["delta"];
         if let Some(t) = delta["reasoning_content"]
@@ -1456,7 +1513,7 @@ fn anthropic_stream(
     mut on: impl FnMut(Delta),
 ) -> Result<Reply, Fail> {
     let mut reply = Reply::default();
-    let mut call_at = HashMap::<u64, usize>::new();
+    let mut call_at = HashMap::<u64, (usize, Option<String>)>::new();
     let mut thinking_at = HashMap::<u64, (String, String)>::new();
     let mut in_tokens: u64 = 0;
     let mut cached_tokens: u64 = 0;
@@ -1465,6 +1522,11 @@ fn anthropic_stream(
     let mut saw_usage = false;
     let mut max_tokens_hit = false;
     let mut first = true;
+    let finalize_call = |call: &mut Call, initial: Option<String>| {
+        if call.arguments.trim().is_empty() {
+            call.arguments = initial.unwrap_or_else(|| "{}".to_owned());
+        }
+    };
     loop {
         let line = match next(lines, abort, idle, first)? {
             Next::Line(line) => {
@@ -1502,12 +1564,19 @@ fn anthropic_stream(
                     "tool_use" => {
                         let id = block["id"].as_str().unwrap_or("").to_owned();
                         let name = block["name"].as_str().unwrap_or("").to_owned();
+                        let initial = match &block["input"] {
+                            Value::Object(m) if !m.is_empty() => {
+                                serde_json::to_string(&block["input"]).ok()
+                            }
+                            Value::Null | Value::Object(_) => None,
+                            other => serde_json::to_string(other).ok(),
+                        };
                         reply.calls.push(Call {
                             id,
                             name,
                             arguments: String::new(),
                         });
-                        call_at.insert(index, reply.calls.len() - 1);
+                        call_at.insert(index, (reply.calls.len() - 1, initial));
                     }
                     "thinking" => {
                         let txt = block["thinking"].as_str().unwrap_or("").to_owned();
@@ -1551,8 +1620,8 @@ fn anthropic_stream(
                         }
                     }
                     "input_json_delta" => {
-                        if let Some(&i) = call_at.get(&index) {
-                            reply.calls[i]
+                        if let Some((i, _)) = call_at.get(&index) {
+                            reply.calls[*i]
                                 .arguments
                                 .push_str(delta["partial_json"].as_str().unwrap_or(""));
                         }
@@ -1562,6 +1631,9 @@ fn anthropic_stream(
             }
             "content_block_stop" => {
                 let index = event["index"].as_u64().unwrap_or(0);
+                if let Some((i, initial)) = call_at.remove(&index) {
+                    finalize_call(&mut reply.calls[i], initial);
+                }
                 if let Some((txt, sig)) = thinking_at.remove(&index)
                     && !sig.is_empty()
                 {
@@ -1594,10 +1666,13 @@ fn anthropic_stream(
                         }));
                     }
                 }
-                // Ensure any tool_use block with zero partial_json gets valid `{}` JSON.
+                // Finalize any unstopped tool_use blocks and ensure valid `{}` JSON when empty.
+                for (i, initial) in call_at.drain().map(|(_, v)| v) {
+                    finalize_call(&mut reply.calls[i], initial);
+                }
                 for call in &mut reply.calls {
-                    if call.arguments.is_empty() {
-                        call.arguments.push_str("{}");
+                    if call.arguments.trim().is_empty() {
+                        call.arguments = "{}".to_owned();
                     }
                 }
                 if saw_usage {
@@ -1618,7 +1693,10 @@ fn anthropic_stream(
                     .as_str()
                     .unwrap_or("unknown error");
                 let kind = event["error"]["type"].as_str().unwrap_or("error");
-                return Err(format!("the model server failed: {kind}: {msg}").into());
+                return Err(stream_fail(
+                    format!("the model server failed: {kind}: {msg}"),
+                    Some(kind),
+                ));
             }
             _ => {}
         }
@@ -2071,5 +2149,103 @@ mod tests {
         assert_eq!(body["truncation"], "disabled");
         assert_eq!(body["store"], false);
         assert_eq!(body["stream"], true);
+    }
+
+    #[test]
+    fn transient_sse_error_events_are_classified_for_retry_and_fallback() {
+        let idle = Duration::from_secs(5);
+        let abort = AtomicBool::new(false);
+        let classify = |got: Result<Reply, Fail>| {
+            let fail = got.err().expect("an error event fails the call");
+            (fail.transient, fail.fallback_eligible, fail.reason)
+        };
+        let server = (true, true, Some(FallbackReason::ServerError));
+        let rate = (true, true, Some(FallbackReason::RateLimit));
+        let refused = (false, false, None);
+
+        let anthropic =
+            |line: &str| classify(anthropic_stream(&stream(&[line]), &abort, idle, |_| {}));
+        assert_eq!(
+            anthropic(
+                r#"data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#
+            ),
+            server
+        );
+        assert_eq!(
+            anthropic(
+                r#"data: {"type":"error","error":{"type":"invalid_request_error","message":"bad"}}"#
+            ),
+            refused
+        );
+
+        let responses = |line: &str| classify(responses(&stream(&[line]), &abort, idle, |_| {}));
+        assert_eq!(
+            responses(
+                r#"data: {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"slow"}}}"#
+            ),
+            rate
+        );
+        assert_eq!(
+            responses(
+                r#"data: {"type":"response.failed","response":{"error":{"code":"invalid_prompt","message":"no"}}}"#
+            ),
+            refused
+        );
+
+        let chat = |line: &str| classify(chat(&stream(&[line]), &abort, idle, |_| {}));
+        assert_eq!(
+            chat(r#"data: {"error":{"type":"model_overloaded","message":"try again"}}"#),
+            server
+        );
+        assert_eq!(
+            chat(r#"data: {"error":{"code":"slow_down","message":"backoff"}}"#),
+            rate
+        );
+    }
+
+    #[test]
+    fn chat_stream_ignores_null_error_field_and_empty_keepalive_data_lines() {
+        let reply = read_chat(&[
+            "data:",
+            "data:   ",
+            r#"data: {"choices":[{"delta":{"content":"hello"}}],"error":null}"#,
+            "data: \t ",
+            r#"data: {"choices":[{"delta":{"content":" world"},"finish_reason":"stop"}],"error":null}"#,
+            "data: [DONE]",
+        ]);
+        assert_eq!(reply.text, "hello world");
+    }
+
+    #[test]
+    fn anthropic_stream_preserves_initial_tool_input_and_handles_whitespace_partial_json() {
+        let idle = Duration::from_secs(5);
+        let abort = AtomicBool::new(false);
+        let reply = anthropic_stream(
+            &stream(&[
+                // 1) Initial non-empty input with no deltas, closed via content_block_stop.
+                r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"read","input":{"path":"a.txt"}}}"#,
+                r#"data: {"type":"content_block_stop","index":0}"#,
+                // 2) Initial non-empty input with whitespace-only partial_json delta.
+                r#"data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t2","name":"read","input":{"path":"b.txt"}}}"#,
+                r#"data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"  \n "}}"#,
+                r#"data: {"type":"content_block_stop","index":1}"#,
+                // 3) Empty input with whitespace-only partial_json -> `{}`.
+                r#"data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t3","name":"ping","input":{}}}"#,
+                r#"data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"   "}}"#,
+                r#"data: {"type":"content_block_stop","index":2}"#,
+                // 4) Initial input without content_block_stop (finalized at message_stop).
+                r#"data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"t4","name":"read","input":{"path":"c.txt"}}}"#,
+                r#"data: {"type":"message_stop"}"#,
+            ]),
+            &abort,
+            idle,
+            |_| {},
+        )
+        .unwrap_or_else(|e| panic!("{}", e.why));
+        assert_eq!(reply.calls.len(), 4);
+        assert_eq!(reply.calls[0].arguments, r#"{"path":"a.txt"}"#);
+        assert_eq!(reply.calls[1].arguments, r#"{"path":"b.txt"}"#);
+        assert_eq!(reply.calls[2].arguments, "{}");
+        assert_eq!(reply.calls[3].arguments, r#"{"path":"c.txt"}"#);
     }
 }

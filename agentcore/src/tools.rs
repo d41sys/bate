@@ -884,15 +884,22 @@ impl<R: ureq::unversioned::resolver::Resolver> ureq::unversioned::resolver::Reso
 /// and literal IPs against SSRF targets. DNS resolution and resolved-IP validation happen
 /// once inside `PublicOnlyResolver` so addresses cannot rebind between check and connect.
 fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
-    let (scheme, rest) = if let Some(r) = url.strip_prefix("https://") {
-        ("https", r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        ("http", r)
+    let (scheme, rest) = if url.len() >= 8 && url.as_bytes()[..8].eq_ignore_ascii_case(b"https://")
+    {
+        ("https", &url[8..])
+    } else if url.len() >= 7 && url.as_bytes()[..7].eq_ignore_ascii_case(b"http://") {
+        ("http", &url[7..])
     } else {
         return Err("`url` must start with http:// or https://".into());
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
         return Err("`url` has an invalid host".into());
     }
     let default_port = if scheme == "https" { 443 } else { 80 };
@@ -900,11 +907,13 @@ fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
         let Some((h, after)) = bracketed.split_once(']') else {
             return Err("`url` has an invalid IPv6 host".into());
         };
-        let port = if let Some(p) = after.strip_prefix(':') {
+        let port = if after.is_empty() {
+            default_port
+        } else if let Some(p) = after.strip_prefix(':') {
             p.parse::<u16>()
                 .map_err(|_| "`url` has an invalid port".to_owned())?
         } else {
-            default_port
+            return Err("`url` has an invalid IPv6 host".into());
         };
         (h.to_owned(), port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
@@ -921,7 +930,8 @@ fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
     let allow_local = std::env::var("BATE_WEB_FETCH_ALLOW_LOCAL").as_deref() == Ok("1");
     if !allow_local {
         let low = host.trim_end_matches('.').to_ascii_lowercase();
-        if low == "localhost"
+        if low.is_empty()
+            || low == "localhost"
             || low.ends_with(".localhost")
             || low.ends_with(".local")
             || low.ends_with(".internal")
@@ -939,10 +949,22 @@ fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
 
 /// Resolve a relative redirect `Location` against `current_url`.
 fn resolve_redirect(current_url: &str, location: &str) -> Option<String> {
-    if location.starts_with("http://") || location.starts_with("https://") {
+    let location = location.trim();
+    if location.is_empty() {
+        return None;
+    }
+    if (location.len() >= 7 && location.as_bytes()[..7].eq_ignore_ascii_case(b"http://"))
+        || (location.len() >= 8 && location.as_bytes()[..8].eq_ignore_ascii_case(b"https://"))
+    {
         return Some(location.to_owned());
     }
+    // Reject non-HTTP(S) schemes such as `file://`, `ftp:`, `javascript:`.
+    let first_seg = location.split(['/', '?', '#']).next().unwrap_or("");
+    if first_seg.contains(':') {
+        return None;
+    }
     let (scheme, rest) = current_url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
     let authority = rest.split(['/', '?', '#']).next()?;
     if location.starts_with("//") {
         return Some(format!("{scheme}:{location}"));
@@ -951,8 +973,18 @@ fn resolve_redirect(current_url: &str, location: &str) -> Option<String> {
         return Some(format!("{scheme}://{authority}{location}"));
     }
     let base_path = rest.split(['?', '#']).next().unwrap_or(authority);
-    let prefix = base_path.rfind('/').map_or(authority, |i| &base_path[..=i]);
-    Some(format!("{scheme}://{prefix}{location}"))
+    if location.starts_with('?') {
+        return Some(format!("{scheme}://{base_path}{location}"));
+    }
+    if location.starts_with('#') {
+        let before_hash = rest.split('#').next().unwrap_or(rest);
+        return Some(format!("{scheme}://{before_hash}{location}"));
+    }
+    if let Some(i) = base_path.rfind('/') {
+        Some(format!("{scheme}://{}{location}", &base_path[..=i]))
+    } else {
+        Some(format!("{scheme}://{authority}/{location}"))
+    }
 }
 
 /// Fetch an HTTP(S) URL with SSRF checks across redirects, HTML-to-text extraction, and spill-file
@@ -1077,8 +1109,8 @@ fn html_to_text(html: &str) -> String {
     while i < bytes.len() {
         if let Some(end_tag) = skip_until {
             if bytes[i] == b'<'
-                && html[i..].len() >= end_tag.len()
-                && html[i..i + end_tag.len()].eq_ignore_ascii_case(end_tag)
+                && bytes.len() - i >= end_tag.len()
+                && bytes[i..i + end_tag.len()].eq_ignore_ascii_case(end_tag.as_bytes())
             {
                 i += end_tag.len();
                 while i < bytes.len() && bytes[i] != b'>' {
@@ -2387,10 +2419,20 @@ fn next_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<bool> {
 /// omitted middle via `read`/`search`.
 /// Returns the output and the exit code (`None`: killed by a signal).
 fn capture(
+    cmd: Command,
+    timeout: Duration,
+    control: &Control,
+    spill: bool,
+) -> Result<(String, Option<i32>), String> {
+    capture_with_spill_dir(cmd, timeout, control, spill, &std::env::temp_dir())
+}
+
+fn capture_with_spill_dir(
     mut cmd: Command,
     timeout: Duration,
     control: &Control,
     spill: bool,
+    spill_dir: &Path,
 ) -> Result<(String, Option<i32>), String> {
     let failed = |e: io::Error| format!("cannot run the command: {e}");
     let (mut reader, writer) = io::pipe().map_err(failed)?;
@@ -2425,6 +2467,7 @@ fn capture(
     }));
     let (done, finished) = mpsc::channel();
     let sink = captured.clone();
+    let spill_dir = spill_dir.to_path_buf();
     std::thread::spawn(move || {
         static SPILL_SEQ: AtomicU64 = AtomicU64::new(1);
         let mut chunk = [0u8; 8192];
@@ -2436,11 +2479,11 @@ fn capture(
             s.head.extend_from_slice(&chunk[..to_head]);
             let rest = &chunk[to_head..n];
             s.tail.extend_from_slice(rest);
-            if let Some(extra) = s.tail.len().checked_sub(TAIL) {
+            if s.tail.len() > TAIL {
+                let extra = s.tail.len() - TAIL;
                 if spill && s.spill_file.is_none() {
                     let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
-                    let p = std::env::temp_dir()
-                        .join(format!("bate-run-{}-{seq}.log", std::process::id()));
+                    let p = spill_dir.join(format!("bate-run-{}-{seq}.log", std::process::id()));
                     if let Ok(mut f) = fs::File::create(&p) {
                         let _ = f.write_all(&s.head);
                         let tail_before = s.tail.len() - rest.len();
@@ -3645,6 +3688,151 @@ deleted file mode 100644
         .unwrap();
         let search_out = call("search", json!({"pattern": "aws updated"}), &d).unwrap();
         assert!(search_out.contains(".aws-notes.txt"));
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn html_to_text_handles_non_ascii_inside_skipped_tags_without_panicking() {
+        assert_eq!(
+            html_to_text(r#"<script>const x = "<p>日本語</p>";</script><p>ok</p>"#),
+            "ok"
+        );
+        assert_eq!(html_to_text("<svg><éééé</svg><p>ok</p>"), "ok");
+        assert_eq!(
+            html_to_text("<style>/* <日本語> */</STYLE><noscript><é</noscript><p>done</p>"),
+            "done"
+        );
+        // Unclosed skip tag ending with multi-byte UTF-8 after `<` must not panic.
+        assert_eq!(html_to_text("<p>before</p><script><é"), "before");
+    }
+
+    #[test]
+    fn check_fetch_url_rejects_ssrf_and_malformed_authorities_and_accepts_public_ips() {
+        let rejected = [
+            "ftp://93.184.216.34/",
+            "http://[::1]evil/secret",
+            "http://[2606:4700:4700::1111]garbage/",
+            "http://93.184.216.34\\@127.0.0.1/",
+            "http://93.184.216.34\t/",
+            "http://93.184.216.34\n/",
+            "http://93.184.216.34 /",
+            "http://user@93.184.216.34/",
+            "http://./",
+            "http://[::1]/",
+        ];
+        for url in rejected {
+            assert!(
+                check_fetch_url(url).is_err(),
+                "expected check_fetch_url to reject {url}"
+            );
+        }
+
+        assert_eq!(
+            check_fetch_url("https://93.184.216.34/page").unwrap(),
+            ("https".into(), "93.184.216.34".into(), 443)
+        );
+        assert_eq!(
+            check_fetch_url("HTTPS://[2606:4700:4700::1111]:8443/ok").unwrap(),
+            ("https".into(), "2606:4700:4700::1111".into(), 8443)
+        );
+        assert_eq!(
+            check_fetch_url("HTTP://[2606:4700:4700::1111]/ok").unwrap(),
+            ("http".into(), "2606:4700:4700::1111".into(), 80)
+        );
+    }
+
+    #[test]
+    fn resolve_redirect_handles_relative_paths_and_blocks_non_http_schemes() {
+        // Relative path when current URL has no trailing path slash.
+        assert_eq!(
+            resolve_redirect("https://example.com", "next/page").as_deref(),
+            Some("https://example.com/next/page")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com?q=1", "next/page").as_deref(),
+            Some("https://example.com/next/page")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/", "next/page").as_deref(),
+            Some("https://example.com/next/page")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a/b", "next/page").as_deref(),
+            Some("https://example.com/a/next/page")
+        );
+        // Root-relative and protocol-relative.
+        assert_eq!(
+            resolve_redirect("https://example.com/a/b", "/abs").as_deref(),
+            Some("https://example.com/abs")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a/b", "//cdn.example.com/x").as_deref(),
+            Some("https://cdn.example.com/x")
+        );
+        // Case-insensitive HTTP(S) schemes.
+        assert_eq!(
+            resolve_redirect("https://example.com/a", "HTTPS://other.example/x").as_deref(),
+            Some("HTTPS://other.example/x")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a", "HTTP://other.example/x").as_deref(),
+            Some("HTTP://other.example/x")
+        );
+        // Non-HTTP(S) schemes and empty locations are rejected.
+        assert_eq!(
+            resolve_redirect("https://example.com/a", "file:///etc/passwd"),
+            None
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a", "ftp://example.com/f"),
+            None
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a", "javascript:alert(1)"),
+            None
+        );
+        assert_eq!(resolve_redirect("https://example.com/a", ""), None);
+    }
+
+    #[test]
+    fn capture_does_not_create_spill_file_at_exact_output_cap() {
+        let d = dir("exact-cap");
+        let spill_dir = d.join("spills");
+        fs::create_dir_all(&spill_dir).unwrap();
+
+        let exact_file = d.join("exact.txt");
+        fs::write(&exact_file, "a".repeat(OUTPUT_CAP)).unwrap();
+        let mut cmd = Command::new("cat");
+        cmd.arg(&exact_file);
+        let (out, code) = capture_with_spill_dir(
+            cmd,
+            Duration::from_secs(10),
+            &Control::default(),
+            true,
+            &spill_dir,
+        )
+        .unwrap();
+        assert_eq!(code, Some(0));
+        assert_eq!(out.len(), OUTPUT_CAP);
+        assert!(!out.contains("left out"));
+        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 0);
+
+        let over_file = d.join("over.txt");
+        fs::write(&over_file, "b".repeat(OUTPUT_CAP + 1)).unwrap();
+        let mut cmd = Command::new("cat");
+        cmd.arg(&over_file);
+        let (out, code) = capture_with_spill_dir(
+            cmd,
+            Duration::from_secs(10),
+            &Control::default(),
+            true,
+            &spill_dir,
+        )
+        .unwrap();
+        assert_eq!(code, Some(0));
+        assert!(out.contains("[1 bytes left out; full output saved to "));
+        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 1);
 
         fs::remove_dir_all(&d).unwrap();
     }
