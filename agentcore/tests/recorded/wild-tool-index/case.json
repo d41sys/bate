@@ -1,0 +1,15 @@
+{
+  "about": "Non-contiguous and large tool call indices (`999999`, `42`) plus a continuation matched by `id` under a different `index`.",
+  "style": "proxy / OpenAI-compatible",
+  "files": {
+    "a.txt": "A\n",
+    "b.txt": "B\n"
+  },
+  "prompts": [
+    "Go."
+  ],
+  "answers": [
+    "Approve",
+    "Approve"
+  ]
+}

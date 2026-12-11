@@ -1,0 +1,9 @@
+{
+  "about": "A text-only reply hits `finish_reason: \"length\"`: fails immediately without retrying once text has streamed.",
+  "style": "any server",
+  "files": {},
+  "prompts": [
+    "Go."
+  ],
+  "answers": []
+}

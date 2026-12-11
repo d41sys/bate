@@ -20,14 +20,36 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(15);
 
-fn temp_dir(label: &str) -> PathBuf {
+struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(label: &str) -> TempDir {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir =
         std::env::temp_dir().join(format!("bate-backends-{}-{label}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
 }
 
 struct EngineProc {
@@ -187,6 +209,7 @@ fn anthropic_native_tool_loop_and_headers() {
     let mut saw_cached = false;
     loop {
         match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
             Event::Token { request, .. } => eng.send(Op::Token {
                 request,
                 url: Some(url.clone()),
@@ -309,6 +332,7 @@ echo '{{"type":"result","is_error":false,"session_id":"sess-test-1","usage":{{"i
     let mut got_usage = false;
     loop {
         match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
             Event::Text { delta } => got_text.push_str(&delta),
             Event::ToolEnd { call, is_error, .. } => {
                 assert_eq!(call, "tu1");
@@ -339,9 +363,13 @@ echo '{{"type":"result","is_error":false,"session_id":"sess-test-1","usage":{{"i
         check_back: false,
     });
     loop {
-        if let Event::TurnEnd { reason, error } = eng.next_event() {
-            assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
-            break;
+        match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::TurnEnd { reason, error } => {
+                assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
+                break;
+            }
+            _ => {}
         }
     }
 
@@ -398,6 +426,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_token
     let mut tool_ok = false;
     loop {
         match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
             Event::Text { delta } => text.push_str(&delta),
             Event::ToolEnd { call, is_error, .. } => {
                 assert_eq!(call, "cmd_1");
@@ -421,9 +450,13 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_token
         check_back: false,
     });
     loop {
-        if let Event::TurnEnd { reason, error } = eng.next_event() {
-            assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
-            break;
+        match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::TurnEnd { reason, error } => {
+                assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
+                break;
+            }
+            _ => {}
         }
     }
 
@@ -434,6 +467,377 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_token
     assert!(
         lines[1].starts_with("exec resume thread-77 --json"),
         "expected resume, got: {}",
+        lines[1]
+    );
+}
+
+#[test]
+fn cli_engine_pi_stream_tools_usage_and_session_file() {
+    let bot_dir = temp_dir("cli-pi-bot");
+    let work_dir = temp_dir("cli-pi-work");
+    let fake = work_dir.join("fake-pi.sh");
+    let args_log = work_dir.join("pi-args.log");
+
+    write_exec_script(
+        &fake,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "{}"
+printf '%s\n' '{{"type":"session","id":"pi-sess-1"}}'
+printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"thinking_delta","delta":"Plan first."}}}}'
+printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":"Checking."}}}}'
+printf '%s\n' '{{"type":"tool_execution_start","toolCallId":"pi_call_1","toolName":"bash","args":{{"command":"echo hi"}}}}'
+printf '%s\n' '{{"type":"tool_execution_end","toolCallId":"pi_call_1","isError":false,"result":{{"content":[{{"type":"text","text":"hi\n"}}]}}}}'
+printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"input":100,"cacheRead":20,"output":15}}}}}}'
+printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":" Done."}}}}'
+printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"input":140,"cacheRead":30,"output":25}}}}}}'
+"#,
+            args_log.display()
+        ),
+    );
+
+    let fake_str = fake.to_string_lossy().into_owned();
+    let mut eng = EngineProc::start(&bot_dir, &work_dir, &["cli", "pi", &fake_str]);
+    eng.send(Op::Start {
+        bot: "pi-bot".into(),
+    });
+    eng.send(Op::SetModel {
+        model: "pi-model".into(),
+        effort: None,
+    });
+    eng.send(Op::Instructions {
+        text: "be concise".into(),
+    });
+
+    // Turn 1
+    eng.send(Op::Prompt {
+        text: "first prompt".into(),
+        nonce: "n1".into(),
+        check: false,
+        check_back: false,
+    });
+    let mut got_thinking = String::new();
+    let mut got_text = String::new();
+    let mut got_tool_start = false;
+    let mut got_tool_end = false;
+    let mut got_usage = false;
+    loop {
+        match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::Thinking { delta } => got_thinking.push_str(&delta),
+            Event::Text { delta } => got_text.push_str(&delta),
+            Event::ToolStart { call, tool, args } => {
+                assert_eq!(call, "pi_call_1");
+                assert_eq!(tool, "bash");
+                assert_eq!(args.get("command"), Some(&json!("echo hi")));
+                got_tool_start = true;
+            }
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } => {
+                assert_eq!(call, "pi_call_1");
+                assert_eq!(output, "hi\n");
+                assert!(!is_error);
+                got_tool_end = true;
+            }
+            Event::Usage { reported, tokens } => {
+                assert!(reported);
+                assert_eq!(tokens.input, 240);
+                assert_eq!(tokens.cached, 50);
+                assert_eq!(tokens.output, 40);
+                got_usage = true;
+            }
+            Event::TurnEnd { reason, error } => {
+                assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(got_thinking, "Plan first.");
+    assert_eq!(got_text, "Checking. Done.");
+    assert!(got_tool_start && got_tool_end && got_usage);
+
+    // Turn 2: reuses the persistent --session file
+    eng.send(Op::Prompt {
+        text: "second prompt".into(),
+        nonce: "n2".into(),
+        check: false,
+        check_back: false,
+    });
+    loop {
+        match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::TurnEnd { reason, error } => {
+                assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    let expected_session = bot_dir.canonicalize().unwrap().join("cli-pi-1.jsonl");
+    let session_flag = format!("--session {}", expected_session.display());
+    let log = fs::read_to_string(&args_log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].starts_with("-p --mode json"));
+    assert!(lines[0].contains("--model pi-model"));
+    assert!(lines[0].contains("--append-system-prompt be concise"));
+    assert!(
+        lines[0].contains(&session_flag),
+        "turn 1 missing `{session_flag}`: {}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains(&session_flag),
+        "turn 2 missing `{session_flag}`: {}",
+        lines[1]
+    );
+    assert!(lines[1].ends_with("second prompt"));
+}
+
+#[test]
+fn cli_engine_omp_stream_and_session_handling() {
+    let bot_dir = temp_dir("cli-omp-bot");
+    let work_dir = temp_dir("cli-omp-work");
+    let fake = work_dir.join("fake-omp.sh");
+    let args_log = work_dir.join("omp-args.log");
+
+    write_exec_script(
+        &fake,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "{}"
+printf '%s\n' '{{"type":"session","id":"omp-sess-1"}}'
+printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"thinking_delta","delta":"Thinking with omp."}}}}'
+printf '%s\n' '{{"type":"tool_execution_start","toolCallId":"omp_t1","toolName":"read","args":{{"path":"a.txt"}}}}'
+printf '%s\n' '{{"type":"tool_execution_end","toolCallId":"omp_t1","isError":false,"result":"file contents"}}'
+printf '%s\n' '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":"Omp reply."}}}}'
+printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"input":80,"cacheRead":10,"output":12}}}}}}'
+"#,
+            args_log.display()
+        ),
+    );
+
+    let fake_str = fake.to_string_lossy().into_owned();
+    let mut eng = EngineProc::start(&bot_dir, &work_dir, &["cli", "omp", &fake_str]);
+    eng.send(Op::Start {
+        bot: "omp-bot".into(),
+    });
+    eng.send(Op::Prompt {
+        text: "first omp".into(),
+        nonce: "n1".into(),
+        check: false,
+        check_back: false,
+    });
+
+    let mut got_thinking = String::new();
+    let mut got_text = String::new();
+    let mut got_tool = false;
+    let mut got_usage = false;
+    loop {
+        match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::Thinking { delta } => got_thinking.push_str(&delta),
+            Event::Text { delta } => got_text.push_str(&delta),
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } => {
+                assert_eq!(call, "omp_t1");
+                assert_eq!(output, "file contents");
+                assert!(!is_error);
+                got_tool = true;
+            }
+            Event::Usage { reported, tokens } => {
+                assert!(reported);
+                assert_eq!(tokens.input, 80);
+                assert_eq!(tokens.cached, 10);
+                assert_eq!(tokens.output, 12);
+                got_usage = true;
+            }
+            Event::TurnEnd { reason, error } => {
+                assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(got_thinking, "Thinking with omp.");
+    assert_eq!(got_text, "Omp reply.");
+    assert!(got_tool && got_usage);
+
+    // Reopen a named session and verify omp switches to its .jsonl session file.
+    eng.send(Op::Open {
+        bot: "omp-bot".into(),
+        session: "saved-omp".into(),
+    });
+    eng.send(Op::Prompt {
+        text: "resumed omp".into(),
+        nonce: "n2".into(),
+        check: false,
+        check_back: false,
+    });
+    let mut saw_reopened = false;
+    loop {
+        match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::Session { session } if session == "saved-omp" => saw_reopened = true,
+            Event::TurnEnd { reason, error } => {
+                assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_reopened);
+
+    let canonical_bot = bot_dir.canonicalize().unwrap();
+    let first_session = format!(
+        "--session {}",
+        canonical_bot.join("cli-omp-1.jsonl").display()
+    );
+    let opened_session = format!(
+        "--session {}",
+        canonical_bot.join("saved-omp.jsonl").display()
+    );
+    let log = fs::read_to_string(&args_log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].starts_with("-p --mode json"));
+    assert!(
+        lines[0].contains(&first_session),
+        "turn 1 missing `{first_session}`: {}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains(&opened_session),
+        "turn 2 missing `{opened_session}`: {}",
+        lines[1]
+    );
+}
+
+#[test]
+fn cli_engine_opencode_stream_tools_usage_and_multi_turn_resume() {
+    let bot_dir = temp_dir("cli-opencode-bot");
+    let work_dir = temp_dir("cli-opencode-work");
+    let fake = work_dir.join("fake-opencode.sh");
+    let args_log = work_dir.join("opencode-args.log");
+
+    write_exec_script(
+        &fake,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "{}"
+printf '%s\n' '{{"type":"tool_use","sessionID":"oc-sess-99","part":{{"callID":"oc_c1","tool":"bash","state":{{"status":"running","input":{{"command":"ls"}}}}}}}}'
+printf '%s\n' '{{"type":"tool_use","sessionID":"oc-sess-99","part":{{"callID":"oc_c1","tool":"bash","state":{{"status":"completed","input":{{"command":"ls"}},"output":"README.md\n"}}}}}}'
+printf '%s\n' '{{"type":"text","sessionID":"oc-sess-99","part":{{"text":"Found README.md."}}}}'
+printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens":{{"input":200,"output":35,"cache":{{"read":60}}}}}}}}'
+printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens":{{"input":50,"output":10,"cache":{{"read":15}}}}}}}}'
+"#,
+            args_log.display()
+        ),
+    );
+
+    let fake_str = fake.to_string_lossy().into_owned();
+    let mut eng = EngineProc::start(&bot_dir, &work_dir, &["cli", "opencode", &fake_str]);
+    eng.send(Op::Start {
+        bot: "oc-bot".into(),
+    });
+    eng.send(Op::SetModel {
+        model: "openai/gpt-5".into(),
+        effort: None,
+    });
+
+    // Turn 1
+    eng.send(Op::Prompt {
+        text: "inspect repo".into(),
+        nonce: "n1".into(),
+        check: false,
+        check_back: false,
+    });
+    let mut got_text = String::new();
+    let mut tool_starts = 0;
+    let mut got_tool_end = false;
+    let mut got_usage = false;
+    loop {
+        match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::Text { delta } => got_text.push_str(&delta),
+            Event::ToolStart { call, tool, args } => {
+                assert_eq!(call, "oc_c1");
+                assert_eq!(tool, "bash");
+                assert_eq!(args.get("command"), Some(&json!("ls")));
+                tool_starts += 1;
+            }
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } => {
+                assert_eq!(call, "oc_c1");
+                assert_eq!(output, "README.md\n");
+                assert!(!is_error);
+                got_tool_end = true;
+            }
+            Event::Usage { reported, tokens } => {
+                assert!(reported);
+                assert_eq!(tokens.input, 250);
+                assert_eq!(tokens.cached, 75);
+                assert_eq!(tokens.output, 45);
+                got_usage = true;
+            }
+            Event::TurnEnd { reason, error } => {
+                assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(got_text, "Found README.md.");
+    assert_eq!(
+        tool_starts, 1,
+        "running+completed should emit ToolStart once"
+    );
+    assert!(got_tool_end && got_usage);
+
+    // Turn 2: should pass --session oc-sess-99
+    eng.send(Op::Prompt {
+        text: "next step".into(),
+        nonce: "n2".into(),
+        check: false,
+        check_back: false,
+    });
+    loop {
+        match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::TurnEnd { reason, error } => {
+                assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    let log = fs::read_to_string(&args_log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].starts_with("run --format json --model openai/gpt-5"));
+    assert!(
+        !lines[0].contains("--session"),
+        "turn 1 should not pass --session: {}",
+        lines[0]
+    );
+    assert!(
+        lines[1].starts_with("run --format json --model openai/gpt-5 --session oc-sess-99"),
+        "turn 2 missing --session resume: {}",
         lines[1]
     );
 }

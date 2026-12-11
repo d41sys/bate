@@ -1,0 +1,9 @@
+{
+  "about": "Corrupt JSON in an SSE `data:` line produces a non-transient bad-data error without retrying.",
+  "style": "broken proxy",
+  "files": {},
+  "prompts": [
+    "Go."
+  ],
+  "answers": []
+}
