@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 /// `probe listen x` opens a port for others to connect to.
 /// `apple <tool> <action> <field>=<word>…` asks the service to run that action in an Apple app; the
 /// `apple_result` is logged to `apple.log` and ends the turn.
-/// `browse open <url>` (or `look`, `back`, `forward`, `reload`, `click <n>`, `type <n> <word> [go]`, which with `go` submits;
+/// `browse open <url>` (or `look`, `back`, `forward`, `reload`, `screenshot`, `click <n>`, `click_at <x> <y>`, `hover <n>`, `type <n> <word> [go]`, which with `go` submits;
 /// `scroll <up|down>`, `press <key> [n]`, `select <n> <word>`, `wait <seconds>`) asks the
 /// service for that action in the bot's browser; the `browser_result` is logged to
 /// `browser.log` and ends the turn. The arguments it was started with are logged to `args.log`, one line per start; each `start`
@@ -202,6 +202,8 @@ while IFS= read -r line; do
           case "$1" in
             open) action="{\"action\":\"open\",\"url\":\"$2\"}" ;;
             click) action="{\"action\":\"click\",\"element\":$2}" ;;
+            click_at) action="{\"action\":\"click_at\",\"x\":$2,\"y\":$3}" ;;
+            hover) action="{\"action\":\"hover\",\"element\":$2}" ;;
             scroll) action="{\"action\":\"scroll\",\"direction\":\"$2\"}" ;;
             press) action="{\"action\":\"press\",\"key\":\"$2\"}"
               [ -n "$3" ] && action="{\"action\":\"press\",\"key\":\"$2\",\"element\":$3}" ;;
@@ -21003,6 +21005,169 @@ while True:
         let ans = send_lan(&device, frame);
         assert_eq!(ans["code"], "forbidden", "case {idx}: {ans}");
     }
+}
+
+#[test]
+fn a_bot_browser_refuses_input_off_the_web_blocked_pages_and_pictures_of_secrets() {
+    let home = home("browser-guards");
+    // A fake Chrome speaking NUL-delimited CDP over fd 3 (in) and fd 4 (out). The page it
+    // pretends to show is the JSON in `page.json`, read at each `Runtime.evaluate`. Every
+    // method it is sent is logged to `cdp.log`, one JSON line each, before it answers.
+    let fake_chrome = home.join("fake-cdp-chrome");
+    let script = r#"#!/usr/bin/env python3
+import json, os
+
+HOME = @HOME@
+r = os.fdopen(3, 'rb', buffering=0)
+w = os.fdopen(4, 'wb', buffering=0)
+
+def send(obj):
+    w.write(json.dumps(obj).encode('utf-8') + b'\x00')
+    w.flush()
+
+def value(expr):
+    with open(os.path.join(HOME, 'page.json')) as f:
+        page = json.load(f)
+    if expr == 'location.href':
+        return page['href']
+    if expr == 'document.readyState':
+        return 'complete'
+    if expr.startswith('location.protocol ==='):
+        return page['protocol'] in ('http:', 'https:')
+    if expr.startswith('({host: location.hostname'):
+        return {'host': page['host'], 'filled': page['filled']}
+    if 'window.__bate = shown' in expr:
+        return {'title': 'Fake', 'url': page['href'], 'text': 'fake page', 'cut': False, 'elements': ''}
+    return None
+
+buf = bytearray()
+while True:
+    ch = r.read(1)
+    if not ch:
+        break
+    if ch != b'\x00':
+        buf.extend(ch)
+        continue
+    msg = json.loads(buf.decode('utf-8'))
+    buf.clear()
+    method = msg.get('method')
+    params = msg.get('params') or {}
+    with open(os.path.join(HOME, 'cdp.log'), 'a') as log:
+        log.write(json.dumps({'method': method, 'url': params.get('url')}) + '\n')
+    if method == 'Target.getTargets':
+        result = {'targetInfos': [{'targetId': 't1', 'type': 'page', 'url': 'about:blank', 'title': ''}]}
+    elif method == 'Target.attachToTarget':
+        result = {'sessionId': 's1'}
+    elif method == 'Page.getFrameTree':
+        result = {'frameTree': {'frame': {'id': 'f1'}}}
+    elif method == 'Page.createIsolatedWorld':
+        result = {'executionContextId': 1}
+    elif method == 'Page.captureScreenshot':
+        result = {'data': 'iVBORw0KGgo='}
+    elif method == 'Runtime.evaluate':
+        result = {'result': {'type': 'object', 'value': value(params.get('expression', ''))}}
+    else:
+        result = {}
+    send({'id': msg.get('id'), 'result': result})
+"#
+    .replace(
+        "@HOME@",
+        &serde_json::to_string(home.to_str().unwrap()).unwrap(),
+    );
+    fs::write(&fake_chrome, script).unwrap();
+    fs::set_permissions(&fake_chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    let set_page = |protocol: &str, href: &str, host: &str, filled: bool| {
+        let page = json!({"protocol": protocol, "href": href, "host": host, "filled": filled});
+        fs::write(home.join("page.json"), page.to_string()).unwrap();
+    };
+    // The methods the fake was sent whose names start with `method`, in order.
+    let sent = |method: &str| -> Vec<Value> {
+        fs::read_to_string(home.join("cdp.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|m| m["method"].as_str().is_some_and(|m| m.starts_with(method)))
+            .collect()
+    };
+    set_page("https:", "https://127.0.0.2/", "127.0.0.2", false);
+
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &fake_chrome)
+            // This Mac's addresses stand for web sites, so that no name is looked up.
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    // A secret for the site 127.0.0.1, with a value made up now.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "s1", "text": "secret site_pass 127.0.0.1"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let qid = q["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": qid, "value": format!("pw-{}", std::process::id())}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Mouse and key input go to a web page only: a `chrome:` page gets none.
+    set_page("chrome:", "chrome://settings/", "settings", false);
+    for (nonce, what) in [
+        ("i1", "click_at 10 20"),
+        ("i2", "press Enter"),
+        ("i3", "hover 1"),
+    ] {
+        let refused = browse(&mut w, &home, &bot, nonce, what);
+        assert_eq!(
+            refused["error"], "Nothing was sent: the page is not a web page (http or https).",
+            "{what}: {refused}"
+        );
+    }
+    assert_eq!(sent("Input.dispatch"), Vec::<Value>::new());
+    // A web page gets them: the refusal above is the guard's, not the fake's.
+    set_page("https:", "https://127.0.0.2/", "127.0.0.2", false);
+    let clicked = browse(&mut w, &home, &bot, "i4", "click_at 10 20");
+    assert!(page(&clicked).starts_with("Title: Fake\n"), "{clicked}");
+    assert!(!sent("Input.dispatchMouseEvent").is_empty());
+
+    // A page that went where a bot may not (here a metadata service) is left for a blank one,
+    // and nothing of it is read.
+    set_page(
+        "http:",
+        "http://169.254.169.254/latest/meta-data/",
+        "169.254.169.254",
+        false,
+    );
+    let went = browse(&mut w, &home, &bot, "o1", "open https://127.0.0.2/next");
+    let error = went["error"].as_str().unwrap_or_else(|| panic!("{went}"));
+    assert!(error.contains("went where a bot may not"), "{error}");
+    assert!(went["output"].is_null(), "{went}");
+    let navigated: Vec<Value> = sent("Page.navigate")
+        .into_iter()
+        .map(|m| m["url"].clone())
+        .collect();
+    assert_eq!(navigated, ["https://127.0.0.2/next", "about:blank"]);
+
+    // No picture of a page with a filled password field, nor of a page a secret is for.
+    let no_picture = "No picture was taken: this page holds or is for a secret, which the picture could show. Use `look` instead.";
+    set_page("https:", "https://127.0.0.2/", "127.0.0.2", true);
+    let shot = browse(&mut w, &home, &bot, "p1", "screenshot");
+    assert_eq!(shot["error"], no_picture, "{shot}");
+    set_page("https:", "https://127.0.0.1/login", "127.0.0.1", false);
+    let shot = browse(&mut w, &home, &bot, "p2", "screenshot");
+    assert_eq!(shot["error"], no_picture, "{shot}");
+    assert_eq!(sent("Page.captureScreenshot"), Vec::<Value>::new());
+    // A page with neither is taken.
+    set_page("https:", "https://127.0.0.2/", "127.0.0.2", false);
+    let shot = browse(&mut w, &home, &bot, "p3", "screenshot");
+    assert!(shot["error"].is_null(), "{shot}");
+    assert_eq!(sent("Page.captureScreenshot").len(), 1);
 }
 
 #[test]
