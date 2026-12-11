@@ -1,0 +1,18 @@
+{
+  "id": "mail-calendar",
+  "name": "Mail & Calendar",
+  "version": "1.0.0",
+  "description": "Read inbox & calendar events, pre-draft replies as Actionable Brief Cards, schedule events, with Tier-3 hard-stop on external email sending.",
+  "author": "Bate",
+  "scope": "bot",
+  "server": {
+    "command": "python3",
+    "args": ["server.py"]
+  },
+  "needs": {
+    "folders": [],
+    "hosts": [],
+    "commands": ["python3", "osascript"],
+    "secrets": []
+  }
+}
