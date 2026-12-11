@@ -489,6 +489,7 @@ fn responses_body(ask: &Ask, search: bool) -> Value {
         "input": input(ask.messages.iter().chain(ask.last)),
         "store": false,
         "stream": true,
+        "truncation": "disabled",
     });
     let mut tools: Vec<Value> = ask
         .tools
@@ -969,6 +970,7 @@ fn tokens(usage: &Value, input: &str, output: &str) -> Option<Tokens> {
     Some(Tokens {
         input: i.unwrap_or(0),
         cached: details["cached_tokens"].as_u64().unwrap_or(0),
+        cache_write: 0,
         output: o.unwrap_or(0),
     })
 }
@@ -1185,6 +1187,7 @@ fn anthropic_stream(
     let mut thinking_at = HashMap::<u64, (String, String)>::new();
     let mut in_tokens: u64 = 0;
     let mut cached_tokens: u64 = 0;
+    let mut cache_write_tokens: u64 = 0;
     let mut out_tokens: u64 = 0;
     let mut saw_usage = false;
     let mut max_tokens_hit = false;
@@ -1214,6 +1217,7 @@ fn anthropic_stream(
                     let cache_read = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
                     in_tokens = base_in + cache_create + cache_read;
                     cached_tokens = cache_read;
+                    cache_write_tokens = cache_create;
                     out_tokens = u["output_tokens"].as_u64().unwrap_or(0);
                     saw_usage = true;
                 }
@@ -1327,6 +1331,7 @@ fn anthropic_stream(
                     reply.usage = Some(Tokens {
                         input: in_tokens,
                         cached: cached_tokens,
+                        cache_write: cache_write_tokens,
                         output: out_tokens,
                     });
                 }
@@ -1383,6 +1388,7 @@ mod tests {
         let want = Tokens {
             input: 100,
             cached: 40,
+            cache_write: 0,
             output: 20,
         };
         assert_eq!((reply.text.as_str(), reply.usage), ("hi", Some(want)));
@@ -1398,6 +1404,7 @@ mod tests {
             Some(Tokens {
                 input: 10,
                 cached: 0,
+                cache_write: 0,
                 output: 2
             })
         );
@@ -1420,6 +1427,7 @@ mod tests {
             Some(Tokens {
                 input: 50,
                 cached: 10,
+                cache_write: 0,
                 output: 7
             })
         );
@@ -1466,6 +1474,7 @@ mod tests {
             Some(Tokens {
                 input: 200,
                 cached: 80,
+                cache_write: 20,
                 output: 35,
             })
         );
@@ -1558,5 +1567,25 @@ mod tests {
         assert_eq!(tr["content"][1]["type"], "image");
         assert_eq!(tr["content"][1]["source"]["media_type"], "image/png");
         assert_eq!(tr["content"][1]["source"]["data"], "iVBORw==");
+    }
+
+    #[test]
+    fn responses_body_sets_truncation_disabled() {
+        let msgs = [json!({"role": "user", "content": "hello"})];
+        let tools = json!([]);
+        let ask = Ask {
+            model: "gpt-5",
+            effort: None,
+            system: "sys",
+            messages: &msgs,
+            last: None,
+            tools: &tools,
+            web_search: false,
+            cache_key: Some("sess-1"),
+        };
+        let body = responses_body(&ask, false);
+        assert_eq!(body["truncation"], "disabled");
+        assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], true);
     }
 }

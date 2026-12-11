@@ -92,6 +92,8 @@ pub type Answer = (String, Result<String, String>);
 pub const OPTIONS: [&str; 2] = [APPROVE, DENY];
 /// Most recent messages a compaction leaves as they are.
 const KEEP: usize = 4;
+/// Minimum byte length of an older tool output before Tier-1 observation masking omits it.
+const MASK_MIN_BYTES: usize = 1024;
 /// Bytes of each older tool result the summariser gets after the server refused the conversation.
 const CLEARED: usize = 2 << 10;
 /// Calls in a row with the same tool, arguments and result before the model is told it is stuck.
@@ -107,6 +109,13 @@ const SUMMARISE: &str = "Summarise the conversation so far for your own later us
     and found, with the exact file paths, commands, names and error text needed to go on; what is in \
     progress, and the next step. If the conversation begins with an earlier summary, keep what still \
     holds from it; where newer messages differ, they win. Answer with the summary only and do not call tools.";
+const SUMMARISE_MERGE: &str = "Summarise and merge the existing summary at the start of the conversation \
+    with the newer turns that follow it for your own later use: the earlier messages will be gone, and \
+    this merged summary is all you keep of them. Keep what still holds from the earlier summary and \
+    update or replace anything superseded by newer turns (newer turns win on conflict). In short lines, \
+    in this order: (1) Goal and user constraints/preferences; (2) Key decisions and why; (3) Modified \
+    file paths, commands run, and findings; (4) Open errors, blockers, and what is in progress with the \
+    next step. Answer with the merged summary only and do not call tools.";
 /// How many times a reply with no text and no tool call is asked again.
 const EMPTY_TRIES: u32 = 2;
 /// Sent after the conversation, and not kept, when the model's reply was empty.
@@ -682,6 +691,48 @@ fn verdict(reply: &str) -> Result<(bool, String), String> {
     }
 }
 
+/// Choose where compaction splits `messages`: `messages[..cut]` is summarised and `messages[cut..]`
+/// is kept verbatim. Keeps at least `KEEP` messages, extends backwards while the kept tail stays
+/// within 20% of `window` (capped at half the conversation, and disabled during overflow `clear`),
+/// and never separates a `tool` result from its preceding `assistant` tool call.
+fn compact_cut(
+    messages: &[Value],
+    window: usize,
+    bytes_per_token: f64,
+    starts_with_summary: bool,
+    clear: bool,
+) -> usize {
+    let mut cut = messages.len().saturating_sub(KEEP);
+    // A tool result stays with the call it answers.
+    while cut > 0 && messages[cut]["role"] == "tool" {
+        cut -= 1;
+    }
+    let min_cut = if starts_with_summary { 2 } else { 1 };
+    if clear || cut <= min_cut {
+        return cut;
+    }
+    let total_bytes = crate::session::size(messages);
+    let tail_budget = ((window / 5) as f64 * bytes_per_token) as usize;
+    let budget = tail_budget.min(total_bytes / 2);
+    let mut tail_bytes = crate::session::size(&messages[cut..]);
+    while cut > min_cut {
+        let mut candidate = cut - 1;
+        while candidate > 0 && messages[candidate]["role"] == "tool" {
+            candidate -= 1;
+        }
+        if candidate < min_cut {
+            break;
+        }
+        let added = crate::session::size(&messages[candidate..cut]);
+        if tail_bytes + added > budget {
+            break;
+        }
+        cut = candidate;
+        tail_bytes += added;
+    }
+    cut
+}
+
 impl Turn {
     /// The model's size in tokens: what the person set, else what the token said, else `CONTEXT`.
     fn window(&self, holds: Option<usize>) -> usize {
@@ -791,15 +842,25 @@ impl Turn {
                 // The summary was a model call of its own, and can have been a long one.
                 token = self.get_token();
             }
-            let (url, key, api, model, _) = match token {
+            let (url, key, api, model, holds) = match token {
                 Ok(token) => token,
                 Err(_) if self.control.aborted() => return Ok(TurnEnd::Aborted),
                 Err(e) => return Err(e),
             };
+            let window = self.window(holds);
+            let masked: Vec<Value>;
+            let mut was_masked = false;
+            let view = if session.tokens().max(session.guessed()) >= window.saturating_mul(6) / 10 {
+                masked = crate::session::mask_observations(&session.messages, KEEP, MASK_MIN_BYTES);
+                was_masked = masked != session.messages;
+                &masked[..]
+            } else {
+                &session.messages[..]
+            };
             let mut ask = self.ask_model(
                 &model,
                 &system,
-                &session.messages,
+                view,
                 (empties > 0).then_some(&empty),
                 &tools,
             );
@@ -843,10 +904,14 @@ impl Turn {
             // Output tokens are left out: they count thinking, which the model is not sent again.
             // An input count of 0 is a server that did not count input, not an empty context.
             if let Some(usage) = usage.filter(|u| u.input > 0) {
-                session.measured(usage.input as usize);
+                if was_masked {
+                    session.measured_masked(usage.input as usize);
+                } else {
+                    session.measured(usage.input as usize);
+                }
                 self.out.send(&Event::Context {
                     used: usage.input,
-                    size: self.window(holds) as u64,
+                    size: window as u64,
                 });
             }
             // Only thinking, or nothing: small models do this, and the turn would end with no answer.
@@ -898,7 +963,7 @@ impl Turn {
                 check.note(call, &result);
                 // The window got the whole result in `ToolEnd`; the model gets what fits.
                 session
-                    .push(repeats.note(call, fit(result, self.window(holds))))
+                    .push(repeats.note(call, fit(result, window)))
                     .map_err(saved)?;
             }
         }
@@ -1105,7 +1170,15 @@ impl Turn {
                 };
             }
             let (url, key, api, model, holds) = self.get_token()?;
-            let ask = self.ask_model(&model, &system, &messages, None, &tools);
+            let window = self.window(holds);
+            let masked: Vec<Value>;
+            let view = if crate::session::size(&messages) / 4 >= window.saturating_mul(6) / 10 {
+                masked = crate::session::mask_observations(&messages, KEEP, MASK_MIN_BYTES);
+                &masked[..]
+            } else {
+                &messages[..]
+            };
+            let ask = self.ask_model(&model, &system, view, None, &tools);
             let Reply {
                 text,
                 mut calls,
@@ -1136,7 +1209,7 @@ impl Turn {
             ));
             for call in &calls {
                 let result = self.run_call(mcp, call, depth, &format!("agent{n}/"));
-                messages.push(repeats.note(call, fit(result, self.window(holds))));
+                messages.push(repeats.note(call, fit(result, window)));
             }
         }
     }
@@ -1467,9 +1540,10 @@ impl Turn {
         )
     }
 
-    /// Asks the model to summarise all but the last `KEEP` messages and puts the summary in their
-    /// place. Does nothing when there is nothing that old. With `clear`, the summariser gets each
-    /// older tool result cut to `CLEARED`, so a conversation the server refused fits once summarised.
+    /// Asks the model to summarise older messages (keeping a token-budgeted recent tail of at
+    /// least `KEEP` messages) and puts the summary in their place. Does nothing when there is
+    /// nothing old enough. With `clear`, the summariser gets each older tool result cut to
+    /// `CLEARED`, so a conversation the server refused fits once summarised.
     fn compact(
         &self,
         session: &mut Session,
@@ -1478,12 +1552,23 @@ impl Turn {
         clear: bool,
     ) -> Result<(), String> {
         let messages = &session.messages;
-        let mut cut = messages.len().saturating_sub(KEEP);
+        let mut base_cut = messages.len().saturating_sub(KEEP);
         // A tool result stays with the call it answers.
-        while cut > 0 && messages[cut]["role"] == "tool" {
-            cut -= 1;
+        while base_cut > 0 && messages[base_cut]["role"] == "tool" {
+            base_cut -= 1;
         }
         // Nothing old, or only an earlier summary: summarising that again would only lose detail.
+        if base_cut == 0 || (base_cut == 1 && session.starts_with_summary()) {
+            return Ok(());
+        }
+        let (url, key, api, model, holds) = self.get_token()?;
+        let cut = compact_cut(
+            messages,
+            self.window(holds),
+            session.bytes_per_token(),
+            session.starts_with_summary(),
+            clear,
+        );
         if cut == 0 || (cut == 1 && session.starts_with_summary()) {
             return Ok(());
         }
@@ -1505,8 +1590,12 @@ impl Turn {
         } else {
             &messages[..cut]
         };
-        let instruction = json!({"role": "user", "content": SUMMARISE});
-        let (url, key, api, model, holds) = self.get_token()?;
+        let prompt = if session.starts_with_summary() {
+            SUMMARISE_MERGE
+        } else {
+            SUMMARISE
+        };
+        let instruction = json!({"role": "user", "content": prompt});
         let compact_model = self.fast_model.as_deref().unwrap_or(&model);
         let mut ask = self.ask_model(compact_model, system, older, Some(&instruction), tools);
         // The summary is no place for a search.
@@ -2130,5 +2219,49 @@ impl Turn {
         };
         *lock(&self.control.question) = None;
         answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_cut_extends_recent_tail_within_budget_and_keeps_tool_pairs() {
+        // 20 short messages (~40 bytes each = ~800 bytes total).
+        // Window = 500 tokens -> 20% budget = 100 tokens = 400 bytes, matching half of 800 bytes.
+        let msgs: Vec<Value> = (0..20)
+            .map(|i| {
+                let role = if i % 2 == 0 { "user" } else { "assistant" };
+                json!({"role": role, "content": format!("msg-{i:02}-padding")})
+            })
+            .collect();
+        let cut = compact_cut(&msgs, 500, 4.0, false, false);
+        // Kept tail must be strictly larger than KEEP (4) and leave older turns to summarise.
+        assert!(cut > 0 && msgs.len() - cut > KEEP, "cut={cut}");
+        assert!(crate::session::size(&msgs[cut..]) <= 400);
+
+        // During overflow (`clear = true`), keep only `KEEP` messages.
+        assert_eq!(compact_cut(&msgs, 500, 4.0, false, true), msgs.len() - KEEP);
+
+        // Tool results are never split away from their assistant call.
+        let mut with_tools = vec![json!({"role": "user", "content": "summary-anchor"})];
+        for i in 0..4 {
+            with_tools.push(json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": format!("c{i}"), "type": "function", "function": {"name": "read", "arguments": "{}"}}]
+            }));
+            with_tools.push(json!({
+                "role": "tool",
+                "tool_call_id": format!("c{i}"),
+                "content": format!("out-{i}")
+            }));
+        }
+        with_tools.push(json!({"role": "assistant", "content": "final"}));
+        with_tools.push(json!({"role": "user", "content": "follow-up"}));
+        let cut = compact_cut(&with_tools, 1000, 4.0, true, false);
+        assert!(cut >= 2, "must not shrink to summary-only: cut={cut}");
+        assert_ne!(with_tools[cut]["role"], "tool");
     }
 }
