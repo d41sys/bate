@@ -1,13 +1,32 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { SANDBOX, fileUrl } from "./frame.ts";
 import { cutMiddle, placePane } from "./pane.ts";
+import { botfileNonce } from "./service.ts";
 import { X } from "./icons.ts";
 
 /** A bot's file, in the pane. */
 export function FilePane({ bot, path, close }: { bot: string; path: string; close: () => void }) {
+  const [loaded, setLoaded] = useState<{ bot: string; nonce?: string; error?: string }>({ bot });
+  useEffect(() => {
+    let live = true;
+    botfileNonce(bot).then(
+      (nonce) => {
+        if (live) setLoaded({ bot, nonce });
+      },
+      (e: unknown) => {
+        if (live) setLoaded({ bot, error: e instanceof Error ? e.message : String(e) });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [bot]);
+  const nonce = loaded.bot === bot ? loaded.nonce : undefined;
+  const error = loaded.bot === bot ? loaded.error : undefined;
   return (
     <Pane label="Shown file" title={path} close={close}>
-      <iframe title={path} sandbox={SANDBOX} src={fileUrl(bot, path)} />
+      {error && <p className="error" role="alert">{error}</p>}
+      {nonce && <iframe title={path} sandbox={SANDBOX} src={fileUrl(bot, path, nonce)} />}
       {/* Esc does not reach the page from inside the frame, but Tab leaves it: to this button, which shows only when it has the focus. */}
       <button type="button" className="leave" onClick={close}>Close <kbd>Esc</kbd></button>
     </Pane>

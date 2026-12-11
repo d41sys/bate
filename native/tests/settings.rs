@@ -515,6 +515,25 @@ fn a_key_from_the_environment_cannot_be_removed_and_a_refused_server_shows_by_it
     );
 }
 
+#[test]
+fn saved_provider_profiles_are_fetched_and_rendered_in_model_server_section() {
+    let mut w = world();
+    w.service.answer(
+        "list_providers",
+        json!({"providers": [
+            {"id": "local", "name": "Local server", "url": "http://127.0.0.1:1234/v1",
+                "defaultModel": "model-one", "hasKey": true}
+        ]}),
+    );
+    open(&mut w);
+    idle(&mut w);
+
+    assert!(shows(&mut w.rt, "Saved profiles"));
+    assert!(shows(&mut w.rt, "Local server"));
+    assert!(shows(&mut w.rt, "http://127.0.0.1:1234/v1 · model-one"));
+    assert_eq!(error_banner(&w), None);
+}
+
 // ---- Other devices ----
 
 fn lan(on: bool) -> Value {
