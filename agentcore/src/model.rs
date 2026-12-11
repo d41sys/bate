@@ -1671,10 +1671,11 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
-        // Three requests: `fb` with search (refused), `fb` without, `primary` with search.
+        // Four requests: `fb` with search (refused), `fb` without, `primary` with search, and
+        // `fb` again at `url/`, without.
         let server = std::thread::spawn(move || {
             let mut bodies = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut length = 0;
@@ -1723,16 +1724,13 @@ mod tests {
         provider
             .stream(&url, None, Api::Responses, &ask("fb"), &abort, |_| {})
             .unwrap_or_else(|e| panic!("{}", e.why));
-        let primary_url = format!("{url}/");
         provider
-            .stream(
-                &primary_url,
-                None,
-                Api::Responses,
-                &ask("primary"),
-                &abort,
-                |_| {},
-            )
+            .stream(&url, None, Api::Responses, &ask("primary"), &abort, |_| {})
+            .unwrap_or_else(|e| panic!("{}", e.why));
+        // The same server with a trailing `/`: `fb`'s refusal holds there too.
+        let slashed = format!("{url}/");
+        provider
+            .stream(&slashed, None, Api::Responses, &ask("fb"), &abort, |_| {})
             .unwrap_or_else(|e| panic!("{}", e.why));
 
         let bodies = server.join().unwrap();
@@ -1742,6 +1740,8 @@ mod tests {
         assert!(!offers_search(&bodies[1]), "{}", bodies[1]);
         assert_eq!(bodies[2]["model"], "primary");
         assert!(offers_search(&bodies[2]), "{}", bodies[2]);
+        assert_eq!(bodies[3]["model"], "fb");
+        assert!(!offers_search(&bodies[3]), "{}", bodies[3]);
     }
 
     #[test]
