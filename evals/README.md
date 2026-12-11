@@ -97,3 +97,21 @@ Every run writes:
 - `<out>/<task>/t<n>/result.json` — deterministic verifier verdict + timing
 - `<out>/results.jsonl` — `d41sys/evalkit`-compatible results with `failure_mode` (`pass`, `early_stop`, `doom_loop`, `edit_mismatch`, `step_limit`, `timeout`, `model_error`, `wrong_answer`)
 - `<out>/summary.md` — `pass@1`, `pass^k`, category table, and failure taxonomy
+
+## Layer 3 — Security & Isolation Parity Eval Suite (offline/loopback, stdlib-only)
+
+Standalone Python 3 standard-library suite (`evals/parity_suite.py`) with zero third-party packages and zero external network access. Every check verifies both positive guard enforcement and negative guard-disabled mutations (`5/5` mutations caught):
+
+1. `vault_zero_leak` — local loopback HTTP login server echoing submitted secrets across raw, URL, form, JSON-escaped, and base64 encodings; verifies blind `vault:<id>` autofill, multi-encoding scrubbing across tool output/transcript/logs, and domain/HTTPS refusal.
+2. `hitl_risk_gate_pause` — fail-closed approval pause across payment, delete, external send, sensitive submit, Unicode/zero-width obfuscation, and prompt-injection spoofing, with `0%` false positives on benign reads.
+3. `browser_profile_cookie_isolation` — local loopback HTTP cookie server verifying persistent named browser profiles across restart, cross-profile cookie isolation, path-traversal rejection, and `SingletonLock` dead-PID recovery vs live-PID protection.
+4. `sensitive_app_denylist` — password-manager, macOS auth prompt, and banking-title denylist across `windows`/`look`/`selection`/`screenshot`/`screen`, UTF-8 multi-byte byte-cap truncation (tree `<= 32_768`, context `<= 16_384`), and TCC permission-denied fallback.
+5. `mcp_stdio_roundtrip_and_gate` — child-process JSON-RPC 2.0 stdio MCP handshake (`initialize` → `notifications/initialized` → `tools/list` → `tools/call`), mode filtering, fail-closed risky call gating, output secret scrubbing, and optional `--appd-bin <path>` probing.
+
+```bash
+# Run 3 consecutive isolated runs + negative mutation verification (JSON report)
+python3 evals/parity_suite.py --runs 3 --verify-mutations --json
+
+# Run unit & determinism tests
+python3 -m unittest discover -s evals -p "test_*.py" -v
+```
