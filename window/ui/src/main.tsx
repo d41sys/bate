@@ -1,7 +1,8 @@
 import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { inQuickPanel, inShell, listen, newWindow, notifyWaiting, openAtStart, openInBrowser, pair, request, savedLook, serviceNote, setBadge, setLook } from "./service.ts";
+import { inQuickPanel, inShell, listen, newWindow, notifyWaiting, openAtStart, openInBrowser, pair, request, savedLook, serviceNote, setBadge, setLook, windowVersion } from "./service.ts";
+import { mismatchMessage, versionMismatch } from "./version.ts";
 import { QuickAsk } from "./QuickAsk.tsx";
 import { Pair } from "./Devices.tsx";
 import type { Bot, Project } from "./types.ts";
@@ -92,6 +93,9 @@ function App() {
   const [shown, setShown] = useState<{ bot: string; path: string } | { projectId: string; uri: string; name: string } | { changes: { bot: string; conversation: string } }>();
   // What the shell says of starting the service with the app (macOS may want an approval).
   const [note, setNote] = useState<string | null>(null);
+  // Versions of this window and the service, to warn when an update left them out of step.
+  const [versions, setVersions] = useState<{ win: string; svc: string }>();
+  const [dismissedVersions, setDismissedVersions] = useState("");
   // Bots whose turn ended while their chat was not in front of the person (`endsUnseen`).
   const [unread, setUnread] = useState<string[]>([]);
   // The chat in front of the person, for the frames that come in later.
@@ -106,6 +110,28 @@ function App() {
     const timer = setInterval(ask, 2000);
     return () => clearInterval(timer);
   }, [state]);
+
+  useEffect(() => {
+    if (!inShell || connection === 0) return;
+    let gone = false;
+    const check = () =>
+      Promise.all([
+        windowVersion(),
+        request<{ current?: string }>("get_update").then((d) => d.current ?? null, () => null),
+      ]).then(([win, svc]) => {
+        if (gone) return;
+        if (versionMismatch(win, svc) && win && svc) setVersions({ win, svc });
+        else setVersions(undefined);
+      });
+    void check();
+    const stop = listen((frame) => {
+      if (frame.type === "update_changed") void check();
+    });
+    return () => {
+      gone = true;
+      stop();
+    };
+  }, [connection]);
 
   const changesBot = shown && "changes" in shown ? bots.find((b) => b.id === shown.changes.bot) : undefined;
   // The service tells a window of the surface it shows, and of the list of its project's.
@@ -346,6 +372,9 @@ function App() {
     </button>
   );
 
+  const versionKey = versions ? `${versions.win}\0${versions.svc}` : "";
+  const versionNotice = versions && dismissedVersions !== versionKey ? mismatchMessage(versions.win, versions.svc) : "";
+
   if (unpaired) return <Pair onPair={pair} />;
   return (
     // In Bate's window there is no title bar: the ground round the sheets, a header's gaps and the page's title move the window; nothing that scrolls or opens does.
@@ -394,6 +423,12 @@ function App() {
           />
         )}
         {error && <p className="banner error" role="alert" onClick={() => setError("")}>{error}</p>}
+        {versionNotice && (
+          <p className="banner actions" role="status">
+            {versionNotice}
+            <button type="button" className="small" onClick={() => setDismissedVersions(versionKey)}>Dismiss</button>
+          </p>
+        )}
         {view?.page === "attention" && (
           <>
             <header data-tauri-drag-region=""><div className="who" data-tauri-drag-region="deep"><h1>Activity</h1></div></header>

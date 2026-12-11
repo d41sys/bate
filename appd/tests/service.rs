@@ -128,6 +128,14 @@ while IFS= read -r line; do
           echo "{\"type\":\"kept\",\"id\":\"k-$nonce\",\"path\":\"$path\",\"earlier\":$earlier,\"after\":\"$after\"}"
           echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"wrote\",\"isError\":false,\"undo\":\"k-$nonce\"}"
           echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"remove '*)
+          path=$(printf '%s' "$line" | sed 's/.*"text":"remove \([^"]*\)".*/\1/')
+          earlier="\"$(cat "$path")\""; rm -f "$path"
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo "{\"type\":\"tool_start\",\"call\":\"c-$nonce\",\"tool\":\"apply_patch\",\"args\":{}}"
+          echo "{\"type\":\"kept\",\"id\":\"k-$nonce\",\"path\":\"$path\",\"earlier\":$earlier,\"after\":null}"
+          echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"D $path\",\"isError\":false,\"undo\":\"k-$nonce\"}"
+          echo '{"type":"turn_end","reason":"done"}' ;;
         *'"text":"tell '*)
           to=$(printf '%s' "$line" | sed 's/.*"text":"tell \([^ ]*\) .*/\1/')
           words=$(printf '%s' "$line" | sed 's/.*"text":"tell [^ ]* \([^"]*\)".*/\1/')
@@ -3752,7 +3760,8 @@ fn of_two_requests_to_turn_the_page_for_other_devices_on_or_off_at_once_the_last
 fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
     let home = home("lan");
     let _service = Service::start_with(&home, |c| {
-        c.env("APPD_LAN_PORT", "0");
+        c.env("APPD_LAN_PORT", "0")
+            .env("APPD_ENGINE", home.join("fake-engine"));
     });
     let mut w = Window::connect(&home);
     assert_eq!(w.ok("lan_status", json!({}))["on"], false);
@@ -3840,6 +3849,33 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
     );
     let made = until(&device, &|v| v["type"] == "response" && v["id"] == "2");
     assert_eq!(made["data"]["bot"]["name"], "From the phone", "{made}");
+
+    let bot = made["data"]["bot"]["id"].as_str().unwrap();
+    let bridge = installed_agent_bridge(&mut w, &home, bot);
+    let payload = json!({"status": "built"});
+    let (status, _) = call_agent_bridge(
+        &bridge,
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/bate/event",
+            "params": {"topic": "build.done", "source": "build", "payload": payload, "ts_ms": 42}
+        }),
+    );
+    assert_eq!(status, 202);
+    assert_eq!(
+        w.wait_for(|f| f["type"] == "bate_event"),
+        json!({
+            "type": "bate_event", "bot": bot, "topic": "build.done",
+            "source": "build", "payload": payload, "tsMs": 42
+        }),
+    );
+    // The local event was already dispatched, so a reply from the core marks the end of the
+    // device's frames to inspect without waiting for an event that should never arrive.
+    send(&device, json!({"id": "after-event", "type": "list_bots"}));
+    until(&device, &|f| {
+        assert_ne!(f["type"], "bate_event", "the device received a local event");
+        f["type"] == "response" && f["id"] == "after-event"
+    });
 
     // A device cannot manage other devices or turn off the network page.
     send(&device, json!({"id": "3", "type": "pair_device"}));
@@ -4046,10 +4082,12 @@ fn search_finds_words_in_prompts_and_whole_replies_of_one_bot_or_all() {
 #[test]
 fn a_bug_report_archive_has_logs_and_settings_and_no_secret() {
     let home = home("report");
+    let fallback_key = format!("fallback-SECRET-{}", std::process::id());
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
             // Nothing listens there: the token below goes nowhere.
-            .env("BATE_TELEGRAM_API", "http://127.0.0.1:9");
+            .env("BATE_TELEGRAM_API", "http://127.0.0.1:9")
+            .env("BATE_FALLBACK_API_KEY", &fallback_key);
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
@@ -4086,7 +4124,8 @@ fn a_bug_report_archive_has_logs_and_settings_and_no_secret() {
          bot x: sent Authorization: Bearer hdr-SECRET-999 and env-SECRET-12345\n\
          bot x: the server says hdr-SECRET-999 expired; ran with arg-SECRET-777\n\
          bot x: access_token=unknown-SECRET-000 model-key-SECRET-888 harmless-marker\n\
-         bot x: telegram: GET /bot1234:chat-SECRET-222/getUpdates"
+         bot x: telegram: GET /bot1234:chat-SECRET-222/getUpdates\n\
+         bot x: fallback provider refused {fallback_key} in this request"
     )
     .unwrap();
 
@@ -4114,6 +4153,7 @@ fn a_bug_report_archive_has_logs_and_settings_and_no_secret() {
         log.contains("harmless-marker") && log.contains("serving") && log.contains("serve ok"),
         "{log}"
     );
+    assert!(log.contains("fallback provider refused [removed] in this request"));
     let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     let settings: Value = serde_json::from_str(&settings).unwrap();
@@ -7217,6 +7257,119 @@ fn a_bot_runs_on_an_installed_agent_once_it_has_the_whole_disk() {
     turn(&mut w, "n3");
     assert_eq!(started_with(), ["", "acp opencode acp", ""]);
     assert_eq!(conversations(), 3);
+}
+
+fn installed_agent_bridge(w: &mut Window, home: &Path, bot: &str) -> (String, String) {
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["opencode", "acp"]}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "bridge-start", "text": "say ready"}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+    });
+    let connector = input_of(home, bot)
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        // The installed agent's engine is the last one started: an earlier engine had no bridge.
+        .find(|f| f["type"] == "connectors")
+        .unwrap();
+    let transport = &connector["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "bate")
+        .unwrap()["transport"];
+    (
+        transport["url"].as_str().unwrap().to_owned(),
+        transport["headers"]["Authorization"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    )
+}
+
+fn call_agent_bridge((url, auth): &(String, String), request: Value) -> (u16, String) {
+    let request = ureq::http::Request::builder()
+        .method("POST")
+        .uri(url.as_str())
+        .header("authorization", auth.as_str())
+        .header("content-type", "application/json")
+        .body(request.to_string())
+        .unwrap();
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .proxy(None)
+        .build();
+    let mut response = ureq::Agent::from(config).run(request).unwrap();
+    (
+        response.status().as_u16(),
+        response.body_mut().read_to_string().unwrap(),
+    )
+}
+
+#[test]
+fn resolving_a_secret_on_the_agent_bridge_returns_only_a_bot_and_host_scoped_reference() {
+    let home = home("agent-bridge-secret");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let other = w.create_bot();
+    let secret = made_up("agent");
+    let other_secret = made_up("other");
+    for (bot, name, value) in [(&bot, "shop", &secret), (&other, "other", &other_secret)] {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "ask", "text": format!("secret {name} shop.example.com")}),
+        );
+        let question = w.wait_for(|f| {
+            f["type"] == "transcript" && f["bot"] == *bot && f["entry"]["type"] == "question"
+        });
+        w.ok(
+            "answer_secret",
+            json!({"bot": bot, "question": question["entry"]["question"], "value": value}),
+        );
+        w.wait_for(|f| {
+            f["type"] == "transcript" && f["bot"] == *bot && f["entry"]["type"] == "turn_end"
+        });
+    }
+
+    let bridge = installed_agent_bridge(&mut w, &home, &bot);
+    let resolve = |params| {
+        let (status, body) = call_agent_bridge(
+            &bridge,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "bate/resolve_secret", "params": params}),
+        );
+        assert_eq!(status, 200);
+        assert!(
+            !body.contains(&secret) && !body.contains(&other_secret),
+            "the bridge returned a stored Secret value"
+        );
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    assert_eq!(
+        resolve(json!({"name": "shop", "host": "Shop.Example.com"}))["result"],
+        json!({"name": "shop", "host": "shop.example.com"})
+    );
+    for params in [
+        json!({"name": "missing", "host": "shop.example.com"}),
+        json!({"name": "other", "host": "shop.example.com"}),
+        json!({"bot": other, "name": "other", "host": "shop.example.com"}),
+        json!({"name": "shop", "host": "sub.shop.example.com"}),
+        json!({"name": "shop", "host": "wildcard.example.com"}),
+    ] {
+        assert_eq!(
+            resolve(params)["error"],
+            json!({"code": -32003, "message": "forbidden"})
+        );
+    }
+    let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
+    assert!(!log.contains(&secret) && !log.contains(&other_secret));
 }
 
 /// A connection to Chrome's DevTools over its debugging port: what a person does in the
@@ -14190,6 +14343,29 @@ fn a_file_changed_since_is_not_overwritten_unless_the_person_insists() {
 }
 
 #[test]
+fn a_file_the_bot_removed_is_put_back_without_insisting_while_it_is_still_gone() {
+    let home = home("undo-removed");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let gone = home
+        .join("bots")
+        .join(&bot)
+        .canonicalize()
+        .unwrap()
+        .join("gone.txt");
+    fs::write(&gone, "bye").unwrap();
+    let text = format!("remove {}", gone.display());
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    let end = w.wait_for(|f| f["entry"]["type"] == "tool_end" && f["entry"]["call"] == "c-n1");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    let id = end["entry"]["undo"].as_str().expect("an id").to_owned();
+    assert!(!gone.exists());
+    w.ok("undo_change", json!({"bot": bot, "change": id}));
+    assert_eq!(text_of(&gone), "bye");
+}
+
+#[test]
 fn the_bot_is_told_once_at_its_next_turn_which_files_the_person_put_back() {
     let home = home("undo-told");
     let _service = Service::start(&home);
@@ -15847,6 +16023,48 @@ fn a_precheck_runs_first_in_the_bots_limits_and_decides_whether_the_bot_runs() {
             .unwrap()
             .contains("precheck could not be started")
     );
+}
+
+#[test]
+fn a_precheck_never_gets_the_fallback_provider_key_even_with_the_whole_disk() {
+    let home = home("routine-precheck-fallback-key");
+    let key = format!("fallback-for-test-{}", std::process::id());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_FALLBACK_API_KEY", key)
+            .env("BATE_FALLBACK_MODEL", "kept");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    for whole_disk in [false, true] {
+        w.ok(
+            "set_disk_access",
+            json!({"bot": bot, "wholeDisk": whole_disk}),
+        );
+        let routine = w.ok(
+            "set_routine",
+            json!({"bot": bot, "routine": {
+                "name": format!("Check {whole_disk}"),
+                "prompt": "Never sent.",
+                "enabled": true,
+                "webhook": true,
+                "precheck": "if [ \"${BATE_FALLBACK_API_KEY+x}\" = x ]; then echo leaked; \
+                    else echo \"no fallback key, setting $BATE_FALLBACK_MODEL\"; fi; exit 1"
+            }}),
+        )["routine"]
+            .clone();
+        let id = routine["id"].as_str().unwrap();
+        let url = routine["hookUrl"].as_str().unwrap();
+        assert_eq!(http(url, "POST", None, "content-length: 0\r\n", ""), 202);
+        eventually("the skipped precheck", || {
+            !runs_of(&mut w, &bot, id).is_empty()
+        });
+        assert_eq!(
+            runs_of(&mut w, &bot, id)[0]["detail"],
+            "no fallback key, setting kept",
+            "whole disk: {whole_disk}"
+        );
+    }
 }
 
 /// A routine whose precheck waits until the file `gate` is in the bot's folder; it writes its

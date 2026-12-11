@@ -104,6 +104,7 @@ fn usage(usage: &Value) -> Option<Tokens> {
     (input.is_some() || output.is_some()).then(|| Tokens {
         input: input.unwrap_or(0),
         cached: usage["cachedReadTokens"].as_u64().unwrap_or(0),
+        cache_write: usage["cachedWriteTokens"].as_u64().unwrap_or(0),
         output: output.unwrap_or(0),
     })
 }
@@ -612,6 +613,8 @@ impl Bridge {
 fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
     let mut child = Command::new(program)
         .args(args)
+        .env_remove(crate::model::KEY)
+        .env_remove(crate::model::FALLBACK_KEY)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // The agent's own diagnostics go where ours go: into the service's log.
