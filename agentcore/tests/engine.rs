@@ -1841,6 +1841,147 @@ fn the_third_identical_call_with_the_same_result_tells_the_model_it_is_stuck() {
     );
 }
 
+#[test]
+fn a_three_call_cycle_nudges_at_two_cycles_and_breaks_into_wrap_up_at_four() {
+    let dir = workdir("loop-guard-3-cycle");
+    let step_call = |i: usize| {
+        let label = match i % 3 {
+            0 => "a",
+            1 => "b",
+            _ => "c",
+        };
+        vec![call(
+            &format!("c{}", i + 1),
+            "plan",
+            json!({"steps": [{"step": label, "status": "pending"}]}),
+        )]
+    };
+    let mut replies: Vec<Vec<Value>> = (0..12).map(step_call).collect();
+    replies.push(vec![text("Stopped looping; here is where I got to.")]);
+    replies.push(vec![text("Recovered.")]);
+    let model = Model::serve(replies);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    assert_eq!(engine.request(Op::StepLimit { steps: 30 }), None);
+    engine.prompt_as("n1", "keep planning");
+    let events = engine.until(is_turn_end);
+
+    assert!(
+        events.iter().all(
+            |e| !matches!(e, Event::ToolEnd { output, .. } if output.contains("3-call cycle"))
+        ),
+        "{events:?}"
+    );
+    assert!(events.contains(&Event::Text {
+        delta: "Stopped looping; here is where I got to.".into()
+    }));
+    assert!(
+        matches!(
+            events.last(),
+            Some(Event::TurnEnd {
+                reason: TurnEnd::Limit,
+                error: Some(e)
+            }) if e.contains("3-call cycle")
+        ),
+        "{events:?}"
+    );
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 13);
+    let last_tool = |i: usize| {
+        let messages = requests[i]["messages"].as_array().unwrap();
+        messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(!last_tool(5).contains("3-call cycle"), "{}", last_tool(5));
+    assert!(
+        last_tool(6).contains("3-call cycle") && last_tool(6).contains("2 times"),
+        "{}",
+        last_tool(6)
+    );
+    // Hard break wraps up with no tools and a transient loop-break note.
+    assert!(requests[12].get("tools").is_none(), "{}", requests[12]);
+    let wrap_note = sent(&model, 12);
+    assert!(
+        wrap_note.contains("break a loop") && wrap_note.contains("3-call cycle"),
+        "{wrap_note}"
+    );
+
+    // A follow-up prompt continues cleanly from the saved wrap-up answer without the transient note.
+    engine.prompt_as("n2", "Continue differently.");
+    let events2 = engine.until(is_turn_end);
+    assert!(events2.contains(&Event::Text {
+        delta: "Recovered.".into()
+    }));
+    assert_eq!(events2.last(), Some(&done()));
+    let follow_up = model.requests()[13]["messages"].as_array().unwrap().clone();
+    let n = follow_up.len();
+    assert_eq!(
+        follow_up[n - 2]["content"],
+        "Stopped looping; here is where I got to."
+    );
+    assert_eq!(follow_up[n - 1]["content"], "Continue differently.");
+    assert!(!sent(&model, 13).contains("break a loop"));
+}
+
+#[test]
+fn a_varying_arg_error_streak_nudges_at_four_and_breaks_into_wrap_up_at_seven() {
+    let dir = workdir("loop-guard-error-streak");
+    let bad_plan = |i: usize| {
+        vec![call(
+            &format!("e{}", i + 1),
+            "plan",
+            json!({"steps": [{"step": format!("bad-{}", i + 1), "status": "invalid"}]}),
+        )]
+    };
+    let mut replies: Vec<Vec<Value>> = (0..7).map(bad_plan).collect();
+    replies.push(vec![text("Tool kept failing; stopping.")]);
+    let model = Model::serve(replies);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    assert_eq!(engine.request(Op::StepLimit { steps: 30 }), None);
+    engine.prompt_as("n1", "update plan");
+    let events = engine.until(is_turn_end);
+
+    assert!(events.contains(&Event::Text {
+        delta: "Tool kept failing; stopping.".into()
+    }));
+    assert!(
+        matches!(
+            events.last(),
+            Some(Event::TurnEnd {
+                reason: TurnEnd::Limit,
+                error: Some(e)
+            }) if e.contains("failed 7 times in a row")
+        ),
+        "{events:?}"
+    );
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 8);
+    let last_tool = |i: usize| {
+        let messages = requests[i]["messages"].as_array().unwrap();
+        messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(!last_tool(3).contains("failed 4 times"), "{}", last_tool(3));
+    assert!(
+        last_tool(4).contains("failed 4 times in a row"),
+        "{}",
+        last_tool(4)
+    );
+    assert!(requests[7].get("tools").is_none(), "{}", requests[7]);
+    let wrap_note = sent(&model, 7);
+    assert!(
+        wrap_note.contains("break a loop") && wrap_note.contains("failed 7 times in a row"),
+        "{wrap_note}"
+    );
+}
+
 fn aborted() -> Event {
     Event::TurnEnd {
         reason: TurnEnd::Aborted,

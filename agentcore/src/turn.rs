@@ -1,5 +1,6 @@
 //! One turn: model call, tool calls, model call, … until the model stops calling tools.
 
+use crate::loop_guard::{LoopAction, LoopGuard, apply_nudge};
 use crate::mcp::Servers;
 use crate::model::{
     Api, Ask, Call, CircuitBreaker, Delta, Fail, FallbackPolicy, Provider, RETRIES, Reply, Route,
@@ -14,7 +15,6 @@ use proto::projects::Peer;
 use proto::{CheckResult, Event, TurnEnd};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -103,8 +103,6 @@ const KEEP: usize = 4;
 const MASK_MIN_BYTES: usize = 1024;
 /// Bytes of each older tool result the summariser gets after the server refused the conversation.
 const CLEARED: usize = 2 << 10;
-/// Calls in a row with the same tool, arguments and result before the model is told it is stuck.
-const REPEATS: u32 = 3;
 /// The context size, in tokens, taken for a model that nobody named one for.
 const CONTEXT: usize = 32_000;
 /// A `token` answer: the model server, its key, the API it speaks, the model to call, and
@@ -131,6 +129,14 @@ const EMPTY: &str = "Your last reply was empty. Answer now: say what you found o
 /// Sent after the conversation, and not kept, when the turn has used its tool rounds.
 const LIMIT: &str = "You have used all the tool rounds you may use for this request. Do not call \
     tools: answer now with what you found and did, and what is left to do.";
+
+/// Sent after the conversation, and not kept, when `LoopGuard` breaks a stuck tool loop.
+fn loop_wrap_up(reason: &str) -> String {
+    format!(
+        "Tool use was stopped for this turn to break a loop ({reason}). Do not call tools: \
+         answer now with what you found and did, and what is blocking you."
+    )
+}
 /// Parts, in lower case, of what model servers answer when the conversation is more than the
 /// model holds: the list pi keeps (`packages/ai/src/utils/overflow.ts`), without the entries
 /// that also fit a rate limit.
@@ -572,61 +578,6 @@ fn workspace_context_files(work: &Path) -> String {
     out
 }
 
-/// Calls in a row with the same tool, arguments and result: a model that makes one again and
-/// again is stuck, and the result says so from the `REPEATS`th time on.
-#[derive(Default)]
-struct Repeats {
-    prev: u64,
-    last: u64,
-    times: u32,
-    cycle_times: u32,
-}
-
-impl Repeats {
-    /// Gives the model's copy of `call`'s `result`, with a nudge when the model is stuck in a
-    /// consecutive repeat (`A, A, A`) or an oscillating 2-call cycle (`A, B, A, B, A, B`).
-    fn note(&mut self, call: &Call, mut result: Value) -> Value {
-        let mut hash = DefaultHasher::new();
-        (&call.name, &call.arguments, result["content"].as_str()).hash(&mut hash);
-        let hash = hash.finish();
-        if hash == self.last {
-            self.times += 1;
-            self.cycle_times = 0;
-        } else if hash == self.prev && self.last != 0 {
-            self.times = 1;
-            self.cycle_times += 1;
-            self.prev = self.last;
-            self.last = hash;
-        } else {
-            self.times = 1;
-            self.cycle_times = 0;
-            self.prev = self.last;
-            self.last = hash;
-        }
-        if self.times >= REPEATS
-            && let Some(content) = result["content"].as_str()
-        {
-            result["content"] = format!(
-                "{content}\n[This is the same call with the same result {} times in a row. \
-                 Making it again will not change it: try another way, or answer with what you have.]",
-                self.times
-            )
-            .into();
-        } else if self.cycle_times >= REPEATS
-            && let Some(content) = result["content"].as_str()
-        {
-            result["content"] = format!(
-                "{content}\n[You have alternated between the same two calls with the same results \
-                 {} times. Repeating this cycle will not change it: try another approach, or \
-                 answer with what you have.]",
-                self.cycle_times
-            )
-            .into();
-        }
-        result
-    }
-}
-
 fn saved(e: std::io::Error) -> String {
     format!("cannot save the conversation: {e}")
 }
@@ -813,11 +764,7 @@ impl Turn {
             .and_then(|()| session.mark_prompt(&nonce).map_err(saved))
             .and_then(|()| self.turn(session, mcp, &nonce, text));
         let (reason, error) = match turn {
-            Ok(TurnEnd::Limit) => (
-                TurnEnd::Limit,
-                Some(format!("stopped after {} tool rounds", self.steps)),
-            ),
-            Ok(reason) => (reason, None),
+            Ok((reason, error)) => (reason, error),
             Err(e) => (TurnEnd::Error, Some(e)),
         };
         Event::TurnEnd { reason, error }
@@ -829,10 +776,10 @@ impl Turn {
         mcp: &mut Servers,
         nonce: &str,
         text: String,
-    ) -> Result<TurnEnd, String> {
+    ) -> Result<(TurnEnd, Option<String>), String> {
         // Numbers the tool calls a server sent without an id.
         let mut unnamed = 0;
-        let mut repeats = Repeats::default();
+        let mut loop_guard = LoopGuard::default();
         // Empty replies in a row, each asked again with `EMPTY` after the conversation.
         let mut empties = 0;
         let empty = json!({"role": "user", "content": EMPTY});
@@ -871,19 +818,22 @@ impl Turn {
                 self.steered(session, text)?;
             }
             if self.control.aborted() {
-                return Ok(TurnEnd::Aborted);
+                return Ok((TurnEnd::Aborted, None));
             }
             // The conversation ends on tool results, so one more prompt goes on from here.
             if rounds >= self.steps {
                 // What the model says of where it got to is kept, so the next prompt goes on from it.
-                if let Some(text) =
-                    self.wrap_up(&system, &session.messages, |d| self.out.send(&event(d)))
-                {
+                if let Some(text) = self.wrap_up(&system, &session.messages, LIMIT, |d| {
+                    self.out.send(&event(d))
+                }) {
                     session.push(assistant(&text, &[])).map_err(saved)?;
                 }
                 return Ok(match self.control.aborted() {
-                    true => TurnEnd::Aborted,
-                    false => TurnEnd::Limit,
+                    true => (TurnEnd::Aborted, None),
+                    false => (
+                        TurnEnd::Limit,
+                        Some(format!("stopped after {} tool rounds", self.steps)),
+                    ),
                 });
             }
             // Asked for first: with it comes how much the model holds.
@@ -896,14 +846,14 @@ impl Turn {
                     eprintln!("the context was not compacted: {e}");
                 }
                 if self.control.aborted() {
-                    return Ok(TurnEnd::Aborted);
+                    return Ok((TurnEnd::Aborted, None));
                 }
                 // The summary was a model call of its own, and can have been a long one.
                 token = self.get_token();
             }
             let (url, key, api, model, holds) = match token {
                 Ok(token) => token,
-                Err(_) if self.control.aborted() => return Ok(TurnEnd::Aborted),
+                Err(_) if self.control.aborted() => return Ok((TurnEnd::Aborted, None)),
                 Err(e) => return Err(e),
             };
             let window = self.window(holds);
@@ -990,15 +940,15 @@ impl Turn {
                     .map_err(saved)?;
             }
             if aborted {
-                return Ok(TurnEnd::Aborted);
+                return Ok((TurnEnd::Aborted, None));
             }
             if calls.is_empty() {
                 // A `steer` that came during the last reply was accepted: the model must see it.
                 let late: Vec<String> = lock(&self.steer).try_iter().collect();
                 if late.is_empty() {
                     match self.check_answer(&mut check, &text) {
-                        After::End => return Ok(TurnEnd::Done),
-                        After::Aborted => return Ok(TurnEnd::Aborted),
+                        After::End => return Ok((TurnEnd::Done, None)),
+                        After::Aborted => return Ok((TurnEnd::Aborted, None)),
                         After::Fix(notes) => {
                             session
                                 .push(json!({"role": "user", "content": format!(
@@ -1016,14 +966,44 @@ impl Turn {
                 }
             }
             rounds += u32::from(!calls.is_empty());
-            // Every call gets a result, even after an abort: the conversation must stay well-formed.
+            let mut loop_break: Option<String> = None;
+            // Every call gets a result, even after an abort or loop break: the conversation must stay well-formed.
             for call in &calls {
-                let result = self.run_call(mcp, call, 0, "");
+                let (result, is_error) = self.run_call(mcp, call, 0, "", loop_break.as_deref());
                 check.note(call, &result);
                 // The window got the whole result in `ToolEnd`; the model gets what fits.
-                session
-                    .push(repeats.note(call, fit(result, window)))
-                    .map_err(saved)?;
+                let fitted = fit(result, window);
+                let msg = if loop_break.is_some() || self.control.aborted() {
+                    fitted
+                } else {
+                    match loop_guard.record(
+                        &call.name,
+                        &call.arguments,
+                        fitted["content"].as_str(),
+                        is_error,
+                    ) {
+                        LoopAction::Continue => fitted,
+                        LoopAction::Nudge(note) => apply_nudge(fitted, &note),
+                        LoopAction::Break(reason) => {
+                            let msg = apply_nudge(fitted, &reason);
+                            loop_break = Some(reason);
+                            msg
+                        }
+                    }
+                };
+                session.push(msg).map_err(saved)?;
+            }
+            if let Some(reason) = loop_break {
+                let note = loop_wrap_up(&reason);
+                if let Some(text) = self.wrap_up(&system, &session.messages, &note, |d| {
+                    self.out.send(&event(d))
+                }) {
+                    session.push(assistant(&text, &[])).map_err(saved)?;
+                }
+                return Ok(match self.control.aborted() {
+                    true => (TurnEnd::Aborted, None),
+                    false => (TurnEnd::Limit, Some(reason)),
+                });
             }
         }
     }
@@ -1149,15 +1129,17 @@ impl Turn {
         Ok(())
     }
 
-    /// Runs one tool call and gives the message with its result. `shown` goes before the
-    /// call's id in the events, to tell a sub-agent's calls from the conversation's own.
+    /// Runs one tool call and gives the message with its result and whether it failed. `shown`
+    /// goes before the call's id in the events, to tell a sub-agent's calls from the
+    /// conversation's own. When `skip` is `Some`, the call is closed as not run without executing.
     fn run_call(
         &self,
         mcp: &mut Servers,
         call: &crate::model::Call,
         depth: usize,
         shown: &str,
-    ) -> Value {
+        skip: Option<&str>,
+    ) -> (Value, bool) {
         let args = match serde_json::from_str::<Value>(&call.arguments) {
             Ok(Value::Object(args)) => Ok(args),
             _ => Err(format!(
@@ -1173,6 +1155,8 @@ impl Turn {
         });
         let result = if self.control.aborted() {
             Err("Not run: the turn was aborted.".into())
+        } else if let Some(why) = skip {
+            Err(format!("Not run: {why}"))
         } else {
             args.and_then(|args| self.call(mcp, &call.name, &args, depth))
         };
@@ -1213,7 +1197,7 @@ impl Turn {
         if let Some(img) = image {
             msg["images"] = json!([{"mime": img.mime, "data": img.data}]);
         }
-        msg
+        (msg, is_error)
     }
 
     /// A sub-agent at `depth`: the same model, tools and folder, and a conversation of its own
@@ -1228,7 +1212,7 @@ impl Turn {
         let tools = self.tools(mcp, depth);
         let mut messages = vec![json!({"role": "user", "content": task})];
         let mut unnamed = 0;
-        let mut repeats = Repeats::default();
+        let mut loop_guard = LoopGuard::default();
         let mut rounds = 0;
         loop {
             if self.control.aborted() {
@@ -1236,7 +1220,7 @@ impl Turn {
             }
             if rounds >= self.steps {
                 let stopped = format!("The sub-agent stopped after {} tool rounds.", self.steps);
-                return match self.wrap_up(&system, &messages, |_| {}) {
+                return match self.wrap_up(&system, &messages, LIMIT, |_| {}) {
                     Some(answer) => Ok(format!("[{stopped}]\n{answer}")),
                     None => Err(stopped),
                 };
@@ -1279,18 +1263,59 @@ impl Turn {
                 &reasoning_items,
                 &thinking_blocks,
             ));
+            let mut loop_break: Option<String> = None;
             for call in &calls {
-                let result = self.run_call(mcp, call, depth, &format!("agent{n}/"));
-                messages.push(repeats.note(call, fit(result, window)));
+                let (result, is_error) = self.run_call(
+                    mcp,
+                    call,
+                    depth,
+                    &format!("agent{n}/"),
+                    loop_break.as_deref(),
+                );
+                let fitted = fit(result, window);
+                let msg = if loop_break.is_some() || self.control.aborted() {
+                    fitted
+                } else {
+                    match loop_guard.record(
+                        &call.name,
+                        &call.arguments,
+                        fitted["content"].as_str(),
+                        is_error,
+                    ) {
+                        LoopAction::Continue => fitted,
+                        LoopAction::Nudge(note) => apply_nudge(fitted, &note),
+                        LoopAction::Break(reason) => {
+                            let msg = apply_nudge(fitted, &reason);
+                            loop_break = Some(reason);
+                            msg
+                        }
+                    }
+                };
+                messages.push(msg);
+            }
+            if let Some(reason) = loop_break {
+                let stopped = format!("The sub-agent stopped: {reason}.");
+                let note = loop_wrap_up(&reason);
+                return match self.wrap_up(&system, &messages, &note, |_| {}) {
+                    Some(answer) => Ok(format!("[{stopped}]\n{answer}")),
+                    None if self.control.aborted() => Err("Aborted by the user".into()),
+                    None => Err(stopped),
+                };
             }
         }
     }
 
-    /// The model asked once more, with no tools, to say where it got to: the turn or sub-agent
-    /// has used its tool rounds. `None` when it says nothing or cannot be asked.
-    fn wrap_up(&self, system: &str, messages: &[Value], on: impl FnMut(Delta)) -> Option<String> {
+    /// The model asked once more, with no tools, to say where it got to after a step limit or
+    /// loop break. `None` when it says nothing or cannot be asked.
+    fn wrap_up(
+        &self,
+        system: &str,
+        messages: &[Value],
+        note: &str,
+        on: impl FnMut(Delta),
+    ) -> Option<String> {
         let (url, key, api, model, _) = self.get_token().ok()?;
-        let note = json!({"role": "user", "content": LIMIT});
+        let note = json!({"role": "user", "content": note});
         let none = json!([]);
         let ask = self.ask_model(&model, system, messages, Some(&note), &none);
         let reply = self.stream(&url, key.as_deref(), api, &ask, on).ok()?;
