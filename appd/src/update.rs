@@ -122,6 +122,7 @@ fn judge(feed: &Feed, key: &[u8], running: &str) -> Result<bool, String> {
     if !sha_ok {
         return Err("the feed's sha256 is not 64 lowercase hex digits".into());
     }
+    download::validate_url(&feed.url).map_err(|e| format!("the feed's url is not valid: {e}"))?;
     let signature = attach::base64(&feed.signature).ok_or("the feed's signature is not base64")?;
     UnparsedPublicKey::new(&ED25519, key)
         .verify(message(&feed.version, &feed.sha256).as_bytes(), &signature)
@@ -144,15 +145,7 @@ pub fn fetch(key: &[u8], staged: Option<&str>) -> Result<Option<Staged>, String>
         .unwrap_or_else(|| DEFAULT_FEED.to_owned());
     // Redirects are followed: GitHub serves release files from another host. Nothing secret is sent.
     let agent = download::agent(5, Duration::from_secs(600));
-    let mut body = agent
-        .get(&url)
-        .call()
-        .map_err(|e| format!("cannot read the feed {url}: {e}"))?
-        .into_body();
-    let text = body
-        .with_config()
-        .limit(MAX_FEED)
-        .read_to_vec()
+    let text = download::to_vec(&agent, &url, MAX_FEED)
         .map_err(|e| format!("cannot read the feed {url}: {e}"))?;
     let feed: Feed = serde_json::from_slice(&text).map_err(|e| format!("bad feed: {e}"))?;
     if !judge(&feed, key, current())? || staged == Some(feed.version.as_str()) {
@@ -180,7 +173,7 @@ pub fn fetch(key: &[u8], staged: Option<&str>) -> Result<Option<Staged>, String>
 }
 
 /// Downloads the archive to `dir`, checks its hash, and unpacks the programs there.
-fn stage(agent: &ureq::Agent, feed: &Feed, dir: &Path) -> Result<(), String> {
+fn stage(agent: &download::Agent, feed: &Feed, dir: &Path) -> Result<(), String> {
     let archive = dir.join("release.tar.gz");
     let got = download::to_file(agent, &feed.url, MAX_ARCHIVE, &archive, |_| {})?.sha256;
     if got != feed.sha256 {
@@ -191,14 +184,22 @@ fn stage(agent: &ureq::Agent, feed: &Feed, dir: &Path) -> Result<(), String> {
     }
     let err = |what: &str, e: &dyn std::fmt::Display| format!("{what}: {e}");
     // Only the app is named, so nothing else in the archive is written.
-    let out = Command::new("/usr/bin/tar")
-        .arg("-xzf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(dir)
-        .arg(APP)
-        .stdin(Stdio::null())
-        .output()
+    let child = {
+        let _spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        Command::new("/usr/bin/tar")
+            .arg("-xzf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(dir)
+            .arg(APP)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| err("cannot run tar", &e))?
+    };
+    let out = child
+        .wait_with_output()
         .map_err(|e| err("cannot run tar", &e))?;
     if !out.status.success() {
         return Err(format!(
@@ -241,7 +242,11 @@ pub fn install(staged: &Staged) -> io::Result<i32> {
         if let Ok(log) = log {
             relaunch.stdout(log.try_clone()?).stderr(log);
         }
-        return match relaunch.spawn() {
+        let spawned = {
+            let _spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+            relaunch.spawn()
+        };
+        return match spawned {
             Ok(_) => Ok(0),
             Err(e) => {
                 crate::sys::log!("cannot start new appd launch: {e}");
@@ -271,10 +276,15 @@ fn replace_app(new: &Path, app: &Path) -> io::Result<()> {
     let copy = parent.join(format!(".{APP}.update"));
     let _ = fs::remove_dir_all(&copy);
     // `ditto` keeps the links, modes and extended attributes a signature covers.
-    let status = Command::new("/usr/bin/ditto")
-        .arg(new)
-        .arg(&copy)
-        .status()?;
+    let mut child = {
+        let _spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        Command::new("/usr/bin/ditto")
+            .arg(new)
+            .arg(&copy)
+            .stdin(Stdio::null())
+            .spawn()?
+    };
+    let status = child.wait()?;
     if !status.success() {
         let _ = fs::remove_dir_all(&copy);
         return Err(io::Error::other(format!(
@@ -407,6 +417,38 @@ mod tests {
             format!("bate-update\n{sha256}\n9.9.9"),
         ] {
             assert!(judge(&feed(&other), &key, "1.0.0").is_err(), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn judge_rejects_invalid_feed_urls() {
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let key = pair.public_key().as_ref().to_vec();
+        let sha256 = "ab".repeat(32);
+        let signature = base64(pair.sign(message("9.9.9", &sha256).as_bytes()).as_ref());
+        let feed = |url: &str| Feed {
+            version: "9.9.9".into(),
+            url: url.into(),
+            sha256: sha256.clone(),
+            signature: signature.clone(),
+        };
+        for good in [
+            "https://github.com/d41sys/bate/releases/download/v9.9.9/Bate.tar.gz",
+            "http://127.0.0.1:8080/release.tar.gz",
+            "http://localhost:9/release.tar.gz",
+        ] {
+            assert_eq!(judge(&feed(good), &key, "1.0.0"), Ok(true), "{good}");
+        }
+        for bad in [
+            "http://example.com/release.tar.gz",
+            "https://trusted.com@evil.com/release.tar.gz",
+            "https://example.com/release .tar.gz",
+            "https://example.com/release\n.tar.gz",
+            "https://",
+            "file:///tmp/release.tar.gz",
+        ] {
+            assert!(judge(&feed(bad), &key, "1.0.0").is_err(), "{bad:?}");
         }
     }
 }

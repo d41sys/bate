@@ -74,6 +74,9 @@ pub fn run(tools: &Tools, tool: &str, args: &Map<String, Value>) -> Result<Strin
     let source = source(tool).expect("a tool in the table has a script");
     // Messages' script takes just the recipient and the text, not the action.
     let argv = if tool == "messages" {
+        if argv.first().copied() != Some("send") {
+            return Err("messages only supports `send` here".into());
+        }
         if argv[1].is_empty() || argv[2].is_empty() {
             return Err("`to` and `text` are both needed to send.".into());
         }
@@ -96,17 +99,22 @@ fn command(program: &Path, source: &str, argv: &[&str]) -> Command {
 fn osascript(program: &Path, source: &str, argv: &[&str]) -> Result<String, String> {
     let mut cmd = command(program, source, argv);
     let failed = |e: std::io::Error| format!("cannot run {}: {e}", program.display());
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(failed)?;
+    let mut child = {
+        let _spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(failed)?
+    };
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut out = Vec::new();
             if let Some(pipe) = pipe {
-                let _ = pipe.take(OUTPUT_CAP as u64).read_to_end(&mut out);
+                let mut limited = pipe.take(OUTPUT_CAP as u64);
+                let _ = limited.read_to_end(&mut out);
+                let mut rest = limited.into_inner();
+                let _ = std::io::copy(&mut rest, &mut std::io::sink());
             }
             String::from_utf8_lossy(&out).into_owned()
         })
@@ -282,7 +290,35 @@ mod tests {
             )
             .is_err()
         );
+        // Non-send actions for messages must fail closed even when `to` and `text` are set.
+        for action in ["read", "search"] {
+            assert!(
+                run(
+                    &tools,
+                    "messages",
+                    &args(json!({"action": action, "to": "x@y.z", "text": "hi"}))
+                )
+                .is_err(),
+                "{action}"
+            );
+        }
         assert!(calls(&dir).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn large_output_is_capped_without_sigpipe_failure() {
+        let dir = temp("large");
+        let loud = dir.join("osascript");
+        fs::write(
+            &loud,
+            "#!/bin/sh\ndd if=/dev/zero bs=1024 count=256 2>/dev/null | LC_ALL=C tr '\\000' 'e' >&2\ndd if=/dev/zero bs=1024 count=256 2>/dev/null | LC_ALL=C tr '\\000' 'a'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&loud, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = osascript(&loud, "x", &[]).unwrap();
+        assert_eq!(out.len(), OUTPUT_CAP);
+        assert!(out.bytes().all(|b| b == b'a'));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

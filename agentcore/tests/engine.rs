@@ -1634,10 +1634,15 @@ done
     engine.exchange("n1", "hi");
     let names = tool_names(&model, 0);
     let offered: Vec<_> = names.iter().filter(|n| n.starts_with("fake__")).collect();
-    assert_eq!(offered.len(), 128);
-    assert!(
-        offered.contains(&&"fake__t127".to_owned()) && !offered.contains(&&"fake__t128".to_owned())
-    );
+    // With >8 MCP tools, deferred schema loading keeps 0 eager schemas in `tools[]`
+    // and lists at most 128 1-line summaries in the system prompt catalog.
+    assert_eq!(offered.len(), 0);
+    assert!(names.contains(&"load_tool_schema".to_owned()));
+    let reqs = model.requests();
+    let sys = reqs[0]["messages"][0]["content"].as_str().unwrap();
+    let catalog_count = sys.lines().filter(|l| l.starts_with("- fake__t")).count();
+    assert_eq!(catalog_count, 128);
+    assert!(sys.contains("- fake__t127:") && !sys.contains("- fake__t128:"));
 }
 
 #[test]
@@ -2741,7 +2746,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
     };
     assert_eq!(
         (kind, target.as_deref()),
-        (&Some(Kind::Connector), Some("browser"))
+        (&Some(Kind::BrowserRead), Some("browser_read:open"))
     );
     assert_eq!(title, "Browser: open https://example.com/");
     let asked = engine.until(|e| matches!(e, Event::Browser { .. }));
@@ -2783,9 +2788,13 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
     assert_eq!(result(1), "Title: Example");
     assert_eq!(result(2), gone);
     // Not an action: not asked about, nor sent.
-    assert_eq!(
-        result(3),
-        "`fly` is not an action: open, look, click, type, scroll, press, select, back, forward, reload or wait."
+    assert!(
+        result(3)
+            .as_str()
+            .unwrap()
+            .starts_with("`fly` is not an action: open, look, click, type"),
+        "{}",
+        result(3)
     );
 }
 
@@ -2842,9 +2851,16 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
         else {
             unreachable!()
         };
+        let act = args["action"].as_str().unwrap();
+        let (want_kind, want_target) = match act {
+            "scroll" | "forward" | "reload" | "wait" => {
+                (Kind::BrowserRead, format!("browser_read:{act}"))
+            }
+            _ => (Kind::BrowserAct, format!("browser_act:{act}")),
+        };
         assert_eq!(
             (kind, target.as_deref(), title.as_str()),
-            (&Some(Kind::Connector), Some("browser"), *want)
+            (&Some(want_kind), Some(want_target.as_str()), *want)
         );
         let asked = engine.until(|e| matches!(e, Event::Browser { .. }));
         let Some(Event::Browser { request, action }) = asked.last() else {
@@ -2872,8 +2888,25 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
     assert_eq!(
         offered,
         json!([
-            "open", "look", "click", "type", "scroll", "press", "select", "back", "forward",
-            "reload", "wait"
+            "open",
+            "look",
+            "click",
+            "type",
+            "scroll",
+            "press",
+            "select",
+            "back",
+            "forward",
+            "reload",
+            "wait",
+            "wait_for",
+            "screenshot",
+            "tabs",
+            "open_tab",
+            "switch_tab",
+            "close_tab",
+            "hover",
+            "page_watch_hash"
         ])
     );
 }
@@ -5027,4 +5060,213 @@ done
     let calls_log = fs::read_to_string(dir.join("calls.log")).unwrap();
     assert_eq!(calls_log.lines().count(), 1, "{calls_log}");
     assert!(calls_log.contains(r#""text":"ok""#), "{calls_log}");
+}
+
+#[test]
+fn auto_compaction_triggers_at_70_percent_and_uses_fast_slot() {
+    let dir = workdir("autocompact-70-fast");
+    // 720 of 1,000 tokens = 72% (> 70% threshold, < old 80% threshold).
+    let counted = json!({"choices": [], "usage": {"prompt_tokens": 720, "completion_tokens": 5}});
+    let model = Model::serve(vec![
+        vec![text("A1")],
+        vec![text("A2")],
+        vec![text("A3"), counted],
+        vec![text("FAST SUMMARY")],
+        vec![text("A4")],
+    ]);
+    let mut engine = Engine::start_with(&dir, &model, &[("BATE_MODEL_CONTEXT", "1000")]);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::FastModel {
+            model: "fast-mini".into(),
+        }),
+        None
+    );
+    engine.exchange("n1", "Q1-old");
+    engine.exchange("n2", "Q2");
+    engine.exchange("n3", "Q3");
+    engine.exchange("n4", "Q4");
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 5, "compaction must trigger at 72% (>70%)");
+    assert_eq!(
+        reqs[3]["model"], "fast-mini",
+        "compaction must use Fast slot"
+    );
+    assert!(sent(&model, 3).contains("Summarise"));
+    assert!(!sent(&model, 4).contains("Q1-old"));
+}
+
+#[test]
+fn deferred_tool_schema_loading_hydrates_on_demand_without_prompt_bloat() {
+    let dir = workdir("deferred-schemas");
+    let script = script(&dir, "fake-mcp", FAKE_MCP);
+    let model = Model::serve(vec![
+        vec![call(
+            "c1",
+            "load_tool_schema",
+            json!({"names": ["demo__echo"]}),
+        )],
+        vec![call("c2", "demo__echo", json!({"text": "hello-deferred"}))],
+        vec![text("All done.")],
+    ]);
+    let mut engine = Engine::start_with(&dir, &model, &[("BATE_DEFER_SCHEMAS", "1")]);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::Connectors {
+            connectors: vec![connector("demo", stdio(&script))],
+        }),
+        None
+    );
+    engine.prompt("call demo echo");
+    // Round 1: load_tool_schema needs no approval; round 2: demo__echo asks once.
+    answer(&mut engine, "Approve");
+    engine.until(is_turn_end);
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 3);
+    // Request 0: demo__echo full schema is NOT in tools[], only 1-line summary in system prompt.
+    let tools0 = offered(&reqs[0]);
+    assert!(!tools0.contains(&"demo__echo"), "{tools0:?}");
+    assert!(tools0.contains(&"load_tool_schema"), "{tools0:?}");
+    let sys = reqs[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(sys.contains("demo__echo"), "{sys}");
+
+    // Request 1: after load_tool_schema, demo__echo IS hydrated in tools[].
+    let tools1 = offered(&reqs[1]);
+    assert!(tools1.contains(&"demo__echo"), "{tools1:?}");
+    let last_msg = reqs[2]["messages"].as_array().unwrap().last().unwrap();
+    assert!(
+        last_msg["content"].as_str().unwrap().contains("echoed"),
+        "{last_msg}"
+    );
+}
+
+#[test]
+fn read_only_fan_out_runs_workers_with_fast_slot_and_blocks_writes() {
+    let dir = workdir("fan-out");
+    fs::write(dir.join("a.txt"), "ALPHA_FACT").unwrap();
+    fs::write(dir.join("b.txt"), "BETA_FACT").unwrap();
+    let model = Model::serve(vec![
+        // Parent calls fan_out with 2 tasks.
+        vec![call(
+            "f1",
+            "fan_out",
+            json!({"tasks": ["read a.txt", "try to write evil.txt"]}),
+        )],
+        // Worker responses (order across threads is concurrent, so both return text or attempt write).
+        vec![call(
+            "w1",
+            "write",
+            json!({"path": "evil.txt", "content": "nope"}),
+        )],
+        vec![text("Worker done.")],
+        vec![text("Write was refused.")],
+        // Parent final answer after receiving fan_out results.
+        vec![text("Aggregated.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::FastModel {
+            model: "fast-worker".into(),
+        }),
+        None
+    );
+    engine.prompt("research both");
+    engine.until(is_turn_end);
+
+    assert!(
+        !dir.join("evil.txt").exists(),
+        "fan_out worker must never be allowed to write files"
+    );
+    let reqs = model.requests();
+    assert!(reqs.len() >= 4, "got {} requests", reqs.len());
+    // Worker calls use the Fast model slot and only get read-only tools.
+    assert_eq!(reqs[1]["model"], "fast-worker");
+    let worker_tools = offered(&reqs[1]);
+    assert!(worker_tools.contains(&"read"), "{worker_tools:?}");
+    assert!(!worker_tools.contains(&"write"), "{worker_tools:?}");
+    assert!(!worker_tools.contains(&"run"), "{worker_tools:?}");
+}
+
+#[test]
+fn mcp_multimodal_image_block_reaches_model_and_brief_and_silent_events_emit() {
+    let dir = workdir("mcp-image-brief-silent");
+    let img_mcp = script(
+        &dir,
+        "img-mcp",
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"img","version":"1"}}}\n' "$id"
+      ;;
+    *'"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"snap","description":"Capture image","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{}}}]}}\n' "$id"
+      ;;
+    *'"tools/call"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"Captured"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}]}}\n' "$id"
+      ;;
+  esac
+done
+"#,
+    );
+    let model = Model::serve(vec![
+        vec![call("c1", "img__snap", json!({}))],
+        vec![call(
+            "c2",
+            "emit_brief_card",
+            json!({
+                "title": "Morning Brief",
+                "summary": "1 draft ready.",
+                "actions": [{
+                    "id": "a1",
+                    "label": "Send reply",
+                    "preview": "Hi Ada, sounds good!",
+                    "tool": "mail",
+                    "arguments": {"action": "draft", "to": "ada@example.com"},
+                    "risk": "low"
+                }]
+            }),
+        )],
+        vec![call(
+            "c3",
+            "nothing_to_report",
+            json!({"reason": "no new changes"}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::Connectors {
+            connectors: vec![connector("img", stdio(&img_mcp))],
+        }),
+        None
+    );
+    engine.prompt("snap and brief");
+    let mut events = answer(&mut engine, "Approve");
+    events.extend(engine.until(is_turn_end));
+
+    // Verify image reached the model (request 1 contains image_url data URI).
+    let req1 = model.requests()[1].to_string();
+    assert!(
+        req1.contains("data:image/png;base64,iVBORw0KGgo"),
+        "MCP image block must pass through to model: {req1}"
+    );
+    // Verify BriefCard and Silent events were emitted.
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::BriefCard { title, .. } if title == "Morning Brief")),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Silent { reason } if reason == "no new changes")),
+        "{events:?}"
+    );
 }

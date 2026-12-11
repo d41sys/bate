@@ -151,6 +151,24 @@ while IFS= read -r line; do
           esac
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"desktop\",\"request\":\"d-$nonce\",\"action\":$action}" ;;
+        *'"text":"ask_apple_twice '*)
+          set -- $(printf '%s' "$line" | sed 's/.*"text":"ask_apple_twice \([^"]*\)".*/\1/')
+          kind=$1; tool=$2; act=$3; shift 3
+          args="\"action\":\"$act\""; target="$tool $act"
+          for kv in "$@"; do k=${kv%%=*}; v=${kv#*=}; args="$args,\"$k\":\"$v\""; target="$target\\n$k: $v"; done
+          printf '%s\n' "{\"type\":\"apple\",\"request\":\"a-$nonce\",\"tool\":\"$tool\",\"args\":{$args}}" > pending_apple
+          printf '%s\n' "{\"type\":\"apple\",\"request\":\"a2-$nonce\",\"tool\":\"$tool\",\"args\":{$args}}" > pending_apple_replay
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          printf '%s\n' "{\"type\":\"question\",\"question\":\"q-$nonce\",\"title\":\"$tool: $act\",\"options\":[\"Approve\",\"Deny\"],\"kind\":\"$kind\",\"target\":\"$target\"}" ;;
+        *'"text":"ask_apple '*)
+          set -- $(printf '%s' "$line" | sed 's/.*"text":"ask_apple \([^"]*\)".*/\1/')
+          kind=$1; tool=$2; act=$3; shift 3
+          args="\"action\":\"$act\""; target="$tool $act"
+          for kv in "$@"; do k=${kv%%=*}; v=${kv#*=}; args="$args,\"$k\":\"$v\""; target="$target\\n$k: $v"; done
+          rm -f pending_apple_replay
+          printf '%s\n' "{\"type\":\"apple\",\"request\":\"a-$nonce\",\"tool\":\"$tool\",\"args\":{$args}}" > pending_apple
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          printf '%s\n' "{\"type\":\"question\",\"question\":\"q-$nonce\",\"title\":\"$tool: $act\",\"options\":[\"Approve\",\"Deny\"],\"kind\":\"$kind\",\"target\":\"$target\"}" ;;
         *'"text":"apple '*)
           set -- $(printf '%s' "$line" | sed 's/.*"text":"apple \([^"]*\)".*/\1/')
           tool=$1; args="\"action\":\"$2\""; shift 2
@@ -205,7 +223,13 @@ while IFS= read -r line; do
     *'"choice":"Maybe"'*) echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"not an option\"}" ;;
     *'"type":"answer"'*)
       choice=$(printf '%s' "$line" | sed 's/.*"choice":"\([^"]*\)".*/\1/')
-      echo "$ok"; echo "{\"type\":\"text\",\"delta\":\"chose $choice\"}"; echo '{"type":"turn_end","reason":"done"}' ;;
+      echo "$ok"
+      if [ "$choice" = "Approve" ] && [ -e pending_apple ]; then
+        cat pending_apple; rm -f pending_apple
+      else
+        rm -f pending_apple pending_apple_replay
+        echo "{\"type\":\"text\",\"delta\":\"chose $choice\"}"; echo '{"type":"turn_end","reason":"done"}'
+      fi ;;
     *'"type":"steer"'*)
       printf '%s\n' "$line" >> steers.log
       echo "$ok"
@@ -213,7 +237,7 @@ while IFS= read -r line; do
         *late*) ;;
         *) text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/'); echo "{\"type\":\"steered\",\"text\":\"$text\"}" ;;
       esac ;;
-    *'"type":"abort"'*) [ -e die ] && exit 1; echo "$ok"; echo '{"type":"turn_end","reason":"aborted"}' ;;
+    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; echo "$ok"; echo '{"type":"turn_end","reason":"aborted"}' ;;
     *'"type":"compact"'*) sleep 0.3; echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
     *'"type":"connectors"'*)
       printf '%s\n' "$line" >> connectors.log
@@ -234,7 +258,13 @@ while IFS= read -r line; do
     *'"type":"web_search"'*) printf '%s\n' "$line" >> web_search.log; echo "$ok" ;;
     *'"type":"set_model"'*) printf '%s\n' "$line" >> models.log; echo "$ok" ;;
     *'"type":"check_back_result"'*) printf '%s\n' "$line" >> later.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
-    *'"type":"apple_result"'*) printf '%s\n' "$line" >> apple.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
+    *'"type":"apple_result"'*)
+      printf '%s\n' "$line" >> apple.log; echo "$ok"
+      if [ -e pending_apple_replay ]; then
+        cat pending_apple_replay; rm -f pending_apple_replay
+      else
+        echo '{"type":"turn_end","reason":"done"}'
+      fi ;;
     *'"type":"browser_result"'*) printf '%s\n' "$line" >> browser.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"desktop_result"'*) printf '%s\n' "$line" >> desktop.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"reply"'*)
@@ -1702,7 +1732,7 @@ fn plant_old_secrets(home: &Path) {
          INSERT INTO chatgpt VALUES (1, 'h', 'c', '{}', '{}', 0);
          INSERT INTO connectors VALUES ('b1', 'notes', '{connector}');
          INSERT INTO oauth VALUES ('b1', 'notes', 'k1', '{tokens}');
-         INSERT INTO channels VALUES ('b1', 'telegram', '{}');",
+         INSERT INTO channels(bot, kind, token) VALUES ('b1', 'telegram', '{}');",
         OLD_SECRETS[0], OLD_SECRETS[1], OLD_SECRETS[2], OLD_SECRETS[4],
     ))
     .unwrap();
@@ -3188,7 +3218,7 @@ fn a_database_at_version_1_moves_to_conversations_and_every_row_is_found_after()
             .map(|v| format!("{v:?}"))
             .unwrap()
     };
-    assert_eq!(one("PRAGMA user_version"), "Integer(2)");
+    assert_eq!(one("PRAGMA user_version"), "Integer(3)");
     assert_eq!(
         one("SELECT session FROM conversations WHERE bot = 'b1'"),
         "Text(\"sess-1\")"
@@ -3827,6 +3857,12 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
     send(&device, json!({"id": "5", "type": "get_provider"}));
     let refused = until(&device, &|v| v["type"] == "response" && v["id"] == "5");
     assert_eq!(refused["code"], "forbidden", "{refused}");
+
+    // Named provider profiles may be listed over LAN (read-only, no keys), never mutated.
+    send(&device, json!({"id": "5b", "type": "list_providers"}));
+    let listed = until(&device, &|v| v["type"] == "response" && v["id"] == "5b");
+    assert_eq!(listed["success"], true, "{listed}");
+    assert!(listed["data"]["providers"].is_array(), "{listed}");
     // A command that no list names (a new one, or a made-up one) is refused too: a device may call
     // only the commands of the allow list.
     for (n, command) in [
@@ -3878,6 +3914,10 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "remove_secret",
         // What a connector marks read-only is confirmed by the person who was shown it, in the window on this Mac.
         "confirm_read_tools",
+        // Mutating provider profiles or per-bot provider bindings stays on this Mac.
+        "set_provider_profile",
+        "delete_provider_profile",
+        "set_bot_provider",
         "a_command_in_no_list",
     ]
     .into_iter()
@@ -4134,7 +4174,8 @@ fn an_always_answer_is_remembered_for_exactly_that_action_until_it_is_removed() 
     assert_eq!(
         permissions(&mut w),
         json!({"levels": {"read": "always", "write": "ask", "run": "ask", "connector": "ask",
-            "desktop": "ask", "apple_read": "ask", "apple_change": "ask"},
+            "desktop": "ask", "apple_read": "ask", "apple_change": "ask",
+            "browser_read": "always", "browser_act": "ask", "hard_stop": "ask"},
             "grants": [], "conversationGrants": [], "blocked": []})
     );
 
@@ -4191,6 +4232,187 @@ fn an_always_answer_is_remembered_for_exactly_that_action_until_it_is_removed() 
 }
 
 #[test]
+fn folder_and_prefix_scoped_grants_match_within_boundaries_and_refuse_invalid_scopes() {
+    let home = home("scoped-grants");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let permissions = |w: &mut Window| w.ok("get_permissions", json!({"bot": bot}));
+
+    // Ask to write a file inside `/work/app` and check invalid scope answers fail closed.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "do write /work/app/src/main.rs"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+        .clone();
+    for bad_answer in [
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "prefix", "target": "/work/app"}),
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "folder", "target": "/work/app/../app"}),
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "folder", "target": "/work/other"}),
+        json!({"bot": bot, "question": q["question"], "choice": "Approve", "scope": "folder", "target": "/work/app"}),
+    ] {
+        let id = w.send("answer", bad_answer);
+        let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+        assert_eq!(refused["code"], "bad_request", "{refused}");
+    }
+
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "folder", "target": "/work/app"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    let grants = permissions(&mut w)["grants"].clone();
+    assert_eq!(grants.as_array().unwrap().len(), 1, "{grants}");
+    assert_eq!(
+        (
+            &grants[0]["kind"],
+            &grants[0]["target"],
+            &grants[0]["scope"]
+        ),
+        (&json!("write"), &json!("/work/app"), &json!("folder"))
+    );
+
+    // Other files inside `/work/app` are approved automatically; siblings and `..` still ask.
+    assert_eq!(
+        act(&mut w, &bot, "n2", "write /work/app/src/lib.rs", None),
+        "chose Approve"
+    );
+    assert_eq!(
+        act(&mut w, &bot, "n3", "write /work/app2/main.rs", Some("Deny")),
+        "chose Deny"
+    );
+    assert_eq!(
+        act(
+            &mut w,
+            &bot,
+            "n4",
+            "write /work/app/../secret",
+            Some("Deny")
+        ),
+        "chose Deny"
+    );
+
+    // Deleting with the wrong scope is refused; deleting with the matching scope removes it.
+    let wrong = w.send(
+        "delete_grant",
+        json!({"bot": bot, "kind": "write", "target": "/work/app", "scope": "exact"}),
+    );
+    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == wrong.as_str());
+    assert_eq!(refused["code"], "no_such_grant", "{refused}");
+
+    w.ok(
+        "delete_grant",
+        json!({"bot": bot, "kind": "write", "target": "/work/app", "scope": "folder"}),
+    );
+    assert_eq!(permissions(&mut w)["grants"], json!([]));
+    assert_eq!(
+        act(
+            &mut w,
+            &bot,
+            "n5",
+            "write /work/app/src/lib.rs",
+            Some("Deny")
+        ),
+        "chose Deny"
+    );
+
+    // Ask to run `cargo test --lib` and grant a `prefix` scope for `cargo test`.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n6", "text": "do run cargo test --lib"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+        .clone();
+    for bad_answer in [
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "folder", "target": "/work/app"}),
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "prefix", "target": "cargo test;"}),
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "prefix", "target": "git status"}),
+    ] {
+        let id = w.send("answer", bad_answer);
+        let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+        assert_eq!(refused["code"], "bad_request", "{refused}");
+    }
+
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": q["question"], "choice": "Always", "scope": "prefix", "target": "cargo test"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    let grants = permissions(&mut w)["grants"].clone();
+    assert_eq!(grants.as_array().unwrap().len(), 1, "{grants}");
+    assert_eq!(
+        (
+            &grants[0]["kind"],
+            &grants[0]["target"],
+            &grants[0]["scope"]
+        ),
+        (&json!("run"), &json!("cargo test"), &json!("prefix"))
+    );
+
+    // Argv-boundary prefix matches approve; spoofing and shell chaining still ask.
+    assert_eq!(
+        act(&mut w, &bot, "n7", "run cargo test --workspace", None),
+        "chose Approve"
+    );
+    assert_eq!(
+        act(&mut w, &bot, "n8", "run cargo testing", Some("Deny")),
+        "chose Deny"
+    );
+    assert_eq!(
+        act(
+            &mut w,
+            &bot,
+            "n9",
+            "run cargo test; echo chained",
+            Some("Deny")
+        ),
+        "chose Deny"
+    );
+    // Hard-stop chained command is neither auto-approved by prefix nor offered `Always`.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n9b", "text": "do run cargo test; rm -rf /"}),
+    );
+    let q_stop =
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+            .clone();
+    assert_eq!(q_stop["options"], json!(["Approve", "Deny"]));
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": q_stop["question"], "choice": "Deny"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert_eq!(
+        act(
+            &mut w,
+            &bot,
+            "n10",
+            "run cargo test && whoami",
+            Some("Deny")
+        ),
+        "chose Deny"
+    );
+    assert_eq!(
+        act(&mut w, &bot, "n11", "run cargo test $(id)", Some("Deny")),
+        "chose Deny"
+    );
+
+    // Deleting without `scope` removes the scoped grant cleanly.
+    w.ok(
+        "delete_grant",
+        json!({"bot": bot, "kind": "run", "target": "cargo test"}),
+    );
+    assert_eq!(permissions(&mut w)["grants"], json!([]));
+    assert_eq!(
+        act(&mut w, &bot, "n12", "run cargo test --lib", Some("Deny")),
+        "chose Deny"
+    );
+}
+
+#[test]
 fn a_level_of_always_or_never_is_answered_by_the_service_without_asking() {
     let home = home("levels");
     let _service = Service::start(&home);
@@ -4220,7 +4442,8 @@ fn a_level_of_always_or_never_is_answered_by_the_service_without_asking() {
     assert_eq!(
         w.ok("get_permissions", json!({"bot": bot}))["levels"],
         json!({"read": "never", "write": "ask", "run": "always", "connector": "ask",
-            "desktop": "ask", "apple_read": "ask", "apple_change": "ask"})
+            "desktop": "ask", "apple_read": "ask", "apple_change": "ask",
+            "browser_read": "always", "browser_act": "ask", "hard_stop": "ask"})
     );
 
     // Never beats a remembered answer.
@@ -4358,7 +4581,13 @@ fn the_service_runs_an_apple_action_with_the_text_as_arguments_and_returns_what_
     let bot = w.create_bot();
     w.ok(
         "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "apple messages send to=+49100 text=hello"}),
+        json!({"bot": bot, "nonce": "n1", "text": "ask_apple apple_change messages send to=+49100 text=hello"}),
+    );
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let question = asked["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Approve"}),
     );
     w.wait_for(|f| f["entry"]["type"] == "turn_end");
     let log = fs::read_to_string(home.join("bots").join(&bot).join("apple.log")).unwrap();
@@ -4691,6 +4920,10 @@ fn a_blocked_tool_is_refused_whatever_else_is_set_and_survives_a_restart_but_not
     w.ok(
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     assert_eq!(
         act(&mut w, &bot, "n3", "connector works__a", None),
@@ -6517,7 +6750,7 @@ fn a_connector_that_signs_in_is_reached_through_the_service_which_adds_the_token
         raw_http(
             local_host,
             &format!(
-                "POST /{local_path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\nmcp-session-id: s0\r\ncookie: no\r\ncontent-length: {}\r\n\r\n{body}",
+                "POST /{local_path} HTTP/1.1\r\nhost: {local_host}\r\ncontent-type: application/json\r\nmcp-session-id: s0\r\ncookie: no\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
             ),
         )
@@ -6564,7 +6797,9 @@ fn a_connector_that_signs_in_is_reached_through_the_service_which_adds_the_token
     let come_back = |state: &str| {
         raw_http(
             local_host,
-            &format!("GET /oauth/callback?code=the-code&state={state} HTTP/1.1\r\nhost: x\r\n\r\n"),
+            &format!(
+                "GET /oauth/callback?code=the-code&state={state} HTTP/1.1\r\nhost: {local_host}\r\n\r\n"
+            ),
         )
     };
     assert!(come_back("0000").starts_with("HTTP/1.1 400"));
@@ -6737,11 +6972,12 @@ fn shell_with_path(home: &Path, path: &str) {
     );
 }
 
-/// An empty program called `name` in `dir`.
+/// An empty executable program called `name` in `dir`.
 fn program(dir: &Path, name: &str) -> PathBuf {
     fs::create_dir_all(dir).unwrap();
     let path = dir.join(name);
     fs::write(&path, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     path
 }
 
@@ -7194,6 +7430,10 @@ fn a_bot_browses_in_its_own_chrome_and_waits_while_the_user_has_it() {
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
     let (site, seen) = web_site();
     let log = home.join("bots").join(&bot).join("browser.log");
     let results = || {
@@ -7350,6 +7590,10 @@ fn a_bot_scrolls_presses_keys_chooses_from_a_dropdown_goes_forward_reloads_and_w
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
     let (site, seen) = web_site();
     let tools = format!("{site}/tools");
     let loads = || {
@@ -7759,6 +8003,10 @@ fn the_real_engine_asks_for_a_secret_and_the_service_types_it_only_on_its_site_w
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
     w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
     // The person gives two secrets and refuses the third.
     loop {
@@ -7785,6 +8033,14 @@ fn the_real_engine_asks_for_a_secret_and_the_service_types_it_only_on_its_site_w
                 "answer",
                 json!({"bot": bot, "question": question, "choice": "Deny"}),
             ),
+            None if entry["kind"] == "browser_act" => {
+                // `submit: true` is a Tier-3 hard-stop: NEVER offers Always or Conversation.
+                assert_eq!(entry["options"], json!(["Approve", "Deny"]), "{f}");
+                w.send(
+                    "answer",
+                    json!({"bot": bot, "question": question, "choice": "Approve"}),
+                )
+            }
             _ => panic!("a question nobody expected: {f}"),
         };
     }
@@ -7931,6 +8187,10 @@ fn a_secret_goes_only_into_a_password_field_and_a_page_that_unmasks_it_does_not_
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
     w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
     loop {
         let f = w.wait_for(|f| {
@@ -8020,6 +8280,10 @@ fn a_fill_while_macos_asks_about_the_secret_says_so_and_is_not_no_such_secret() 
     let _service = start_asking(&home, |_| {});
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
     let account = format!("secret:{bot}:shop");
     say_yes(&home, &account);
     w.ok(
@@ -8058,6 +8322,10 @@ fn a_bots_browser_reaches_only_the_hosts_of_its_network_limit() {
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
     let ((a, _), (b, b_hits)) = (web(), web());
     let hits = || b_hits.load(std::sync::atomic::Ordering::SeqCst);
     w.ok(
@@ -8160,6 +8428,10 @@ fn without_chrome_the_bot_is_told_so() {
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
     w.ok(
         "prompt",
         json!({"bot": bot, "nonce": "n1", "text": "browse open https://example.com/"}),
@@ -8636,7 +8908,7 @@ fn a_bot_is_messaged_from_telegram_once_the_sender_has_paired_with_a_code() {
     // A turn that waits for the user sends an inline approval card in the chat.
     telegram.say(7, "ask");
     assert!(telegram.heard(7, 5).contains("Needs you"));
-    // The bot is busy with that turn: a second message is not queued behind it.
+    // The bot is busy with that turn: a second message is queued and answered once the turn finishes.
     telegram.say(7, "and another");
     assert!(telegram.heard(7, 6).contains("busy"));
     let question = w.ok("open_bot", json!({"bot": bot}))["questions"][0]["question"].clone();
@@ -8645,6 +8917,7 @@ fn a_bot_is_messaged_from_telegram_once_the_sender_has_paired_with_a_code() {
         json!({"bot": bot, "question": question, "choice": "Approve"}),
     );
     assert_eq!(telegram.heard(7, 7), "chose Approve");
+    assert_eq!(telegram.heard(7, 8), "hello");
 
     // Forgotten in the window: the chat is a stranger again.
     w.ok(
@@ -8652,7 +8925,7 @@ fn a_bot_is_messaged_from_telegram_once_the_sender_has_paired_with_a_code() {
         json!({"bot": bot, "kind": "telegram", "chat": "7"}),
     );
     telegram.say(7, "still there?");
-    assert!(telegram.heard(7, 8).contains("private"));
+    assert!(telegram.heard(7, 9).contains("private"));
 
     // Without its token the channel is gone, with its chats.
     let mut without = on.clone();
@@ -9938,6 +10211,9 @@ impl FakeHelper {
                         json!({"type": "reply", "id": id, "output": "TextEdit\n  window 5 \"Untitled\" 500x400\n"})
                     }
                     ("look", Some("Gone")) => break,
+                    ("screenshot", Some("FilmstripApp")) => {
+                        json!({"type": "reply", "id": id, "output": "A picture of FilmstripApp.", "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})
+                    }
                     ("screenshot" | "screen", _) => {
                         json!({"type": "reply", "id": id, "output": "A picture of window 5.", "png": "aGVsbG8="})
                     }
@@ -9987,6 +10263,10 @@ fn a_bots_desktop_actions_go_to_the_helper_app_and_its_answers_come_back() {
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "desktop", "level": "always"}),
+    );
     let log = home.join("bots").join(&bot).join("desktop.log");
     let results = || -> Vec<Value> {
         let all = fs::read_to_string(&log).unwrap_or_default();
@@ -10162,6 +10442,10 @@ fn a_bot_reads_messages_through_the_helper_and_the_service_runs_no_script_for_it
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_read", "level": "always"}),
+    );
     let log = home.join("bots").join(&bot).join("apple.log");
     let ask = |w: &mut Window, nonce: &str, what: &str| -> Value {
         w.ok(
@@ -10263,6 +10547,10 @@ fn only_the_helper_program_may_connect_and_a_missing_helper_is_said_so() {
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "desktop", "level": "always"}),
+    );
     assert_eq!(w.ok("get_helper", json!({}))["installed"], false);
     w.ok(
         "prompt",
@@ -10975,7 +11263,7 @@ fn a_project_connector_runs_once_and_every_bot_of_the_project_shares_it() {
         raw_http(
             host,
             &format!(
-                "POST /{path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                "POST /{path} HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
             ),
         )
@@ -11332,7 +11620,7 @@ fn a_workplace_that_is_on_runs_as_the_projects_connector_and_gives_its_skills_an
         let answer = raw_http(
             host,
             &format!(
-                "POST /{path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                "POST /{path} HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
             ),
         );
@@ -11378,7 +11666,7 @@ fn call_tool(url: &str, name: &str, arguments: Value) -> Value {
     let answer = raw_http(
         host,
         &format!(
-            "POST /{path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            "POST /{path} HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
             body.len()
         ),
     );
@@ -13655,7 +13943,7 @@ fn a_database_from_before_foreign_keys_is_moved_once_and_all_of_it_is_found_afte
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let broken: i64 = db
         .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
             r.get(0)
@@ -15751,6 +16039,10 @@ fn a_device_cannot_add_change_or_clear_a_precheck_or_a_watch_but_can_edit_the_re
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
     let watch = json!({"connector": "works", "tool": "a", "arguments": {}, "every": 5});
     let watched = json!({"name": "Watched", "prompt": "Look.", "enabled": false, "watch": watch});
     let watched = w.ok("set_routine", json!({"bot": bot, "routine": watched}))["routine"].clone();
@@ -15833,6 +16125,10 @@ fn watching_bot(home: &Path, w: &mut Window) -> (String, PathBuf) {
     w.ok(
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     fs::write(folder.join("answer"), "three open").unwrap();
     (bot, folder)
@@ -16002,6 +16298,10 @@ fn a_watch_calls_only_what_the_bot_may_call_without_asking_and_not_while_paused(
         json!({"bot": bot, "kind": "connector", "level": "always"}),
     );
     w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
+    w.ok(
         "block_tool",
         json!({"bot": bot, "tool": "works__a", "blocked": true}),
     );
@@ -16042,6 +16342,10 @@ fn a_watch_calls_only_what_the_bot_may_call_without_asking_and_not_while_paused(
     w.ok(
         "set_permission",
         json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     w.ok(
         "block_tool",
@@ -18488,6 +18792,10 @@ const ANSWERS_LATER: &[&str] = &[
     "check_update",
     "list_models",
     "sign_in_connector",
+    "mcp_call",
+    "preview_plugin",
+    "install_plugin",
+    "call_plugin_tool",
 ];
 
 const WALK_SEED: u64 = 0x2026_0260;
@@ -20530,4 +20838,1352 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
     eventually("loopback bridge port closed", || {
         TcpStream::connect(("127.0.0.1", port)).is_err()
     });
+}
+
+#[test]
+fn connector_secrets_and_routine_hook_tokens_live_in_keychain_and_never_in_app_db() {
+    let home = home("keychain-conn-hook");
+    let trash = home.join("trash");
+    fs::create_dir(&trash).unwrap();
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env("APPD_TRASH", &trash);
+        })
+    };
+    let post = |url: &str, body: &str| {
+        let head = format!("content-length: {}\r\n", body.len());
+        http(url, "POST", None, &head, body)
+    };
+
+    let service = start();
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let env_secret = made_up("stdio-env");
+    let hdr_secret = made_up("http-hdr");
+    let env_secret_2 = made_up("stdio-env-2");
+
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {
+            "name": "cli",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "my-cli", "args": [], "env": {"API_KEY": env_secret}}
+        }}),
+    );
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {
+            "name": "web",
+            "enabled": true,
+            "transport": {"type": "http", "url": "https://api.example.com/mcp", "headers": {"Authorization": format!("Bearer {hdr_secret}")}}
+        }}),
+    );
+    let routine = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {
+            "name": "Hook",
+            "prompt": "Handle event.",
+            "enabled": true,
+            "webhook": true
+        }}),
+    )["routine"]
+        .clone();
+    let rid = routine["id"].as_str().unwrap().to_owned();
+    let hook_token = routine["hookToken"].as_str().unwrap().to_owned();
+    let hook_url = routine["hookUrl"].as_str().unwrap().to_owned();
+
+    // Raw app.db + WAL hold zero plaintext connector env/headers or routine hook_token.
+    for secret in [&env_secret, &hdr_secret, &hook_token] {
+        assert!(!db_holds(&home, secret), "{secret} leaked into app.db");
+    }
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let cli_raw: Value = serde_json::from_str(
+        &db.query_row(
+            "SELECT connector FROM connectors WHERE bot = ?1 AND name = 'cli'",
+            [&bot],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cli_raw["transport"]["env"], json!({}));
+    assert_eq!(cli_raw["keychainSecret"], "env");
+    let web_raw: Value = serde_json::from_str(
+        &db.query_row(
+            "SELECT connector FROM connectors WHERE bot = ?1 AND name = 'web'",
+            [&bot],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(web_raw["transport"]["headers"], json!({}));
+    assert_eq!(web_raw["keychainSecret"], "headers");
+    let routine_raw: Value = serde_json::from_str(
+        &db.query_row(
+            "SELECT routine FROM routines WHERE bot = ?1 AND id = ?2",
+            [&bot, &rid],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(routine_raw["webhook"], true);
+    assert!(routine_raw.get("hookToken").is_none(), "{routine_raw}");
+    let stored_hash = routine_raw["hookTokenHash"].as_str().unwrap();
+    assert_eq!(stored_hash.len(), 64);
+    assert_ne!(stored_hash, hook_token);
+    drop(db);
+
+    // Keychain holds the three scoped items.
+    let items = keychain_items(&home);
+    assert!(
+        items.contains(&format!("connector:{bot}:cli:env")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("connector:{bot}:web:headers")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("routine:{bot}:{rid}:hook_token")),
+        "{items}"
+    );
+
+    // Runtime hydration: list_connectors, list_routines, POST /hooks/<token>, and engine input.
+    let listed_conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    assert_eq!(listed_conns[0]["transport"]["env"]["API_KEY"], env_secret);
+    assert_eq!(
+        listed_conns[1]["transport"]["headers"]["Authorization"],
+        format!("Bearer {hdr_secret}")
+    );
+    let listed_routines = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(listed_routines[0]["hookToken"], hook_token);
+    assert_eq!(listed_routines[0]["hookUrl"], hook_url);
+
+    assert_eq!(post(&hook_url, "payload-1"), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let engine_in = input_of(&home, &bot);
+    assert!(engine_in.contains(&env_secret), "{engine_in}");
+    assert!(engine_in.contains(&hdr_secret), "{engine_in}");
+    assert!(engine_in.contains("payload-1"), "{engine_in}");
+
+    // Restart: everything still loads cleanly from the Keychain alone.
+    drop((w, service));
+    let _service = start();
+    let mut w = Window::connect(&home);
+    let listed_conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    assert_eq!(listed_conns[0]["transport"]["env"]["API_KEY"], env_secret);
+    assert_eq!(
+        listed_conns[1]["transport"]["headers"]["Authorization"],
+        format!("Bearer {hdr_secret}")
+    );
+    let listed_routines = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(listed_routines[0]["hookToken"], hook_token);
+    let new_hook_url = listed_routines[0]["hookUrl"].as_str().unwrap().to_owned();
+    assert_eq!(post(&new_hook_url, "payload-2"), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Emptying connector env removes its Keychain item.
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {
+            "name": "cli",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "my-cli", "args": [], "env": {}}
+        }}),
+    );
+    assert!(
+        !keychain_items(&home).contains(&format!("connector:{bot}:cli:env")),
+        "emptied env item should be deleted"
+    );
+
+    // Switching connector transport from HTTP to Stdio removes :headers and creates :env.
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {
+            "name": "web",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "my-web", "args": [], "env": {"K": env_secret_2}}
+        }}),
+    );
+    let items = keychain_items(&home);
+    assert!(
+        !items.contains(&format!("connector:{bot}:web:headers")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("connector:{bot}:web:env")),
+        "{items}"
+    );
+
+    // Turning webhook off removes its Keychain item and rejects the old URL.
+    w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {
+            "id": rid,
+            "name": "Hook",
+            "prompt": "Handle event.",
+            "enabled": true,
+            "schedule": {"frequency": "daily", "time": "09:00"},
+            "webhook": false
+        }}),
+    );
+    assert!(
+        !keychain_items(&home).contains(&format!("routine:{bot}:{rid}:hook_token")),
+        "turning webhook off should delete Keychain item"
+    );
+    assert_eq!(post(&new_hook_url, "after-off"), 404);
+
+    // Explicit delete_connector and delete_routine remove Keychain items.
+    let r2 = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {
+            "name": "Temp",
+            "prompt": "Temp.",
+            "enabled": true,
+            "webhook": true
+        }}),
+    )["routine"]
+        .clone();
+    let rid2 = r2["id"].as_str().unwrap().to_owned();
+    assert!(keychain_items(&home).contains(&format!("routine:{bot}:{rid2}:hook_token")));
+    w.ok("delete_connector", json!({"bot": bot, "name": "web"}));
+    w.ok("delete_routine", json!({"bot": bot, "routineId": rid2}));
+    let items = keychain_items(&home);
+    assert!(
+        !items.contains(&format!("connector:{bot}:web:env")),
+        "{items}"
+    );
+    assert!(
+        !items.contains(&format!("routine:{bot}:{rid2}:hook_token")),
+        "{items}"
+    );
+
+    // Deleting a bot cleans up all of its connector and routine Keychain items.
+    let bot2 = w.create_bot();
+    w.ok(
+        "set_connector",
+        json!({"bot": bot2, "connector": {
+            "name": "c1",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "my-cli", "args": [], "env": {"K": env_secret}}
+        }}),
+    );
+    w.ok(
+        "set_connector",
+        json!({"bot": bot2, "connector": {
+            "name": "c2",
+            "enabled": true,
+            "transport": {"type": "http", "url": "https://api.example.com/mcp", "headers": {"X-Key": hdr_secret}}
+        }}),
+    );
+    let r3 = w.ok(
+        "set_routine",
+        json!({"bot": bot2, "routine": {
+            "name": "Bot2Hook",
+            "prompt": "Run.",
+            "enabled": true,
+            "webhook": true
+        }}),
+    )["routine"]
+        .clone();
+    let rid3 = r3["id"].as_str().unwrap().to_owned();
+    let items = keychain_items(&home);
+    assert!(items.contains(&format!("connector:{bot2}:c1:env")));
+    assert!(items.contains(&format!("connector:{bot2}:c2:headers")));
+    assert!(items.contains(&format!("routine:{bot2}:{rid3}:hook_token")));
+
+    w.ok("delete_bot", json!({"bot": bot2}));
+    let items = keychain_items(&home);
+    assert!(!items.contains(&format!("connector:{bot2}:")), "{items}");
+    assert!(!items.contains(&format!("routine:{bot2}:")), "{items}");
+}
+
+#[test]
+fn legacy_connector_secrets_and_routine_hook_tokens_migrate_to_keychain_and_scrub_app_db() {
+    let home = home("keychain-conn-hook-migrate");
+    let start = |keychain: PathBuf| {
+        Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env("APPD_KEYCHAIN", keychain);
+        })
+    };
+    let post = |url: &str, body: &str| {
+        let head = format!("content-length: {}\r\n", body.len());
+        http(url, "POST", None, &head, body)
+    };
+
+    // Bootstrap schema and create a bot so conversations exist cleanly.
+    let service = start(home.join("keychain"));
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    drop((w, service));
+
+    let legacy_env = made_up("legacy-env");
+    let legacy_hdr = made_up("legacy-hdr");
+    let legacy_tok = format!("{}{}", "legtok", made_up("hook").replace('-', ""));
+    let legacy_stdio = json!({
+        "name": "cli",
+        "enabled": true,
+        "transport": {"type": "stdio", "command": "my-cli", "args": [], "env": {"TOKEN": legacy_env}}
+    });
+    let legacy_http = json!({
+        "name": "web",
+        "enabled": true,
+        "transport": {"type": "http", "url": "https://api.example.com/mcp", "headers": {"Authorization": format!("Bearer {legacy_hdr}")}}
+    });
+    let legacy_routine = json!({
+        "id": "aabbccdd",
+        "name": "LegacyHook",
+        "prompt": "Run legacy.",
+        "enabled": true,
+        "webhook": true,
+        "hookToken": legacy_tok
+    });
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT INTO connectors(bot, name, connector) VALUES (?1, 'cli', ?2)",
+        rusqlite::params![&bot, legacy_stdio.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO connectors(bot, name, connector) VALUES (?1, 'web', ?2)",
+        rusqlite::params![&bot, legacy_http.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO routines(bot, id, routine) VALUES (?1, 'aabbccdd', ?2)",
+        rusqlite::params![&bot, legacy_routine.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    for secret in [&legacy_env, &legacy_hdr, &legacy_tok] {
+        assert!(db_holds(&home, secret), "{secret} was not planted");
+    }
+
+    // With an unavailable Keychain, legacy secrets stay in app.db and keep working.
+    let service = start(home.join("fake-engine/keychain"));
+    let mut w = Window::connect(&home);
+    let conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    assert_eq!(conns[0]["transport"]["env"]["TOKEN"], legacy_env);
+    assert_eq!(
+        conns[1]["transport"]["headers"]["Authorization"],
+        format!("Bearer {legacy_hdr}")
+    );
+    let routines = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(routines[0]["hookToken"], legacy_tok);
+    let url = routines[0]["hookUrl"].as_str().unwrap().to_owned();
+    assert_eq!(post(&url, "broken-kc"), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    for secret in [&legacy_env, &legacy_hdr, &legacy_tok] {
+        assert!(
+            db_holds(&home, secret),
+            "{secret} was lost while Keychain was unavailable"
+        );
+    }
+    drop((w, service));
+
+    // With a working Keychain, startup migrates and scrubs all three secrets.
+    let service = start(home.join("keychain"));
+    let mut w = Window::connect(&home);
+    for secret in [&legacy_env, &legacy_hdr, &legacy_tok] {
+        assert!(!db_holds(&home, secret), "{secret} is still in app.db");
+    }
+    let items = keychain_items(&home);
+    assert!(
+        items.contains(&format!("connector:{bot}:cli:env")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("connector:{bot}:web:headers")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("routine:{bot}:aabbccdd:hook_token")),
+        "{items}"
+    );
+    let conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    assert_eq!(conns[0]["transport"]["env"]["TOKEN"], legacy_env);
+    assert_eq!(
+        conns[1]["transport"]["headers"]["Authorization"],
+        format!("Bearer {legacy_hdr}")
+    );
+    let routines = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(routines[0]["hookToken"], legacy_tok);
+    let url = routines[0]["hookUrl"].as_str().unwrap().to_owned();
+    assert_eq!(post(&url, "migrated"), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Live read-back migration: plaintext rows inserted after startup migrate on first read/hook.
+    let live_env = made_up("live-env");
+    let live_tok = format!("{}{}", "livetok", made_up("hook").replace('-', ""));
+    let live_conn = json!({
+        "name": "live",
+        "enabled": true,
+        "transport": {"type": "stdio", "command": "live-cli", "args": [], "env": {"KEY": live_env}}
+    });
+    let live_routine = json!({
+        "id": "11223344",
+        "name": "LiveHook",
+        "prompt": "Run live.",
+        "enabled": true,
+        "webhook": true,
+        "hookToken": live_tok
+    });
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT INTO connectors(bot, name, connector) VALUES (?1, 'live', ?2)",
+        rusqlite::params![&bot, live_conn.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO routines(bot, id, routine) VALUES (?1, '11223344', ?2)",
+        rusqlite::params![&bot, live_routine.to_string()],
+    )
+    .unwrap();
+    drop(db);
+
+    let conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    let live = conns
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "live")
+        .unwrap();
+    assert_eq!(live["transport"]["env"]["KEY"], live_env);
+
+    let base = url.rsplit_once("/hooks/").unwrap().0;
+    assert_eq!(post(&format!("{base}/hooks/{live_tok}"), "live-hit"), 202);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let live_conn_row: String = db
+        .query_row(
+            "SELECT connector FROM connectors WHERE bot = ?1 AND name = 'live'",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let live_routine_row: String = db
+        .query_row(
+            "SELECT routine FROM routines WHERE bot = ?1 AND id = '11223344'",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(db);
+    assert!(!live_conn_row.contains(&live_env), "{live_conn_row}");
+    assert!(!live_routine_row.contains(&live_tok), "{live_routine_row}");
+    let items = keychain_items(&home);
+    assert!(
+        items.contains(&format!("connector:{bot}:live:env")),
+        "{items}"
+    );
+    assert!(
+        items.contains(&format!("routine:{bot}:11223344:hook_token")),
+        "{items}"
+    );
+
+    // Idempotent across another restart.
+    drop((w, service));
+    let _service = start(home.join("keychain"));
+    let mut w = Window::connect(&home);
+    let routines = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(routines.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn connector_and_routine_secrets_macos_would_ask_about_do_not_block_the_service() {
+    let home = home("keychain-asks-conn-hook");
+    let _service = start_asking(&home, |_| {});
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let env_secret = made_up("ask-env");
+
+    // Store a connector secret in the Keychain, then require macOS to ask about it.
+    let conn_account = format!("connector:{bot}:cli:env");
+    say_yes(&home, &format!("oauth:{bot}:cli"));
+    say_yes(&home, &conn_account);
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {
+            "name": "cli",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "my-cli", "args": [], "env": {"TOKEN": env_secret}}
+        }}),
+    );
+    assert!(!db_holds(&home, &env_secret));
+    forget_yes(&home, &conn_account);
+
+    // list_connectors returns keychain_waiting immediately; the core stays responsive.
+    assert_eq!(
+        refused(&mut w, "list_connectors", json!({"bot": bot})),
+        "keychain_waiting"
+    );
+    assert_eq!(
+        w.ok("list_bots", json!({}))["bots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    eventually("connector ask child", || asked(&home, &conn_account) == 1);
+    say_yes(&home, &conn_account);
+    w.wait_for(|f| f["type"] == "keychain_changed");
+    let conns = w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone();
+    assert_eq!(conns[0]["transport"]["env"]["TOKEN"], env_secret);
+
+    // Create a webhook routine, move its token to Keychain on read-back, then require asking.
+    let routine = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {
+            "name": "AskHook",
+            "prompt": "Run ask.",
+            "enabled": true,
+            "webhook": true
+        }}),
+    )["routine"]
+        .clone();
+    let rid = routine["id"].as_str().unwrap().to_owned();
+    let hook_token = routine["hookToken"].as_str().unwrap().to_owned();
+    let hook_url = routine["hookUrl"].as_str().unwrap().to_owned();
+    let hook_account = format!("routine:{bot}:{rid}:hook_token");
+    say_yes(&home, &hook_account);
+    let listed = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(listed[0]["hookToken"], hook_token);
+    assert!(!db_holds(&home, &hook_token));
+    assert!(keychain_items(&home).contains(&hook_account));
+    forget_yes(&home, &hook_account);
+
+    // list_routines fails non-blockingly while asking; POST /hooks/<token> still works via hash!
+    assert_eq!(
+        refused(&mut w, "list_routines", json!({"bot": bot})),
+        "keychain_waiting"
+    );
+    eventually("routine ask child", || asked(&home, &hook_account) == 1);
+    assert_eq!(
+        http(&hook_url, "POST", None, "content-length: 4\r\n", "ping"),
+        202
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Once approved, list_routines returns the hydrated hook token and URL.
+    say_yes(&home, &hook_account);
+    w.wait_for(|f| f["type"] == "keychain_changed");
+    let listed = w.ok("list_routines", json!({"bot": bot}))["routines"].clone();
+    assert_eq!(listed[0]["hookToken"], hook_token);
+    assert_eq!(listed[0]["hookUrl"], hook_url);
+}
+
+#[test]
+fn unapproved_browser_events_are_refused_without_launching_chrome() {
+    let home = home("browser-unapproved");
+    let chrome = home.join("fake-chrome");
+    fs::write(
+        &chrome,
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/chrome.ran\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // Default `connector` level is `ask`: a bare `browser` event without approval is refused.
+    let result = browse(&mut w, &home, &bot, "n1", "open https://example.com/");
+    assert_eq!(
+        result["error"], "not approved by user or bot permissions",
+        "{result}"
+    );
+    assert!(result.get("output").is_none(), "{result}");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert!(!home.join("chrome.ran").exists());
+
+    // Under `never`, a bare `browser` event is likewise refused without launching Chrome.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "never"}),
+    );
+    let result = browse(&mut w, &home, &bot, "n2", "look");
+    assert_eq!(
+        result["error"], "not approved by user or bot permissions",
+        "{result}"
+    );
+    assert!(result.get("output").is_none(), "{result}");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert!(!home.join("chrome.ran").exists());
+}
+
+#[test]
+fn unapproved_desktop_events_are_refused_without_invoking_helper() {
+    let home = home("desktop-unapproved");
+    let opener = home.join("fake-open");
+    fs::write(
+        &opener,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+            home.join("open.log").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    let me = std::env::current_exe().unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", &me)
+            .env("APPD_OPEN", &opener);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let helper = FakeHelper::connect(&home, true, true, true);
+    w.wait_for(|f| f["type"] == "helper_changed");
+    let log = home.join("bots").join(&bot).join("desktop.log");
+    let ask = |w: &mut Window, nonce: &str, what: &str| -> Value {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": format!("desktop {what}")}),
+        );
+        w.wait_for(|f| f["entry"]["type"] == "turn_end");
+        serde_json::from_str(fs::read_to_string(&log).unwrap().lines().last().unwrap()).unwrap()
+    };
+
+    // Default `desktop` level is `ask`: bare `desktop` events are refused and never hit the helper.
+    for (nonce, what) in [("n1", "apps"), ("n2", "look TextEdit")] {
+        let result = ask(&mut w, nonce, what);
+        assert_eq!(
+            result["error"], "not approved by user or bot permissions",
+            "{result}"
+        );
+        assert!(result.get("output").is_none(), "{result}");
+    }
+    assert!(helper.calls.lock().unwrap().is_empty());
+
+    // Under `never`, bare `desktop` events remain refused.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "desktop", "level": "never"}),
+    );
+    let result = ask(&mut w, "n3", "apps");
+    assert_eq!(
+        result["error"], "not approved by user or bot permissions",
+        "{result}"
+    );
+    assert!(result.get("output").is_none(), "{result}");
+    assert!(helper.calls.lock().unwrap().is_empty());
+    assert!(!home.join("open.log").exists());
+    drop(helper);
+}
+
+#[test]
+fn unapproved_apple_events_are_refused_and_apple_change_requires_per_call_approval() {
+    let home = home("apple-unapproved");
+    let osascript = home.join("fake-osascript");
+    fs::write(
+        &osascript,
+        "#!/bin/sh\necho ran >> \"$(dirname \"$0\")/osascript.ran\"\necho 'app says ok'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&osascript, fs::Permissions::from_mode(0o755)).unwrap();
+    let me = std::env::current_exe().unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", &me)
+            .env("BATE_OSASCRIPT", &osascript);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let helper = FakeHelper::connect(&home, true, true, true);
+    w.wait_for(|f| f["type"] == "helper_changed");
+    let log = home.join("bots").join(&bot).join("apple.log");
+    let ask = |w: &mut Window, nonce: &str, text: &str| -> Value {
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+        w.wait_for(|f| f["entry"]["type"] == "turn_end");
+        serde_json::from_str(fs::read_to_string(&log).unwrap().lines().last().unwrap()).unwrap()
+    };
+
+    // Default `apple_read` is `ask`: bare read actions are refused without touching osascript or helper.
+    for (nonce, text) in [
+        ("n1", "apple notes list"),
+        ("n2", "apple messages read limit=5"),
+    ] {
+        let result = ask(&mut w, nonce, text);
+        assert_eq!(
+            result["error"], "not approved by user or bot permissions",
+            "{result}"
+        );
+        assert!(result.get("output").is_none(), "{result}");
+    }
+    assert!(!home.join("osascript.ran").exists());
+    assert!(helper.calls.lock().unwrap().is_empty());
+
+    // Even when `apple_read` is `always`, an unapproved `apple_change` action is still refused.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_read", "level": "always"}),
+    );
+    let result = ask(&mut w, "n3", "apple messages send to=+49100 text=hello");
+    assert_eq!(
+        result["error"], "not approved by user or bot permissions",
+        "{result}"
+    );
+    assert!(result.get("output").is_none(), "{result}");
+    assert!(!home.join("osascript.ran").exists());
+
+    // An explicit user `Approve` on `apple_change` authorizes ONE matching execution; a second
+    // unapproved replay in the same turn is refused.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n4", "text": "ask_apple_twice apple_change messages send to=+49100 text=hello"}),
+    );
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    assert_eq!(asked["entry"]["kind"], "apple_change", "{asked}");
+    let question = asked["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Approve"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    let lines: Vec<Value> = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let second = &lines[lines.len() - 1];
+    let first = &lines[lines.len() - 2];
+    assert_eq!(first["request"], "a-n4", "{first}");
+    assert_eq!(first["output"], "app says ok", "{first}");
+    assert!(first.get("error").is_none(), "{first}");
+    assert_eq!(second["request"], "a2-n4", "{second}");
+    assert_eq!(
+        second["error"], "not approved by user or bot permissions",
+        "{second}"
+    );
+    assert!(second.get("output").is_none(), "{second}");
+    assert_eq!(
+        fs::read_to_string(home.join("osascript.ran"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+
+    // Under `apple_change = never`, bare send actions remain refused.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_change", "level": "never"}),
+    );
+    let result = ask(&mut w, "n5", "apple messages send to=+49100 text=hello");
+    assert_eq!(
+        result["error"], "not approved by user or bot permissions",
+        "{result}"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("osascript.ran"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    drop(helper);
+}
+
+#[test]
+fn reusing_a_nonce_with_different_prompt_text_returns_nonce_conflict() {
+    let home = home("ledger-conflict");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // First prompt succeeds and finishes.
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n1", "text": "say one"})
+        ),
+        json!({})
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Replaying the same nonce with identical text is idempotent.
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n1", "text": "say one"})
+        ),
+        json!({"duplicate": true})
+    );
+
+    // Reusing the same nonce with different text fails with `nonce_conflict` and sends no turn.
+    let id = w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "say two"}),
+    );
+    let conflict = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(conflict["success"], false, "{conflict}");
+    assert_eq!(conflict["code"], "nonce_conflict", "{conflict}");
+    assert_eq!(prompts_received(&home, &bot, "n1"), 1);
+
+    // The bot remains healthy and accepts a fresh nonce.
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n2", "text": "say two"})
+        ),
+        json!({})
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(prompts_received(&home, &bot, "n2"), 1);
+
+    // Hold the bot occupied with an unanswered prompt (`sending`) and queue another prompt.
+    w.send("prompt", json!({"bot": bot, "nonce": "n3", "text": "hang"}));
+    eventually("the engine to receive n3", || {
+        prompts_received(&home, &bot, "n3") == 1
+    });
+    assert_eq!(
+        w.ok("prompt", json!({"bot": bot, "nonce": "n3", "text": "hang"})),
+        json!({"duplicate": true})
+    );
+    let id = w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "n3", "text": "say clash"}),
+    );
+    let sending_conflict = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(sending_conflict["success"], false, "{sending_conflict}");
+    assert_eq!(
+        sending_conflict["code"], "nonce_conflict",
+        "{sending_conflict}"
+    );
+
+    // Queued prompts also detect same-nonce different-text conflicts without corrupting the queue.
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n4", "text": "say queued"})
+        ),
+        json!({"queued": true})
+    );
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n4", "text": "say queued"})
+        ),
+        json!({"duplicate": true, "queued": true})
+    );
+    let id = w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "n4", "text": "say different"}),
+    );
+    let queued_conflict = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(queued_conflict["success"], false, "{queued_conflict}");
+    assert_eq!(
+        queued_conflict["code"], "nonce_conflict",
+        "{queued_conflict}"
+    );
+
+    // Across a crash, `n3` becomes `uncertain` (still conflicting on different text) and `n4`
+    // drains with its original text.
+    service.kill();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    assert_eq!(
+        w.ok("prompt", json!({"bot": bot, "nonce": "n3", "text": "hang"})),
+        json!({"duplicate": true, "uncertain": true})
+    );
+    let id = w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "n3", "text": "say after crash"}),
+    );
+    let uncertain_conflict = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(uncertain_conflict["success"], false, "{uncertain_conflict}");
+    assert_eq!(
+        uncertain_conflict["code"], "nonce_conflict",
+        "{uncertain_conflict}"
+    );
+    eventually(
+        "the queued prompt n4 to finish with its original text",
+        || {
+            w.ok("open_bot", json!({"bot": bot}))["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| {
+                    e["entry"]["type"] == "prompt"
+                        && e["entry"]["nonce"] == "n4"
+                        && e["entry"]["text"] == "say queued"
+                })
+        },
+    );
+    assert_eq!(prompts_received(&home, &bot, "n3"), 1);
+    assert_eq!(prompts_received(&home, &bot, "n4"), 1);
+}
+
+fn multi_mock_model() -> (String, std::sync::mpsc::Receiver<(Value, Option<String>)>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (tx, requests) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut length, mut authorization) = (0usize, None);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap_or(0);
+                }
+                if line.to_ascii_lowercase().starts_with("authorization:") {
+                    authorization = Some(line["authorization:".len()..].trim().to_owned());
+                }
+            }
+            let mut body = vec![0; length];
+            if reader.read_exact(&mut body).is_err() {
+                continue;
+            }
+            let Ok(parsed) = serde_json::from_slice(&body) else {
+                continue;
+            };
+            let _ = tx.send((parsed, authorization));
+            let chunk = json!({"choices": [{"index": 0, "delta": {"content": "Hello."}}]});
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {chunk}\n\ndata: [DONE]\n\n"
+            );
+        }
+    });
+    (url, requests)
+}
+
+#[test]
+fn multi_provider_profiles_and_per_bot_routing() {
+    build_engine();
+    let (global_url, global_requests) = multi_mock_model();
+    let (alt_url, alt_requests) = multi_mock_model();
+    let home = home("multi-provider-profiles");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_BASE_URL")
+            .env_remove("BATE_MODEL_API_KEY");
+    });
+    let mut w = Window::connect(&home);
+
+    // Construct synthetic keys dynamically at runtime (never literal secrets).
+    let global_key = ["test", "global", "tok", "101"].join("-");
+    let alt_key = ["test", "alt", "tok", "202"].join("-");
+
+    assert_eq!(w.ok("list_providers", json!({}))["providers"], json!([]));
+
+    // Validation errors on set_provider_profile.
+    let long_id = "a".repeat(41);
+    for bad_id in ["", "Upper", "has space", long_id.as_str()] {
+        assert_eq!(
+            refused(
+                &mut w,
+                "set_provider_profile",
+                json!({"providerId": bad_id, "name": "Valid", "url": alt_url}),
+            ),
+            "bad_request",
+            "{bad_id}"
+        );
+    }
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_provider_profile",
+            json!({"providerId": "alt", "name": "   ", "url": alt_url}),
+        ),
+        "bad_request"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_provider_profile",
+            json!({"providerId": "alt", "name": "Alt", "url": "ftp://example.com/v1"}),
+        ),
+        "bad_request"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_provider_profile",
+            json!({"providerId": "alt", "name": "Alt", "url": alt_url, "apiKey": "line1\nline2"}),
+        ),
+        "bad_request"
+    );
+
+    // Create named profile with Keychain-backed key and defaultModel.
+    let created = w.ok(
+        "set_provider_profile",
+        json!({
+            "providerId": "alt_1",
+            "name": "Alt Gateway",
+            "url": alt_url,
+            "defaultModel": "alt-default",
+            "apiKey": alt_key,
+        }),
+    );
+    assert_eq!(created["provider"]["id"], "alt_1");
+    assert_eq!(created["provider"]["hasKey"], true);
+    assert_eq!(created["provider"]["defaultModel"], "alt-default");
+    assert!(!created.to_string().contains(&alt_key), "{created}");
+
+    let listed = w.ok("list_providers", json!({}));
+    assert_eq!(
+        listed["providers"],
+        json!([{
+            "id": "alt_1",
+            "name": "Alt Gateway",
+            "url": alt_url,
+            "defaultModel": "alt-default",
+            "hasKey": true,
+        }])
+    );
+    assert!(!listed.to_string().contains(&alt_key), "{listed}");
+
+    // Zero plaintext API key stored anywhere in SQLite files.
+    for file in ["app.db", "app.db-wal"] {
+        let bytes = fs::read(home.join(file)).unwrap_or_default();
+        assert!(
+            !bytes
+                .windows(alt_key.len())
+                .any(|chunk| chunk == alt_key.as_bytes()),
+            "{file} must not contain the profile API key"
+        );
+    }
+
+    // Updating a profile without apiKey preserves the existing Keychain key.
+    let updated = w.ok(
+        "set_provider_profile",
+        json!({
+            "providerId": "alt_1",
+            "name": "Alt Renamed",
+            "url": alt_url,
+            "defaultModel": "alt-default",
+        }),
+    );
+    assert_eq!(updated["provider"]["name"], "Alt Renamed");
+    assert_eq!(updated["provider"]["hasKey"], true);
+
+    // Configure global provider and two bots: one bound to alt_1, one using global fallback.
+    w.ok(
+        "set_provider",
+        json!({"url": global_url, "key": global_key}),
+    );
+    let bot_alt = w.create_bot();
+    let bot_global = w.create_bot();
+    w.ok("set_model", json!({"bot": bot_global, "model": "global-m"}));
+
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_bot_provider",
+            json!({"bot": "ghost", "providerId": "alt_1"}),
+        ),
+        "no_such_bot"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_bot_provider",
+            json!({"bot": bot_alt, "providerId": "missing"}),
+        ),
+        "no_such_provider"
+    );
+
+    w.ok(
+        "set_bot_provider",
+        json!({"bot": bot_alt, "providerId": "alt_1"}),
+    );
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    let alt_row = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot_alt.as_str())
+        .unwrap();
+    let global_row = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot_global.as_str())
+        .unwrap();
+    assert_eq!(alt_row["providerId"], "alt_1");
+    assert!(global_row.get("providerId").is_none(), "{global_row}");
+
+    // Bound bot routes to profile URL + Keychain key + profile defaultModel.
+    w.ok(
+        "prompt",
+        json!({"bot": bot_alt, "nonce": "p1", "text": "hi alt"}),
+    );
+    let end = w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot_alt.as_str()
+            && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let (req_body, auth) = alt_requests.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(req_body["model"], "alt-default");
+    assert_eq!(auth, Some(format!("Bearer {alt_key}")));
+
+    // Unbound bot routes to global provider.
+    w.ok(
+        "prompt",
+        json!({"bot": bot_global, "nonce": "p2", "text": "hi global"}),
+    );
+    let end = w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot_global.as_str()
+            && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let (req_body, auth) = global_requests.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(req_body["model"], "global-m");
+    assert_eq!(auth, Some(format!("Bearer {global_key}")));
+
+    // Key never leaks into history or service logs.
+    let history = w.ok("open_bot", json!({"bot": bot_alt}))["history"].to_string();
+    assert!(!history.contains(&alt_key), "{history}");
+    let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
+    assert!(!log.contains(&alt_key), "{log}");
+
+    // Clearing bot provider falls back to global provider.
+    w.ok(
+        "set_bot_provider",
+        json!({"bot": bot_alt, "providerId": null}),
+    );
+    w.ok("set_model", json!({"bot": bot_alt, "model": "fallback-m"}));
+    w.ok(
+        "prompt",
+        json!({"bot": bot_alt, "nonce": "p3", "text": "hi fallback"}),
+    );
+    let end = w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot_alt.as_str()
+            && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let (req_body, auth) = global_requests.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(req_body["model"], "fallback-m");
+    assert_eq!(auth, Some(format!("Bearer {global_key}")));
+
+    // Clearing apiKey with empty string deletes the Keychain item.
+    w.ok(
+        "set_bot_provider",
+        json!({"bot": bot_alt, "providerId": "alt_1"}),
+    );
+    let cleared_key = w.ok(
+        "set_provider_profile",
+        json!({
+            "providerId": "alt_1",
+            "name": "Alt Renamed",
+            "url": alt_url,
+            "defaultModel": "alt-default",
+            "apiKey": "",
+        }),
+    );
+    assert_eq!(cleared_key["provider"]["hasKey"], false);
+    w.ok(
+        "prompt",
+        json!({"bot": bot_alt, "nonce": "p4", "text": "hi keyless"}),
+    );
+    let end = w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot_alt.as_str()
+            && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let (_, auth) = alt_requests.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(auth, None);
+
+    // Deleting the profile removes it, cascades bot_providers, and errors if deleted again.
+    w.ok("delete_provider_profile", json!({"providerId": "alt_1"}));
+    assert_eq!(w.ok("list_providers", json!({}))["providers"], json!([]));
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    let alt_row = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot_alt.as_str())
+        .unwrap();
+    assert!(alt_row.get("providerId").is_none(), "{alt_row}");
+    assert_eq!(
+        refused(
+            &mut w,
+            "delete_provider_profile",
+            json!({"providerId": "alt_1"})
+        ),
+        "no_such_provider"
+    );
+}
+
+#[test]
+fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() {
+    const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let home = home("filmstrip");
+    let trash = home.join("trash");
+    fs::create_dir_all(&trash).unwrap();
+    let me = std::env::current_exe().unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", &me)
+            .env("APPD_TRASH", &trash)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "desktop", "level": "always"}),
+    );
+    let conv = w.ok("open_bot", json!({"bot": bot}))["conversation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Empty initially, and requesting an unknown frame returns `no_such_frame`.
+    assert_eq!(
+        w.ok("list_step_frames", json!({"bot": bot}))["frames"],
+        json!([])
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "get_step_frame",
+            json!({"bot": bot, "frameId": "sf_missing"})
+        ),
+        "no_such_frame"
+    );
+
+    // Connect fake helper returning a valid 1x1 PNG for `FilmstripApp`, then capture a screenshot.
+    let _helper = FakeHelper::connect(&home, true, true, false);
+    eventually("helper connected", || {
+        w.ok("get_helper", json!({}))["connected"] == true
+    });
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "desktop screenshot FilmstripApp"}),
+    );
+    eventually("filmstrip frame recorded", || {
+        !w.ok("list_step_frames", json!({"bot": bot}))["frames"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+
+    let listed = w.ok(
+        "list_step_frames",
+        json!({"bot": bot, "conversation": conv, "limit": 10}),
+    );
+    let frames = listed["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 1, "{listed}");
+    let frame = &frames[0];
+    let frame_id = frame["id"].as_str().unwrap().to_owned();
+    assert_eq!(frame["conversation"], conv);
+    assert_eq!(frame["stepIndex"], 0);
+    assert_eq!(frame["label"], "Screenshot: FilmstripApp");
+    assert_eq!(frame["mime"], "image/png");
+    assert_eq!(frame["bytes"], 68);
+    assert_eq!(
+        frame["sha256"],
+        "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460"
+    );
+    // Zero host paths or internal filenames exposed in metadata.
+    assert!(frame.get("filename").is_none(), "{frame}");
+    assert!(frame.get("path").is_none(), "{frame}");
+    let listed_text = listed.to_string();
+    assert!(
+        !listed_text.contains(&home.display().to_string()),
+        "{listed_text}"
+    );
+    let filmstrip_file = home
+        .join("bots")
+        .join(&bot)
+        .join("filmstrip")
+        .join(format!("{frame_id}.png"));
+    assert!(filmstrip_file.exists(), "{}", filmstrip_file.display());
+
+    // `get_step_frame` returns metadata + exact base64 thumbnail bytes.
+    let got = w.ok("get_step_frame", json!({"bot": bot, "frameId": frame_id}));
+    assert_eq!(got["frame"]["id"], frame_id);
+    assert_eq!(got["frame"]["mime"], "image/png");
+    assert_eq!(got["data"], TINY_PNG_B64);
+
+    // Both read-only commands are allowed for a paired LAN device.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body) = device.post("/api/session", "");
+    assert_eq!(status, 200, "{sess_body}");
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recv = |dev: &Device| -> Vec<Value> {
+        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
+        for _ in 0..10 {
+            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
+                return found;
+            }
+        }
+        panic!("no matching LAN frame arrived");
+    };
+    let send = |dev: &Device, line: Value| {
+        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
+        assert_eq!(st, 200, "{body}");
+    };
+    until(&device, &|v| v["type"] == "hello");
+    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
+
+    send(
+        &device,
+        json!({"id": "lf1", "type": "list_step_frames", "bot": bot}),
+    );
+    let lan_list = until(&device, &|v| v["type"] == "response" && v["id"] == "lf1");
+    assert_eq!(lan_list["success"], true, "{lan_list}");
+    assert_eq!(lan_list["data"]["frames"][0]["id"], frame_id);
+
+    send(
+        &device,
+        json!({"id": "gf1", "type": "get_step_frame", "bot": bot, "frameId": frame_id}),
+    );
+    let lan_get = until(&device, &|v| v["type"] == "response" && v["id"] == "gf1");
+    assert_eq!(lan_get["success"], true, "{lan_get}");
+    assert_eq!(lan_get["data"]["data"], TINY_PNG_B64);
+
+    // Deleting the bot removes its SQLite `step_frames` rows and on-disk filmstrip directory.
+    w.ok("delete_bot", json!({"bot": bot}));
+    assert!(!home.join("bots").join(&bot).join("filmstrip").exists());
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let remaining: i64 = db
+        .query_row(
+            "SELECT count(*) FROM step_frames WHERE bot = ?1",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
 }
