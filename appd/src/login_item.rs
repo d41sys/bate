@@ -40,6 +40,125 @@ enum Status {
     NotFound,
 }
 
+impl Status {
+    #[allow(dead_code)]
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NotRegistered => "not_registered",
+            Self::Enabled => "enabled",
+            Self::RequiresApproval => "requires_approval",
+            Self::NotFound => "not_found",
+        }
+    }
+}
+
+/// Structured, read-only diagnostic snapshot of Bate's `SMAppService` login item and launchd job.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnosis {
+    pub label: String,
+    pub custom_id: bool,
+    pub in_applications: Option<bool>,
+    pub status: &'static str,
+    pub launchd_state: &'static str,
+    pub marker_build: Option<String>,
+    pub bundle_build: Option<String>,
+    pub build_matches: Option<bool>,
+    pub hint: String,
+}
+
+#[allow(dead_code)]
+fn launchd_state(seen: Option<bool>) -> &'static str {
+    match seen {
+        Some(true) => "running",
+        Some(false) => "spawn_failed",
+        None => "unknown",
+    }
+}
+
+#[allow(dead_code)]
+fn diagnose_from(
+    label: String,
+    custom_id: bool,
+    in_applications: Option<bool>,
+    status: Status,
+    seen: Option<bool>,
+    marker_build: Option<String>,
+    bundle_build: Option<String>,
+) -> Diagnosis {
+    let build_matches = marker_build
+        .as_deref()
+        .zip(bundle_build.as_deref())
+        .map(|(marker, bundle)| marker == bundle);
+    let hint = if in_applications == Some(false) {
+        "Move Bate.app to /Applications or ~/Applications and open Bate again so macOS can start its login item.".to_owned()
+    } else {
+        match status {
+            Status::RequiresApproval => {
+                "Switch on Bate in System Settings > General > Login Items & Extensions, then open Bate again.".to_owned()
+            }
+            Status::NotFound => format!(
+                "Login item plist {label}.plist was not found in Bate.app/Contents/Library/LaunchAgents; reinstall Bate.app and open it again."
+            ),
+            Status::NotRegistered => {
+                "Login item is not registered yet; open Bate or run `appd launch` to register and start the service.".to_owned()
+            }
+            Status::Enabled => match (seen, build_matches) {
+                (Some(false), Some(false)) => {
+                    "launchd failed to start the service and the installed Bate.app build differs from the last registered build; reopen Bate or run `appd launch` to re-register.".to_owned()
+                }
+                (Some(false), _) => {
+                    "launchd reported spawn failed for the login item; reopen Bate or run `appd launch` to re-register, or toggle Bate off and on in System Settings > General > Login Items & Extensions.".to_owned()
+                }
+                (_, Some(false)) => {
+                    "The installed Bate.app build differs from the last registered login item marker; reopen Bate or run `appd launch` to re-register the updated build.".to_owned()
+                }
+                (Some(true), _) => "Login item is enabled and running.".to_owned(),
+                (None, _) => {
+                    "Login item is enabled; launchd state could not be confirmed (open Bate or run `appd launch` if the service is not running).".to_owned()
+                }
+            },
+        }
+    };
+    Diagnosis {
+        label,
+        custom_id,
+        in_applications,
+        status: status.as_str(),
+        launchd_state: launchd_state(seen),
+        marker_build,
+        bundle_build,
+        build_matches,
+        hint,
+    }
+}
+
+/// Inspects the login item, launchd state, and build marker without modifying registration state
+/// or opening System Settings.
+#[allow(dead_code)]
+pub fn diagnose(app: Option<&Path>) -> Diagnosis {
+    let label = id();
+    let custom_id = label != launch::BASE_LABEL;
+    let in_applications = app.map(paths::in_applications);
+    let status = status();
+    let seen = seen();
+    let marker_build = fs::read_to_string(paths::run_dir().join("login-item"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let bundle_build = app.and_then(|p| build_of(p).ok());
+    diagnose_from(
+        label,
+        custom_id,
+        in_applications,
+        status,
+        seen,
+        marker_build,
+        bundle_build,
+    )
+}
+
 const APPROVAL: &str = "requires approval: switch on Bate in System Settings > General > Login Items & Extensions, then open Bate again";
 
 /// How many times a registration is tried before it is called failed, how long macOS is given
@@ -378,5 +497,243 @@ mod tests {
         assert_eq!(judged(&print(given_up)), Some(false));
         // No such job: taken out, or never registered.
         assert_eq!(judged("Bad request.\n"), None);
+    }
+
+    #[test]
+    fn diagnose_reports_healthy_enabled_service_and_serializes_to_camel_case_json() {
+        let diag = diagnose_from(
+            launch::BASE_LABEL.to_owned(),
+            false,
+            Some(true),
+            Status::Enabled,
+            Some(true),
+            Some("abc123".to_owned()),
+            Some("abc123".to_owned()),
+        );
+        assert_eq!(diag.label, launch::BASE_LABEL);
+        assert!(!diag.custom_id);
+        assert_eq!(diag.in_applications, Some(true));
+        assert_eq!(diag.status, "enabled");
+        assert_eq!(diag.launchd_state, "running");
+        assert_eq!(diag.build_matches, Some(true));
+        assert!(diag.hint.contains("enabled and running"), "{}", diag.hint);
+
+        let json = serde_json::to_value(&diag).expect("Diagnosis serializes to JSON");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "label": launch::BASE_LABEL,
+                "customId": false,
+                "inApplications": true,
+                "status": "enabled",
+                "launchdState": "running",
+                "markerBuild": "abc123",
+                "bundleBuild": "abc123",
+                "buildMatches": true,
+                "hint": diag.hint,
+            })
+        );
+    }
+
+    #[test]
+    fn diagnose_covers_location_approval_registration_drift_and_spawn_failures() {
+        // Outside /Applications takes precedence with a move hint.
+        let outside = diagnose_from(
+            launch::BASE_LABEL.to_owned(),
+            false,
+            Some(false),
+            Status::Enabled,
+            Some(true),
+            Some("abc".to_owned()),
+            Some("abc".to_owned()),
+        );
+        assert_eq!(outside.in_applications, Some(false));
+        assert!(outside.hint.contains("/Applications"), "{}", outside.hint);
+
+        // RequiresApproval points the user to Login Items & Extensions.
+        let approval = diagnose_from(
+            launch::BASE_LABEL.to_owned(),
+            false,
+            Some(true),
+            Status::RequiresApproval,
+            None,
+            None,
+            Some("abc".to_owned()),
+        );
+        assert_eq!(approval.status, "requires_approval");
+        assert_eq!(approval.launchd_state, "unknown");
+        assert_eq!(approval.build_matches, None);
+        assert!(
+            approval.hint.contains("Login Items & Extensions"),
+            "{}",
+            approval.hint
+        );
+
+        // NotRegistered tells the user how to register.
+        let unregistered = diagnose_from(
+            launch::BASE_LABEL.to_owned(),
+            false,
+            Some(true),
+            Status::NotRegistered,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(unregistered.status, "not_registered");
+        assert_eq!(unregistered.launchd_state, "unknown");
+        assert_eq!(unregistered.build_matches, None);
+        assert!(
+            unregistered.hint.contains("appd launch"),
+            "{}",
+            unregistered.hint
+        );
+
+        // NotFound names the missing plist under LaunchAgents.
+        let missing = diagnose_from(
+            "com.oursnever.bate.appd.custom".to_owned(),
+            true,
+            Some(true),
+            Status::NotFound,
+            None,
+            None,
+            None,
+        );
+        assert!(missing.custom_id);
+        assert_eq!(missing.status, "not_found");
+        assert!(
+            missing
+                .hint
+                .contains("com.oursnever.bate.appd.custom.plist"),
+            "{}",
+            missing.hint
+        );
+        assert!(missing.hint.contains("LaunchAgents"), "{}", missing.hint);
+
+        // Build drift while enabled flags build_matches == Some(false).
+        let drifted = diagnose_from(
+            launch::BASE_LABEL.to_owned(),
+            false,
+            Some(true),
+            Status::Enabled,
+            Some(true),
+            Some("old-sha".to_owned()),
+            Some("new-sha".to_owned()),
+        );
+        assert_eq!(drifted.status, "enabled");
+        assert_eq!(drifted.launchd_state, "running");
+        assert_eq!(drifted.build_matches, Some(false));
+        assert!(drifted.hint.contains("differs"), "{}", drifted.hint);
+
+        // launchd spawn_failed with matching build reports spawn_failed and remediation.
+        let failed_spawn = diagnose_from(
+            launch::BASE_LABEL.to_owned(),
+            false,
+            Some(true),
+            Status::Enabled,
+            judged("\tjob state = spawn failed\n"),
+            Some("same".to_owned()),
+            Some("same".to_owned()),
+        );
+        assert_eq!(failed_spawn.launchd_state, "spawn_failed");
+        assert_eq!(failed_spawn.build_matches, Some(true));
+        assert!(
+            failed_spawn.hint.contains("spawn failed"),
+            "{}",
+            failed_spawn.hint
+        );
+
+        // Combined launchd spawn_failed and build drift calls out both.
+        let failed_and_drifted = diagnose_from(
+            launch::BASE_LABEL.to_owned(),
+            false,
+            None,
+            Status::Enabled,
+            Some(false),
+            Some("old".to_owned()),
+            Some("new".to_owned()),
+        );
+        assert_eq!(failed_and_drifted.in_applications, None);
+        assert_eq!(failed_and_drifted.launchd_state, "spawn_failed");
+        assert_eq!(failed_and_drifted.build_matches, Some(false));
+        assert!(
+            failed_and_drifted.hint.contains("failed to start")
+                && failed_and_drifted.hint.contains("differs"),
+            "{}",
+            failed_and_drifted.hint
+        );
+
+        // Enabled with unknown launchd state gives a clear status hint.
+        let unknown = diagnose_from(
+            launch::BASE_LABEL.to_owned(),
+            false,
+            Some(true),
+            Status::Enabled,
+            judged("Bad request.\n"),
+            Some("same".to_owned()),
+            Some("same".to_owned()),
+        );
+        assert_eq!(unknown.status, "enabled");
+        assert_eq!(unknown.launchd_state, "unknown");
+        assert_eq!(unknown.build_matches, Some(true));
+        assert!(unknown.hint.contains("enabled"), "{}", unknown.hint);
+    }
+
+    #[test]
+    fn helper_bundle_script_enforces_hardened_runtime_atomic_staging_and_debug_only_entitlements() {
+        let script = include_str!("../../helper/bundle.sh");
+        let entitlements = include_str!("../../helper/dev-debug.entitlements");
+
+        // Hardened Runtime and strict deep verification before installing.
+        assert!(script.contains("--options runtime"));
+        assert!(script.contains("codesign --verify --strict --deep"));
+        assert!(script.contains("codesign --verify --strict"));
+
+        // Info.plist metadata and Apple Events TCC usage description.
+        assert!(script.contains("<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>"));
+        assert!(script.contains("<key>NSAppleEventsUsageDescription</key>"));
+
+        // Sibling atomic staging directory with trap cleanup; verification runs before swap.
+        assert!(script.contains("mktemp -d"));
+        assert!(script.contains("trap 'rm -rf \"$stage\"' EXIT INT TERM"));
+        let verify_pos = script
+            .find("codesign --verify --strict --deep")
+            .expect("verify step present");
+        let swap_pos = script
+            .find("mv \"$stage/Bate Helper.app\" \"$app\"")
+            .expect("atomic swap present");
+        assert!(
+            verify_pos < swap_pos,
+            "codesign --verify must run before swapping the staged bundle into $app"
+        );
+
+        // Optional keychain argument is quoted safely (no unquoted word splitting).
+        assert!(script.contains("--keychain \"$SIGN_KEYCHAIN\""));
+        assert!(!script.contains("${SIGN_KEYCHAIN:+--keychain"));
+
+        // Debug entitlements are strictly gated behind BATE_DEBUG_SIGN=1.
+        let debug_gate_pos = script
+            .find("if [ \"${BATE_DEBUG_SIGN:-0}\" = \"1\" ]; then")
+            .expect("BATE_DEBUG_SIGN gate present");
+        let entitlements_flag_pos = script
+            .find("--entitlements \"$root/helper/dev-debug.entitlements\"")
+            .expect("debug entitlements flag present");
+        assert!(
+            debug_gate_pos < entitlements_flag_pos,
+            "entitlements flag must be gated behind BATE_DEBUG_SIGN"
+        );
+        assert_eq!(
+            script.matches("--entitlements").count(),
+            1,
+            "release signing must stay entitlement-free"
+        );
+
+        // helper/dev-debug.entitlements contains ONLY com.apple.security.get-task-allow.
+        assert!(entitlements.contains("<key>com.apple.security.get-task-allow</key>"));
+        assert!(entitlements.contains("<true/>"));
+        assert_eq!(
+            entitlements.matches("<key>").count(),
+            1,
+            "dev-debug.entitlements must contain only com.apple.security.get-task-allow"
+        );
     }
 }
