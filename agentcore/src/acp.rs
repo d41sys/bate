@@ -1258,7 +1258,7 @@ impl Bridge {
                             id: k.id,
                             path: k.path,
                             earlier: k.earlier,
-                            after: k.after,
+                            after: Some(k.after),
                         });
                     }
                     self.send_result(&request_id, json!({}));
