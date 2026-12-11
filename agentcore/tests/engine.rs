@@ -414,6 +414,7 @@ fn each_model_request_reports_what_the_server_said_it_used_and_a_silent_one_is_s
     let used = Tokens {
         input: 100,
         cached: 40,
+        cache_write: 0,
         output: 20,
     };
     // The first request's input was counted, so how full the model is follows it; nobody named
@@ -3244,6 +3245,7 @@ fn a_turn_runs_on_the_responses_api_when_the_token_says_so() {
     // What a ChatGPT sign-in demands of a request.
     assert_eq!(first["store"], false);
     assert_eq!(first["stream"], true);
+    assert_eq!(first["truncation"], "disabled");
     assert!(
         first["instructions"]
             .as_str()
@@ -5175,6 +5177,157 @@ fn apply_patch_rejects_bad_patches_before_asking_and_denial_leaves_every_file_un
     assert_eq!(fs::read_to_string(real.join("old.txt")).unwrap(), "old\n");
     assert!(!real.join("new.txt").exists());
     assert!(!real.join("other.txt").exists());
+}
+
+#[test]
+fn tier1_observation_masking_omits_older_tool_outputs_at_sixty_percent_without_touching_disk_log() {
+    let dir = workdir("tier1-masking");
+    fs::write(
+        dir.join("old.txt"),
+        format!("{}\n", "A".repeat(79)).repeat(18),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("mid.txt"),
+        format!("{}\n", "B".repeat(79)).repeat(18),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("new.txt"),
+        format!("{}\n", "C".repeat(79)).repeat(18),
+    )
+    .unwrap();
+    let model = Model::serve(vec![
+        vec![call("c1", "read", json!({"path": "old.txt"}))],
+        vec![call("c2", "read", json!({"path": "mid.txt"}))],
+        vec![call("c3", "read", json!({"path": "new.txt"}))],
+        vec![text("All three read.")],
+    ]);
+    // 2000-token context: 60% = 1200 tokens (~4800 bytes), 80% = 1600 tokens (~6400 bytes).
+    // Three ~1600-byte tool results put the 4th request at ~1350 tokens: masked, not compacted.
+    let mut engine = Engine::start_with_context(&dir, &model, 2000);
+    let session = engine.open_new();
+    engine.prompt("read all three files");
+    answer(&mut engine, "Approve");
+    answer(&mut engine, "Approve");
+    answer(&mut engine, "Approve");
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 4, "must mask without triggering compaction");
+    let msgs = requests[3]["messages"].as_array().unwrap();
+    let tool_msg = |id: &str| {
+        msgs.iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == id)
+            .unwrap()["content"]
+            .as_str()
+            .unwrap()
+    };
+    let old_out = tool_msg("c1");
+    assert!(
+        old_out.starts_with("[Earlier tool output omitted: ") && old_out.ends_with(" bytes]"),
+        "{old_out}"
+    );
+    assert!(!old_out.contains("AAAA"), "{old_out}");
+    // The newest tool outputs inside the KEEP tail stay verbatim.
+    assert!(tool_msg("c2").contains("BBBB"));
+    assert!(tool_msg("c3").contains("CCCC"));
+
+    // On-disk JSONL transcript keeps the full unmasked tool output.
+    let log = fs::read_to_string(dir.join(format!(".agentcore/sessions/{session}.jsonl"))).unwrap();
+    assert!(log.contains("AAAA"));
+    assert!(!log.contains("Earlier tool output omitted"));
+}
+
+#[test]
+fn anthropic_usage_reports_cache_write_telemetry() {
+    let dir = workdir("anthropic-cache-write");
+    let sse = responses_body(&[
+        json!({
+            "type": "message_start",
+            "message": {
+                "usage": {
+                    "input_tokens": 100,
+                    "cache_creation_input_tokens": 45,
+                    "cache_read_input_tokens": 30,
+                    "output_tokens": 1
+                }
+            }
+        }),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 12}}),
+        json!({"type": "message_stop"}),
+    ]);
+    let model = Model::replay(vec![sse]);
+    let mut engine = Engine::start_manual_token(&dir, &model, &[]);
+    engine.open_new();
+    engine.prompt("hi");
+    let request = match engine.next() {
+        Event::Token { request, .. } => request,
+        other => panic!("expected Token, got {other:?}"),
+    };
+    let op = Op::Token {
+        request,
+        url: Some(model.url.clone()),
+        key: Some("sk-ant-test".into()),
+        api: Some("anthropic".into()),
+        model: None,
+        context: None,
+        checker: None,
+        error: None,
+    };
+    assert_eq!(engine.request(op), None);
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+    assert_eq!(
+        engine.usage.try_iter().collect::<Vec<_>>(),
+        [
+            Event::Usage {
+                reported: true,
+                tokens: Tokens {
+                    input: 175,
+                    cached: 30,
+                    cache_write: 45,
+                    output: 12,
+                },
+            },
+            Event::Context {
+                used: 175,
+                size: 32_000,
+            },
+        ]
+    );
+}
+
+#[test]
+fn recompacting_a_summarised_session_uses_the_merge_instruction() {
+    let dir = workdir("compact-merge");
+    let model = Model::serve(replies(&[
+        "A1",
+        "A2",
+        "A3",
+        "SUMMARY-1",
+        "A4",
+        "A5",
+        "SUMMARY-2",
+    ]));
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.exchange("n1", "Q1");
+    engine.exchange("n2", "Q2");
+    engine.exchange("n3", "Q3");
+    assert_eq!(engine.request(Op::Compact), None);
+    assert!(sent(&model, 3).contains("Summarise the conversation"));
+
+    engine.exchange("n4", "Q4");
+    engine.exchange("n5", "Q5");
+    assert_eq!(engine.request(Op::Compact), None);
+    let merge_req = sent(&model, 6);
+    assert!(merge_req.contains("Summarise and merge"), "{merge_req}");
+    assert!(merge_req.contains("SUMMARY-1"), "{merge_req}");
 }
 
 #[test]

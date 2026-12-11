@@ -123,6 +123,7 @@ mod tests {
         let under = Tokens {
             input: 0,
             cached: 0,
+            cache_write: 0,
             output: 100_000,
         };
         assert_eq!(spend_cents(under), 150);
@@ -132,6 +133,7 @@ mod tests {
         let over = Tokens {
             input: 0,
             cached: 0,
+            cache_write: 0,
             output: 140_000,
         };
         assert_eq!(spend_cents(over), 210);

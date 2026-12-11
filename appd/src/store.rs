@@ -1649,6 +1649,7 @@ impl Store {
                 let used = proto::Tokens {
                     input: r.get(0)?,
                     cached: r.get(1)?,
+                    cache_write: 0,
                     output: r.get(2)?,
                 };
                 Ok((used, r.get(3)?))
@@ -4592,6 +4593,7 @@ mod tests {
             let used = proto::Tokens {
                 input: 1,
                 cached: 0,
+                cache_write: 0,
                 output: 1,
             };
             store
