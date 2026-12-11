@@ -800,10 +800,11 @@ fn responses_body(ask: &Ask, search: bool) -> Value {
     body
 }
 
-/// What each model server refused, by its address: a fallback server's 400 must not change
-/// what the primary is asked, nor the other way. Kept by the engine beyond one turn.
+/// What each model refused, by its server's address and its name: a fallback model's 400 must
+/// not change what the primary is asked, nor the other way, even on the same server. Kept by
+/// the engine beyond one turn.
 #[derive(Default)]
-pub struct Refused(std::sync::Mutex<HashMap<String, Refusals>>);
+pub struct Refused(std::sync::Mutex<HashMap<(String, String), Refusals>>);
 
 #[derive(Default, Clone, Copy)]
 struct Refusals {
@@ -816,14 +817,21 @@ struct Refusals {
 }
 
 impl Refused {
-    fn of(&self, server: &str) -> Refusals {
-        let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(server).copied().unwrap_or_default()
+    /// `server` with and without a trailing `/` is the same server.
+    fn key(server: &str, model: &str) -> (String, String) {
+        (server.trim_end_matches('/').to_owned(), model.to_owned())
     }
 
-    fn mark(&self, server: &str, set: impl FnOnce(&mut Refusals)) {
+    fn of(&self, server: &str, model: &str) -> Refusals {
+        let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&Self::key(server, model))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn mark(&self, server: &str, model: &str, set: impl FnOnce(&mut Refusals)) {
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        set(map.entry(server.to_owned()).or_default());
+        set(map.entry(Self::key(server, model)).or_default());
     }
 }
 
@@ -970,7 +978,7 @@ impl Provider {
         // The reason of a 400 that may have been the web search tool, until the request
         // without it shows which it was.
         let mut tried_search = None;
-        let refused = self.refused.of(base_url);
+        let refused = self.refused.of(base_url, ask.model);
         let mut search = ask.web_search && api == Api::Responses && !refused.search;
         // The same for a chat server and the option that asks it for `usage`.
         let mut tried_usage = None;
@@ -1014,19 +1022,19 @@ impl Provider {
             if let Some(first) = tried_search.take()
                 && !matches!(&once, Err(fail) if bad_request(&fail.why))
             {
-                self.refused.mark(base_url, |r| r.search = true);
+                self.refused.mark(base_url, ask.model, |r| r.search = true);
                 eprintln!("web search is left out: {first}");
             }
             if let Some(first) = tried_usage.take()
                 && !matches!(&once, Err(fail) if bad_request(&fail.why))
             {
-                self.refused.mark(base_url, |r| r.usage = true);
+                self.refused.mark(base_url, ask.model, |r| r.usage = true);
                 eprintln!("usage is not counted: {first}");
             }
             if let Some(first) = tried_effort.take()
                 && !matches!(&once, Err(fail) if bad_request(&fail.why))
             {
-                self.refused.mark(base_url, |r| r.effort = true);
+                self.refused.mark(base_url, ask.model, |r| r.effort = true);
                 eprintln!("reasoning effort is left out: {first}");
             }
             let fail = match once {
@@ -1726,6 +1734,92 @@ mod tests {
         let idle = Duration::from_secs(5);
         responses(&stream(lines), &AtomicBool::new(false), idle, |_| {})
             .unwrap_or_else(|e| panic!("{}", e.why))
+    }
+
+    #[test]
+    fn a_fallback_models_refusal_of_web_search_leaves_the_primary_its_search() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        fn offers_search(body: &Value) -> bool {
+            body["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|t| t["type"] == WEB_SEARCH))
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        // Four requests: `fb` with search (refused), `fb` without, `primary` with search, and
+        // `fb` again at `url/`, without.
+        let server = std::thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let reply = if offers_search(&body) && body["model"] == "fb" {
+                    "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}".to_owned()
+                } else {
+                    let event = r#"data: {"type":"response.completed","response":{}}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{event}\n\n"
+                    )
+                };
+                stream.write_all(reply.as_bytes()).unwrap();
+                bodies.push(body);
+            }
+            bodies
+        });
+
+        let provider = Provider::new(Arc::default());
+        let tools = json!([]);
+        let ask = |model: &'static str| Ask {
+            model,
+            effort: None,
+            system: "",
+            messages: &[],
+            last: None,
+            tools: &tools,
+            web_search: true,
+            cache_key: None,
+        };
+        let abort = AtomicBool::new(false);
+        provider
+            .stream(&url, None, Api::Responses, &ask("fb"), &abort, |_| {})
+            .unwrap_or_else(|e| panic!("{}", e.why));
+        provider
+            .stream(&url, None, Api::Responses, &ask("primary"), &abort, |_| {})
+            .unwrap_or_else(|e| panic!("{}", e.why));
+        // The same server with a trailing `/`: `fb`'s refusal holds there too.
+        let slashed = format!("{url}/");
+        provider
+            .stream(&slashed, None, Api::Responses, &ask("fb"), &abort, |_| {})
+            .unwrap_or_else(|e| panic!("{}", e.why));
+
+        let bodies = server.join().unwrap();
+        assert_eq!(bodies[0]["model"], "fb");
+        assert!(offers_search(&bodies[0]), "{}", bodies[0]);
+        assert_eq!(bodies[1]["model"], "fb");
+        assert!(!offers_search(&bodies[1]), "{}", bodies[1]);
+        assert_eq!(bodies[2]["model"], "primary");
+        assert!(offers_search(&bodies[2]), "{}", bodies[2]);
+        assert_eq!(bodies[3]["model"], "fb");
+        assert!(!offers_search(&bodies[3]), "{}", bodies[3]);
     }
 
     #[test]
