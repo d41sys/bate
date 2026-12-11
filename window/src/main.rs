@@ -321,14 +321,34 @@ fn stays(url: &Url) -> bool {
     )
 }
 
+const DEFAULT_OPENER: &str = "/usr/bin/open";
+
+fn opener_with(env_val: Option<std::ffi::OsString>, is_debug: bool) -> std::ffi::OsString {
+    env_val
+        .filter(|v| is_debug && !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_OPENER.into())
+}
+
+fn opener() -> std::ffi::OsString {
+    #[cfg(debug_assertions)]
+    {
+        opener_with(std::env::var_os("BATE_OPENER"), true)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        opener_with(None, false)
+    }
+}
+
 /// The page opens a link in a new window (`target="_blank"`, `window.open`); it goes to the
 /// user's browser. A bot's frame can't: its sandbox has no `allow-popups`.
 fn open_outside(url: &Url) {
     let web = matches!(url.scheme(), "http" | "https") && url.host_str().is_some();
     if web || url.scheme() == "mailto" {
-        // `BATE_OPENER`: `window/check-frames.sh` records what would open instead.
-        let opener = std::env::var_os("BATE_OPENER").unwrap_or_else(|| "/usr/bin/open".into());
-        let _ = std::process::Command::new(opener).arg(url.as_str()).spawn();
+        // `BATE_OPENER` (debug builds only): `window/check-frames.sh` records what would open instead.
+        let _ = std::process::Command::new(opener())
+            .arg(url.as_str())
+            .spawn();
     }
 }
 
@@ -457,5 +477,25 @@ mod tests {
         ] {
             assert!(!stays(refused), "{refused}");
         }
+    }
+
+    #[test]
+    fn opener_honors_override_only_in_debug_builds() {
+        use std::ffi::OsString;
+
+        assert_eq!(
+            opener_with(Some(OsString::from("/tmp/fake-open")), true),
+            OsString::from("/tmp/fake-open")
+        );
+        assert_eq!(
+            opener_with(Some(OsString::from("")), true),
+            OsString::from(DEFAULT_OPENER)
+        );
+        assert_eq!(opener_with(None, true), OsString::from(DEFAULT_OPENER));
+        assert_eq!(
+            opener_with(Some(OsString::from("/tmp/fake-open")), false),
+            OsString::from(DEFAULT_OPENER)
+        );
+        assert_eq!(opener_with(None, false), OsString::from(DEFAULT_OPENER));
     }
 }

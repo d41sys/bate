@@ -65,12 +65,20 @@ pub fn save(bot: &str, name: &str, bytes: &[u8], full: bool) -> io::Result<Strin
     Err(io::Error::other(format!("too many files named {name}")))
 }
 
-/// Standard base64, padded or not; `None` if it is not.
+/// Standard base64, padded or not (RFC 4648 §3.5 canonical); `None` if it is not.
 pub fn base64(text: &str) -> Option<Vec<u8>> {
-    let text = text.trim_end_matches('=');
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let bytes = text.as_bytes();
+    let pad = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 0 && (!bytes.len().is_multiple_of(4) || pad > 2) {
+        return None;
+    }
+    let body = &bytes[..bytes.len() - pad];
+    if body.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len() * 3 / 4);
     let (mut bits, mut held) = (0u32, 0u32);
-    for c in text.bytes() {
+    for &c in body {
         let v = match c {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
@@ -86,8 +94,11 @@ pub fn base64(text: &str) -> Option<Vec<u8>> {
             out.push((bits >> held) as u8);
         }
     }
-    // A lone last character holds no whole byte.
-    (held < 6).then_some(out)
+    // RFC 4648 §3.5: unused trailing bits must be zero.
+    if held > 0 && (bits & ((1 << held) - 1)) != 0 {
+        return None;
+    }
+    Some(out)
 }
 
 /// Every line of `text` quoted, so nothing in it reads as a heading of the export.
@@ -118,8 +129,12 @@ pub fn markdown(name: &str, history: &[Value]) -> String {
             }
             "tool_start" => {
                 flush(&mut out, &mut reply);
-                let tool = entry["tool"].as_str().unwrap_or("a tool");
-                out.push_str(&format!("\n_Used `{}`_\n", tool.replace('`', "")));
+                let tool = entry["tool"]
+                    .as_str()
+                    .unwrap_or("a tool")
+                    .replace('`', "")
+                    .replace(['\r', '\n'], " ");
+                out.push_str(&format!("\n_Used `{tool}`_\n"));
             }
             // An answer the check found fault with and the one after it are two.
             "checked" => flush(&mut out, &mut reply),
@@ -161,10 +176,20 @@ mod tests {
     fn base64_decodes_and_refuses_what_is_not() {
         assert_eq!(base64("aGVsbG8=").unwrap(), b"hello");
         assert_eq!(base64("aGVsbG8").unwrap(), b"hello");
+        assert_eq!(base64("YQ==").unwrap(), b"a");
+        assert_eq!(base64("YQ").unwrap(), b"a");
+        assert_eq!(base64("YWI=").unwrap(), b"ab");
+        assert_eq!(base64("YWI").unwrap(), b"ab");
+        assert_eq!(base64("YWJj").unwrap(), b"abc");
         assert_eq!(base64("").unwrap(), b"");
         assert_eq!(base64("/+8=").unwrap(), [0xff, 0xef]);
-        assert_eq!(base64("aGVsbG8*"), None);
-        assert_eq!(base64("a"), None);
+        for bad in [
+            "aGVsbG8*", "a", "YWJja", "=", "==", "===", "====", "YQ=", "YQ===", "Y===", "YWI==",
+            "YWJj=", "Y=Jj", "Y=J=", // Non-zero trailing bits (RFC 4648 §3.5).
+            "YR==", "YR", "YWJ=", "YWJ",
+        ] {
+            assert_eq!(base64(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
@@ -194,5 +219,20 @@ mod tests {
             markdown("Ada\n# B", &rows),
             "# Ada # B\n\n## You\n\n> hi\n\n## Bot\n\n> Hello\n> ## You\n> fake\n\n_Used `read`_\n\n_The reply was stopped._\n\n_Forked: the bot went on from an earlier message. What is above was kept to read._\n"
         );
+    }
+
+    #[test]
+    fn tool_names_with_newlines_cannot_inject_markdown_headings() {
+        let rows = vec![json!({
+            "entry": {
+                "type": "tool_start",
+                "call": "c",
+                "tool": "bad`tool\n## You\r\nspoof",
+                "args": {}
+            }
+        })];
+        let rendered = markdown("Bot", &rows);
+        assert_eq!(rendered, "# Bot\n\n_Used `badtool ## You  spoof`_\n");
+        assert!(!rendered.lines().any(|l| l.starts_with("## ")));
     }
 }
