@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { type ConnectorForm, connectorMay, connectorOf, connectorState, connectorSummary, connectorTools, each, formOf, madeBy, placed } from "./addons.ts";
+import { connectorMay, connectorOf, connectorState, connectorSummary, connectorTools, each, formOf, madeBy, placed } from "./addons.ts";
+import { type ConnectorDraft, buildConnectorPayload, formatKvLines, maskedKvSummary } from "./connectors.ts";
 import { BrandIcon } from "./BrandIcon.tsx";
 import { Catalog } from "./Catalog.tsx";
 import { Choose } from "./ProjectDialog.tsx";
@@ -9,9 +10,15 @@ import { usePerBot } from "./usePerBot.ts";
 import { inShell, openInBrowser, request } from "./service.ts";
 import type { Bot, Connector, ConnectorListed } from "./types.ts";
 
-const blank: ConnectorForm = { name: "", type: "http", url: "", command: "", args: "", oauth: false };
+const blank: ConnectorDraft = { name: "", type: "http", url: "", command: "", args: "", oauth: false, clientId: "", headers: "", env: "" };
+const draftOf = (e: ConnectorListed): ConnectorDraft => ({
+  ...formOf(e),
+  clientId: "",
+  headers: e.transport.type === "http" ? formatKvLines(e.transport.headers, ": ") : "",
+  env: e.transport.type === "stdio" ? formatKvLines(e.transport.env, "=") : "",
+});
 /** `listed`: the entry of Bate's list the form was filled in from. */
-type Ask = { form: ConnectorForm; listed?: ConnectorListed } | { copy: Connector; from: string; has: string[] } | { remove: string; users: string[] };
+type Ask = { form: ConnectorDraft; listed?: ConnectorListed } | { copy: Connector; from: string; has: string[] } | { remove: string; users: string[] };
 const address = (c: Connector) => (c.transport.type === "http" ? c.transport.url : [c.transport.command, ...(c.transport.args ?? [])].join(" "));
 /** What `set_connector` takes: the output-only fields are left out. */
 const sent = ({ error, tools, toolNames, blocked, readOnly, toConfirm, signedIn, ...c }: Connector) => c;
@@ -20,7 +27,7 @@ const sent = ({ error, tools, toolNames, blocked, readOnly, toConfirm, signedIn,
 export function Connectors({ bots }: { bots: Bot[] }) {
   const { lists, error: loadError } = usePerBot<Connector>(bots, "list_connectors", "connectors", "connectors_changed");
   // One row for a connector the bots have alike; one that differs in address or sign-in gets its own.
-  const rows = placed(lists, (c) => JSON.stringify([c.name, c.transport, !!c.oauth]));
+  const rows = placed(lists, (c) => JSON.stringify([c.name, c.transport, !!c.oauth, c.clientId ?? ""]));
   const [ask, setAsk] = useState<Ask>();
   const [form, setForm] = useState(blank);
   const [error, setError] = useState("");
@@ -35,7 +42,8 @@ export function Connectors({ bots }: { bots: Bot[] }) {
     items: bots.map((b) => ({ id: b.id, bot: b, label: b.name, note: taken.includes(b.id) ? "Has it already" : hasName(b.id, c.name) ? "Has one of this name: this replaces it" : undefined, off: taken.includes(b.id) })),
   });
   const put = (c: Connector) => (ids: string[]) => each(ids, (bot) => request("set_connector", { bot, connector: sent(c) }));
-  const draft = connectorOf(form);
+  const built = buildConnectorPayload(form);
+  const draft = built.ok ? built.connector : connectorOf(form);
 
   return (
     <section>
@@ -47,13 +55,18 @@ export function Connectors({ bots }: { bots: Bot[] }) {
       <ul className="rows">
         {rows.map((r) => {
           const sum = connectorSummary(r.users.map((u) => u.item), bots.length);
+          const first = r.users[0].item;
+          const kv = first.transport.type === "http" ? maskedKvSummary(first.transport.headers) : maskedKvSummary(first.transport.env);
+          const kvLabel = first.transport.type === "http" ? "Headers" : "Environment";
           return (
-            <li key={`${r.name}${address(r.users[0].item)}`}>
+            <li key={`${r.name}${address(first)}`}>
               <div className="what branded">
                 <BrandIcon namespace="connector" id={r.name} name={r.name} />
                 <div className="what-lines">
                   <strong>{r.name}</strong>
-                  <small><code>{address(r.users[0].item)}</code></small>
+                  <small><code>{address(first)}</code></small>
+                  {kv && <small>{kvLabel}: {kv}</small>}
+                  {first.oauth && first.clientId && <small>Client ID: <code>{first.clientId}</code></small>}
                 </div>
               </div>
               <div className="actions">
@@ -138,7 +151,7 @@ export function Connectors({ bots }: { bots: Bot[] }) {
               <small>Read from <a href={e.home} target="_blank" rel="noreferrer">{e.home}</a></small>
             </>
           )}
-          action={(e) => ({ label: "Add…", run: () => (setForm(formOf(e)), setAsk({ form: formOf(e), listed: e })) })}
+          action={(e) => ({ label: "Add…", run: () => (setForm(draftOf(e)), setAsk({ form: draftOf(e), listed: e })) })}
           report={setError}
         />
       )}
@@ -151,6 +164,7 @@ export function Connectors({ bots }: { bots: Bot[] }) {
           author={ask.listed?.author}
           may={connectorMay(draft)}
           who={who(draft)}
+          blocked={!built.ok ? built.error : undefined}
           action="Add"
           go={put(draft)}
           close={() => setAsk(undefined)}
@@ -159,7 +173,7 @@ export function Connectors({ bots }: { bots: Bot[] }) {
           <label>Name <input required maxLength={40} pattern="[a-z0-9_\-]{1,40}" title="a-z, 0-9, _ and -" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
           <label>
             Reached
-            <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as ConnectorForm["type"] })}>
+            <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as ConnectorDraft["type"] })}>
               <option value="http">over the web</option>
               <option value="stdio">by running a program</option>
             </select>
@@ -168,6 +182,13 @@ export function Connectors({ bots }: { bots: Bot[] }) {
             <>
               <label>Address <input type="url" required placeholder="https://example.com/mcp" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} /></label>
               <label><input type="checkbox" checked={form.oauth} onChange={(e) => setForm({ ...form, oauth: e.target.checked })} /> The server signs me in</label>
+              {form.oauth && (
+                <label>Client ID, if the server asks for one <input value={form.clientId ?? ""} onChange={(e) => setForm({ ...form, clientId: e.target.value })} /></label>
+              )}
+              <label>
+                Headers, one on each line
+                <textarea rows={3} placeholder="X-Region: eu-west" value={form.headers ?? ""} onChange={(e) => setForm({ ...form, headers: e.target.value })} />
+              </label>
             </>
           ) : (
             <>
@@ -176,6 +197,10 @@ export function Connectors({ bots }: { bots: Bot[] }) {
               <label>
                 Arguments, one on each line
                 <textarea rows={3} value={form.args} onChange={(e) => setForm({ ...form, args: e.target.value })} />
+              </label>
+              <label>
+                Environment, KEY=VALUE on each line
+                <textarea rows={3} placeholder="API_HOST=example.com" value={form.env ?? ""} onChange={(e) => setForm({ ...form, env: e.target.value })} />
               </label>
             </>
           )}
