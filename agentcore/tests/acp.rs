@@ -887,6 +887,8 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
         path,
         earlier,
         after,
+        change,
+        copies,
     } = &events[0]
     else {
         panic!("expected Event::Kept, got {events:?}");
@@ -895,6 +897,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
     assert_eq!(path, canon_dir.join("sub/created.txt").to_str().unwrap());
     assert_eq!(earlier, &None);
     assert_eq!(after, &Some(proto::undo::digest(b"fresh text")));
+    assert_eq!((change, copies), (&None, &None));
     assert_eq!(events[1], end(TurnEnd::Done, None));
     assert_eq!(
         fs::read_to_string(bridge.dir.join("sub/created.txt")).unwrap(),
@@ -929,6 +932,8 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
         path,
         earlier,
         after,
+        change,
+        copies,
     } = &events[0]
     else {
         panic!("expected Event::Kept, got {events:?}");
@@ -937,6 +942,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
     assert_eq!(path, canon_dir.join("existing.txt").to_str().unwrap());
     assert_eq!(earlier.as_deref(), Some("old text"));
     assert_eq!(after, &Some(proto::undo::digest(b"updated text")));
+    assert_eq!((change, copies), (&None, &None));
     assert_eq!(events[1], end(TurnEnd::Done, None));
     assert_eq!(
         fs::read_to_string(bridge.dir.join("existing.txt")).unwrap(),
