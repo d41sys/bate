@@ -1610,7 +1610,6 @@ fn client_terminals_are_cancelled_on_abort_start_and_open() {
     }
 }
 
-
 #[test]
 fn multi_location_edit_prompts_with_all_paths_and_never_falls_back_to_allow_always() {
     let mut bridge = Bridge::start("multi-loc");

@@ -1804,9 +1804,9 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
     use tungstenite::protocol::CloseFrame;
-    use std::os::unix::fs::PermissionsExt;
 
     fn synthetic_token() -> String {
         ["synthetic", "discord", "gateway", "test"].join("-")
