@@ -535,8 +535,6 @@ fn keys_reach(wins: &[Win], focused: Option<i32>, target: &Win) -> bool {
 fn focused_pid() -> Option<i32> {
     // SAFETY: plain call; the system-wide element is ours (create rule).
     let system = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateSystemWide()) };
-    // SAFETY: valid element.
-    unsafe { AXUIElementSetMessagingTimeout(system.as_CFTypeRef(), 1.0) };
     let app = attr(&system, "AXFocusedApplication")?;
     let mut pid = 0;
     // SAFETY: valid element and out-pointer.
