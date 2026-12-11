@@ -1,7 +1,9 @@
 //! What the helper does in other apps: lists their windows, reads a window's accessibility
 //! tree, acts on its elements, posts keys, chords, menu actions, scrolls and clicks, and takes a
-//! picture of one window. Pure mapping, chunking, matching and bounds helpers are unit-tested
-//! without macOS permissions.
+//! picture of one window. Most calls talk to macOS and need the user's permission; the pure
+//! helpers (mapping, chunking, matching and bounds, `find`, `apps_text`, `windows_list`,
+//! `screencapture_args`, `validate_png_bytes`) and the private capture temp file guard are
+//! unit-tested directly.
 
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
@@ -16,11 +18,17 @@ use core_foundation_sys::data::{
 };
 use core_foundation_sys::dictionary::CFDictionaryGetValue;
 use proto::desktop::Modifier;
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
+use std::fs::{DirBuilder, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::ptr::null;
 use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Most elements one `look` lists; the rest of a big window is cut.
 const MAX_ELEMENTS: usize = 500;
@@ -47,6 +55,14 @@ const K_CG_EVENT_FLAG_SHIFT: u64 = 1 << 17;
 const K_CG_EVENT_FLAG_CONTROL: u64 = 1 << 18;
 const K_CG_EVENT_FLAG_OPTION: u64 = 1 << 19;
 const K_CG_EVENT_FLAG_COMMAND: u64 = 1 << 20;
+/// Absolute path to macOS's built-in capture tool (avoids `PATH` lookup).
+const SCREENCAPTURE_PATH: &str = "/usr/sbin/screencapture";
+/// 8-byte PNG file signature.
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+/// Maximum stderr bytes kept from `screencapture` on failure.
+const MAX_STDERR_BYTES: usize = 4096;
+/// Darwin `<sys/fcntl.h>` `O_NOFOLLOW`: refuse symlinks when creating or reading temp files.
+const O_NOFOLLOW: i32 = 0x0100;
 
 type Raw = *const c_void;
 
@@ -980,13 +996,167 @@ pub fn click(win: &Win, x: f64, y: f64, double: bool) -> Result<String, String> 
     }
 }
 
+/// Arguments for `/usr/sbin/screencapture`: silent PNG written to `out_path`, capturing one
+/// window (without shadow) when `window_id` is given or the main display otherwise.
+pub fn screencapture_args(window_id: Option<u32>, out_path: &Path) -> Vec<OsString> {
+    match window_id {
+        Some(id) => vec![
+            OsString::from("-x"),
+            OsString::from("-o"),
+            OsString::from("-t"),
+            OsString::from("png"),
+            OsString::from("-l"),
+            OsString::from(id.to_string()),
+            out_path.as_os_str().to_os_string(),
+        ],
+        None => vec![
+            OsString::from("-x"),
+            OsString::from("-t"),
+            OsString::from("png"),
+            out_path.as_os_str().to_os_string(),
+        ],
+    }
+}
+
+/// Validates that `bytes` is a non-empty PNG within `max_bytes`.
+pub fn validate_png_bytes(bytes: &[u8], max_bytes: usize) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("Screen capture produced an empty file.".into());
+    }
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "Screen capture exceeds the {max_bytes}-byte limit."
+        ));
+    }
+    if !bytes.starts_with(PNG_MAGIC) {
+        return Err("Screen capture did not produce a valid PNG.".into());
+    }
+    Ok(())
+}
+
+/// A private `0600` temp file in a private `0700` folder of its own in `std::env::temp_dir()`,
+/// both removed on drop: whatever mode `screencapture` leaves the file in, no one else can
+/// reach it through the folder.
+struct TempCaptureFile {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl TempCaptureFile {
+    fn create() -> Result<Self, String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let tmp = std::env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..8 {
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let dir = tmp.join(format!("bate-capture-{pid}-{nanos}-{seq}"));
+            match DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("Could not create capture temp folder: {e}")),
+            }
+            let path = dir.join("capture.png");
+            let made = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(O_NOFOLLOW)
+                .open(&path);
+            let file = Self { dir, path };
+            return match made {
+                Ok(_) => Ok(file),
+                Err(e) => Err(format!("Could not create capture temp file: {e}")),
+            };
+        }
+        Err("Could not allocate a unique capture temp folder.".into())
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempCaptureFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+/// Fallback capture via `/usr/sbin/screencapture` for macOS 14+/15+ where
+/// `CGWindowListCreateImage*` returns null. Killed when it takes over `READ_TIME`.
+fn capture_via_screencapture(window_id: Option<u32>) -> Result<Vec<u8>, String> {
+    let tmp = TempCaptureFile::create()?;
+    let mut child = Command::new(SCREENCAPTURE_PATH)
+        .args(screencapture_args(window_id, tmp.path()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not start screencapture: {e}"))?;
+    // Read off this thread: a child that hangs with stderr open must not hold the wait.
+    let stderr = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = (&mut stderr)
+                .take(MAX_STDERR_BYTES as u64)
+                .read_to_end(&mut buf);
+            // The rest is drained so the child never blocks writing it.
+            let _ = io::copy(&mut stderr, &mut io::sink());
+            buf
+        })
+    });
+    let end = Instant::now() + READ_TIME;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("screencapture took too long and was stopped.".into());
+            }
+            Err(e) => return Err(format!("Could not wait for screencapture: {e}")),
+        }
+    };
+    let stderr_buf = stderr
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        let detail = String::from_utf8_lossy(&stderr_buf);
+        let detail = detail.trim();
+        return Err(if detail.is_empty() {
+            format!("screencapture failed ({status}).")
+        } else {
+            format!("screencapture failed ({status}): {detail}")
+        });
+    }
+    let max_bytes = proto::desktop::MAX_FRAME;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(tmp.path())
+        .map_err(|e| format!("Could not read screencapture output: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Could not read screencapture output: {e}"))?;
+    validate_png_bytes(&bytes, max_bytes)?;
+    Ok(bytes)
+}
+
 /// A PNG of the window, even where other windows cover it.
 pub fn screenshot(win: &Win) -> Result<Vec<u8>, String> {
     // Only this window (8), without its shadow (1).
     // SAFETY: plain call; the image is ours and `encode` releases it.
     let image = unsafe { CGWindowListCreateImage(null_rect(), 8, win.id, 1) };
     if image.is_null() {
-        return Err(format!("Could not take a picture of window {}.", win.id));
+        return capture_via_screencapture(Some(win.id))
+            .map_err(|_| format!("Could not take a picture of window {}.", win.id));
     }
     encode(image)
 }
@@ -1039,7 +1209,21 @@ pub fn screen() -> Result<Vec<u8>, String> {
         )
     };
     if image.is_null() {
-        return Err("Could not take a picture of the screen.".into());
+        // `screencapture` draws every window, Bate's too (a Quick Ask panel, a secret's
+        // card): it is used only while none is on screen, before and after.
+        if bate_shown() {
+            return Err(
+                "Could not take a picture of the screen while a Bate window is on it.".into(),
+            );
+        }
+        let png = capture_via_screencapture(None)
+            .map_err(|_| "Could not take a picture of the screen.".to_owned())?;
+        if bate_shown() {
+            return Err(
+                "Could not take a picture of the screen while a Bate window is on it.".into(),
+            );
+        }
+        return Ok(png);
     }
     encode(image)
 }
@@ -1047,6 +1231,25 @@ pub fn screen() -> Result<Vec<u8>, String> {
 /// Bate's own windows: the app, its Quick Ask panel.
 fn is_bate(owner: &str) -> bool {
     owner.eq_ignore_ascii_case("bate")
+}
+
+/// Whether a window of Bate's is on screen now, at any layer. Fails closed: true when the
+/// windows cannot be listed.
+fn bate_shown() -> bool {
+    // SAFETY: plain call; the list is ours to release, which the wrapper does.
+    let list = unsafe { CGWindowListCopyWindowInfo(1, 0) };
+    if list.is_null() {
+        return true;
+    }
+    // SAFETY: the copy is ours (create rule).
+    let list = unsafe { CFType::wrap_under_create_rule(list as CFTypeRef) };
+    // SAFETY: `list` is a CFArray, which that call returns.
+    let count = unsafe { CFArrayGetCount(list.as_CFTypeRef().cast()) };
+    (0..count).any(|i| {
+        // SAFETY: `i` is in range; the entries are dictionaries.
+        let entry = unsafe { CFArrayGetValueAtIndex(list.as_CFTypeRef().cast(), i) };
+        string(get(entry, "kCGWindowOwnerName")).is_some_and(|owner| is_bate(&owner))
+    })
 }
 
 /// The windows on screen that are not Bate's, one to a line: `id`, app and title, with tabs between.
@@ -1264,6 +1467,32 @@ mod tests {
     }
 
     #[test]
+    fn screencapture_args_builds_window_and_fullscreen_invocations() {
+        let path = Path::new("/tmp/bate-test-shot.png");
+        assert_eq!(
+            screencapture_args(Some(42), path),
+            vec![
+                OsString::from("-x"),
+                OsString::from("-o"),
+                OsString::from("-t"),
+                OsString::from("png"),
+                OsString::from("-l"),
+                OsString::from("42"),
+                OsString::from("/tmp/bate-test-shot.png"),
+            ]
+        );
+        assert_eq!(
+            screencapture_args(None, path),
+            vec![
+                OsString::from("-x"),
+                OsString::from("-t"),
+                OsString::from("png"),
+                OsString::from("/tmp/bate-test-shot.png"),
+            ]
+        );
+    }
+
+    #[test]
     fn chunk_type_text_respects_boundaries_and_utf8() {
         assert!(chunk_type_text("").is_empty());
         assert_eq!(chunk_type_text("hello"), vec!["hello"]);
@@ -1336,5 +1565,42 @@ mod tests {
         assert!(menu_label_matches("File", "file"));
         assert!(menu_label_matches(" Save As… ", "save as…"));
         assert!(!menu_label_matches("Save", "Save As"));
+    }
+
+    #[test]
+    fn validate_png_bytes_enforces_header_and_bounds() {
+        let mut png = PNG_MAGIC.to_vec();
+        png.extend_from_slice(&[0u8; 16]);
+        assert!(validate_png_bytes(&png, 64).is_ok());
+        assert!(validate_png_bytes(&png, png.len()).is_ok());
+
+        assert!(validate_png_bytes(b"", 64).is_err());
+        assert!(validate_png_bytes(b"not a png file", 64).is_err());
+        assert!(validate_png_bytes(&PNG_MAGIC[..7], 64).is_err());
+        assert!(validate_png_bytes(&png, png.len() - 1).is_err());
+    }
+
+    #[test]
+    fn temp_capture_file_is_private_and_removed_on_drop() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = {
+            let tmp = TempCaptureFile::create().unwrap();
+            let path = tmp.path().to_path_buf();
+            let meta = std::fs::metadata(&path).unwrap();
+            assert!(meta.is_file());
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            let dir = path.parent().unwrap();
+            assert_eq!(
+                fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            // The producer can replace the file with a looser mode.
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            path
+        };
+        assert!(!path.exists());
+        assert!(!path.parent().unwrap().exists());
     }
 }
