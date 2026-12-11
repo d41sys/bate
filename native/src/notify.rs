@@ -385,8 +385,11 @@ mod system {
         #[name = "BateNativeNotificationDelegate"]
         struct Delegate;
 
+        // SAFETY: the superclass is `NSObject`, which implements the protocol.
         unsafe impl NSObjectProtocol for Delegate {}
 
+        // SAFETY: the one method below has the selector and the argument types that the protocol
+        // declares for it.
         unsafe impl UNUserNotificationCenterDelegate for Delegate {
             #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
             fn did_receive(
@@ -408,6 +411,7 @@ mod system {
     // SAFETY: the delegate holds a closure that is `Send` and `Sync` and nothing else; the system
     // calls it from its own queue.
     unsafe impl Send for Delegate {}
+    // SAFETY: as for `Send`: the closure is `Sync`, and nothing else is shared.
     unsafe impl Sync for Delegate {}
 
     /// The notification centre keeps its delegate weakly.

@@ -20,8 +20,10 @@ impl Zone {
             Zone::Fixed(minutes) => minutes,
             Zone::Local => {
                 let seconds = ms.div_euclid(1000) as libc::time_t;
-                // SAFETY: `tm` is plain data that `localtime_r` fills in; both pointers are valid.
+                // SAFETY: `libc::tm` is plain data, for which all zeroes is a valid value.
                 let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+                // SAFETY: both pointers are valid for the call, and `localtime_r` writes only
+                // into `tm`.
                 let filled = unsafe { libc::localtime_r(&seconds, &mut tm) };
                 if filled.is_null() {
                     0
