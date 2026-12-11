@@ -731,11 +731,15 @@ fn fuzz_secrets_memory_quick_qr_and_undo() {
 
 #[test]
 fn fuzz_apple_permissions_and_wire_types() {
-    // Permission invariants: only AppleChange always asks.
+    // Permission invariants: only AppleChange and HardStop always ask; only Read and
+    // BrowserRead default to Always.
     for kind in Kind::ALL {
-        assert_eq!(kind.always_asks(), kind == Kind::AppleChange);
+        assert_eq!(
+            kind.always_asks(),
+            matches!(kind, Kind::AppleChange | Kind::HardStop)
+        );
         let default = kind.default_level();
-        if kind == Kind::Read {
+        if matches!(kind, Kind::Read | Kind::BrowserRead) {
             assert_eq!(default, Level::Always);
         } else {
             assert_eq!(default, Level::Ask);
