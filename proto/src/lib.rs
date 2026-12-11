@@ -26,12 +26,13 @@ pub mod secrets;
 #[cfg(target_os = "macos")]
 pub mod signer;
 pub mod skills;
+pub mod surfaces;
 pub mod undo;
 
 /// Engine protocol version this build speaks; an engine announces it in `ready`.
 pub const PROTOCOL: u32 = 1;
-/// Largest service → engine frame, newline included.
-pub const MAX_OP_FRAME: usize = 1 << 20;
+/// Largest service → engine frame, newline included (sized for inline browser screenshots).
+pub const MAX_OP_FRAME: usize = 8 << 20;
 /// Largest engine → service frame, newline included. Tool output is forwarded whole.
 pub const MAX_EVENT_FRAME: usize = 64 << 20;
 /// Tool rounds a turn may take unless the bot has its own limit.
@@ -140,13 +141,16 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// What came of the open `browser` request: the page as the bot sees it, or why not.
+    /// What came of the open `browser` request: the page as the bot sees it (plus any inline
+    /// screenshot images), or why not.
     BrowserResult {
         request: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
     },
     /// What came of the open `desktop` request: what the helper saw or did, or why not.
     DesktopResult {
@@ -402,6 +406,15 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+}
+
+/// An inline base64-encoded image returned by a tool (e.g. a browser screenshot) for
+/// vision-capable models.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Image {
+    pub media_type: String,
+    pub data: String,
 }
 
 /// The bot that makes a check: its name, and its own instructions, which the check's request

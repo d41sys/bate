@@ -19,6 +19,16 @@ use std::time::{Duration, Instant};
 /// engine run by hand have it, what the model starts (commands, connectors) does not get it.
 pub const KEY: &str = "BATE_MODEL_API_KEY";
 
+/// The variable with the cross-provider fallback server's key. Stripped from child processes
+/// everywhere `KEY` is stripped, and never written to logs, errors, or emitted events.
+pub const FALLBACK_KEY: &str = "BATE_FALLBACK_API_KEY";
+
+/// Default consecutive eligible primary failures before opening the failover circuit breaker.
+pub const DEFAULT_FALLBACK_THRESHOLD: u32 = 2;
+
+/// Default cooldown window during which an open circuit routes directly to the fallback target.
+pub const DEFAULT_FALLBACK_COOLDOWN: Duration = Duration::from_secs(60);
+
 /// The stream's last line.
 const DONE: &str = "[DONE]";
 
@@ -41,6 +51,18 @@ pub enum Api {
     Anthropic,
 }
 
+impl Api {
+    /// Parses an explicit API tag (`chat`, `responses`, `anthropic`).
+    pub fn parse(raw: &str) -> Option<Api> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "chat" => Some(Api::Chat),
+            "responses" => Some(Api::Responses),
+            "anthropic" => Some(Api::Anthropic),
+            _ => None,
+        }
+    }
+}
+
 /// Infer API style from a server URL when no explicit `api` tag was provided.
 pub fn detect_api(url: &str) -> Api {
     let lower = url.trim_end_matches('/').to_ascii_lowercase();
@@ -54,6 +76,221 @@ pub fn detect_api(url: &str) -> Api {
     }
 }
 
+/// Failure category eligible for cross-provider failover.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FallbackReason {
+    /// HTTP 429 (rate limit or quota exhaustion).
+    RateLimit,
+    /// HTTP 5xx server error.
+    ServerError,
+    /// Network, connection, timeout, or stream transport error.
+    Transport,
+}
+
+impl FallbackReason {
+    /// All default failover reasons.
+    pub const ALL: [FallbackReason; 3] = [
+        FallbackReason::RateLimit,
+        FallbackReason::ServerError,
+        FallbackReason::Transport,
+    ];
+
+    fn parse(raw: &str) -> Option<FallbackReason> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "rate_limit" | "ratelimit" | "rate-limit" | "429" => Some(FallbackReason::RateLimit),
+            "server_error" | "servererror" | "server-error" | "5xx" => {
+                Some(FallbackReason::ServerError)
+            }
+            "transport" | "network" | "timeout" => Some(FallbackReason::Transport),
+            _ => None,
+        }
+    }
+}
+
+/// Secondary provider target used when cross-provider failover triggers or the circuit is open.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FallbackTarget {
+    pub url: String,
+    pub api: Option<Api>,
+    pub model: String,
+    pub api_key: Option<String>,
+}
+
+impl FallbackTarget {
+    /// Resolves the API protocol, inferring from `url` when `api` is omitted.
+    pub fn effective_api(&self) -> Api {
+        self.api.unwrap_or_else(|| detect_api(&self.url))
+    }
+}
+
+impl std::fmt::Debug for FallbackTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FallbackTarget")
+            .field("url", &self.url)
+            .field("api", &self.api)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
+/// Policy configuring cross-provider failover triggers and circuit-breaker thresholds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FallbackPolicy {
+    pub target: FallbackTarget,
+    pub on: Vec<FallbackReason>,
+    pub failure_threshold: u32,
+    pub cooldown: Duration,
+}
+
+impl FallbackPolicy {
+    /// Creates a policy with all default failover reasons, threshold 2, and 60s cooldown.
+    pub fn new(target: FallbackTarget) -> Self {
+        Self {
+            target,
+            on: FallbackReason::ALL.to_vec(),
+            failure_threshold: DEFAULT_FALLBACK_THRESHOLD,
+            cooldown: DEFAULT_FALLBACK_COOLDOWN,
+        }
+    }
+
+    /// Loads an optional cross-provider fallback policy from the process environment.
+    pub fn from_env() -> Option<Self> {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let url = get("BATE_FALLBACK_URL")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())?;
+        let model = get("BATE_FALLBACK_MODEL")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())?;
+        let api = get("BATE_FALLBACK_API").and_then(|s| Api::parse(&s));
+        let api_key = get(FALLBACK_KEY).filter(|s| !s.is_empty());
+        let mut policy = Self::new(FallbackTarget {
+            url,
+            api,
+            model,
+            api_key,
+        });
+        if let Some(raw_on) = get("BATE_FALLBACK_ON") {
+            let parsed: Vec<FallbackReason> = raw_on
+                .split(',')
+                .filter_map(FallbackReason::parse)
+                .collect();
+            if !parsed.is_empty() {
+                policy.on = parsed;
+            }
+        }
+        if let Some(threshold) =
+            get("BATE_FALLBACK_THRESHOLD").and_then(|v| v.trim().parse::<u32>().ok())
+        {
+            policy.failure_threshold = threshold.max(1);
+        }
+        policy.cooldown = get("BATE_FALLBACK_COOLDOWN_MS")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(DEFAULT_FALLBACK_COOLDOWN, Duration::from_millis);
+        Some(policy)
+    }
+
+    /// Whether `fail` is eligible to trigger cross-provider failover under this policy.
+    /// Never matches once any output delta has already streamed (`fail.streamed == true`).
+    pub fn matches(&self, fail: &Fail) -> bool {
+        fail.fallback_eligible
+            && !fail.streamed
+            && fail.reason.is_some_and(|r| self.on.contains(&r))
+    }
+}
+
+/// Deterministic state of the primary-provider circuit breaker.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CircuitState {
+    Closed { consecutive_failures: u32 },
+    Open { until: Instant },
+    HalfOpen,
+}
+
+/// Routing decision returned by `CircuitBreaker::route_at`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Route {
+    Primary,
+    PrimaryProbe,
+    Fallback,
+}
+
+/// Pure, deterministic cooldown circuit breaker driven by caller-supplied `Instant`.
+#[derive(Clone, Debug)]
+pub struct CircuitBreaker {
+    failure_threshold: u32,
+    cooldown: Duration,
+    state: CircuitState,
+}
+
+impl CircuitBreaker {
+    /// Creates a closed circuit breaker, clamping `failure_threshold` to at least 1.
+    pub fn new(failure_threshold: u32, cooldown: Duration) -> Self {
+        Self {
+            failure_threshold: failure_threshold.max(1),
+            cooldown,
+            state: CircuitState::Closed {
+                consecutive_failures: 0,
+            },
+        }
+    }
+
+    /// Chooses the route for the next call at `now`, moving `Open -> HalfOpen` once cooldown ends.
+    pub fn route_at(&mut self, now: Instant) -> Route {
+        match self.state {
+            CircuitState::Closed { .. } => Route::Primary,
+            CircuitState::Open { until } if now < until => Route::Fallback,
+            CircuitState::Open { .. } => {
+                self.state = CircuitState::HalfOpen;
+                Route::PrimaryProbe
+            }
+            CircuitState::HalfOpen => Route::PrimaryProbe,
+        }
+    }
+
+    /// Records a successful primary call, closing the circuit and resetting its failure count.
+    pub fn record_primary_success(&mut self) {
+        self.state = CircuitState::Closed {
+            consecutive_failures: 0,
+        };
+    }
+
+    /// Records a primary failure at `now`. Ineligible failures leave circuit state unchanged.
+    pub fn record_primary_failure_at(&mut self, now: Instant, eligible: bool) {
+        if !eligible {
+            return;
+        }
+        let until = now.checked_add(self.cooldown).unwrap_or(now);
+        match self.state {
+            CircuitState::HalfOpen | CircuitState::Open { .. } => {
+                self.state = CircuitState::Open { until };
+            }
+            CircuitState::Closed {
+                consecutive_failures,
+            } => {
+                let count = consecutive_failures.saturating_add(1);
+                if count >= self.failure_threshold {
+                    self.state = CircuitState::Open { until };
+                } else {
+                    self.state = CircuitState::Closed {
+                        consecutive_failures: count,
+                    };
+                }
+            }
+        }
+    }
+
+    /// Returns the current circuit state for inspection in tests.
+    #[cfg(test)]
+    pub fn state(&self) -> CircuitState {
+        self.state
+    }
+}
+
 /// Why a model call failed.
 pub struct Fail {
     pub why: String,
@@ -62,6 +299,8 @@ pub struct Fail {
     /// Rate limit, quota exhaustion, server error, or network error: switching to a fallback model
     /// may succeed.
     pub fallback_eligible: bool,
+    /// Failure classification for `FallbackPolicy::matches`.
+    pub reason: Option<FallbackReason>,
     /// True if any output delta had already been streamed to the caller before failing.
     pub streamed: bool,
     /// How long the server asked us to wait (`Retry-After`).
@@ -77,6 +316,7 @@ impl From<String> for Fail {
             why,
             transient: false,
             fallback_eligible: false,
+            reason: None,
             streamed: false,
             wait: None,
             once: false,
@@ -88,6 +328,7 @@ fn transient(why: String) -> Fail {
     Fail {
         transient: true,
         fallback_eligible: true,
+        reason: Some(FallbackReason::Transport),
         ..Fail::from(why)
     }
 }
@@ -525,15 +766,36 @@ fn responses_body(ask: &Ask, search: bool) -> Value {
     body
 }
 
+/// What each model server refused, by its address: a fallback server's 400 must not change
+/// what the primary is asked, nor the other way. Kept by the engine beyond one turn.
+#[derive(Default)]
+pub struct Refused(std::sync::Mutex<HashMap<String, Refusals>>);
+
+#[derive(Default, Clone, Copy)]
+struct Refusals {
+    /// Its web search tool: no later request offers the tool again.
+    search: bool,
+    /// `stream_options` on a chat server, which took the request without it.
+    usage: bool,
+    /// `reasoning_effort` / `reasoning`, taken without.
+    effort: bool,
+}
+
+impl Refused {
+    fn of(&self, server: &str) -> Refusals {
+        let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(server).copied().unwrap_or_default()
+    }
+
+    fn mark(&self, server: &str, set: impl FnOnce(&mut Refusals)) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        set(map.entry(server.to_owned()).or_default());
+    }
+}
+
 pub struct Provider {
     agent: ureq::Agent,
-    /// Set once the provider refused a request for its web search tool; kept by the engine
-    /// beyond one turn, so no later request offers the tool again.
-    search_refused: Arc<AtomicBool>,
-    /// A chat server answered 400 to `stream_options` and took the request without it.
-    usage_refused: Arc<AtomicBool>,
-    /// A server answered 400 to `reasoning_effort` / `reasoning` and took the request without it.
-    effort_refused: Arc<AtomicBool>,
+    refused: Arc<Refused>,
     /// How long a call may send nothing; `BATE_MODEL_IDLE_MS`.
     idle: Duration,
     /// The first wait before a retry; `BATE_MODEL_RETRY_MS`.
@@ -645,19 +907,13 @@ fn pause(wait: Duration, abort: &AtomicBool) -> bool {
 }
 
 impl Provider {
-    pub fn new(
-        search_refused: Arc<AtomicBool>,
-        usage_refused: Arc<AtomicBool>,
-        effort_refused: Arc<AtomicBool>,
-    ) -> Provider {
+    pub fn new(refused: Arc<Refused>) -> Provider {
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .build();
         Provider {
             agent: ureq::Agent::new_with_config(config),
-            search_refused,
-            usage_refused,
-            effort_refused,
+            refused,
             idle: millis("BATE_MODEL_IDLE_MS", IDLE),
             wait: millis("BATE_MODEL_RETRY_MS", RETRY_WAIT),
         }
@@ -680,14 +936,14 @@ impl Provider {
         // The reason of a 400 that may have been the web search tool, until the request
         // without it shows which it was.
         let mut tried_search = None;
-        let mut search =
-            ask.web_search && api == Api::Responses && !self.search_refused.load(Ordering::Relaxed);
+        let refused = self.refused.of(base_url);
+        let mut search = ask.web_search && api == Api::Responses && !refused.search;
         // The same for a chat server and the option that asks it for `usage`.
         let mut tried_usage = None;
-        let mut usage = api == Api::Chat && !self.usage_refused.load(Ordering::Relaxed);
+        let mut usage = api == Api::Chat && !refused.usage;
         // The same for servers that refuse `reasoning_effort` / `reasoning` (issue #18).
         let mut tried_effort = None;
-        let mut use_effort = ask.effort.is_some() && !self.effort_refused.load(Ordering::Relaxed);
+        let mut use_effort = ask.effort.is_some() && !refused.effort;
         let mut last = false;
         loop {
             let mut streamed = false;
@@ -699,35 +955,44 @@ impl Provider {
                     ..*ask
                 }
             };
-            let once = self.once(
-                base_url,
-                key,
-                api,
-                (search, usage),
-                &effective_ask,
-                abort,
-                |d| {
-                    streamed = true;
-                    on(d)
-                },
-            );
+            let once = self
+                .once(
+                    base_url,
+                    key,
+                    api,
+                    (search, usage),
+                    &effective_ask,
+                    abort,
+                    |d| {
+                        streamed = true;
+                        on(d)
+                    },
+                )
+                .map_err(|mut fail| {
+                    if let Some(k) = key.filter(|k| !k.is_empty())
+                        && fail.why.contains(k)
+                    {
+                        fail.why = fail.why.replace(k, "[redacted]");
+                    }
+                    fail
+                });
             // The request without the option was not refused as a bad request: the option was why.
             if let Some(first) = tried_search.take()
                 && !matches!(&once, Err(fail) if bad_request(&fail.why))
             {
-                self.search_refused.store(true, Ordering::Relaxed);
+                self.refused.mark(base_url, |r| r.search = true);
                 eprintln!("web search is left out: {first}");
             }
             if let Some(first) = tried_usage.take()
                 && !matches!(&once, Err(fail) if bad_request(&fail.why))
             {
-                self.usage_refused.store(true, Ordering::Relaxed);
+                self.refused.mark(base_url, |r| r.usage = true);
                 eprintln!("usage is not counted: {first}");
             }
             if let Some(first) = tried_effort.take()
                 && !matches!(&once, Err(fail) if bad_request(&fail.why))
             {
-                self.effort_refused.store(true, Ordering::Relaxed);
+                self.refused.mark(base_url, |r| r.effort = true);
                 eprintln!("reasoning effort is left out: {first}");
             }
             let fail = match once {
@@ -911,10 +1176,18 @@ impl Provider {
                         .iter()
                         .any(|q| text.contains(q));
                     let retryable = (status.as_u16() == 429 && !quota) || status.is_server_error();
+                    let reason = if status.as_u16() == 429 {
+                        Some(FallbackReason::RateLimit)
+                    } else if status.is_server_error() {
+                        Some(FallbackReason::ServerError)
+                    } else {
+                        None
+                    };
                     return Err(Fail {
                         why: format!("the model server answered {status}: {}", text.trim()),
                         transient: retryable,
-                        fallback_eligible: status.as_u16() == 429 || status.is_server_error(),
+                        fallback_eligible: reason.is_some(),
+                        reason,
                         streamed: false,
                         wait: asked,
                         once: false,
@@ -1567,6 +1840,217 @@ mod tests {
         assert_eq!(tr["content"][1]["type"], "image");
         assert_eq!(tr["content"][1]["source"]["media_type"], "image/png");
         assert_eq!(tr["content"][1]["source"]["data"], "iVBORw==");
+    }
+
+    #[test]
+    fn circuit_breaker_transitions_closed_open_half_open_closed_deterministically() {
+        let t0 = Instant::now();
+        let cooldown = Duration::from_secs(60);
+        let mut cb = CircuitBreaker::new(2, cooldown);
+        assert_eq!(
+            cb.state(),
+            CircuitState::Closed {
+                consecutive_failures: 0
+            }
+        );
+        assert_eq!(cb.route_at(t0), Route::Primary);
+
+        // 1st eligible failure stays Closed with count = 1.
+        cb.record_primary_failure_at(t0, true);
+        assert_eq!(
+            cb.state(),
+            CircuitState::Closed {
+                consecutive_failures: 1
+            }
+        );
+        assert_eq!(cb.route_at(t0 + Duration::from_secs(1)), Route::Primary);
+
+        // 2nd consecutive eligible failure opens circuit until t1 + 60s.
+        let t1 = t0 + Duration::from_secs(5);
+        cb.record_primary_failure_at(t1, true);
+        let until = t1 + cooldown;
+        assert_eq!(cb.state(), CircuitState::Open { until });
+
+        // Before cooldown ends, route goes straight to Fallback.
+        assert_eq!(cb.route_at(t1 + Duration::from_secs(30)), Route::Fallback);
+        assert_eq!(cb.state(), CircuitState::Open { until });
+
+        // At cooldown boundary (now >= until), transitions to HalfOpen and probes primary.
+        assert_eq!(cb.route_at(until), Route::PrimaryProbe);
+        assert_eq!(cb.state(), CircuitState::HalfOpen);
+        assert_eq!(
+            cb.route_at(until + Duration::from_secs(1)),
+            Route::PrimaryProbe
+        );
+
+        // Primary success resets circuit back to Closed { 0 }.
+        cb.record_primary_success();
+        assert_eq!(
+            cb.state(),
+            CircuitState::Closed {
+                consecutive_failures: 0
+            }
+        );
+        assert_eq!(cb.route_at(until + Duration::from_secs(2)), Route::Primary);
+    }
+
+    #[test]
+    fn circuit_breaker_reopens_from_half_open_and_ignores_ineligible_failures() {
+        let t0 = Instant::now();
+        let cooldown = Duration::from_secs(30);
+        // Threshold 0 clamps to 1.
+        let mut cb = CircuitBreaker::new(0, cooldown);
+
+        // Ineligible failure (e.g. 400 bad request or streamed error) leaves circuit unchanged.
+        cb.record_primary_failure_at(t0, false);
+        assert_eq!(
+            cb.state(),
+            CircuitState::Closed {
+                consecutive_failures: 0
+            }
+        );
+
+        // One eligible failure opens immediately (clamped threshold = 1).
+        cb.record_primary_failure_at(t0, true);
+        let first_until = t0 + cooldown;
+        assert_eq!(cb.state(), CircuitState::Open { until: first_until });
+
+        // After cooldown, enter HalfOpen.
+        assert_eq!(cb.route_at(first_until), Route::PrimaryProbe);
+        assert_eq!(cb.state(), CircuitState::HalfOpen);
+
+        // Ineligible failure during HalfOpen does not re-open circuit.
+        cb.record_primary_failure_at(first_until + Duration::from_secs(1), false);
+        assert_eq!(cb.state(), CircuitState::HalfOpen);
+
+        // Eligible failure during HalfOpen immediately re-opens for another cooldown.
+        let t_fail = first_until + Duration::from_secs(2);
+        cb.record_primary_failure_at(t_fail, true);
+        assert_eq!(
+            cb.state(),
+            CircuitState::Open {
+                until: t_fail + cooldown
+            }
+        );
+        assert_eq!(
+            cb.route_at(t_fail + Duration::from_secs(10)),
+            Route::Fallback
+        );
+    }
+
+    #[test]
+    fn circuit_breaker_success_resets_partial_failure_streak() {
+        let t0 = Instant::now();
+        let mut cb = CircuitBreaker::new(2, Duration::from_secs(60));
+        cb.record_primary_failure_at(t0, true);
+        assert_eq!(
+            cb.state(),
+            CircuitState::Closed {
+                consecutive_failures: 1
+            }
+        );
+        cb.record_primary_success();
+        assert_eq!(
+            cb.state(),
+            CircuitState::Closed {
+                consecutive_failures: 0
+            }
+        );
+        // One more failure after a success still stays closed.
+        cb.record_primary_failure_at(t0 + Duration::from_secs(1), true);
+        assert_eq!(
+            cb.state(),
+            CircuitState::Closed {
+                consecutive_failures: 1
+            }
+        );
+    }
+
+    #[test]
+    fn fallback_policy_matches_filters_reasons_and_rejects_streamed_or_ineligible_errors() {
+        let target = FallbackTarget {
+            url: "http://127.0.0.1:9999/v1".into(),
+            api: None,
+            model: "backup-model".into(),
+            api_key: None,
+        };
+        let mut policy = FallbackPolicy::new(target);
+
+        let make_fail = |reason: Option<FallbackReason>, eligible: bool, streamed: bool| Fail {
+            why: "err".into(),
+            transient: eligible,
+            fallback_eligible: eligible,
+            reason,
+            streamed,
+            wait: None,
+            once: false,
+        };
+
+        // Default policy matches all three unstreamed eligible reasons.
+        assert!(policy.matches(&make_fail(Some(FallbackReason::RateLimit), true, false)));
+        assert!(policy.matches(&make_fail(Some(FallbackReason::ServerError), true, false)));
+        assert!(policy.matches(&make_fail(Some(FallbackReason::Transport), true, false)));
+
+        // Never matches once output has streamed.
+        assert!(!policy.matches(&make_fail(Some(FallbackReason::Transport), true, true)));
+        assert!(!policy.matches(&make_fail(Some(FallbackReason::ServerError), true, true)));
+
+        // Never matches ineligible errors (e.g. 400 / 401).
+        assert!(!policy.matches(&make_fail(None, false, false)));
+        assert!(!policy.matches(&make_fail(Some(FallbackReason::RateLimit), false, false)));
+
+        // Respects restricted `on` reasons.
+        policy.on = vec![FallbackReason::RateLimit];
+        assert!(policy.matches(&make_fail(Some(FallbackReason::RateLimit), true, false)));
+        assert!(!policy.matches(&make_fail(Some(FallbackReason::ServerError), true, false)));
+        assert!(!policy.matches(&make_fail(Some(FallbackReason::Transport), true, false)));
+    }
+
+    #[test]
+    fn fallback_target_debug_redacts_api_key_and_from_lookup_parses_settings() {
+        let synthetic = format!("unit-fb-key-{}", std::process::id());
+        let with_key = FallbackTarget {
+            url: "http://127.0.0.1:4101/v1".into(),
+            api: Some(Api::Anthropic),
+            model: "backup-m".into(),
+            api_key: Some(synthetic.clone()),
+        };
+        let dbg = format!("{with_key:?}");
+        assert!(!dbg.contains(&synthetic), "key leaked into Debug: {dbg}");
+        assert!(dbg.contains("[redacted]"), "expected redacted tag: {dbg}");
+
+        let without_key = FallbackTarget {
+            api_key: None,
+            ..with_key
+        };
+        let dbg_none = format!("{without_key:?}");
+        assert!(dbg_none.contains("api_key: None"), "{dbg_none}");
+
+        // Missing URL or model yields None.
+        assert!(FallbackPolicy::from_lookup(|_| None).is_none());
+
+        let parsed = FallbackPolicy::from_lookup(|k| match k {
+            "BATE_FALLBACK_URL" => Some("http://127.0.0.1:4200/v1".into()),
+            "BATE_FALLBACK_MODEL" => Some("secondary-m".into()),
+            "BATE_FALLBACK_API" => Some("responses".into()),
+            FALLBACK_KEY => Some(synthetic.clone()),
+            "BATE_FALLBACK_ON" => Some("429,5xx".into()),
+            "BATE_FALLBACK_THRESHOLD" => Some("0".into()),
+            "BATE_FALLBACK_COOLDOWN_MS" => Some("250".into()),
+            _ => None,
+        })
+        .expect("policy parsed");
+        assert_eq!(parsed.target.url, "http://127.0.0.1:4200/v1");
+        assert_eq!(parsed.target.model, "secondary-m");
+        assert_eq!(parsed.target.api, Some(Api::Responses));
+        assert_eq!(parsed.target.effective_api(), Api::Responses);
+        assert_eq!(parsed.target.api_key.as_deref(), Some(synthetic.as_str()));
+        assert_eq!(
+            parsed.on,
+            vec![FallbackReason::RateLimit, FallbackReason::ServerError]
+        );
+        assert_eq!(parsed.failure_threshold, 1);
+        assert_eq!(parsed.cooldown, Duration::from_millis(250));
     }
 
     #[test]

@@ -13,7 +13,7 @@ The service starts the program with the bot's folder as its working directory (`
 ## Frames
 
 - One JSON object per line, UTF-8, `\n`-terminated.
-- Service → engine lines are capped at `proto::MAX_OP_FRAME` (1 MiB). Engine → service lines at `proto::MAX_EVENT_FRAME` (64 MiB), because tool output is forwarded whole.
+- Service → engine lines are capped at `proto::MAX_OP_FRAME` (8 MiB). Engine → service lines at `proto::MAX_EVENT_FRAME` (64 MiB), because tool output is forwarded whole.
 - A line over the cap ends the connection (`read_frame` returns `FileTooLarge`; the rest of the line is unread). A line that is not a JSON object, or whose `type` is not in the lists below, is refused (`InvalidData`) and the next line is read normally.
 - Field names are camelCase. `type` values are snake_case.
 
@@ -45,7 +45,7 @@ Each request is `{"id":"…","type":"<op>",…fields}`. `id` is a string chosen 
 | `skills_off` | `names` | The names of the bot's own skills that are switched off (see Skills), the whole list each time (empty: none); sent when the engine starts (when not empty) and when the list changes. The model is not told about them, from the next turn on. An installed agent (ACP) ignores it. |
 | `peers` | `peers`, `leads` | The bots this one may message (`proto::projects::Peer`: `id`, `name`, `lead`), the other bots of its project, the whole list each time, and whether this bot leads its project. |
 | `reply` | `message`, `text?`, `error?` | What came of the open `message`: the other bot's reply, or why there is none. |
-| `browser_result` | `request`, `output?`, `error?` | What came of the open `browser` request: the page after the action, or why not. |
+| `browser_result` | `request`, `output?`, `error?`, `images?` | What came of the open `browser` request: the page after the action (and any inline screenshot images `[{mediaType, data}]`), or why not. |
 | `desktop_result` | `request`, `output?`, `error?` | What came of the open `desktop` request: what the helper saw or did, or why not. |
 | `apple_result` | `request`, `output?`, `error?` | What came of the open `apple` request: what the app returned, or why not. |
 | `check_back_result` | `request`, `output?`, `error?` | What came of the open `check_back` request: when the later turn is set for, or why it was refused. |
@@ -293,6 +293,7 @@ A `Bot` also has `waiting`: `true` while a question is open in any of its conver
 | `{"type":"workplaces_changed"}` | Re-run `list_workplaces`: one was installed, approved or removed. |
 | `{"type":"surfaces_changed","projectId"}` | Re-run `list_surfaces`: the program's list of surfaces changed. Sent only to a window that said `watch_surfaces` for the project. |
 | `{"type":"surface_changed","projectId","uri"}` | Re-run `read_surface` for what is open: the program says the surface changed (a bot's tool call, or any other cause). Sent only to a window that has `uri` open (`watch_surfaces`). |
+| `{"type":"bate_event","bot","topic","source?","payload","tsMs"}` | An event a bot's installed agent sent over its bridge (`notifications/bate/event`, see Loopback MCP tool bridge). Sent only to the windows on this Mac: a page on a paired device never gets it. |
 | `{"type":"skills_changed","bot"}` | Re-run `list_skills`. |
 | `{"type":"memory_changed","bot"}` or `{"type":"memory_changed","projectId"}` | A window changed a note of the bot or of the project (a restore or an undo too): re-run `list_memory`, `list_deleted_memory` and the versions shown. What a bot writes itself is not announced. |
 
@@ -738,9 +739,11 @@ Bate's engine has a `browser` tool, asked about as kind `connector`, target `bro
 
 | `action` | Fields | Does |
 |---|---|---|
-| `open` | `url` | Goes to the address: `http` or `https` only, never a file of this Mac or the browser's own pages. |
+| `open` | `url` | Goes to the address: `http` or `https` only, with no userinfo; cloud metadata hosts and local/private IP addresses are refused unless `BATE_BROWSER_ALLOW_LOCAL=1` is explicitly set for local testing. |
 | `look` | none | Nothing. |
+| `screenshot` | `som?` | Takes a PNG screenshot of the current web page (up to 4 MiB decoded) and returns it inline in `browser_result` (`images`) alongside the page summary; with `som`, the numbered elements are outlined and labelled in the picture. Refused while a password field on the page holds a value or the page's host is the site of one of the bot's secrets. |
 | `click` | `element` | Clicks the element with that number. |
+| `click_at` | `x`, `y`, `button?`, `clickCount?` | Dispatches trusted mouse events (`mouseMoved`, `mousePressed`, `mouseReleased`) at finite viewport coordinates (`0..=16384`), with `button` (`left`, `right` or `middle`, default `left`) and `clickCount` (`1` or `2`, default `1`). The synthetic mouse input does not trigger user takeover. |
 | `type` | `element`, `text` or `secret`, `submit?` | Puts `text` (at most 10 000 characters) in the field, or the bot's secret of that name (`secret`: only into a password field, see Secrets for a site; with both, or neither, the action is refused); with `submit`, sends its form. |
 | `back` | none | Goes back. |
 | `forward` | none | Goes forward. |
@@ -750,11 +753,11 @@ Bate's engine has a `browser` tool, asked about as kind `connector`, target `bro
 | `select` | `element`, `option` | Chooses the option of a dropdown (`<select>`, not a list that takes several) whose visible text is `option` (spaces in a row count as one; at most 200 characters), and tells the page (`input` and `change`). Refused when the element is not a dropdown, or has no such option (the message lists its options), or the option is disabled. |
 | `wait` | `seconds` | Waits 1 to 10 whole seconds, then reads the page. |
 
-Every result is the page as it is after the action, once loaded (at most 15 s): `Title:`, `Address:`, the page's text (at most 20 000 characters) and `Elements:`, the numbered links, buttons and fields (at most 200) that `click`, `type`, `press` and `select` refer to (a dropdown shows the option chosen: `select (Blue) "Red Green Blue"`); what is in a password field is not shown. The text is the whole page, not the screen, so `scroll` shows nothing new but what a page loads or changes as it is scrolled. A page that is not a web page (one the user opened) is not read. Downloads are refused: Chrome is not kept to the bot's folder.
+Every result is the page as it is after the action, once loaded (at most 15 s): `Title:`, `Address:`, the page's text (at most 20 000 characters) and `Elements:`, the numbered links, buttons and fields (at most 200) that `click`, `type`, `press` and `select` refer to (a dropdown shows the option chosen: `select (Blue) "Red Green Blue"`); what is in a password field is not shown. For `screenshot`, `browser_result` also carries `images: [{mediaType: "image/png", data: "<base64>"}]` so vision-capable models inspect the page directly. The text is the whole page, not the screen, so `scroll` shows nothing new but what a page loads or changes as it is scrolled. A page that is not a web page (one the user opened) is not read or screenshotted. Downloads are refused: Chrome is not kept to the bot's folder.
 
 An action with wrong arguments is refused with a message that says which (for example "`seconds` must be a whole number from 1 to 10") before the browser is touched. A bot with a network limit has its browser held to its hosts (see Network limit).
 
-The user watches in the browser's window. Clicking, tapping or typing in a page there takes the browser over (in the page's own frame; not in a frame from another site, the address bar or another tab): `browserTaken` becomes true (`bots_changed`), and the bot's next browser action waits, its turn with it, until `hand_back_browser`. An action that waited for a turn which has ended meanwhile (an abort) is not done. Scrolling does not take the browser over. An action already under way when the user takes over finishes.
+The user watches in the browser's window. Clicking, tapping or typing in a page there takes the browser over (in the page's own frame; not in a frame from another site, the address bar or another tab): `browserTaken` becomes true (`bots_changed`), and the bot's next browser action waits, its turn with it, until `hand_back_browser` (bounded so a forgotten takeover or superseded action reports a clear error instead of stalling indefinitely). An action that waited for a turn which has ended meanwhile (an abort) is dropped promptly and not done. Scrolling does not take the browser over. An action already under way when the user takes over finishes.
 
 The browser stays open while the service runs; a browser the user quit is started again by the next action.
 
@@ -883,6 +886,9 @@ The same page is reachable from the user's own Tailscale network (no relay of Ba
 When a bot runs an installed agent over ACP (`agentcore acp …`), `appd` starts a per-bot loopback-only HTTP MCP server bound to `127.0.0.1:<ephemeral-port>` with a random 32-byte per-session bearer token (verified in constant time, never logged, never persisted). `appd` injects it automatically into the bot's ACP `Op::Connectors` list as the `bate` HTTP MCP server without mutating any global agent configuration files, and shuts it down immediately when the bot's engine stops or the bot is deleted.
 
 The bridge exposes `memory_list`, `memory_read`, `memory_write`, `browser`, `apple`, `desktop`, `list_surfaces`, `read_surface`, `list_peers`, and `message_bot`. Every `tools/call` runs through `appd`'s exact permission checks (`decide_alone`), `Needs you` approval cards (supporting `Approve`, `Deny`, `Always`, and `Conversation`, while still always asking for Apple app sends/changes), pause and token-limit enforcement, and `tool_start`/`tool_end` transcript audit trail.
+
+- **Events:** the notification `notifications/bate/event` with `topic` (1 to 64 of `a-z 0-9 . _ -`), `source?` (1 to 64 characters on one line), `payload?` (any JSON, at most 64 KiB) and `ts_ms?` (the time; now when left out) is answered `202` and sent as `bate_event` to the windows on this Mac, never to a paired device. Any other field is refused. At most 64 events of a bot wait to be sent; more are answered `429` until those are.
+- **Secret references:** `bate/resolve_secret` with `name` and `host` answers `{name, host}` (the host in lower case) when the bot has a secret by that name for that host, and error `-32003 forbidden` otherwise: an unknown name, another bot's secret, a host the secret is not for, or a `bot` parameter. It never answers the value, and never reads it: an agent can check a reference, not learn a secret.
 
 ### Speech (the window, not the service)
 

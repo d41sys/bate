@@ -1,7 +1,10 @@
 //! One turn: model call, tool calls, model call, … until the model stops calling tools.
 
 use crate::mcp::Servers;
-use crate::model::{Api, Ask, Call, Delta, Provider, RETRIES, Reply, millis};
+use crate::model::{
+    Api, Ask, Call, CircuitBreaker, Delta, Fail, FallbackPolicy, Provider, RETRIES, Reply, Route,
+    millis,
+};
 use crate::session::Session;
 use crate::tools::{self, Control, lock};
 use crate::{Out, Work};
@@ -52,6 +55,8 @@ pub struct Turn {
     pub fast_model: Option<String>,
     /// Latched once this turn switches to `fallback_model` so later rounds do not re-hit a dead primary.
     pub used_fallback: AtomicBool,
+    /// Optional cross-provider failover policy and shared cooldown circuit breaker.
+    pub fallback: Option<(FallbackPolicy, Arc<Mutex<CircuitBreaker>>)>,
     /// Sub-agents started so far in this turn (shared across nested sub-agents).
     pub subagents_spawned: AtomicUsize,
     /// MCP tool names whose full JSON schemas have been hydrated on demand via `load_tool_schema`.
@@ -260,11 +265,15 @@ fn tool_list(
                     "required": ["names"]}}}));
         }
         list.push(json!({"type": "function", "function": {"name": BROWSER,
-            "description": "Use your own web browser, which the user can watch. Read actions (`open`, `look`, `scroll`, `back`, `forward`, `reload`, `wait`, `wait_for`, `screenshot`, `tabs`, `page_watch_hash`) are Tier-1; mutating actions (`click`, `type`, `press`, `select`, `hover`, `open_tab`, `switch_tab`, `close_tab`) are Tier-2; form submits and payment/delete/send actions are Tier-3 hard-stops. Supports named `profile` (`default`, `work`, `ephemeral`).",
+            "description": "Use your own web browser, which the user can watch. Read actions (`open`, `look`, `scroll`, `back`, `forward`, `reload`, `wait`, `wait_for`, `screenshot` (PNG attached inline), `tabs`, `page_watch_hash`) are Tier-1; mutating actions (`click`, `click_at` viewport coordinates `(x, y)` for canvas or custom controls, `type`, `press`, `select`, `hover`, `open_tab`, `switch_tab`, `close_tab`) are Tier-2; form submits and payment/delete/send actions are Tier-3 hard-stops. Supports named `profile` (`default`, `work`, `ephemeral`).",
             "parameters": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["open", "look", "click", "type", "scroll", "press", "select", "back", "forward", "reload", "wait", "wait_for", "screenshot", "tabs", "open_tab", "switch_tab", "close_tab", "hover", "page_watch_hash"]},
+                "action": {"type": "string", "enum": ["open", "look", "click", "click_at", "type", "scroll", "press", "select", "back", "forward", "reload", "wait", "wait_for", "screenshot", "tabs", "open_tab", "switch_tab", "close_tab", "hover", "page_watch_hash"]},
                 "url": {"type": "string", "description": "For `open`, `open_tab`, `page_watch_hash`: an http or https address"},
                 "element": {"type": "integer", "description": "For `click`, `type`, `select`, `hover`, and optionally `press`: the element's number"},
+                "x": {"type": "number", "description": "For `click_at`: horizontal viewport coordinate (0 to 16384)"},
+                "y": {"type": "number", "description": "For `click_at`: vertical viewport coordinate (0 to 16384)"},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "For `click_at`: mouse button (default `left`)"},
+                "clickCount": {"type": "integer", "minimum": 1, "maximum": 2, "description": "For `click_at`: 1 for single click (default) or 2 for double click"},
                 "text": {"type": "string", "description": "For `type` or `wait_for`: text to type or wait for"},
                 "selector": {"type": "string", "description": "For `wait_for` or `page_watch_hash`: CSS selector"},
                 "secret": {"type": "string", "description": "For `type`, instead of `text`: the name of a secret the person gave you with request_secret; the service types its value, and only on the site it was saved for, and only into a password field (shown as `password field`; never a text field, a text area or an editable page). You never see it, and it is hidden if the page shows it back."},
@@ -738,6 +747,15 @@ fn compact_cut(
 }
 
 impl Turn {
+    /// Configures cross-provider failover and shares `breaker` across turns.
+    pub fn set_fallback_policy(
+        &mut self,
+        policy: FallbackPolicy,
+        breaker: Arc<Mutex<CircuitBreaker>>,
+    ) {
+        self.fallback = Some((policy, breaker));
+    }
+
     /// The model's size in tokens: what the person set, else what the token said, else `CONTEXT`.
     fn window(&self, holds: Option<usize>) -> usize {
         self.context.or(holds).unwrap_or(CONTEXT)
@@ -1070,7 +1088,9 @@ impl Turn {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             });
-            let reply = self.stream_until(&stop, url, key.as_deref(), api, &ask, |_| {});
+            // A check may ask another model or server: it neither follows nor moves the
+            // primary's breaker, and does not switch to the turn's fallback.
+            let reply = self.stream_until(&stop, url, key.as_deref(), api, &ask, false, |_| {});
             over.store(true, Ordering::SeqCst);
             reply
         })?;
@@ -1250,11 +1270,13 @@ impl Turn {
         ask: &Ask,
         on: impl FnMut(Delta),
     ) -> Result<Reply, String> {
-        self.stream_until(self.control.aborted_flag(), url, key, api, ask, on)
+        self.stream_until(self.control.aborted_flag(), url, key, api, ask, true, on)
     }
 
-    /// `stream` that gives up when `abort` is set. On an eligible primary failure before any
-    /// output was streamed, switches to `fallback_model` for the rest of this turn.
+    /// `stream` that gives up when `abort` is set. With `failover`, a configured cross-provider
+    /// `FallbackPolicy` routes through its `CircuitBreaker`, or else the same provider's
+    /// `fallback_model` is switched to for the rest of this turn; without, `url` alone is asked.
+    #[allow(clippy::too_many_arguments)]
     fn stream_until(
         &self,
         abort: &AtomicBool,
@@ -1262,11 +1284,16 @@ impl Turn {
         key: Option<&str>,
         api: Api,
         ask: &Ask,
+        failover: bool,
         mut on: impl FnMut(Delta),
     ) -> Result<Reply, String> {
-        let mut call_stream = |ask: &Ask| -> Result<Reply, crate::model::Fail> {
+        let mut call_endpoint = |ep_url: &str,
+                                 ep_key: Option<&str>,
+                                 ep_api: Api,
+                                 ep_ask: &Ask|
+         -> Result<Reply, Fail> {
             self.provider
-                .stream(url, key, api, ask, abort, |d| match d {
+                .stream(ep_url, ep_key, ep_api, ep_ask, abort, |d| match d {
                     Delta::Retry { .. } => self.out.send(&event(d)),
                     // The provider ran it: shown like a tool call of ours, done at once.
                     Delta::Search { id, query, failed } => {
@@ -1287,43 +1314,106 @@ impl Turn {
                     d => on(d),
                 })
         };
-        let fallback = self.fallback_model.as_deref().filter(|m| !m.is_empty());
-        let using_fallback = self.used_fallback.load(Ordering::Relaxed);
-        let effective = if using_fallback && let Some(fb) = fallback {
-            Ask {
-                model: fb,
-                effort: None,
-                ..*ask
-            }
-        } else {
-            Ask { ..*ask }
-        };
-        let mut reply = match call_stream(&effective) {
-            Ok(reply) => reply,
-            Err(fail)
-                if fail.fallback_eligible
-                    && !fail.streamed
-                    && !abort.load(Ordering::SeqCst)
-                    && !using_fallback =>
-            {
-                if let Some(fb) = fallback.filter(|fb| *fb != ask.model) {
-                    self.used_fallback.store(true, Ordering::Relaxed);
+        let mut reply = if !failover {
+            call_endpoint(url, key, api, ask).map_err(|f| f.why)?
+        } else if let Some((policy, breaker)) = &self.fallback {
+            let route = lock(breaker).route_at(Instant::now());
+            match route {
+                Route::Fallback => {
                     self.out.send(&Event::Fallback {
                         from: ask.model.to_owned(),
-                        to: fb.to_owned(),
-                        error: fail.why,
+                        to: policy.target.model.clone(),
+                        error: "primary circuit breaker open; routing to fallback provider".into(),
                     });
                     let backup = Ask {
-                        model: fb,
+                        model: &policy.target.model,
                         effort: None,
                         ..*ask
                     };
-                    call_stream(&backup).map_err(|f| f.why)?
-                } else {
-                    return Err(fail.why);
+                    call_endpoint(
+                        &policy.target.url,
+                        policy.target.api_key.as_deref(),
+                        policy.target.effective_api(),
+                        &backup,
+                    )
+                    .map_err(|f| f.why)?
                 }
+                Route::Primary | Route::PrimaryProbe => match call_endpoint(url, key, api, ask) {
+                    Ok(reply) => {
+                        if !reply.aborted {
+                            lock(breaker).record_primary_success();
+                        }
+                        reply
+                    }
+                    Err(fail) => {
+                        if abort.load(Ordering::SeqCst) {
+                            return Err(fail.why);
+                        }
+                        let eligible = policy.matches(&fail);
+                        lock(breaker).record_primary_failure_at(Instant::now(), eligible);
+                        if eligible {
+                            self.out.send(&Event::Fallback {
+                                from: ask.model.to_owned(),
+                                to: policy.target.model.clone(),
+                                error: fail.why,
+                            });
+                            let backup = Ask {
+                                model: &policy.target.model,
+                                effort: None,
+                                ..*ask
+                            };
+                            call_endpoint(
+                                &policy.target.url,
+                                policy.target.api_key.as_deref(),
+                                policy.target.effective_api(),
+                                &backup,
+                            )
+                            .map_err(|f| f.why)?
+                        } else {
+                            return Err(fail.why);
+                        }
+                    }
+                },
             }
-            Err(fail) => return Err(fail.why),
+        } else {
+            let fallback = self.fallback_model.as_deref().filter(|m| !m.is_empty());
+            let using_fallback = self.used_fallback.load(Ordering::Relaxed);
+            let effective = if using_fallback && let Some(fb) = fallback {
+                Ask {
+                    model: fb,
+                    effort: None,
+                    ..*ask
+                }
+            } else {
+                Ask { ..*ask }
+            };
+            match call_endpoint(url, key, api, &effective) {
+                Ok(reply) => reply,
+                Err(fail)
+                    if fail.fallback_eligible
+                        && !fail.streamed
+                        && !abort.load(Ordering::SeqCst)
+                        && !using_fallback =>
+                {
+                    if let Some(fb) = fallback.filter(|fb| *fb != ask.model) {
+                        self.used_fallback.store(true, Ordering::Relaxed);
+                        self.out.send(&Event::Fallback {
+                            from: ask.model.to_owned(),
+                            to: fb.to_owned(),
+                            error: fail.why,
+                        });
+                        let backup = Ask {
+                            model: fb,
+                            effort: None,
+                            ..*ask
+                        };
+                        call_endpoint(url, key, api, &backup).map_err(|f| f.why)?
+                    } else {
+                        return Err(fail.why);
+                    }
+                }
+                Err(fail) => return Err(fail.why),
+            }
         };
         // A call given up on has no `usage` to wait for.
         if !reply.aborted {
@@ -1763,7 +1853,17 @@ impl Turn {
         let title = match action_name.as_str() {
             "open" => format!("Browser: open {}", arg("url")),
             "look" => "Browser: look at the page".to_owned(),
+            "screenshot" => "Browser: take a screenshot".to_owned(),
             "click" => format!("Browser: click element {}", arg("element")),
+            "click_at" => {
+                let button = args.get("button").and_then(Value::as_str).unwrap_or("left");
+                let kind = if args.get("clickCount").and_then(Value::as_u64) == Some(2) {
+                    "double-click"
+                } else {
+                    "click"
+                };
+                format!("Browser: {button} {kind} at ({}, {})", arg("x"), arg("y"))
+            }
             "type" => match args.get("secret") {
                 Some(_) => format!(
                     "Browser: type the secret {} into element {}",
@@ -1795,7 +1895,6 @@ impl Turn {
             ),
             "wait" => format!("Browser: wait {} seconds", arg("seconds")),
             "wait_for" => format!("Browser: wait for {}", arg("selector")),
-            "screenshot" => "Browser: capture screenshot".to_owned(),
             "tabs" => "Browser: list tabs".to_owned(),
             "open_tab" => format!("Browser: open tab {}", arg("url")),
             "switch_tab" => format!("Browser: switch to tab {}", arg("tab")),
@@ -1804,7 +1903,7 @@ impl Turn {
             "page_watch_hash" => format!("Browser: watch hash {}", arg("url")),
             other => {
                 return Err(format!(
-                    "`{other}` is not an action: open, look, click, type, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash."
+                    "`{other}` is not an action: open, look, click, click_at, type, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash."
                 ));
             }
         };
