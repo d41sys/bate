@@ -37,7 +37,9 @@ use crate::chatgpt;
 use crate::clients::ClientHandle;
 use crate::hooks::{self, Hit};
 use crate::keychain;
-use crate::mcp_bridge::{BridgeCall, BridgeHandle};
+use crate::mcp_bridge::{
+    BridgeCall, BridgeEvent, BridgeHandle, BridgeSecretRequest, SecretError, resolve_bot_secret,
+};
 use crate::proxy::{self, Upstream};
 use crate::store::{
     CheckWith, Conversation, Kept, Ledger, MailCheck, NewMail, Owner, ProviderProfile, Queued,
@@ -169,7 +171,7 @@ pub enum Msg {
         bot: String,
         generation: u64,
         request: String,
-        result: Result<String, String>,
+        result: Result<browser::Output, String>,
     },
     /// What came of an action in one of the user's Apple apps.
     Applied {
@@ -241,6 +243,10 @@ pub enum Msg {
     },
     /// A tool call arriving over a bot's per-session loopback MCP bridge.
     McpBridgeCall(BridgeCall),
+    /// A validated `notifications/bate/event` notification arriving over a bot's loopback bridge.
+    McpBridgeEvent(BridgeEvent),
+    /// A scoped `bate/resolve_secret` request arriving over a bot's loopback bridge.
+    McpBridgeResolveSecret(BridgeSecretRequest),
     /// Async completion of an `appd mcp --bot <id>` (`mcp_call`) daemon request.
     McpCliReplied {
         client: u64,
@@ -650,6 +656,8 @@ fn field<T: serde::de::DeserializeOwned>(f: &Value, key: &str) -> Result<T, Refu
 struct Client {
     handle: ClientHandle,
     hello: bool,
+    /// A page on a paired device (its `hello` came through the network page, which marks it).
+    device: bool,
     /// The project whose surfaces this window shows, and the one it has open (`watch_surfaces`).
     watching: Option<(String, Option<String>)>,
     /// Files this window is sending, by upload id; they go with the window.
@@ -1212,6 +1220,7 @@ impl Core {
                     Client {
                         handle,
                         hello: false,
+                        device: false,
                         watching: None,
                         uploads: HashMap::new(),
                     },
@@ -1304,6 +1313,8 @@ impl Core {
                 });
             }
             Msg::McpBridgeCall(call) => self.on_mcp_bridge_call(call),
+            Msg::McpBridgeEvent(event) => self.on_mcp_bridge_event(event),
+            Msg::McpBridgeResolveSecret(req) => self.on_mcp_bridge_resolve_secret(req),
             Msg::McpCliReplied { client, id, result } => {
                 let mapped = result
                     .map(|output| json!({"output": output}))
@@ -1396,7 +1407,7 @@ impl Core {
                         &inflight.bot,
                         &inflight.conversation,
                         inflight.call_id,
-                        result,
+                        result.map(|out| out.text),
                         inflight.reply,
                     );
                     return;
@@ -1404,14 +1415,15 @@ impl Core {
                 if self.engines.get(&bot).map(|r| r.generation) != Some(generation) {
                     return;
                 }
-                let (output, error) = match result {
-                    Ok(output) => (Some(output), None),
-                    Err(e) => (None, Some(e)),
+                let (output, images, error) = match result {
+                    Ok(out) => (Some(out.text), out.images, None),
+                    Err(e) => (None, Vec::new(), Some(e)),
                 };
                 let op = Op::BrowserResult {
                     request,
                     output,
                     error,
+                    images,
                 };
                 if let Err((_, e)) = self.send_op(&bot, op, Waiter::Quiet) {
                     log!("bot {bot}: browser result not sent: {e}");
@@ -1889,6 +1901,7 @@ impl Core {
                 }
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.hello = true;
+                    c.device = f.get("device") == Some(&Value::Bool(true));
                 }
                 Ok(Some(json!({"protocol": WINDOW_PROTOCOL})))
             }
@@ -2623,10 +2636,8 @@ impl Core {
                 let name = str_field(f, "name")?.to_owned();
                 self.reply_later(client, id, "preview_skill_catalog", move || {
                     let entry = catalog::skill_entry(&name)?;
-                    catalog::skill_unpacked(&entry, |folder| {
-                        let (skill, entries, bytes) = skills::preview(folder)?;
-                        Ok(json!({"entry": entry, "skill": skill, "entries": entries, "bytes": bytes}))
-                    })
+                    let (skill, entries, bytes) = catalog::skill_preview(&entry)?;
+                    Ok(json!({"entry": entry, "skill": skill, "entries": entries, "bytes": bytes}))
                 });
                 Ok(None)
             }
@@ -2644,7 +2655,7 @@ impl Core {
                                 format!("the catalog now lists another {name} than the one shown: look at it again"),
                             ));
                         }
-                        catalog::skill_unpacked(&entry, |folder| skills::install(&bot, folder))
+                        catalog::install_skill(&bot, &entry)
                     });
                     let _ = tx.send(Msg::SkillInstalled {
                         client,
@@ -4146,7 +4157,7 @@ impl Core {
                 let now = now_ms();
                 // Reading the logs and packing them is not for this thread.
                 self.reply_later(client, id, "export_report", move || {
-                    let path = crate::report::write(&settings, &secrets, now).map_err(failed)?;
+                    let path = crate::report::write(settings, &secrets, now).map_err(failed)?;
                     Ok(json!({"path": path}))
                 });
                 Ok(None)
@@ -7869,7 +7880,7 @@ impl Core {
                 ))
             }
             "browser" => {
-                browser::Action::parse(arguments)?;
+                let parsed = browser::Action::parse(arguments)?;
                 let action = arg_str("action").unwrap_or("act");
                 let is_read = matches!(
                     action,
@@ -7899,7 +7910,7 @@ impl Core {
                 } else {
                     (Kind::BrowserAct, format!("browser_act:{action}"))
                 };
-                Ok((kind, target, format!("Browser: {action}")))
+                Ok((kind, target, parsed.describe()))
             }
             "apple" => {
                 let apple_tool = arg_str("tool").ok_or("`tool` is required")?;
@@ -8506,6 +8517,60 @@ impl Core {
         }
     }
 
+    /// Broadcasts a validated `notifications/bate/event` notification from an active bot's
+    /// loopback MCP bridge to local windows without blocking `Core::run`.
+    fn on_mcp_bridge_event(&mut self, event: BridgeEvent) {
+        if self
+            .engines
+            .get(&event.bot)
+            .is_none_or(|r| r.generation != event.generation)
+        {
+            return;
+        }
+        let mut frame = json!({
+            "type": "bate_event",
+            "bot": event.bot,
+            "topic": event.topic,
+            "payload": event.payload,
+            "tsMs": event.ts_ms,
+        });
+        if let Some(source) = event.source {
+            frame["source"] = json!(source);
+        }
+        // For the windows on this Mac only: a bot's events are not sent over the network.
+        let bytes = encode(&frame);
+        self.clients.retain(|_, c| {
+            let kept = !c.hello || c.device || c.handle.send(&bytes);
+            if !kept {
+                c.handle.close();
+            }
+            kept
+        });
+    }
+
+    /// Resolves a scoped `bate/resolve_secret` request strictly for the authenticated bot and
+    /// declared host allowlist, failing closed and never logging secret values.
+    fn on_mcp_bridge_resolve_secret(&mut self, req: BridgeSecretRequest) {
+        if self
+            .engines
+            .get(&req.bot)
+            .is_none_or(|r| r.generation != req.generation)
+        {
+            let _ = req
+                .reply
+                .send(Err(SecretError::Unavailable("the bot stopped".into())));
+            return;
+        }
+        if self.is_paused(&req.bot) {
+            let _ = req
+                .reply
+                .send(Err(SecretError::Unavailable("the bot is paused".into())));
+            return;
+        }
+        let result = resolve_bot_secret(&self.store, &req.bot, &req.name, &req.host);
+        let _ = req.reply.send(result);
+    }
+
     /// The command ended its run number `run`. A pass, or a second failure, ends the hand-off;
     /// a first failure gives the worker one more turn.
     fn on_handoff_checked(
@@ -8813,6 +8878,7 @@ impl Core {
                     request,
                     output: None,
                     error: Some(e),
+                    images: Vec::new(),
                 };
                 if let Err((_, e)) = self.send_op(bot, op, Waiter::Quiet) {
                     log!("bot {bot}: browser result not sent: {e}");
@@ -9690,7 +9756,7 @@ impl Core {
                 conversation,
                 path: path.clone(),
                 earlier: earlier.clone().map(String::into_bytes),
-                after: Some(after.clone()),
+                after: after.clone(),
                 who: "bot",
                 at: now_ms(),
                 bot: None,
@@ -10992,7 +11058,10 @@ impl Core {
             egress.as_ref(),
         )
         .map_err(|e| e.to_string())?;
-        run.arg("-c").arg(command).current_dir(&work);
+        run.arg("-c")
+            .arg(command)
+            .current_dir(&work)
+            .env_remove(limit::FALLBACK_KEY);
         Ok(run)
     }
 

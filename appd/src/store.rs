@@ -38,7 +38,7 @@ pub struct Kept {
     pub path: String,
     /// `None`: there was no file.
     pub earlier: Option<Vec<u8>>,
-    /// Hash of what the change left; none for a change the window made.
+    /// Hash of what the change left; none when it left no file, and for a change the window made.
     pub after: Option<String>,
     /// Who changed it: `bot` or `user`.
     pub who: &'static str,
@@ -1649,6 +1649,7 @@ impl Store {
                 let used = proto::Tokens {
                     input: r.get(0)?,
                     cached: r.get(1)?,
+                    cache_write: 0,
                     output: r.get(2)?,
                 };
                 Ok((used, r.get(3)?))
@@ -4592,6 +4593,7 @@ mod tests {
             let used = proto::Tokens {
                 input: 1,
                 cached: 0,
+                cache_write: 0,
                 output: 1,
             };
             store

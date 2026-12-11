@@ -70,6 +70,18 @@ fn service_note(note: State<'_, Note>) -> Option<String> {
     note.get()
 }
 
+/// The version built into this window shell, so the page can notice if the service is on another.
+#[tauri::command]
+fn window_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// Returns the per-bot session nonce for `botfile://` frames, generating one on first request.
+#[tauri::command]
+fn botfile_nonce(nonces: State<'_, files::NonceStore>, bot: String) -> Result<String, String> {
+    nonces.nonce_for(&bot)
+}
+
 #[tauri::command]
 fn new_window(app: AppHandle) -> Result<(), String> {
     open_window(&app).map_err(|e| e.to_string())
@@ -352,6 +364,16 @@ fn open_outside(url: &Url) {
     }
 }
 
+/// Serves `botfile://` requests fail-closed: every request must carry the matching per-bot
+/// session nonce in `?nonce=`, otherwise it is refused with `403 Forbidden`.
+fn serve_botfile(
+    home: &std::path::Path,
+    url: &str,
+    nonces: &files::NonceStore,
+) -> tauri::http::Response<Vec<u8>> {
+    files::serve_scoped(home, url, nonces, &[])
+}
+
 fn main() {
     // `tauri::generate_context!()` expands to `std::process::exit` on internal asset errors.
     #[allow(clippy::disallowed_methods)]
@@ -359,12 +381,15 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(Bridges::default())
         .manage(Note::default())
+        .manage(files::NonceStore::default())
         .invoke_handler(tauri::generate_handler![
             send,
             recv,
             new_window,
             start_dictation,
             service_note,
+            window_version,
+            botfile_nonce,
             set_badge,
             notify_waiting,
             pick_path,
@@ -372,8 +397,10 @@ fn main() {
             hide_quick,
             open_in_bate
         ])
-        .register_uri_scheme_protocol("botfile", |_, request| {
-            files::serve(&proto::paths::home(), &request.uri().to_string())
+        .register_uri_scheme_protocol("botfile", |ctx, request| {
+            let url = request.uri().to_string();
+            let nonces = ctx.app_handle().state::<files::NonceStore>();
+            serve_botfile(&proto::paths::home(), &url, &nonces)
         })
         .menu(menu)
         .on_menu_event(|app, event| chosen(app, event.id().as_ref()))
@@ -477,6 +504,68 @@ mod tests {
         ] {
             assert!(!stays(refused), "{refused}");
         }
+    }
+
+    #[test]
+    fn botfile_protocol_fails_closed_without_matching_nonce() {
+        let home = std::env::temp_dir().join(format!("bate-main-botfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let b1 = home.join("bots").join("b1");
+        let b2 = home.join("bots").join("b2");
+        std::fs::create_dir_all(&b1).unwrap();
+        std::fs::create_dir_all(&b2).unwrap();
+        std::fs::write(b1.join("chart.html"), "<p>b1</p>").unwrap();
+        std::fs::write(b2.join("secret.txt"), "b2-secret").unwrap();
+
+        let nonces = files::NonceStore::default();
+        let n1 = nonces.nonce_for("b1").unwrap();
+
+        // Missing ?nonce= is always 403 Forbidden (both for a bot with a nonce and another bot).
+        for missing in [
+            "botfile://localhost/b1/chart.html",
+            "botfile://localhost/b2/secret.txt",
+        ] {
+            let res = serve_botfile(&home, missing, &nonces);
+            assert_eq!(
+                res.status(),
+                tauri::http::StatusCode::FORBIDDEN,
+                "{missing}"
+            );
+            assert!(res.body().is_empty(), "{missing}");
+            assert_eq!(
+                res.headers()[tauri::http::header::CONTENT_SECURITY_POLICY],
+                files::POLICY,
+                "{missing}"
+            );
+        }
+
+        // Cross-bot nonce is 403 Forbidden.
+        let cross = serve_botfile(
+            &home,
+            &format!("botfile://localhost/b2/secret.txt?nonce={n1}"),
+            &nonces,
+        );
+        assert_eq!(cross.status(), tauri::http::StatusCode::FORBIDDEN);
+        assert!(cross.body().is_empty());
+
+        // Matching nonce succeeds with per-bot CSP (not scheme-wide `botfile:`).
+        let ok = serve_botfile(
+            &home,
+            &format!("botfile://localhost/b1/chart.html?nonce={n1}"),
+            &nonces,
+        );
+        assert_eq!(ok.status(), tauri::http::StatusCode::OK);
+        assert_eq!(ok.body(), b"<p>b1</p>");
+        let csp = ok.headers()[tauri::http::header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("botfile://localhost/b1/"), "{csp}");
+        assert!(
+            !csp.contains("botfile: ") && !csp.contains("botfile:;"),
+            "{csp}"
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

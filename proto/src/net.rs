@@ -22,6 +22,7 @@ fn is_non_public_v4(v4: Ipv4Addr) -> bool {
         || (o[0] == 172 && (o[1] & 0xf0) == 16) // 172.16.0.0/12 (Private-Use, RFC 1918)
         || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24 (IETF Protocol Assignments, RFC 6890)
         || (o[0] == 192 && o[1] == 0 && o[2] == 2) // 192.0.2.0/24 (TEST-NET-1, RFC 5737)
+        || (o[0] == 192 && o[1] == 88 && o[2] == 99) // 192.88.99.0/24 (deprecated 6to4 relay anycast, RFC 7526)
         || (o[0] == 192 && o[1] == 168) // 192.168.0.0/16 (Private-Use, RFC 1918)
         || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18.0.0/15 (Benchmarking, RFC 2544)
         || (o[0] == 198 && o[1] == 51 && o[2] == 100) // 198.51.100.0/24 (TEST-NET-2, RFC 5737)
@@ -50,7 +51,11 @@ fn is_non_public_v6(v6: Ipv6Addr) -> bool {
         || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0x0000) // 2001:2::/48 (Benchmarking, RFC 5180 / RFC 6890)
         || (s[0] & 0xfe00) == 0xfc00 // fc00::/7 (Unique Local Address, RFC 4193)
         || (s[0] & 0xffc0) == 0xfe80 // fe80::/10 (Link-Local Unicast, RFC 4291)
+        || (s[0] & 0xffc0) == 0xfec0 // fec0::/10 (deprecated Site-Local, RFC 3879)
         || (s[0] == 0x2001 && s[1] == 0x0db8) // 2001:db8::/32 (Documentation, RFC 3849)
+        // Tunnels whose far end is an IPv4 address that may be private:
+        || (s[0] == 0x2001 && s[1] == 0x0000) // 2001::/32 (Teredo, RFC 4380)
+        || s[0] == 0x2002 // 2002::/16 (6to4, RFC 3056)
 }
 
 #[cfg(test)]
@@ -156,6 +161,27 @@ mod tests {
             "64:ff9b::101:101",
             "64:ff9b::808:808",
         ] {
+            assert!(!non_public(allowed), "expected {allowed} to be public");
+        }
+    }
+
+    #[test]
+    fn tunnels_relays_and_cloud_metadata_addresses_are_non_public() {
+        for blocked in [
+            "192.88.99.1",
+            "169.254.170.2",
+            "100.100.100.200",
+            "fec0::1",
+            "feff::1",
+            "2001::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "2002::1",
+            "2002:7f00:1::1",
+            "2002:ffff:ffff::1",
+        ] {
+            assert!(non_public(blocked), "expected {blocked} to be non-public");
+        }
+        for allowed in ["192.88.98.1", "192.88.100.1", "2001:200::1", "2003::1"] {
             assert!(!non_public(allowed), "expected {allowed} to be public");
         }
     }

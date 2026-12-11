@@ -212,6 +212,12 @@ impl Servers {
         Some(format!("Use {}: {}", connector.name, tool.name))
     }
 
+    /// The JSON Schema for `tool`'s input parameters, if it is one of ours.
+    pub fn schema(&self, tool: &str) -> Option<&Value> {
+        let (_, tool) = self.tools().find(|(_, t)| t.exposed == tool)?;
+        tool.definition["function"].get("parameters")
+    }
+
     pub fn call(
         &mut self,
         tool: &str,
@@ -269,6 +275,7 @@ impl Server {
                 let mut child = Command::new(command)
                     .args(args)
                     .env_remove(crate::model::KEY)
+                    .env_remove(crate::model::FALLBACK_KEY)
                     .envs(env)
                     .current_dir(dir)
                     .stdin(Stdio::piped())
