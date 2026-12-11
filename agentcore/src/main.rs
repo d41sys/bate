@@ -109,11 +109,19 @@ struct Engine {
     model: Option<String>,
     effort: Option<String>,
     fallback_model: Option<String>,
+    fast_model: Option<String>,
 }
 
 /// The model from the environment (`BATE_MODEL`), if any.
 fn default_model() -> Option<String> {
     std::env::var("BATE_MODEL").ok().filter(|m| !m.is_empty())
+}
+
+/// Optional Fast-slot model from the environment (`BATE_FAST_MODEL`), if any.
+fn default_fast_model() -> Option<String> {
+    std::env::var("BATE_FAST_MODEL")
+        .ok()
+        .filter(|m| !m.is_empty())
 }
 
 /// The folder the tools work in: `BATE_WORK_DIR`, the folder of the bot's project, or else the
@@ -193,6 +201,7 @@ fn main() {
         model: default_model(),
         effort: None,
         fallback_model: None,
+        fast_model: default_fast_model(),
     };
     while let Ok(input) = rx.recv() {
         match input {
@@ -365,6 +374,12 @@ impl Engine {
                 self.fallback_model = Some(model).filter(|m| !m.is_empty());
                 self.respond(id, Ok(()));
             }
+            Op::FastModel { model } => {
+                self.fast_model = Some(model)
+                    .filter(|m| !m.is_empty())
+                    .or_else(default_fast_model);
+                self.respond(id, Ok(()));
+            }
             Op::Rewind { entry, fork } => {
                 let rewound = self.idle().and_then(|()| {
                     let session = self.session.as_mut().ok_or(NO_SESSION)?;
@@ -411,11 +426,14 @@ impl Engine {
                     let (out, inputs) = (self.out.clone(), self.inputs.clone());
                     let (connectors, dir) = (self.connectors.clone(), self.dir.clone());
                     thread::spawn(move || {
-                        for (name, names, read_only) in mcp.sync(&connectors, &dir, &control) {
+                        for (name, names, read_only, destructive) in
+                            mcp.sync(&connectors, &dir, &control)
+                        {
                             out.send(&Event::ConnectorLoaded {
                                 name,
                                 names,
                                 read_only,
+                                destructive,
                             });
                         }
                         let mut events = Vec::new();
@@ -614,8 +632,10 @@ impl Engine {
             model,
             effort: self.effort.clone(),
             fallback_model: self.fallback_model.clone(),
+            fast_model: self.fast_model.clone(),
             used_fallback: AtomicBool::new(false),
             subagents_spawned: AtomicUsize::new(0),
+            hydrated_tools: std::sync::Mutex::new(std::collections::HashSet::new()),
             context,
             check_back: false,
             connectors: self.connectors.clone(),
@@ -629,8 +649,8 @@ impl Engine {
             web_search: self.web_search,
             check,
             control,
-            answers: answers_rx,
-            steer: steer_rx,
+            answers: turn::AnswerBox::new(answers_rx),
+            steer: std::sync::Mutex::new(steer_rx),
         };
         let mcp = std::mem::take(&mut self.mcp);
         Ok((turn, Work { session, mcp }))

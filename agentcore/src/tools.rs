@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
@@ -808,30 +808,50 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// Check whether an IP address is loopback, private, link-local, unspecified, or multicast.
-fn is_non_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64) // CGNAT 100.64.0.0/10
+/// Custom `ureq` resolver that resolves DNS once and pins only validated public addresses,
+/// eliminating DNS-rebinding TOCTOU between validation and TCP connect.
+#[derive(Debug, Default)]
+struct PublicOnlyResolver<R = ureq::unversioned::resolver::DefaultResolver> {
+    inner: R,
+}
+
+impl<R: ureq::unversioned::resolver::Resolver> ureq::unversioned::resolver::Resolver
+    for PublicOnlyResolver<R>
+{
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let addrs = self.inner.resolve(uri, config, timeout)?;
+        // Resolving the configured local egress proxy itself is permitted; the target URL
+        // is still checked by `check_fetch_url` and enforced by the proxy.
+        if config.proxy().is_some_and(|p| p.uri() == uri) {
+            return Ok(addrs);
         }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
-                || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
-                || v6.to_ipv4_mapped().is_some_and(|v4| is_non_public_ip(IpAddr::V4(v4)))
+        if addrs.is_empty() {
+            return Err(ureq::Error::HostNotFound);
         }
+        let host = uri.host().unwrap_or("<unknown>");
+        for addr in &addrs {
+            if proto::net::is_non_public_ip(addr.ip()) {
+                return Err(ureq::Error::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refused to fetch `{host}` (resolved to non-public IP {})",
+                        addr.ip()
+                    ),
+                )));
+            }
+        }
+        Ok(addrs)
     }
 }
 
-/// Parse `(scheme, host, port)` from an HTTP(S) URL and validate against SSRF targets.
+/// Parse `(scheme, host, port)` from an HTTP(S) URL and validate syntax, local hostnames,
+/// and literal IPs against SSRF targets. DNS resolution and resolved-IP validation happen
+/// once inside `PublicOnlyResolver` so addresses cannot rebind between check and connect.
 fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
     let (scheme, rest) = if let Some(r) = url.strip_prefix("https://") {
         ("https", r)
@@ -869,7 +889,7 @@ fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
     }
     let allow_local = std::env::var("BATE_WEB_FETCH_ALLOW_LOCAL").as_deref() == Ok("1");
     if !allow_local {
-        let low = host.to_ascii_lowercase();
+        let low = host.trim_end_matches('.').to_ascii_lowercase();
         if low == "localhost"
             || low.ends_with(".localhost")
             || low.ends_with(".local")
@@ -877,22 +897,10 @@ fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
         {
             return Err(format!("refused to fetch local/private host `{host}`"));
         }
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            if is_non_public_ip(ip) {
-                return Err(format!("refused to fetch non-public IP `{ip}`"));
-            }
-        } else {
-            let addrs = (host.as_str(), port)
-                .to_socket_addrs()
-                .map_err(|e| format!("cannot resolve `{host}`: {e}"))?;
-            for addr in addrs {
-                if is_non_public_ip(addr.ip()) {
-                    return Err(format!(
-                        "refused to fetch `{host}` (resolved to non-public IP {})",
-                        addr.ip()
-                    ));
-                }
-            }
+        if let Ok(ip) = host.parse::<IpAddr>()
+            && proto::net::is_non_public_ip(ip)
+        {
+            return Err(format!("refused to fetch non-public IP `{ip}`"));
         }
     }
     Ok((scheme.to_owned(), host, port))
@@ -924,7 +932,17 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(30)))
         .build();
-    let agent = ureq::Agent::new_with_config(config);
+    let allow_local = std::env::var("BATE_WEB_FETCH_ALLOW_LOCAL").as_deref() == Ok("1");
+    let agent = if allow_local {
+        ureq::Agent::new_with_config(config)
+    } else {
+        let resolver: PublicOnlyResolver = PublicOnlyResolver::default();
+        ureq::Agent::with_parts(
+            config,
+            ureq::unversioned::transport::DefaultConnector::default(),
+            resolver,
+        )
+    };
     let mut current = url.to_owned();
     let mut response = None;
     for _ in 0..6 {
@@ -2910,6 +2928,187 @@ mod tests {
         assert!(check_fetch_url("http://169.254.169.254/latest/meta-data/").is_err());
         assert!(check_fetch_url("http://10.0.0.1/internal").is_err());
         assert!(check_fetch_url("http://localhost:8080/").is_err());
+        assert!(check_fetch_url("http://localhost./").is_err());
+        assert!(check_fetch_url("http://0.1.2.3/").is_err());
+        assert!(check_fetch_url("http://100.64.0.1/").is_err());
+        assert!(check_fetch_url("http://[::ffff:127.0.0.1]/").is_err());
+        assert!(check_fetch_url("http://[64:ff9b::7f00:1]/").is_err());
+        assert!(check_fetch_url("https://example.com/docs").is_ok());
+    }
+
+    #[test]
+    fn public_only_resolver_blocks_non_public_ips_and_pins_single_lookup() {
+        use std::collections::VecDeque;
+        use std::net::SocketAddr;
+        use std::sync::atomic::AtomicUsize;
+        use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
+        use ureq::unversioned::transport::{ConnectionDetails, Connector, NextTimeout};
+
+        #[derive(Debug)]
+        struct ScriptedResolver {
+            responses: Mutex<VecDeque<Vec<SocketAddr>>>,
+            lookups: Arc<AtomicUsize>,
+        }
+
+        impl ScriptedResolver {
+            fn new(responses: Vec<Vec<SocketAddr>>) -> (Self, Arc<AtomicUsize>) {
+                let lookups = Arc::new(AtomicUsize::new(0));
+                (
+                    Self {
+                        responses: Mutex::new(responses.into()),
+                        lookups: lookups.clone(),
+                    },
+                    lookups,
+                )
+            }
+        }
+
+        impl Resolver for ScriptedResolver {
+            fn resolve(
+                &self,
+                _uri: &ureq::http::Uri,
+                _config: &ureq::config::Config,
+                _timeout: NextTimeout,
+            ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+                self.lookups.fetch_add(1, Ordering::SeqCst);
+                let next = lock(&self.responses).pop_front().unwrap_or_default();
+                let mut out = self.empty();
+                for addr in next {
+                    out.push(addr);
+                }
+                Ok(out)
+            }
+        }
+
+        #[derive(Debug)]
+        struct RecordingConnector {
+            seen: Arc<Mutex<Vec<SocketAddr>>>,
+        }
+
+        impl Connector<()> for RecordingConnector {
+            type Out = ();
+
+            fn connect(
+                &self,
+                details: &ConnectionDetails,
+                _chained: Option<()>,
+            ) -> Result<Option<Self::Out>, ureq::Error> {
+                lock(&self.seen).extend(details.addrs.iter().copied());
+                Err(ureq::Error::Io(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    "stub connector",
+                )))
+            }
+        }
+
+        let cfg = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .build();
+        let uri: ureq::http::Uri = "http://rebind.example.test/data".parse().unwrap();
+
+        // Non-public, IPv4-mapped IPv6, NAT64, and mixed public+private answers are rejected.
+        for bad in [
+            vec!["127.0.0.1:80".parse().unwrap()],
+            vec!["10.0.0.1:80".parse().unwrap()],
+            vec!["169.254.169.254:80".parse().unwrap()],
+            vec!["100.64.0.1:80".parse().unwrap()],
+            vec!["[::ffff:127.0.0.1]:80".parse().unwrap()],
+            vec!["[::ffff:169.254.169.254]:80".parse().unwrap()],
+            vec!["[64:ff9b::7f00:1]:80".parse().unwrap()],
+            vec!["[fc00::1]:80".parse().unwrap()],
+            vec!["[fe80::1]:80".parse().unwrap()],
+            vec![
+                "93.184.216.34:80".parse().unwrap(),
+                "127.0.0.1:80".parse().unwrap(),
+            ],
+        ] {
+            let (inner, _) = ScriptedResolver::new(vec![bad]);
+            let err = PublicOnlyResolver { inner }
+                .resolve(&uri, &cfg, NextTimeout::default())
+                .unwrap_err();
+            match err {
+                ureq::Error::Io(e) => {
+                    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+                    assert!(e.to_string().contains("non-public IP"), "{e}");
+                }
+                other => panic!("expected PermissionDenied Io error, got {other:?}"),
+            }
+        }
+
+        // Empty resolution returns HostNotFound.
+        let (inner, _) = ScriptedResolver::new(vec![vec![]]);
+        assert!(matches!(
+            PublicOnlyResolver { inner }.resolve(&uri, &cfg, NextTimeout::default()),
+            Err(ureq::Error::HostNotFound)
+        ));
+
+        // Public IPv4 and IPv6 addresses pass through unchanged.
+        let public_addrs: Vec<SocketAddr> = vec![
+            "93.184.216.34:80".parse().unwrap(),
+            "[2606:4700:4700::1111]:80".parse().unwrap(),
+        ];
+        let (inner, _) = ScriptedResolver::new(vec![public_addrs.clone()]);
+        let resolved = PublicOnlyResolver { inner }
+            .resolve(&uri, &cfg, NextTimeout::default())
+            .unwrap();
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0], public_addrs[0]);
+        assert_eq!(resolved[1], public_addrs[1]);
+
+        // Configured local egress proxy URI itself is allowed to resolve to loopback.
+        let proxy_addr: SocketAddr = "127.0.0.1:8888".parse().unwrap();
+        let proxy = ureq::Proxy::new("http://127.0.0.1:8888").unwrap();
+        let proxy_cfg = ureq::Agent::config_builder().proxy(Some(proxy)).build();
+        let proxy_uri = proxy_cfg.proxy().unwrap().uri().clone();
+        let (inner, _) = ScriptedResolver::new(vec![vec![proxy_addr]]);
+        let resolved = PublicOnlyResolver { inner }
+            .resolve(&proxy_uri, &proxy_cfg, NextTimeout::default())
+            .unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0], proxy_addr);
+
+        // Simulated DNS-rebinding attack: lookup #1 returns public IP, lookup #2 rebinds to
+        // loopback. `check_fetch_url` does 0 lookups; the first request resolves exactly once
+        // and hands ONLY the validated public IP to the connector; a subsequent lookup that
+        // rebinds to 127.0.0.1 is rejected before the connector is ever invoked.
+        let public_ip: SocketAddr = "93.184.216.34:80".parse().unwrap();
+        let rebound_ip: SocketAddr = "127.0.0.1:80".parse().unwrap();
+        let (inner, lookups) = ScriptedResolver::new(vec![vec![public_ip], vec![rebound_ip]]);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let agent = ureq::Agent::with_parts(
+            cfg,
+            RecordingConnector { seen: seen.clone() },
+            PublicOnlyResolver { inner },
+        );
+
+        check_fetch_url("http://rebind.example.test/data").unwrap();
+        assert_eq!(lookups.load(Ordering::SeqCst), 0);
+
+        let first_err = agent
+            .get("http://rebind.example.test/data")
+            .call()
+            .unwrap_err();
+        assert!(
+            matches!(first_err, ureq::Error::Io(ref e) if e.kind() == io::ErrorKind::ConnectionRefused),
+            "unexpected first call error: {first_err:?}"
+        );
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
+        assert_eq!(*lock(&seen), vec![public_ip]);
+
+        let second_err = agent
+            .get("http://rebind.example.test/data")
+            .call()
+            .unwrap_err();
+        match second_err {
+            ureq::Error::Io(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+                assert!(e.to_string().contains("non-public IP"), "{e}");
+            }
+            other => panic!("expected PermissionDenied Io error on rebind, got {other:?}"),
+        }
+        assert_eq!(lookups.load(Ordering::SeqCst), 2);
+        assert_eq!(*lock(&seen), vec![public_ip]);
     }
 
     #[test]
