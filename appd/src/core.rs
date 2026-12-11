@@ -4780,6 +4780,7 @@ impl Core {
                             oauth: false,
                             client_id: None,
                             signed_in: None,
+                            tool_filter: None,
                         };
                         let _ = self.store.put_connector(&bot, &conn);
                         resolved_plugins.push(json!({"id": pid, "status": "attached"}));
@@ -8751,6 +8752,7 @@ impl Core {
                 oauth: false,
                 client_id: None,
                 signed_in: None,
+                tool_filter: None,
             });
         }
         if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {

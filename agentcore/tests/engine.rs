@@ -1038,6 +1038,7 @@ fn connector(name: &str, transport: Transport) -> Connector {
         oauth: false,
         client_id: None,
         signed_in: None,
+        tool_filter: None,
     }
 }
 

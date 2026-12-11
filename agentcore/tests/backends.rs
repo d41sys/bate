@@ -305,6 +305,7 @@ echo '{{"type":"result","is_error":false,"session_id":"sess-test-1","usage":{{"i
             oauth: false,
             client_id: None,
             signed_in: None,
+            tool_filter: None,
             transport: Transport::Stdio {
                 command: "echo".into(),
                 args: vec!["hi".into()],

@@ -554,6 +554,7 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             oauth: c.oauth,
             client_id: c.client_id,
             signed_in: None,
+            tool_filter: None,
         };
         check_connector(&connector).map_err(wrong)?;
         connectors.push((connector, address));

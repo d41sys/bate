@@ -762,6 +762,7 @@ mod tests {
             oauth: true,
             client_id: None,
             signed_in: None,
+            tool_filter: None,
         }
     }
 
