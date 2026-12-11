@@ -2054,11 +2054,17 @@ impl Turn {
         // A patch is asked about file by file, each by its full path, once it is known to
         // apply: a folder's grant then covers only what is in it, and a bad patch asks nothing.
         if tool == "apply_patch" {
-            for path in tools::patch_targets(&self.work, args)? {
+            let patch = args
+                .get("patch")
+                .and_then(Value::as_str)
+                .ok_or("`patch` must be text")?;
+            let approved = tools::patch_targets(&self.work, patch)?;
+            for path in &approved {
                 let title = format!("Apply patch to {path}");
-                self.allowed(Kind::Write, path, title)?;
+                self.allowed(Kind::Write, path.clone(), title)?;
             }
-            return tools::run(tool, args, &self.work, &self.control);
+            // Planned again: written only if it still changes exactly the files approved.
+            return tools::apply_patch(&self.work, patch, &approved, &self.control);
         }
         // Every action is asked about: the service decides from the bot's permissions, and
         // asks the user where they say so. What is asked about is what then runs.

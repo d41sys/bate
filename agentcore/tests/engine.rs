@@ -6195,6 +6195,53 @@ fn apply_patch_rejects_bad_patches_before_asking_and_denial_leaves_every_file_un
 }
 
 #[test]
+fn apply_patch_writes_nothing_when_a_folder_becomes_a_link_while_the_user_is_asked() {
+    let dir = workdir("patch-swap");
+    let real = dir.canonicalize().unwrap();
+    fs::create_dir(real.join("sub")).unwrap();
+    fs::create_dir(real.join("other")).unwrap();
+    let model = Model::serve(vec![
+        vec![call(
+            "swapped",
+            "apply_patch",
+            json!({"patch": "*** Add File: sub/a.txt\n+a\n"}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("patch a file");
+
+    let events = engine.until(is_question);
+    assert!(
+        matches!(
+            events.last(),
+            Some(Event::Question { kind: Some(Kind::Write), target: Some(target), .. })
+                if Path::new(target) == real.join("sub/a.txt")
+        ),
+        "{events:?}"
+    );
+    // While the user is asked, `sub/` becomes a link to `other/`.
+    fs::remove_dir(real.join("sub")).unwrap();
+    std::os::unix::fs::symlink(real.join("other"), real.join("sub")).unwrap();
+    assert_eq!(
+        engine.request(Op::Answer {
+            question: question(&events),
+            choice: "Approve".into()
+        }),
+        None
+    );
+    let events = engine.until(is_turn_end);
+    assert!(
+        events.iter().any(|e| matches!(e, Event::ToolEnd {
+            call, output, is_error: true, ..
+        } if call == "swapped" && output.contains("changed while you were asked"))),
+        "{events:?}"
+    );
+    assert!(!real.join("other/a.txt").exists());
+}
+
+#[test]
 fn tier1_observation_masking_omits_older_tool_outputs_at_sixty_percent_without_touching_disk_log() {
     let dir = workdir("tier1-masking");
     fs::write(
