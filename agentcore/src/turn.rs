@@ -449,7 +449,7 @@ fn apple_tool(app: &proto::apple::App) -> Value {
 
 /// The message that records what the model said and which tools it called.
 fn assistant(text: &str, calls: &[crate::model::Call]) -> Value {
-    assistant_with_reasoning(text, calls, &[], &[])
+    assistant_with_reasoning(text, calls, &[], &[], "")
 }
 
 /// The assistant message plus any opaque reasoning/thinking blocks needed for multi-round replay.
@@ -458,6 +458,7 @@ fn assistant_with_reasoning(
     calls: &[crate::model::Call],
     reasoning_items: &[Value],
     thinking_blocks: &[Value],
+    model: &str,
 ) -> Value {
     let mut message = json!({"role": "assistant", "content": text});
     if !calls.is_empty() {
@@ -471,6 +472,9 @@ fn assistant_with_reasoning(
     }
     if !thinking_blocks.is_empty() {
         message["thinking_blocks"] = Value::Array(thinking_blocks.to_vec());
+    }
+    if (!reasoning_items.is_empty() || !thinking_blocks.is_empty()) && !model.is_empty() {
+        message["reasoning_model"] = Value::String(model.to_owned());
     }
     message
 }
@@ -901,6 +905,7 @@ impl Turn {
                 mut calls,
                 reasoning_items,
                 thinking_blocks,
+                model: reply_model,
                 aborted,
                 usage,
             } = reply;
@@ -936,6 +941,7 @@ impl Turn {
                         &calls,
                         &reasoning_items,
                         &thinking_blocks,
+                        &reply_model,
                     ))
                     .map_err(saved)?;
             }
@@ -1240,6 +1246,7 @@ impl Turn {
                 mut calls,
                 reasoning_items,
                 thinking_blocks,
+                model: reply_model,
                 aborted,
                 ..
             } = self.stream(&url, key.as_deref(), api, &ask, |_| {})?;
@@ -1262,6 +1269,7 @@ impl Turn {
                 &calls,
                 &reasoning_items,
                 &thinking_blocks,
+                &reply_model,
             ));
             let mut loop_break: Option<String> = None;
             for call in &calls {
@@ -1765,7 +1773,8 @@ impl Turn {
         let instruction = json!({"role": "user", "content": prompt});
         let compact_model = self.fast_model.as_deref().unwrap_or(&model);
         let mut ask = self.ask_model(compact_model, system, older, Some(&instruction), tools);
-        // The summary is no place for a search.
+        // The summary is no place for a search or extended thinking.
+        ask.effort = None;
         ask.web_search = false;
         ask.cache_key = Some(&session.id);
         let reply = self.stream(&url, key.as_deref(), api, &ask, |_| {})?;
@@ -2185,6 +2194,7 @@ impl Turn {
                 mut calls,
                 reasoning_items,
                 thinking_blocks,
+                model: reply_model,
                 aborted,
                 ..
             } = self.stream(url, key, api, &ask, |_| {})?;
@@ -2207,6 +2217,7 @@ impl Turn {
                 &calls,
                 &reasoning_items,
                 &thinking_blocks,
+                &reply_model,
             ));
             for call in &calls {
                 let res = self.run_fan_out_call(idx, call);

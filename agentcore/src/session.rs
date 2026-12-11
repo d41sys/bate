@@ -84,7 +84,8 @@ fn summarise(messages: &mut Vec<Value>, summary: &str, kept: usize) {
 fn size_one(m: &Value) -> usize {
     let has_heavy = m.get("images").is_some()
         || m.get("reasoning_items").is_some()
-        || m.get("thinking_blocks").is_some();
+        || m.get("thinking_blocks").is_some()
+        || m.get("reasoning_model").is_some();
     if !has_heavy {
         return m.to_string().len();
     }
@@ -99,6 +100,7 @@ fn size_one(m: &Value) -> usize {
     light.remove("images");
     light.remove("reasoning_items");
     light.remove("thinking_blocks");
+    light.remove("reasoning_model");
     Value::Object(light).to_string().len() + img_bytes
 }
 
@@ -650,5 +652,24 @@ mod tests {
             .collect();
         assert_eq!(tool_ids, vec!["c2", "c1", "c3"]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn size_one_excludes_reasoning_metadata_fields() {
+        let plain = json!({"role": "assistant", "content": "hello"});
+        let with_meta = json!({
+            "role": "assistant",
+            "content": "hello",
+            "reasoning_items": [{"type": "reasoning", "encrypted_content": "ENCRYPTED_BLOB"}],
+            "thinking_blocks": [{"type": "thinking", "thinking": "plan", "signature": "sig_123"}],
+            "reasoning_model": "claude-sonnet-4-5"
+        });
+        assert_eq!(size_one(&with_meta), size_one(&plain));
+        let only_model = json!({
+            "role": "assistant",
+            "content": "hello",
+            "reasoning_model": "claude-sonnet-4-5"
+        });
+        assert_eq!(size_one(&only_model), size_one(&plain));
     }
 }

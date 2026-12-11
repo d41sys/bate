@@ -6229,3 +6229,271 @@ done
         "{events:?}"
     );
 }
+
+/// Answers the engine's next `token` request with a server speaking `api`.
+fn give_api_token(engine: &mut Engine, model: &Model, api: &str) {
+    let request = match engine.next() {
+        Event::Token { request, .. } => request,
+        other => panic!("expected Token, got {other:?}"),
+    };
+    let op = Op::Token {
+        request,
+        url: Some(model.url.clone()),
+        key: Some("plan-token".into()),
+        api: Some(api.into()),
+        model: None,
+        context: None,
+        checker: None,
+        error: None,
+    };
+    assert_eq!(engine.request(op), None);
+}
+
+#[test]
+fn compaction_omits_effort_and_model_switch_strips_foreign_thinking_blocks() {
+    let dir = workdir("anthropic-hygiene");
+    let anthropic_sse = |events: &[Value]| -> Vec<u8> {
+        events
+            .iter()
+            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+            .collect::<String>()
+            .into_bytes()
+    };
+    let anthropic_text = |text: &str| {
+        anthropic_sse(&[
+            json!({"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+            json!({"type": "message_stop"}),
+        ])
+    };
+    let turn1 = anthropic_sse(&[
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "deep thought"}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig_sonnet_1"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "A1"}}),
+        json!({"type": "content_block_stop", "index": 1}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 10}}),
+        json!({"type": "message_stop"}),
+    ]);
+    let model = Model::replay(vec![
+        turn1,
+        anthropic_text("A2"),
+        anthropic_text("A3"),
+        anthropic_text("Compact summary."),
+    ]);
+    let mut engine = Engine::start_manual_token(&dir, &model, &[]);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::SetModel {
+            model: "claude-sonnet-4-5".into(),
+            effort: Some("medium".into()),
+        }),
+        None
+    );
+
+    // Turn 1 on claude-sonnet-4-5 saves signed thinking block stamped with its model.
+    engine.prompt_as("n1", "first");
+    give_api_token(&mut engine, &model, "anthropic");
+    assert_eq!(ended(&engine.until(is_turn_end)), &done());
+
+    // Turn 2 on the same model replays the signed thinking block.
+    engine.prompt_as("n2", "second");
+    give_api_token(&mut engine, &model, "anthropic");
+    assert_eq!(ended(&engine.until(is_turn_end)), &done());
+
+    // Switching to another Anthropic model strips prior model's thinking blocks.
+    assert_eq!(
+        engine.request(Op::SetModel {
+            model: "claude-opus-4-1".into(),
+            effort: Some("high".into()),
+        }),
+        None
+    );
+    engine.prompt_as("n3", "third");
+    give_api_token(&mut engine, &model, "anthropic");
+    assert_eq!(ended(&engine.until(is_turn_end)), &done());
+
+    // Compaction runs with effort forced to None (no `thinking` field, no replayed thinking blocks).
+    let compact = engine.send(Op::Compact);
+    give_api_token(&mut engine, &model, "anthropic");
+    match engine.next() {
+        Event::Response { id, error } if id == compact => assert_eq!(error, None),
+        other => panic!("expected compact Response, got {other:?}"),
+    }
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 4);
+    assert_eq!(reqs[0]["model"], "claude-sonnet-4-5");
+    assert_eq!(reqs[0]["thinking"]["budget_tokens"], 4096);
+
+    assert_eq!(reqs[1]["model"], "claude-sonnet-4-5");
+    assert_eq!(
+        reqs[1]["messages"][1]["content"],
+        json!([
+            {"type": "thinking", "thinking": "deep thought", "signature": "sig_sonnet_1"},
+            {"type": "text", "text": "A1"}
+        ])
+    );
+
+    assert_eq!(reqs[2]["model"], "claude-opus-4-1");
+    assert_eq!(reqs[2]["thinking"]["budget_tokens"], 8192);
+    assert_eq!(
+        reqs[2]["messages"][1]["content"],
+        json!([{"type": "text", "text": "A1"}])
+    );
+
+    assert_eq!(reqs[3]["model"], "claude-opus-4-1");
+    assert!(reqs[3].get("thinking").is_none());
+    assert_eq!(
+        reqs[3]["messages"][1]["content"],
+        json!([{"type": "text", "text": "A1"}])
+    );
+}
+
+#[test]
+fn responses_failover_strips_foreign_reasoning_and_compaction_omits_effort() {
+    let dir = workdir("responses-failover-reasoning");
+    fs::write(dir.join("note.txt"), "hello\n").unwrap();
+    let completed = json!({"type": "response.completed", "response": {"status": "completed"}});
+    let model = Model::replay(vec![
+        // Turn 1, Round 1 (gpt-primary): emits encrypted reasoning + tool call.
+        responses_body(&[
+            json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "reasoning",
+                    "id": "rs_primary",
+                    "encrypted_content": "ENC_PRIMARY"
+                }
+            }),
+            json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "function_call",
+                    "call_id": "fc_1",
+                    "namespace": "bate",
+                    "name": "read",
+                    "arguments": "{\"path\":\"note.txt\"}"
+                }
+            }),
+            completed.clone(),
+        ]),
+        // Turn 1, Round 2 (gpt-primary): quota 429 triggers immediate failover to gpt-backup.
+        answer_with("429 Too Many Requests", "insufficient_quota"),
+        // Turn 1, Round 2 retry (gpt-backup): emits backup reasoning + final text.
+        responses_body(&[
+            json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "reasoning",
+                    "id": "rs_backup",
+                    "encrypted_content": "ENC_BACKUP"
+                }
+            }),
+            json!({"type": "response.output_text.delta", "delta": "Read hello."}),
+            completed,
+        ]),
+        // Turn 2 (gpt-primary again): replays ENC_PRIMARY but strips ENC_BACKUP.
+        done_reply("All set."),
+        // Compaction: omits `reasoning` and `include` even though effort is configured.
+        done_reply("Summary of work."),
+    ]);
+    let mut engine = Engine::start_manual_token(&dir, &model, &[]);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::SetModel {
+            model: "gpt-primary".into(),
+            effort: Some("medium".into()),
+        }),
+        None
+    );
+    assert_eq!(
+        engine.request(Op::FallbackModel {
+            model: "gpt-backup".into(),
+        }),
+        None
+    );
+
+    // Turn 1: Round 1 reads note.txt, Round 2 fails over from gpt-primary to gpt-backup.
+    engine.prompt_as("n1", "Read note.txt");
+    give_responses_token(&mut engine, &model);
+    let mut events = answer(&mut engine, "Approve");
+    events.extend(engine.until(|e| matches!(e, Event::Token { .. } | Event::TurnEnd { .. })));
+    let request = match events.last() {
+        Some(Event::Token { request, .. }) => request.clone(),
+        other => panic!("expected a second Token, got {other:?}"),
+    };
+    let op = Op::Token {
+        request,
+        url: Some(model.url.clone()),
+        key: Some("plan-token".into()),
+        api: Some("responses".into()),
+        model: None,
+        context: None,
+        checker: None,
+        error: None,
+    };
+    assert_eq!(engine.request(op), None);
+    let rest = engine.until(is_turn_end);
+    assert!(
+        rest.iter().any(|e| matches!(
+            e,
+            Event::Fallback { from, to, .. } if from == "gpt-primary" && to == "gpt-backup"
+        )),
+        "{rest:?}"
+    );
+    assert_eq!(ended(&rest), &done());
+
+    // Turn 2: fresh turn returns to gpt-primary.
+    let turn2 = responses_turn(&mut engine, &model, "n2", "follow up");
+    assert_eq!(ended(&turn2), &done());
+
+    // Compaction while effort is still `medium`.
+    let compact = engine.send(Op::Compact);
+    give_responses_token(&mut engine, &model);
+    match engine.next() {
+        Event::Response { id, error } if id == compact => assert_eq!(error, None),
+        other => panic!("expected compact Response, got {other:?}"),
+    }
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 5);
+
+    // Request 1 (Round 2 on gpt-primary before failover): replays primary's reasoning item.
+    assert_eq!(reqs[1]["model"], "gpt-primary");
+    assert!(
+        reqs[1]["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == "rs_primary")
+    );
+
+    // Request 2 (Round 2 failover on gpt-backup): strips primary's reasoning item and omits effort.
+    assert_eq!(reqs[2]["model"], "gpt-backup");
+    assert!(reqs[2].get("reasoning").is_none());
+    let backup_input = reqs[2]["input"].as_array().unwrap();
+    assert!(!backup_input.iter().any(|i| i["type"] == "reasoning"));
+    assert!(
+        backup_input
+            .iter()
+            .any(|i| i["type"] == "function_call" && i["call_id"] == "fc_1")
+    );
+
+    // Request 3 (Turn 2 back on gpt-primary): replays rs_primary, strips rs_backup.
+    assert_eq!(reqs[3]["model"], "gpt-primary");
+    let turn2_input = reqs[3]["input"].as_array().unwrap();
+    assert!(turn2_input.iter().any(|i| i["id"] == "rs_primary"));
+    assert!(!turn2_input.iter().any(|i| i["id"] == "rs_backup"));
+
+    // Request 4 (Compaction): omits `reasoning` and `include`.
+    assert_eq!(reqs[4]["model"], "gpt-primary");
+    assert!(reqs[4].get("reasoning").is_none());
+    assert!(reqs[4].get("include").is_none());
+}
