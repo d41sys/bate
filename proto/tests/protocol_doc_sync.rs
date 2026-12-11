@@ -17,6 +17,7 @@ enum OpKind {
     Answer,
     SetModel,
     FallbackModel,
+    FastModel,
     Rewind,
     Compact,
     CallTool,
@@ -47,6 +48,7 @@ impl OpKind {
         Self::Answer,
         Self::SetModel,
         Self::FallbackModel,
+        Self::FastModel,
         Self::Rewind,
         Self::Compact,
         Self::CallTool,
@@ -95,6 +97,9 @@ impl OpKind {
             Self::FallbackModel => Op::FallbackModel {
                 model: String::new(),
             },
+            Self::FastModel => Op::FastModel {
+                model: String::new(),
+            },
             Self::Rewind => Op::Rewind {
                 entry: String::new(),
                 fork: false,
@@ -130,6 +135,7 @@ impl OpKind {
                 request: String::new(),
                 output: None,
                 error: None,
+                images: Vec::new(),
             },
             Self::DesktopResult => Op::DesktopResult {
                 request: String::new(),
@@ -170,6 +176,7 @@ impl OpKind {
             Op::Answer { .. } => Self::Answer,
             Op::SetModel { .. } => Self::SetModel,
             Op::FallbackModel { .. } => Self::FallbackModel,
+            Op::FastModel { .. } => Self::FastModel,
             Op::Rewind { .. } => Self::Rewind,
             Op::Compact => Self::Compact,
             Op::CallTool { .. } => Self::CallTool,
@@ -218,6 +225,8 @@ enum EventKind {
     Retry,
     Fallback,
     Checked,
+    BriefCard,
+    Silent,
     TurnEnd,
 }
 
@@ -247,6 +256,8 @@ impl EventKind {
         Self::Retry,
         Self::Fallback,
         Self::Checked,
+        Self::BriefCard,
+        Self::Silent,
         Self::TurnEnd,
     ];
 
@@ -287,7 +298,9 @@ impl EventKind {
                 id: String::new(),
                 path: String::new(),
                 earlier: None,
-                after: String::new(),
+                after: None,
+                change: None,
+                copies: None,
             },
             Self::Question => Event::Question {
                 question: String::new(),
@@ -324,6 +337,7 @@ impl EventKind {
                 name: String::new(),
                 names: Vec::new(),
                 read_only: Vec::new(),
+                destructive: Vec::new(),
             },
             Self::CallOutput => Event::CallOutput {
                 request: String::new(),
@@ -353,6 +367,15 @@ impl EventKind {
                 result: CheckResult::Passed,
                 note: String::new(),
                 by: String::new(),
+            },
+            Self::BriefCard => Event::BriefCard {
+                id: String::new(),
+                title: String::new(),
+                summary: String::new(),
+                actions: Vec::new(),
+            },
+            Self::Silent => Event::Silent {
+                reason: String::new(),
             },
             Self::TurnEnd => Event::TurnEnd {
                 reason: TurnEnd::Done,
@@ -387,6 +410,8 @@ impl EventKind {
             Event::Retry { .. } => Self::Retry,
             Event::Fallback { .. } => Self::Fallback,
             Event::Checked { .. } => Self::Checked,
+            Event::BriefCard { .. } => Self::BriefCard,
+            Event::Silent { .. } => Self::Silent,
             Event::TurnEnd { .. } => Self::TurnEnd,
         }
     }
