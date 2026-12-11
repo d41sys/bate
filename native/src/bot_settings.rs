@@ -79,6 +79,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
         &[],
     ));
     app.watch(Resource::new(
+        key(&id, "providers"),
+        "list_providers",
+        json!({}),
+        &[],
+    ));
+    app.watch(Resource::new(
         key(&id, "chatgpt"),
         "get_chatgpt",
         json!({}),
