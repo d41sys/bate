@@ -189,6 +189,13 @@ impl Engine {
             .env_remove("BATE_MODEL_API_KEY")
             .env_remove("BATE_MODEL")
             .env_remove("BATE_MODEL_CONTEXT")
+            .env_remove("BATE_FALLBACK_URL")
+            .env_remove("BATE_FALLBACK_MODEL")
+            .env_remove("BATE_FALLBACK_API")
+            .env_remove("BATE_FALLBACK_API_KEY")
+            .env_remove("BATE_FALLBACK_ON")
+            .env_remove("BATE_FALLBACK_THRESHOLD")
+            .env_remove("BATE_FALLBACK_COOLDOWN_MS")
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -414,6 +421,7 @@ fn each_model_request_reports_what_the_server_said_it_used_and_a_silent_one_is_s
     let used = Tokens {
         input: 100,
         cached: 40,
+        cache_write: 0,
         output: 20,
     };
     // The first request's input was counted, so how full the model is follows it; nobody named
@@ -1293,7 +1301,7 @@ fn call_tool_calls_a_connector_tool_with_no_turn_and_refuses_a_blocked_one() {
     assert_eq!(log.lines().count(), 1, "{log}");
 }
 
-/// Reads one HTTP request: its header block in lower case, and its JSON body.
+/// Reads one HTTP request: its header block in lower case, and its JSON body if present.
 fn read_http(stream: &std::net::TcpStream) -> (String, Value) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let (mut head, mut length) = (String::new(), 0);
@@ -1311,7 +1319,12 @@ fn read_http(stream: &std::net::TcpStream) -> (String, Value) {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    (head, serde_json::from_slice(&body).unwrap())
+    let body = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&body).unwrap()
+    };
+    (head, body)
 }
 
 /// An MCP server over HTTP with one tool, `hello`. Replies to `tools/call` as an event stream,
@@ -1327,8 +1340,17 @@ fn mcp_http() -> (String, Receiver<(String, Value)>) {
             let id = body["id"].clone();
             let result =
                 |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
-            let (status, kind, extra, payload) = match body["method"].as_str().unwrap() {
-                "initialize" => (
+            let (status, kind, extra, payload) = match body["method"].as_str() {
+                None if head.starts_with("get /mcp ") => (
+                    "302 Found",
+                    "text/plain",
+                    "location: /moved\r\n",
+                    String::new(),
+                ),
+                None if head.starts_with("get /moved ") => {
+                    ("404 Not Found", "text/plain", "", String::new())
+                }
+                Some("initialize") => (
                     "200 OK",
                     "application/json",
                     "mcp-session-id: sess-1\r\n",
@@ -1337,16 +1359,20 @@ fn mcp_http() -> (String, Receiver<(String, Value)>) {
                         "serverInfo": {"name": "web", "version": "1"}}),
                     ),
                 ),
-                "tools/list" => (
+                Some("tools/list") => (
                     "200 OK",
                     "application/json",
                     "",
                     result(
                         json!({"tools": [{"name": "hello", "inputSchema": {"type": "object"}},
-                            {"name": "slow", "inputSchema": {"type": "object"}}]}),
+                            {"name": "slow", "inputSchema": {"type": "object"}},
+                            {"name": "redirect", "inputSchema": {"type": "object"}}]}),
                     ),
                 ),
-                "tools/call" => ("200 OK", "text/event-stream", "", {
+                Some("tools/call") if body["params"]["name"] == "redirect" => {
+                    ("200 OK", "text/event-stream", "", "id: last\n\n".into())
+                }
+                Some("tools/call") => ("200 OK", "text/event-stream", "", {
                     // One event whose data is split over two lines.
                     let reply = result(json!({"content": [{"type": "text", "text": "from http"}]}));
                     let (a, b) = reply.split_at(reply.find(',').unwrap() + 1);
@@ -1421,6 +1447,35 @@ fn an_http_connector_keeps_its_session_and_headers_and_reads_a_streamed_reply() 
         "{head}"
     );
     assert_eq!(body["params"]["name"], "hello");
+}
+
+#[test]
+fn an_http_connector_rejects_a_redirect_when_resuming_a_stream() {
+    let dir = workdir("mcp-http-redirect");
+    let (url, _seen) = mcp_http();
+    let model = Model::serve(Vec::new());
+    let mut engine = Engine::start(&dir, &model);
+    let connectors = vec![connector(
+        "web",
+        Transport::Http {
+            url,
+            headers: Default::default(),
+        },
+    )];
+    assert_eq!(engine.request(Op::Connectors { connectors }), None);
+    // The connector is reported loaded on its own, before or after the call's response.
+    engine.send(Op::CallTool {
+        tool: "web__redirect".into(),
+        args: serde_json::Map::new(),
+    });
+    let events = engine.until(|e| matches!(e, Event::Response { .. }));
+    let Some(Event::Response {
+        error: Some(error), ..
+    }) = events.last()
+    else {
+        panic!("the call did not fail: {events:?}");
+    };
+    assert!(error.contains("answered 302"), "{error}");
 }
 
 #[test]
@@ -1634,10 +1689,15 @@ done
     engine.exchange("n1", "hi");
     let names = tool_names(&model, 0);
     let offered: Vec<_> = names.iter().filter(|n| n.starts_with("fake__")).collect();
-    assert_eq!(offered.len(), 128);
-    assert!(
-        offered.contains(&&"fake__t127".to_owned()) && !offered.contains(&&"fake__t128".to_owned())
-    );
+    // With >8 MCP tools, deferred schema loading keeps 0 eager schemas in `tools[]`
+    // and lists at most 128 1-line summaries in the system prompt catalog.
+    assert_eq!(offered.len(), 0);
+    assert!(names.contains(&"load_tool_schema".to_owned()));
+    let reqs = model.requests();
+    let sys = reqs[0]["messages"][0]["content"].as_str().unwrap();
+    let catalog_count = sys.lines().filter(|l| l.starts_with("- fake__t")).count();
+    assert_eq!(catalog_count, 128);
+    assert!(sys.contains("- fake__t127:") && !sys.contains("- fake__t128:"));
 }
 
 #[test]
@@ -2741,7 +2801,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
     };
     assert_eq!(
         (kind, target.as_deref()),
-        (&Some(Kind::Connector), Some("browser"))
+        (&Some(Kind::BrowserRead), Some("browser_read:open"))
     );
     assert_eq!(title, "Browser: open https://example.com/");
     let asked = engine.until(|e| matches!(e, Event::Browser { .. }));
@@ -2753,6 +2813,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
         request: request.into(),
         output: output.map(str::to_owned),
         error: error.map(str::to_owned),
+        images: Vec::new(),
     };
     // Only the open request takes a result, and a reply to a message is not one.
     assert!(engine.request(result("b999", Some("x"), None)).is_some());
@@ -2789,7 +2850,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
         wrapped(
             "browser",
             &nonce,
-            "`fly` is not an action: open, look, click, type, scroll, press, select, back, forward, reload or wait."
+            "`fly` is not an action: open, look, click, click_at, type, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash."
         )
     );
 }
@@ -2820,6 +2881,14 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
             json!({"action": "wait", "seconds": 5}),
             "Browser: wait 5 seconds",
         ),
+        (
+            json!({"action": "click_at", "x": 120, "y": 240, "button": "right", "clickCount": 2}),
+            "Browser: right double-click at (120, 240)",
+        ),
+        (
+            json!({"action": "screenshot"}),
+            "Browser: take a screenshot",
+        ),
         // The card shows all of what is typed.
         (
             json!({"action": "type", "element": 2, "text": long!()}),
@@ -2847,9 +2916,16 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
         else {
             unreachable!()
         };
+        let act = args["action"].as_str().unwrap();
+        let (want_kind, want_target) = match act {
+            "scroll" | "forward" | "reload" | "wait" | "screenshot" => {
+                (Kind::BrowserRead, format!("browser_read:{act}"))
+            }
+            _ => (Kind::BrowserAct, format!("browser_act:{act}")),
+        };
         assert_eq!(
             (kind, target.as_deref(), title.as_str()),
-            (&Some(Kind::Connector), Some("browser"), *want)
+            (&Some(want_kind), Some(want_target.as_str()), *want)
         );
         let asked = engine.until(|e| matches!(e, Event::Browser { .. }));
         let Some(Event::Browser { request, action }) = asked.last() else {
@@ -2861,6 +2937,7 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
             request: request.clone(),
             output: Some("Title: Example".into()),
             error: None,
+            images: Vec::new(),
         };
         assert_eq!(engine.request(done), None);
     }
@@ -2877,8 +2954,26 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
     assert_eq!(
         offered,
         json!([
-            "open", "look", "click", "type", "scroll", "press", "select", "back", "forward",
-            "reload", "wait"
+            "open",
+            "look",
+            "click",
+            "click_at",
+            "type",
+            "scroll",
+            "press",
+            "select",
+            "back",
+            "forward",
+            "reload",
+            "wait",
+            "wait_for",
+            "screenshot",
+            "tabs",
+            "open_tab",
+            "switch_tab",
+            "close_tab",
+            "hover",
+            "page_watch_hash"
         ])
     );
 }
@@ -2940,6 +3035,7 @@ fn an_apple_app_tool_shows_the_exact_recipient_and_text_and_runs_only_what_was_a
         request: request.clone(),
         output: Some("x".into()),
         error: None,
+        images: Vec::new(),
     };
     assert!(engine.request(browser).is_some());
     assert_eq!(engine.request(result(request, Some("sent"), None)), None);
@@ -3039,6 +3135,7 @@ fn the_desktop_tool_asks_for_the_app_and_waits_for_what_the_service_did() {
         request: request.clone(),
         output: Some("x".into()),
         error: None,
+        images: Vec::new(),
     };
     assert!(engine.request(browser).is_some());
     assert_eq!(
@@ -3088,7 +3185,7 @@ fn the_desktop_tool_asks_for_the_app_and_waits_for_what_the_service_did() {
         wrapped(
             "desktop",
             &nonce,
-            "`fly` is not an action: apps, look, screenshot, press, set_value or type."
+            "`fly` is not an action: apps, look, screenshot, press, set_value, type, key_chord, menu, scroll or click."
         )
     );
 }
@@ -3236,6 +3333,7 @@ fn a_turn_runs_on_the_responses_api_when_the_token_says_so() {
     // What a ChatGPT sign-in demands of a request.
     assert_eq!(first["store"], false);
     assert_eq!(first["stream"], true);
+    assert_eq!(first["truncation"], "disabled");
     assert!(
         first["instructions"]
             .as_str()
@@ -3445,6 +3543,102 @@ fn a_desktop_question_names_the_whole_action_so_a_grant_covers_only_that() {
 }
 
 #[test]
+fn extended_desktop_actions_show_full_targets_on_approval_cards() {
+    let dir = workdir("desktop-extended-cards");
+    let model = Model::serve(vec![
+        vec![call(
+            "c1",
+            "desktop",
+            json!({"action": "key_chord", "app": "TextEdit", "key": "p", "modifiers": ["command", "shift"]}),
+        )],
+        vec![call(
+            "c2",
+            "desktop",
+            json!({"action": "menu", "app": "TextEdit", "path": ["File", "Save"]}),
+        )],
+        vec![call(
+            "c3",
+            "desktop",
+            json!({"action": "scroll", "app": "Safari", "dx": 0, "dy": -120}),
+        )],
+        vec![call(
+            "c4",
+            "desktop",
+            json!({"action": "click", "app": "Notes", "x": 120, "y": 240, "double": true}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    let mut asked = Vec::new();
+    for _ in 0..4 {
+        let events = answer(&mut engine, "Deny");
+        let Some(Event::Question {
+            kind,
+            title,
+            target,
+            ..
+        }) = events.last()
+        else {
+            unreachable!()
+        };
+        assert_eq!(*kind, Some(Kind::Desktop));
+        asked.push((title.clone(), target.clone().unwrap()));
+    }
+    engine.until(is_turn_end);
+    assert_eq!(asked[0].1, "press cmd+shift+p in TextEdit");
+    assert_eq!(asked[1].1, "menu File > Save in TextEdit");
+    assert_eq!(asked[2].1, "scroll Safari (dx=0, dy=-120)");
+    assert_eq!(asked[3].1, "double-click (120, 240) in Notes");
+    for (title, target) in &asked {
+        assert_eq!(title, &format!("Desktop: {target}"));
+    }
+}
+
+#[test]
+fn invalid_extended_desktop_actions_never_ask_for_approval() {
+    let dir = workdir("desktop-invalid-actions");
+    let model = Model::serve(vec![
+        vec![call(
+            "c1",
+            "desktop",
+            json!({"action": "key_chord", "app": "Notes", "key": "f13"}),
+        )],
+        vec![call(
+            "c2",
+            "desktop",
+            json!({"action": "key_chord", "app": "Notes", "key": "space", "modifiers": ["cmd"]}),
+        )],
+        vec![call(
+            "c3",
+            "desktop",
+            json!({"action": "scroll", "app": "Notes", "element": 0, "dx": 0, "dy": 120}),
+        )],
+        vec![call(
+            "c4",
+            "desktop",
+            json!({"action": "scroll", "app": "Notes", "element": 10_001, "dx": 0, "dy": 120}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    let events = engine.until(|event| {
+        is_turn_end(event) || matches!(event, Event::Question { .. } | Event::Desktop { .. })
+    });
+    assert!(events.last().is_some_and(is_turn_end), "{events:?}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::ToolEnd { is_error: true, .. }))
+            .count(),
+        4
+    );
+}
+
+#[test]
 fn a_bot_in_a_project_works_in_the_projects_folder_and_keeps_its_own() {
     let own = workdir("own");
     let work = workdir("project");
@@ -3554,6 +3748,10 @@ fn refusal(status: &str, headers: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+fn quota_exhausted() -> Vec<u8> {
+    b"HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"usage_limit_exceeded\"}}".to_vec()
+}
+
 fn whole(t: &str) -> Vec<u8> {
     stream_body(vec![text(t)])
 }
@@ -3602,7 +3800,6 @@ fn a_server_error_is_asked_again_and_the_conversation_shows_it() {
 #[test]
 fn falls_back_to_backup_model_after_primary_503_retries_exhaust_and_on_quota_429() {
     let dir = workdir("fallback-503");
-    let quota_429 = b"HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"usage_limit_exceeded\"}}".to_vec();
     let model = Model::replay(vec![
         refusal("503 Service Unavailable", ""),
         refusal("503 Service Unavailable", ""),
@@ -3612,7 +3809,7 @@ fn falls_back_to_backup_model_after_primary_503_retries_exhaust_and_on_quota_429
         refusal("503 Service Unavailable", ""),
         whole("From backup after 503."),
         // Turn 2: tries primary again, gets quota 429 -> switches immediately without 5 retries.
-        quota_429,
+        quota_exhausted(),
         whole("From backup after quota."),
     ]);
     let mut engine = Engine::start_with(&dir, &model, &[("BATE_MODEL_RETRY_MS", "1")]);
@@ -4115,6 +4312,52 @@ fn a_chat_400_to_the_usage_option_is_asked_again_without_it_and_the_server_is_no
 }
 
 #[test]
+fn a_fallback_providers_refusal_does_not_disable_usage_on_the_primary() {
+    let dir = workdir("fallback-usage");
+    let primary = Model::replay(vec![
+        quota_exhausted(),
+        chat_reply("Primary recovered."),
+        quota_exhausted(),
+    ]);
+    let fallback = Model::replay(vec![
+        answer_with("400 Bad Request", "Unknown field."),
+        chat_reply("From fallback."),
+        chat_reply("From fallback again."),
+    ]);
+    let mut engine = Engine::start_with(
+        &dir,
+        &primary,
+        &[
+            ("BATE_FALLBACK_URL", &fallback.url),
+            ("BATE_FALLBACK_MODEL", "backup"),
+            ("BATE_FALLBACK_THRESHOLD", "2"),
+        ],
+    );
+    engine.open_new();
+    for (nonce, text) in [
+        ("n1", "From fallback."),
+        ("n2", "Primary recovered."),
+        ("n3", "From fallback again."),
+    ] {
+        let events = chat_turn(&mut engine, nonce);
+        assert_eq!(ended(&events), &done());
+        assert!(events.contains(&Event::Text { delta: text.into() }));
+    }
+
+    let primary_requests = primary.requests();
+    assert_eq!(primary_requests.len(), 3);
+    assert!(primary_requests.iter().all(asked_for_usage));
+    let fallback_requests = fallback.requests();
+    assert_eq!(fallback_requests.len(), 3);
+    assert!(asked_for_usage(&fallback_requests[0]));
+    assert!(
+        fallback_requests[1..]
+            .iter()
+            .all(|request| request.get("stream_options").is_none())
+    );
+}
+
+#[test]
 fn a_chat_400_that_the_request_without_the_usage_option_gets_too_is_the_servers_and_the_option_stays()
  {
     let dir = workdir("engine-usage-both-refused");
@@ -4328,6 +4571,9 @@ fn a_write_or_edit_keeps_the_earlier_text_under_an_id_the_tool_end_names_and_a_l
                 path,
                 earlier,
                 after,
+                // Each call kept one file: each copy is its call's first, and its only one.
+                change: None,
+                copies: None,
             } => Some((id.clone(), path.clone(), earlier.clone(), after.clone())),
             _ => None,
         })
@@ -4343,9 +4589,9 @@ fn a_write_or_edit_keeps_the_earlier_text_under_an_id_the_tool_end_names_and_a_l
     assert_eq!(kept.len(), 3, "{events:?}");
     assert_eq!(kept[0].1, a);
     assert_eq!(kept[0].2.as_deref(), Some("one two"));
-    assert_eq!(kept[0].3, proto::undo::digest(b"three"));
+    assert_eq!(kept[0].3, Some(proto::undo::digest(b"three")));
     assert_eq!(kept[1].2.as_deref(), Some("three"));
-    assert_eq!(kept[1].3, proto::undo::digest(b"four"));
+    assert_eq!(kept[1].3, Some(proto::undo::digest(b"four")));
     assert_eq!(kept[2].2, None);
     assert_eq!(
         undo[..3],
@@ -4578,12 +4824,11 @@ fn a_check_the_limit_refuses_is_not_made_and_the_turn_ends_as_it_would_have() {
     assert_eq!(model.requests().len(), 2);
 }
 
-/// A turn whose model requests are answered with `model`'s server; the service names `checker`
-/// (its model and its bot) for the check's request alone. Stops at the end of the turn.
+/// Gives the check's request its own server, model and bot when named. Stops at turn end.
 fn run_checked(
     engine: &mut Engine,
     model: &Model,
-    checker: Option<(&str, &str, &str)>,
+    checker: Option<(&Model, &str, &str, &str)>,
 ) -> Vec<Event> {
     let mut events = Vec::new();
     loop {
@@ -4592,12 +4837,12 @@ fn run_checked(
                 let named = checker.filter(|_| check);
                 let op = Op::Token {
                     request,
-                    url: Some(model.url.clone()),
+                    url: Some(named.map_or(model, |(server, ..)| server).url.clone()),
                     key: None,
                     api: None,
-                    model: named.map(|(model, ..)| model.to_owned()),
+                    model: named.map(|(_, model, ..)| model.to_owned()),
                     context: None,
-                    checker: named.map(|(_, name, instructions)| proto::Checker {
+                    checker: named.map(|(_, _, name, instructions)| proto::Checker {
                         name: name.to_owned(),
                         instructions: instructions.to_owned(),
                     }),
@@ -4629,7 +4874,12 @@ fn a_check_by_another_model_or_bot_asks_that_model_with_its_instructions_and_the
     let events = run_checked(
         &mut engine,
         &model,
-        Some(("m-check", "Reviewer", "Be strict about tests.\nAnd brief.")),
+        Some((
+            &model,
+            "m-check",
+            "Reviewer",
+            "Be strict about tests.\nAnd brief.",
+        )),
     );
     assert_eq!(ended(&events), &done());
     assert!(
@@ -4667,7 +4917,7 @@ fn a_check_by_a_model_the_server_refuses_is_not_checked_and_the_turn_is_not_fail
     let mut engine = Engine::start_manual_token(&dir, &model, &[]);
     engine.open_new();
     engine.prompt_checked("go");
-    let events = run_checked(&mut engine, &model, Some(("no-such-model", "", "")));
+    let events = run_checked(&mut engine, &model, Some((&model, "no-such-model", "", "")));
     let [(CheckResult::NotChecked, why)] = checks(&events)[..] else {
         panic!("{events:?}")
     };
@@ -4675,6 +4925,69 @@ fn a_check_by_a_model_the_server_refuses_is_not_checked_and_the_turn_is_not_fail
     assert_eq!(ended(&events), &done());
     assert_eq!(model.requests().len(), 3);
     assert_eq!(model.requests()[2]["model"], "no-such-model");
+}
+
+#[test]
+fn a_check_neither_trips_the_primary_breaker_nor_follows_it_to_fallback() {
+    let dir = workdir("check-fallback");
+    let long = "word ".repeat(200);
+    let primary = Model::replay(vec![whole(&long), quota_exhausted()]);
+    let fallback = Model::replay(vec![whole(&long), whole("Still on fallback.")]);
+    let checker = Model::replay(vec![
+        quota_exhausted(),
+        whole("OK\nFrom the chosen checker."),
+    ]);
+    let mut engine = Engine::start_manual_token(
+        &dir,
+        &primary,
+        &[
+            ("BATE_FALLBACK_URL", &fallback.url),
+            ("BATE_FALLBACK_MODEL", "backup"),
+            ("BATE_FALLBACK_THRESHOLD", "1"),
+            ("BATE_FALLBACK_COOLDOWN_MS", "3600000"),
+        ],
+    );
+    let check = Some((&checker, "check-model", "", ""));
+    engine.open_new();
+
+    engine.prompt_with("n1", "first", true);
+    let events = run_checked(&mut engine, &primary, check);
+    assert!(
+        matches!(
+            checks(&events).as_slice(),
+            [(CheckResult::NotChecked, why)] if why.contains("429")
+        ),
+        "{events:?}"
+    );
+    assert!(fallback.requests().is_empty(), "{events:?}");
+
+    engine.prompt_with("n2", "second", true);
+    let events = run_checked(&mut engine, &primary, check);
+    assert_eq!(
+        checks(&events),
+        [(CheckResult::Passed, "From the chosen checker.")]
+    );
+    assert_eq!(primary.requests().len(), 2);
+    assert!(
+        fallback
+            .requests()
+            .iter()
+            .all(|request| request["model"] == "backup")
+    );
+
+    engine.prompt_as("n3", "third");
+    let events = run_checked(&mut engine, &primary, None);
+    assert!(events.contains(&Event::Text {
+        delta: "Still on fallback.".into()
+    }));
+    assert_eq!(primary.requests().len(), 2);
+    let requests = checker.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request["model"] == "check-model")
+    );
 }
 
 #[test]
@@ -5084,5 +5397,796 @@ fn untrusted_tool_outputs_and_workspace_files_are_wrapped_for_the_model_only() {
     assert!(
         local.contains("local content") && !local.contains("<untrusted_data"),
         "{local}"
+    );
+}
+
+#[test]
+fn schema_invalid_tool_calls_return_diagnostics_without_asking_for_approval() {
+    let dir = workdir("schema-validation");
+    let script = dir.join("strict-mcp");
+    let strict_mcp = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"strict\",\"version\":\"1\"}}}" ;;
+    *'"method":"tools/list"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"tools\":[{\"name\":\"repeat\",\"description\":\"Repeat\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"text\"]}}]}}" ;;
+    *'"method":"tools/call"'*) printf '%s\n' "$line" >> calls.log
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"repeated\"}]}}" ;;
+  esac
+done
+"#;
+    fs::write(&script, strict_mcp).unwrap();
+    fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let model = Model::serve(vec![
+        vec![call("c1", "write", json!({"path": "out.txt"}))],
+        vec![call(
+            "c2",
+            "read",
+            json!({"path": "a.txt", "offset": "ten"}),
+        )],
+        vec![call(
+            "c3",
+            "edit",
+            json!({"path": "a.txt", "edits": [{"old": 123, "new": "x"}]}),
+        )],
+        vec![call(
+            "c4",
+            "browser",
+            json!({"action": "wait", "seconds": 99}),
+        )],
+        vec![call("c5", "strict__repeat", json!({"count": 0}))],
+        vec![call(
+            "c6",
+            "strict__repeat",
+            json!({"text": "ok", "count": 2}),
+        )],
+        vec![text("All done.")],
+    ]);
+
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    let connectors = vec![connector("strict", stdio(&script))];
+    assert_eq!(engine.request(Op::Connectors { connectors }), None);
+
+    engine.prompt("try invalid calls then valid");
+    // Calls c1..=c5 fail schema validation without emitting Event::Question;
+    // the first Question must belong to the valid `strict__repeat` call (c6).
+    let before_valid = answer(&mut engine, "Approve");
+    assert!(
+        matches!(
+            before_valid.last(),
+            Some(Event::Question {
+                title,
+                kind: Some(Kind::Connector),
+                target: Some(t),
+                ..
+            }) if title == "Use strict: repeat" && t == "strict__repeat"
+        ),
+        "{before_valid:?}"
+    );
+    let rest = engine.until(is_turn_end);
+    assert!(
+        !rest.iter().any(is_question),
+        "no extra questions expected: {rest:?}"
+    );
+
+    fn tool_end_in<'a>(events: &'a [Event], id: &str) -> (&'a str, bool) {
+        events
+            .iter()
+            .find_map(|e| match e {
+                Event::ToolEnd {
+                    call,
+                    output,
+                    is_error,
+                    ..
+                } if call == id => Some((output.as_str(), *is_error)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing ToolEnd for {id}: {events:?}"))
+    }
+
+    // Every invalid call completed before the first approval Question was emitted.
+    let (e1, err1) = tool_end_in(&before_valid, "c1");
+    assert!(
+        err1 && e1.contains("Invalid arguments for `write`")
+            && e1.contains("missing required field 'content'"),
+        "{e1}"
+    );
+    let (e2, err2) = tool_end_in(&before_valid, "c2");
+    assert!(
+        err2 && e2.contains("Invalid arguments for `read`")
+            && e2.contains("field 'offset': expected integer, got string"),
+        "{e2}"
+    );
+    let (e3, err3) = tool_end_in(&before_valid, "c3");
+    assert!(
+        err3 && e3.contains("Invalid arguments for `edit`")
+            && e3.contains("field 'edits[0].old': expected string, got number"),
+        "{e3}"
+    );
+    let (e4, err4) = tool_end_in(&before_valid, "c4");
+    assert!(
+        err4 && e4.contains("Invalid arguments for `browser`")
+            && e4.contains("field 'seconds': must be <= 10, got 99"),
+        "{e4}"
+    );
+    let (e5, err5) = tool_end_in(&before_valid, "c5");
+    assert!(
+        err5 && e5.contains("Invalid arguments for `strict__repeat`")
+            && e5.contains("missing required field 'text'")
+            && e5.contains("field 'count': must be >= 1, got 0"),
+        "{e5}"
+    );
+    let (e6, err6) = tool_end_in(&rest, "c6");
+    assert_eq!((e6, err6), ("repeated", false));
+
+    // Only the valid call reached the MCP server; invalid calls never wrote disk or called MCP.
+    assert!(!dir.join("out.txt").exists());
+    let calls_log = fs::read_to_string(dir.join("calls.log")).unwrap();
+    assert_eq!(calls_log.lines().count(), 1, "{calls_log}");
+    assert!(calls_log.contains(r#""text":"ok""#), "{calls_log}");
+}
+
+#[test]
+fn sub_agents_cap_at_eight_per_turn_and_reset_on_the_next_turn() {
+    let dir = workdir("sub-agent-cap");
+    let mut replies = Vec::new();
+    for n in 1..=8 {
+        replies.push(vec![call(
+            &format!("c{n}"),
+            "agent",
+            json!({"task": format!("task {n}")}),
+        )]);
+        replies.push(vec![text(&format!("done {n}"))]);
+    }
+    // 9th sub-agent in the same turn is refused without calling the model.
+    replies.push(vec![call("c9", "agent", json!({"task": "task 9"}))]);
+    replies.push(vec![text("turn 1 done")]);
+    // A new turn gets a fresh budget.
+    replies.push(vec![call("c10", "agent", json!({"task": "fresh"}))]);
+    replies.push(vec![text("fresh ok")]);
+    replies.push(vec![text("turn 2 done")]);
+
+    let model = Model::serve(replies);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+
+    engine.prompt_as("n1", "run sub-agents");
+    let events1 = engine.until(is_turn_end);
+    let ended1: Vec<_> = events1
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } => Some((call.as_str(), output.as_str(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended1.len(), 9, "{ended1:?}");
+    for (idx, &(call_id, output, is_error)) in ended1[..8].iter().enumerate() {
+        let n = idx + 1;
+        assert_eq!(call_id, format!("c{n}"));
+        assert_eq!(output, format!("done {n}"));
+        assert!(!is_error);
+    }
+    assert_eq!(ended1[8].0, "c9");
+    assert!(ended1[8].2, "{ended1:?}");
+    assert!(
+        ended1[8].1.contains("at most 8 sub-agents"),
+        "{}",
+        ended1[8].1
+    );
+    assert_eq!(
+        events1.last(),
+        Some(&Event::TurnEnd {
+            reason: TurnEnd::Done,
+            error: None,
+        })
+    );
+
+    engine.prompt_as("n2", "run again");
+    let events2 = engine.until(is_turn_end);
+    assert!(
+        events2.iter().any(|e| matches!(
+            e,
+            Event::ToolEnd {
+                call,
+                output,
+                is_error: false,
+                ..
+            } if call == "c10" && output == "fresh ok"
+        )),
+        "{events2:?}"
+    );
+    assert_eq!(
+        events2.last(),
+        Some(&Event::TurnEnd {
+            reason: TurnEnd::Done,
+            error: None,
+        })
+    );
+    assert_eq!(model.requests().len(), 21);
+}
+
+#[test]
+fn find_files_and_apply_patch_emit_kept_snapshots_for_every_touched_file() {
+    let dir = workdir("find-and-patch");
+    let real = dir.canonicalize().unwrap();
+    fs::write(dir.join("a.txt"), "one\n").unwrap();
+    fs::write(dir.join("gone.txt"), "bye\n").unwrap();
+    let patch = "\
+*** Begin Patch
+*** Update File: a.txt
+@@
+-one
++two
+*** Add File: b.txt
++hi
+*** Delete File: gone.txt
+*** End Patch
+";
+    let model = Model::serve(vec![
+        vec![call("f1", "find_files", json!({"pattern": "*.txt"}))],
+        vec![call("p1", "apply_patch", json!({"patch": patch}))],
+        vec![text("Patched.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("find and patch");
+
+    let q1 = answer(&mut engine, "Approve");
+    assert!(
+        matches!(q1.last(), Some(Event::Question { kind: Some(Kind::Read), target: Some(t), .. }) if t == "."),
+        "{q1:?}"
+    );
+    let mut events = engine.until(|e| matches!(e, Event::ToolEnd { .. }));
+    for path in ["a.txt", "b.txt", "gone.txt"] {
+        let questions = answer(&mut engine, "Approve");
+        assert!(
+            matches!(questions.last(), Some(Event::Question {
+                kind: Some(Kind::Write), target: Some(target), ..
+            }) if Path::new(target) == real.join(path)),
+            "{questions:?}"
+        );
+    }
+    events.extend(engine.until(is_turn_end));
+
+    let requests = model.requests();
+    let names = offered(&requests[0]);
+    assert!(names.contains(&"find_files") && names.contains(&"apply_patch"));
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ToolEnd {
+                call,
+                output,
+                is_error: false,
+                ..
+            } if call == "f1" && output == "a.txt\ngone.txt"
+        )),
+        "{events:?}"
+    );
+
+    let kept: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Kept {
+                id,
+                path,
+                earlier,
+                after,
+                change,
+                copies,
+            } => Some((
+                id.clone(),
+                path.clone(),
+                earlier.clone(),
+                after.clone(),
+                change.clone(),
+                *copies,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept.len(), 3, "{events:?}");
+    assert_eq!(kept[0].1, real.join("a.txt").to_str().unwrap());
+    assert_eq!(kept[0].2.as_deref(), Some("one\n"));
+    assert_eq!(kept[0].3, Some(proto::undo::digest(b"two\n")));
+    assert_eq!(kept[1].1, real.join("b.txt").to_str().unwrap());
+    assert_eq!(kept[1].2, None);
+    assert_eq!(kept[1].3, Some(proto::undo::digest(b"hi\n")));
+    assert_eq!(kept[2].1, real.join("gone.txt").to_str().unwrap());
+    assert_eq!(kept[2].2.as_deref(), Some("bye\n"));
+    assert_eq!(kept[2].3, None, "a deleted file leaves nothing to compare");
+
+    let last_kept_pos = events
+        .iter()
+        .rposition(|e| matches!(e, Event::Kept { .. }))
+        .unwrap();
+    let patch_end_pos = events
+        .iter()
+        .position(|e| matches!(e, Event::ToolEnd { call, .. } if call == "p1"))
+        .unwrap();
+    assert!(last_kept_pos < patch_end_pos);
+    assert!(matches!(
+        &events[patch_end_pos],
+        Event::ToolEnd {
+            is_error: false,
+            undo: Some(id),
+            ..
+        } if *id == kept[0].0
+    ));
+    // The copies after the first name it, and the first says there are three: the one Undo
+    // the call's line offers puts back all three.
+    assert_eq!((kept[0].4.as_ref(), kept[0].5), (None, Some(3)));
+    assert_eq!((kept[1].4.as_ref(), kept[1].5), (Some(&kept[0].0), None));
+    assert_eq!((kept[2].4.as_ref(), kept[2].5), (Some(&kept[0].0), None));
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+    assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "hi\n");
+    assert!(!dir.join("gone.txt").exists());
+}
+
+#[test]
+fn an_apply_patch_that_changes_a_file_it_cannot_keep_keeps_none_and_offers_no_undo() {
+    let dir = workdir("patch-unkept");
+    fs::write(dir.join("a.txt"), "one\n").unwrap();
+    fs::write(
+        dir.join("big.txt"),
+        "x".repeat(proto::undo::MAX_FILE as usize + 1),
+    )
+    .unwrap();
+    let patch = "\
+*** Begin Patch
+*** Update File: a.txt
+@@
+-one
++two
+*** Delete File: big.txt
+*** End Patch
+";
+    let model = Model::serve(vec![
+        vec![call("p1", "apply_patch", json!({"patch": patch}))],
+        vec![text("Patched.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("patch");
+    for _ in 0..2 {
+        answer(&mut engine, "Approve");
+    }
+    let events = engine.until(is_turn_end);
+
+    // Both files are changed, but an undo could put back only the small one: none is offered.
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+    assert!(!dir.join("big.txt").exists());
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Kept { .. })),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ToolEnd { call, is_error: false, undo: None, .. } if call == "p1"
+        )),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn apply_patch_rejects_bad_patches_before_asking_and_denial_leaves_every_file_unchanged() {
+    let dir = workdir("patch-approval");
+    let real = dir.canonicalize().unwrap();
+    fs::write(real.join("old.txt"), "old\n").unwrap();
+    let patch = "\
+*** Update File: old.txt
+*** Move to: new.txt
+*** Update File: ./new.txt
+@@
+-old
++new
+*** Add File: other.txt
++other
+";
+    let model = Model::serve(vec![
+        vec![
+            call("syntax", "apply_patch", json!({"patch": "not a patch"})),
+            call(
+                "hunk",
+                "apply_patch",
+                json!({"patch": "*** Update File: old.txt\n@@\n-wrong\n+new\n"}),
+            ),
+            call("denied", "apply_patch", json!({"patch": patch})),
+        ],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("patch these files");
+
+    for (name, choice) in [
+        ("old.txt", "Approve"),
+        ("new.txt", "Approve"),
+        ("other.txt", "Deny"),
+    ] {
+        let events = answer(&mut engine, choice);
+        assert!(
+            matches!(
+                events.last(),
+                Some(Event::Question { kind: Some(Kind::Write), target: Some(target), .. })
+                    if Path::new(target) == real.join(name)
+            ),
+            "{events:?}"
+        );
+    }
+    let events = engine.until(is_turn_end);
+    assert!(events.iter().any(|e| matches!(e, Event::ToolEnd {
+        call, is_error: true, ..
+    } if call == "denied")));
+    assert_eq!(fs::read_to_string(real.join("old.txt")).unwrap(), "old\n");
+    assert!(!real.join("new.txt").exists());
+    assert!(!real.join("other.txt").exists());
+}
+
+#[test]
+fn tier1_observation_masking_omits_older_tool_outputs_at_sixty_percent_without_touching_disk_log() {
+    let dir = workdir("tier1-masking");
+    fs::write(
+        dir.join("old.txt"),
+        format!("{}\n", "A".repeat(79)).repeat(18),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("mid.txt"),
+        format!("{}\n", "B".repeat(79)).repeat(18),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("new.txt"),
+        format!("{}\n", "C".repeat(79)).repeat(18),
+    )
+    .unwrap();
+    let model = Model::serve(vec![
+        vec![call("c1", "read", json!({"path": "old.txt"}))],
+        vec![call("c2", "read", json!({"path": "mid.txt"}))],
+        vec![call("c3", "read", json!({"path": "new.txt"}))],
+        vec![text("All three read.")],
+    ]);
+    // 2000-token context: 60% = 1200 tokens (~4800 bytes), 80% = 1600 tokens (~6400 bytes).
+    // Three ~1600-byte tool results put the 4th request at ~1350 tokens: masked, not compacted.
+    let mut engine = Engine::start_with_context(&dir, &model, 2000);
+    let session = engine.open_new();
+    engine.prompt("read all three files");
+    answer(&mut engine, "Approve");
+    answer(&mut engine, "Approve");
+    answer(&mut engine, "Approve");
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 4, "must mask without triggering compaction");
+    let msgs = requests[3]["messages"].as_array().unwrap();
+    let tool_msg = |id: &str| {
+        msgs.iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == id)
+            .unwrap()["content"]
+            .as_str()
+            .unwrap()
+    };
+    let old_out = tool_msg("c1");
+    assert!(
+        old_out.starts_with("[Earlier tool output omitted: ") && old_out.ends_with(" bytes]"),
+        "{old_out}"
+    );
+    assert!(!old_out.contains("AAAA"), "{old_out}");
+    // The newest tool outputs inside the KEEP tail stay verbatim.
+    assert!(tool_msg("c2").contains("BBBB"));
+    assert!(tool_msg("c3").contains("CCCC"));
+
+    // On-disk JSONL transcript keeps the full unmasked tool output.
+    let log = fs::read_to_string(dir.join(format!(".agentcore/sessions/{session}.jsonl"))).unwrap();
+    assert!(log.contains("AAAA"));
+    assert!(!log.contains("Earlier tool output omitted"));
+}
+
+#[test]
+fn anthropic_usage_reports_cache_write_telemetry() {
+    let dir = workdir("anthropic-cache-write");
+    let sse = responses_body(&[
+        json!({
+            "type": "message_start",
+            "message": {
+                "usage": {
+                    "input_tokens": 100,
+                    "cache_creation_input_tokens": 45,
+                    "cache_read_input_tokens": 30,
+                    "output_tokens": 1
+                }
+            }
+        }),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 12}}),
+        json!({"type": "message_stop"}),
+    ]);
+    let model = Model::replay(vec![sse]);
+    let mut engine = Engine::start_manual_token(&dir, &model, &[]);
+    engine.open_new();
+    engine.prompt("hi");
+    let request = match engine.next() {
+        Event::Token { request, .. } => request,
+        other => panic!("expected Token, got {other:?}"),
+    };
+    let op = Op::Token {
+        request,
+        url: Some(model.url.clone()),
+        key: Some("sk-ant-test".into()),
+        api: Some("anthropic".into()),
+        model: None,
+        context: None,
+        checker: None,
+        error: None,
+    };
+    assert_eq!(engine.request(op), None);
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+    assert_eq!(
+        engine.usage.try_iter().collect::<Vec<_>>(),
+        [
+            Event::Usage {
+                reported: true,
+                tokens: Tokens {
+                    input: 175,
+                    cached: 30,
+                    cache_write: 45,
+                    output: 12,
+                },
+            },
+            Event::Context {
+                used: 175,
+                size: 32_000,
+            },
+        ]
+    );
+}
+
+#[test]
+fn recompacting_a_summarised_session_uses_the_merge_instruction() {
+    let dir = workdir("compact-merge");
+    let model = Model::serve(replies(&[
+        "A1",
+        "A2",
+        "A3",
+        "SUMMARY-1",
+        "A4",
+        "A5",
+        "SUMMARY-2",
+    ]));
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.exchange("n1", "Q1");
+    engine.exchange("n2", "Q2");
+    engine.exchange("n3", "Q3");
+    assert_eq!(engine.request(Op::Compact), None);
+    assert!(sent(&model, 3).contains("Summarise the conversation"));
+
+    engine.exchange("n4", "Q4");
+    engine.exchange("n5", "Q5");
+    assert_eq!(engine.request(Op::Compact), None);
+    let merge_req = sent(&model, 6);
+    assert!(merge_req.contains("Summarise and merge"), "{merge_req}");
+    assert!(merge_req.contains("SUMMARY-1"), "{merge_req}");
+}
+
+#[test]
+fn auto_compaction_triggers_at_70_percent_and_uses_fast_slot() {
+    let dir = workdir("autocompact-70-fast");
+    // 720 of 1,000 tokens = 72% (> 70% threshold, < old 80% threshold).
+    let counted = json!({"choices": [], "usage": {"prompt_tokens": 720, "completion_tokens": 5}});
+    let model = Model::serve(vec![
+        vec![text("A1")],
+        vec![text("A2")],
+        vec![text("A3"), counted],
+        vec![text("FAST SUMMARY")],
+        vec![text("A4")],
+    ]);
+    let mut engine = Engine::start_with(&dir, &model, &[("BATE_MODEL_CONTEXT", "1000")]);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::FastModel {
+            model: "fast-mini".into(),
+        }),
+        None
+    );
+    engine.exchange("n1", "Q1-old");
+    engine.exchange("n2", "Q2");
+    engine.exchange("n3", "Q3");
+    engine.exchange("n4", "Q4");
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 5, "compaction must trigger at 72% (>70%)");
+    assert_eq!(
+        reqs[3]["model"], "fast-mini",
+        "compaction must use Fast slot"
+    );
+    assert!(sent(&model, 3).contains("Summarise"));
+    assert!(!sent(&model, 4).contains("Q1-old"));
+}
+
+#[test]
+fn deferred_tool_schema_loading_hydrates_on_demand_without_prompt_bloat() {
+    let dir = workdir("deferred-schemas");
+    let script = script(&dir, "fake-mcp", FAKE_MCP);
+    let model = Model::serve(vec![
+        vec![call(
+            "c1",
+            "load_tool_schema",
+            json!({"names": ["demo__echo"]}),
+        )],
+        vec![call("c2", "demo__echo", json!({"text": "hello-deferred"}))],
+        vec![text("All done.")],
+    ]);
+    let mut engine = Engine::start_with(&dir, &model, &[("BATE_DEFER_SCHEMAS", "1")]);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::Connectors {
+            connectors: vec![connector("demo", stdio(&script))],
+        }),
+        None
+    );
+    engine.prompt("call demo echo");
+    // Round 1: load_tool_schema needs no approval; round 2: demo__echo asks once.
+    answer(&mut engine, "Approve");
+    engine.until(is_turn_end);
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 3);
+    // Request 0: demo__echo full schema is NOT in tools[], only 1-line summary in system prompt.
+    let tools0 = offered(&reqs[0]);
+    assert!(!tools0.contains(&"demo__echo"), "{tools0:?}");
+    assert!(tools0.contains(&"load_tool_schema"), "{tools0:?}");
+    let sys = reqs[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(sys.contains("demo__echo"), "{sys}");
+
+    // Request 1: after load_tool_schema, demo__echo IS hydrated in tools[].
+    let tools1 = offered(&reqs[1]);
+    assert!(tools1.contains(&"demo__echo"), "{tools1:?}");
+    let last_msg = reqs[2]["messages"].as_array().unwrap().last().unwrap();
+    assert!(
+        last_msg["content"].as_str().unwrap().contains("echoed"),
+        "{last_msg}"
+    );
+}
+
+#[test]
+fn read_only_fan_out_runs_workers_with_fast_slot_and_blocks_writes() {
+    let dir = workdir("fan-out");
+    fs::write(dir.join("a.txt"), "ALPHA_FACT").unwrap();
+    fs::write(dir.join("b.txt"), "BETA_FACT").unwrap();
+    let model = Model::serve(vec![
+        // Parent calls fan_out with 2 tasks.
+        vec![call(
+            "f1",
+            "fan_out",
+            json!({"tasks": ["read a.txt", "try to write evil.txt"]}),
+        )],
+        // Worker responses (order across threads is concurrent, so both return text or attempt write).
+        vec![call(
+            "w1",
+            "write",
+            json!({"path": "evil.txt", "content": "nope"}),
+        )],
+        vec![text("Worker done.")],
+        vec![text("Write was refused.")],
+        // Parent final answer after receiving fan_out results.
+        vec![text("Aggregated.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::FastModel {
+            model: "fast-worker".into(),
+        }),
+        None
+    );
+    engine.prompt("research both");
+    engine.until(is_turn_end);
+
+    assert!(
+        !dir.join("evil.txt").exists(),
+        "fan_out worker must never be allowed to write files"
+    );
+    let reqs = model.requests();
+    assert!(reqs.len() >= 4, "got {} requests", reqs.len());
+    // Worker calls use the Fast model slot and only get read-only tools.
+    assert_eq!(reqs[1]["model"], "fast-worker");
+    let worker_tools = offered(&reqs[1]);
+    assert!(worker_tools.contains(&"read"), "{worker_tools:?}");
+    assert!(!worker_tools.contains(&"write"), "{worker_tools:?}");
+    assert!(!worker_tools.contains(&"run"), "{worker_tools:?}");
+}
+
+#[test]
+fn mcp_multimodal_image_block_reaches_model_and_brief_and_silent_events_emit() {
+    let dir = workdir("mcp-image-brief-silent");
+    let img_mcp = script(
+        &dir,
+        "img-mcp",
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"img","version":"1"}}}\n' "$id"
+      ;;
+    *'"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"snap","description":"Capture image","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{}}}]}}\n' "$id"
+      ;;
+    *'"tools/call"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"Captured"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}]}}\n' "$id"
+      ;;
+  esac
+done
+"#,
+    );
+    let model = Model::serve(vec![
+        vec![call("c1", "img__snap", json!({}))],
+        vec![call(
+            "c2",
+            "emit_brief_card",
+            json!({
+                "title": "Morning Brief",
+                "summary": "1 draft ready.",
+                "actions": [{
+                    "id": "a1",
+                    "label": "Send reply",
+                    "preview": "Hi Ada, sounds good!",
+                    "tool": "mail",
+                    "arguments": {"action": "draft", "to": "ada@example.com"},
+                    "risk": "low"
+                }]
+            }),
+        )],
+        vec![call(
+            "c3",
+            "nothing_to_report",
+            json!({"reason": "no new changes"}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::Connectors {
+            connectors: vec![connector("img", stdio(&img_mcp))],
+        }),
+        None
+    );
+    engine.prompt("snap and brief");
+    let mut events = answer(&mut engine, "Approve");
+    events.extend(engine.until(is_turn_end));
+
+    // Verify image reached the model (request 1 contains image_url data URI).
+    let req1 = model.requests()[1].to_string();
+    assert!(
+        req1.contains("data:image/png;base64,iVBORw0KGgo"),
+        "MCP image block must pass through to model: {req1}"
+    );
+    // Verify BriefCard and Silent events were emitted.
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::BriefCard { title, .. } if title == "Morning Brief")),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Silent { reason } if reason == "no new changes")),
+        "{events:?}"
     );
 }

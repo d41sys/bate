@@ -475,6 +475,7 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             deliver_chat: None,
             backoff: None,
             after: None,
+            until_ms: None,
             last_check: None,
         };
         let shown = short(&routine.name);
