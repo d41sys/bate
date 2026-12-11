@@ -1,0 +1,18 @@
+{
+  "id": "browser",
+  "name": "Browser",
+  "version": "1.0.0",
+  "description": "Isolated per-bot named sub-profiles (default, work, ephemeral), read/act permission split, Set-of-Mark screenshots, multi-tab, wait_for, and zero-token SHA-256 page_watch_hash.",
+  "author": "Bate",
+  "scope": "bot",
+  "server": {
+    "command": "python3",
+    "args": ["server.py"]
+  },
+  "needs": {
+    "folders": [],
+    "hosts": [],
+    "commands": ["python3"],
+    "secrets": []
+  }
+}

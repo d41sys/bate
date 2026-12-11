@@ -211,6 +211,23 @@ fn swap(dir: &Dir, staged: &Path, name: &str, out: &Path) -> io::Result<bool> {
     Ok(had)
 }
 
+fn stage_texts(staged: &Path, files: &[(&str, &str, bool)]) -> io::Result<()> {
+    fs::DirBuilder::new().create(staged)?;
+    for (path, text, runnable) in files {
+        let to = staged.join(path);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(if *runnable { 0o755 } else { 0o644 })
+            .open(&to)?;
+        io::Write::write_all(&mut file, text.as_bytes())?;
+    }
+    Ok(())
+}
+
 /// Makes the skill `name` in the bot's skills from `files` (paths already checked to stay
 /// inside the folder, each with its text and whether it is runnable): written in the staging
 /// folder, moved in whole. A runnable file gets the mode `copy` gives one (owner rwx, group and
@@ -219,24 +236,12 @@ pub fn install_texts(bot: &str, name: &str, files: &[(&str, &str, bool)]) -> Res
     let failed = |e: io::Error| format!("cannot install the skill {name}: {e}");
     let staged = staging().map_err(failed)?;
     let installed = (|| {
-        fs::DirBuilder::new().create(&staged)?;
-        for (path, text, runnable) in files {
-            let to = staged.join(path);
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(if *runnable { 0o755 } else { 0o644 })
-                .open(&to)?;
-            io::Write::write_all(&mut file, text.as_bytes())?;
-        }
+        stage_texts(&staged, files)?;
         let dir = made(bot, DIR)?;
-        let old = remove(&dir, name)?;
-        let moved = dir.take(&staged, name);
-        discard(old);
-        moved
+        let out = staging()?;
+        let had = swap(&dir, &staged, name, &out)?;
+        discard(had.then_some(out));
+        Ok(())
     })();
     if installed.is_err() {
         discard(Some(staged));
@@ -325,21 +330,32 @@ fn remove(dir: &Dir, name: &str) -> io::Result<Option<PathBuf>> {
 /// much there is. What is left goes when the service next starts (`sweep`).
 pub fn discard(path: Option<PathBuf>) {
     let Some(path) = path else { return };
-    std::thread::spawn(move || {
-        if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
-            // A link too: the link itself goes.
-            let _ = fs::remove_file(&path);
-        } else if fs::remove_dir_all(&path).is_err() {
-            // A bot can leave folders nobody may enter; the owner may still open them up.
-            let _ = std::process::Command::new("/bin/chmod")
-                .args(["-R", "u+rwx"])
-                .arg(&path)
-                .status();
-            if let Err(e) = fs::remove_dir_all(&path) {
-                log!("{} not removed: {e}", path.display());
-            }
+    std::thread::spawn(move || discard_now(&path));
+}
+
+fn discard_now(path: &Path) {
+    if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+        // A link too: the link itself goes.
+        let _ = fs::remove_file(path);
+    } else if fs::remove_dir_all(path).is_err() {
+        // A bot can leave folders nobody may enter; the owner may still open them up.
+        let child = {
+            let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+            std::process::Command::new("/bin/chmod")
+                .args(["-R", "--", "u+rwx"])
+                .arg(path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        };
+        if let Ok(mut child) = child {
+            let _ = child.wait();
         }
-    });
+        if let Err(e) = fs::remove_dir_all(path) {
+            log!("{} not removed: {e}", path.display());
+        }
+    }
 }
 
 /// Empties the staging folder of what a crash left there.
@@ -414,6 +430,70 @@ mod tests {
         assert_eq!(found[0].description, "Does alpha things");
         assert_eq!(found[0].author.as_deref(), Some("Ada"));
         assert_eq!(found[0].from, "~/.a/skills");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn discard_removes_a_mode_000_tree() {
+        let root = std::env::temp_dir().join(format!("appd-{}-skill-discard", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let locked = root.join("-locked");
+        let inner = locked.join("inner");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join("file"), "data").unwrap();
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        discard_now(&locked);
+        assert!(!locked.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn stage_texts_and_swap_replace_skill_and_preserve_prior_on_error() {
+        let root = std::env::temp_dir().join(format!("appd-{}-skill-texts", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("skills/x")).unwrap();
+        fs::write(root.join("skills/x/SKILL.md"), "old").unwrap();
+        let dir = Dir::open(&root.join("skills")).unwrap();
+
+        // Duplicate path fails during staging without disturbing the installed skill.
+        let bad_staged = root.join("bad-staged");
+        assert!(
+            stage_texts(
+                &bad_staged,
+                &[("SKILL.md", "a", false), ("SKILL.md", "b", false)],
+            )
+            .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("skills/x/SKILL.md")).unwrap(),
+            "old"
+        );
+
+        // Valid staging + swap replaces the skill and moves the old one to `out`.
+        let staged = root.join("staged");
+        let out = root.join("out");
+        stage_texts(
+            &staged,
+            &[
+                ("SKILL.md", "new", false),
+                ("bin/run.sh", "#!/bin/sh\n", true),
+            ],
+        )
+        .unwrap();
+        assert!(swap(&dir, &staged, "x", &out).unwrap());
+        assert_eq!(
+            fs::read_to_string(root.join("skills/x/SKILL.md")).unwrap(),
+            "new"
+        );
+        let mode = fs::metadata(root.join("skills/x/bin/run.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o100, 0);
+        assert_eq!(mode & 0o022, 0);
+        assert_eq!(fs::read_to_string(out.join("SKILL.md")).unwrap(), "old");
         fs::remove_dir_all(&root).unwrap();
     }
 }
