@@ -58,3 +58,26 @@ test("when says a routine's schedule in singular or plural, or that it has none"
   assert.equal(when({ schedule: { frequency: "monthly", interval: 1, time: "09:00" } }), "Every month from 09:00");
   assert.equal(when({ schedule: { frequency: "yearly", interval: 3, time: "00:00" } }), "Every 3 years from 00:00");
 });
+
+test("when formats recurring schedules and unscheduled routines", () => {
+  assert.equal(when({ schedule: undefined }), "Not on a schedule");
+  assert.equal(when({ schedule: { frequency: "daily", interval: 1, time: "09:00" } }), "Every day from 09:00");
+  assert.equal(when({ schedule: { frequency: "daily", interval: 3, time: "09:00" } }), "Every 3 days from 09:00");
+  assert.equal(when({ schedule: { frequency: "hourly", interval: 1, time: "08:00" } }), "Every hour from 08:00");
+  assert.equal(when({ schedule: { frequency: "minutes", interval: 15, time: "08:00" } }), "Every 15 minutes from 08:00");
+  assert.equal(when({ schedule: { frequency: "weekly", interval: 2, time: "07:30" } }), "Every 2 weeks from 07:30");
+  assert.equal(when({ schedule: { frequency: "monthly", interval: 1, time: "10:00" } }), "Every month from 10:00");
+  assert.equal(when({ schedule: { frequency: "yearly", interval: 1, time: "12:00" } }), "Every year from 12:00");
+});
+
+test("when formats one-shot routines with runAtMs, time, or bare without throwing", () => {
+  const target = at(22, 8, 0);
+  assert.equal(when({ schedule: { frequency: "once", interval: 1, runAtMs: target } }, now), `Once · ${dayTime(target, now)}`);
+  assert.equal(when({ schedule: { frequency: "once", interval: 1, runAtMs: target, time: "09:00" } }, now), `Once · ${dayTime(target, now)}`);
+  assert.equal(when({ schedule: { frequency: "once", interval: 1, time: "14:30" } }, now), "Once at 14:30");
+  assert.equal(when({ schedule: { frequency: "once", interval: 1, runAtMs: 0, time: "14:30" } }, now), "Once at 14:30");
+  assert.equal(when({ schedule: { frequency: "once", interval: 1, runAtMs: -50, time: " 14:30 " } }, now), "Once at 14:30");
+  assert.equal(when({ schedule: { frequency: "once", interval: 1, runAtMs: Number.NaN } }, now), "Once");
+  assert.equal(when({ schedule: { frequency: "once", interval: 1, runAtMs: Number.POSITIVE_INFINITY, time: "   " } }, now), "Once");
+  assert.equal(when({ schedule: { frequency: "once", interval: 1 } }, now), "Once");
+});

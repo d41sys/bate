@@ -12,7 +12,7 @@
 //! (`watch_surfaces`), so that it hears of their changes and of no others.
 
 use crate::app::App;
-use crate::changes::{CLOSE, GRIP, MONO_ADVANCE, PANE, PANE_W, SCRIM, cut_middle, placed};
+use crate::changes::{CLOSE, GRIP, PANE, PANE_W, SCRIM, cut_middle, placed};
 use crate::controls::{self, Tip, mono, words};
 use crate::icons::{Glyph, sign_icon};
 use crate::resource::Resource;
@@ -561,9 +561,6 @@ fn file(app: &App, _cx: &Cx, k: &Tokens) -> V {
         None => page,
     }
 }
-
-#[allow(unused)]
-const _: f32 = MONO_ADVANCE;
 
 #[cfg(test)]
 mod tests {
