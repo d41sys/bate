@@ -113,6 +113,8 @@ unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
     fn AXIsProcessTrustedWithOptions(options: Raw) -> bool;
     fn AXUIElementCreateApplication(pid: i32) -> Raw;
+    fn AXUIElementCreateSystemWide() -> Raw;
+    fn AXUIElementGetPid(element: Raw, pid: *mut i32) -> i32;
     fn AXUIElementCopyAttributeValue(element: Raw, attribute: Raw, value: *mut Raw) -> i32;
     fn AXUIElementSetAttributeValue(element: Raw, attribute: Raw, value: Raw) -> i32;
     fn AXUIElementPerformAction(element: Raw, action: Raw) -> i32;
@@ -207,6 +209,8 @@ pub struct Win {
     pub title: String,
     pub width: i64,
     pub height: i64,
+    /// `kCGWindowLayer`: 0 for an app's own windows, higher for panels, menus and overlays.
+    pub layer: i64,
     /// Top-left corner on the screen, in the coordinates mouse events use.
     pub x: f64,
     pub y: f64,
@@ -236,6 +240,14 @@ fn string(value: Option<CFType>) -> Option<String> {
 /// The windows on screen, front to back. shortcut: a minimised window or one on another Space
 /// is not listed, nor is an app that has none; add them when a bot needs to reach those.
 pub fn windows() -> Vec<Win> {
+    let mut wins = every_layer();
+    // Layer 0 is where an app's own windows are: menus, the Dock and overlays are not.
+    wins.retain(|w| w.layer == 0);
+    wins
+}
+
+/// The windows on screen at every layer, front to back.
+fn every_layer() -> Vec<Win> {
     // On screen only (1), without the desktop's own elements (16).
     // SAFETY: plain call; the list is ours to release, which the wrapper does.
     let list = unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) };
@@ -250,10 +262,9 @@ pub fn windows() -> Vec<Win> {
     for i in 0..count {
         // SAFETY: `i` is in range; the entries are dictionaries.
         let entry = unsafe { CFArrayGetValueAtIndex(list.as_CFTypeRef().cast(), i) };
-        // Layer 0 is where an app's own windows are: menus, the Dock and overlays are not.
-        if int(get(entry, "kCGWindowLayer")) != Some(0) {
+        let Some(layer) = int(get(entry, "kCGWindowLayer")) else {
             continue;
-        }
+        };
         let Some(bounds) = get(entry, "kCGWindowBounds") else {
             continue;
         };
@@ -278,6 +289,7 @@ pub fn windows() -> Vec<Win> {
             title: string(get(entry, "kCGWindowName")).unwrap_or_default(),
             width,
             height,
+            layer,
             x: float_of("X"),
             y: float_of("Y"),
         });
@@ -484,22 +496,56 @@ fn window_at(wins: &[Win], point: CGPoint) -> Option<u32> {
         .map(|w| w.id)
 }
 
-/// Refuses unless `win` is what an event at `point` reaches, or for keys (`None`) the front window.
-fn reaches(win: &Win, point: Option<CGPoint>) -> Result<(), String> {
-    let front = || {
-        let wins = windows();
-        match point {
-            Some(point) => window_at(&wins, point) == Some(win.id),
-            None => wins.first().is_some_and(|w| w.id == win.id),
-        }
-    };
-    if settled(front) {
+/// Refuses unless `win` is what an event at `point` reaches.
+fn reaches(win: &Win, point: CGPoint) -> Result<(), String> {
+    if settled(|| window_at(&windows(), point) == Some(win.id)) {
         return Ok(());
     }
     Err(format!(
         "Window {} of {} did not come to the front, or another window covers it; nothing was sent.",
         win.id, win.owner
     ))
+}
+
+/// The layer of the Dock (`kCGDockWindowLevel`). From it up are the Dock, the menu bar, status
+/// items, pop-up menus and screen overlays: drawn over every window, and often over the whole
+/// screen without taking a key.
+const DOCK_LAYER: i64 = 20;
+
+fn overlaps(a: &Win, b: &Win) -> bool {
+    a.x < b.x + b.width as f64
+        && b.x < a.x + a.width as f64
+        && a.y < b.y + b.height as f64
+        && b.y < a.y + a.height as f64
+}
+
+/// Whether keys sent to `target`'s app land in `target`. `wins` are the windows at every layer,
+/// front to back; `focused` is the app that has the keyboard focus. The app must have it, no
+/// window may be in front of `target` at its layer, and no panel of another app (a prompt, a
+/// floating window) may cover it. A window from the Dock's layer up does not count: one of those
+/// that takes keys takes the focus too.
+fn keys_reach(wins: &[Win], focused: Option<i32>, target: &Win) -> bool {
+    if focused != Some(target.pid) {
+        return false;
+    }
+    let Some(at) = wins.iter().position(|w| w.id == target.id) else {
+        return false;
+    };
+    wins[..at].iter().all(|w| match w.layer {
+        0 => false,
+        1..DOCK_LAYER => w.pid == target.pid || !overlaps(w, target),
+        _ => true,
+    })
+}
+
+/// The process of the app that has the keyboard focus.
+fn focused_pid() -> Option<i32> {
+    // SAFETY: plain call; the system-wide element is ours (create rule).
+    let system = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateSystemWide()) };
+    let app = attr(&system, "AXFocusedApplication")?;
+    let mut pid = 0;
+    // SAFETY: valid element and out-pointer.
+    (unsafe { AXUIElementGetPid(app.as_CFTypeRef(), &mut pid) } == 0).then_some(pid)
 }
 
 fn ax_point(element: &CFType, name: &str) -> Option<CGPoint> {
@@ -870,20 +916,26 @@ fn key(pid: i32, code: u16, units: &[u16]) {
     }
 }
 
-/// Focuses the app/window and posts a key chord (key down + key up with modifier flags).
+/// Focuses the app/window and posts a key chord (key down + key up with modifier flags) to the
+/// app's process alone, so that no other app gets it if the focus moves meanwhile.
 pub fn key_chord(win: &Win, key: &str, modifiers: &[Modifier]) -> Result<String, String> {
     let code = key_code_for(key).ok_or_else(|| format!("Unsupported key `{key}`."))?;
     let flags = modifier_flags(modifiers);
     let _ = focus_window(win)?;
-    reaches(win, None)?;
+    if !settled(|| keys_reach(&every_layer(), focused_pid(), win)) {
+        return Err(format!(
+            "Window {} of {} did not get the keyboard focus, or another window covers it; nothing was sent.",
+            win.id, win.owner
+        ));
+    }
     for down in [true, false] {
         // SAFETY: null source uses combined state; released via `OwnedCf`.
         let event = OwnedCf::new(unsafe { CGEventCreateKeyboardEvent(null(), code, down) })
             .ok_or_else(|| "Could not create keyboard event.".to_owned())?;
-        // SAFETY: valid event and tap location.
+        // SAFETY: valid event and process id.
         unsafe {
             CGEventSetFlags(event.as_ptr(), flags);
-            CGEventPost(K_CG_HID_EVENT_TAP, event.as_ptr());
+            CGEventPostToPid(win.pid, event.as_ptr());
         }
     }
     let chord = if modifiers.is_empty() {
@@ -963,7 +1015,7 @@ pub fn scroll(win: &Win, tree: Option<(&Tree, u32)>, dx: i32, dy: i32) -> Result
     if !center.x.is_finite() || !center.y.is_finite() {
         return Err(format!("{target_desc} has invalid bounds."));
     }
-    reaches(win, Some(center))?;
+    reaches(win, center)?;
     post_mouse(K_CG_EVENT_MOUSE_MOVED, center, None)?;
     // SAFETY: non-variadic CoreGraphics scroll wheel constructor; released via `OwnedCf`.
     let event = OwnedCf::new(unsafe {
@@ -986,7 +1038,7 @@ pub fn click(win: &Win, x: f64, y: f64, double: bool) -> Result<String, String> 
         )
     })?;
     let point = resolve_window_point(origin, size, x, y)?;
-    reaches(win, Some(point))?;
+    reaches(win, point)?;
     post_mouse(K_CG_EVENT_MOUSE_MOVED, point, None)?;
     post_mouse(K_CG_EVENT_LEFT_MOUSE_DOWN, point, Some(1))?;
     post_mouse(K_CG_EVENT_LEFT_MOUSE_UP, point, Some(1))?;
@@ -1364,6 +1416,7 @@ mod tests {
             title: title.into(),
             width: 500,
             height: 400,
+            layer: 0,
             x: 0.0,
             y: 0.0,
         }
@@ -1409,6 +1462,49 @@ mod tests {
         assert!(blocks_capture("bate", 3, 200.0), "a floating panel");
         assert!(!blocks_capture("Notes", 0, 700.0));
         assert!(!blocks_capture("Notes", STATUS_LAYER, 24.0));
+    }
+
+    #[test]
+    fn keys_go_only_when_the_target_app_has_the_focus_and_no_other_apps_panel_covers_it() {
+        let at = |id, pid, layer, x| Win {
+            pid,
+            layer,
+            x,
+            ..win(id, "", "")
+        };
+        let target = at(1, 10, 0, 0.0);
+        let behind = at(2, 20, 0, 0.0);
+        assert!(keys_reach(&[at(1, 10, 0, 0.0), behind], Some(10), &target));
+
+        let alone = [at(1, 10, 0, 0.0)];
+        assert!(
+            !keys_reach(&alone, Some(20), &target),
+            "another app has the focus"
+        );
+        assert!(!keys_reach(&alone, None, &target), "the focus is unknown");
+        assert!(!keys_reach(&[at(2, 20, 0, 0.0)], Some(10), &target), "gone");
+
+        let in_front = |w: Win| [w, at(1, 10, 0, 0.0)];
+        assert!(
+            !keys_reach(&in_front(at(3, 10, 0, 0.0)), Some(10), &target),
+            "another window of the app is in front"
+        );
+        assert!(
+            !keys_reach(&in_front(at(4, 30, 8, 100.0)), Some(10), &target),
+            "another app's prompt covers it"
+        );
+        assert!(
+            keys_reach(&in_front(at(4, 30, 8, 600.0)), Some(10), &target),
+            "another app's panel is beside it"
+        );
+        assert!(
+            keys_reach(&in_front(at(5, 10, 3, 100.0)), Some(10), &target),
+            "a panel of the app itself"
+        );
+        assert!(
+            keys_reach(&in_front(at(6, 40, 27, 0.0)), Some(10), &target),
+            "a menu-bar overlay over the whole screen"
+        );
     }
 
     #[test]
