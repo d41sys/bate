@@ -3873,6 +3873,53 @@ fn a_wait_the_server_asks_for_is_honoured() {
 }
 
 #[test]
+fn a_request_timeout_and_an_overload_before_any_output_are_asked_again() {
+    let dir = workdir("retry-408-sse");
+    let overloaded = stream_body(vec![
+        json!({"error": {"type": "model_overloaded", "message": "try again"}}),
+    ]);
+    let model = Model::replay(vec![
+        refusal("408 Request Timeout", ""),
+        overloaded,
+        whole("Back."),
+    ]);
+    let mut engine = Engine::start_with(&dir, &model, &QUICK);
+    engine.open_new();
+    engine.prompt("hi");
+    let events = engine.until(is_turn_end);
+    assert_eq!(retries(&events).len(), 2, "{events:?}");
+    assert!(matches!(
+        events.last(),
+        Some(Event::TurnEnd { error: None, .. })
+    ));
+    assert_eq!(model.requests().len(), 3);
+}
+
+#[test]
+fn an_overload_after_output_has_streamed_is_not_asked_again() {
+    let dir = workdir("no-retry-streamed");
+    let cut = stream_body(vec![
+        text("hi"),
+        json!({"error": {"code": "slow_down", "message": "backoff"}}),
+    ]);
+    let model = Model::replay(vec![cut, whole("never")]);
+    let mut engine = Engine::start_with(&dir, &model, &QUICK);
+    engine.open_new();
+    engine.prompt("hi");
+    let events = engine.until(is_turn_end);
+    assert!(retries(&events).is_empty(), "{events:?}");
+    let Some(Event::TurnEnd {
+        reason: TurnEnd::Error,
+        error: Some(e),
+    }) = events.last()
+    else {
+        panic!("{events:?}")
+    };
+    assert!(e.contains("backoff"), "{e}");
+    assert_eq!(model.requests().len(), 1);
+}
+
+#[test]
 fn a_refusal_that_will_not_go_away_is_not_asked_again() {
     let dir = workdir("no-retry");
     let model = Model::replay(vec![refusal("401 Unauthorized", ""), whole("never")]);

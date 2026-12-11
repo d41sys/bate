@@ -346,27 +346,25 @@ fn is_transient_stream_error(code: &str) -> bool {
     TRANSIENT.iter().any(|t| code.eq_ignore_ascii_case(t))
 }
 
-fn stream_fail(why: String, code: Option<&str>, streamed: bool) -> Fail {
-    let retryable = code.is_some_and(is_transient_stream_error) && !streamed;
-    Fail {
-        why,
-        transient: retryable,
-        fallback_eligible: retryable,
-        streamed,
-        wait: None,
-        once: false,
-    }
-}
-
-fn http_error_flags(status: u16, body: &str) -> (bool, bool) {
-    // A rate limit that is a quota (the plan's or the account's) does not lift in minutes.
-    let quota = ["usage_limit_exceeded", "insufficient_quota"]
+/// A stream's `error` event. A transient `code` is retried by `Provider::stream` only while
+/// nothing has streamed yet; the caller's retry loop decides that, not the parser.
+fn stream_fail(why: String, code: Option<&str>) -> Fail {
+    let Some(code) = code.filter(|c| is_transient_stream_error(c)) else {
+        return Fail::from(why);
+    };
+    let rate_limited = ["rate_limit_error", "rate_limit_exceeded", "slow_down"]
         .iter()
-        .any(|q| body.contains(q));
-    let server_err = (500..600).contains(&status);
-    let retryable = status == 408 || (status == 429 && !quota) || server_err;
-    let fallback = status == 408 || status == 429 || server_err;
-    (retryable, fallback)
+        .any(|r| code.eq_ignore_ascii_case(r));
+    Fail {
+        transient: true,
+        fallback_eligible: true,
+        reason: Some(if rate_limited {
+            FallbackReason::RateLimit
+        } else {
+            FallbackReason::ServerError
+        }),
+        ..Fail::from(why)
+    }
 }
 
 /// The lines of an answer, as the thread that reads them sends them.
@@ -1211,13 +1209,14 @@ impl Provider {
                     let quota = ["usage_limit_exceeded", "insufficient_quota"]
                         .iter()
                         .any(|q| text.contains(q));
-                    let retryable = (status.as_u16() == 429 && !quota) || status.is_server_error();
-                    let reason = if status.as_u16() == 429 {
-                        Some(FallbackReason::RateLimit)
-                    } else if status.is_server_error() {
-                        Some(FallbackReason::ServerError)
-                    } else {
-                        None
+                    let retryable = status.as_u16() == 408
+                        || (status.as_u16() == 429 && !quota)
+                        || status.is_server_error();
+                    let reason = match status.as_u16() {
+                        408 => Some(FallbackReason::Transport),
+                        429 => Some(FallbackReason::RateLimit),
+                        _ if status.is_server_error() => Some(FallbackReason::ServerError),
+                        _ => None,
                     };
                     return Err(Fail {
                         why: format!("the model server answered {status}: {}", text.trim()),
@@ -1294,7 +1293,6 @@ fn responses(
     let mut reply = Reply::default();
     let mut searches = 0;
     let mut first = true;
-    let mut streamed = false;
     loop {
         let line = match next(lines, abort, idle, first)? {
             Next::Line(line) => {
@@ -1316,13 +1314,11 @@ fn responses(
             "response.output_text.delta" => {
                 if let Some(t) = event["delta"].as_str().filter(|t| !t.is_empty()) {
                     reply.text.push_str(t);
-                    streamed = true;
                     on(Delta::Text(t));
                 }
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
                 if let Some(t) = event["delta"].as_str().filter(|t| !t.is_empty()) {
-                    streamed = true;
                     on(Delta::Thinking(t));
                 }
             }
@@ -1346,7 +1342,6 @@ fn responses(
             "response.output_item.done" if item["type"] == "web_search_call" => {
                 searches += 1;
                 let numbered = format!("{WEB_SEARCH}_{searches}");
-                streamed = true;
                 on(Delta::Search {
                     id: item["id"]
                         .as_str()
@@ -1383,7 +1378,6 @@ fn responses(
                 return Err(stream_fail(
                     format!("the model server failed: {why}"),
                     err_code,
-                    streamed,
                 ));
             }
             _ => {}
@@ -1404,7 +1398,6 @@ fn chat(
     let mut finished = false;
     let mut length = false;
     let mut first = true;
-    let mut streamed = false;
     loop {
         let line = match next(lines, abort, idle, first)? {
             Next::Line(line) => {
@@ -1451,7 +1444,6 @@ fn chat(
                     error["message"].as_str().unwrap_or(&error.to_string())
                 ),
                 err_code,
-                streamed,
             ));
         }
         let delta = &chunk["choices"][0]["delta"];
@@ -1460,14 +1452,12 @@ fn chat(
             .or(delta["reasoning"].as_str())
             && !t.is_empty()
         {
-            streamed = true;
             on(Delta::Thinking(t));
         }
         if let Some(t) = delta["content"].as_str()
             && !t.is_empty()
         {
             reply.text.push_str(t);
-            streamed = true;
             on(Delta::Text(t));
         }
         for c in delta["tool_calls"].as_array().into_iter().flatten() {
@@ -1532,7 +1522,6 @@ fn anthropic_stream(
     let mut saw_usage = false;
     let mut max_tokens_hit = false;
     let mut first = true;
-    let mut streamed = false;
     let finalize_call = |call: &mut Call, initial: Option<String>| {
         if call.arguments.trim().is_empty() {
             call.arguments = initial.unwrap_or_else(|| "{}".to_owned());
@@ -1612,7 +1601,6 @@ fn anthropic_stream(
                     "text_delta" => {
                         if let Some(t) = delta["text"].as_str().filter(|t| !t.is_empty()) {
                             reply.text.push_str(t);
-                            streamed = true;
                             on(Delta::Text(t));
                         }
                     }
@@ -1621,7 +1609,6 @@ fn anthropic_stream(
                             if let Some((txt, _)) = thinking_at.get_mut(&index) {
                                 txt.push_str(t);
                             }
-                            streamed = true;
                             on(Delta::Thinking(t));
                         }
                     }
@@ -1709,7 +1696,6 @@ fn anthropic_stream(
                 return Err(stream_fail(
                     format!("the model server failed: {kind}: {msg}"),
                     Some(kind),
-                    streamed,
                 ));
             }
             _ => {}
@@ -2166,105 +2152,55 @@ mod tests {
     }
 
     #[test]
-    fn http_408_and_midstream_transient_sse_errors_are_retryable_only_before_streaming() {
-        assert_eq!(http_error_flags(408, "request timeout"), (true, true));
-        assert_eq!(http_error_flags(429, "rate limited"), (true, true));
-        assert_eq!(http_error_flags(429, "insufficient_quota"), (false, true));
-        assert_eq!(http_error_flags(503, "unavailable"), (true, true));
-        assert_eq!(http_error_flags(400, "bad request"), (false, false));
-
+    fn transient_sse_error_events_are_classified_for_retry_and_fallback() {
         let idle = Duration::from_secs(5);
         let abort = AtomicBool::new(false);
+        let classify = |got: Result<Reply, Fail>| {
+            let fail = got.err().expect("an error event fails the call");
+            (fail.transient, fail.fallback_eligible, fail.reason)
+        };
+        let server = (true, true, Some(FallbackReason::ServerError));
+        let rate = (true, true, Some(FallbackReason::RateLimit));
+        let refused = (false, false, None);
 
-        // Anthropic: overloaded_error before any delta is transient & fallback-eligible.
-        let err = anthropic_stream(
-            &stream(&[
-                r#"data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#,
-            ]),
-            &abort,
-            idle,
-            |_| {},
-        )
-        .err()
-        .unwrap();
-        assert!(err.transient && err.fallback_eligible && !err.streamed);
+        let anthropic =
+            |line: &str| classify(anthropic_stream(&stream(&[line]), &abort, idle, |_| {}));
+        assert_eq!(
+            anthropic(
+                r#"data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#
+            ),
+            server
+        );
+        assert_eq!(
+            anthropic(
+                r#"data: {"type":"error","error":{"type":"invalid_request_error","message":"bad"}}"#
+            ),
+            refused
+        );
 
-        // Anthropic: overloaded_error after text delta is NOT transient / fallback-eligible.
-        let err = anthropic_stream(
-            &stream(&[
-                r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#,
-                r#"data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#,
-            ]),
-            &abort,
-            idle,
-            |_| {},
-        )
-        .err()
-        .unwrap();
-        assert!(!err.transient && !err.fallback_eligible && err.streamed);
+        let responses = |line: &str| classify(responses(&stream(&[line]), &abort, idle, |_| {}));
+        assert_eq!(
+            responses(
+                r#"data: {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"slow"}}}"#
+            ),
+            rate
+        );
+        assert_eq!(
+            responses(
+                r#"data: {"type":"response.failed","response":{"error":{"code":"invalid_prompt","message":"no"}}}"#
+            ),
+            refused
+        );
 
-        // Anthropic: non-transient error before streaming is never transient.
-        let err = anthropic_stream(
-            &stream(&[
-                r#"data: {"type":"error","error":{"type":"invalid_request_error","message":"bad"}}"#,
-            ]),
-            &abort,
-            idle,
-            |_| {},
-        )
-        .err()
-        .unwrap();
-        assert!(!err.transient && !err.fallback_eligible && !err.streamed);
-
-        // Responses: transient error before streaming vs after streaming.
-        let err = responses(
-            &stream(&[
-                r#"data: {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"slow"}}}"#,
-            ]),
-            &abort,
-            idle,
-            |_| {},
-        )
-        .err()
-        .unwrap();
-        assert!(err.transient && err.fallback_eligible && !err.streamed);
-
-        let err = responses(
-            &stream(&[
-                r#"data: {"type":"response.output_text.delta","delta":"partial"}"#,
-                r#"data: {"type":"response.failed","response":{"error":{"code":"server_error","message":"oops"}}}"#,
-            ]),
-            &abort,
-            idle,
-            |_| {},
-        )
-        .err()
-        .unwrap();
-        assert!(!err.transient && !err.fallback_eligible && err.streamed);
-
-        // Chat: transient error before streaming vs after streaming.
-        let err = chat(
-            &stream(&[r#"data: {"error":{"type":"model_overloaded","message":"try again"}}"#]),
-            &abort,
-            idle,
-            |_| {},
-        )
-        .err()
-        .unwrap();
-        assert!(err.transient && err.fallback_eligible && !err.streamed);
-
-        let err = chat(
-            &stream(&[
-                r#"data: {"choices":[{"delta":{"content":"hi"}}]}"#,
-                r#"data: {"error":{"code":"slow_down","message":"backoff"}}"#,
-            ]),
-            &abort,
-            idle,
-            |_| {},
-        )
-        .err()
-        .unwrap();
-        assert!(!err.transient && !err.fallback_eligible && err.streamed);
+        let chat = |line: &str| classify(chat(&stream(&[line]), &abort, idle, |_| {}));
+        assert_eq!(
+            chat(r#"data: {"error":{"type":"model_overloaded","message":"try again"}}"#),
+            server
+        );
+        assert_eq!(
+            chat(r#"data: {"error":{"code":"slow_down","message":"backoff"}}"#),
+            rate
+        );
     }
 
     #[test]
