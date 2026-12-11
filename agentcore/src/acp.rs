@@ -1259,6 +1259,9 @@ impl Bridge {
                             path: k.path,
                             earlier: k.earlier,
                             after: Some(k.after),
+                            // One file per write: no group to join or count.
+                            change: None,
+                            copies: None,
                         });
                     }
                     self.send_result(&request_id, json!({}));

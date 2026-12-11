@@ -43,9 +43,38 @@ pub struct Kept {
     /// Who changed it: `bot` or `user`.
     pub who: &'static str,
     pub at: u64,
+    /// For a bot's copy after its call's first: that first copy's id, which undoes them all.
+    pub change: Option<String>,
+    /// On a call's first copy: how many copies the call kept, this one included (1 for a
+    /// call that kept one). An undo of the call needs every one of them.
+    pub copies: u32,
     /// Output only: the bot whose copy it is, and whether the change was undone.
     pub bot: Option<String>,
     pub undone: bool,
+}
+
+/// The columns `kept_row` reads.
+const KEPT_COLUMNS: &str =
+    "id, bot, conversation, path, earlier, after_sum, who, at, undone_at, change, copies";
+
+fn kept_row(r: &rusqlite::Row) -> Result<Kept> {
+    Ok(Kept {
+        id: r.get(0)?,
+        bot: r.get(1)?,
+        conversation: r.get(2)?,
+        path: r.get(3)?,
+        earlier: r.get(4)?,
+        after: r.get(5)?,
+        who: if r.get::<_, String>(6)? == "bot" {
+            "bot"
+        } else {
+            "user"
+        },
+        at: r.get(7)?,
+        undone: r.get::<_, Option<u64>>(8)?.is_some(),
+        change: r.get(9)?,
+        copies: r.get(10)?,
+    })
 }
 
 /// What a note's earlier version is, for a list.
@@ -409,7 +438,7 @@ CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project T
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
 CREATE INDEX IF NOT EXISTS mail_to ON mail(to_bot, state, seq);
 CREATE INDEX IF NOT EXISTS mail_from ON mail(from_bot);
-CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS file_copies_path ON file_copies(path);
 CREATE TABLE IF NOT EXISTS seen(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS search_items(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
@@ -621,6 +650,21 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // Copies of one call that changed several files point at its first (`change`), and the
+    // first says how many there are (`copies`; 1 for each copy kept before).
+    if !has_column(&tx, "file_copies", "change")? {
+        tx.execute("ALTER TABLE file_copies ADD COLUMN change TEXT", [])?;
+    }
+    if !has_column(&tx, "file_copies", "copies")? {
+        tx.execute(
+            "ALTER TABLE file_copies ADD COLUMN copies INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS file_copies_change ON file_copies(change)",
+        [],
+    )?;
     if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
         let known = "IN (SELECT id FROM bots)";
@@ -4078,9 +4122,9 @@ impl Store {
         };
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO file_copies(id, bot, project, conversation, path, earlier, after_sum, who, at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![k.id, bot, project, k.conversation, k.path, k.earlier, k.after, k.who, k.at],
+            "INSERT INTO file_copies(id, bot, project, conversation, path, earlier, after_sum, who, at, change, copies) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![k.id, bot, project, k.conversation, k.path, k.earlier, k.after, k.who, k.at, k.change, k.copies],
         )?;
         tx.execute(
             "DELETE FROM file_copies WHERE n IN (SELECT n FROM (SELECT n, \
@@ -4095,34 +4139,45 @@ impl Store {
     pub fn kept(&self, id: &str) -> Result<Option<Kept>> {
         self.0
             .query_row(
-                "SELECT id, bot, conversation, path, earlier, after_sum, who, at, undone_at \
-                 FROM file_copies WHERE id = ?1",
+                &format!("SELECT {KEPT_COLUMNS} FROM file_copies WHERE id = ?1"),
                 [id],
-                |r| {
-                    Ok(Kept {
-                        id: r.get(0)?,
-                        bot: r.get(1)?,
-                        conversation: r.get(2)?,
-                        path: r.get(3)?,
-                        earlier: r.get(4)?,
-                        after: r.get(5)?,
-                        who: if r.get::<_, String>(6)? == "bot" {
-                            "bot"
-                        } else {
-                            "user"
-                        },
-                        at: r.get(7)?,
-                        undone: r.get::<_, Option<u64>>(8)?.is_some(),
-                    })
-                },
+                kept_row,
             )
             .optional()
     }
 
+    /// The copies of `bot`'s change `id` (a `tool_end`'s `undo`): the copy `id`, then the others
+    /// its call kept, in order. Empty when `id` is not kept, not `bot`'s own, not a call's first
+    /// copy, or when not every copy its call kept is here (one was not kept, or was dropped):
+    /// a call is undone whole or not at all.
+    pub fn change(&self, bot: &str, id: &str) -> Result<Vec<Kept>> {
+        let first = self
+            .kept(id)?
+            .filter(|k| k.who == "bot" && k.bot.as_deref() == Some(bot) && k.change.is_none());
+        let Some(first) = first else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.0.prepare_cached(&format!(
+            "SELECT {KEPT_COLUMNS} FROM file_copies \
+             WHERE change = ?1 AND bot = ?2 AND who = 'bot' ORDER BY n"
+        ))?;
+        let expected = first.copies as usize;
+        let rest = stmt.query_map([id, bot], kept_row)?;
+        let copies: Vec<Kept> = std::iter::once(Ok(first))
+            .chain(rest)
+            .collect::<Result<_>>()?;
+        Ok(if copies.len() == expected {
+            copies
+        } else {
+            Vec::new()
+        })
+    }
+
+    /// Marks the change `id` undone: its first copy and the others its call kept.
     pub fn set_undone(&self, id: &str, at: u64) -> Result<()> {
         self.0
             .execute(
-                "UPDATE file_copies SET undone_at = ?2 WHERE id = ?1",
+                "UPDATE file_copies SET undone_at = ?2 WHERE id = ?1 OR change = ?1",
                 params![id, at],
             )
             .map(drop)
@@ -4421,6 +4476,8 @@ mod tests {
             who: "bot",
             at: 1,
             bot: None,
+            change: None,
+            copies: 1,
             undone: false,
         };
         store.keep(Owner::Bot("b2"), &copy("other", 1)).unwrap();

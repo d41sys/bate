@@ -4563,6 +4563,8 @@ impl Core {
                                 after: None,
                                 who: "user",
                                 at: now_ms(),
+                                change: None,
+                                copies: 1,
                                 undone: false,
                             };
                             let _ = self.store.keep(Owner::Bot(&bot), &copy);
@@ -6043,15 +6045,18 @@ impl Core {
 
     /// Where a memory command works: the notes of the project `projectId` if given, else the
     /// bot's own. Also the frame that tells the windows of a change there.
-    /// `undo_change`: puts back what a bot's `write` or `edit` replaced (see "Undo" in PROTOCOL.md).
+    /// `undo_change`: puts back every file a bot's `write`, `edit` or `apply_patch` changed (see
+    /// "Undo" in PROTOCOL.md).
     fn undo_change(&mut self, f: &Value) -> Reply {
         let bot = self.bot_of(f)?;
         let id = str_field(f, "change")?;
         let force = f.get("force").and_then(Value::as_bool).unwrap_or(false);
-        let kept = self.store.kept(id).map_err(internal)?;
-        let Some(kept) = kept.filter(|k| k.who == "bot" && k.bot.as_deref() == Some(bot.as_str()))
-        else {
-            return Err(("no_such_change", "that change is no longer kept".into()));
+        let copies = self.store.change(&bot, id).map_err(internal)?;
+        let Some(kept) = copies.first() else {
+            return Err((
+                "no_such_change",
+                "that change, or one of its files, is no longer kept".into(),
+            ));
         };
         if kept.undone {
             return Err(bad("that change was undone already"));
@@ -6062,13 +6067,10 @@ impl Core {
             .filter_map(|dir| dir.canonicalize().ok())
             .collect();
         let whole = self.store.whole_disk(&bot).map_err(internal)?;
-        match undo::undo(&self.store, &bot, &kept, &roots, whole, force) {
+        match undo::undo(&self.store, &bot, &copies, &roots, whole, force) {
             Ok(()) => {}
-            Err(undo::Failure::Changed) => {
-                return Err((
-                    "changed",
-                    format!("{} is no longer as the bot left it", kept.path),
-                ));
+            Err(undo::Failure::Changed(path)) => {
+                return Err(("changed", format!("{path} is no longer as the bot left it")));
             }
             Err(undo::Failure::Other(e)) => return Err(("internal", e)),
         }
@@ -6124,6 +6126,8 @@ impl Core {
             who: "user",
             at: now_ms(),
             bot: None,
+            change: None,
+            copies: 1,
             undone: false,
         };
         self.store.keep(owner, &copy).map_err(internal)
@@ -9751,9 +9755,11 @@ impl Core {
             path,
             earlier,
             after,
+            change,
+            copies,
         } = &ev
         {
-            // Not for the transcript: the `undo` of the call's `tool_end` names it.
+            // Not for the transcript: the `undo` of the call's `tool_end` names it, or its `change`.
             let conversation = self
                 .engines
                 .get(bot)
@@ -9767,6 +9773,8 @@ impl Core {
                 who: "bot",
                 at: now_ms(),
                 bot: None,
+                change: change.clone(),
+                copies: copies.unwrap_or(1),
                 undone: false,
             };
             let too_long = copy

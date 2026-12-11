@@ -4550,6 +4550,9 @@ fn a_write_or_edit_keeps_the_earlier_text_under_an_id_the_tool_end_names_and_a_l
                 path,
                 earlier,
                 after,
+                // Each call kept one file: each copy is its call's first, and its only one.
+                change: None,
+                copies: None,
             } => Some((id.clone(), path.clone(), earlier.clone(), after.clone())),
             _ => None,
         })
@@ -5494,7 +5497,16 @@ fn find_files_and_apply_patch_emit_kept_snapshots_for_every_touched_file() {
                 path,
                 earlier,
                 after,
-            } => Some((id.clone(), path.clone(), earlier.clone(), after.clone())),
+                change,
+                copies,
+            } => Some((
+                id.clone(),
+                path.clone(),
+                earlier.clone(),
+                after.clone(),
+                change.clone(),
+                *copies,
+            )),
             _ => None,
         })
         .collect();
@@ -5526,9 +5538,60 @@ fn find_files_and_apply_patch_emit_kept_snapshots_for_every_touched_file() {
             ..
         } if *id == kept[0].0
     ));
+    // The copies after the first name it, and the first says there are three: the one Undo
+    // the call's line offers puts back all three.
+    assert_eq!((kept[0].4.as_ref(), kept[0].5), (None, Some(3)));
+    assert_eq!((kept[1].4.as_ref(), kept[1].5), (Some(&kept[0].0), None));
+    assert_eq!((kept[2].4.as_ref(), kept[2].5), (Some(&kept[0].0), None));
     assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
     assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "hi\n");
     assert!(!dir.join("gone.txt").exists());
+}
+
+#[test]
+fn an_apply_patch_that_changes_a_file_it_cannot_keep_keeps_none_and_offers_no_undo() {
+    let dir = workdir("patch-unkept");
+    fs::write(dir.join("a.txt"), "one\n").unwrap();
+    fs::write(
+        dir.join("big.txt"),
+        "x".repeat(proto::undo::MAX_FILE as usize + 1),
+    )
+    .unwrap();
+    let patch = "\
+*** Begin Patch
+*** Update File: a.txt
+@@
+-one
++two
+*** Delete File: big.txt
+*** End Patch
+";
+    let model = Model::serve(vec![
+        vec![call("p1", "apply_patch", json!({"patch": patch}))],
+        vec![text("Patched.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("patch");
+    for _ in 0..2 {
+        answer(&mut engine, "Approve");
+    }
+    let events = engine.until(is_turn_end);
+
+    // Both files are changed, but an undo could put back only the small one: none is offered.
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+    assert!(!dir.join("big.txt").exists());
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Kept { .. })),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ToolEnd { call, is_error: false, undo: None, .. } if call == "p1"
+        )),
+        "{events:?}"
+    );
 }
 
 #[test]
