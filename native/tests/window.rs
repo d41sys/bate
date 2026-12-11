@@ -712,6 +712,29 @@ fn a_question_that_waits_is_a_card_with_the_choices_and_a_press_sends_the_answer
 }
 
 #[test]
+fn marker_text_in_an_approval_does_not_make_risk_badges() {
+    let mut w = opened("b1");
+    let title = "Read [destructive] notes";
+    let target = "notes/[external].txt";
+    w.service.say(
+        "b1",
+        json!({"type": "question", "question": "q-markers", "title": title,
+            "options": ["Approve", "Deny"], "kind": "read", "target": target}),
+    );
+    settle(&mut w.rt, |a| !a.state.questions.is_empty());
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, title));
+    assert!(shows(&mut w.rt, target));
+    let shown = texts(&mut w.rt);
+    for badge in ["Destructive", "External"] {
+        assert!(
+            !shown.iter().any(|text| text == badge),
+            "unexpected {badge} badge"
+        );
+    }
+}
+
+#[test]
 fn deny_and_always_allow_send_their_own_choice() {
     let mut w = opened("b3");
     assert!(w.rt.press_key("answer-q-bram-Deny"));
