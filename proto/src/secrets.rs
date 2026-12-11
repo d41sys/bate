@@ -12,6 +12,114 @@ pub fn marker(name: &str) -> String {
     format!("[secret {name}]")
 }
 
+/// Scrubs every known secret value (raw, uppercase/lowercase percent-encoded, JSON-escaped, and
+/// base64-encoded for secrets >= 6 bytes) from `text`, replacing occurrences with `[secret <name>]`.
+/// Longest values are scrubbed first so a shorter secret never leaves a partial tail of a longer one.
+pub fn scrub(text: &str, secrets: &[(&str, &str)]) -> String {
+    let mut longest_first: Vec<(&str, &str)> = secrets
+        .iter()
+        .copied()
+        .filter(|(_, value)| !value.is_empty())
+        .collect();
+    longest_first.sort_by_key(|(_, value)| std::cmp::Reverse(value.len()));
+    let mut out = text.to_owned();
+    for (name, value) in longest_first {
+        let tag = marker(name);
+        out = out.replace(value, &tag);
+        for encoded in [
+            percent(value, true, false),
+            percent(value, false, false),
+            percent(value, true, true),
+            percent(value, false, true),
+        ] {
+            if encoded != value {
+                out = out.replace(&encoded, &tag);
+            }
+        }
+        if let Ok(json_quoted) = serde_json::to_string(value) {
+            let escaped = &json_quoted[1..json_quoted.len() - 1];
+            if escaped != value {
+                out = out.replace(escaped, &tag);
+            }
+        }
+        if value.len() >= 6 {
+            let b64 = encode_base64(value.as_bytes());
+            if !b64.is_empty() {
+                out = out.replace(&b64, &tag);
+                let unpadded = b64.trim_end_matches('=');
+                if unpadded.len() >= 8 {
+                    out = out.replace(unpadded, &tag);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Recursively scrubs all string values inside a JSON value in place.
+pub fn scrub_value(value: &mut serde_json::Value, secrets: &[(&str, &str)]) {
+    if secrets.is_empty() {
+        return;
+    }
+    match value {
+        serde_json::Value::String(s) => *s = scrub(s, secrets),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                scrub_value(item, secrets);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for v in map.values_mut() {
+                scrub_value(v, secrets);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn percent(text: &str, upper: bool, form: bool) -> String {
+    const UPPER: &[u8; 16] = b"0123456789ABCDEF";
+    const LOWER: &[u8; 16] = b"0123456789abcdef";
+    let hex = if upper { UPPER } else { LOWER };
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if form && byte == b' ' {
+            out.push('+');
+        } else if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(hex[(byte >> 4) as usize] as char);
+            out.push(hex[(byte & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 /// What a `question` asks for when it asks for a secret.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wanted {
@@ -126,5 +234,31 @@ mod tests {
         for bad in ["", "a b", "a:b", "é", &"x".repeat(MAX_NAME + 1)] {
             assert!(!name_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn scrubber_removes_raw_url_json_and_base64_forms_with_zero_leaks() {
+        let token = "sk-live-secret/with+chars&99";
+        let short = "sk-live";
+        let b64 = encode_base64(token.as_bytes());
+        let pct_hi = percent(token, true, false);
+        let pct_lo = percent(token, false, false);
+        let payload = format!("raw={token} url1={pct_hi} url2={pct_lo} b64={b64} short={short}");
+        let scrubbed = scrub(&payload, &[("short", short), ("api", token)]);
+        assert!(!scrubbed.contains(token), "{scrubbed}");
+        assert!(!scrubbed.contains(&b64), "{scrubbed}");
+        assert!(!scrubbed.contains(&pct_hi), "{scrubbed}");
+        assert!(!scrubbed.contains(&pct_lo), "{scrubbed}");
+        assert!(!scrubbed.contains(short), "{scrubbed}");
+        assert!(scrubbed.contains("[secret api]"), "{scrubbed}");
+        assert!(scrubbed.contains("[secret short]"), "{scrubbed}");
+
+        let mut val = serde_json::json!({
+            "nested": [{"msg": format!("Bearer {token}"), "b64": b64}]
+        });
+        scrub_value(&mut val, &[("api", token)]);
+        let rendered = val.to_string();
+        assert!(!rendered.contains(token), "{rendered}");
+        assert!(!rendered.contains(&b64), "{rendered}");
     }
 }
