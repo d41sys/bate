@@ -4237,7 +4237,11 @@ impl Core {
                 let bot = self.bot_of(f)?;
                 let name = str_field(f, "name")?;
                 self.oauth_connector(&bot, name)?;
+                let old_tokens = self.store.tokens(&bot, name).ok().flatten();
                 self.store.set_tokens(&bot, name, None).map_err(internal)?;
+                if let Some(tokens) = old_tokens {
+                    spawn_oauth_revoke(tokens);
+                }
                 self.connectors_changed(&bot);
                 Ok(Some(json!({})))
             }
@@ -4255,7 +4259,11 @@ impl Core {
                     .iter()
                     .any(|o| o.name == c.name && o.oauth && c.oauth && o.transport == c.transport);
                 if !same {
+                    let old_tokens = self.store.tokens(&bot, &c.name).ok().flatten();
                     self.store.delete_oauth(&bot, &c.name).map_err(internal)?;
+                    if let Some(tokens) = old_tokens {
+                        spawn_oauth_revoke(tokens);
+                    }
                 }
                 self.store.put_connector(&bot, &c).map_err(internal)?;
                 if let Some(m) = self.connector_reports.get_mut(&bot) {
@@ -4385,20 +4393,19 @@ impl Core {
             }
             "delete_connector" => {
                 let bot = self.bot_of(f)?;
-                if !self
-                    .store
-                    .delete_connector(&bot, str_field(f, "name")?)
-                    .map_err(internal)?
-                {
+                let name = str_field(f, "name")?;
+                let old_tokens = self.store.tokens(&bot, name).ok().flatten();
+                if !self.store.delete_connector(&bot, name).map_err(internal)? {
                     return Err(("no_such_connector", "no such connector".into()));
                 }
-                self.store
-                    .delete_oauth(&bot, str_field(f, "name")?)
-                    .map_err(internal)?;
-                if let Some(m) = self.connector_reports.get_mut(&bot) {
-                    m.remove(str_field(f, "name")?);
+                self.store.delete_oauth(&bot, name).map_err(internal)?;
+                if let Some(tokens) = old_tokens {
+                    spawn_oauth_revoke(tokens);
                 }
-                self.forget_connector_grants(&bot, str_field(f, "name")?, true);
+                if let Some(m) = self.connector_reports.get_mut(&bot) {
+                    m.remove(name);
+                }
+                self.forget_connector_grants(&bot, name, true);
                 self.connectors_changed(&bot);
                 Ok(Some(json!({})))
             }
@@ -9142,7 +9149,7 @@ impl Core {
                 let kept = self
                     .store
                     .oauth_key(&bot, &name, &sys::random_hex(16))
-                    .and_then(|_| self.store.set_tokens(&bot, &name, tokens.as_ref()));
+                    .and_then(|_| self.store.set_tokens(&bot, &name, tokens.as_deref()));
                 match kept {
                     // Signed in or out: the engine gains or loses the connector.
                     Ok(_) if had.is_some() != tokens.is_some() => self.connectors_changed(&bot),
@@ -12387,6 +12394,14 @@ fn clean_watch(w: &mut Watch) -> Result<(), String> {
         return Err("`watch.every` must be 5 to 1440 minutes".into());
     }
     Ok(())
+}
+
+/// Best-effort RFC 7009 token revocation on a background thread so `Core::run` never blocks.
+fn spawn_oauth_revoke(tokens: oauth::Tokens) {
+    if tokens.revocation_endpoint.is_none() {
+        return;
+    }
+    std::thread::spawn(move || oauth::revoke(&tokens));
 }
 
 pub fn check_connector(c: &Connector) -> Result<(), String> {

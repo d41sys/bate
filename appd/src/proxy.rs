@@ -59,7 +59,7 @@ pub enum Ask {
         name: String,
         resource: String,
         after: Option<String>,
-        tokens: Option<Tokens>,
+        tokens: Option<Box<Tokens>>,
     },
 }
 
@@ -75,13 +75,24 @@ fn keep(tx: &Sender<Msg>, up: &Upstream, old: &Tokens, tokens: Option<Tokens>) {
         name: up.name.clone(),
         resource: up.url.clone(),
         after: Some(old.access.clone()),
-        tokens,
+        tokens: tokens.map(Box::new),
     }));
 }
 
 /// The browser came back from a sign-in: trades its code for tokens. Gives the status and
 /// the words for the page.
 pub fn callback(tx: &Sender<Msg>, query: &str) -> (u16, String) {
+    let mut issuers = query.split('&').filter_map(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (key == "iss" || (key.contains('%') && oauth::decode(key) == "iss")).then_some(value)
+    });
+    let iss = issuers.next();
+    if issuers.next().is_some() {
+        return (
+            400,
+            "The sign-in server returned more than one `iss` parameter.".into(),
+        );
+    }
     let field = |name: &str| {
         query
             .split('&')
@@ -107,14 +118,18 @@ pub fn callback(tx: &Sender<Msg>, query: &str) -> (u16, String) {
             ),
         );
     };
-    match oauth::finish(&pending, &code) {
+    let iss = iss.map(oauth::decode);
+    if let Err(e) = oauth::verify_callback_iss(&pending, iss.as_deref()) {
+        return (400, format!("Signing in failed: {e}"));
+    }
+    match oauth::finish(&pending, &code, iss.as_deref()) {
         Ok(tokens) => {
             let _ = tx.send(Msg::Proxy(Ask::Tokens {
                 bot: pending.bot.clone(),
                 name: pending.name.clone(),
                 resource: tokens.resource.clone(),
                 after: None,
-                tokens: Some(tokens),
+                tokens: Some(Box::new(tokens)),
             }));
             (
                 200,
@@ -294,6 +309,17 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn callback_rejects_duplicate_issuers() {
+        let (tx, _) = mpsc::channel();
+        for duplicate in ["iss=other", "%69ss=other", "iss"] {
+            let query = format!("state=s&code=c&iss=https%3A%2F%2Fauth.example&{duplicate}");
+            let (status, reason) = callback(&tx, &query);
+            assert_eq!(status, 400);
+            assert!(reason.contains("more than one `iss`"), "{reason}");
+        }
+    }
 
     #[test]
     fn forward_unix_rejects_cr_lf_and_ctl_headers_before_connecting() {

@@ -6710,6 +6710,7 @@ impl Remote {
                                 "expires_in": life.load(Ordering::SeqCst)}),
                         )
                     }
+                    "/mcp" if method == "GET" => (401, "", json!({"error": "invalid_token"})),
                     "/mcp" => {
                         log.lock()
                             .unwrap()
