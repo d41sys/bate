@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleExecutable</key><string>bate</string>
     <key>CFBundleIdentifier</key><string>com.oursnever.bate</string>
     <key>CFBundleName</key><string>Bate</string>
@@ -12,5 +13,9 @@
     <key>CFBundleVersion</key><string>__BUILD__</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>Bate sends commands to apps on this Mac when you allow a bot to work with them.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Bate uses the microphone when you dictate a message to a bot.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Bate uses speech recognition when you dictate a message to a bot.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Bate serves its page over the local network so your paired devices can reach your bots.</string>
 </dict>
 </plist>

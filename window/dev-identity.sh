@@ -12,11 +12,13 @@
 # sign as "Bate Dev". That is true of every certificate `codesign` may use without asking. It
 # is for builds made and run on this Mac; a release is signed with a Developer ID (#37).
 set -eu
+umask 077
 keychain="$HOME/Library/Keychains/bate-dev.keychain-db"
 
 if [ ! -f "$keychain" ]; then
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
+    mkdir -p "$(dirname "$keychain")"
+    work=$(mktemp -d "$(dirname "$keychain")/.bate-dev.XXXXXX")
+    trap 'rm -rf -- "$work"' EXIT INT TERM
     /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=Bate Dev" \
         -addext "keyUsage=critical,digitalSignature" \
         -addext "extendedKeyUsage=critical,codeSigning" \
@@ -30,6 +32,7 @@ if [ ! -f "$keychain" ]; then
     security import "$work/cert.pem" -k "$work/new.keychain-db" > /dev/null
     security set-key-partition-list -S apple-tool:,apple: -s -k "" "$work/new.keychain-db" \
         > /dev/null
+    chmod 600 "$work/new.keychain-db"
     mv "$work/new.keychain-db" "$keychain"
 fi
 security unlock-keychain -p "" "$keychain"
