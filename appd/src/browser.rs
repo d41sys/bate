@@ -1734,6 +1734,24 @@ impl Chrome {
         Ok(page)
     }
 
+    /// Attaches tab `target` as the page to act on, moving the isolated-world tracking to its session.
+    fn attach_tab(&mut self, target: &str, failed: &str) -> Result<String, String> {
+        let attached = self.call(
+            None,
+            "Target.attachToTarget",
+            json!({"targetId": target, "flatten": true}),
+        )?;
+        let page = attached["sessionId"].as_str().ok_or(failed)?.to_owned();
+        self.world
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset(Some(page.clone()));
+        self.call(Some(&page), "Page.enable", json!({}))?;
+        self.call(Some(&page), "Runtime.enable", json!({}))?;
+        self.page = Some(page.clone());
+        Ok(page)
+    }
+
     /// Resolves the main frame's `WORLD` isolated-world `contextId`, creating it lazily once per
     /// document if no `Runtime.executionContextCreated` event has populated it yet.
     fn world_context(&mut self, page: &str) -> Result<i64, String> {
@@ -2156,18 +2174,7 @@ impl Chrome {
                     .as_str()
                     .ok_or("could not open tab")?
                     .to_owned();
-                let attached = self.call(
-                    None,
-                    "Target.attachToTarget",
-                    json!({"targetId": target, "flatten": true}),
-                )?;
-                let new_page = attached["sessionId"]
-                    .as_str()
-                    .ok_or("could not attach new tab")?
-                    .to_owned();
-                self.call(Some(&new_page), "Page.enable", json!({}))?;
-                self.call(Some(&new_page), "Runtime.enable", json!({}))?;
-                self.page = Some(new_page.clone());
+                let new_page = self.attach_tab(&target, "could not attach new tab")?;
                 self.settle(&new_page);
                 self.landed(&new_page)?;
                 return self.look(&new_page).map(Output::from);
@@ -2178,18 +2185,7 @@ impl Chrome {
                     return Err(format!("there is no tab {idx} ({} tabs open)", tabs.len()));
                 };
                 let _ = self.call(None, "Target.activateTarget", json!({"targetId": target}));
-                let attached = self.call(
-                    None,
-                    "Target.attachToTarget",
-                    json!({"targetId": target, "flatten": true}),
-                )?;
-                let new_page = attached["sessionId"]
-                    .as_str()
-                    .ok_or("could not switch tab")?
-                    .to_owned();
-                self.call(Some(&new_page), "Page.enable", json!({}))?;
-                self.call(Some(&new_page), "Runtime.enable", json!({}))?;
-                self.page = Some(new_page.clone());
+                let new_page = self.attach_tab(target, "could not switch tab")?;
                 self.landed(&new_page)?;
                 return self.look(&new_page).map(Output::from);
             }
@@ -2199,7 +2195,7 @@ impl Chrome {
                     return Err(format!("there is no tab {idx} ({} tabs open)", tabs.len()));
                 };
                 self.call(None, "Target.closeTarget", json!({"targetId": target}))?;
-                self.page = None;
+                self.reset_page();
                 return Ok(format!("Closed tab {idx}.").into());
             }
             Action::PageWatchHash { url, selector } => {
@@ -2841,6 +2837,96 @@ mod tests {
                 "missing contextId: {eval_req}"
             );
         }
+    }
+
+    #[test]
+    fn attaching_another_tab_moves_the_isolated_world_to_its_session() {
+        let (mock_in, to_chrome) = pipe().unwrap();
+        let (from_chrome, mock_out) = pipe().unwrap();
+        let child = Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut chrome = Chrome::from_pipes(
+            child,
+            File::from(to_chrome),
+            File::from(from_chrome),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(Vec::new())),
+            tx,
+            "bot".into(),
+        );
+
+        let mock = thread::spawn(move || {
+            let mut reader = BufReader::new(File::from(mock_in));
+            let mut writer = File::from(mock_out);
+            let mut log = Vec::new();
+            let mut next_world = 10_i64;
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(0, &mut buf) {
+                    Ok(n) if n > 0 && buf.last() == Some(&0) => {}
+                    _ => break,
+                }
+                let msg: Value = serde_json::from_slice(&buf[..buf.len() - 1]).unwrap();
+                log.push(msg.clone());
+                let id = msg["id"].clone();
+                let session = msg["sessionId"].as_str().unwrap_or("");
+                let result = match msg["method"].as_str() {
+                    Some("Target.getTargets") => {
+                        json!({"targetInfos": [{"targetId": "t1", "type": "page"}]})
+                    }
+                    Some("Target.attachToTarget") => {
+                        let target = msg["params"]["targetId"].as_str().unwrap();
+                        json!({"sessionId": if target == "t2" { "s2" } else { "s1" }})
+                    }
+                    Some("Page.getFrameTree") => {
+                        let frame = if session == "s2" { "f2" } else { "f1" };
+                        json!({"frameTree": {"frame": {"id": frame}}})
+                    }
+                    Some("Page.createIsolatedWorld") => {
+                        next_world += 10;
+                        json!({"executionContextId": next_world - 10})
+                    }
+                    Some("Runtime.evaluate") => {
+                        json!({"result": {"value": msg["params"]["contextId"]}})
+                    }
+                    _ => json!({}),
+                };
+                let mut bytes = json!({"id": id, "result": result}).to_string().into_bytes();
+                bytes.push(0);
+                writer.write_all(&bytes).unwrap();
+            }
+            log
+        });
+
+        let first = chrome.page().unwrap();
+        assert_eq!(first, "s1");
+        assert_eq!(chrome.eval(&first, "on-first").unwrap(), json!(10));
+
+        // The new tab gets its own cached isolated world, reused across evals.
+        let second = chrome.attach_tab("t2", "could not attach").unwrap();
+        assert_eq!(second, "s2");
+        assert_eq!(chrome.page.as_deref(), Some("s2"));
+        assert_eq!(chrome.eval(&second, "on-second").unwrap(), json!(20));
+        assert_eq!(chrome.eval(&second, "again").unwrap(), json!(20));
+
+        drop(chrome);
+        let log = mock.join().unwrap();
+        let created: Vec<&Value> = log
+            .iter()
+            .filter(|m| m["method"] == "Page.createIsolatedWorld")
+            .collect();
+        assert_eq!(created.len(), 2, "{created:?}");
+        assert_eq!(created[1]["sessionId"], "s2");
+        assert_eq!(created[1]["params"]["frameId"], "f2");
     }
 
     #[test]
