@@ -645,6 +645,7 @@ impl Bridge {
             // shortcut: an installed agent keeps its own instructions; Bate's are not passed on until ACP has a place for them.
             Op::SetModel { .. }
             | Op::FallbackModel { .. }
+            | Op::FastModel { .. }
             | Op::Peers { .. }
             | Op::SkillFolders { .. }
             | Op::SkillsOff { .. }

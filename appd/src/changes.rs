@@ -18,7 +18,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 type Refusal = (&'static str, String);
@@ -315,12 +315,36 @@ fn capture(mut cmd: Command, cap: usize) -> Result<Out, Refusal> {
         let _ = reader.take(cap as u64 + 1).read_to_end(&mut bytes);
         let _ = done.send(bytes);
     });
+    let started = Instant::now();
     let finished = got.recv_timeout(WAIT);
-    // SAFETY: a signal to the group of a child that is ours, not yet waited for.
-    unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
-    let status = child.wait().map_err(failed)?;
-    let mut bytes = finished.map_err(|_| failed("git did not finish in 10 s"))?;
+    let mut bytes = match finished {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            // SAFETY: a signal to the group of a child that is ours, not yet waited for.
+            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+            let _ = child.wait();
+            return Err(failed("git did not finish in 10 s"));
+        }
+    };
     let cut = bytes.len() > cap;
+    let status = if cut {
+        // SAFETY: a signal to the group of a child that is ours, not yet waited for.
+        unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+        child.wait().map_err(failed)?
+    } else {
+        loop {
+            if let Some(status) = child.try_wait().map_err(failed)? {
+                break status;
+            }
+            if started.elapsed() >= WAIT {
+                // SAFETY: a signal to the group of a child that is ours, not yet waited for.
+                unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+                let _ = child.wait();
+                return Err(failed("git did not finish in 10 s"));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
     bytes.truncate(cap);
     Ok(Out {
         bytes,
@@ -334,9 +358,10 @@ fn git_run(git: &Path, root: &Path, args: &[&str], cap: usize) -> Result<Out, Re
     let mut cmd = repo_command(git, root);
     cmd.args(args);
     let out = capture(cmd, cap)?;
-    match out.code {
-        Some(0) => Ok(out),
-        _ => Err(failed(format!("`git {}` failed", args[0]))),
+    if out.cut || out.code == Some(0) {
+        Ok(out)
+    } else {
+        Err(failed(format!("`git {}` failed", args[0])))
     }
 }
 
@@ -344,6 +369,12 @@ fn git_run(git: &Path, root: &Path, args: &[&str], cap: usize) -> Result<Out, Re
 /// files, which the bot may have named itself.
 fn guard(git: &Path, root: &Path) -> Result<(), Refusal> {
     let names = git_run(git, root, &["config", "--list", "--name-only"], MAX_LIST)?;
+    if names.cut {
+        return Err((
+            "git_refused",
+            "this repository's git configuration is too large for Bate to check: look at its changes with git itself".into(),
+        ));
+    }
     if String::from_utf8_lossy(&names.bytes)
         .lines()
         .any(|name| name.starts_with("filter."))
@@ -461,5 +492,85 @@ mod tests {
         );
         assert_eq!(whole(b"one\n", '-')["diff"], "@@ -1,1 +0,0 @@\n-one\n");
         assert_eq!(whole(b"a\0b", '+')["kind"], "binary");
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("bate-changes-{label}-{}", sys::random_hex(8)));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn git_setup(git: &Path, dir: &Path, args: &[&str]) {
+        let status = Command::new(git)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .current_dir(dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    #[test]
+    fn a_large_git_config_hiding_a_filter_is_refused() {
+        use std::fmt::Write;
+
+        let git = git_path().expect("git must be installed");
+        let dir = TempDir::new("filter-cap");
+        git_setup(&git, &dir.0, &["init"]);
+        let config_path = dir.0.join(".git/config");
+        let mut cfg = fs::read_to_string(&config_path).unwrap();
+        cfg.push_str("\n[dummy]\n");
+        for i in 0..6_000 {
+            let _ = writeln!(cfg, "\tkey{i:045} = 1");
+        }
+        cfg.push_str("[filter \"x\"]\n\tclean = false\n");
+        fs::write(&config_path, cfg).unwrap();
+
+        let err = list(&dir.0, Vec::new()).unwrap_err();
+        assert_eq!(err.0, "git_refused");
+        let err = read(&dir.0, "a.txt", None).unwrap_err();
+        assert_eq!(err.0, "git_refused");
+    }
+
+    #[test]
+    fn a_large_tracked_diff_returns_large_instead_of_failing() {
+        let git = git_path().expect("git must be installed");
+        let dir = TempDir::new("large-diff");
+        git_setup(&git, &dir.0, &["init"]);
+        git_setup(&git, &dir.0, &["config", "user.name", "Test"]);
+        git_setup(&git, &dir.0, &["config", "user.email", "test@example.com"]);
+        let file = dir.0.join("big.txt");
+        fs::write(&file, "before\n").unwrap();
+        git_setup(&git, &dir.0, &["add", "big.txt"]);
+        git_setup(
+            &git,
+            &dir.0,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "init"],
+        );
+
+        let line = format!("{}\n", "x".repeat(79));
+        let large = line.repeat(9_500);
+        assert!(large.len() > 700 * 1024);
+        fs::write(&file, large).unwrap();
+
+        assert_eq!(
+            read(&dir.0, "big.txt", None).unwrap(),
+            json!({"kind": "large", "diff": ""})
+        );
     }
 }

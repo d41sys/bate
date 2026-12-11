@@ -10,10 +10,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 pub mod apple;
+pub mod brief;
 pub mod connectors;
-#[cfg(target_os = "macos")]
 pub mod desktop;
 pub mod memory;
+pub mod net;
 pub mod paths;
 pub mod permissions;
 pub mod projects;
@@ -93,6 +94,9 @@ pub enum Op {
     /// Backup model used for the rest of a turn when the primary model fails due to rate limits,
     /// quota, or server/network errors; empty clears it.
     FallbackModel { model: String },
+    /// Optional Fast-slot model used for auto-compaction, summaries, and read-only `fan_out`
+    /// workers; empty falls back to the bot's primary model.
+    FastModel { model: String },
     /// Go back to `entry`: in place, or as a new conversation when `fork`.
     Rewind { entry: String, fork: bool },
     /// Summarise the working context now.
@@ -315,6 +319,8 @@ pub enum Event {
         names: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         read_only: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        destructive: Vec<String>,
     },
     /// What the open `call_tool` request got: the tool's answer, cut at 64 KiB. Sent before the
     /// request's response, and only when the call went through. Not part of the transcript.
@@ -369,6 +375,18 @@ pub enum Event {
         note: String,
         #[serde(default)]
         by: String,
+    },
+    /// An Actionable Brief Card emitted by `emit_brief_card` with pre-drafted Approve/Edit/Dismiss actions.
+    BriefCard {
+        id: String,
+        title: String,
+        summary: String,
+        actions: Vec<brief::BriefAction>,
+    },
+    /// Explicit silent no-op exit emitted by `nothing_to_report` during proactive routines/watches.
+    Silent {
+        #[serde(default)]
+        reason: String,
     },
     TurnEnd {
         reason: TurnEnd,
