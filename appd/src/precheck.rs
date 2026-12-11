@@ -32,7 +32,7 @@ pub enum Checked {
 /// Runs `command` to its end, or until `cancel` is set or `wait` is over, which kill it. An
 /// error: it could not be started.
 pub fn run(mut command: Command, cancel: &AtomicBool, wait: Duration) -> io::Result<Checked> {
-    let (mut reader, writer) = io::pipe()?;
+    let (reader, writer) = io::pipe()?;
     command
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
@@ -46,11 +46,7 @@ pub fn run(mut command: Command, cancel: &AtomicBool, wait: Duration) -> io::Res
     drop(command);
     let (done, finished) = mpsc::channel();
     thread::spawn(move || {
-        let (mut kept, mut chunk) = (Vec::new(), [0u8; 1024]);
-        while let Ok(n @ 1..) = reader.read(&mut chunk) {
-            kept.extend_from_slice(&chunk[..n.min(MAX_OUTPUT - kept.len())]);
-        }
-        let _ = done.send(kept);
+        let _ = done.send(read_bounded(reader, MAX_OUTPUT));
     });
     let started = Instant::now();
     let status = loop {
@@ -70,9 +66,12 @@ pub fn run(mut command: Command, cancel: &AtomicBool, wait: Duration) -> io::Res
     };
     killpg(&child);
     let _ = child.wait();
-    let out = finished
+    let (mut out, cut) = finished
         .recv_timeout(Duration::from_secs(1))
         .unwrap_or_default();
+    if cut {
+        trim_incomplete_utf8(&mut out);
+    }
     let out = String::from_utf8_lossy(&out).into_owned();
     Ok(match status {
         Some(s) if s.success() => Checked::Passed(out),
@@ -88,6 +87,45 @@ pub fn run(mut command: Command, cancel: &AtomicBool, wait: Duration) -> io::Res
             output: out,
         },
     })
+}
+
+/// Reads `reader` to EOF, retrying `EINTR`, keeping at most `limit` bytes.
+fn read_bounded(mut reader: impl Read, limit: usize) -> (Vec<u8>, bool) {
+    let (mut kept, mut cut, mut chunk) = (Vec::new(), false, [0u8; 1024]);
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let room = limit - kept.len();
+                let take = n.min(room);
+                kept.extend_from_slice(&chunk[..take]);
+                if n > room {
+                    cut = true;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    (kept, cut)
+}
+
+/// Drops an incomplete UTF-8 character left at the end when output was cut at a byte limit.
+fn trim_incomplete_utf8(bytes: &mut Vec<u8>) {
+    if bytes.is_empty() {
+        return;
+    }
+    let start = bytes.len().saturating_sub(4);
+    let mut i = bytes.len() - 1;
+    while i > start && (bytes[i] & 0xC0) == 0x80 {
+        i -= 1;
+    }
+    if let Err(e) = std::str::from_utf8(&bytes[i..])
+        && e.valid_up_to() == 0
+        && e.error_len().is_none()
+    {
+        bytes.truncate(i);
+    }
 }
 
 /// Ends the command's whole group, so what it left behind ends too and the pipe closes.
@@ -129,5 +167,74 @@ mod tests {
 
         let passed = run(sh("echo ok".into()), &off, WAIT).unwrap();
         assert!(matches!(passed, Checked::Passed(out) if out == "ok\n"));
+    }
+
+    #[test]
+    fn reader_retries_eintr_and_truncation_trims_incomplete_utf8() {
+        struct Interrupting<'a> {
+            chunks: &'a [&'a [u8]],
+            index: usize,
+            interrupt_next: bool,
+        }
+        impl Read for Interrupting<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.interrupt_next {
+                    self.interrupt_next = false;
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
+                }
+                let Some(chunk) = self.chunks.get(self.index) else {
+                    return Ok(0);
+                };
+                self.index += 1;
+                self.interrupt_next = true;
+                let n = chunk.len().min(buf.len());
+                buf[..n].copy_from_slice(&chunk[..n]);
+                Ok(n)
+            }
+        }
+
+        let reader = Interrupting {
+            chunks: &[b"hello ", b"world"],
+            index: 0,
+            interrupt_next: true,
+        };
+        let (bytes, cut) = read_bounded(reader, 64);
+        assert_eq!(bytes, b"hello world");
+        assert!(!cut);
+
+        // Truncating in the middle of 2-, 3-, and 4-byte UTF-8 characters trims cleanly.
+        for (text, limit, expected) in [
+            ("aé", 2, "a"),
+            ("aé", 3, "aé"),
+            ("a€", 2, "a"),
+            ("a€", 3, "a"),
+            ("a€", 4, "a€"),
+            ("a🦀", 2, "a"),
+            ("a🦀", 3, "a"),
+            ("a🦀", 4, "a"),
+            ("a🦀", 5, "a🦀"),
+        ] {
+            let (mut kept, was_cut) = read_bounded(text.as_bytes(), limit);
+            assert_eq!(was_cut, text.len() > limit);
+            if was_cut {
+                trim_incomplete_utf8(&mut kept);
+            }
+            let decoded = String::from_utf8_lossy(&kept);
+            assert_eq!(decoded, expected, "text={text:?} limit={limit}");
+            assert!(!decoded.contains('\u{FFFD}'));
+        }
+
+        // End-to-end: > MAX_OUTPUT bytes of 3-byte UTF-8 via `run` produces no U+FFFD.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "s='€€€€€€€€€€'; s=\"$s$s$s$s$s$s$s$s$s$s\"; i=0; while [ $i -lt 20 ]; do printf '%s' \"$s\"; i=$((i+1)); done",
+        ]);
+        let Checked::Passed(out) = run(cmd, &AtomicBool::new(false), WAIT).unwrap() else {
+            panic!("expected Passed");
+        };
+        assert_eq!(out.len(), 4095);
+        assert!(!out.contains('\u{FFFD}'));
+        assert!(out.ends_with('€'));
     }
 }

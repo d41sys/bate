@@ -76,6 +76,8 @@ pub enum RunOutcome {
     Missed,
     /// The service chose not to run the slot; `reason` says why.
     Skipped,
+    /// The routine ran and explicitly exited via `nothing_to_report` (suppressed notifications).
+    Silent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +229,9 @@ pub struct Routine {
     /// Output only: set while the routine is held back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backoff: Option<Backoff>,
+    /// Optional deadline (Unix ms): once passed, the routine auto-disables itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
     /// Output only: what the service saw at the last check of `watch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<Check>,

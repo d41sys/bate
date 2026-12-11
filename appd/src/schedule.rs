@@ -142,6 +142,7 @@ fn zone_of(schedule: &Schedule) -> Result<TimeZone, String> {
 /// The run slots of a normalized schedule from an anchor date.
 pub struct Slots<'a> {
     schedule: &'a Schedule,
+    interval: u32,
     zone: TimeZone,
     time: Time,
     anchor: Date,
@@ -154,12 +155,25 @@ impl<'a> Slots<'a> {
         }
         Ok(Slots {
             schedule,
+            interval: schedule.interval.max(1),
             zone: zone_of(schedule)?,
             time: parse_time(&schedule.time)?,
             anchor: anchor
                 .parse()
                 .map_err(|_| format!("bad anchor `{anchor}`"))?,
         })
+    }
+
+    /// The anchor wall time as Unix ms, for frequencies that count real time.
+    fn first_ms(&self) -> Option<u64> {
+        // `compatible`, not `instant`: in a clock gap that would start at the gap's end and
+        // move every later run off the schedule's minute for good.
+        let first = self
+            .zone
+            .to_ambiguous_timestamp(self.anchor.to_datetime(self.time))
+            .compatible()
+            .ok()?;
+        u64::try_from(first.as_millisecond()).ok()
     }
 
     /// First slot strictly after `after_ms`, in Unix ms.
@@ -169,16 +183,11 @@ impl<'a> Slots<'a> {
             return (after_ms < run_at_ms).then_some(run_at_ms);
         }
         if let Some(step) = self.step_ms() {
-            // `compatible`, not `instant`: in a clock gap that would start at the gap's end and
-            // move every later run off the schedule's minute for good.
-            let first = self
-                .zone
-                .to_ambiguous_timestamp(self.anchor.to_datetime(self.time))
-                .compatible()
-                .ok()?;
-            let first = u64::try_from(first.as_millisecond()).ok()?;
+            let first = self.first_ms()?;
             return Some(match after_ms.checked_sub(first) {
-                Some(since) => first + (since / step + 1) * step,
+                Some(since) => {
+                    first.saturating_add((since / step).saturating_add(1).saturating_mul(step))
+                }
                 None => first,
             });
         }
@@ -202,7 +211,7 @@ impl<'a> Slots<'a> {
             Frequency::Hourly => 60,
             _ => return None,
         };
-        Some(u64::from(self.schedule.interval) * minutes * 60_000)
+        Some(u64::from(self.interval) * minutes * 60_000)
     }
 
     /// For a slot `from_ms` that is due at `now_ms`: the newest slot at or
@@ -222,9 +231,15 @@ impl<'a> Slots<'a> {
             };
         }
         if let Some(step) = self.step_ms() {
+            let first = self.first_ms();
             let next = self.next_after(now_ms);
-            // The slot one step before the next one, unless that is before `from_ms`.
-            let newest = next.and_then(|n| n.checked_sub(step)).unwrap_or(from_ms);
+            let newest = match (first, now_ms) {
+                (Some(first), now) if now >= first => {
+                    let since = now - first;
+                    first.saturating_add((since / step).saturating_mul(step))
+                }
+                _ => from_ms,
+            };
             return (newest.max(from_ms), next);
         }
         let mut newest = from_ms;
@@ -240,7 +255,7 @@ impl<'a> Slots<'a> {
     /// Index of the period (day, week, month or year, counted in steps of
     /// `interval` from the anchor) that contains `date`.
     fn period_of(&self, date: Date) -> Option<i64> {
-        let step = i64::from(self.schedule.interval);
+        let step = i64::from(self.interval);
         let a = self.anchor;
         let gap = match self.schedule.frequency {
             Frequency::Daily => i64::from(date.since((Unit::Day, a)).ok()?.get_days()),
@@ -264,7 +279,7 @@ impl<'a> Slots<'a> {
     fn dates_in(&self, k: i64) -> Option<Vec<Date>> {
         let s = self.schedule;
         let a = self.anchor;
-        let offset = k * i64::from(s.interval);
+        let offset = k * i64::from(self.interval);
         let dates = match s.frequency {
             Frequency::Daily => vec![add_days(a, offset)?],
             Frequency::Weekly => {
@@ -714,5 +729,61 @@ mod tests {
             slots.catch_up(target, target + 10 * 3_600_000),
             (target, None)
         );
+    }
+
+    #[test]
+    fn unnormalized_zero_interval_clamps_to_one_without_panicking() {
+        for freq in [
+            Frequency::Minutes,
+            Frequency::Hourly,
+            Frequency::Daily,
+            Frequency::Weekly,
+            Frequency::Monthly,
+            Frequency::Yearly,
+        ] {
+            let mut zero = schedule(freq, "09:00", "UTC");
+            zero.interval = 0;
+            let one = schedule(freq, "09:00", "UTC");
+            let s0 = Slots::new(&zero, "2026-06-01").unwrap();
+            let s1 = Slots::new(&one, "2026-06-01").unwrap();
+            let now = ms("2026-06-01T10:30:00Z");
+            assert_eq!(s0.next_after(now), s1.next_after(now));
+            assert_eq!(
+                s0.catch_up(ms("2026-06-01T09:00:00Z"), now),
+                s1.catch_up(ms("2026-06-01T09:00:00Z"), now)
+            );
+        }
+    }
+
+    #[test]
+    fn catch_up_before_first_slot_returns_no_phantom_slot() {
+        let mut hourly = schedule(Frequency::Hourly, "09:00", "UTC");
+        hourly.interval = 2;
+        let slots = Slots::new(&hourly, "2026-01-01").unwrap();
+        let from = ms("2026-01-01T06:00:00Z");
+        let now = ms("2026-01-01T08:00:00Z");
+        let first = ms("2026-01-01T09:00:00Z");
+        assert_eq!(slots.catch_up(from, now), (from, Some(first)));
+
+        let mut minutes = schedule(Frequency::Minutes, "09:00", "UTC");
+        minutes.interval = 30;
+        let slots = Slots::new(&minutes, "2026-01-01").unwrap();
+        let from = ms("2026-01-01T08:00:00Z");
+        let now = ms("2026-01-01T08:45:00Z");
+        assert_eq!(slots.catch_up(from, now), (from, Some(first)));
+    }
+
+    #[test]
+    fn real_time_slots_saturate_near_u64_max() {
+        for freq in [Frequency::Minutes, Frequency::Hourly] {
+            let mut s = schedule(freq, "09:00", "UTC");
+            s.interval = 30;
+            let slots = Slots::new(&s, "2026-01-01").unwrap();
+            let first = ms("2026-01-01T09:00:00Z");
+            assert_eq!(slots.next_after(u64::MAX), Some(u64::MAX));
+            let (newest, next) = slots.catch_up(first, u64::MAX);
+            assert!(newest >= first);
+            assert_eq!(next, Some(u64::MAX));
+        }
     }
 }

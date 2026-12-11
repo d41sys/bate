@@ -192,8 +192,8 @@ generic @0,0,1000,760
   generic @992,8,8,744
  generic #sheet-scrim @0,0,1000,760 ovl
   dialog #sheet-panel @140,16,720,728 lb="New connector"
-   generic #sheet-body @140,16,720,673 sc=0,0,0,45
-    generic @164,16,672,706
+   generic #sheet-body @140,16,720,673 sc=0,0,0,149
+    generic @164,16,672,810
      generic @164,16,672,24
      heading #sheet-title @164,40,672,18 t="New connector"
      generic @164,58,672,12
@@ -216,69 +216,73 @@ generic @0,0,1000,760
        generic @172,270,0,0
       text @188,262,139.6,16 t="The server signs me in"
      generic @164,278,672,12
-     heading @164,290,672,18 t="Made by"
-     generic @164,308,672,8
-     text @164,316,672,18 t="You, here. Bate cannot tell who runs the server or the program."
-     generic @164,334,672,12
-     heading @164,346,672,18 t="What it may do"
-     generic @164,364,672,4
-     generic @164,368,672,36
-      generic @164,368,672,18
-       text @164,368,16,18 t="•"
-       text @180,368,656,18 t="The bot calls the server at : what it sends a tool goes there."
-      generic @164,386,672,18
-       text @164,386,16,18 t="•"
-       text @180,386,656,18 t="Every tool it offers asks you first, until you answer Always for that tool."
-     generic @164,404,672,12
-     group @164,416,672,294 lb="Add for"
-      heading @164,416,672,16 t="Add for"
-      generic @164,432,672,252
-       checkbox #sheet-who-b1 @164,440,672,36 lb="Maple" ck=false tab
-        generic @172,448.5,20,19
-         generic @176,451.5,13,13
-        generic @200,448,20,20
-         text @204.63,450.5,10.74,15 t="M"
-        generic @228,449,600,18
-         text @228,449,600,18 t="Maple"
-       checkbox #sheet-who-b2 @164,480,672,36 lb="Quill" ck=false tab
-        generic @172,488.5,20,19
-         generic @176,491.5,13,13
-        generic @200,488,20,20
-         text @205.31,490.5,9.37,15 t="Q"
-        generic @228,489,600,18
-         text @228,489,600,18 t="Quill"
-       checkbox #sheet-who-b3 @164,520,672,36 lb="Bram" ck=false tab
-        generic @172,528.5,20,19
-         generic @176,531.5,13,13
-        generic @200,528,20,20
-         text @205.92,530.5,8.16,15 t="B"
-        generic @228,529,600,18
-         text @228,529,600,18 t="Bram"
-       checkbox #sheet-who-b4 @164,560,672,36 lb="Moss" ck=false tab
-        generic @172,568.5,20,19
-         generic @176,571.5,13,13
-        generic @200,568,20,20
-         text @204.63,570.5,10.74,15 t="M"
-        generic @228,569,600,18
-         text @228,569,600,18 t="Moss"
-       checkbox #sheet-who-b5 @164,600,672,36 lb="Wren" ck=false tab
-        generic @172,608.5,20,19
-         generic @176,611.5,13,13
-        generic @200,608,20,20
-         text @204.04,610.5,11.93,15 t="W"
-        generic @228,609,600,18
-         text @228,609,600,18 t="Wren"
-       checkbox #sheet-who-b6 @164,640,672,36 lb="Sedge" ck=false tab
-        generic @172,648.5,20,19
-         generic @176,651.5,13,13
-        generic @200,648,20,20
-         text @206.03,650.5,7.93,15 t="S"
-        generic @228,649,600,18
-         text @228,649,600,18 t="Sedge"
-      generic @164,684,672,26
-       button #sheet-all @164,684,69.01,26 lb="Select all" tab
-        text @172,689.5,53.01,15 t="Select all"
-     generic @164,710,672,12
+     generic @164,290,672,92
+      text @164,290,672,18 t="Headers, Header: Value on each line"
+      textbox #addons:sheet:headers @164,312,672,70 lb="Headers, Header: Value on each line" v="" multi tab sc=0,0,0,0 end
+     generic @164,382,672,12
+     heading @164,394,672,18 t="Made by"
+     generic @164,412,672,8
+     text @164,420,672,18 t="You, here. Bate cannot tell who runs the server or the program."
+     generic @164,438,672,12
+     heading @164,450,672,18 t="What it may do"
+     generic @164,468,672,4
+     generic @164,472,672,36
+      generic @164,472,672,18
+       text @164,472,16,18 t="•"
+       text @180,472,656,18 t="The bot calls the server at : what it sends a tool goes there."
+      generic @164,490,672,18
+       text @164,490,16,18 t="•"
+       text @180,490,656,18 t="Every tool it offers asks you first, until you answer Always for that tool."
+     generic @164,508,672,12
+     group @164,520,672,294 lb="Add for"
+      heading @164,520,672,16 t="Add for"
+      generic @164,536,672,252
+       checkbox #sheet-who-b1 @164,544,672,36 lb="Maple" ck=false tab
+        generic @172,552.5,20,19
+         generic @176,555.5,13,13
+        generic @200,552,20,20
+         text @204.63,554.5,10.74,15 t="M"
+        generic @228,553,600,18
+         text @228,553,600,18 t="Maple"
+       checkbox #sheet-who-b2 @164,584,672,36 lb="Quill" ck=false tab
+        generic @172,592.5,20,19
+         generic @176,595.5,13,13
+        generic @200,592,20,20
+         text @205.31,594.5,9.37,15 t="Q"
+        generic @228,593,600,18
+         text @228,593,600,18 t="Quill"
+       checkbox #sheet-who-b3 @164,624,672,36 lb="Bram" ck=false tab
+        generic @172,632.5,20,19
+         generic @176,635.5,13,13
+        generic @200,632,20,20
+         text @205.92,634.5,8.16,15 t="B"
+        generic @228,633,600,18
+         text @228,633,600,18 t="Bram"
+       checkbox #sheet-who-b4 @164,664,672,36 lb="Moss" ck=false tab
+        generic @172,672.5,20,19
+         generic @176,675.5,13,13
+        generic @200,672,20,20
+         text @204.63,674.5,10.74,15 t="M"
+        generic @228,673,600,18
+         text @228,673,600,18 t="Moss"
+       checkbox #sheet-who-b5 @164,704,672,36 lb="Wren" ck=false tab
+        generic @172,712.5,20,19
+         generic @176,715.5,13,13
+        generic @200,712,20,20
+         text @204.04,714.5,11.93,15 t="W"
+        generic @228,713,600,18
+         text @228,713,600,18 t="Wren"
+       checkbox #sheet-who-b6 @164,744,672,36 lb="Sedge" ck=false tab
+        generic @172,752.5,20,19
+         generic @176,755.5,13,13
+        generic @200,752,20,20
+         text @206.03,754.5,7.93,15 t="S"
+        generic @228,753,600,18
+         text @228,753,600,18 t="Sedge"
+      generic @164,788,672,26
+       button #sheet-all @164,788,69.01,26 lb="Select all" tab
+        text @172,793.5,53.01,15 t="Select all"
+     generic @164,814,672,12
    generic @140,689,720,1
    generic #sheet-actions @140,690,720,54
     button #sheet-go @164,698,48.75,30 lb="Add" dis
