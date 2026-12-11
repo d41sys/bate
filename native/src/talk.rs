@@ -10,7 +10,7 @@ mod find;
 mod jump;
 mod meter;
 
-pub use banner::{banner, resume};
+pub use banner::{HAND_BACK, banner, browser_banner, hand_back, resume};
 pub use find::{
     BAR as FIND, Find, INPUT as FIND_INPUT, bar as find_bar, close_find, item_at, marked,
     open_find, reach, step, typed,
@@ -27,6 +27,8 @@ use weft::Act;
 const FIND_KEY: &str = "chat:find";
 /// The key of the change that resumes the bot.
 pub const RESUME_KEY: &str = "chat:resume";
+/// The key of the change that hands the bot's browser back.
+pub const HAND_BACK_KEY: &str = "chat:hand-back";
 
 #[derive(Debug, Default)]
 pub struct Page {
@@ -39,6 +41,7 @@ pub struct Page {
 pub fn forget(app: &mut App) {
     app.state.unwatch(FIND_KEY);
     app.state.unwatch(RESUME_KEY);
+    app.state.unwatch(HAND_BACK_KEY);
     app.talk.find.forget();
     app.talk.jump.reset();
 }

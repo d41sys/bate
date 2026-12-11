@@ -718,6 +718,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         waiting.children(crate::first_run::chat_banner(app, k, bot).map(|b| column_in(lane, b)));
     waiting = waiting.children(crate::shell::dictation_error(app, k).map(|e| column_in(lane, e)));
     waiting = waiting.children(talk::banner(app, k, bot));
+    waiting = waiting.children(talk::browser_banner(app, k, bot));
     if !app.state.queue.is_empty() {
         waiting = waiting.child(column_in(lane, ask::queue(&app.state.queue, k)));
     }
