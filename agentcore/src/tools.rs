@@ -1291,8 +1291,11 @@ impl FindWalker<'_> {
             // list a linked file only when it is in the working folder.
             let is_file = ft.is_file()
                 || (ft.is_symlink()
-                    && fs::canonicalize(&path)
-                        .is_ok_and(|real| real.starts_with(&self.home) && real.is_file()));
+                    && fs::canonicalize(&path).is_ok_and(|real| {
+                        real.starts_with(&self.home)
+                            && real.is_file()
+                            && check_credential_path(&real).is_ok()
+                    }));
             if !is_file {
                 continue;
             }
@@ -1327,6 +1330,8 @@ fn find_files(
     if !root.is_dir() {
         return Err(format!("{}: not a directory", root.display()));
     }
+    // Like `search`: a walk rooted in, or above, a credential folder would list it.
+    check_credential_search_root(&root)?;
     let mut walker = FindWalker {
         pattern,
         control,
@@ -1939,10 +1944,12 @@ fn resolve_patch_path(dir: &Path, raw: &str) -> Result<PathBuf, String> {
         .strip_prefix(ancestor)
         .map_err(|_| format!("bad patch path: {trimmed}"))?;
     // (`join("")` would end the path with `/`.)
-    Ok(match rest.as_os_str().is_empty() {
+    let resolved = match rest.as_os_str().is_empty() {
         true => anc_canon,
         false => anc_canon.join(rest),
-    })
+    };
+    check_credential_path(&resolved)?;
+    Ok(resolved)
 }
 
 fn find_hunk_position(
@@ -3524,6 +3531,26 @@ deleted file mode 100644
             err.starts_with("Refused by credential-folder guard:"),
             "expected the path guard, not grep's invalid regex error: {err}"
         );
+    }
+
+    #[test]
+    fn find_files_and_apply_patch_refuse_credential_folders() {
+        let etc = Path::new("/etc");
+        let patch = "*** Begin Patch\n*** Update File: sudoers\n@@\n-a\n+b\n*** End Patch";
+        for (tool, args) in [
+            ("find_files", json!({})),
+            ("apply_patch", json!({"patch": patch})),
+            (
+                "apply_patch",
+                json!({"patch": "*** Begin Patch\n*** Add File: sudoers.d/bate\n+x\n*** End Patch"}),
+            ),
+        ] {
+            let err = call(tool, args, etc).unwrap_err();
+            assert!(
+                err.starts_with("Refused by credential-folder guard:"),
+                "unexpected error for `{tool}`: {err}"
+            );
+        }
     }
 
     #[test]
