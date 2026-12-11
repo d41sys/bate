@@ -1,12 +1,192 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { listen, request } from "./service.ts";
-import { PART, clampOffset, nextOffset, prevOffset, range, visibleNodes } from "./surface.ts";
-import type { Surface, SurfacePart } from "./types.ts";
+import {
+  PART,
+  clampOffset,
+  nextOffset,
+  normalizeFrameSection,
+  normalizeFrameSections,
+  normalizeNoticeMetrics,
+  normalizeNoticeSeverity,
+  prevOffset,
+  progressRatio,
+  range,
+  visibleNodes,
+} from "./surface.ts";
+import type { FrameSection, NormalizedFrameSection, Surface, SurfaceAction, SurfaceKind, SurfacePart } from "./types.ts";
 import { ChevronDown, ChevronRight } from "./icons.ts";
 
-const KINDS = { table: "Table", tree: "Tree", code: "Code" } as const;
+const KINDS: Record<SurfaceKind, string> = { table: "Table", tree: "Tree", code: "Code", notice: "Notice", frame: "Frame" };
 /** A cell of more characters than this wraps; a shorter one stays on its line. About what `--control-w` holds. */
 const LONG = 32;
+
+type NoticePart = Extract<SurfacePart, { kind: "notice" }>;
+type FramePart = Extract<SurfacePart, { kind: "frame" }>;
+
+function ActionButtons({
+  actions,
+  selected,
+  onAct,
+}: {
+  actions: SurfaceAction[];
+  selected?: string;
+  onAct: (tool: string, target?: string, text?: string) => void;
+}) {
+  return (
+    <>
+      {actions.map((a) =>
+        a.input ? (
+          <form
+            className="find"
+            key={a.tool}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const field = e.currentTarget.elements.namedItem("text") as HTMLInputElement;
+              onAct(a.tool, selected, field.value);
+              field.value = "";
+            }}
+          >
+            <input name="text" aria-label={a.label} placeholder={a.label} maxLength={2000} />
+            <button type="submit">{a.label}</button>
+          </form>
+        ) : (
+          <button key={a.tool} type="button" onClick={() => onAct(a.tool, selected)}>{a.label}</button>
+        ),
+      )}
+    </>
+  );
+}
+
+/** A declarative notice surface: severity badge, title, optional body, metrics, and actions. */
+export function NoticeCard({
+  part,
+  onAct,
+}: {
+  part: NoticePart;
+  onAct: (tool: string, target?: string, text?: string) => void;
+}) {
+  const severity = normalizeNoticeSeverity(part.severity);
+  const metrics = normalizeNoticeMetrics(part.metrics);
+  const actions = Array.isArray(part.actions) ? part.actions : [];
+  return (
+    <article className="surface-notice">
+      <header className="surface-card-head">
+        <span className={severity.className}>{severity.label}</span>
+        <h3>{part.title}</h3>
+      </header>
+      {part.body && <p className="surface-prose">{part.body}</p>}
+      {metrics.length > 0 && (
+        <dl className="surface-metrics">
+          {metrics.map((m, i) => (
+            <div className="surface-metric" key={`${m.label}-${i}`}>
+              <dt>{m.label}</dt>
+              <dd>{m.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {actions.length > 0 && (
+        <div className="actions">
+          <ActionButtons actions={actions} onAct={onAct} />
+        </div>
+      )}
+    </article>
+  );
+}
+
+export function FrameSectionView({ section }: { section: FrameSection | NormalizedFrameSection }) {
+  const normalized = normalizeFrameSection(section);
+  if (!normalized) return null;
+  switch (normalized.kind) {
+    case "keyValue":
+      return (
+        <section className="surface-section">
+          {normalized.title && <h4>{normalized.title}</h4>}
+          <dl className="surface-kv">
+            {normalized.items.map((item, i) => (
+              <div className="surface-kv-row" key={`${item.key}-${i}`}>
+                <dt>{item.key}</dt>
+                <dd>{item.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      );
+    case "list":
+      return (
+        <section className="surface-section">
+          {normalized.title && <h4>{normalized.title}</h4>}
+          <ul className="surface-list">
+            {normalized.items.map((item, i) => <li key={i}>{item}</li>)}
+          </ul>
+        </section>
+      );
+    case "progress": {
+      const p = progressRatio(normalized.value, normalized.max);
+      return (
+        <section className="surface-section">
+          {normalized.title && <h4>{normalized.title}</h4>}
+          <div className="surface-progress">
+            <div className="surface-progress-head">
+              <span>{normalized.label ?? `${p.value} / ${p.max}`}</span>
+              <small>{p.percent}%</small>
+            </div>
+            <progress className="surface-bar" value={p.value} max={p.max} />
+          </div>
+        </section>
+      );
+    }
+    case "markdown":
+      return (
+        <section className="surface-section">
+          {normalized.title && <h4>{normalized.title}</h4>}
+          <div className="surface-prose">{normalized.text}</div>
+        </section>
+      );
+    default: {
+      const _exhaustive: never = normalized;
+      void _exhaustive;
+      return null;
+    }
+  }
+}
+
+/** A declarative frame surface: header, structured sections drawn as text, and actions. */
+export function FrameSurface({
+  part,
+  onAct,
+}: {
+  part: FramePart;
+  onAct: (tool: string, target?: string, text?: string) => void;
+}) {
+  const sections = normalizeFrameSections(part.sections);
+  const actions = Array.isArray(part.actions) ? part.actions : [];
+  return (
+    <article className="surface-frame">
+      <header className="surface-card-head">
+        <div className="surface-frame-titles">
+          <h3>{part.title}</h3>
+          {part.subtitle && <p className="note">{part.subtitle}</p>}
+        </div>
+        {part.status && <span className="badge quiet">{part.status}</span>}
+      </header>
+      {sections.length === 0 ? (
+        <p className="note">Nothing here yet.</p>
+      ) : (
+        <div className="surface-sections">
+          {sections.map((section, i) => (
+            <FrameSectionView key={`${section.kind}-${i}`} section={section} />
+          ))}
+        </div>
+      )}
+      {actions.length > 0 && (
+        <div className="actions">
+          <ActionButtons actions={actions} onAct={onAct} />
+        </div>
+      )}
+    </article>
+  );
+}
 
 /** The surfaces a project's program offers, a row each, to open one in the pane (`current`: the one open). */
 export function Surfaces({ projectId, current, open, workplaces }: {
@@ -151,46 +331,37 @@ export function SurfaceView({ projectId, uri }: { projectId: string; uri: string
       <p className="note">Loading…</p>
     );
   const move = (to: number | undefined) => to !== undefined && setOffset(to);
+  const declarative = part.kind === "notice" || part.kind === "frame";
+  const hasPager = prevOffset(part) !== undefined || nextOffset(part) !== undefined;
+  const runAct = (tool: string, target?: string, text?: string) => {
+    void act(tool, target, text);
+  };
   return (
     <div className="surface">
-      <div className="tools">
-        {part.actions.map((a) =>
-          a.input ? (
-            <form
-              className="find"
-              key={a.tool}
-              onSubmit={(e) => {
-                e.preventDefault();
-                const field = e.currentTarget.elements.namedItem("text") as HTMLInputElement;
-                void act(a.tool, selected, field.value);
-                field.value = "";
-              }}
-            >
-              <input name="text" aria-label={a.label} placeholder={a.label} maxLength={2000} />
-              <button type="submit">{a.label}</button>
-            </form>
-          ) : (
-            <button key={a.tool} type="button" onClick={() => void act(a.tool, selected)}>{a.label}</button>
-          ),
-        )}
-        {(prevOffset(part) !== undefined || nextOffset(part) !== undefined) && (
-          <div className="pager">
-            <small>{range(part)}</small>
-            <button type="button" className="small" disabled={prevOffset(part) === undefined} onClick={() => move(prevOffset(part))}>Previous</button>
-            <button type="button" className="small" disabled={nextOffset(part) === undefined} onClick={() => move(nextOffset(part))}>Next</button>
-          </div>
-        )}
-      </div>
+      {(!declarative || hasPager) && (
+        <div className="tools">
+          {part.kind !== "notice" && part.kind !== "frame" && <ActionButtons actions={part.actions} selected={selected} onAct={runAct} />}
+          {hasPager && (
+            <div className="pager">
+              <small>{range(part)}</small>
+              <button type="button" className="small" disabled={prevOffset(part) === undefined} onClick={() => move(prevOffset(part))}>Previous</button>
+              <button type="button" className="small" disabled={nextOffset(part) === undefined} onClick={() => move(nextOffset(part))}>Next</button>
+            </div>
+          )}
+        </div>
+      )}
       {error && <p className="error" role="alert">{error}</p>}
       {result && <p className={result.ok ? "note" : "error"} role="status">{result.text}</p>}
       <div className="body">
-        {part.total === 0 && (
+        {part.kind !== "notice" && part.kind !== "frame" && part.total === 0 && (
           <div className="empty">
             <p>Nothing here yet.</p>
             <button type="button" className="small" onClick={() => setAgain((n) => n + 1)}>Read again</button>
           </div>
         )}
-        {part.total > 0 && part.kind === "table" && (
+        {part.kind === "notice" && <NoticeCard part={part} onAct={runAct} />}
+        {part.kind === "frame" && <FrameSurface part={part} onAct={runAct} />}
+        {part.kind === "table" && part.total > 0 && (
           <table>
             <thead>
               <tr>{part.columns.map((c, i) => <th key={i}>{c}</th>)}</tr>
@@ -210,7 +381,7 @@ export function SurfaceView({ projectId, uri }: { projectId: string; uri: string
             </tbody>
           </table>
         )}
-        {part.total > 0 && part.kind === "tree" && (
+        {part.kind === "tree" && part.total > 0 && (
           <ul role="tree" className="tree">
             {visibleNodes(part.nodes, collapsed).map(({ index, hasChildren }) => {
               const n = part.nodes[index];
@@ -251,7 +422,7 @@ export function SurfaceView({ projectId, uri }: { projectId: string; uri: string
             })}
           </ul>
         )}
-        {part.total > 0 && part.kind === "code" && (
+        {part.kind === "code" && part.total > 0 && (
           <pre className="code" aria-label={part.language ? `Code, ${part.language}` : "Code"}>
             {part.lines.map((line, i) => {
               // A line is chosen by its number, as a person reads it.

@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 pub mod apple;
+pub mod brief;
 pub mod connectors;
-#[cfg(target_os = "macos")]
 pub mod desktop;
+pub mod keys;
 pub mod memory;
+pub mod net;
 pub mod paths;
 pub mod permissions;
 pub mod projects;
@@ -25,12 +27,13 @@ pub mod secrets;
 #[cfg(target_os = "macos")]
 pub mod signer;
 pub mod skills;
+pub mod surfaces;
 pub mod undo;
 
 /// Engine protocol version this build speaks; an engine announces it in `ready`.
 pub const PROTOCOL: u32 = 1;
-/// Largest service → engine frame, newline included.
-pub const MAX_OP_FRAME: usize = 1 << 20;
+/// Largest service → engine frame, newline included (sized for inline browser screenshots).
+pub const MAX_OP_FRAME: usize = 8 << 20;
 /// Largest engine → service frame, newline included. Tool output is forwarded whole.
 pub const MAX_EVENT_FRAME: usize = 64 << 20;
 /// Tool rounds a turn may take unless the bot has its own limit.
@@ -93,6 +96,9 @@ pub enum Op {
     /// Backup model used for the rest of a turn when the primary model fails due to rate limits,
     /// quota, or server/network errors; empty clears it.
     FallbackModel { model: String },
+    /// Optional Fast-slot model used for auto-compaction, summaries, and read-only `fan_out`
+    /// workers; empty falls back to the bot's primary model.
+    FastModel { model: String },
     /// Go back to `entry`: in place, or as a new conversation when `fork`.
     Rewind { entry: String, fork: bool },
     /// Summarise the working context now.
@@ -136,13 +142,16 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// What came of the open `browser` request: the page as the bot sees it, or why not.
+    /// What came of the open `browser` request: the page as the bot sees it (plus any inline
+    /// screenshot images), or why not.
     BrowserResult {
         request: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
     },
     /// What came of the open `desktop` request: what the helper saw or did, or why not.
     DesktopResult {
@@ -238,21 +247,30 @@ pub enum Event {
         call: String,
         output: String,
         is_error: bool,
-        /// The id of the copy a `write` or `edit` kept (`Kept`), which the window's Undo names.
+        /// The id of the first copy the call kept (`Kept`), which the window's Undo names: undoing
+        /// it undoes every file the call changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<String>,
     },
-    /// The file a `write` or `edit` has just changed, as it was before, kept by the service
-    /// under `id` (`undo::MAX_FILE` at most; not for a file that was longer, a link or one that
-    /// is not text). Sent before the call's `tool_end`; not part of the transcript.
+    /// The file a `write`, `edit` or `apply_patch` has just changed, as it was before, kept by
+    /// the service under `id` (`undo::MAX_FILE` at most; not for a file that was longer, a link
+    /// or one that is not text). Sent before the call's `tool_end`; not part of the transcript.
     Kept {
         id: String,
         /// Full path of the file, with no link in the folders above it.
         path: String,
         /// Its text before; `null`: there was no file.
         earlier: Option<String>,
-        /// `undo::digest` of the file as the change left it.
-        after: String,
+        /// `undo::digest` of the file as the change left it; `null`: the change removed it.
+        after: Option<String>,
+        /// Set on the copies after a call's first: that first copy's `id`, which the call's
+        /// `tool_end` names, so one undo puts back every file of the call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<String>,
+        /// Set on a call's first copy when the call kept more than one: how many it kept, so
+        /// the service can refuse to undo the call when it does not hold every one of them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copies: Option<u32>,
     },
     /// The engine waits until the service sends `answer` for `question`.
     Question {
@@ -315,6 +333,8 @@ pub enum Event {
         names: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         read_only: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        destructive: Vec<String>,
     },
     /// What the open `call_tool` request got: the tool's answer, cut at 64 KiB. Sent before the
     /// request's response, and only when the call went through. Not part of the transcript.
@@ -370,11 +390,32 @@ pub enum Event {
         #[serde(default)]
         by: String,
     },
+    /// An Actionable Brief Card emitted by `emit_brief_card` with pre-drafted Approve/Edit/Dismiss actions.
+    BriefCard {
+        id: String,
+        title: String,
+        summary: String,
+        actions: Vec<brief::BriefAction>,
+    },
+    /// Explicit silent no-op exit emitted by `nothing_to_report` during proactive routines/watches.
+    Silent {
+        #[serde(default)]
+        reason: String,
+    },
     TurnEnd {
         reason: TurnEnd,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+}
+
+/// An inline base64-encoded image returned by a tool (e.g. a browser screenshot) for
+/// vision-capable models.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Image {
+    pub media_type: String,
+    pub data: String,
 }
 
 /// The bot that makes a check: its name, and its own instructions, which the check's request
@@ -399,14 +440,21 @@ pub enum CheckResult {
     NotChecked,
 }
 
-/// Tokens a model server said were used. `input` counts all the request's input, and `cached`
-/// is the part of it that came from the server's cache.
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// Tokens a model server said were used. `input` counts all the request's input, `cached`
+/// is the part of it that came from the server's cache, and `cache_write` is the part written
+/// into the server's cache (e.g. Anthropic `cache_creation_input_tokens`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
     #[serde(default)]
     pub input: u64,
     #[serde(default)]
     pub cached: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write: u64,
     #[serde(default)]
     pub output: u64,
 }
@@ -422,6 +470,7 @@ impl std::ops::AddAssign for Tokens {
     fn add_assign(&mut self, other: Tokens) {
         self.input = self.input.saturating_add(other.input);
         self.cached = self.cached.saturating_add(other.cached);
+        self.cache_write = self.cache_write.saturating_add(other.cache_write);
         self.output = self.output.saturating_add(other.output);
     }
 }
@@ -574,5 +623,52 @@ impl EngineOutput {
     /// Next event; `Ok(None)` once the engine closed its output. Errors as in `read_frame`.
     pub fn recv(&mut self) -> io::Result<Option<Event>> {
         read_frame(&mut self.stdout, MAX_EVENT_FRAME, &mut self.buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tokens_cache_write_omits_when_zero_defaults_when_missing_and_accumulates() {
+        let zero = Tokens {
+            input: 100,
+            cached: 40,
+            cache_write: 0,
+            output: 20,
+        };
+        let encoded = serde_json::to_value(zero).unwrap();
+        assert_eq!(encoded, json!({"input": 100, "cached": 40, "output": 20}));
+        assert_eq!(serde_json::from_value::<Tokens>(encoded).unwrap(), zero);
+
+        let with_write = Tokens {
+            input: 200,
+            cached: 50,
+            cache_write: 30,
+            output: 25,
+        };
+        let encoded = serde_json::to_value(with_write).unwrap();
+        assert_eq!(
+            encoded,
+            json!({"input": 200, "cached": 50, "cache_write": 30, "output": 25})
+        );
+        assert_eq!(
+            serde_json::from_value::<Tokens>(encoded).unwrap(),
+            with_write
+        );
+
+        let mut acc = zero;
+        acc += with_write;
+        assert_eq!(
+            acc,
+            Tokens {
+                input: 300,
+                cached: 90,
+                cache_write: 30,
+                output: 45,
+            }
+        );
     }
 }
