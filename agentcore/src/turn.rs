@@ -251,12 +251,20 @@ fn desktop_schema() -> &'static Value {
     static SCHEMA: OnceLock<Value> = OnceLock::new();
     SCHEMA.get_or_init(|| {
         json!({"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["apps", "look", "screenshot", "press", "set_value", "type"]},
+            "action": {"type": "string", "enum": ["apps", "look", "screenshot", "press", "set_value", "type", "key_chord", "menu", "scroll", "click"]},
             "app": {"type": "string", "description": "The app's name, as `apps` lists it (all but `apps`)"},
             "window": {"type": "integer", "description": "A window id from `apps` (default: the app's front window)"},
-            "element": {"type": "integer", "description": "For `press` and `set_value`, and optionally `type`: the element's number"},
+            "element": {"type": "integer", "description": "For `press` and `set_value`, and optionally `type` and `scroll`: the element's number"},
             "text": {"type": "string", "description": "For `type`"},
-            "value": {"type": "string", "description": "For `set_value`"}},
+            "value": {"type": "string", "description": "For `set_value`"},
+            "key": {"type": "string", "description": "For `key_chord`: named key (`return`, `tab`, `space`, `escape`, `delete`, `forward_delete`, `up`/`down`/`left`/`right`, `home`, `end`, `page_up`, `page_down`, `f1`-`f12`) or single ASCII letter/digit/punctuation"},
+            "modifiers": {"type": "array", "items": {"type": "string", "enum": ["command", "shift", "option", "control"]}, "description": "For `key_chord`: optional modifier keys"},
+            "path": {"type": "array", "items": {"type": "string"}, "description": "For `menu`: 1 to 5 menu bar item labels, e.g. `[\"File\", \"Save\"]`"},
+            "dx": {"type": "integer", "description": "For `scroll`: horizontal pixel delta (-2000 to 2000)"},
+            "dy": {"type": "integer", "description": "For `scroll`: vertical pixel delta (-2000 to 2000)"},
+            "x": {"type": "number", "description": "For `click`: window-relative horizontal coordinate (>= 0)"},
+            "y": {"type": "number", "description": "For `click`: window-relative vertical coordinate (>= 0)"},
+            "double": {"type": "boolean", "description": "For `click`: set true to double-click"}},
             "required": ["action"]})
     })
 }
@@ -330,7 +338,7 @@ fn tool_list(
                 "why": {"type": "string", "description": "What it is for, in a sentence the person reads"}},
                 "required": ["name", "site", "why"]}}}));
         list.push(json!({"type": "function", "function": {"name": DESKTOP,
-            "description": "See and control other apps on this Mac without taking the focus from the user. `apps` lists the apps and their windows (window ids). `look` reads a window as a tree of numbered elements; `press` or `set_value` act on an element by its number from the latest `look` of that window, and `type` types text into an element or into whatever has the focus. `screenshot` saves a picture of a window in your folder and gives its path. Look again after any action: the numbers change. If the user lacks a macOS permission, the result says which.",
+            "description": "See and control other apps on this Mac. `apps` lists the apps and their windows (window ids). `look` reads a window as a tree of numbered elements; `press` or `set_value` act on an element by its number from the latest `look` of that window, and `type` types paced text into an element or into whatever has the focus without taking focus. `key_chord` focuses the app/window and presses a key with optional modifiers; `menu` triggers a menu bar item by label path (e.g. `[\"File\", \"Save\"]`); `scroll` scrolls a window or element by pixel deltas (`dx`, `dy`); `click` clicks or double-clicks at window-relative `(x, y)` coordinates. `screenshot` saves a picture of a window in your folder and gives its path. Look again after any action: the numbers change. If the user lacks a macOS permission, the result says which.",
             "parameters": desktop_schema()}}));
         list.extend(proto::apple::APPS.iter().map(apple_tool));
         if peers {

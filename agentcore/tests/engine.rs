@@ -3118,7 +3118,7 @@ fn the_desktop_tool_asks_for_the_app_and_waits_for_what_the_service_did() {
     );
     assert_eq!(
         result(4),
-        "`fly` is not an action: apps, look, screenshot, press, set_value or type."
+        "`fly` is not an action: apps, look, screenshot, press, set_value, type, key_chord, menu, scroll or click."
     );
 }
 
@@ -3472,6 +3472,102 @@ fn a_desktop_question_names_the_whole_action_so_a_grant_covers_only_that() {
     for (title, target) in &asked {
         assert_eq!(title, &format!("Desktop: {target}"));
     }
+}
+
+#[test]
+fn extended_desktop_actions_show_full_targets_on_approval_cards() {
+    let dir = workdir("desktop-extended-cards");
+    let model = Model::serve(vec![
+        vec![call(
+            "c1",
+            "desktop",
+            json!({"action": "key_chord", "app": "TextEdit", "key": "p", "modifiers": ["command", "shift"]}),
+        )],
+        vec![call(
+            "c2",
+            "desktop",
+            json!({"action": "menu", "app": "TextEdit", "path": ["File", "Save"]}),
+        )],
+        vec![call(
+            "c3",
+            "desktop",
+            json!({"action": "scroll", "app": "Safari", "dx": 0, "dy": -120}),
+        )],
+        vec![call(
+            "c4",
+            "desktop",
+            json!({"action": "click", "app": "Notes", "x": 120, "y": 240, "double": true}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    let mut asked = Vec::new();
+    for _ in 0..4 {
+        let events = answer(&mut engine, "Deny");
+        let Some(Event::Question {
+            kind,
+            title,
+            target,
+            ..
+        }) = events.last()
+        else {
+            unreachable!()
+        };
+        assert_eq!(*kind, Some(Kind::Desktop));
+        asked.push((title.clone(), target.clone().unwrap()));
+    }
+    engine.until(is_turn_end);
+    assert_eq!(asked[0].1, "press cmd+shift+p in TextEdit");
+    assert_eq!(asked[1].1, "menu File > Save in TextEdit");
+    assert_eq!(asked[2].1, "scroll Safari (dx=0, dy=-120)");
+    assert_eq!(asked[3].1, "double-click (120, 240) in Notes");
+    for (title, target) in &asked {
+        assert_eq!(title, &format!("Desktop: {target}"));
+    }
+}
+
+#[test]
+fn invalid_extended_desktop_actions_never_ask_for_approval() {
+    let dir = workdir("desktop-invalid-actions");
+    let model = Model::serve(vec![
+        vec![call(
+            "c1",
+            "desktop",
+            json!({"action": "key_chord", "app": "Notes", "key": "f13"}),
+        )],
+        vec![call(
+            "c2",
+            "desktop",
+            json!({"action": "key_chord", "app": "Notes", "key": "space", "modifiers": ["cmd"]}),
+        )],
+        vec![call(
+            "c3",
+            "desktop",
+            json!({"action": "scroll", "app": "Notes", "element": 0, "dx": 0, "dy": 120}),
+        )],
+        vec![call(
+            "c4",
+            "desktop",
+            json!({"action": "scroll", "app": "Notes", "element": 10_001, "dx": 0, "dy": 120}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    let events = engine.until(|event| {
+        is_turn_end(event) || matches!(event, Event::Question { .. } | Event::Desktop { .. })
+    });
+    assert!(events.last().is_some_and(is_turn_end), "{events:?}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::ToolEnd { is_error: true, .. }))
+            .count(),
+        4
+    );
 }
 
 #[test]

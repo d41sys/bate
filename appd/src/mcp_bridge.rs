@@ -888,10 +888,42 @@ pub(crate) fn tool_schemas() -> Value {
         },
         {
             "name": "desktop",
-            "description": "Control other apps on this Mac through Bate Helper under this bot's desktop permissions.",
+            "description": "Control other apps on this Mac through Bate Helper under this bot's desktop permissions. Actions: apps, look, screenshot, press, set_value, type, key_chord, menu, scroll, click.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"action": {"type": "string"}},
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "apps",
+                            "look",
+                            "screenshot",
+                            "press",
+                            "set_value",
+                            "type",
+                            "key_chord",
+                            "menu",
+                            "scroll",
+                            "click"
+                        ]
+                    },
+                    "app": {"type": "string"},
+                    "window": {"type": "integer"},
+                    "element": {"type": "integer"},
+                    "text": {"type": "string"},
+                    "value": {"type": "string"},
+                    "key": {"type": "string"},
+                    "modifiers": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["command", "shift", "option", "control"]}
+                    },
+                    "path": {"type": "array", "items": {"type": "string"}},
+                    "dx": {"type": "integer"},
+                    "dy": {"type": "integer"},
+                    "x": {"type": "number"},
+                    "y": {"type": "number"},
+                    "double": {"type": "boolean"}
+                },
                 "required": ["action"]
             }
         },

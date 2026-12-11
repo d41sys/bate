@@ -247,6 +247,46 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
             };
             ax::type_text(win.pid, focus, &text).map(|text| (text, None))
         }
+        Call::KeyChord {
+            app,
+            window,
+            key,
+            modifiers,
+        } => {
+            let win = ax::find(&wins, &app, window)?;
+            ax::key_chord(win, &key, &modifiers).map(|text| (text, None))
+        }
+        Call::Menu { app, path } => {
+            let win = ax::find(&wins, &app, None)?;
+            ax::menu(win, &path).map(|text| (text, None))
+        }
+        Call::Scroll {
+            app,
+            window,
+            element,
+            dx,
+            dy,
+        } => {
+            let win = ax::find(&wins, &app, window)?;
+            let focus = match element {
+                Some(n) => {
+                    known(tree, win)?;
+                    Some((tree.as_ref().expect("checked above"), n))
+                }
+                None => None,
+            };
+            ax::scroll(win, focus, dx, dy).map(|text| (text, None))
+        }
+        Call::Click {
+            app,
+            window,
+            x,
+            y,
+            double,
+        } => {
+            let win = ax::find(&wins, &app, window)?;
+            ax::click(win, x, y, double).map(|text| (text, None))
+        }
     }
 }
 

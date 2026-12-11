@@ -1,6 +1,7 @@
 //! The helper app's protocol: what the service asks of `Bate Helper` and what it answers, as
 //! frames over the helper's socket. The rules are in `PROTOCOL.md`.
 
+use crate::keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::ffi::OsStr;
@@ -20,13 +21,46 @@ pub const MAX_FRAME: usize = 64 << 20;
 pub const MAX_TEXT: usize = 10_000;
 /// Most characters of an app's name.
 const MAX_APP: usize = 200;
-/// Highest element number a window's tree lists.
-const MAX_ELEMENT: u32 = 10_000;
 /// Most messages one `messages` call returns, and how many it returns without a `limit`.
 pub const MAX_MESSAGES: u32 = 50;
 pub const DEFAULT_MESSAGES: u32 = 20;
 /// Most characters of a search or of a person's address.
 const MAX_QUERY: usize = 200;
+/// Most segments in a `menu` path (e.g. `["File", "Export As", "PDF"]`).
+pub const MAX_MENU_DEPTH: usize = 5;
+/// Most characters in one `menu` segment label.
+pub const MAX_MENU_LABEL: usize = 120;
+/// Largest pixel delta in either axis of a `scroll` call.
+pub const MAX_SCROLL_DELTA: i32 = 2000;
+/// Largest window-relative coordinate of a `click` call.
+pub const MAX_CLICK_COORD: f64 = 16_384.0;
+/// Most modifiers in one `key_chord`.
+const MAX_MODIFIERS: usize = 4;
+
+/// Modifier keys held during a `key_chord`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Modifier {
+    #[serde(alias = "cmd", alias = "meta")]
+    Command,
+    Shift,
+    #[serde(alias = "alt", alias = "opt")]
+    Option,
+    #[serde(alias = "ctrl")]
+    Control,
+}
+
+impl Modifier {
+    /// Short human-readable label used in permission prompts and chord formatting.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Modifier::Command => "cmd",
+            Modifier::Shift => "shift",
+            Modifier::Option => "option",
+            Modifier::Control => "ctrl",
+        }
+    }
+}
 
 /// What the bot may do to other apps. Closed: nothing else reaches the helper.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,6 +107,37 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         element: Option<u32>,
     },
+    /// Sends a validated keyboard shortcut (with optional modifiers) to the app/window.
+    KeyChord {
+        app: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<u32>,
+        key: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<Modifier>,
+    },
+    /// Invokes a menu bar item by bounded path (1 to 5 labels, e.g. `["File", "Save"]`).
+    Menu { app: String, path: Vec<String> },
+    /// Scrolls by bounded pixel deltas (`-2000..=2000`) on a window or element.
+    Scroll {
+        app: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        element: Option<u32>,
+        dx: i32,
+        dy: i32,
+    },
+    /// Clicks (or double-clicks) at bounded window-relative coordinates `(x, y)`.
+    Click {
+        app: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<u32>,
+        x: f64,
+        y: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        double: bool,
+    },
     /// The newest messages of the user's Messages history, or those with `query` in them;
     /// of the conversation with `with` only, if given. Needs Full Disk Access. Not a `desktop`
     /// action: it comes from the `messages` tool (`Call::history`), asked about as `apple_read`.
@@ -101,9 +166,9 @@ pub enum Call {
 impl Call {
     /// Checks what the engine sent as a `desktop` action; the helper never sees anything else.
     pub fn parse(args: &Map<String, Value>) -> Result<Call, String> {
-        let call: Call = serde_json::from_value(Value::Object(args.clone()))
+        let mut call: Call = serde_json::from_value(Value::Object(args.clone()))
             .map_err(|e| format!("not a desktop action: {e}"))?;
-        match &call {
+        match &mut call {
             // The `desktop` tool is asked about as `desktop`; reading messages is `apple_read`.
             Call::Messages { .. } | Call::Selection | Call::Windows | Call::Screen { .. } => {
                 return Err("not a desktop action: it is not one a bot may ask for".into());
@@ -133,6 +198,46 @@ impl Call {
                 name(app)?;
                 element.map_or(Ok(()), number)?;
                 text(typed)?;
+            }
+            Call::KeyChord {
+                app,
+                key,
+                modifiers,
+                ..
+            } => {
+                name(app)?;
+                *key = keys::key_name(key)?;
+                modifiers_valid(modifiers)?;
+                keys::system_chord(
+                    key,
+                    modifiers.contains(&Modifier::Command),
+                    modifiers.contains(&Modifier::Shift),
+                )?;
+            }
+            Call::Menu { app, path } => {
+                name(app)?;
+                menu_path(path)?;
+            }
+            Call::Scroll {
+                app,
+                element,
+                dx,
+                dy,
+                ..
+            } => {
+                name(app)?;
+                element.map_or(Ok(()), number)?;
+                scroll_delta(*dx, *dy)?;
+            }
+            Call::Click { app, x, y, .. } => {
+                name(app)?;
+                click_coord(*x, *y)?;
+                if *x == 0.0 {
+                    *x = 0.0;
+                }
+                if *y == 0.0 {
+                    *y = 0.0;
+                }
             }
         }
         Ok(call)
@@ -185,9 +290,135 @@ impl Call {
             | Call::Screenshot { app, .. }
             | Call::Press { app, .. }
             | Call::SetValue { app, .. }
-            | Call::Type { app, .. } => app,
+            | Call::Type { app, .. }
+            | Call::KeyChord { app, .. }
+            | Call::Menu { app, .. }
+            | Call::Scroll { app, .. }
+            | Call::Click { app, .. } => app,
         }
     }
+
+    /// Human-readable description of the whole action shown on permission prompts.
+    pub fn describe(&self) -> String {
+        match self {
+            Call::Apps => "list the apps and windows".to_owned(),
+            Call::Look { app, .. } => format!("look at {app}"),
+            Call::Screenshot { app, .. } => format!("take a picture of {app}"),
+            Call::Press { app, element, .. } => format!("press element {element} in {app}"),
+            Call::SetValue {
+                app,
+                element,
+                value,
+                ..
+            } => format!("set element {element} in {app} to: {value}"),
+            Call::Type { app, text, .. } => format!("type into {app}: {text}"),
+            Call::KeyChord {
+                app,
+                key,
+                modifiers,
+                ..
+            } => {
+                let chord = if modifiers.is_empty() {
+                    key.clone()
+                } else {
+                    let mut parts: Vec<&str> = modifiers.iter().map(|m| m.as_str()).collect();
+                    parts.push(key);
+                    parts.join("+")
+                };
+                format!("press {chord} in {app}")
+            }
+            Call::Menu { app, path } => format!("menu {} in {app}", path.join(" > ")),
+            Call::Scroll {
+                app,
+                element,
+                dx,
+                dy,
+                ..
+            } => match element {
+                Some(n) => format!("scroll element {n} in {app} (dx={dx}, dy={dy})"),
+                None => format!("scroll {app} (dx={dx}, dy={dy})"),
+            },
+            Call::Click {
+                app, x, y, double, ..
+            } => {
+                let x = if *x == 0.0 { 0.0 } else { *x };
+                let y = if *y == 0.0 { 0.0 } else { *y };
+                if *double {
+                    format!("double-click ({x}, {y}) in {app}")
+                } else {
+                    format!("click ({x}, {y}) in {app}")
+                }
+            }
+            Call::Messages { .. } => "read messages".to_owned(),
+            Call::Selection => "read selected text".to_owned(),
+            Call::Windows => "list windows".to_owned(),
+            Call::Screen { .. } => "take a picture of the screen".to_owned(),
+        }
+    }
+
+    /// Title shown on a `Needs you` approval card for this desktop action.
+    pub fn title(&self) -> String {
+        format!("Desktop: {}", self.describe())
+    }
+}
+
+fn modifiers_valid(mods: &[Modifier]) -> Result<(), String> {
+    if mods.len() > MAX_MODIFIERS {
+        return Err(format!("at most {MAX_MODIFIERS} modifiers may be combined"));
+    }
+    for (i, m) in mods.iter().enumerate() {
+        if mods[..i].contains(m) {
+            return Err(format!("duplicate modifier `{}`", m.as_str()));
+        }
+    }
+    Ok(())
+}
+
+fn menu_path(path: &mut [String]) -> Result<(), String> {
+    if path.is_empty() || path.len() > MAX_MENU_DEPTH {
+        return Err(format!(
+            "`path` must contain between 1 and {MAX_MENU_DEPTH} menu labels"
+        ));
+    }
+    for segment in path.iter_mut() {
+        if segment.chars().any(char::is_control) {
+            return Err("menu labels cannot contain control characters".into());
+        }
+        let trimmed = segment.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > MAX_MENU_LABEL {
+            return Err(format!(
+                "each menu label must be 1 to {MAX_MENU_LABEL} characters"
+            ));
+        }
+        *segment = trimmed.to_owned();
+    }
+    Ok(())
+}
+
+fn scroll_delta(dx: i32, dy: i32) -> Result<(), String> {
+    if dx == 0 && dy == 0 {
+        return Err("`dx` and `dy` cannot both be 0".into());
+    }
+    if !(-MAX_SCROLL_DELTA..=MAX_SCROLL_DELTA).contains(&dx)
+        || !(-MAX_SCROLL_DELTA..=MAX_SCROLL_DELTA).contains(&dy)
+    {
+        return Err(format!(
+            "`dx` and `dy` must be between -{MAX_SCROLL_DELTA} and {MAX_SCROLL_DELTA}"
+        ));
+    }
+    Ok(())
+}
+
+fn click_coord(x: f64, y: f64) -> Result<(), String> {
+    if !x.is_finite() || !y.is_finite() {
+        return Err("`x` and `y` must be finite numbers".into());
+    }
+    if !(0.0..=MAX_CLICK_COORD).contains(&x) || !(0.0..=MAX_CLICK_COORD).contains(&y) {
+        return Err(format!(
+            "`x` and `y` must be between 0 and {MAX_CLICK_COORD}"
+        ));
+    }
+    Ok(())
 }
 
 fn is_line_or_control(c: char) -> bool {
@@ -203,10 +434,7 @@ fn name(app: &str) -> Result<(), String> {
 }
 
 fn number(element: u32) -> Result<(), String> {
-    match element {
-        1..=MAX_ELEMENT => Ok(()),
-        _ => Err("`element` must be the number of an element that `look` listed".into()),
-    }
+    keys::element(element)
 }
 
 fn text(text: &str) -> Result<(), String> {
@@ -227,6 +455,21 @@ pub fn permission_target(args: &Map<String, Value>) -> Result<String, String> {
         })
     };
     let (action, app) = (arg("action"), arg("app"));
+    if matches!(
+        action.as_str(),
+        "look"
+            | "screenshot"
+            | "press"
+            | "set_value"
+            | "type"
+            | "key_chord"
+            | "menu"
+            | "scroll"
+            | "click"
+    ) && app.trim().is_empty()
+    {
+        return Err("`app` must be the name of an app, as `apps` lists it.".into());
+    }
     let what = match action.as_str() {
         "apps" => "list the apps and windows".to_owned(),
         "look" => format!("look at {app}"),
@@ -238,15 +481,136 @@ pub fn permission_target(args: &Map<String, Value>) -> Result<String, String> {
             arg("value")
         ),
         "type" => format!("type into {app}: {}", arg("text")),
+        "key_chord" => {
+            // The checks the helper's parser makes, before anyone is asked.
+            let key = keys::key_name(&arg("key")).map_err(|e| format!("{e}."))?;
+            let mut parts: Vec<&str> = Vec::new();
+            match args.get("modifiers") {
+                None | Some(Value::Null) => {}
+                Some(Value::Array(mods)) => {
+                    if mods.len() > 4 {
+                        return Err("at most 4 modifiers may be combined.".into());
+                    }
+                    for m in mods {
+                        let Some(s) = m.as_str() else {
+                            return Err(
+                                "`modifiers` must be strings: command, shift, option or control."
+                                    .into(),
+                            );
+                        };
+                        let label = match s {
+                            "command" | "cmd" | "meta" => "cmd",
+                            "shift" => "shift",
+                            "option" | "alt" | "opt" => "option",
+                            "control" | "ctrl" => "ctrl",
+                            other => {
+                                return Err(format!(
+                                    "`{other}` is not a modifier: command, shift, option or control."
+                                ));
+                            }
+                        };
+                        if parts.contains(&label) {
+                            return Err(format!("duplicate modifier `{label}`."));
+                        }
+                        parts.push(label);
+                    }
+                }
+                Some(_) => {
+                    return Err(
+                            "`modifiers` must be a list of modifiers: command, shift, option or control."
+                                .into(),
+                        );
+                }
+            }
+            keys::system_chord(&key, parts.contains(&"cmd"), parts.contains(&"shift"))
+                .map_err(|e| format!("{e}."))?;
+            parts.push(&key);
+            format!("press {} in {app}", parts.join("+"))
+        }
+        "menu" => {
+            let Some(segments) = args.get("path").and_then(Value::as_array) else {
+                return Err("`path` must be a list of 1 to 5 menu labels.".into());
+            };
+            if segments.is_empty() || segments.len() > 5 {
+                return Err("`path` must contain between 1 and 5 menu labels.".into());
+            }
+            let mut labels = Vec::with_capacity(segments.len());
+            for seg in segments {
+                let Some(s) = seg.as_str() else {
+                    return Err("each menu label must be text.".into());
+                };
+                if s.chars().any(char::is_control) {
+                    return Err("menu labels cannot contain control characters.".into());
+                }
+                let trimmed = s.trim();
+                if trimmed.is_empty() || trimmed.chars().count() > 120 {
+                    return Err("each menu label must be 1 to 120 characters.".into());
+                }
+                labels.push(trimmed);
+            }
+            format!("menu {} in {app}", labels.join(" > "))
+        }
+        "scroll" => {
+            let dx = args
+                .get("dx")
+                .and_then(Value::as_i64)
+                .ok_or("`dx` must be an integer from -2000 to 2000.")?;
+            let dy = args
+                .get("dy")
+                .and_then(Value::as_i64)
+                .ok_or("`dy` must be an integer from -2000 to 2000.")?;
+            if !(-2000..=2000).contains(&dx)
+                || !(-2000..=2000).contains(&dy)
+                || (dx == 0 && dy == 0)
+            {
+                return Err("`dx` and `dy` must be between -2000 and 2000 and not both 0.".into());
+            }
+            match args.get("element") {
+                Some(Value::Number(n)) => {
+                    let n = n.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+                    keys::element(n).map_err(|e| format!("{e}."))?;
+                }
+                None | Some(Value::Null) => {}
+                Some(_) => return Err("`element` must be an element number.".into()),
+            }
+            match args.get("element") {
+                None | Some(Value::Null) => format!("scroll {app} (dx={dx}, dy={dy})"),
+                Some(_) => format!(
+                    "scroll element {} in {app} (dx={dx}, dy={dy})",
+                    arg("element")
+                ),
+            }
+        }
+        "click" => {
+            let x = args
+                .get("x")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && (0.0..=16_384.0).contains(v))
+                .ok_or("`x` must be a finite number from 0 to 16384.")?;
+            let y = args
+                .get("y")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && (0.0..=16_384.0).contains(v))
+                .ok_or("`y` must be a finite number from 0 to 16384.")?;
+            let x = if x == 0.0 { 0.0 } else { x };
+            let y = if y == 0.0 { 0.0 } else { y };
+            let double = match args.get("double") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("`double` must be true or false.".into()),
+            };
+            if double {
+                format!("double-click ({x}, {y}) in {app}")
+            } else {
+                format!("click ({x}, {y}) in {app}")
+            }
+        }
         other => {
             return Err(format!(
-                "`{other}` is not an action: apps, look, screenshot, press, set_value or type."
+                "`{other}` is not an action: apps, look, screenshot, press, set_value, type, key_chord, menu, scroll or click."
             ));
         }
     };
-    if action != "apps" && app.trim().is_empty() {
-        return Err("`app` must be the name of an app, as `apps` lists it.".into());
-    }
     Ok(what)
 }
 
@@ -445,6 +809,254 @@ mod tests {
     }
 
     #[test]
+    fn key_chord_parses_validates_roundtrips_and_describes() {
+        let parsed = parse(json!({
+            "action": "key_chord",
+            "app": "TextEdit",
+            "window": 4,
+            "key": "P",
+            "modifiers": ["command", "shift"]
+        }))
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Call::KeyChord {
+                app: "TextEdit".into(),
+                window: Some(4),
+                key: "p".into(),
+                modifiers: vec![Modifier::Command, Modifier::Shift],
+            }
+        );
+        assert_eq!(parsed.target(), "TextEdit");
+        assert_eq!(parsed.describe(), "press cmd+shift+p in TextEdit");
+        assert_eq!(parsed.title(), "Desktop: press cmd+shift+p in TextEdit");
+
+        // Modifiers default to empty and serde aliases work.
+        let bare = parse(json!({
+            "action": "key_chord",
+            "app": "Notes",
+            "key": "Return"
+        }))
+        .unwrap();
+        assert_eq!(bare.describe(), "press return in Notes");
+
+        let aliased = parse(json!({
+            "action": "key_chord",
+            "app": "Notes",
+            "key": "f12",
+            "modifiers": ["cmd", "alt", "ctrl"]
+        }))
+        .unwrap();
+        assert_eq!(aliased.describe(), "press cmd+option+ctrl+f12 in Notes");
+
+        // All punctuation keys parse.
+        for key in [
+            "-", "=", "[", "]", ";", "'", ",", ".", "/", "\\", "`", "0", "9",
+        ] {
+            assert!(
+                parse(json!({"action": "key_chord", "app": "A", "key": key})).is_ok(),
+                "expected key `{key}` to be valid"
+            );
+        }
+
+        // Request round-trip.
+        let req = Request {
+            id: 11,
+            call: parsed,
+        };
+        let encoded = serde_json::to_string(&req).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&encoded).unwrap(), req);
+
+        // Invalid key chords are rejected.
+        for bad in [
+            json!({"action": "key_chord", "key": "s", "modifiers": ["command"]}),
+            json!({"action": "key_chord", "app": " ", "key": "s"}),
+            json!({"action": "key_chord", "app": "A", "key": ""}),
+            json!({"action": "key_chord", "app": "A", "key": " "}),
+            json!({"action": "key_chord", "app": "A", "key": "s\n"}),
+            json!({"action": "key_chord", "app": "A", "key": "f13"}),
+            json!({"action": "key_chord", "app": "A", "key": "ab"}),
+            json!({"action": "key_chord", "app": "A", "key": "€"}),
+            json!({"action": "key_chord", "app": "A", "key": "s", "modifiers": ["command", "command"]}),
+            json!({"action": "key_chord", "app": "A", "key": "s", "modifiers": ["command", "cmd"]}),
+            json!({"action": "key_chord", "app": "A", "key": "s", "modifiers": ["super"]}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn key_chord_refuses_system_shortcuts() {
+        for (key, modifiers) in [
+            ("Space", vec!["cmd"]),
+            ("tab", vec!["shift", "meta"]),
+            ("q", vec!["command"]),
+            ("esc", vec!["alt", "command"]),
+            ("q", vec!["ctrl", "cmd"]),
+            ("3", vec!["shift", "cmd"]),
+            ("4", vec!["ctrl", "command", "shift"]),
+            ("5", vec!["cmd", "shift"]),
+        ] {
+            assert!(
+                parse(json!({"action": "key_chord", "app": "Notes", "key": key, "modifiers": modifiers}))
+                    .is_err(),
+                "expected {modifiers:?}+{key} to be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn menu_parses_validates_roundtrips_and_describes() {
+        let parsed = parse(json!({
+            "action": "menu",
+            "app": "TextEdit",
+            "path": [" File ", "Export As", "PDF"]
+        }))
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Call::Menu {
+                app: "TextEdit".into(),
+                path: vec!["File".into(), "Export As".into(), "PDF".into()],
+            }
+        );
+        assert_eq!(parsed.target(), "TextEdit");
+        assert_eq!(parsed.describe(), "menu File > Export As > PDF in TextEdit");
+        assert_eq!(
+            parsed.title(),
+            "Desktop: menu File > Export As > PDF in TextEdit"
+        );
+
+        let req = Request {
+            id: 12,
+            call: parsed,
+        };
+        let encoded = serde_json::to_string(&req).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&encoded).unwrap(), req);
+
+        let too_long = "a".repeat(MAX_MENU_LABEL + 1);
+        for bad in [
+            json!({"action": "menu", "app": " ", "path": ["File"]}),
+            json!({"action": "menu", "app": "A", "path": []}),
+            json!({"action": "menu", "app": "A", "path": ["1", "2", "3", "4", "5", "6"]}),
+            json!({"action": "menu", "app": "A", "path": ["File", "   "]}),
+            json!({"action": "menu", "app": "A", "path": ["File", "Save\nNow"]}),
+            json!({"action": "menu", "app": "A", "path": ["File", "Save\0"]}),
+            json!({"action": "menu", "app": "A", "path": [too_long]}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn scroll_parses_validates_roundtrips_and_describes() {
+        let win_scroll = parse(json!({
+            "action": "scroll",
+            "app": "Safari",
+            "dx": 0,
+            "dy": -120
+        }))
+        .unwrap();
+        assert_eq!(
+            win_scroll,
+            Call::Scroll {
+                app: "Safari".into(),
+                window: None,
+                element: None,
+                dx: 0,
+                dy: -120,
+            }
+        );
+        assert_eq!(win_scroll.target(), "Safari");
+        assert_eq!(win_scroll.describe(), "scroll Safari (dx=0, dy=-120)");
+        assert_eq!(win_scroll.title(), "Desktop: scroll Safari (dx=0, dy=-120)");
+
+        let elem_scroll = parse(json!({
+            "action": "scroll",
+            "app": "Safari",
+            "window": 9,
+            "element": 7,
+            "dx": 2000,
+            "dy": -2000
+        }))
+        .unwrap();
+        assert_eq!(
+            elem_scroll.describe(),
+            "scroll element 7 in Safari (dx=2000, dy=-2000)"
+        );
+
+        let req = Request {
+            id: 13,
+            call: elem_scroll,
+        };
+        let encoded = serde_json::to_string(&req).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&encoded).unwrap(), req);
+
+        for bad in [
+            json!({"action": "scroll", "app": "Safari", "dx": 0, "dy": 0}),
+            json!({"action": "scroll", "app": "Safari", "dx": 2001, "dy": 0}),
+            json!({"action": "scroll", "app": "Safari", "dx": 0, "dy": -2001}),
+            json!({"action": "scroll", "app": "Safari", "element": 0, "dx": 0, "dy": 10}),
+            json!({"action": "scroll", "app": "", "dx": 0, "dy": 10}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn click_parses_validates_roundtrips_and_describes() {
+        let single = parse(json!({
+            "action": "click",
+            "app": "Notes",
+            "x": 120.0,
+            "y": 240.0
+        }))
+        .unwrap();
+        assert_eq!(
+            single,
+            Call::Click {
+                app: "Notes".into(),
+                window: None,
+                x: 120.0,
+                y: 240.0,
+                double: false,
+            }
+        );
+        assert_eq!(single.target(), "Notes");
+        assert_eq!(single.describe(), "click (120, 240) in Notes");
+        assert_eq!(single.title(), "Desktop: click (120, 240) in Notes");
+
+        let dbl = parse(json!({
+            "action": "click",
+            "app": "Notes",
+            "window": 3,
+            "x": 120.5,
+            "y": 240.0,
+            "double": true
+        }))
+        .unwrap();
+        assert_eq!(dbl.describe(), "double-click (120.5, 240) in Notes");
+        assert_eq!(dbl.title(), "Desktop: double-click (120.5, 240) in Notes");
+
+        let req = Request { id: 14, call: dbl };
+        let encoded = serde_json::to_string(&req).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&encoded).unwrap(), req);
+
+        for bad in [
+            json!({"action": "click", "app": "Notes", "x": -1.0, "y": 10.0}),
+            json!({"action": "click", "app": "Notes", "x": 10.0, "y": -0.1}),
+            json!({"action": "click", "app": "Notes", "x": 16_384.5, "y": 10.0}),
+            json!({"action": "click", "app": "Notes", "x": 10.0, "y": 20_000.0}),
+            json!({"action": "click", "app": " ", "x": 10.0, "y": 10.0}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+        assert!(click_coord(f64::NAN, 10.0).is_err());
+        assert!(click_coord(10.0, f64::INFINITY).is_err());
+        assert!(click_coord(f64::NEG_INFINITY, 10.0).is_err());
+    }
+
+    #[test]
     fn permission_target_formats_every_desktop_action_and_rejects_bad_ones() {
         let target = |v: Value| permission_target(v.as_object().unwrap());
         assert_eq!(
@@ -471,11 +1083,32 @@ mod tests {
             target(json!({"action": "type", "app": "TextEdit", "text": "hello"})),
             Ok("type into TextEdit: hello".to_owned())
         );
+        assert_eq!(
+            target(
+                json!({"action": "key_chord", "app": "TextEdit", "key": "s", "modifiers": ["command"]})
+            ),
+            Ok("press cmd+s in TextEdit".to_owned())
+        );
+        assert_eq!(
+            target(json!({"action": "menu", "app": "TextEdit", "path": ["File", "Save"]})),
+            Ok("menu File > Save in TextEdit".to_owned())
+        );
+        assert_eq!(
+            target(json!({"action": "scroll", "app": "TextEdit", "dx": 0, "dy": 40})),
+            Ok("scroll TextEdit (dx=0, dy=40)".to_owned())
+        );
+        assert_eq!(
+            target(json!({"action": "click", "app": "TextEdit", "x": 10.0, "y": 20.5})),
+            Ok("click (10, 20.5) in TextEdit".to_owned())
+        );
         for bad in [
             json!({"action": "look"}),
             json!({"action": "look", "app": "   "}),
             json!({"action": "fly"}),
             json!({"action": "selection"}),
+            json!({"action": "key_chord", "app": "TextEdit", "key": "space", "modifiers": ["command"]}),
+            json!({"action": "scroll", "app": "TextEdit", "dx": 0, "dy": 0}),
+            json!({"action": "click", "app": "TextEdit", "x": -1.0, "y": 0.0}),
         ] {
             assert!(target(bad.clone()).is_err(), "{bad}");
         }
