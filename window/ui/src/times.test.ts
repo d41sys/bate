@@ -47,18 +47,6 @@ test("the greeting follows the hour, and the small hours are late, not morning",
   assert.deepEqual([0, 4, 5, 11, 12, 17, 18, 23].map(greeting), ["It's late.", "It's late.", "Good morning.", "Good morning.", "Good afternoon.", "Good afternoon.", "Good evening.", "Good evening."]);
 });
 
-test("when says a routine's schedule in singular or plural, or that it has none", () => {
-  assert.equal(when({}), "Not on a schedule");
-  assert.equal(when({ schedule: { frequency: "minutes", interval: 1, time: "09:00" } }), "Every minute from 09:00");
-  assert.equal(when({ schedule: { frequency: "minutes", interval: 15, time: "09:00" } }), "Every 15 minutes from 09:00");
-  assert.equal(when({ schedule: { frequency: "hourly", interval: 1, time: "08:00" } }), "Every hour from 08:00");
-  assert.equal(when({ schedule: { frequency: "hourly", interval: 4, time: "08:00" } }), "Every 4 hours from 08:00");
-  assert.equal(when({ schedule: { frequency: "daily", interval: 1, time: "07:30" } }), "Every day from 07:30");
-  assert.equal(when({ schedule: { frequency: "weekly", interval: 2, time: "10:00" } }), "Every 2 weeks from 10:00");
-  assert.equal(when({ schedule: { frequency: "monthly", interval: 1, time: "09:00" } }), "Every month from 09:00");
-  assert.equal(when({ schedule: { frequency: "yearly", interval: 3, time: "00:00" } }), "Every 3 years from 00:00");
-});
-
 test("when formats recurring schedules and unscheduled routines", () => {
   assert.equal(when({ schedule: undefined }), "Not on a schedule");
   assert.equal(when({ schedule: { frequency: "daily", interval: 1, time: "09:00" } }), "Every day from 09:00");
