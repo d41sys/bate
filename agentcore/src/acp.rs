@@ -4,23 +4,30 @@
 //! agent's standard input and output. The agent keeps its own model, login and tools; this
 //! only translates.
 
-use crate::tools::OUTPUT_CAP;
+use crate::tools::{OUTPUT_CAP, kill_group, lock};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{APPROVE, DENY, Kind};
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::io::Read;
-use std::io::{self, BufRead, BufReader, Write};
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// The ACP version this program speaks.
 const ACP: u64 = 1;
 /// Most bytes of one line from the agent.
 const MAX_LINE: usize = MAX_EVENT_FRAME;
+/// Most concurrent client terminals the bridge will keep alive at once.
+const MAX_TERMINALS: usize = 8;
 
 enum Input {
     Op(Request),
@@ -29,6 +36,11 @@ enum Input {
     Agent(Value),
     /// The agent closed its output, or sent a line that is too long.
     AgentGone,
+    /// A `terminal/wait_for_exit` waiter completed on a background thread.
+    TerminalReply {
+        request_id: Value,
+        result: Value,
+    },
 }
 
 /// What an answer from the agent, by the id we gave the request, is the answer to.
@@ -42,7 +54,7 @@ enum Asked {
     Prompt,
 }
 
-/// A permission the agent waits for.
+/// A permission the agent waits for (`session/request_permission`).
 struct Permission {
     /// The agent's own id for its request.
     request: Value,
@@ -50,8 +62,143 @@ struct Permission {
     reject: Option<Value>,
 }
 
+/// An opt-in client operation waiting for Bate's permission answer.
+enum ClientAction {
+    ReadTextFile {
+        path: String,
+        line: Option<u64>,
+        limit: Option<u64>,
+    },
+    WriteTextFile {
+        path: String,
+        content: String,
+    },
+    TerminalCreate {
+        command: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        env: Vec<(String, String)>,
+        output_byte_limit: Option<u64>,
+    },
+}
+
+/// An open permission question waiting for `Op::Answer`.
+enum Pending {
+    AgentPermission(Permission),
+    ClientRequest {
+        request_id: Value,
+        action: ClientAction,
+    },
+}
+
+#[derive(Clone)]
+struct TermExit {
+    exit_code: Option<i32>,
+    signal: Option<String>,
+}
+
+struct TermBuf {
+    bytes: Vec<u8>,
+    cap: usize,
+    truncated: bool,
+}
+
+impl TermBuf {
+    fn new(cap: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            cap,
+            truncated: false,
+        }
+    }
+
+    fn push(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        if self.cap == 0 {
+            self.truncated = true;
+            return;
+        }
+        if data.len() > self.cap {
+            self.bytes.clear();
+            self.bytes.extend_from_slice(&data[data.len() - self.cap..]);
+            self.truncated = true;
+        } else {
+            let total = self.bytes.len() + data.len();
+            if total > self.cap {
+                self.bytes.drain(..total - self.cap);
+                self.truncated = true;
+            }
+            self.bytes.extend_from_slice(data);
+        }
+    }
+
+    fn text(&self) -> String {
+        let start = if self.truncated {
+            self.bytes
+                .iter()
+                .position(|&b| (b & 0xc0) != 0x80)
+                .unwrap_or(self.bytes.len())
+        } else {
+            0
+        };
+        String::from_utf8_lossy(&self.bytes[start..]).into_owned()
+    }
+}
+
+struct TermState {
+    buf: TermBuf,
+    exit: Option<TermExit>,
+    waiters: Vec<Value>,
+    readers_done: u8,
+}
+
+struct TermShared {
+    state: Mutex<TermState>,
+    cond: Condvar,
+}
+
+struct Terminal {
+    pid: i32,
+    shared: Arc<TermShared>,
+}
+
+impl Terminal {
+    fn kill_and_reap(&self) {
+        let mut state = lock(&self.shared.state);
+        if state.exit.is_none() {
+            kill_group(self.pid);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while state.exit.is_none() {
+                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let (guard, timeout) = self
+                    .shared
+                    .cond
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(|e| e.into_inner());
+                state = guard;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+struct KeptWrite {
+    id: String,
+    path: String,
+    earlier: Option<String>,
+    after: String,
+}
+
 struct Bridge {
     agent: ChildStdin,
+    tx: Sender<Input>,
+    client_fs: bool,
     next: u64,
     asked: HashMap<u64, Asked>,
     session: Option<String>,
@@ -66,14 +213,169 @@ struct Bridge {
     /// How to sign in, as the agent says it.
     sign_in: String,
     connectors: Vec<Connector>,
-    permissions: HashMap<String, Permission>,
+    permissions: HashMap<String, Pending>,
     questions: u64,
+    /// Active client-managed terminals, keyed by `terminalId`.
+    terminals: HashMap<String, Terminal>,
+    next_terminal: u64,
     /// Tool calls shown as started.
     started: Vec<String>,
     /// Plans shown, to give each an id of its own.
     plans: u64,
     /// The turn was aborted: however the agent ends it, it ends `aborted`.
     aborted: bool,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.cleanup_terminals();
+    }
+}
+
+fn client_fs_enabled() -> bool {
+    std::env::var("BATE_ACP_CLIENT_FS").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+fn signal_name(sig: i32) -> String {
+    match sig {
+        libc::SIGHUP => "SIGHUP".into(),
+        libc::SIGINT => "SIGINT".into(),
+        libc::SIGQUIT => "SIGQUIT".into(),
+        libc::SIGKILL => "SIGKILL".into(),
+        libc::SIGTERM => "SIGTERM".into(),
+        libc::SIGPIPE => "SIGPIPE".into(),
+        other => format!("SIG{other}"),
+    }
+}
+
+fn exit_status_json(exit: &TermExit) -> Value {
+    json!({
+        "exitCode": exit.exit_code,
+        "signal": exit.signal,
+    })
+}
+
+fn drain_pipe(mut pipe: impl Read + Send + 'static, shared: Arc<TermShared>) {
+    thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+            lock(&shared.state).buf.push(&chunk[..n]);
+        }
+        let mut state = lock(&shared.state);
+        state.readers_done = state.readers_done.saturating_add(1);
+        shared.cond.notify_all();
+    });
+}
+
+fn opt_u64(params: &Value, key: &str) -> Result<Option<u64>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("`{key}` must be a non-negative integer")),
+    }
+}
+
+fn opt_str(params: &Value, key: &str) -> Result<Option<String>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(|s| Some(s.to_owned()))
+            .ok_or_else(|| format!("`{key}` must be a string")),
+    }
+}
+
+fn earlier_text(path: &Path) -> Option<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(None),
+        Ok(m) if m.is_file() && m.len() <= proto::undo::MAX_FILE => {
+            fs::read_to_string(path).ok().map(Some)
+        }
+        _ => None,
+    }
+}
+
+fn read_text_file(path: &str, line: Option<u64>, limit: Option<u64>) -> Result<String, String> {
+    let resolved = crate::work_dir().join(path);
+    let at = |e: io::Error| format!("{}: {e}", resolved.display());
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&resolved)
+        .map_err(&at)?;
+    let meta = file.metadata().map_err(&at)?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", resolved.display()));
+    }
+    let mut reader = BufReader::new(file);
+    if reader.fill_buf().map_err(&at)?.contains(&0) {
+        return Err(format!("{}: a binary file, not shown", resolved.display()));
+    }
+    let first = line.unwrap_or(1).max(1);
+    let mut out = String::new();
+    let mut buf = Vec::new();
+    let mut line_no: u64 = 0;
+    let mut taken: u64 = 0;
+    loop {
+        if limit.is_some_and(|max| taken >= max) || out.len() >= OUTPUT_CAP {
+            break;
+        }
+        if line_no + 1 < first {
+            if reader.skip_until(b'\n').map_err(&at)? == 0 {
+                break;
+            }
+            line_no += 1;
+            continue;
+        }
+        buf.clear();
+        let room = (OUTPUT_CAP - out.len() + 4) as u64;
+        let n = (&mut reader)
+            .take(room)
+            .read_until(b'\n', &mut buf)
+            .map_err(&at)?;
+        if n == 0 {
+            break;
+        }
+        if buf.contains(&0) {
+            return Err(format!("{}: a binary file, not shown", resolved.display()));
+        }
+        line_no += 1;
+        out.push_str(&String::from_utf8_lossy(&buf));
+        taken += 1;
+    }
+    if out.len() > OUTPUT_CAP {
+        out.truncate(out.floor_char_boundary(OUTPUT_CAP));
+    }
+    Ok(out)
+}
+
+fn write_text_file(path: &str, content: &str) -> Result<Option<KeptWrite>, String> {
+    let resolved = crate::work_dir().join(path);
+    let before = earlier_text(&resolved);
+    if let Some(parent) = resolved.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    fs::write(&resolved, content).map_err(|e| format!("{}: {e}", resolved.display()))?;
+    let kept = before.and_then(|earlier| {
+        let real = resolved
+            .parent()?
+            .canonicalize()
+            .ok()?
+            .join(resolved.file_name()?);
+        let path = real.to_str()?.to_owned();
+        let id = crate::session::new_id().ok()?;
+        Some(KeptWrite {
+            id,
+            path,
+            earlier,
+            after: proto::undo::digest(content.as_bytes()),
+        })
+    });
+    Ok(kept)
 }
 
 /// The agent's process, so that it is not left running when this one ends.
@@ -104,6 +406,7 @@ fn usage(usage: &Value) -> Option<Tokens> {
     (input.is_some() || output.is_some()).then(|| Tokens {
         input: input.unwrap_or(0),
         cached: usage["cachedReadTokens"].as_u64().unwrap_or(0),
+        cache_write: usage["cachedWriteTokens"].as_u64().unwrap_or(0),
         output: output.unwrap_or(0),
     })
 }
@@ -170,6 +473,36 @@ impl Bridge {
             .and_then(|()| self.agent.flush());
     }
 
+    fn send_result(&mut self, id: &Value, result: Value) {
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+    }
+
+    fn send_error(&mut self, id: &Value, code: i64, message: &str) {
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": code, "message": message},
+        }));
+    }
+
+    fn cleanup_terminals(&mut self) {
+        for (_, term) in std::mem::take(&mut self.terminals) {
+            term.kill_and_reap();
+        }
+    }
+
+    /// Ends every client terminal when the turn or conversation they belong to ends: each
+    /// pending `terminal/wait_for_exit` is answered as cancelled, once, and the group killed.
+    fn cancel_terminals(&mut self) {
+        for (_, term) in std::mem::take(&mut self.terminals) {
+            let waiters = std::mem::take(&mut lock(&term.shared.state).waiters);
+            for id in waiters {
+                self.send_error(&id, -32000, "Request cancelled");
+            }
+            term.kill_and_reap();
+        }
+    }
+
     fn request(&mut self, method: &str, params: Value, asked: Asked) {
         self.next += 1;
         self.asked.insert(self.next, asked);
@@ -208,6 +541,7 @@ impl Bridge {
                 respond(id, Err("a conversation is being opened".into()))
             }
             Op::Start { .. } => {
+                self.cancel_terminals();
                 self.opening = true;
                 let params = json!({"cwd": cwd, "mcpServers": self.servers()});
                 self.request(
@@ -220,6 +554,7 @@ impl Bridge {
                 );
             }
             Op::Open { session, .. } if self.can_load => {
+                self.cancel_terminals();
                 self.loading = true;
                 self.opening = true;
                 let params =
@@ -231,6 +566,7 @@ impl Bridge {
                 self.request("session/load", params, asked);
             }
             Op::Open { .. } => {
+                self.cancel_terminals();
                 self.session = None;
                 respond(
                     id,
@@ -261,6 +597,7 @@ impl Bridge {
             // it; an agent that never does keeps the bot busy until its engine is stopped.
             Op::Abort => {
                 respond(id, Ok(()));
+                self.cancel_terminals();
                 if self.turn {
                     self.aborted = true;
                     self.close_permissions();
@@ -270,28 +607,36 @@ impl Bridge {
                     );
                 }
             }
-            Op::Answer { question, choice } => {
-                match self.permissions.remove(&question) {
-                    Some(p) if choice == APPROVE || choice == DENY => {
-                        respond(id, Ok(()));
-                        let option = if choice == APPROVE { p.allow } else { p.reject };
-                        let outcome = match option {
-                            Some(option) => json!({"outcome": "selected", "optionId": option}),
-                            // The agent offered no way to say this: the request is called off.
-                            None => json!({"outcome": "cancelled"}),
-                        };
-                        self.send(&json!({"jsonrpc": "2.0", "id": p.request, "result": {"outcome": outcome}}));
-                    }
-                    Some(p) => {
-                        self.permissions.insert(question, p);
-                        respond(
-                            id,
-                            Err(format!("`{choice}` is not one of [{APPROVE:?}, {DENY:?}]")),
-                        );
-                    }
-                    None => respond(id, Err(format!("question {question} is not open"))),
+            Op::Answer { question, choice } => match self.permissions.remove(&question) {
+                Some(Pending::AgentPermission(p)) if choice == APPROVE || choice == DENY => {
+                    respond(id, Ok(()));
+                    let option = if choice == APPROVE { p.allow } else { p.reject };
+                    let outcome = match option {
+                        Some(option) => json!({"outcome": "selected", "optionId": option}),
+                        // The agent offered no way to say this: the request is called off.
+                        None => json!({"outcome": "cancelled"}),
+                    };
+                    self.send_result(&p.request, json!({"outcome": outcome}));
                 }
-            }
+                Some(Pending::ClientRequest { request_id, action })
+                    if choice == APPROVE || choice == DENY =>
+                {
+                    respond(id, Ok(()));
+                    if choice == DENY {
+                        self.send_error(&request_id, -32000, "Denied by user");
+                    } else {
+                        self.execute_client_action(request_id, action);
+                    }
+                }
+                Some(p) => {
+                    self.permissions.insert(question, p);
+                    respond(
+                        id,
+                        Err(format!("`{choice}` is not one of [{APPROVE:?}, {DENY:?}]")),
+                    );
+                }
+                None => respond(id, Err(format!("question {question} is not open"))),
+            },
             Op::Connectors { connectors } => {
                 // The agent is told its servers when a conversation starts or is reopened.
                 self.connectors = connectors;
@@ -301,6 +646,7 @@ impl Bridge {
             // shortcut: an installed agent keeps its own instructions; Bate's are not passed on until ACP has a place for them.
             Op::SetModel { .. }
             | Op::FallbackModel { .. }
+            | Op::FastModel { .. }
             | Op::Peers { .. }
             | Op::SkillFolders { .. }
             | Op::SkillsOff { .. }
@@ -341,9 +687,16 @@ impl Bridge {
 
     /// Calls off every permission the agent waits for, in the agent and for the service.
     fn close_permissions(&mut self) {
-        for (_, p) in std::mem::take(&mut self.permissions) {
-            let result = json!({"outcome": {"outcome": "cancelled"}});
-            self.send(&json!({"jsonrpc": "2.0", "id": p.request, "result": result}));
+        for (_, pending) in std::mem::take(&mut self.permissions) {
+            match pending {
+                Pending::AgentPermission(p) => {
+                    let result = json!({"outcome": {"outcome": "cancelled"}});
+                    self.send_result(&p.request, result);
+                }
+                Pending::ClientRequest { request_id, .. } => {
+                    self.send_error(&request_id, -32000, "Request cancelled");
+                }
+            }
         }
     }
 
@@ -371,10 +724,24 @@ impl Bridge {
             (Some("session/request_permission"), Some(id)) => {
                 self.permission(id.clone(), &message["params"])
             }
-            // We offer the agent no files and no terminals of ours: it has its own.
+            (Some(method), Some(id))
+                if self.client_fs
+                    && matches!(
+                        method,
+                        "fs/read_text_file"
+                            | "fs/write_text_file"
+                            | "terminal/create"
+                            | "terminal/output"
+                            | "terminal/wait_for_exit"
+                            | "terminal/kill"
+                            | "terminal/release"
+                    ) =>
+            {
+                self.client_request(method, id.clone(), &message["params"]);
+            }
+            // Any other method (or fs/terminal when BATE_ACP_CLIENT_FS is off) is not offered.
             (Some(method), Some(id)) => {
-                let error = json!({"code": -32601, "message": format!("{method} is not offered")});
-                self.send(&json!({"jsonrpc": "2.0", "id": id, "error": error}));
+                self.send_error(id, -32601, &format!("{method} is not offered"));
             }
             (Some(_), None) => {}
             (None, Some(id)) => {
@@ -595,7 +962,8 @@ impl Bridge {
             allow: option(["allow_once", "allow_always"]),
             reject: option(["reject_once", "reject_always"]),
         };
-        self.permissions.insert(question.clone(), permission);
+        self.permissions
+            .insert(question.clone(), Pending::AgentPermission(permission));
         let (kind, target) = action(call);
         out(&Event::Question {
             question,
@@ -606,11 +974,421 @@ impl Bridge {
             secret: None,
         });
     }
+
+    fn ask_client_permission(
+        &mut self,
+        request_id: Value,
+        kind: Kind,
+        target: String,
+        title: String,
+        action: ClientAction,
+    ) {
+        self.questions += 1;
+        let question = format!("q{}", self.questions);
+        self.permissions.insert(
+            question.clone(),
+            Pending::ClientRequest { request_id, action },
+        );
+        out(&Event::Question {
+            question,
+            title,
+            options: vec![APPROVE.into(), DENY.into()],
+            target: Some(target),
+            kind: Some(kind),
+            secret: None,
+        });
+    }
+
+    fn client_request(&mut self, method: &str, id: Value, params: &Value) {
+        match method {
+            "fs/read_text_file" => {
+                if !self.turn {
+                    return self.send_error(&id, -32000, "No active turn");
+                }
+                if self.aborted {
+                    return self.send_error(&id, -32000, "Request cancelled");
+                }
+                let Some(path) = params["path"].as_str().filter(|p| !p.is_empty()) else {
+                    return self.send_error(&id, -32602, "`path` must be a non-empty string");
+                };
+                let line = match opt_u64(params, "line") {
+                    Ok(v) => v,
+                    Err(e) => return self.send_error(&id, -32602, &e),
+                };
+                let limit = match opt_u64(params, "limit") {
+                    Ok(v) => v,
+                    Err(e) => return self.send_error(&id, -32602, &e),
+                };
+                let path = path.to_owned();
+                let title = format!("Read {path}");
+                self.ask_client_permission(
+                    id,
+                    Kind::Read,
+                    path.clone(),
+                    title,
+                    ClientAction::ReadTextFile { path, line, limit },
+                );
+            }
+            "fs/write_text_file" => {
+                if !self.turn {
+                    return self.send_error(&id, -32000, "No active turn");
+                }
+                if self.aborted {
+                    return self.send_error(&id, -32000, "Request cancelled");
+                }
+                let Some(path) = params["path"].as_str().filter(|p| !p.is_empty()) else {
+                    return self.send_error(&id, -32602, "`path` must be a non-empty string");
+                };
+                let Some(content) = params["content"].as_str() else {
+                    return self.send_error(&id, -32602, "`content` must be a string");
+                };
+                let path = path.to_owned();
+                let content = content.to_owned();
+                let title = format!("Write {path}");
+                self.ask_client_permission(
+                    id,
+                    Kind::Write,
+                    path.clone(),
+                    title,
+                    ClientAction::WriteTextFile { path, content },
+                );
+            }
+            "terminal/create" => {
+                if !self.turn {
+                    return self.send_error(&id, -32000, "No active turn");
+                }
+                if self.aborted {
+                    return self.send_error(&id, -32000, "Request cancelled");
+                }
+                if self.terminals.len() >= MAX_TERMINALS {
+                    return self.send_error(
+                        &id,
+                        -32000,
+                        &format!("at most {MAX_TERMINALS} active terminals are allowed"),
+                    );
+                }
+                let Some(command) = params["command"].as_str().filter(|c| !c.is_empty()) else {
+                    return self.send_error(&id, -32602, "`command` must be a non-empty string");
+                };
+                let mut args = Vec::new();
+                if let Some(list) = params["args"].as_array() {
+                    for item in list {
+                        let Some(arg) = item.as_str() else {
+                            return self.send_error(&id, -32602, "`args` entries must be strings");
+                        };
+                        args.push(arg.to_owned());
+                    }
+                } else if !params["args"].is_null() {
+                    return self.send_error(&id, -32602, "`args` must be an array of strings");
+                }
+                let cwd = match opt_str(params, "cwd") {
+                    Ok(v) => v,
+                    Err(e) => return self.send_error(&id, -32602, &e),
+                };
+                let mut env = Vec::new();
+                if let Some(vars) = params["env"].as_array() {
+                    for item in vars {
+                        let Some(name) = item["name"].as_str() else {
+                            return self.send_error(
+                                &id,
+                                -32602,
+                                "`env` entries must have a string `name`",
+                            );
+                        };
+                        let Some(value) = item["value"].as_str() else {
+                            return self.send_error(
+                                &id,
+                                -32602,
+                                "`env` entries must have a string `value`",
+                            );
+                        };
+                        env.push((name.to_owned(), value.to_owned()));
+                    }
+                } else if !params["env"].is_null() {
+                    return self.send_error(
+                        &id,
+                        -32602,
+                        "`env` must be an array of {name, value} objects",
+                    );
+                }
+                let output_byte_limit = match opt_u64(params, "outputByteLimit") {
+                    Ok(v) => v,
+                    Err(e) => return self.send_error(&id, -32602, &e),
+                };
+                let command = command.to_owned();
+                let env: Vec<(String, String)> = env
+                    .into_iter()
+                    .filter(|(k, _)| k != crate::model::KEY)
+                    .collect();
+                let mut parts = Vec::new();
+                if let Some(dir) = cwd.as_deref().filter(|d| !d.is_empty()) {
+                    parts.push(format!("cd {dir} &&"));
+                }
+                for (k, v) in &env {
+                    parts.push(format!("{k}={v}"));
+                }
+                parts.push(command.clone());
+                parts.extend(args.iter().cloned());
+                let cmd_display = parts.join(" ");
+                let title = format!("Run: {cmd_display}");
+                self.ask_client_permission(
+                    id,
+                    Kind::Run,
+                    cmd_display,
+                    title,
+                    ClientAction::TerminalCreate {
+                        command,
+                        args,
+                        cwd,
+                        env,
+                        output_byte_limit,
+                    },
+                );
+            }
+            "terminal/output" => {
+                if !self.turn {
+                    return self.send_error(&id, -32000, "No active turn");
+                }
+                if self.aborted {
+                    return self.send_error(&id, -32000, "Request cancelled");
+                }
+                let Some(terminal_id) = params["terminalId"].as_str().filter(|t| !t.is_empty())
+                else {
+                    return self.send_error(&id, -32602, "`terminalId` must be a non-empty string");
+                };
+                let Some(term) = self.terminals.get(terminal_id) else {
+                    return self.send_error(
+                        &id,
+                        -32000,
+                        &format!("unknown terminal {terminal_id}"),
+                    );
+                };
+                let result = {
+                    let state = lock(&term.shared.state);
+                    json!({
+                        "output": state.buf.text(),
+                        "truncated": state.buf.truncated,
+                        "exitStatus": state.exit.as_ref().map_or(Value::Null, exit_status_json),
+                    })
+                };
+                self.send_result(&id, result);
+            }
+            "terminal/wait_for_exit" => {
+                if !self.turn {
+                    return self.send_error(&id, -32000, "No active turn");
+                }
+                if self.aborted {
+                    return self.send_error(&id, -32000, "Request cancelled");
+                }
+                let Some(terminal_id) = params["terminalId"].as_str().filter(|t| !t.is_empty())
+                else {
+                    return self.send_error(&id, -32602, "`terminalId` must be a non-empty string");
+                };
+                let Some(term) = self.terminals.get(terminal_id) else {
+                    return self.send_error(
+                        &id,
+                        -32000,
+                        &format!("unknown terminal {terminal_id}"),
+                    );
+                };
+                let exit = {
+                    let mut state = lock(&term.shared.state);
+                    if let Some(exit) = state.exit.clone() {
+                        exit
+                    } else {
+                        state.waiters.push(id);
+                        return;
+                    }
+                };
+                self.send_result(&id, exit_status_json(&exit));
+            }
+            "terminal/kill" => {
+                let Some(terminal_id) = params["terminalId"].as_str().filter(|t| !t.is_empty())
+                else {
+                    return self.send_error(&id, -32602, "`terminalId` must be a non-empty string");
+                };
+                let Some(term) = self.terminals.get(terminal_id) else {
+                    return self.send_error(
+                        &id,
+                        -32000,
+                        &format!("unknown terminal {terminal_id}"),
+                    );
+                };
+                let pid = {
+                    let state = lock(&term.shared.state);
+                    state.exit.is_none().then_some(term.pid)
+                };
+                if let Some(pid) = pid {
+                    kill_group(pid);
+                }
+                self.send_result(&id, json!({}));
+            }
+            "terminal/release" => {
+                let Some(terminal_id) = params["terminalId"].as_str().filter(|t| !t.is_empty())
+                else {
+                    return self.send_error(&id, -32602, "`terminalId` must be a non-empty string");
+                };
+                let Some(term) = self.terminals.remove(terminal_id) else {
+                    return self.send_error(
+                        &id,
+                        -32000,
+                        &format!("unknown terminal {terminal_id}"),
+                    );
+                };
+                term.kill_and_reap();
+                self.send_result(&id, json!({}));
+            }
+            _ => unreachable!("checked by agent dispatch"),
+        }
+    }
+
+    fn execute_client_action(&mut self, request_id: Value, action: ClientAction) {
+        match action {
+            ClientAction::ReadTextFile { path, line, limit } => {
+                match read_text_file(&path, line, limit) {
+                    Ok(content) => self.send_result(&request_id, json!({"content": content})),
+                    Err(e) => self.send_error(&request_id, -32000, &e),
+                }
+            }
+            ClientAction::WriteTextFile { path, content } => match write_text_file(&path, &content)
+            {
+                Ok(kept) => {
+                    if let Some(k) = kept {
+                        out(&Event::Kept {
+                            id: k.id,
+                            path: k.path,
+                            earlier: k.earlier,
+                            after: Some(k.after),
+                            // One file per write: no group to join or count.
+                            change: None,
+                            copies: None,
+                        });
+                    }
+                    self.send_result(&request_id, json!({}));
+                }
+                Err(e) => self.send_error(&request_id, -32000, &e),
+            },
+            ClientAction::TerminalCreate {
+                command,
+                args,
+                cwd,
+                env,
+                output_byte_limit,
+            } => {
+                match self.spawn_terminal(&command, &args, cwd.as_deref(), &env, output_byte_limit)
+                {
+                    Ok(terminal_id) => {
+                        self.send_result(&request_id, json!({"terminalId": terminal_id}))
+                    }
+                    Err(e) => self.send_error(&request_id, -32000, &e),
+                }
+            }
+        }
+    }
+
+    fn spawn_terminal(
+        &mut self,
+        command: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        env: &[(String, String)],
+        output_byte_limit: Option<u64>,
+    ) -> Result<String, String> {
+        if self.terminals.len() >= MAX_TERMINALS {
+            return Err(format!(
+                "at most {MAX_TERMINALS} active terminals are allowed"
+            ));
+        }
+        let work = crate::work_dir();
+        let dir = match cwd.filter(|c| !c.is_empty()) {
+            Some(c) => work.join(c),
+            None => work,
+        };
+        let mut cmd = Command::new(command);
+        cmd.args(args)
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        for (name, value) in env {
+            if name != crate::model::KEY {
+                cmd.env(name, value);
+            }
+        }
+        cmd.env_remove(crate::model::KEY);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("cannot start `{command}`: {e}"))?;
+        let pid = child.id() as i32;
+        let stdout = child.stdout.take().expect("piped");
+        let stderr = child.stderr.take().expect("piped");
+        let cap = output_byte_limit.map_or(OUTPUT_CAP, |n| {
+            usize::try_from(n).unwrap_or(OUTPUT_CAP).min(OUTPUT_CAP)
+        });
+        let shared = Arc::new(TermShared {
+            state: Mutex::new(TermState {
+                buf: TermBuf::new(cap),
+                exit: None,
+                waiters: Vec::new(),
+                readers_done: 0,
+            }),
+            cond: Condvar::new(),
+        });
+        drain_pipe(stdout, Arc::clone(&shared));
+        drain_pipe(stderr, Arc::clone(&shared));
+        let waiter_shared = Arc::clone(&shared);
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let exit = match child.wait() {
+                Ok(status) => TermExit {
+                    exit_code: status.code(),
+                    signal: status.signal().map(signal_name),
+                },
+                Err(_) => TermExit {
+                    exit_code: None,
+                    signal: None,
+                },
+            };
+            let deadline = Instant::now() + Duration::from_millis(200);
+            let mut state = lock(&waiter_shared.state);
+            while state.readers_done < 2 {
+                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let (guard, timeout) = waiter_shared
+                    .cond
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(|e| e.into_inner());
+                state = guard;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+            state.exit = Some(exit.clone());
+            let waiters = std::mem::take(&mut state.waiters);
+            waiter_shared.cond.notify_all();
+            drop(state);
+            let result = exit_status_json(&exit);
+            for request_id in waiters {
+                let _ = tx.send(Input::TerminalReply {
+                    request_id,
+                    result: result.clone(),
+                });
+            }
+        });
+        self.next_terminal += 1;
+        let id = format!("term-{}", self.next_terminal);
+        self.terminals.insert(id.clone(), Terminal { pid, shared });
+        Ok(id)
+    }
 }
 
 fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
     let mut child = Command::new(program)
         .args(args)
+        .env_remove(crate::model::KEY)
+        .env_remove(crate::model::FALLBACK_KEY)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // The agent's own diagnostics go where ours go: into the service's log.
@@ -621,6 +1399,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
     let from_agent = child.stdout.take().expect("piped");
     let (tx, rx) = mpsc::channel();
     let agent_tx: Sender<Input> = tx.clone();
+    let bridge_tx: Sender<Input> = tx.clone();
     thread::spawn(move || {
         let mut reader = BufReader::new(from_agent);
         let mut line = Vec::new();
@@ -659,6 +1438,8 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
     });
     let bridge = Bridge {
         agent,
+        tx: bridge_tx,
+        client_fs: client_fs_enabled(),
         next: 0,
         asked: HashMap::new(),
         session: None,
@@ -671,6 +1452,8 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         connectors: Vec::new(),
         permissions: HashMap::new(),
         questions: 0,
+        terminals: HashMap::new(),
+        next_terminal: 0,
         started: Vec::new(),
         plans: 0,
         aborted: false,
@@ -692,8 +1475,13 @@ pub fn run(args: &[String]) -> i32 {
             return 1;
         }
     };
-    // We ask for nothing of ours: the agent reads, writes and runs by itself, in its folder.
-    let caps = json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
+    let caps = json!({
+        "fs": {
+            "readTextFile": bridge.client_fs,
+            "writeTextFile": bridge.client_fs,
+        },
+        "terminal": bridge.client_fs,
+    });
     let params = json!({"protocolVersion": ACP, "clientCapabilities": caps});
     bridge.request("initialize", params, Asked::Initialize);
     let mut code = 0;
@@ -720,8 +1508,12 @@ pub fn run(args: &[String]) -> i32 {
                 code = 1;
                 break;
             }
+            Input::TerminalReply { request_id, result } => {
+                bridge.send_result(&request_id, result);
+            }
         }
     }
+    bridge.cleanup_terminals();
     let _ = child.kill();
     let _ = child.wait();
     code

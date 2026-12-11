@@ -2,5 +2,5 @@
 // neither the page nor the page's calls to the service; the shell's policy keeps it offline.
 export const SANDBOX = "allow-scripts";
 
-export const fileUrl = (bot: string, path: string) =>
-  `botfile://localhost/${bot}/${path.split("/").map(encodeURIComponent).join("/")}`;
+export const fileUrl = (bot: string, path: string, nonce: string) =>
+  `botfile://localhost/${bot}/${path.split("/").map(encodeURIComponent).join("/")}?nonce=${encodeURIComponent(nonce)}`;
