@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Requests and their ids arrive as `{"id":N,"jsonrpc":"2.0","method":…}`. What the agent is
 /// sent goes to `agent.log` in its folder. Prompts: `use a tool` asks for permission (request
@@ -104,7 +105,15 @@ impl Bridge {
         envs: &[(&str, &str)],
         prepare: impl FnOnce(&Path),
     ) -> Bridge {
-        let dir = std::env::temp_dir().join(format!("bate-acp-{name}-{}", std::process::id()));
+        // Tests run in parallel in one process, and two may pass the same `name` (the abort
+        // test and this file's terminal test both use "abort"): a count keeps every bridge's
+        // folder its own, so none deletes another's or overwrites its `agent.sh`.
+        static BRIDGES: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bate-acp-{name}-{}-{}",
+            std::process::id(),
+            BRIDGES.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("agent.sh"), script).unwrap();
