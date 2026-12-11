@@ -4,22 +4,51 @@
 //! each answer carries a policy that makes it an origin of its own, with no network.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use tauri::Url;
 use tauri::http::{Response, StatusCode, header};
 
-/// `sandbox` without `allow-same-origin`: an opaque origin even if loaded on its own. No
-/// `connect-src` and no remote source: nothing leaves the Mac.
-pub const POLICY: &str = "sandbox allow-scripts; default-src 'none'; \
-    script-src 'unsafe-inline' 'unsafe-eval' botfile:; style-src 'unsafe-inline' botfile:; \
-    img-src botfile: data: blob:; font-src botfile: data:; media-src botfile: blob:; \
-    form-action 'none'; base-uri 'none'";
+/// Fallback CSP for refused responses. Served files carry a per-bot policy from [`policy`]
+/// scoped to `botfile://localhost/<bot>/` (W3C CSP Level 3 §2.3.1), with `sandbox` without
+/// `allow-same-origin` and no `connect-src` or remote source so nothing leaves the Mac.
+pub const POLICY: &str = "sandbox; default-src 'none'; form-action 'none'; base-uri 'none'";
 
 // shortcut: a file is read whole; stream it if bots make files larger than this to show.
 const MAX_BYTES: u64 = 50 << 20;
 
+fn is_valid_bot(bot: &str) -> bool {
+    !bot.is_empty() && bot.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn has_hidden_component(path: &Path) -> bool {
+    path.components()
+        .any(|p| p.as_os_str().as_encoded_bytes().starts_with(b"."))
+}
+
+/// Per-bot CSP header scoping all `botfile://` directives to `botfile://localhost/<bot>/`.
+fn policy(bot: &str) -> String {
+    if !is_valid_bot(bot) {
+        return POLICY.to_owned();
+    }
+    let origin = format!("botfile://localhost/{bot}/");
+    format!(
+        "sandbox allow-scripts; default-src 'none'; \
+         script-src 'unsafe-inline' 'unsafe-eval' {origin}; \
+         style-src 'unsafe-inline' {origin}; \
+         img-src {origin} data: blob:; \
+         font-src {origin} data:; \
+         media-src {origin} blob:; \
+         form-action 'none'; base-uri 'none'"
+    )
+}
+
 /// The answer to a request for `url`, from the bots under `home`.
 pub fn serve(home: &Path, url: &str) -> Response<Vec<u8>> {
+    serve_with_limit(home, url, MAX_BYTES)
+}
+
+fn serve_with_limit(home: &Path, url: &str, max_bytes: u64) -> Response<Vec<u8>> {
     let refuse = |status: StatusCode| {
         Response::builder()
             .status(status)
@@ -27,29 +56,45 @@ pub fn serve(home: &Path, url: &str) -> Response<Vec<u8>> {
             .body(Vec::new())
             .expect("a plain answer")
     };
-    let Some(file) = locate(home, url) else {
+    let Some((bot, file)) = locate(home, url) else {
         return refuse(StatusCode::NOT_FOUND);
     };
-    match fs::metadata(&file) {
-        Ok(m) if m.len() > MAX_BYTES => return refuse(StatusCode::PAYLOAD_TOO_LARGE),
-        Ok(m) if m.is_file() => {}
-        _ => return refuse(StatusCode::NOT_FOUND),
-    }
-    match fs::read(&file) {
+    let Ok(opened) = fs::File::open(&file) else {
+        return refuse(StatusCode::NOT_FOUND);
+    };
+    match read_bounded(opened, max_bytes) {
         Ok(body) => Response::builder()
             .header(header::CONTENT_TYPE, kind(&file))
-            .header(header::CONTENT_SECURITY_POLICY, POLICY)
+            .header(header::CONTENT_SECURITY_POLICY, policy(&bot))
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
             .header("X-DNS-Prefetch-Control", "off")
             .body(body)
             .expect("a plain answer"),
-        Err(_) => refuse(StatusCode::NOT_FOUND),
+        Err(status) => refuse(status),
     }
 }
 
-/// The file `url` names, if it is inside the folder of its bot's project, or inside the bot's
-/// own folder, once links are followed.
-fn locate(home: &Path, url: &str) -> Option<PathBuf> {
+fn read_bounded(file: fs::File, max_bytes: u64) -> Result<Vec<u8>, StatusCode> {
+    let meta = file.metadata().map_err(|_| StatusCode::NOT_FOUND)?;
+    if !meta.is_file() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    if meta.len() > max_bytes {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let mut body = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    if body.len() as u64 > max_bytes {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    Ok(body)
+}
+
+/// The bot name and file `url` names, if it is inside the folder of its bot's project, or
+/// inside the bot's own folder, once links are followed.
+fn locate(home: &Path, url: &str) -> Option<(String, PathBuf)> {
     let url = Url::parse(url).ok()?;
     if url.scheme() != "botfile" || url.host_str() != Some("localhost") {
         return None;
@@ -61,14 +106,11 @@ fn locate(home: &Path, url: &str) -> Option<PathBuf> {
         .ok()?;
     let mut parts = path.strip_prefix("/").ok()?.components();
     let bot = parts.next()?.as_os_str().to_str()?;
-    if bot.is_empty() || !bot.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    if !is_valid_bot(bot) {
         return None;
     }
     // Hidden files (the engine's own, such as its sessions) are not shown.
-    if parts
-        .clone()
-        .any(|p| p.as_os_str().as_encoded_bytes().starts_with(b"."))
-    {
+    if has_hidden_component(parts.as_path()) {
         return None;
     }
     // A bot in a project works in the project's folder, so that is looked in first. Its
@@ -83,7 +125,11 @@ fn locate(home: &Path, url: &str) -> Option<PathBuf> {
     dirs.into_iter().find_map(|dir| {
         let dir = dir.canonicalize().ok()?;
         let file = dir.join(parts.as_path()).canonicalize().ok()?;
-        file.starts_with(&dir).then_some(file)
+        let rel = file.strip_prefix(&dir).ok()?;
+        if rel.as_os_str().is_empty() || has_hidden_component(rel) {
+            return None;
+        }
+        Some((bot.to_owned(), file))
     })
 }
 
@@ -134,6 +180,8 @@ mod tests {
             .unwrap();
         assert!(policy.starts_with("sandbox allow-scripts;"), "{policy}");
         assert!(!policy.contains("allow-same-origin") && !policy.contains("connect-src"));
+        assert!(policy.contains("botfile://localhost/b1/"), "{policy}");
+        assert!(!policy.contains("botfile: ") && !policy.contains("botfile:;"));
 
         for refused in [
             "botfile://localhost/b1/..%2fb2%2fsecret.txt",
@@ -172,6 +220,87 @@ mod tests {
         ] {
             assert_eq!(serve(&home, refused).status(), StatusCode::NOT_FOUND);
         }
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn symlinks_to_hidden_files_are_refused_and_csp_is_scoped_per_bot() {
+        let home = std::env::temp_dir().join(format!("bate-files-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let bot = home.join("bots").join("b1");
+        fs::create_dir_all(bot.join(".agentcore")).unwrap();
+        fs::write(bot.join(".agentcore").join("secret.html"), "secret").unwrap();
+        std::os::unix::fs::symlink(
+            bot.join(".agentcore").join("secret.html"),
+            bot.join("leak.html"),
+        )
+        .unwrap();
+
+        let project = home.join("project");
+        fs::create_dir_all(project.join(".git")).unwrap();
+        fs::write(project.join(".env"), "API_KEY=secret").unwrap();
+        fs::write(project.join(".git").join("config"), "[core]").unwrap();
+        std::os::unix::fs::symlink(project.join(".env"), project.join("env.txt")).unwrap();
+        std::os::unix::fs::symlink(project.join(".git").join("config"), project.join("git.txt"))
+            .unwrap();
+        fs::create_dir_all(home.join("work")).unwrap();
+        std::os::unix::fs::symlink(&project, home.join("work").join("b1")).unwrap();
+
+        for refused in [
+            "botfile://localhost/b1/leak.html",
+            "botfile://localhost/b1/env.txt",
+            "botfile://localhost/b1/git.txt",
+        ] {
+            let answer = serve(&home, refused);
+            assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{refused}");
+            assert!(answer.body().is_empty(), "{refused}");
+        }
+
+        // Per-bot CSP scoping: b2 gets botfile://localhost/b2/ and never scheme-wide `botfile:`.
+        let bot2 = home.join("bots").join("b2");
+        fs::create_dir_all(&bot2).unwrap();
+        fs::write(bot2.join("index.html"), "<p>two</p>").unwrap();
+        let resp = serve(&home, "botfile://localhost/b2/index.html");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("botfile://localhost/b2/"), "{csp}");
+        assert!(!csp.contains("botfile://localhost/b1/"), "{csp}");
+        assert!(
+            !csp.contains("botfile: ") && !csp.contains("botfile:;"),
+            "{csp}"
+        );
+
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn oversized_file_returns_payload_too_large() {
+        let home = std::env::temp_dir().join(format!("bate-files-limit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let bot = home.join("bots").join("b1");
+        fs::create_dir_all(&bot).unwrap();
+        fs::write(bot.join("small.txt"), "0123456789abcdef").unwrap();
+        fs::write(bot.join("over.txt"), "0123456789abcdef!").unwrap();
+
+        // Exact limit passes; one byte over returns 413.
+        assert_eq!(
+            serve_with_limit(&home, "botfile://localhost/b1/small.txt", 16).status(),
+            StatusCode::OK
+        );
+        let too_big = serve_with_limit(&home, "botfile://localhost/b1/over.txt", 16);
+        assert_eq!(too_big.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(too_big.body().is_empty());
+
+        // Sparse file exceeding MAX_BYTES returns 413 via `serve()`.
+        let huge = fs::File::create(bot.join("huge.bin")).unwrap();
+        huge.set_len(MAX_BYTES + 1).unwrap();
+        drop(huge);
+        let resp = serve(&home, "botfile://localhost/b1/huge.bin");
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(resp.body().is_empty());
+
         fs::remove_dir_all(&home).unwrap();
     }
 }
