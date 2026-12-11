@@ -56,6 +56,7 @@ pub struct Bot {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub fallback_model: Option<String>,
+    pub provider_id: Option<String>,
     pub project: Option<BotProject>,
 }
 
@@ -766,6 +767,17 @@ impl State {
             return Vec::new();
         };
         self.answer_to(target, question, choice)
+    }
+
+    /// Acts (`approve` or `dismiss`) on a declarative Actionable Brief Card action.
+    pub fn act_brief(&mut self, brief_id: &str, action_id: &str, decision: &str) -> Vec<String> {
+        let Some(mut fields) = self.target() else {
+            return Vec::new();
+        };
+        fields["brief"] = json!(brief_id);
+        fields["action"] = json!(action_id);
+        fields["decision"] = json!(decision);
+        vec![self.request(Asked::Other, "act_brief", fields)]
     }
 
     /// `answer`, for a question of any conversation: a card of Activity names its own.

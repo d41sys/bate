@@ -10,12 +10,13 @@ use proto::desktop::{Call, Frame, MAX_FRAME, Request};
 use proto::{read_frame, write_frame};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -41,9 +42,25 @@ pub(crate) fn exe() -> PathBuf {
     }
 }
 
-/// The app around the program: `Bate Helper.app/Contents/MacOS/bate-helper`.
-pub(crate) fn app(exe: &std::path::Path) -> &std::path::Path {
-    exe.ancestors().nth(3).unwrap_or(exe)
+/// The app around the program: `<Name>.app/Contents/MacOS/<bin>`, else `exe` itself.
+pub(crate) fn app(exe: &Path) -> &Path {
+    let Some(macos) = exe.parent() else {
+        return exe;
+    };
+    let Some(contents) = macos.parent() else {
+        return exe;
+    };
+    let Some(bundle) = contents.parent() else {
+        return exe;
+    };
+    if macos.file_name() == Some(OsStr::new("MacOS"))
+        && contents.file_name() == Some(OsStr::new("Contents"))
+        && bundle.extension() == Some(OsStr::new("app"))
+    {
+        bundle
+    } else {
+        exe
+    }
 }
 
 /// What starts apps: `$APPD_OPEN` (tests), else `open`.
@@ -71,6 +88,7 @@ struct State {
 
 struct Inner {
     state: Mutex<State>,
+    write_lock: Mutex<()>,
     connected: Condvar,
     tx: Sender<Msg>,
 }
@@ -85,6 +103,7 @@ impl Link {
     pub fn start(tx: Sender<Msg>) -> Link {
         let link = Link(Arc::new(Inner {
             state: Mutex::default(),
+            write_lock: Mutex::new(()),
             connected: Condvar::new(),
             tx,
         }));
@@ -119,7 +138,13 @@ impl Link {
         let Ok(writer) = stream.try_clone() else {
             return;
         };
+        if let Err(e) = writer.set_write_timeout(Some(CALL)) {
+            log!("the helper's socket write timeout could not be set: {e}");
+            return;
+        }
         let mut state = lock(&self.0.state);
+        // Any waiter of the previous connection cannot be answered by the new one.
+        state.waiting.clear();
         state.connection += 1;
         let connection = state.connection;
         if let Some(old) = state.writer.replace(writer) {
@@ -150,7 +175,15 @@ impl Link {
                     }
                 }
                 Ok(Some(reply @ Frame::Reply { id, .. })) => {
-                    if let Some(waiter) = lock(&self.0.state).waiting.remove(&id) {
+                    let waiter = {
+                        let mut state = lock(&self.0.state);
+                        if state.connection == connection {
+                            state.waiting.remove(&id)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(waiter) = waiter {
                         let _ = waiter.send(reply);
                     }
                 }
@@ -171,10 +204,11 @@ impl Link {
 
     /// The helper's state for `get_helper`; the permissions are `null` while it is not running.
     pub fn info(&self) -> Value {
-        let state = lock(&self.0.state);
         let exe = exe();
+        let installed = exe.exists();
+        let state = lock(&self.0.state);
         json!({
-            "installed": exe.exists(),
+            "installed": installed,
             "path": app(&exe),
             "connected": state.writer.is_some(),
             "accessibility": state.status.map(|s| s.0),
@@ -202,7 +236,16 @@ impl Link {
                 let _ = launch(false);
             }
             let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
-            if let Err(e) = Command::new(opener()).arg(url).status() {
+            let mut cmd = Command::new(opener());
+            cmd.arg(url)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let child = {
+                let _spawning = lock(&sys::SPAWN);
+                cmd.spawn()
+            };
+            if let Err(e) = child.and_then(|mut c| c.wait()) {
                 log!("System Settings not opened: {e}");
             }
         });
@@ -218,11 +261,25 @@ impl Link {
     /// saved in the bot's folder and its path given (`full_path`: by its full path). Blocks:
     /// not for the core's thread.
     pub fn call(&self, bot: &str, call: Call, full_path: bool) -> Result<String, String> {
+        self.call_with_picture(bot, call, full_path)
+            .map(|(output, _)| output)
+    }
+
+    /// Like [`Link::call`], also returning the raw picture bytes when the helper returned one.
+    pub fn call_with_picture(
+        &self,
+        bot: &str,
+        call: Call,
+        full_path: bool,
+    ) -> Result<(String, Option<Vec<u8>>), String> {
         match self.exchange(call)? {
-            (output, None) => Ok(output),
+            (output, None) => Ok((output, None)),
             (output, Some(png)) => {
                 let path = save_picture(bot, &png, full_path)?;
-                Ok(format!("{output} Saved in your folder as {path}."))
+                Ok((
+                    format!("{output} Saved in your folder as {path}."),
+                    Some(png),
+                ))
             }
         }
     }
@@ -248,21 +305,31 @@ impl Link {
         let ask_when_used = matches!(call, Call::Selection | Call::Windows | Call::Screen { .. });
         self.start_helper(ask_when_used)?;
         let (waiter, answer) = mpsc::channel();
-        let id = {
+        let (id, connection, mut writer) = {
             let mut state = lock(&self.0.state);
+            let writer = match state.writer.as_ref() {
+                Some(writer) => writer
+                    .try_clone()
+                    .map_err(|e| format!("Bate Helper did not take the request: {e}"))?,
+                None => return Err("Bate Helper did not take the request: not connected".into()),
+            };
             state.next += 1;
             let id = state.next;
+            let connection = state.connection;
             state.waiting.insert(id, waiter);
-            let sent = match state.writer.as_mut() {
-                Some(writer) => write_frame(writer, &Request { id, call }, MAX_FRAME),
-                None => Err(io::Error::other("not connected")),
-            };
-            if let Err(e) = sent {
-                state.waiting.remove(&id);
-                return Err(format!("Bate Helper did not take the request: {e}"));
-            }
-            id
+            (id, connection, writer)
         };
+        let sent = {
+            let _writing = lock(&self.0.write_lock);
+            write_frame(&mut writer, &Request { id, call }, MAX_FRAME)
+        };
+        if let Err(e) = sent {
+            let mut state = lock(&self.0.state);
+            if state.connection == connection {
+                state.waiting.remove(&id);
+            }
+            return Err(format!("Bate Helper did not take the request: {e}"));
+        }
         match answer.recv_timeout(CALL) {
             Ok(Frame::Reply {
                 error: Some(error), ..
@@ -282,7 +349,10 @@ impl Link {
             },
             Ok(_) => Err("Bate Helper answered with nothing.".into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                lock(&self.0.state).waiting.remove(&id);
+                let mut state = lock(&self.0.state);
+                if state.connection == connection {
+                    state.waiting.remove(&id);
+                }
                 Err(format!(
                     "Bate Helper did not answer within {} s.",
                     CALL.as_secs()
@@ -340,7 +410,14 @@ fn launch(ask_when_used: bool) -> io::Result<()> {
     if ask_when_used {
         open.arg("--ask-when-used");
     }
-    let status = open.status()?;
+    open.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = {
+        let _spawning = lock(&sys::SPAWN);
+        open.spawn()?
+    };
+    let status = child.wait()?;
     status
         .success()
         .then_some(())
@@ -354,4 +431,180 @@ fn listen() -> io::Result<UnixListener> {
     let listener = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     Ok(listener)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::Shutdown;
+    use std::sync::TryLockError;
+    use std::time::Instant;
+
+    fn test_link() -> Link {
+        let (tx, _rx) = mpsc::channel();
+        Link(Arc::new(Inner {
+            state: Mutex::default(),
+            write_lock: Mutex::new(()),
+            connected: Condvar::new(),
+            tx,
+        }))
+    }
+
+    #[test]
+    fn info_does_not_block_while_exchange_stalls_on_full_socket() {
+        let link = test_link();
+        let (mut server, client) = UnixStream::pair().unwrap();
+        // Fill the socket buffer so the next blocking write stalls in the kernel.
+        server.set_nonblocking(true).unwrap();
+        let chunk = [b' '; 4096];
+        for slice in [&chunk[..], &[b' '][..]] {
+            loop {
+                match server.write(slice) {
+                    Ok(0) => break,
+                    Ok(n) => assert!(n <= slice.len()),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("unexpected write error while filling buffer: {e}"),
+                }
+            }
+        }
+        server.set_nonblocking(false).unwrap();
+
+        link.attach(server);
+
+        let caller_link = link.clone();
+        let caller = thread::spawn(move || caller_link.exchange(Call::Apps));
+
+        // Wait until `exchange` holds `write_lock` (blocked inside `write_frame`).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if matches!(link.0.write_lock.try_lock(), Err(TryLockError::WouldBlock)) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "exchange did not block in write_frame"
+            );
+            thread::yield_now();
+        }
+
+        // `info()` (called on `Core::run`) must return immediately without waiting on `write_lock`.
+        let info = link.info();
+        assert_eq!(info["connected"], true);
+
+        // Shut down the peer so the stalled writer fails immediately instead of waiting for `CALL`.
+        let _ = client.shutdown(Shutdown::Both);
+        drop(client);
+
+        let err = caller.join().unwrap().unwrap_err();
+        assert!(
+            err.starts_with("Bate Helper did not take the request:"),
+            "{err}"
+        );
+        assert!(lock(&link.0.state).waiting.is_empty());
+    }
+
+    #[test]
+    fn reconnecting_fails_superseded_waiters_immediately() {
+        let link = test_link();
+        let (s1, c1) = UnixStream::pair().unwrap();
+        link.attach(s1);
+
+        let caller_link = link.clone();
+        let caller = thread::spawn(move || caller_link.exchange(Call::Apps));
+
+        // Reading the request proves `exchange` registered its waiter and is waiting for a reply.
+        let mut c1_reader = BufReader::new(c1);
+        let mut buf = Vec::new();
+        let req: Request = read_frame(&mut c1_reader, MAX_FRAME, &mut buf)
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.id, 1);
+        assert_eq!(req.call, Call::Apps);
+
+        // Attach a replacement connection while `c1` is still open.
+        let (s2, mut c2) = UnixStream::pair().unwrap();
+        link.attach(s2);
+
+        let err = caller.join().unwrap().unwrap_err();
+        assert_eq!(err, "Bate Helper quit before it answered.");
+
+        // A new call on the replacement connection succeeds.
+        let caller2_link = link.clone();
+        let caller2 = thread::spawn(move || caller2_link.exchange(Call::Apps));
+        let mut c2_reader = BufReader::new(c2.try_clone().unwrap());
+        let req2: Request = read_frame(&mut c2_reader, MAX_FRAME, &mut buf)
+            .unwrap()
+            .unwrap();
+        assert_eq!(req2.id, 2);
+        write_frame(
+            &mut c2,
+            &Frame::Reply {
+                id: req2.id,
+                output: Some("ok".to_owned()),
+                png: None,
+                error: None,
+            },
+            MAX_FRAME,
+        )
+        .unwrap();
+        assert_eq!(caller2.join().unwrap(), Ok(("ok".to_owned(), None)));
+
+        drop(c1_reader);
+        drop(c2_reader);
+        drop(c2);
+    }
+
+    #[test]
+    fn late_reply_from_superseded_connection_does_not_resolve_new_waiter() {
+        let link = test_link();
+        let (s1, mut c1) = UnixStream::pair().unwrap();
+        let (waiter, answer) = mpsc::channel();
+        {
+            let mut state = lock(&link.0.state);
+            state.connection = 2;
+            state.waiting.insert(1, waiter);
+        }
+        write_frame(
+            &mut c1,
+            &Frame::Reply {
+                id: 1,
+                output: Some("stale".to_owned()),
+                png: None,
+                error: None,
+            },
+            MAX_FRAME,
+        )
+        .unwrap();
+        drop(c1);
+        link.read(s1, 1);
+        assert!(matches!(answer.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(lock(&link.0.state).waiting.contains_key(&1));
+    }
+
+    #[test]
+    fn app_only_unwraps_valid_macos_app_bundles() {
+        assert_eq!(
+            app(Path::new(
+                "/Users/me/Applications/Bate Helper.app/Contents/MacOS/bate-helper"
+            )),
+            Path::new("/Users/me/Applications/Bate Helper.app")
+        );
+        assert_eq!(
+            app(Path::new("Bate Helper.app/Contents/MacOS/bate-helper")),
+            Path::new("Bate Helper.app")
+        );
+        for non_bundle in [
+            "/bin/sh",
+            "/tmp/dir/helper",
+            "/a/b/c/d",
+            "/Applications/NotABundle/Contents/MacOS/bate-helper",
+            "/Applications/Bate Helper.app/Other/MacOS/bate-helper",
+            "/Applications/Bate Helper.app/Contents/Helpers/bate-helper",
+            "/.app/Contents/MacOS/bate-helper",
+        ] {
+            let p = Path::new(non_bundle);
+            assert_eq!(app(p), p, "{non_bundle}");
+        }
+    }
 }

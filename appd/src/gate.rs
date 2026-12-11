@@ -6,15 +6,18 @@
 
 use crate::chatgpt::{self, Saved, agent, shown, text_of};
 use crate::paths;
-use crate::sys::now_ms;
+use crate::sys::{self, now_ms};
 use serde_json::{Value, json};
+use std::ffi::OsString;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 /// Most characters shown of an answer that is not a reply.
 const MAX_SHOWN: usize = 2000;
+/// Most bytes read from the streamed reply.
+const MAX_STREAM: u64 = 4 << 20;
 
 pub fn chatgpt(model: Option<String>) -> io::Result<()> {
     let file = paths::home().join("gate-chatgpt.json");
@@ -51,6 +54,22 @@ fn run(model: Option<String>, file: &Path) -> Result<(), String> {
     reply(&api, &saved.access_token, &model)
 }
 
+fn browser_with(env_val: Option<OsString>, is_debug: bool) -> OsString {
+    if is_debug && let Some(browser) = env_val.filter(|b| !b.is_empty()) {
+        browser
+    } else {
+        OsString::from("/usr/bin/open")
+    }
+}
+
+fn browser() -> OsString {
+    #[cfg(debug_assertions)]
+    let env_val = std::env::var_os("BATE_GATE_BROWSER");
+    #[cfg(not(debug_assertions))]
+    let env_val = None;
+    browser_with(env_val, cfg!(debug_assertions))
+}
+
 /// The browser's part: registration the first time, then the user's consent; back comes a
 /// code, which is traded for tokens.
 fn sign_in(auth: &str, api: &str, old: Option<&Saved>, file: &Path) -> Result<Saved, String> {
@@ -59,8 +78,18 @@ fn sign_in(auth: &str, api: &str, old: Option<&Saved>, file: &Path) -> Result<Sa
     println!(
         "(Should the browser show an error and not come back: Ctrl-C, and note what it shows.)"
     );
-    let browser = std::env::var("BATE_GATE_BROWSER").unwrap_or_else(|_| "/usr/bin/open".into());
-    let _ = std::process::Command::new(browser).arg(&address).status();
+    let child = {
+        let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        Command::new(browser())
+            .arg(&address)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    };
+    if let Ok(mut child) = child {
+        let _ = child.wait();
+    }
     let saved = chatgpt::finish(pending, |saved| save(file, saved))?;
     save(file, &saved)?;
     Ok(saved)
@@ -68,19 +97,18 @@ fn sign_in(auth: &str, api: &str, old: Option<&Saved>, file: &Path) -> Result<Sa
 
 fn save(file: &Path, saved: &Saved) -> Result<(), String> {
     let write = || -> io::Result<()> {
-        if let Some(dir) = file.parent() {
-            crate::sys::create_private_dir(dir)?;
-        }
-        // Whole or not at all: written beside, then moved over.
-        let beside = file.with_extension("new");
-        let _ = fs::remove_file(&beside);
-        let mut out = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&beside)?;
-        out.write_all(&serde_json::to_vec_pretty(saved)?)?;
-        fs::rename(&beside, file)
+        let dir = file
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_name = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| io::Error::other("invalid file name"))?;
+        sys::create_private_dir(dir)?;
+        let bytes = serde_json::to_vec_pretty(saved)?;
+        // Whole or not at all: written to a random temporary file in `dir`, then renamed over.
+        sys::Dir::open(dir)?.put(file_name, &bytes, Some(0o600))
     };
     write().map_err(|e| format!("cannot write {}: {e}", file.display()))
 }
@@ -110,7 +138,7 @@ fn reply(api: &str, access_token: &str, model: &str) -> Result<(), String> {
     print!("reply: ");
     // What came that was no event, should nothing else come: an answer that is no stream.
     let mut other = String::new();
-    for line in BufReader::new(response.into_body().into_reader()).lines() {
+    for line in BufReader::new(response.into_body().into_reader().take(MAX_STREAM)).lines() {
         let line = line.map_err(|e| format!("the stream broke: {e}"))?;
         let data = line.strip_prefix("data:").map(str::trim);
         let Some(event) = data.and_then(|data| serde_json::from_str::<Value>(data).ok()) else {
@@ -143,4 +171,76 @@ fn reply(api: &str, access_token: &str, model: &str) -> Result<(), String> {
         "the stream ended without response.completed. It also said:\n{}",
         shown(&other)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn browser_override_applies_only_in_debug_builds() {
+        let custom = Some(OsString::from("/usr/bin/true"));
+        assert_eq!(
+            browser_with(custom.clone(), true),
+            OsString::from("/usr/bin/true")
+        );
+        assert_eq!(browser_with(custom, false), OsString::from("/usr/bin/open"));
+        assert_eq!(
+            browser_with(Some(OsString::new()), true),
+            OsString::from("/usr/bin/open")
+        );
+        assert_eq!(browser_with(None, true), OsString::from("/usr/bin/open"));
+        assert_eq!(browser_with(None, false), OsString::from("/usr/bin/open"));
+    }
+
+    #[test]
+    fn save_writes_atomically_with_owner_only_permissions() {
+        let dir = TempDir(std::env::temp_dir().join(format!(
+            "appd-gate-unit-{}-{}",
+            std::process::id(),
+            sys::random_hex(4)
+        )));
+        let file = dir.0.join("gate-chatgpt.json");
+        let saved = Saved {
+            host_id: "urn:uuid:test".into(),
+            client_id: "client-1".into(),
+            access_token: "token-1".into(),
+            refresh_token: "refresh-1".into(),
+            expires_ms: 42,
+        };
+        save(&file, &saved).unwrap();
+
+        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let parsed: Saved = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(parsed.host_id, "urn:uuid:test");
+        assert_eq!(parsed.client_id, "client-1");
+        assert_eq!(parsed.access_token, "token-1");
+        assert_eq!(parsed.refresh_token, "refresh-1");
+        assert_eq!(parsed.expires_ms, 42);
+        assert!(!file.with_extension("new").exists());
+
+        let updated = Saved {
+            client_id: "client-2".into(),
+            ..saved
+        };
+        save(&file, &updated).unwrap();
+        let entries: Vec<_> = fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![OsString::from("gate-chatgpt.json")]);
+        let parsed: Saved = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(parsed.client_id, "client-2");
+    }
 }
