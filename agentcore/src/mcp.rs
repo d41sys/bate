@@ -11,7 +11,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-const VERSION: &str = "2025-06-18";
+const VERSION: &str = "2025-11-25";
+const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// Longest wait for `initialize` and `tools/list`.
 const SETUP: Duration = Duration::from_secs(30);
 /// Longest wait for one tool call without progress notifications.
@@ -20,6 +21,8 @@ const CALL: Duration = Duration::from_secs(120);
 const MAX_CALL_DEADLINE: Duration = Duration::from_secs(600);
 /// Short timeout for best-effort HTTP `notifications/cancelled` delivery.
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Longest wait for best-effort HTTP `DELETE` session cleanup on drop.
+const CLOSE: Duration = Duration::from_secs(1);
 /// Largest HTTP reply read.
 const MAX_REPLY: u64 = 64 << 20;
 /// How often a wait for a server looks for `abort`.
@@ -69,17 +72,49 @@ enum Link {
         headers: Vec<(String, String)>,
         /// `Mcp-Session-Id` from the server, sent back on every later request.
         session: Option<String>,
+        /// Negotiated `MCP-Protocol-Version`, sent on every HTTP request after `initialize`.
+        protocol_version: String,
     },
 }
 
 impl Drop for Link {
     fn drop(&mut self) {
-        if let Link::Stdio { child, .. } = self {
-            // Its children too. A process id is not given out again while its group has members.
-            kill_group(child.id() as i32);
-            let _ = child.wait();
+        match self {
+            Link::Stdio { child, .. } => {
+                // Its children too. A process id is not given out again while its group has members.
+                kill_group(child.id() as i32);
+                let _ = child.wait();
+            }
+            Link::Http {
+                agent,
+                url,
+                headers,
+                session: Some(session),
+                protocol_version,
+            } => {
+                let mut request = agent
+                    .delete(url.as_str())
+                    .config()
+                    .timeout_global(Some(CLOSE))
+                    .build()
+                    .header("MCP-Protocol-Version", protocol_version.as_str());
+                for (name, value) in headers {
+                    request = request.header(name.as_str(), value.as_str());
+                }
+                request = request.header("Mcp-Session-Id", session.as_str());
+                let _ = request.call();
+            }
+            Link::Http { session: None, .. } => {}
         }
     }
+}
+
+/// What went wrong with one HTTP exchange.
+#[derive(Debug)]
+enum SendError {
+    /// The server answered HTTP 404 to a request carrying an active `Mcp-Session-Id`.
+    SessionExpired(String),
+    Other(String),
 }
 
 /// `(connector_name, tool_names, read_only_tools, destructive_tools)` reported after sync.
@@ -315,6 +350,8 @@ impl Server {
             Transport::Http { url, headers } => {
                 let mut config = ureq::Agent::config_builder()
                     .http_status_as_error(false)
+                    // A redirect would carry the session id and the connector's headers elsewhere.
+                    .max_redirects(0)
                     .timeout_global(Some(CALL));
                 // The service's own port is reached direct: a network limit lets the engine
                 // connect to it, and sends every other connection through its proxy.
@@ -330,6 +367,7 @@ impl Server {
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect(),
                     session: None,
+                    protocol_version: VERSION.to_owned(),
                 }
             }
         };
@@ -338,17 +376,7 @@ impl Server {
             next_id: 0,
             tools: Vec::new(),
         };
-        let hello = json!({"protocolVersion": VERSION, "capabilities": {},
-            "clientInfo": {"name": "bate", "version": env!("CARGO_PKG_VERSION")}});
-        server.request("initialize", hello, SETUP, control)?;
-        server
-            .send(
-                &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-                None,
-                Budget::fixed(SETUP),
-                control,
-            )
-            .map_err(|err| err.into_message("notifications/initialized", SETUP, SETUP))?;
+        server.initialize(control)?;
         let mut cursor = None;
         // At most 50 pages: a server that always names a next page must not hold the turn.
         'pages: for _ in 0..50 {
@@ -421,6 +449,31 @@ impl Server {
         Ok(server)
     }
 
+    fn initialize(&mut self, control: &Control) -> Result<(), String> {
+        let hello = json!({
+            "protocolVersion": VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "bate", "version": env!("CARGO_PKG_VERSION")},
+        });
+        let result = self.request("initialize", hello, SETUP, control)?;
+        if let Link::Http {
+            protocol_version, ..
+        } = &mut self.link
+            && let Some(version) = result["protocolVersion"].as_str()
+            && SUPPORTED_VERSIONS.contains(&version)
+        {
+            *protocol_version = version.to_owned();
+        }
+        self.send(
+            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            None,
+            Budget::fixed(SETUP),
+            control,
+        )
+        .map_err(|err| err.into_message("notifications/initialized", SETUP, SETUP))?;
+        Ok(())
+    }
+
     /// Best-effort MCP `notifications/cancelled` for an aborted or timed-out request.
     fn send_cancelled(&mut self, id: u64, reason: &str) {
         let message = json!({
@@ -444,12 +497,14 @@ impl Server {
                 url,
                 headers,
                 session,
+                protocol_version,
             } => {
                 let post = Post {
                     agent: agent.clone(),
                     url: url.clone(),
                     headers: headers.clone(),
                     session: session.clone(),
+                    protocol_version: protocol_version.clone(),
                     timeout: CANCEL_TIMEOUT,
                 };
                 std::thread::spawn(move || {
@@ -483,6 +538,7 @@ impl Server {
                 url,
                 headers,
                 session,
+                protocol_version,
             } => {
                 // On its own thread, so `abort` does not wait for the server. The HTTP client's
                 // timeout sits slightly past `hard_timeout` so our deadline check fires first and
@@ -493,6 +549,7 @@ impl Server {
                     url: url.clone(),
                     headers: headers.clone(),
                     session: session.clone(),
+                    protocol_version: protocol_version.clone(),
                     timeout: budget.hard_timeout.saturating_add(Duration::from_secs(1)),
                 };
                 let message = message.clone();
@@ -522,7 +579,7 @@ impl Server {
                             deadline = (Instant::now() + budget.timeout).min(hard_deadline);
                         }
                         Ok(HttpEvent::Done(result)) => {
-                            let (id, reply) = result.map_err(WaitError::Other)?;
+                            let (id, reply) = result?;
                             if id.is_some() {
                                 *session = id;
                             }
@@ -595,6 +652,7 @@ impl Server {
     }
 
     /// One request with optional `_meta.progressToken` deadline extension capped at `max_deadline`.
+    /// An HTTP session the server has forgotten (404) is set up again once and the request retried.
     fn request_with_progress(
         &mut self,
         method: &str,
@@ -603,41 +661,58 @@ impl Server {
         max_deadline: Option<Duration>,
         control: &Control,
     ) -> Result<Value, String> {
-        self.next_id += 1;
-        let id = self.next_id;
-        let progress_token = max_deadline.map(|_| format!("bate-{id}"));
-        if let (Some(token), Some(obj)) = (&progress_token, params.as_object_mut()) {
-            obj.insert("_meta".into(), json!({"progressToken": token}));
-        }
-        let hard_timeout = max_deadline.map_or(timeout, |cap| cap.max(timeout));
-        let budget = Budget {
-            timeout,
-            hard_timeout,
-            progress_token: progress_token.as_deref(),
-        };
-        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        let outcome = match self.send(&message, Some(id), budget, control) {
-            Ok(Some(reply)) => Ok(reply),
-            Ok(None) => self.wait_stdio(id, budget, control),
-            Err(err) => Err(err),
-        };
-        let mut reply = match outcome {
-            Ok(reply) => reply,
-            Err(err) => {
-                match &err {
-                    WaitError::Aborted => self.send_cancelled(id, "aborted by user"),
-                    WaitError::TimedOut { .. } => self.send_cancelled(id, "request timed out"),
-                    WaitError::Other(_) => {}
-                }
-                return Err(err.into_message(method, timeout, hard_timeout));
+        let mut reinitialized = false;
+        loop {
+            self.next_id += 1;
+            let id = self.next_id;
+            let progress_token = max_deadline.map(|_| format!("bate-{id}"));
+            if let (Some(token), Some(obj)) = (&progress_token, params.as_object_mut()) {
+                obj.insert("_meta".into(), json!({"progressToken": token}));
             }
-        };
-        if let Some(error) = reply.get("error") {
-            return Err(error["message"]
-                .as_str()
-                .map_or_else(|| error.to_string(), str::to_owned));
+            let hard_timeout = max_deadline.map_or(timeout, |cap| cap.max(timeout));
+            let budget = Budget {
+                timeout,
+                hard_timeout,
+                progress_token: progress_token.as_deref(),
+            };
+            let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            let outcome = match self.send(&message, Some(id), budget, control) {
+                Ok(Some(reply)) => Ok(reply),
+                Ok(None) => self.wait_stdio(id, budget, control),
+                Err(err) => Err(err),
+            };
+            let mut reply = match outcome {
+                Ok(reply) => reply,
+                Err(WaitError::SessionExpired(_)) if !reinitialized && method != "initialize" => {
+                    reinitialized = true;
+                    if let Link::Http {
+                        session,
+                        protocol_version,
+                        ..
+                    } = &mut self.link
+                    {
+                        *session = None;
+                        *protocol_version = VERSION.to_owned();
+                    }
+                    self.initialize(control)?;
+                    continue;
+                }
+                Err(err) => {
+                    match &err {
+                        WaitError::Aborted => self.send_cancelled(id, "aborted by user"),
+                        WaitError::TimedOut { .. } => self.send_cancelled(id, "request timed out"),
+                        WaitError::SessionExpired(_) | WaitError::Other(_) => {}
+                    }
+                    return Err(err.into_message(method, timeout, hard_timeout));
+                }
+            };
+            if let Some(error) = reply.get("error") {
+                return Err(error["message"]
+                    .as_str()
+                    .map_or_else(|| error.to_string(), str::to_owned));
+            }
+            return Ok(reply["result"].take());
         }
-        Ok(reply["result"].take())
     }
 
     fn call(
@@ -727,13 +802,26 @@ impl Budget<'_> {
 
 enum HttpEvent {
     Progress,
-    Done(Result<(Option<String>, Option<Value>), String>),
+    Done(Result<(Option<String>, Option<Value>), SendError>),
 }
 
 enum WaitError {
     Aborted,
-    TimedOut { hit_ceiling: bool },
+    TimedOut {
+        hit_ceiling: bool,
+    },
+    /// The server answered HTTP 404 to a request carrying an active `Mcp-Session-Id`.
+    SessionExpired(String),
     Other(String),
+}
+
+impl From<SendError> for WaitError {
+    fn from(err: SendError) -> Self {
+        match err {
+            SendError::SessionExpired(msg) => Self::SessionExpired(msg),
+            SendError::Other(msg) => Self::Other(msg),
+        }
+    }
 }
 
 impl WaitError {
@@ -744,10 +832,13 @@ impl WaitError {
                 let limit = if hit_ceiling { hard_timeout } else { timeout };
                 format!("no reply to {method} in {} s", limit.as_secs())
             }
-            Self::Other(msg) => msg,
+            Self::SessionExpired(msg) | Self::Other(msg) => msg,
         }
     }
 }
+
+/// Where `notifications/progress` for a request's token are reported while its stream is read.
+type ProgressSink<'a> = Option<(&'a str, &'a mpsc::Sender<HttpEvent>)>;
 
 /// One HTTP POST to a server, with everything it needs owned so that it can run on its own thread.
 struct Post {
@@ -755,6 +846,7 @@ struct Post {
     url: String,
     headers: Vec<(String, String)>,
     session: Option<String>,
+    protocol_version: String,
     timeout: Duration,
 }
 
@@ -764,11 +856,12 @@ impl Post {
         &self,
         message: &Value,
         want: Option<u64>,
-        progress: Option<(&str, &mpsc::Sender<HttpEvent>)>,
-    ) -> Result<(Option<String>, Option<Value>), String> {
+        progress: ProgressSink<'_>,
+    ) -> Result<(Option<String>, Option<Value>), SendError> {
         // In errors, which the model reads, the server is named without its path: that may
         // hold a secret (a key in the address).
         let url = origin(&self.url);
+        let deadline = Instant::now() + self.timeout;
         let mut request = self
             .agent
             .post(self.url.as_str())
@@ -777,26 +870,30 @@ impl Post {
             .build()
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
-            .header("MCP-Protocol-Version", VERSION);
+            .header("MCP-Protocol-Version", self.protocol_version.as_str());
         for (name, value) in &self.headers {
             request = request.header(name.as_str(), value.as_str());
         }
         if let Some(session) = &self.session {
             request = request.header("Mcp-Session-Id", session.as_str());
         }
-        let body = serde_json::to_vec(message).map_err(|e| e.to_string())?;
+        let body = serde_json::to_vec(message).map_err(|e| SendError::Other(e.to_string()))?;
         let response = request
             .send(&body[..])
-            .map_err(|e| format!("cannot reach {url}: {e}"))?;
+            .map_err(|e| SendError::Other(format!("cannot reach {url}: {e}")))?;
         let status = response.status();
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok());
         let session = header("mcp-session-id").map(str::to_owned);
-        let stream = header("content-type").is_some_and(|t| t.starts_with("text/event-stream"));
+        let stream = is_event_stream(header("content-type"));
         let mut reader = BufReader::new(response.into_body().into_reader().take(MAX_REPLY));
         if !status.is_success() {
             let mut text = String::new();
             let _ = reader.take(4096).read_to_string(&mut text);
-            return Err(format!("{url} answered {status}: {}", text.trim()));
+            let message = format!("{url} answered {status}: {}", text.trim());
+            if status.as_u16() == 404 && self.session.is_some() {
+                return Err(SendError::SessionExpired(message));
+            }
+            return Err(SendError::Other(message));
         }
         let Some(id) = want else {
             return Ok((session, None));
@@ -804,41 +901,163 @@ impl Post {
         if !stream {
             return serde_json::from_reader(reader)
                 .map(|reply| (session, Some(reply)))
-                .map_err(|e| format!("{url} sent a bad reply: {e}"));
+                .map_err(|e| SendError::Other(format!("{url} sent a bad reply: {e}")));
         }
-        // The reply is one of the stream's events; others are notifications. An event's `data`
-        // lines are joined with newlines, and a blank line (or the end) closes it.
-        let (mut line, mut data) = (String::new(), String::new());
-        loop {
-            line.clear();
-            let read = reader
-                .read_line(&mut line)
-                .map_err(|e| format!("the stream from {url} broke: {e}"))?;
-            let text = line.trim_end_matches(['\r', '\n']);
-            if let Some(part) = text.strip_prefix("data:") {
-                if !data.is_empty() {
-                    data.push('\n');
+        let (reply, last_event_id) = read_sse_reply(&mut reader, url, id, true, progress)?;
+        if let Some(message) = reply {
+            return Ok((session, Some(message)));
+        }
+        if let Some(event_id) = last_event_id {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !remaining.is_zero()
+                && let Some(message) = self.resume_sse(
+                    url,
+                    id,
+                    &event_id,
+                    session.as_deref().or(self.session.as_deref()),
+                    remaining,
+                    progress,
+                )?
+            {
+                return Ok((session, Some(message)));
+            }
+        }
+        Err(SendError::Other(format!(
+            "{url} closed the stream without a reply"
+        )))
+    }
+
+    /// One bounded SSE resumption attempt via `GET` with `Last-Event-ID`.
+    fn resume_sse(
+        &self,
+        url: &str,
+        want: u64,
+        last_event_id: &str,
+        session: Option<&str>,
+        timeout: Duration,
+        progress: ProgressSink<'_>,
+    ) -> Result<Option<Value>, SendError> {
+        let mut request = self
+            .agent
+            .get(self.url.as_str())
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("Accept", "text/event-stream")
+            .header("Last-Event-ID", last_event_id)
+            .header("MCP-Protocol-Version", self.protocol_version.as_str());
+        for (name, value) in &self.headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        let response = request
+            .call()
+            .map_err(|e| SendError::Other(format!("cannot resume stream from {url}: {e}")))?;
+        let status = response.status();
+        let stream = is_event_stream(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+        );
+        let mut reader = BufReader::new(response.into_body().into_reader().take(MAX_REPLY));
+        if !status.is_success() {
+            let mut text = String::new();
+            let _ = reader.take(4096).read_to_string(&mut text);
+            return Err(SendError::Other(format!(
+                "{url} answered {status}: {}",
+                text.trim()
+            )));
+        }
+        if !stream {
+            return Err(SendError::Other(format!(
+                "{url} did not return an event stream on resume"
+            )));
+        }
+        let (reply, _) = read_sse_reply(&mut reader, url, want, false, progress)?;
+        Ok(reply)
+    }
+}
+
+fn is_event_stream(content_type: Option<&str>) -> bool {
+    content_type
+        .and_then(|t| t.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
+/// Reads an SSE stream until the reply to `want` arrives or the stream ends, returning the reply
+/// (if received) and the last non-empty `id:` field seen. Progress for `progress`'s token is
+/// reported on its sender.
+fn read_sse_reply<R: BufRead>(
+    reader: &mut R,
+    url: &str,
+    want: u64,
+    allow_eof_error: bool,
+    progress: ProgressSink<'_>,
+) -> Result<(Option<Value>, Option<String>), SendError> {
+    // The reply is one of the stream's events; others are notifications. An event's `data`
+    // lines are joined with newlines, and a blank line (or the end) closes it.
+    let (mut line, mut data) = (String::new(), String::new());
+    let mut last_event_id = None;
+    loop {
+        line.clear();
+        let read = match reader.read_line(&mut line) {
+            Ok(n) => n,
+            Err(e)
+                if allow_eof_error
+                    && last_event_id.is_some()
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                    ) =>
+            {
+                return Ok((None, last_event_id));
+            }
+            Err(e) => {
+                return Err(SendError::Other(format!(
+                    "the stream from {url} broke: {e}"
+                )));
+            }
+        };
+        let text = line.trim_end_matches(['\r', '\n']);
+        if let Some(part) = text.strip_prefix("id:") {
+            let value = part.strip_prefix(' ').unwrap_or(part);
+            if !value.contains('\0') {
+                last_event_id = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_owned())
+                };
+            }
+            continue;
+        }
+        if let Some(part) = text.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(part.strip_prefix(' ').unwrap_or(part));
+            continue;
+        }
+        if text.is_empty() {
+            if let Ok(message) = serde_json::from_str::<Value>(&data) {
+                if is_reply(&message, want) {
+                    return Ok((Some(message), last_event_id));
                 }
-                data.push_str(part.strip_prefix(' ').unwrap_or(part));
-                continue;
-            }
-            if text.is_empty() {
-                if let Ok(message) = serde_json::from_str::<Value>(&data) {
-                    if is_reply(&message, id) {
-                        return Ok((session, Some(message)));
-                    }
-                    if let Some((token, tx)) = progress
-                        && is_matching_progress(&message, token)
-                        && tx.send(HttpEvent::Progress).is_err()
-                    {
-                        return Err(format!("{url} stream cancelled"));
-                    }
+                if let Some((token, tx)) = progress
+                    && is_matching_progress(&message, token)
+                    && tx.send(HttpEvent::Progress).is_err()
+                {
+                    return Err(SendError::Other(format!("{url} stream cancelled")));
                 }
-                data.clear();
             }
-            if read == 0 {
-                return Err(format!("{url} closed the stream without a reply"));
-            }
+            data.clear();
+        }
+        if read == 0 {
+            return Ok((None, last_event_id));
         }
     }
 }
@@ -871,6 +1090,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::thread;
 
     static NEXT_TEST_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -1231,6 +1451,97 @@ done
         Server::connect(&connector, dir.path(), control).unwrap()
     }
 
+    struct TestReq {
+        method: String,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    impl TestReq {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        }
+
+        fn json(&self) -> Value {
+            serde_json::from_slice(&self.body).unwrap()
+        }
+    }
+
+    fn read_http_req(stream: &TcpStream) -> TestReq {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut reader = BufReader::new(stream);
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        let method = first.split_whitespace().next().unwrap().to_owned();
+        let mut headers = Vec::new();
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim_end().is_empty() {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                let name = k.trim().to_ascii_lowercase();
+                let value = v.trim().to_owned();
+                if name == "content-length" {
+                    length = value.parse().unwrap();
+                }
+                headers.push((name, value));
+            }
+        }
+        let mut body = vec![0u8; length];
+        if length > 0 {
+            reader.read_exact(&mut body).unwrap();
+        }
+        TestReq {
+            method,
+            headers,
+            body,
+        }
+    }
+
+    fn http_response(status: &str, content_type: &str, extra: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn spawn_scripted_server(
+        count: usize,
+        mut handler: impl FnMut(usize, TestReq) -> String + Send + 'static,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            for index in 0..count {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_req(&stream);
+                let resp = handler(index, req);
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+        (url, handle)
+    }
+
+    fn http_connector(url: String) -> Connector {
+        Connector {
+            name: "test".into(),
+            enabled: true,
+            transport: Transport::Http {
+                url,
+                headers: [("Authorization".into(), "Bearer tok".into())].into(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+        }
+    }
+
     #[test]
     fn an_error_names_the_server_without_the_path_of_its_address() {
         let post = Post {
@@ -1239,9 +1550,13 @@ done
             url: "http://127.0.0.1:1/mcp/s3cret?key=s3cret".into(),
             headers: Vec::new(),
             session: None,
+            protocol_version: VERSION.to_owned(),
             timeout: Duration::from_secs(5),
         };
-        let error = post.send(&serde_json::json!({}), None, None).unwrap_err();
+        let SendError::Other(error) = post.send(&serde_json::json!({}), None, None).unwrap_err()
+        else {
+            panic!("expected a connection error");
+        };
         assert!(error.contains("http://127.0.0.1:1:"), "{error}");
         assert!(!error.contains("s3cret"), "{error}");
     }
@@ -1578,5 +1893,359 @@ done
         assert_eq!(cancelled["method"], "notifications/cancelled");
         assert_eq!(cancelled["params"]["requestId"], 3);
         assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn negotiates_2025_11_25_and_sends_delete_on_drop() {
+        let (url, handle) = spawn_scripted_server(5, |step, req| match step {
+            0 => {
+                assert_eq!(req.method, "POST");
+                assert_eq!(req.header("authorization"), Some("Bearer tok"));
+                let body = req.json();
+                assert_eq!(body["method"], "initialize");
+                assert_eq!(body["params"]["protocolVersion"], "2025-11-25");
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "mock", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response(
+                    "200 OK",
+                    "application/json",
+                    "Mcp-Session-Id: sess-abc\r\n",
+                    &reply,
+                )
+            }
+            1 => {
+                assert_eq!(req.method, "POST");
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-11-25"));
+                assert_eq!(req.header("mcp-session-id"), Some("sess-abc"));
+                assert_eq!(req.json()["method"], "notifications/initialized");
+                http_response("202 Accepted", "application/json", "", "")
+            }
+            2 => {
+                assert_eq!(req.method, "POST");
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-11-25"));
+                assert_eq!(req.header("mcp-session-id"), Some("sess-abc"));
+                let body = req.json();
+                assert_eq!(body["method"], "tools/list");
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"tools": [{"name": "ping", "inputSchema": {"type": "object"}}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            3 => {
+                assert_eq!(req.method, "POST");
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-11-25"));
+                assert_eq!(req.header("mcp-session-id"), Some("sess-abc"));
+                let body = req.json();
+                assert_eq!(body["method"], "tools/call");
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"content": [{"type": "text", "text": "pong"}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            4 => {
+                assert_eq!(req.method, "DELETE");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-abc"));
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-11-25"));
+                assert_eq!(req.header("authorization"), Some("Bearer tok"));
+                "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned()
+            }
+            other => panic!("unexpected request {other}"),
+        });
+
+        let control = Control::default();
+        let mut server = Server::connect(&http_connector(url), Path::new("."), &control).unwrap();
+        let out = server
+            .call("ping", &Map::new(), &control, SETUP, None)
+            .unwrap();
+        assert_eq!(out, "pong");
+        drop(server);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn falls_back_to_server_negotiated_2025_06_18_protocol_version() {
+        let (url, handle) = spawn_scripted_server(4, |step, req| match step {
+            0 => {
+                let body = req.json();
+                assert_eq!(body["params"]["protocolVersion"], "2025-11-25");
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "older", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            1 => {
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-06-18"));
+                http_response("202 Accepted", "application/json", "", "")
+            }
+            2 => {
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-06-18"));
+                let body = req.json();
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            3 => {
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-06-18"));
+                let body = req.json();
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"content": [{"type": "text", "text": "ok"}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            other => panic!("unexpected request {other}"),
+        });
+
+        let control = Control::default();
+        let mut server = Server::connect(&http_connector(url), Path::new("."), &control).unwrap();
+        let out = server
+            .call("echo", &Map::new(), &control, SETUP, None)
+            .unwrap();
+        assert_eq!(out, "ok");
+        drop(server);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn resumes_dropped_sse_stream_once_with_last_event_id() {
+        let mut call_id = Value::Null;
+        let (url, handle) = spawn_scripted_server(6, move |step, req| match step {
+            0 => {
+                let body = req.json();
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "sse", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response(
+                    "200 OK",
+                    "application/json",
+                    "Mcp-Session-Id: sess-sse\r\n",
+                    &reply,
+                )
+            }
+            1 => http_response("202 Accepted", "application/json", "", ""),
+            2 => {
+                let body = req.json();
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"tools": [{"name": "streamed", "inputSchema": {"type": "object"}}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            3 => {
+                assert_eq!(req.method, "POST");
+                let body = req.json();
+                call_id = body["id"].clone();
+                let sse = "id: evt-42\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n\n";
+                http_response("200 OK", "text/event-stream; charset=utf-8", "", sse)
+            }
+            4 => {
+                assert_eq!(req.method, "GET");
+                assert_eq!(req.header("last-event-id"), Some("evt-42"));
+                assert_eq!(req.header("accept"), Some("text/event-stream"));
+                assert_eq!(req.header("mcp-session-id"), Some("sess-sse"));
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-11-25"));
+                assert_eq!(req.header("authorization"), Some("Bearer tok"));
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": call_id,
+                    "result": {"content": [{"type": "text", "text": "resumed ok"}]}
+                })
+                .to_string();
+                let sse = format!("id: evt-43\ndata: {reply}\n\n");
+                http_response("200 OK", "text/event-stream", "", &sse)
+            }
+            5 => {
+                assert_eq!(req.method, "DELETE");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-sse"));
+                "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned()
+            }
+            other => panic!("unexpected request {other}"),
+        });
+
+        let control = Control::default();
+        let mut server = Server::connect(&http_connector(url), Path::new("."), &control).unwrap();
+        let out = server
+            .call("streamed", &Map::new(), &control, SETUP, None)
+            .unwrap();
+        assert_eq!(out, "resumed ok");
+        drop(server);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn reinitializes_once_and_retries_on_404_with_active_session() {
+        let (url, handle) = spawn_scripted_server(12, |step, req| match step {
+            0 => {
+                let body = req.json();
+                assert_eq!(body["method"], "initialize");
+                assert_eq!(req.header("mcp-session-id"), None);
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "reinit", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response(
+                    "200 OK",
+                    "application/json",
+                    "Mcp-Session-Id: sess-1\r\n",
+                    &reply,
+                )
+            }
+            1 => {
+                assert_eq!(req.header("mcp-session-id"), Some("sess-1"));
+                http_response("202 Accepted", "application/json", "", "")
+            }
+            2 => {
+                assert_eq!(req.header("mcp-session-id"), Some("sess-1"));
+                let body = req.json();
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"tools": [{"name": "work", "inputSchema": {"type": "object"}}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            3 => {
+                assert_eq!(req.header("mcp-session-id"), Some("sess-1"));
+                assert_eq!(req.json()["method"], "tools/call");
+                http_response("404 Not Found", "text/plain", "", "session expired")
+            }
+            4 => {
+                let body = req.json();
+                assert_eq!(body["method"], "initialize");
+                assert_eq!(req.header("mcp-session-id"), None);
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "reinit", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response(
+                    "200 OK",
+                    "application/json",
+                    "Mcp-Session-Id: sess-2\r\n",
+                    &reply,
+                )
+            }
+            5 => {
+                assert_eq!(req.json()["method"], "notifications/initialized");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-2"));
+                http_response("202 Accepted", "application/json", "", "")
+            }
+            6 => {
+                let body = req.json();
+                assert_eq!(body["method"], "tools/call");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-2"));
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"content": [{"type": "text", "text": "recovered"}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            7 => {
+                assert_eq!(req.header("mcp-session-id"), Some("sess-2"));
+                assert_eq!(req.json()["method"], "tools/call");
+                http_response("404 Not Found", "text/plain", "", "expired again")
+            }
+            8 => {
+                let body = req.json();
+                assert_eq!(body["method"], "initialize");
+                assert_eq!(req.header("mcp-session-id"), None);
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "reinit", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response(
+                    "200 OK",
+                    "application/json",
+                    "Mcp-Session-Id: sess-3\r\n",
+                    &reply,
+                )
+            }
+            9 => {
+                assert_eq!(req.json()["method"], "notifications/initialized");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-3"));
+                http_response("202 Accepted", "application/json", "", "")
+            }
+            10 => {
+                assert_eq!(req.json()["method"], "tools/call");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-3"));
+                http_response("404 Not Found", "text/plain", "", "still gone")
+            }
+            11 => {
+                assert_eq!(req.method, "DELETE");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-3"));
+                "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned()
+            }
+            other => panic!("unexpected request {other}"),
+        });
+
+        let control = Control::default();
+        let mut server = Server::connect(&http_connector(url), Path::new("."), &control).unwrap();
+        let out = server
+            .call("work", &Map::new(), &control, SETUP, None)
+            .unwrap();
+        assert_eq!(out, "recovered");
+        // Second 404 in the same request fails instead of retrying indefinitely.
+        let err = server
+            .call("work", &Map::new(), &control, SETUP, None)
+            .unwrap_err();
+        assert!(err.contains("404"), "{err}");
+        drop(server);
+        handle.join().unwrap();
     }
 }

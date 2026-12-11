@@ -26,6 +26,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
 const SECRET_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_OPEN: usize = 32;
+const PROTOCOL_VERSION: &str = "2025-11-25";
 const MAX_EVENT_TOPIC: usize = 64;
 const MAX_EVENT_SOURCE: usize = 64;
 const MAX_EVENT_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -34,6 +35,14 @@ const MAX_PENDING_EVENTS: usize = 64;
 const ERR_SERVER: i64 = -32000;
 const ERR_FORBIDDEN: i64 = -32003;
 const ERR_INVALID_PARAMS: i64 = -32602;
+
+fn negotiate_version(requested: Option<&str>) -> &'static str {
+    if requested == Some("2025-06-18") {
+        "2025-06-18"
+    } else {
+        PROTOCOL_VERSION
+    }
+}
 
 /// One MCP tool call arriving over the loopback bridge for `Core` to authorize and run.
 pub struct BridgeCall {
@@ -143,6 +152,8 @@ struct BridgeCtx {
     generation: u64,
     tx: Sender<Msg>,
     expected_auth: Arc<String>,
+    /// `Mcp-Session-Id: <id>\r\n`, sent on every successful POST reply.
+    session_header: Arc<str>,
     stop: Arc<AtomicBool>,
     pending_events: Arc<AtomicUsize>,
 }
@@ -161,6 +172,7 @@ impl BridgeHandle {
             generation,
             tx,
             expected_auth: Arc::new(format!("Bearer {token}")),
+            session_header: format!("Mcp-Session-Id: {}\r\n", sys::random_hex(16)).into(),
             stop: stop.clone(),
             pending_events: Arc::new(AtomicUsize::new(0)),
         };
@@ -305,15 +317,6 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
         }
         _ => {}
     }
-    if head.method != "POST" {
-        write_json_with_headers(
-            stream,
-            405,
-            "Allow: POST\r\n",
-            &json!({"error": "method not allowed"}),
-        );
-        return;
-    }
     if head.path != "/mcp" {
         write_json(stream, 404, &json!({"error": "not found"}));
         return;
@@ -325,6 +328,23 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
     {
         write_json(stream, 401, &json!({"error": "unauthorized"}));
         return;
+    }
+    match head.method.as_str() {
+        "POST" => {}
+        // DELETE ends the session: it has no body, so it is not held to the JSON content type.
+        "DELETE" => {
+            write_empty(stream, 204, "");
+            return;
+        }
+        _ => {
+            write_json_with_headers(
+                stream,
+                405,
+                "Allow: POST, DELETE\r\n",
+                &json!({"error": "method not allowed"}),
+            );
+            return;
+        }
     }
     if !head
         .content_type
@@ -387,24 +407,27 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
             accept_bate_event(stream, ctx, &params);
             return;
         }
-        write_empty(stream, 202);
+        write_empty(stream, 202, &ctx.session_header);
         return;
     }
     let Some(id) = id else {
-        write_empty(stream, 202);
+        write_empty(stream, 202, &ctx.session_header);
         return;
     };
     let params = obj.get("params").cloned().unwrap_or(Value::Null);
     let reply = match rpc_method {
-        "initialize" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "bate", "version": "0.1"}
-            }
-        }),
+        "initialize" => {
+            let version = negotiate_version(params["protocolVersion"].as_str());
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "bate", "version": "0.1"}
+                }
+            })
+        }
         "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
         "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tool_schemas()}}),
         "tools/call" => {
@@ -471,7 +494,7 @@ fn handle_connection(stream: &TcpStream, ctx: &BridgeCtx) {
             "error": {"code": -32601, "message": format!("unknown method `{rpc_method}`")}
         }),
     };
-    write_json(stream, 200, &reply);
+    write_json_with_headers(stream, 200, &ctx.session_header, &reply);
 }
 
 /// Validates a `notifications/bate/event` notification and hands it to `Core`, bounded and
@@ -513,7 +536,7 @@ fn accept_bate_event(stream: &TcpStream, ctx: &BridgeCtx, params: &Value) {
                 );
                 return;
             }
-            write_empty(stream, 202);
+            write_empty(stream, 202, &ctx.session_header);
         }
         Err(why) => {
             write_json(
@@ -815,10 +838,15 @@ fn write_json_with_headers(mut stream: &TcpStream, status: u16, extra_headers: &
     );
 }
 
-fn write_empty(mut stream: &TcpStream, status: u16) {
+fn write_empty(mut stream: &TcpStream, status: u16, extra_headers: &str) {
+    let length = if status == 204 {
+        ""
+    } else {
+        "content-length: 0\r\n"
+    };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} -\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        "HTTP/1.1 {status} -\r\n{extra_headers}{length}connection: close\r\n\r\n"
     );
 }
 
@@ -1181,14 +1209,24 @@ mod tests {
         );
         assert_eq!(send_raw(port, &dup_cl).0, 400);
 
-        // Non-POST method returns 405 with Allow: POST.
-        let get_req = format!("GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        // An authenticated method other than POST or DELETE returns 405 with its Allow list.
+        let get_req =
+            format!("GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth}\r\n\r\n");
         let (status, head, _) = send_raw(port, &get_req);
         assert_eq!(status, 405);
         assert!(
-            head.lines().any(|l| l.eq_ignore_ascii_case("allow: post")),
-            "missing Allow: POST in {head}"
+            head.lines()
+                .any(|l| l.eq_ignore_ascii_case("allow: post, delete")),
+            "missing Allow: POST, DELETE in {head}"
         );
+
+        // DELETE ends the session without a body, so no JSON Content-Type is asked of it.
+        for content_type in ["", "Content-Type: text/plain\r\n"] {
+            let delete = format!(
+                "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth}\r\n{content_type}\r\n"
+            );
+            assert_eq!(send_raw(port, &delete).0, 204, "{content_type:?}");
+        }
     }
 
     #[test]
@@ -1307,6 +1345,184 @@ mod tests {
                 "host {host} should be accepted"
             );
         }
+    }
+
+    fn send_method(
+        port: u16,
+        method: &str,
+        auth: Option<&str>,
+        extra_headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> (u16, Vec<(String, String)>, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut req = format!("{method} /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+        if let Some(a) = auth {
+            req.push_str("Authorization: ");
+            req.push_str(a);
+            req.push_str("\r\n");
+        }
+        for (name, value) in extra_headers {
+            req.push_str(name);
+            req.push_str(": ");
+            req.push_str(value);
+            req.push_str("\r\n");
+        }
+        if let Some(body) = body {
+            req.push_str("Content-Type: application/json\r\nContent-Length: ");
+            req.push_str(&body.len().to_string());
+            req.push_str("\r\n\r\n");
+            req.push_str(body);
+        } else {
+            req.push_str("\r\n");
+        }
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        let (head, body) = resp.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.split("\r\n");
+        let status: u16 = lines
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let headers = lines
+            .filter_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                Some((k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            })
+            .collect();
+        (status, headers, body.to_owned())
+    }
+
+    fn response_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn negotiates_streamable_http_session_version_get_and_delete() {
+        let (tx, _rx) = mpsc::channel();
+        let bridge = BridgeHandle::start("b2".into(), 1, tx).unwrap();
+        let port = bridge.port();
+        let auth = match &bridge.connector().transport {
+            Transport::Http { headers, .. } => headers["Authorization"].clone(),
+            _ => panic!("expected http connector"),
+        };
+
+        // Auth is checked before method dispatch: unauthenticated GET and DELETE get 401.
+        assert_eq!(send_method(port, "GET", None, &[], None).0, 401);
+        assert_eq!(
+            send_method(port, "GET", Some("Bearer wrong"), &[], None).0,
+            401
+        );
+        assert_eq!(send_method(port, "DELETE", None, &[], None).0, 401);
+        assert_eq!(
+            send_method(port, "DELETE", Some("Bearer wrong"), &[], None).0,
+            401
+        );
+
+        // initialize negotiates 2025-11-25 and returns Mcp-Session-Id.
+        let init_2025_11_25 = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25"}
+        })
+        .to_string();
+        let (status, headers, body) =
+            send_method(port, "POST", Some(&auth), &[], Some(&init_2025_11_25));
+        assert_eq!(status, 200);
+        let session_id = response_header(&headers, "mcp-session-id")
+            .expect("Mcp-Session-Id header")
+            .to_owned();
+        assert_eq!(session_id.len(), 32);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["result"]["protocolVersion"], "2025-11-25");
+
+        // initialize echoes 2025-06-18 when requested, and falls back to 2025-11-25 otherwise.
+        let init_2025_06_18 = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"}
+        })
+        .to_string();
+        let (status, headers, body) =
+            send_method(port, "POST", Some(&auth), &[], Some(&init_2025_06_18));
+        assert_eq!(status, 200);
+        assert_eq!(
+            response_header(&headers, "mcp-session-id"),
+            Some(session_id.as_str())
+        );
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["result"]["protocolVersion"], "2025-06-18");
+
+        let init_other = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05"}
+        })
+        .to_string();
+        let (status, _, body) = send_method(port, "POST", Some(&auth), &[], Some(&init_other));
+        assert_eq!(status, 200);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["result"]["protocolVersion"], "2025-11-25");
+
+        // Subsequent POST notifications and requests echo the same Mcp-Session-Id.
+        let notif = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
+        let (status, headers, _) = send_method(
+            port,
+            "POST",
+            Some(&auth),
+            &[("Mcp-Session-Id", session_id.as_str())],
+            Some(&notif),
+        );
+        assert_eq!(status, 202);
+        assert_eq!(
+            response_header(&headers, "mcp-session-id"),
+            Some(session_id.as_str())
+        );
+
+        let list =
+            json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}}).to_string();
+        let (status, headers, _) = send_method(
+            port,
+            "POST",
+            Some(&auth),
+            &[("Mcp-Session-Id", session_id.as_str())],
+            Some(&list),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(
+            response_header(&headers, "mcp-session-id"),
+            Some(session_id.as_str())
+        );
+
+        // Authenticated GET and other unsupported methods return 405 with Allow: POST, DELETE.
+        let (status, headers, _) = send_method(port, "GET", Some(&auth), &[], None);
+        assert_eq!(status, 405);
+        assert_eq!(response_header(&headers, "allow"), Some("POST, DELETE"));
+
+        let (status, headers, _) = send_method(port, "PUT", Some(&auth), &[], None);
+        assert_eq!(status, 405);
+        assert_eq!(response_header(&headers, "allow"), Some("POST, DELETE"));
+
+        // Authenticated DELETE terminates the session cleanly with 204 No Content.
+        let (status, _, body) = send_method(
+            port,
+            "DELETE",
+            Some(&auth),
+            &[("Mcp-Session-Id", session_id.as_str())],
+            None,
+        );
+        assert_eq!(status, 204);
+        assert!(body.is_empty());
     }
 
     #[test]

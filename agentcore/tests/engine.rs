@@ -1301,7 +1301,7 @@ fn call_tool_calls_a_connector_tool_with_no_turn_and_refuses_a_blocked_one() {
     assert_eq!(log.lines().count(), 1, "{log}");
 }
 
-/// Reads one HTTP request: its header block in lower case, and its JSON body.
+/// Reads one HTTP request: its header block in lower case, and its JSON body if present.
 fn read_http(stream: &std::net::TcpStream) -> (String, Value) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let (mut head, mut length) = (String::new(), 0);
@@ -1319,7 +1319,12 @@ fn read_http(stream: &std::net::TcpStream) -> (String, Value) {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    (head, serde_json::from_slice(&body).unwrap())
+    let body = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&body).unwrap()
+    };
+    (head, body)
 }
 
 /// An MCP server over HTTP with one tool, `hello`. Replies to `tools/call` as an event stream,
@@ -1335,8 +1340,17 @@ fn mcp_http() -> (String, Receiver<(String, Value)>) {
             let id = body["id"].clone();
             let result =
                 |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
-            let (status, kind, extra, payload) = match body["method"].as_str().unwrap() {
-                "initialize" => (
+            let (status, kind, extra, payload) = match body["method"].as_str() {
+                None if head.starts_with("get /mcp ") => (
+                    "302 Found",
+                    "text/plain",
+                    "location: /moved\r\n",
+                    String::new(),
+                ),
+                None if head.starts_with("get /moved ") => {
+                    ("404 Not Found", "text/plain", "", String::new())
+                }
+                Some("initialize") => (
                     "200 OK",
                     "application/json",
                     "mcp-session-id: sess-1\r\n",
@@ -1345,16 +1359,20 @@ fn mcp_http() -> (String, Receiver<(String, Value)>) {
                         "serverInfo": {"name": "web", "version": "1"}}),
                     ),
                 ),
-                "tools/list" => (
+                Some("tools/list") => (
                     "200 OK",
                     "application/json",
                     "",
                     result(
                         json!({"tools": [{"name": "hello", "inputSchema": {"type": "object"}},
-                            {"name": "slow", "inputSchema": {"type": "object"}}]}),
+                            {"name": "slow", "inputSchema": {"type": "object"}},
+                            {"name": "redirect", "inputSchema": {"type": "object"}}]}),
                     ),
                 ),
-                "tools/call" => ("200 OK", "text/event-stream", "", {
+                Some("tools/call") if body["params"]["name"] == "redirect" => {
+                    ("200 OK", "text/event-stream", "", "id: last\n\n".into())
+                }
+                Some("tools/call") => ("200 OK", "text/event-stream", "", {
                     // One event whose data is split over two lines.
                     let reply = result(json!({"content": [{"type": "text", "text": "from http"}]}));
                     let (a, b) = reply.split_at(reply.find(',').unwrap() + 1);
@@ -1429,6 +1447,35 @@ fn an_http_connector_keeps_its_session_and_headers_and_reads_a_streamed_reply() 
         "{head}"
     );
     assert_eq!(body["params"]["name"], "hello");
+}
+
+#[test]
+fn an_http_connector_rejects_a_redirect_when_resuming_a_stream() {
+    let dir = workdir("mcp-http-redirect");
+    let (url, _seen) = mcp_http();
+    let model = Model::serve(Vec::new());
+    let mut engine = Engine::start(&dir, &model);
+    let connectors = vec![connector(
+        "web",
+        Transport::Http {
+            url,
+            headers: Default::default(),
+        },
+    )];
+    assert_eq!(engine.request(Op::Connectors { connectors }), None);
+    // The connector is reported loaded on its own, before or after the call's response.
+    engine.send(Op::CallTool {
+        tool: "web__redirect".into(),
+        args: serde_json::Map::new(),
+    });
+    let events = engine.until(|e| matches!(e, Event::Response { .. }));
+    let Some(Event::Response {
+        error: Some(error), ..
+    }) = events.last()
+    else {
+        panic!("the call did not fail: {events:?}");
+    };
+    assert!(error.contains("answered 302"), "{error}");
 }
 
 #[test]
