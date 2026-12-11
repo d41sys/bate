@@ -449,10 +449,8 @@ pub fn run(
             });
             find_files(dir, rel_root, pattern, max_results, control)
         }
-        "apply_patch" => {
-            let patch = text("patch")?;
-            apply_patch(dir, patch, control)
-        }
+        // Only with the files the user was asked about: `apply_patch`.
+        "apply_patch" => Err("apply_patch runs only with the files the user approved".into()),
         "web_fetch" => {
             let url = text("url")?;
             let max = number("maxChars")
@@ -2308,12 +2306,12 @@ fn check_collisions(staged: &[StagedOp]) -> Result<(), String> {
 /// The files `apply_patch` would change, each once, in the order the patch names them: full
 /// paths with no link in them, each asked about on its own. The patch is checked whole first,
 /// so one that cannot apply asks nothing.
-pub fn patch_targets(dir: &Path, args: &Map<String, Value>) -> Result<Vec<String>, String> {
-    let patch = args
-        .get("patch")
-        .and_then(Value::as_str)
-        .ok_or("`patch` must be text")?;
-    plan_patch(dir, patch)?
+pub fn patch_targets(dir: &Path, patch: &str) -> Result<Vec<String>, String> {
+    targets(&plan_patch(dir, patch)?)
+}
+
+fn targets(staged: &[StagedOp]) -> Result<Vec<String>, String> {
+    staged
         .iter()
         .map(|op| {
             let (StagedOp::Write { path, .. } | StagedOp::Delete { path, .. }) = op;
@@ -2324,9 +2322,20 @@ pub fn patch_targets(dir: &Path, args: &Map<String, Value>) -> Result<Vec<String
         .collect()
 }
 
-/// Applies `patch` as `plan_patch` staged it and keeps `Event::Kept` copies of every file.
-fn apply_patch(dir: &Path, patch: &str, control: &Control) -> Result<String, String> {
+/// Applies `patch` as `plan_patch` stages it now and keeps `Event::Kept` copies of every file.
+/// Planned again so edits made while the user was asked are picked up, but written only when it
+/// still changes exactly the `approved` files (`patch_targets`): a folder swapped for a link
+/// meanwhile would send a write where nobody allowed it.
+pub fn apply_patch(
+    dir: &Path,
+    patch: &str,
+    approved: &[String],
+    control: &Control,
+) -> Result<String, String> {
     let staged = plan_patch(dir, patch)?;
+    if targets(&staged)? != approved {
+        return Err("The files changed while you were asked; nothing was written.".into());
+    }
     let mut summary = Vec::with_capacity(staged.len());
     for op in staged {
         match op {
@@ -2537,6 +2546,11 @@ mod tests {
 
     fn call(name: &str, args: Value, dir: &Path) -> Result<String, String> {
         run(name, args.as_object().unwrap(), dir, &Control::default())
+    }
+
+    /// Applies `patch` as if the user approved every file it names.
+    fn apply(dir: &Path, patch: &str, control: &Control) -> Result<String, String> {
+        apply_patch(dir, patch, &patch_targets(dir, patch)?, control)
     }
 
     #[test]
@@ -3280,7 +3294,7 @@ mod tests {
             "*** Add File: folder/child\n+child\n*** Add File: folder\n+file\n",
         ] {
             let patch = format!("*** Add File: first.txt\n+untouched\n{rest}");
-            assert!(call("apply_patch", json!({"patch": patch}), &d).is_err());
+            assert!(apply(&d, &patch, &Control::default()).is_err());
             assert!(!d.join("first.txt").exists());
             assert!(!d.join("folder").exists());
             assert_eq!(fs::read_to_string(d.join("real.txt")).unwrap(), "old\n");
@@ -3304,11 +3318,38 @@ mod tests {
 -middle
 +new
 ";
-        call("apply_patch", json!({"patch": patch}), &d).unwrap();
+        apply(&d, patch, &Control::default()).unwrap();
         assert_eq!(
             fs::read_to_string(d.join("real/file.txt")).unwrap(),
             "new\n"
         );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn apply_patch_writes_nothing_when_its_files_differ_from_the_approved_ones() {
+        let d = dir("patch-approved").canonicalize().unwrap();
+        fs::create_dir(d.join("sub")).unwrap();
+        let patch = "*** Add File: sub/a.txt\n+a\n*** Add File: b.txt\n+b\n";
+        let planned = patch_targets(&d, patch).unwrap();
+        let control = Control::default();
+        let reversed = [planned[1].clone(), planned[0].clone()];
+        for approved in [&planned[..1], &reversed[..]] {
+            let err = apply_patch(&d, patch, approved, &control).unwrap_err();
+            assert_eq!(
+                err,
+                "The files changed while you were asked; nothing was written."
+            );
+        }
+        assert!(!d.join("sub/a.txt").exists() && !d.join("b.txt").exists());
+        assert!(lock(&control.kept).is_empty());
+        let err = call("apply_patch", json!({"patch": patch}), &d).unwrap_err();
+        assert_eq!(
+            err,
+            "apply_patch runs only with the files the user approved"
+        );
+        apply_patch(&d, patch, &planned, &control).unwrap();
+        assert_eq!(fs::read_to_string(d.join("sub/a.txt")).unwrap(), "a\n");
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -3340,13 +3381,7 @@ mod tests {
 *** End Patch
 ";
         let control = Control::default();
-        let summary = run(
-            "apply_patch",
-            json!({"patch": patch}).as_object().unwrap(),
-            &d,
-            &control,
-        )
-        .unwrap();
+        let summary = apply(&d, patch, &control).unwrap();
         assert!(summary.contains("M a.txt"), "{summary}");
         assert!(summary.contains("A sub/new_name.txt"), "{summary}");
         assert!(summary.contains("D old_name.txt"), "{summary}");
@@ -3450,13 +3485,7 @@ deleted file mode 100644
 -old
 ";
         let control = Control::default();
-        run(
-            "apply_patch",
-            json!({"patch": patch}).as_object().unwrap(),
-            &d,
-            &control,
-        )
-        .unwrap();
+        apply(&d, patch, &control).unwrap();
 
         // Trailing spaces on untouched context line are preserved while the changed line updates.
         assert_eq!(
@@ -3509,13 +3538,7 @@ deleted file mode 100644
 *** End Patch
 ";
         let control = Control::default();
-        let err = run(
-            "apply_patch",
-            json!({"patch": failing_patch}).as_object().unwrap(),
-            &d,
-            &control,
-        )
-        .unwrap_err();
+        let err = apply(&d, failing_patch, &control).unwrap_err();
         assert!(err.contains("failed to match"), "{err}");
         // Zero writes on disk and zero undo snapshots recorded.
         assert_eq!(fs::read_to_string(d.join("good.txt")).unwrap(), "before\n");
@@ -3533,7 +3556,7 @@ deleted file mode 100644
             "*** Begin Patch\n*** Delete File: missing.txt\n*** End Patch",
         ] {
             assert!(
-                call("apply_patch", json!({"patch": bad}), &d).is_err(),
+                apply(&d, bad, &Control::default()).is_err(),
                 "expected error for patch: {bad}"
             );
         }
@@ -3555,15 +3578,13 @@ deleted file mode 100644
     fn find_files_and_apply_patch_refuse_credential_folders() {
         let etc = Path::new("/etc");
         let patch = "*** Begin Patch\n*** Update File: sudoers\n@@\n-a\n+b\n*** End Patch";
-        for (tool, args) in [
-            ("find_files", json!({})),
-            ("apply_patch", json!({"patch": patch})),
-            (
-                "apply_patch",
-                json!({"patch": "*** Begin Patch\n*** Add File: sudoers.d/bate\n+x\n*** End Patch"}),
-            ),
+        let add = "*** Begin Patch\n*** Add File: sudoers.d/bate\n+x\n*** End Patch";
+        for (tool, result) in [
+            ("find_files", call("find_files", json!({}), etc)),
+            ("apply_patch", apply(etc, patch, &Control::default())),
+            ("apply_patch", apply(etc, add, &Control::default())),
         ] {
-            let err = call(tool, args, etc).unwrap_err();
+            let err = result.unwrap_err();
             assert!(
                 err.starts_with("Refused by credential-folder guard:"),
                 "unexpected error for `{tool}`: {err}"
