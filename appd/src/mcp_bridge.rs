@@ -231,6 +231,7 @@ fn handle_connection(stream: &TcpStream, cfg: &BridgeConfig, tx: &Sender<Msg>) {
     }
     match head.method.as_str() {
         "POST" => {}
+        // DELETE ends the session: it has no body, so it is not held to the JSON content type.
         "DELETE" => {
             write_empty(stream, 204, "");
             return;
@@ -871,6 +872,14 @@ mod tests {
                 .any(|l| l.eq_ignore_ascii_case("allow: post, delete")),
             "missing Allow: POST, DELETE in {head}"
         );
+
+        // DELETE ends the session without a body, so no JSON Content-Type is asked of it.
+        for content_type in ["", "Content-Type: text/plain\r\n"] {
+            let delete = format!(
+                "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth}\r\n{content_type}\r\n"
+            );
+            assert_eq!(send_raw(port, &delete).0, 204, "{content_type:?}");
+        }
     }
 
     #[test]
