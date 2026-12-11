@@ -1181,21 +1181,27 @@ impl Turn {
             Err(out) => (out, true),
         };
         let image = lock(&self.control.image).take();
-        // The copies go before the result, which names the first (for single-file tools, the only one).
+        // The copies go before the result, which names the first; the others name it in
+        // `change`, and the first says how many there are, so one undo puts back every file
+        // the call changed. A call that changed a file it could not keep, or whose copies
+        // cannot all be named, sends none and offers no undo: never one for some files only.
         let kept_list = std::mem::take(&mut *lock(&self.control.kept));
-        let mut undo = None;
-        for k in kept_list {
-            if let Ok(id) = crate::session::new_id() {
-                self.out.send(&Event::Kept {
-                    id: id.clone(),
-                    path: k.path,
-                    earlier: k.earlier,
-                    after: k.after,
-                });
-                if undo.is_none() {
-                    undo = Some(id);
-                }
-            }
+        let named: Option<Vec<_>> = kept_list
+            .into_iter()
+            .map(|k| Some((crate::session::new_id().ok()?, k?)))
+            .collect();
+        let named = named.unwrap_or_default();
+        let copies = u32::try_from(named.len()).ok().filter(|&n| n > 1);
+        let undo = named.first().map(|(id, _)| id.clone());
+        for (n, (id, k)) in named.into_iter().enumerate() {
+            self.out.send(&Event::Kept {
+                id,
+                path: k.path,
+                earlier: k.earlier,
+                after: k.after,
+                change: if n == 0 { None } else { undo.clone() },
+                copies: if n == 0 { copies } else { None },
+            });
         }
         self.out.send(&Event::ToolEnd {
             call: id,

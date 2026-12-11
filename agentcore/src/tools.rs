@@ -59,7 +59,9 @@ pub struct Control {
     /// The question the turn waits on, so `answer` can refuse any other.
     pub question: Mutex<Option<String>>,
     /// Files the last `write`, `edit`, or `apply_patch` changed, with their earlier text; the turn takes them.
-    pub kept: Mutex<Vec<Kept>>,
+    /// `None` for a file it changed and could not keep: then the call keeps none, so an undo
+    /// never puts back only some of its files.
+    pub kept: Mutex<Vec<Option<Kept>>>,
     /// An image loaded by `read`, for the turn to attach as multimodal content for the model.
     pub image: Mutex<Option<ImageData>>,
 }
@@ -1223,19 +1225,18 @@ fn earlier(p: &Path) -> Option<Option<String>> {
 }
 
 /// Notes what a change to `p` left (`after`, `None` when it removed the file), for the turn to
-/// send with the earlier text. The path is the file's real one, so that nothing above it can
-/// be a link later.
+/// send with the earlier text, or that the change could not be kept. The path is the file's
+/// real one, so that nothing above it can be a link later.
 fn keep(control: &Control, p: &Path, earlier: Option<Option<String>>, after: Option<&str>) {
-    if let Some(kept) = earlier.and_then(|earlier| {
+    let kept = earlier.and_then(|earlier| {
         let path = p.parent()?.canonicalize().ok()?.join(p.file_name()?);
         Some(Kept {
             path: path.to_str()?.to_owned(),
             earlier,
             after: after.map(|a| proto::undo::digest(a.as_bytes())),
         })
-    }) {
-        lock(&control.kept).push(kept);
-    }
+    });
+    lock(&control.kept).push(kept);
 }
 
 struct FindWalker<'a> {
@@ -2691,7 +2692,7 @@ mod tests {
     fn kept(name: &str, args: Value, dir: &Path) -> Option<Kept> {
         let control = Control::default();
         run(name, args.as_object().unwrap(), dir, &control).unwrap();
-        lock(&control.kept).pop()
+        lock(&control.kept).pop().flatten()
     }
 
     #[test]
@@ -3367,7 +3368,10 @@ mod tests {
         );
         assert!(!d.join("remove_me.txt").exists());
 
-        let snapshots = std::mem::take(&mut *lock(&control.kept));
+        let snapshots: Vec<_> = std::mem::take(&mut *lock(&control.kept))
+            .into_iter()
+            .map(Option::unwrap)
+            .collect();
         assert_eq!(snapshots.len(), 5);
         assert_eq!(snapshots[0].path, d.join("a.txt").to_str().unwrap());
         assert_eq!(
@@ -3465,7 +3469,10 @@ deleted file mode 100644
         );
         assert!(!d.join("obsolete.txt").exists());
 
-        let snapshots = std::mem::take(&mut *lock(&control.kept));
+        let snapshots: Vec<_> = std::mem::take(&mut *lock(&control.kept))
+            .into_iter()
+            .map(Option::unwrap)
+            .collect();
         assert_eq!(snapshots.len(), 3);
         assert_eq!(snapshots[0].path, d.join("one.rs").to_str().unwrap());
         assert_eq!(

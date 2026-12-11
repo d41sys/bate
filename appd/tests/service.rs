@@ -136,6 +136,20 @@ while IFS= read -r line; do
           echo "{\"type\":\"kept\",\"id\":\"k-$nonce\",\"path\":\"$path\",\"earlier\":$earlier,\"after\":null}"
           echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"D $path\",\"isError\":false,\"undo\":\"k-$nonce\"}"
           echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"patch '*|*'\n\npatch '*|*'"text":"patch_lost '*)
+          set -- $(printf '%s' "$line" | sed 's/.*patch[_a-z]* \([^"]*\)".*/\1/')
+          # `patch_lost`: the service cannot keep the second copy, whose id is the first's.
+          case "$line" in *'patch_lost '*) two="k-$nonce-1" ;; *) two="k-$nonce-2" ;; esac
+          edited="\"$(cat "$1")\""; printf 'patched' > "$1"; sum=$(printf 'patched' | shasum -a 256 | cut -d' ' -f1)
+          printf 'made' > "$2"; made=$(printf 'made' | shasum -a 256 | cut -d' ' -f1)
+          removed="\"$(cat "$3")\""; rm -f "$3"
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo "{\"type\":\"tool_start\",\"call\":\"c-$nonce\",\"tool\":\"apply_patch\",\"args\":{}}"
+          echo "{\"type\":\"kept\",\"id\":\"k-$nonce-1\",\"path\":\"$1\",\"earlier\":$edited,\"after\":\"$sum\",\"copies\":3}"
+          echo "{\"type\":\"kept\",\"id\":\"$two\",\"path\":\"$2\",\"earlier\":null,\"after\":\"$made\",\"change\":\"k-$nonce-1\"}"
+          echo "{\"type\":\"kept\",\"id\":\"k-$nonce-3\",\"path\":\"$3\",\"earlier\":$removed,\"after\":null,\"change\":\"k-$nonce-1\"}"
+          echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"patched\",\"isError\":false,\"undo\":\"k-$nonce-1\"}"
+          echo '{"type":"turn_end","reason":"done"}' ;;
         *'"text":"tell '*)
           to=$(printf '%s' "$line" | sed 's/.*"text":"tell \([^ ]*\) .*/\1/')
           words=$(printf '%s' "$line" | sed 's/.*"text":"tell [^ ]* \([^"]*\)".*/\1/')
@@ -14401,6 +14415,130 @@ fn a_file_changed_since_is_not_overwritten_unless_the_person_insists() {
         json!({"bot": bot, "change": id, "force": true}),
     );
     assert!(!made.exists());
+}
+
+#[test]
+fn one_undo_puts_back_every_file_a_patch_changed_and_none_while_one_changed_since() {
+    let home = home("undo-patch");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let (edited, made, removed) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("c.txt"));
+    // The fake engine edits the first, makes the second and removes the third, in one call.
+    let patch = |w: &mut Window, nonce: &str| {
+        let text = format!(
+            "patch {} {} {}",
+            edited.display(),
+            made.display(),
+            removed.display()
+        );
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+        let call = format!("c-{nonce}");
+        let end =
+            w.wait_for(|f| f["entry"]["type"] == "tool_end" && f["entry"]["call"] == call.as_str());
+        w.wait_for(|f| f["entry"]["type"] == "turn_end");
+        end["entry"]["undo"].as_str().expect("an id").to_owned()
+    };
+    let as_before = || {
+        assert_eq!(text_of(&edited), "old");
+        assert!(!made.exists());
+        assert_eq!(text_of(&removed), "bye");
+    };
+    fs::write(&edited, "old").unwrap();
+    fs::write(&removed, "bye").unwrap();
+
+    let id = patch(&mut w, "n1");
+    w.ok("undo_change", json!({"bot": bot, "change": id}));
+    as_before();
+    assert_eq!(
+        refused(&mut w, "undo_change", json!({"bot": bot, "change": id})),
+        "bad_request"
+    );
+    let undone: Vec<_> = history(&mut w, &bot)
+        .into_iter()
+        .filter(|e| e["type"] == "undone")
+        .map(|e| e["undo"].clone())
+        .collect();
+    assert_eq!(undone, [json!(id)]);
+
+    // One file changed since: none of the three is touched, unless the person insists.
+    let id = patch(&mut w, "n2");
+    // The bot was told of each file at that turn.
+    let log = fs::read_to_string(dir.join("prompts.log")).unwrap();
+    let sent = log
+        .lines()
+        .find(|l| l.contains("\"nonce\":\"n2\""))
+        .unwrap();
+    assert_eq!(
+        sent.matches("[Bate] The user undid your change").count(),
+        3,
+        "{sent}"
+    );
+    fs::write(&made, "mine").unwrap();
+    assert_eq!(
+        refused(&mut w, "undo_change", json!({"bot": bot, "change": id})),
+        "changed"
+    );
+    assert_eq!(text_of(&edited), "patched");
+    assert_eq!(text_of(&made), "mine");
+    assert!(!removed.exists());
+    // A copy after the first is no change of its own.
+    assert_eq!(
+        refused(
+            &mut w,
+            "undo_change",
+            json!({"bot": bot, "change": "k-n2-2"})
+        ),
+        "no_such_change"
+    );
+    w.ok(
+        "undo_change",
+        json!({"bot": bot, "change": id, "force": true}),
+    );
+    as_before();
+}
+
+#[test]
+fn a_patch_whose_copies_the_service_did_not_all_keep_is_not_undone_in_part() {
+    let home = home("undo-lost");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let (edited, made, removed) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("c.txt"));
+    fs::write(&edited, "old").unwrap();
+    fs::write(&removed, "bye").unwrap();
+    // Three files in one call; the service fails to keep the second copy.
+    let text = format!(
+        "patch_lost {} {} {}",
+        edited.display(),
+        made.display(),
+        removed.display()
+    );
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    let end = w.wait_for(|f| f["entry"]["type"] == "tool_end" && f["entry"]["call"] == "c-n1");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    let id = end["entry"]["undo"].as_str().expect("an id").to_owned();
+    let as_the_patch_left_them = || {
+        assert_eq!(text_of(&edited), "patched");
+        assert_eq!(text_of(&made), "made");
+        assert!(!removed.exists());
+    };
+    as_the_patch_left_them();
+    // The two copies that are kept are not undone without the third, even when insisting.
+    for force in [false, true] {
+        assert_eq!(
+            refused(
+                &mut w,
+                "undo_change",
+                json!({"bot": bot, "change": id, "force": force})
+            ),
+            "no_such_change"
+        );
+        as_the_patch_left_them();
+    }
+    assert!(!history(&mut w, &bot).iter().any(|e| e["type"] == "undone"));
 }
 
 #[test]
