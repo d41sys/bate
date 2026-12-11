@@ -2623,10 +2623,8 @@ impl Core {
                 let name = str_field(f, "name")?.to_owned();
                 self.reply_later(client, id, "preview_skill_catalog", move || {
                     let entry = catalog::skill_entry(&name)?;
-                    catalog::skill_unpacked(&entry, |folder| {
-                        let (skill, entries, bytes) = skills::preview(folder)?;
-                        Ok(json!({"entry": entry, "skill": skill, "entries": entries, "bytes": bytes}))
-                    })
+                    let (skill, entries, bytes) = catalog::skill_preview(&entry)?;
+                    Ok(json!({"entry": entry, "skill": skill, "entries": entries, "bytes": bytes}))
                 });
                 Ok(None)
             }
@@ -2644,7 +2642,7 @@ impl Core {
                                 format!("the catalog now lists another {name} than the one shown: look at it again"),
                             ));
                         }
-                        catalog::skill_unpacked(&entry, |folder| skills::install(&bot, folder))
+                        catalog::install_skill(&bot, &entry)
                     });
                     let _ = tx.send(Msg::SkillInstalled {
                         client,
