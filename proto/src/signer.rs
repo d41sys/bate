@@ -6,7 +6,7 @@
 //! `window/sign-dev.sh`) has a signer to compare. An unsigned or ad-hoc build (a dev run, the
 //! tests) has none, and nothing is refused for it.
 
-use core_foundation::array::CFArrayGetValueAtIndex;
+use core_foundation::array::{CFArrayGetCount, CFArrayGetValueAtIndex};
 use core_foundation::base::TCFType;
 use core_foundation::data::CFData;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryGetValue, CFDictionaryRef};
@@ -43,6 +43,29 @@ fn requirement(leaf: &[u8]) -> String {
     format!("certificate leaf = H\"{hex}\"")
 }
 
+/// Extracts the DER bytes of the leaf certificate from a `kSecCodeInfoCertificates` `CFArrayRef`,
+/// returning `None` when the list is null, empty, or holds a null first entry.
+///
+/// # Safety
+/// When non-null, `list` must be a valid `CFArrayRef` whose elements (when non-null) are valid
+/// `SecCertificateRef` values.
+unsafe fn leaf_der(list: *const c_void) -> Option<Vec<u8>> {
+    if list.is_null() {
+        return None;
+    }
+    // SAFETY: caller guarantees non-null `list` is a valid `CFArrayRef`.
+    if unsafe { CFArrayGetCount(list.cast()) } < 1 {
+        return None;
+    }
+    // SAFETY: count >= 1, so index 0 is in bounds.
+    let leaf = unsafe { CFArrayGetValueAtIndex(list.cast(), 0) };
+    if leaf.is_null() {
+        return None;
+    }
+    // SAFETY: caller guarantees non-null element 0 is a valid `SecCertificateRef`.
+    Some(unsafe { SecCertificate::wrap_under_get_rule(leaf.cast_mut().cast()).to_der() })
+}
+
 /// The certificate this program is signed with, as a requirement; `None` when it has none.
 /// A debug build takes the certificate's SHA-1 from `$BATE_SIGNER_LEAF` (the tests have no
 /// certificate to sign with).
@@ -61,11 +84,7 @@ pub fn own_requirement() -> Option<&'static str> {
         let der = unsafe {
             let list =
                 CFDictionaryGetValue(info.as_concrete_TypeRef(), kSecCodeInfoCertificates.cast());
-            if list.is_null() {
-                return None;
-            }
-            let leaf = CFArrayGetValueAtIndex(list.cast(), 0);
-            SecCertificate::wrap_under_get_rule(leaf.cast_mut().cast()).to_der()
+            leaf_der(list)?
         };
         Some(requirement(&der))
     });
@@ -188,5 +207,22 @@ mod tests {
         assert!(allowed(Some(&requirement(b"some certificate")), &a));
         // No certificate to compare.
         assert!(allowed(None, &a));
+    }
+
+    #[test]
+    fn empty_or_null_certificate_array_has_no_leaf() {
+        use core_foundation::array::CFArray;
+        use core_foundation::base::CFType;
+
+        // SAFETY: null is handled safely.
+        assert_eq!(unsafe { leaf_der(std::ptr::null()) }, None);
+
+        let empty = CFArray::<CFType>::from_CFTypes(&[]);
+        // SAFETY: `empty` is a valid `CFArrayRef` with zero elements.
+        assert_eq!(unsafe { leaf_der(empty.as_CFTypeRef()) }, None);
+
+        let with_null = CFArray::<*const c_void>::from_copyable(&[std::ptr::null()]);
+        // SAFETY: `with_null` is a valid `CFArrayRef` whose first element is null.
+        assert_eq!(unsafe { leaf_der(with_null.as_CFTypeRef()) }, None);
     }
 }
