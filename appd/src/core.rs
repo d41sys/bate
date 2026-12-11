@@ -37,7 +37,9 @@ use crate::chatgpt;
 use crate::clients::ClientHandle;
 use crate::hooks::{self, Hit};
 use crate::keychain;
-use crate::mcp_bridge::{BridgeCall, BridgeHandle};
+use crate::mcp_bridge::{
+    BridgeCall, BridgeEvent, BridgeHandle, BridgeSecretRequest, SecretError, resolve_bot_secret,
+};
 use crate::proxy::{self, Upstream};
 use crate::store::{
     CheckWith, Conversation, Kept, Ledger, MailCheck, NewMail, Owner, ProviderProfile, Queued,
@@ -241,6 +243,10 @@ pub enum Msg {
     },
     /// A tool call arriving over a bot's per-session loopback MCP bridge.
     McpBridgeCall(BridgeCall),
+    /// A validated `notifications/bate/event` notification arriving over a bot's loopback bridge.
+    McpBridgeEvent(BridgeEvent),
+    /// A scoped `bate/resolve_secret` request arriving over a bot's loopback bridge.
+    McpBridgeResolveSecret(BridgeSecretRequest),
     /// Async completion of an `appd mcp --bot <id>` (`mcp_call`) daemon request.
     McpCliReplied {
         client: u64,
@@ -650,6 +656,8 @@ fn field<T: serde::de::DeserializeOwned>(f: &Value, key: &str) -> Result<T, Refu
 struct Client {
     handle: ClientHandle,
     hello: bool,
+    /// A page on a paired device (its `hello` came through the network page, which marks it).
+    device: bool,
     /// The project whose surfaces this window shows, and the one it has open (`watch_surfaces`).
     watching: Option<(String, Option<String>)>,
     /// Files this window is sending, by upload id; they go with the window.
@@ -1212,6 +1220,7 @@ impl Core {
                     Client {
                         handle,
                         hello: false,
+                        device: false,
                         watching: None,
                         uploads: HashMap::new(),
                     },
@@ -1304,6 +1313,8 @@ impl Core {
                 });
             }
             Msg::McpBridgeCall(call) => self.on_mcp_bridge_call(call),
+            Msg::McpBridgeEvent(event) => self.on_mcp_bridge_event(event),
+            Msg::McpBridgeResolveSecret(req) => self.on_mcp_bridge_resolve_secret(req),
             Msg::McpCliReplied { client, id, result } => {
                 let mapped = result
                     .map(|output| json!({"output": output}))
@@ -1889,6 +1900,7 @@ impl Core {
                 }
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.hello = true;
+                    c.device = f.get("device") == Some(&Value::Bool(true));
                 }
                 Ok(Some(json!({"protocol": WINDOW_PROTOCOL})))
             }
@@ -8506,6 +8518,60 @@ impl Core {
                 let _ = i.reply.send(Err("the bot stopped".into()));
             }
         }
+    }
+
+    /// Broadcasts a validated `notifications/bate/event` notification from an active bot's
+    /// loopback MCP bridge to local windows without blocking `Core::run`.
+    fn on_mcp_bridge_event(&mut self, event: BridgeEvent) {
+        if self
+            .engines
+            .get(&event.bot)
+            .is_none_or(|r| r.generation != event.generation)
+        {
+            return;
+        }
+        let mut frame = json!({
+            "type": "bate_event",
+            "bot": event.bot,
+            "topic": event.topic,
+            "payload": event.payload,
+            "tsMs": event.ts_ms,
+        });
+        if let Some(source) = event.source {
+            frame["source"] = json!(source);
+        }
+        // For the windows on this Mac only: a bot's events are not sent over the network.
+        let bytes = encode(&frame);
+        self.clients.retain(|_, c| {
+            let kept = !c.hello || c.device || c.handle.send(&bytes);
+            if !kept {
+                c.handle.close();
+            }
+            kept
+        });
+    }
+
+    /// Resolves a scoped `bate/resolve_secret` request strictly for the authenticated bot and
+    /// declared host allowlist, failing closed and never logging secret values.
+    fn on_mcp_bridge_resolve_secret(&mut self, req: BridgeSecretRequest) {
+        if self
+            .engines
+            .get(&req.bot)
+            .is_none_or(|r| r.generation != req.generation)
+        {
+            let _ = req
+                .reply
+                .send(Err(SecretError::Unavailable("the bot stopped".into())));
+            return;
+        }
+        if self.is_paused(&req.bot) {
+            let _ = req
+                .reply
+                .send(Err(SecretError::Unavailable("the bot is paused".into())));
+            return;
+        }
+        let result = resolve_bot_secret(&self.store, &req.bot, &req.name, &req.host);
+        let _ = req.reply.send(result);
     }
 
     /// The command ended its run number `run`. A pass, or a second failure, ends the hand-off;
