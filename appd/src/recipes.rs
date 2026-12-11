@@ -134,6 +134,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             month: None,
             time,
             timezone: None,
+            run_at_ms: None,
         }),
         _ => None,
     };

@@ -110,6 +110,7 @@ impl Calendar for Fixed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Frequency {
+    Once,
     Minutes,
     Hourly,
     Daily,
@@ -122,6 +123,7 @@ impl Frequency {
     /// The unit of the frequency, in the plural.
     pub fn every(self) -> &'static str {
         match self {
+            Frequency::Once => "once",
             Frequency::Minutes => "minutes",
             Frequency::Hourly => "hours",
             Frequency::Daily => "days",
@@ -132,13 +134,18 @@ impl Frequency {
     }
 }
 
-/// When a routine runs: every `interval` units of `frequency`, from `time`.
+/// When a routine runs: once at `run_at_ms`, or every `interval` units of `frequency`, from `time`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Schedule {
     pub frequency: Frequency,
+    #[serde(default)]
     pub interval: u32,
+    #[serde(default)]
     pub time: String,
     pub timezone: Option<String>,
+    #[serde(default)]
+    pub run_at_ms: Option<u64>,
 }
 
 /// When a routine runs, in words.
@@ -146,6 +153,13 @@ pub fn when(schedule: Option<&Schedule>) -> String {
     let Some(s) = schedule else {
         return "Not on a schedule".to_string();
     };
+    if s.frequency == Frequency::Once {
+        return if s.time.trim().is_empty() {
+            "Once".to_string()
+        } else {
+            format!("Once at {}", s.time.trim())
+        };
+    }
     let unit = s.frequency.every();
     if s.interval == 1 {
         format!(
@@ -360,6 +374,7 @@ mod tests {
             interval,
             time: "08:00".to_string(),
             timezone: None,
+            run_at_ms: None,
         };
         assert_eq!(when(None), "Not on a schedule");
         assert_eq!(
@@ -377,6 +392,14 @@ mod tests {
         let parsed: Schedule =
             serde_json::from_str(r#"{"frequency":"weekly","interval":2,"time":"09:30"}"#).unwrap();
         assert_eq!(when(Some(&parsed)), "Every 2 weeks from 09:30");
+        let once_at: Schedule =
+            serde_json::from_str(r#"{"frequency":"once","time":"14:30","runAtMs":1767261600000}"#)
+                .unwrap();
+        assert_eq!(once_at.run_at_ms, Some(1_767_261_600_000));
+        assert_eq!(when(Some(&once_at)), "Once at 14:30");
+        let once_plain: Schedule =
+            serde_json::from_str(r#"{"frequency":"once","runAtMs":1767261600000}"#).unwrap();
+        assert_eq!(when(Some(&once_plain)), "Once");
     }
 
     #[test]

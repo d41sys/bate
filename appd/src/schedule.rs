@@ -26,6 +26,31 @@ const MAX_CATCH_UP: usize = 10_000;
 /// fields that do not apply to the frequency cleared.
 pub fn normalize(schedule: &Schedule) -> Result<Schedule, String> {
     let mut s = schedule.clone();
+    if s.frequency == Frequency::Once {
+        let run_at_ms = s
+            .run_at_ms
+            .filter(|&ms| ms > 0)
+            .ok_or_else(|| "`schedule.runAtMs` must be greater than 0 for `once`".to_owned())?;
+        let ts =
+            timestamp(run_at_ms).ok_or_else(|| "`schedule.runAtMs` is out of range".to_owned())?;
+        let (zone_name, zone) = resolve_zone(s.timezone.as_deref())?;
+        s.timezone = Some(zone_name);
+        s.interval = 1;
+        s.days_of_week.clear();
+        s.month_day = None;
+        s.month = None;
+        let trimmed = s.time.trim();
+        if trimmed.is_empty() {
+            let local = ts.to_zoned(zone).time();
+            s.time = format!("{:02}:{:02}", local.hour(), local.minute());
+        } else {
+            let owned = trimmed.to_owned();
+            parse_time(&owned)?;
+            s.time = owned;
+        }
+        return Ok(s);
+    }
+    s.run_at_ms = None;
     let allowed = match s.frequency {
         Frequency::Minutes => MINUTES,
         _ => 1..=MAX_INTERVAL,
@@ -38,14 +63,8 @@ pub fn normalize(schedule: &Schedule) -> Result<Schedule, String> {
         ));
     }
     parse_time(&s.time)?;
-    s.timezone = Some(match s.timezone.as_deref().map(str::trim) {
-        None | Some("") => system_zone_name()?,
-        Some(name) => {
-            let zone = TimeZone::get(name)
-                .map_err(|_| format!("`schedule.timezone` `{name}` is not an IANA time zone"))?;
-            zone.iana_name().unwrap_or(name).to_owned()
-        }
-    });
+    let (zone_name, _) = resolve_zone(s.timezone.as_deref())?;
+    s.timezone = Some(zone_name);
     if s.frequency == Frequency::Weekly {
         s.days_of_week.sort();
         s.days_of_week.dedup();
@@ -65,6 +84,22 @@ pub fn normalize(schedule: &Schedule) -> Result<Schedule, String> {
         return Err("`schedule.month` must be 1 to 12".to_owned());
     }
     Ok(s)
+}
+
+fn resolve_zone(timezone: Option<&str>) -> Result<(String, TimeZone), String> {
+    match timezone.map(str::trim) {
+        None | Some("") => {
+            let name = system_zone_name()?;
+            let zone = TimeZone::get(&name).map_err(|e| format!("time zone `{name}`: {e}"))?;
+            Ok((name, zone))
+        }
+        Some(name) => {
+            let zone = TimeZone::get(name)
+                .map_err(|_| format!("`schedule.timezone` `{name}` is not an IANA time zone"))?;
+            let canonical = zone.iana_name().unwrap_or(name).to_owned();
+            Ok((canonical, zone))
+        }
+    }
 }
 
 fn system_zone_name() -> Result<String, String> {
@@ -115,6 +150,9 @@ pub struct Slots<'a> {
 
 impl<'a> Slots<'a> {
     pub fn new(schedule: &'a Schedule, anchor: &str) -> Result<Slots<'a>, String> {
+        if schedule.frequency == Frequency::Once && schedule.run_at_ms.is_none_or(|ms| ms == 0) {
+            return Err("once schedule has no `runAtMs`".to_owned());
+        }
         Ok(Slots {
             schedule,
             interval: schedule.interval.max(1),
@@ -140,6 +178,10 @@ impl<'a> Slots<'a> {
 
     /// First slot strictly after `after_ms`, in Unix ms.
     pub fn next_after(&self, after_ms: u64) -> Option<u64> {
+        if self.schedule.frequency == Frequency::Once {
+            let run_at_ms = self.schedule.run_at_ms.filter(|&ms| ms > 0)?;
+            return (after_ms < run_at_ms).then_some(run_at_ms);
+        }
         if let Some(step) = self.step_ms() {
             let first = self.first_ms()?;
             return Some(match after_ms.checked_sub(first) {
@@ -176,6 +218,18 @@ impl<'a> Slots<'a> {
     /// before `now_ms` (`from_ms` itself when no later one is due) and the
     /// first slot after `now_ms`.
     pub fn catch_up(&self, from_ms: u64, now_ms: u64) -> (u64, Option<u64>) {
+        if self.schedule.frequency == Frequency::Once {
+            let slot = self
+                .schedule
+                .run_at_ms
+                .filter(|&ms| ms > 0)
+                .unwrap_or(from_ms);
+            return if slot <= now_ms {
+                (slot.max(from_ms), None)
+            } else {
+                (from_ms, Some(slot))
+            };
+        }
         if let Some(step) = self.step_ms() {
             let first = self.first_ms();
             let next = self.next_after(now_ms);
@@ -215,8 +269,8 @@ impl<'a> Slots<'a> {
             }
             Frequency::Monthly => month_index(date) - month_index(a),
             Frequency::Yearly => i64::from(date.year() - a.year()),
-            // Counted in real time by `next_after`, not in dates.
-            Frequency::Minutes | Frequency::Hourly => return None,
+            // Counted in real time or a single instant by `next_after`, not in dates.
+            Frequency::Once | Frequency::Minutes | Frequency::Hourly => return None,
         };
         Some(gap.div_euclid(step))
     }
@@ -255,7 +309,7 @@ impl<'a> Slots<'a> {
                     s.month_day.unwrap_or(a.day() as u32),
                 )?]
             }
-            Frequency::Minutes | Frequency::Hourly => return None,
+            Frequency::Once | Frequency::Minutes | Frequency::Hourly => return None,
         };
         Some(dates.into_iter().filter(|d| *d >= a).collect())
     }
@@ -318,6 +372,7 @@ mod tests {
             month: None,
             time: time.to_owned(),
             timezone: Some(zone.to_owned()),
+            run_at_ms: None,
         }
     }
 
@@ -602,6 +657,78 @@ mod tests {
         yearly.frequency = Frequency::Yearly;
         yearly.month = Some(13);
         assert!(normalize(&yearly).unwrap_err().contains("schedule.month"));
+    }
+
+    #[test]
+    fn once_normalization_requires_run_at_derives_time_and_clears_recurring_fields() {
+        let mut missing = schedule(Frequency::Once, "", "UTC");
+        assert!(
+            normalize(&missing)
+                .unwrap_err()
+                .contains("schedule.runAtMs")
+        );
+
+        missing.run_at_ms = Some(0);
+        assert!(
+            normalize(&missing)
+                .unwrap_err()
+                .contains("schedule.runAtMs")
+        );
+
+        let target = ms("2026-06-15T18:45:00Z"); // 14:45 EDT in America/New_York
+        let mut once = schedule(Frequency::Once, "", "america/new_york");
+        once.interval = 7;
+        once.days_of_week = vec![Weekday::Mon, Weekday::Fri];
+        once.month_day = Some(15);
+        once.month = Some(6);
+        once.run_at_ms = Some(target);
+        let n = normalize(&once).unwrap();
+        assert_eq!(n.frequency, Frequency::Once);
+        assert_eq!(n.interval, 1);
+        assert!(n.days_of_week.is_empty());
+        assert_eq!(n.month_day, None);
+        assert_eq!(n.month, None);
+        assert_eq!(n.timezone.as_deref(), Some("America/New_York"));
+        assert_eq!(n.time, "14:45");
+        assert_eq!(n.run_at_ms, Some(target));
+
+        // Explicit valid time is kept; invalid time is rejected.
+        let mut explicit = schedule(Frequency::Once, "08:15", "UTC");
+        explicit.run_at_ms = Some(target);
+        assert_eq!(normalize(&explicit).unwrap().time, "08:15");
+        explicit.time = "25:99".into();
+        assert!(normalize(&explicit).unwrap_err().contains("schedule.time"));
+
+        // Non-Once schedules strip `run_at_ms`.
+        let mut daily = schedule(Frequency::Daily, "09:00", "UTC");
+        daily.run_at_ms = Some(target);
+        assert_eq!(normalize(&daily).unwrap().run_at_ms, None);
+    }
+
+    #[test]
+    fn once_fires_at_most_once_and_never_repeats() {
+        let target = ms("2026-06-15T18:45:00Z");
+        let mut once = schedule(Frequency::Once, "", "UTC");
+        once.run_at_ms = Some(target);
+        let normal = normalize(&once).unwrap();
+        let slots = Slots::new(&normal, "2026-06-15").unwrap();
+
+        // Before the target instant, the single slot is returned.
+        assert_eq!(slots.next_after(target - 1), Some(target));
+        assert_eq!(slots.next_after(ms("2026-06-01T00:00:00Z")), Some(target));
+
+        // At and after the target instant, there is no next slot.
+        assert_eq!(slots.next_after(target), None);
+        assert_eq!(slots.next_after(target + 1), None);
+
+        // Catch-up at the target instant, shortly after (within catch-up), and far after:
+        // yields the single slot and `None` for the next slot so restarts never repeat it.
+        assert_eq!(slots.catch_up(target, target), (target, None));
+        assert_eq!(slots.catch_up(target, target + 60_000), (target, None));
+        assert_eq!(
+            slots.catch_up(target, target + 10 * 3_600_000),
+            (target, None)
+        );
     }
 
     #[test]

@@ -2466,6 +2466,147 @@ fn a_plan_reaches_the_window_without_a_question_and_what_is_not_a_plan_is_refuse
 }
 
 #[test]
+fn propose_routine_validates_proposals_and_returns_a_card_without_side_effects() {
+    let dir = workdir("propose-routine");
+    let once_proposal = json!({
+        "name": "Follow up once",
+        "prompt": "Check whether the build finished.",
+        "schedule": {
+            "frequency": "once",
+            "runAtMs": 1_767_261_600_000_u64,
+            "timezone": "UTC"
+        },
+        "rationale": "One-shot reminder for the person to confirm."
+    });
+    let daily_proposal = json!({
+        "name": "Morning brief",
+        "prompt": "Summarize overnight changes.",
+        "schedule": {
+            "frequency": "daily",
+            "interval": 1,
+            "time": "09:00",
+            "timezone": "UTC"
+        },
+        "precheck": "test -f ready.flag"
+    });
+    let model = Model::serve(vec![
+        vec![call("c1", "propose_routine", once_proposal.clone())],
+        vec![call("c2", "propose_routine", daily_proposal)],
+        vec![call(
+            "c3",
+            "propose_routine",
+            json!({
+                "name": "Missing runAtMs",
+                "prompt": "Run once.",
+                "schedule": {"frequency": "once"}
+            }),
+        )],
+        vec![call(
+            "c4",
+            "propose_routine",
+            json!({
+                "name": "   ",
+                "prompt": "Run daily.",
+                "schedule": {"frequency": "daily", "time": "09:00"}
+            }),
+        )],
+        vec![call(
+            "c5",
+            "propose_routine",
+            json!({
+                "name": "Bad time",
+                "prompt": "Run daily.",
+                "schedule": {"frequency": "daily", "time": "25:00"}
+            }),
+        )],
+        vec![text("Proposed.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("suggest a routine");
+    let events = engine.until(is_turn_end);
+
+    assert!(offered(&model.requests()[0]).contains(&"propose_routine"));
+    // Read-only proposal card: no permission question, no service request, and no workspace writes.
+    assert!(!events.iter().any(is_question), "{events:?}");
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            Event::Kept { .. }
+                | Event::CheckBack { .. }
+                | Event::Browser { .. }
+                | Event::Desktop { .. }
+                | Event::Apple { .. }
+                | Event::Message { .. }
+        )),
+        "{events:?}"
+    );
+    let entries: Vec<_> = fs::read_dir(&*dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        entries
+            .iter()
+            .all(|name| name.to_str() == Some(".agentcore")),
+        "unexpected files created: {entries:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ToolStart { tool, args, .. }
+            if tool == "propose_routine" && Value::Object(args.clone()) == once_proposal)),
+        "{events:?}"
+    );
+    let ended: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } => Some((call.as_str(), *is_error, output.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended.len(), 5, "{ended:?}");
+    assert_eq!(
+        ended
+            .iter()
+            .map(|(call, is_error, _)| (*call, *is_error))
+            .collect::<Vec<_>>(),
+        [
+            ("c1", false),
+            ("c2", false),
+            ("c3", true),
+            ("c4", true),
+            ("c5", true),
+        ]
+    );
+    assert!(
+        ended[0]
+            .2
+            .contains("Proposed routine (not yet created — user confirmation required):")
+            && ended[0].2.contains("\"frequency\": \"once\"")
+            && ended[0].2.contains("\"runAtMs\": 1767261600000"),
+        "{}",
+        ended[0].2
+    );
+    assert!(
+        ended[1]
+            .2
+            .contains("Proposed routine (not yet created — user confirmation required):")
+            && ended[1].2.contains("\"precheck\": \"test -f ready.flag\""),
+        "{}",
+        ended[1].2
+    );
+    assert!(ended[2].2.contains("runAtMs"), "{}", ended[2].2);
+    assert!(ended[3].2.contains("name"), "{}", ended[3].2);
+    assert!(ended[4].2.contains("schedule.time"), "{}", ended[4].2);
+}
+
+#[test]
 fn sub_agents_nest_five_deep_and_no_deeper() {
     let dir = workdir("sub-agent-depth");
     let deeper = |id: &str| vec![call(id, "agent", json!({"task": "go deeper"}))];
