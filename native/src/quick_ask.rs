@@ -58,8 +58,19 @@ struct Kept {
 
 // ---- The shortcut ----
 
-/// Something that holds a key for the whole system, until it is let go.
-pub struct Held(#[allow(dead_code)] Box<dyn Any>);
+/// Something that holds a key for the whole system, until it is let go. What it keeps is never
+/// read: dropping it is what lets the key go.
+pub struct Held {
+    _kept: Box<dyn Any>,
+}
+
+impl Held {
+    fn new(kept: impl Any) -> Held {
+        Held {
+            _kept: Box::new(kept),
+        }
+    }
+}
 
 /// What a press of the key does: called on the main thread, in the window's loop.
 pub type Press = Box<dyn Fn() + Send + Sync>;
@@ -102,7 +113,7 @@ pub struct SystemKeys;
 impl Keys for SystemKeys {
     fn hold(&mut self, shortcut: &Shortcut, press: Press) -> Result<Held, String> {
         weft_platform::register_hotkey(&event_of(shortcut), press)
-            .map(|key| Held(Box::new(key)))
+            .map(Held::new)
             .map_err(|why| {
                 if why.contains("already holds") {
                     format!(
@@ -124,7 +135,7 @@ pub struct NoKeys;
 
 impl Keys for NoKeys {
     fn hold(&mut self, _: &Shortcut, _: Press) -> Result<Held, String> {
-        Ok(Held(Box::new(())))
+        Ok(Held::new(()))
     }
 }
 
@@ -201,7 +212,7 @@ impl Keys for RecordedKeys {
         taken.next += 1;
         let id = taken.next;
         taken.held.push((id, chord, Arc::new(press)));
-        Ok(Held(Box::new(Guard(Arc::clone(&self.0), id))))
+        Ok(Held::new(Guard(Arc::clone(&self.0), id)))
     }
 }
 

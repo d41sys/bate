@@ -1,0 +1,18 @@
+{
+  "id": "web-search-fetch",
+  "name": "Web Search & Fetch",
+  "version": "1.0.0",
+  "description": "Clean web search and readable Markdown page extraction with SSRF guard, 64 KiB output caps, and untrusted data fencing.",
+  "author": "Bate",
+  "scope": "bot",
+  "server": {
+    "command": "python3",
+    "args": ["server.py"]
+  },
+  "needs": {
+    "folders": [],
+    "hosts": ["html.duckduckgo.com"],
+    "commands": ["python3"],
+    "secrets": []
+  }
+}
