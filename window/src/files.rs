@@ -54,6 +54,11 @@ fn is_bot_id(bot: &str) -> bool {
     !bot.is_empty() && bot.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+fn has_hidden_component(path: &Path) -> bool {
+    path.components()
+        .any(|p| p.as_os_str().as_encoded_bytes().starts_with(b"."))
+}
+
 fn random_nonce() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     let mut rng =
@@ -278,11 +283,7 @@ pub fn serve_scoped(
 fn locate_file(home: &Path, req: &ParsedRequest) -> Option<PathBuf> {
     let first = req.rel.components().next()?.as_os_str();
     // Hidden files (the engine's own, such as its sessions) are not shown.
-    if req
-        .rel
-        .components()
-        .any(|p| p.as_os_str().as_encoded_bytes().starts_with(b"."))
-    {
+    if has_hidden_component(&req.rel) {
         return None;
     }
     // A bot in a project works in the project's folder, so that is looked in first. Its
@@ -297,7 +298,11 @@ fn locate_file(home: &Path, req: &ParsedRequest) -> Option<PathBuf> {
     dirs.into_iter().find_map(|dir| {
         let dir = dir.canonicalize().ok()?;
         let file = dir.join(&req.rel).canonicalize().ok()?;
-        file.starts_with(&dir).then_some(file)
+        let rel = file.strip_prefix(&dir).ok()?;
+        if rel.as_os_str().is_empty() || has_hidden_component(rel) {
+            return None;
+        }
+        Some(file)
     })
 }
 
@@ -707,5 +712,65 @@ mod tests {
         assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert!(res.body().is_empty());
         assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY], POLICY);
+    }
+
+    #[test]
+    fn symlinks_to_hidden_files_are_refused_and_csp_is_scoped_per_bot() {
+        let home = std::env::temp_dir().join(format!("bate-files-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let bot = home.join("bots").join("b1");
+        fs::create_dir_all(bot.join(".agentcore")).unwrap();
+        fs::write(bot.join(".agentcore").join("secret.html"), "secret").unwrap();
+        std::os::unix::fs::symlink(
+            bot.join(".agentcore").join("secret.html"),
+            bot.join("leak.html"),
+        )
+        .unwrap();
+
+        let project = home.join("project");
+        fs::create_dir_all(project.join(".git")).unwrap();
+        fs::write(project.join(".env"), "API_KEY=secret").unwrap();
+        fs::write(project.join(".git").join("config"), "[core]").unwrap();
+        std::os::unix::fs::symlink(project.join(".env"), project.join("env.txt")).unwrap();
+        std::os::unix::fs::symlink(project.join(".git").join("config"), project.join("git.txt"))
+            .unwrap();
+        fs::create_dir_all(home.join("work")).unwrap();
+        std::os::unix::fs::symlink(&project, home.join("work").join("b1")).unwrap();
+
+        let store = NonceStore::default();
+        let n1 = store.nonce_for("b1").unwrap();
+        let n2 = store.nonce_for("b2").unwrap();
+        for refused in [
+            format!("botfile://localhost/b1/leak.html?nonce={n1}"),
+            format!("botfile://localhost/b1/env.txt?nonce={n1}"),
+            format!("botfile://localhost/b1/git.txt?nonce={n1}"),
+        ] {
+            let answer = serve_scoped(&home, &refused, &store, &[]);
+            assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{refused}");
+            assert!(answer.body().is_empty(), "{refused}");
+        }
+
+        // Per-bot CSP scoping: b2 gets botfile://localhost/b2/ and never scheme-wide `botfile:`.
+        let bot2 = home.join("bots").join("b2");
+        fs::create_dir_all(&bot2).unwrap();
+        fs::write(bot2.join("index.html"), "<p>two</p>").unwrap();
+        let resp = serve_scoped(
+            &home,
+            &format!("botfile://localhost/b2/index.html?nonce={n2}"),
+            &store,
+            &[],
+        );
+        assert_eq!(resp.status(), StatusCode::OK);
+        let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("botfile://localhost/b2/"), "{csp}");
+        assert!(!csp.contains("botfile://localhost/b1/"), "{csp}");
+        assert!(
+            !csp.contains("botfile: ") && !csp.contains("botfile:;"),
+            "{csp}"
+        );
+
+        fs::remove_dir_all(&home).unwrap();
     }
 }
