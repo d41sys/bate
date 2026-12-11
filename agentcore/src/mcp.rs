@@ -1,7 +1,7 @@
 //! MCP connectors: the bot's servers, their tools, and calls to them.
 //! JSON-RPC 2.0, over a child's stdin/stdout (one message per line) or over HTTP.
 
-use crate::tools::{Control, OUTPUT_CAP, kill_group};
+use crate::tools::{Control, ImageData, OUTPUT_CAP, kill_group};
 use proto::connectors::{Connector, Transport};
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -11,11 +11,18 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-const VERSION: &str = "2025-06-18";
+const VERSION: &str = "2025-11-25";
+const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// Longest wait for `initialize` and `tools/list`.
 const SETUP: Duration = Duration::from_secs(30);
-/// Longest wait for one tool call.
+/// Longest wait for one tool call without progress notifications.
 const CALL: Duration = Duration::from_secs(120);
+/// Hard ceiling for a tool call extended by `notifications/progress`.
+const MAX_CALL_DEADLINE: Duration = Duration::from_secs(600);
+/// Short timeout for best-effort HTTP `notifications/cancelled` delivery.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Longest wait for best-effort HTTP `DELETE` session cleanup on drop.
+const CLOSE: Duration = Duration::from_secs(1);
 /// Largest HTTP reply read.
 const MAX_REPLY: u64 = 64 << 20;
 /// How often a wait for a server looks for `abort`.
@@ -45,6 +52,15 @@ pub struct Server {
     instructions: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolKind {
+    Remote,
+    ListResources,
+    ReadResource,
+    ListPrompts,
+    GetPrompt,
+}
+
 struct Tool {
     /// The server's name for it.
     name: String,
@@ -52,6 +68,11 @@ struct Tool {
     exposed: String,
     /// The server marks it read-only (`annotations.readOnlyHint`): its claim, not checked.
     read_only: bool,
+    kind: ToolKind,
+    /// The server marks it destructive (`annotations.destructiveHint`): triggers Tier-3 hard-stop.
+    destructive: bool,
+    /// One-line summary for deferred schema catalogs.
+    summary: String,
     /// In the OpenAI function-calling shape.
     definition: Value,
 }
@@ -68,30 +89,64 @@ enum Link {
         headers: Vec<(String, String)>,
         /// `Mcp-Session-Id` from the server, sent back on every later request.
         session: Option<String>,
+        /// Negotiated `MCP-Protocol-Version`, sent on every HTTP request after `initialize`.
+        protocol_version: String,
     },
 }
 
 impl Drop for Link {
     fn drop(&mut self) {
-        if let Link::Stdio { child, .. } = self {
-            // Its children too. A process id is not given out again while its group has members.
-            kill_group(child.id() as i32);
-            let _ = child.wait();
+        match self {
+            Link::Stdio { child, .. } => {
+                // Its children too. A process id is not given out again while its group has members.
+                kill_group(child.id() as i32);
+                let _ = child.wait();
+            }
+            Link::Http {
+                agent,
+                url,
+                headers,
+                session: Some(session),
+                protocol_version,
+            } => {
+                let mut request = agent
+                    .delete(url.as_str())
+                    .config()
+                    .timeout_global(Some(CLOSE))
+                    .build()
+                    .header("MCP-Protocol-Version", protocol_version.as_str());
+                for (name, value) in headers {
+                    request = request.header(name.as_str(), value.as_str());
+                }
+                request = request.header("Mcp-Session-Id", session.as_str());
+                let _ = request.call();
+            }
+            Link::Http { session: None, .. } => {}
         }
     }
 }
 
+/// What went wrong with one HTTP exchange.
+#[derive(Debug)]
+enum SendError {
+    /// The server answered HTTP 404 to a request carrying an active `Mcp-Session-Id`.
+    SessionExpired(String),
+    Other(String),
+}
+
+/// `(connector_name, tool_names, read_only_tools, destructive_tools)` reported after sync.
+pub type SyncedConnector = (String, Vec<String>, Vec<String>, Vec<String>);
+
 impl Servers {
     /// Makes the running servers match `connectors`: stops those removed, changed or disabled, and
     /// starts the new enabled ones. A connector that fails is reported on stderr (the service log);
-    /// the ones that loaded are returned with the model's names for their tools, and those of them
-    /// the server marks read-only, for the service to be told.
+    /// the ones that loaded are returned with `(connector, tool_names, read_only, destructive)`.
     pub fn sync(
         &mut self,
         connectors: &[Connector],
         dir: &Path,
         control: &Control,
-    ) -> Vec<(String, Vec<String>, Vec<String>)> {
+    ) -> Vec<SyncedConnector> {
         // A server that has stopped is forgotten here, so it is started again below.
         self.0.retain_mut(|(known, server)| {
             connectors.contains(known) && server.as_mut().is_none_or(Server::alive)
@@ -140,7 +195,13 @@ impl Servers {
                     .filter(|t| t.read_only)
                     .map(|t| t.exposed.clone())
                     .collect();
-                loaded.push((connector.name.clone(), names, read_only));
+                let destructive = server
+                    .tools
+                    .iter()
+                    .filter(|t| t.destructive)
+                    .map(|t| t.exposed.clone())
+                    .collect();
+                loaded.push((connector.name.clone(), names, read_only, destructive));
             }
             let server = server
                 .map_err(|e| eprintln!("connector {}: {e}", connector.name))
@@ -157,10 +218,43 @@ impl Servers {
             .flat_map(|(c, server)| server.tools.iter().map(move |t| (c, t)))
     }
 
-    /// What the model is offered: every tool but the `blocked` ones (by the model's name).
-    pub fn definitions<'a>(&'a self, blocked: &'a [String]) -> impl Iterator<Item = &'a Value> {
+    /// What the model is offered: every tool but the `blocked` ones (by the model's name),
+    /// optionally restricted to a `hydrated` set when deferred schema loading is active.
+    pub fn definitions<'a>(
+        &'a self,
+        blocked: &'a [String],
+        hydrated: Option<&'a std::collections::HashSet<String>>,
+    ) -> impl Iterator<Item = &'a Value> + 'a {
+        self.tools()
+            .filter(move |(_, t)| {
+                !blocked.contains(&t.exposed) && hydrated.is_none_or(|set| set.contains(&t.exposed))
+            })
+            .map(|(_, t)| &t.definition)
+    }
+
+    /// Number of non-blocked MCP tools currently available across all loaded servers.
+    pub fn tool_count(&self, blocked: &[String]) -> usize {
         self.tools()
             .filter(|(_, t)| !blocked.contains(&t.exposed))
+            .count()
+    }
+
+    /// One-line summaries of all non-blocked MCP tools `(exposed_name, summary)` for deferred
+    /// schema loading so installing 30+ plugins causes zero prompt bloat.
+    pub fn catalog(&self, blocked: &[String]) -> Vec<(String, String)> {
+        self.tools()
+            .filter(|(_, t)| !blocked.contains(&t.exposed))
+            .map(|(_, t)| (t.exposed.clone(), t.summary.clone()))
+            .collect()
+    }
+
+    /// Returns the full JSON tool definition for `tool` if it exists and is not blocked.
+    pub fn definition_of(&self, tool: &str, blocked: &[String]) -> Option<&Value> {
+        if blocked.iter().any(|b| b == tool) {
+            return None;
+        }
+        self.tools()
+            .find(|(_, t)| t.exposed == tool)
             .map(|(_, t)| &t.definition)
     }
 
@@ -179,16 +273,22 @@ impl Servers {
         Some(format!("Use {}: {}", connector.name, tool.name))
     }
 
+    /// The JSON Schema for `tool`'s input parameters, if it is one of ours.
+    pub fn schema(&self, tool: &str) -> Option<&Value> {
+        let (_, tool) = self.tools().find(|(_, t)| t.exposed == tool)?;
+        tool.definition["function"].get("parameters")
+    }
+
     pub fn call(
         &mut self,
         tool: &str,
         args: &Map<String, Value>,
         control: &Control,
     ) -> Result<String, String> {
-        self.call_within(tool, args, control, CALL)
+        self.call_with_deadline(tool, args, control, CALL, Some(MAX_CALL_DEADLINE))
     }
 
-    /// As `call`, but gives up after `timeout`.
+    /// As `call`, but progress cannot extend `timeout`.
     pub fn call_within(
         &mut self,
         tool: &str,
@@ -196,14 +296,25 @@ impl Servers {
         control: &Control,
         timeout: Duration,
     ) -> Result<String, String> {
+        self.call_with_deadline(tool, args, control, timeout, None)
+    }
+
+    fn call_with_deadline(
+        &mut self,
+        tool: &str,
+        args: &Map<String, Value>,
+        control: &Control,
+        timeout: Duration,
+        max_deadline: Option<Duration>,
+    ) -> Result<String, String> {
         for server in self.0.iter_mut().filter_map(|(_, server)| server.as_mut()) {
-            if let Some(name) = server
+            if let Some((name, kind)) = server
                 .tools
                 .iter()
                 .find(|t| t.exposed == tool)
-                .map(|t| t.name.clone())
+                .map(|t| (t.name.clone(), t.kind))
             {
-                return server.call(&name, args, control, timeout);
+                return server.call_kind(&name, kind, args, control, timeout, max_deadline);
             }
         }
         Err(format!("there is no tool `{tool}`"))
@@ -225,6 +336,7 @@ impl Server {
                 let mut child = Command::new(command)
                     .args(args)
                     .env_remove(crate::model::KEY)
+                    .env_remove(crate::model::FALLBACK_KEY)
                     .envs(env)
                     .current_dir(dir)
                     .stdin(Stdio::piped())
@@ -264,6 +376,8 @@ impl Server {
             Transport::Http { url, headers } => {
                 let mut config = ureq::Agent::config_builder()
                     .http_status_as_error(false)
+                    // A redirect would carry the session id and the connector's headers elsewhere.
+                    .max_redirects(0)
                     .timeout_global(Some(CALL));
                 // The service's own port is reached direct: a network limit lets the engine
                 // connect to it, and sends every other connection through its proxy.
@@ -279,6 +393,7 @@ impl Server {
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect(),
                     session: None,
+                    protocol_version: VERSION.to_owned(),
                 }
             }
         };
@@ -288,18 +403,13 @@ impl Server {
             tools: Vec::new(),
             instructions: None,
         };
-        let hello = json!({"protocolVersion": VERSION, "capabilities": {},
-            "clientInfo": {"name": "bate", "version": env!("CARGO_PKG_VERSION")}});
-        let init = server.request("initialize", hello, SETUP, control)?;
+        let init = server.initialize(control)?;
         server.instructions = init["instructions"]
             .as_str()
             .and_then(sanitize_server_instructions);
-        server.send(
-            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-            None,
-            SETUP,
-            control,
-        )?;
+        let has_resources = has_capability(&init, "resources");
+        let has_prompts = has_capability(&init, "prompts");
+        let advertises_tools = has_capability(&init, "tools");
         let mut cursor = None;
         // At most 50 pages: a server that always names a next page must not hold the turn.
         'pages: for _ in 0..50 {
@@ -307,7 +417,18 @@ impl Server {
                 Some(cursor) => json!({"cursor": cursor}),
                 None => json!({}),
             };
-            let page = server.request("tools/list", params, SETUP, control)?;
+            let page = match server.request("tools/list", params, SETUP, control) {
+                Ok(page) => page,
+                Err(e)
+                    if e != ABORTED
+                        && cursor.is_none()
+                        && !advertises_tools
+                        && (has_resources || has_prompts) =>
+                {
+                    break 'pages;
+                }
+                Err(e) => return Err(e),
+            };
             for tool in page["tools"].as_array().into_iter().flatten() {
                 let Some(name) = tool["name"].as_str() else {
                     continue;
@@ -346,9 +467,18 @@ impl Server {
                 }
                 let description = tool["description"].as_str().unwrap_or("");
                 let description = &description[..description.floor_char_boundary(MAX_DESCRIPTION)];
+                let summary_raw = description
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim();
+                let summary = summary_raw[..summary_raw.floor_char_boundary(120)].to_owned();
                 server.tools.push(Tool {
                     name: name.to_owned(),
                     read_only: tool["annotations"]["readOnlyHint"] == true,
+                    kind: ToolKind::Remote,
+                    destructive: tool["annotations"]["destructiveHint"] == true,
+                    summary,
                     definition: json!({"type": "function", "function":
                         {"name": exposed, "description": description, "parameters": parameters}}),
                     exposed,
@@ -359,7 +489,159 @@ impl Server {
                 break;
             }
         }
+        if has_resources {
+            server.register_meta_tool(
+                &connector.name,
+                "mcp_list_resources",
+                ToolKind::ListResources,
+                "List MCP resources and resource URI templates exposed by this connector.",
+                json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            );
+            server.register_meta_tool(
+                &connector.name,
+                "mcp_read_resource",
+                ToolKind::ReadResource,
+                "Read an MCP resource from this connector by its URI.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "uri": {
+                            "type": "string",
+                            "description": "URI of the resource to read."
+                        }
+                    },
+                    "required": ["uri"]
+                }),
+            );
+        }
+        if has_prompts {
+            server.register_meta_tool(
+                &connector.name,
+                "mcp_list_prompts",
+                ToolKind::ListPrompts,
+                "List MCP prompts exposed by this connector, with their descriptions and arguments.",
+                json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            );
+            server.register_meta_tool(
+                &connector.name,
+                "mcp_get_prompt",
+                ToolKind::GetPrompt,
+                "Get an MCP prompt from this connector by name with optional arguments.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Name of the prompt to fetch."
+                        },
+                        "arguments": {
+                            "type": "object",
+                            "description": "Optional key-value arguments for the prompt.",
+                            "additionalProperties": {"type": "string"}
+                        }
+                    },
+                    "required": ["name"]
+                }),
+            );
+        }
         Ok(server)
+    }
+
+    fn register_meta_tool(
+        &mut self,
+        connector: &str,
+        name: &str,
+        kind: ToolKind,
+        description: &str,
+        parameters: Value,
+    ) {
+        if self.tools.len() >= MAX_TOOLS || self.tools.iter().any(|t| t.name == name) {
+            return;
+        }
+        let exposed = sanitize_exposed_name(connector, name);
+        let summary = description.lines().next().unwrap_or("").trim();
+        self.tools.push(Tool {
+            name: name.to_owned(),
+            read_only: true,
+            kind,
+            destructive: false,
+            summary: summary[..summary.floor_char_boundary(120)].to_owned(),
+            definition: json!({
+                "type": "function",
+                "function": {
+                    "name": exposed,
+                    "description": description,
+                    "parameters": parameters,
+                }
+            }),
+            exposed,
+        });
+    }
+
+    /// Runs the MCP handshake and returns the server's `initialize` result.
+    fn initialize(&mut self, control: &Control) -> Result<Value, String> {
+        let hello = json!({
+            "protocolVersion": VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "bate", "version": env!("CARGO_PKG_VERSION")},
+        });
+        let result = self.request("initialize", hello, SETUP, control)?;
+        if let Link::Http {
+            protocol_version, ..
+        } = &mut self.link
+            && let Some(version) = result["protocolVersion"].as_str()
+            && SUPPORTED_VERSIONS.contains(&version)
+        {
+            *protocol_version = version.to_owned();
+        }
+        self.send(
+            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            None,
+            Budget::fixed(SETUP),
+            control,
+        )
+        .map_err(|err| err.into_message("notifications/initialized", SETUP, SETUP))?;
+        Ok(result)
+    }
+
+    /// Best-effort MCP `notifications/cancelled` for an aborted or timed-out request.
+    fn send_cancelled(&mut self, id: u64, reason: &str) {
+        let message = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {
+                "requestId": id,
+                "reason": reason,
+            }
+        });
+        match &mut self.link {
+            Link::Stdio { stdin, .. } => {
+                if let Ok(mut line) = serde_json::to_vec(&message) {
+                    line.push(b'\n');
+                    let _ = stdin.write_all(&line);
+                    let _ = stdin.flush();
+                }
+            }
+            Link::Http {
+                agent,
+                url,
+                headers,
+                session,
+                protocol_version,
+            } => {
+                let post = Post {
+                    agent: agent.clone(),
+                    url: url.clone(),
+                    headers: headers.clone(),
+                    session: session.clone(),
+                    protocol_version: protocol_version.clone(),
+                    timeout: CANCEL_TIMEOUT,
+                };
+                std::thread::spawn(move || {
+                    let _ = post.send(&message, None, None);
+                });
+            }
+        }
     }
 
     /// Sends `message`. With `want`, the reply to that request id comes back over HTTP; over stdio
@@ -368,16 +650,17 @@ impl Server {
         &mut self,
         message: &Value,
         want: Option<u64>,
-        timeout: Duration,
+        budget: Budget<'_>,
         control: &Control,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Option<Value>, WaitError> {
         match &mut self.link {
             Link::Stdio { stdin, .. } => {
-                let mut line = serde_json::to_vec(message).map_err(|e| e.to_string())?;
+                let mut line =
+                    serde_json::to_vec(message).map_err(|e| WaitError::Other(e.to_string()))?;
                 line.push(b'\n');
                 stdin
                     .write_all(&line)
-                    .map_err(|e| format!("the server stopped: {e}"))?;
+                    .map_err(|e| WaitError::Other(format!("the server stopped: {e}")))?;
                 Ok(None)
             }
             Link::Http {
@@ -385,37 +668,104 @@ impl Server {
                 url,
                 headers,
                 session,
+                protocol_version,
             } => {
-                // On its own thread, so `abort` does not wait for the server. A request given up
-                // on ends by itself at `timeout`.
-                let (tx, result) = mpsc::channel();
+                // On its own thread, so `abort` does not wait for the server. The HTTP client's
+                // timeout sits slightly past `hard_timeout` so our deadline check fires first and
+                // emits `notifications/cancelled`, while any abandoned request still cleans up.
+                let (tx, events) = mpsc::channel();
                 let post = Post {
                     agent: agent.clone(),
                     url: url.clone(),
                     headers: headers.clone(),
                     session: session.clone(),
-                    timeout,
+                    protocol_version: protocol_version.clone(),
+                    timeout: budget.hard_timeout.saturating_add(Duration::from_secs(1)),
                 };
                 let message = message.clone();
-                std::thread::spawn(move || tx.send(post.send(&message, want)));
+                let progress_token = budget.progress_token.map(str::to_owned);
+                std::thread::spawn(move || {
+                    let progress = progress_token.as_deref().map(|token| (token, &tx));
+                    let done = post.send(&message, want, progress);
+                    let _ = tx.send(HttpEvent::Done(done));
+                });
+                let start = Instant::now();
+                let hard_deadline = start + budget.hard_timeout;
+                let mut deadline = start + budget.timeout;
                 loop {
-                    match result.recv_timeout(POLL) {
-                        Ok(result) => {
+                    if control.aborted() {
+                        return Err(WaitError::Aborted);
+                    }
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(WaitError::TimedOut {
+                            hit_ceiling: deadline >= hard_deadline
+                                && budget.hard_timeout > budget.timeout,
+                        });
+                    }
+                    let wait = POLL.min(deadline - now);
+                    match events.recv_timeout(wait) {
+                        Ok(HttpEvent::Progress) => {
+                            deadline = (Instant::now() + budget.timeout).min(hard_deadline);
+                        }
+                        Ok(HttpEvent::Done(result)) => {
                             let (id, reply) = result?;
                             if id.is_some() {
                                 *session = id;
                             }
                             return Ok(reply);
                         }
-                        Err(RecvTimeoutError::Timeout) if control.aborted() => {
-                            return Err(ABORTED.into());
-                        }
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => {
-                            return Err(format!("the request to {} was lost", origin(url)));
+                            return Err(WaitError::Other(format!(
+                                "the request to {} was lost",
+                                origin(url)
+                            )));
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Waits for the stdio reply to request `id`, extending the deadline on matching progress.
+    fn wait_stdio(
+        &self,
+        id: u64,
+        budget: Budget<'_>,
+        control: &Control,
+    ) -> Result<Value, WaitError> {
+        let Link::Stdio { messages, .. } = &self.link else {
+            unreachable!("HTTP replies at once")
+        };
+        let start = Instant::now();
+        let hard_deadline = start + budget.hard_timeout;
+        let mut deadline = start + budget.timeout;
+        loop {
+            if control.aborted() {
+                return Err(WaitError::Aborted);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(WaitError::TimedOut {
+                    hit_ceiling: deadline >= hard_deadline && budget.hard_timeout > budget.timeout,
+                });
+            }
+            let wait = POLL.min(deadline - now);
+            match messages.recv_timeout(wait) {
+                Ok(message) if is_reply(&message, id) => return Ok(message),
+                // Notifications, requests to us (we offer no capabilities), replies to calls given up on.
+                Ok(message) => {
+                    if let Some(token) = budget.progress_token
+                        && is_matching_progress(&message, token)
+                    {
+                        deadline = (Instant::now() + budget.timeout).min(hard_deadline);
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(WaitError::Other("the server stopped".into()));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
             }
         }
     }
@@ -428,41 +778,91 @@ impl Server {
         timeout: Duration,
         control: &Control,
     ) -> Result<Value, String> {
-        self.next_id += 1;
-        let id = self.next_id;
-        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        let mut reply = match self.send(&message, Some(id), timeout, control)? {
-            Some(reply) => reply,
-            None => {
-                let Link::Stdio { messages, .. } = &self.link else {
-                    unreachable!("HTTP replies at once")
-                };
-                let deadline = Instant::now() + timeout;
-                loop {
-                    match messages.recv_timeout(POLL) {
-                        Ok(message) if is_reply(&message, id) => break message,
-                        // Notifications, requests to us (we offer no capabilities), replies to calls given up on.
-                        Ok(_) => {}
-                        Err(RecvTimeoutError::Disconnected) => {
-                            return Err("the server stopped".into());
-                        }
-                        Err(RecvTimeoutError::Timeout) if control.aborted() => {
-                            return Err(ABORTED.into());
-                        }
-                        Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
-                            return Err(format!("no reply to {method} in {} s", timeout.as_secs()));
-                        }
-                        Err(RecvTimeoutError::Timeout) => {}
-                    }
-                }
+        self.request_with_progress(method, params, timeout, None, control)
+    }
+
+    /// One request with optional `_meta.progressToken` deadline extension capped at `max_deadline`.
+    /// An HTTP session the server has forgotten (404) is set up again once and the request retried.
+    fn request_with_progress(
+        &mut self,
+        method: &str,
+        mut params: Value,
+        timeout: Duration,
+        max_deadline: Option<Duration>,
+        control: &Control,
+    ) -> Result<Value, String> {
+        let mut reinitialized = false;
+        loop {
+            self.next_id += 1;
+            let id = self.next_id;
+            let progress_token = max_deadline.map(|_| format!("bate-{id}"));
+            if let (Some(token), Some(obj)) = (&progress_token, params.as_object_mut()) {
+                obj.insert("_meta".into(), json!({"progressToken": token}));
             }
-        };
-        if let Some(error) = reply.get("error") {
-            return Err(error["message"]
-                .as_str()
-                .map_or_else(|| error.to_string(), str::to_owned));
+            let hard_timeout = max_deadline.map_or(timeout, |cap| cap.max(timeout));
+            let budget = Budget {
+                timeout,
+                hard_timeout,
+                progress_token: progress_token.as_deref(),
+            };
+            let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            let outcome = match self.send(&message, Some(id), budget, control) {
+                Ok(Some(reply)) => Ok(reply),
+                Ok(None) => self.wait_stdio(id, budget, control),
+                Err(err) => Err(err),
+            };
+            let mut reply = match outcome {
+                Ok(reply) => reply,
+                Err(WaitError::SessionExpired(_)) if !reinitialized && method != "initialize" => {
+                    reinitialized = true;
+                    if let Link::Http {
+                        session,
+                        protocol_version,
+                        ..
+                    } = &mut self.link
+                    {
+                        *session = None;
+                        *protocol_version = VERSION.to_owned();
+                    }
+                    self.initialize(control)?;
+                    continue;
+                }
+                Err(err) => {
+                    match &err {
+                        WaitError::Aborted => self.send_cancelled(id, "aborted by user"),
+                        WaitError::TimedOut { .. } => self.send_cancelled(id, "request timed out"),
+                        WaitError::SessionExpired(_) | WaitError::Other(_) => {}
+                    }
+                    return Err(err.into_message(method, timeout, hard_timeout));
+                }
+            };
+            if let Some(error) = reply.get("error") {
+                return Err(error["message"]
+                    .as_str()
+                    .map_or_else(|| error.to_string(), str::to_owned));
+            }
+            return Ok(reply["result"].take());
         }
-        Ok(reply["result"].take())
+    }
+
+    /// Runs the tool `name` of `kind`: a server tool, or one of the resource and prompt meta-tools.
+    /// Only a server tool's deadline can be extended by progress.
+    fn call_kind(
+        &mut self,
+        name: &str,
+        kind: ToolKind,
+        args: &Map<String, Value>,
+        control: &Control,
+        timeout: Duration,
+        max_deadline: Option<Duration>,
+    ) -> Result<String, String> {
+        match kind {
+            ToolKind::Remote => self.call(name, args, control, timeout, max_deadline),
+            ToolKind::ListResources => self.call_list_resources(control, timeout),
+            ToolKind::ReadResource => self.call_read_resource(args, control, timeout),
+            ToolKind::ListPrompts => self.call_list_prompts(control, timeout),
+            ToolKind::GetPrompt => self.call_get_prompt(args, control, timeout),
+        }
     }
 
     fn call(
@@ -471,37 +871,381 @@ impl Server {
         args: &Map<String, Value>,
         control: &Control,
         timeout: Duration,
+        max_deadline: Option<Duration>,
     ) -> Result<String, String> {
-        let result = self.request(
+        let result = self.request_with_progress(
             "tools/call",
             json!({"name": name, "arguments": args}),
             timeout,
+            max_deadline,
             control,
         )?;
+        /// Largest base64-encoded image accepted from an MCP tool result (~5 MiB decoded).
+        const MAX_IMAGE_B64: usize = 7 << 20;
         let mut text = String::new();
         for part in result["content"].as_array().into_iter().flatten() {
             if !text.is_empty() {
                 text.push('\n');
             }
-            match part["text"].as_str() {
-                Some(t) => text.push_str(t),
-                None => text.push_str(&format!(
-                    "[{} content]",
-                    part["type"].as_str().unwrap_or("unknown")
-                )),
+            match part["type"].as_str() {
+                Some("image") => {
+                    let mime_static = match part["mimeType"].as_str().unwrap_or("") {
+                        "image/png" => Some("image/png"),
+                        "image/jpeg" => Some("image/jpeg"),
+                        "image/webp" => Some("image/webp"),
+                        "image/gif" => Some("image/gif"),
+                        _ => None,
+                    };
+                    let data = part["data"].as_str().unwrap_or("");
+                    if let Some(mime) = mime_static
+                        && !data.is_empty()
+                        && data.len() <= MAX_IMAGE_B64
+                    {
+                        *control.image.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(ImageData {
+                                mime,
+                                data: data.to_owned(),
+                            });
+                        text.push_str(&format!("[image attached: {mime}]"));
+                    } else {
+                        text.push_str("[image content omitted: unsupported type or exceeds 5 MiB]");
+                    }
+                }
+                _ => match part["text"].as_str() {
+                    Some(t) => text.push_str(t),
+                    None => text.push_str(&format!(
+                        "[{} content]",
+                        part["type"].as_str().unwrap_or("unknown")
+                    )),
+                },
             }
         }
-        if text.len() > OUTPUT_CAP {
-            text.truncate(text.floor_char_boundary(OUTPUT_CAP));
-            text.push_str("\n[output cut at 64 KiB]");
-        }
+        let text = cap_output(text);
         if result["isError"] == true {
             Err(text)
         } else {
             Ok(text)
         }
     }
+
+    fn call_list_resources(
+        &mut self,
+        control: &Control,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let mut resources = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..50 {
+            let params = match &cursor {
+                Some(c) => json!({"cursor": c}),
+                None => json!({}),
+            };
+            let page = self.request("resources/list", params, timeout, control)?;
+            for item in page["resources"].as_array().into_iter().flatten() {
+                resources.push(format_resource_entry(item, "uri"));
+            }
+            cursor = page["nextCursor"].as_str().map(str::to_owned);
+            if cursor.is_none() || resources.len() >= 1000 {
+                break;
+            }
+        }
+
+        // `resources/templates/list` is optional on MCP servers; ignore RPC errors unless aborted.
+        let mut templates = Vec::new();
+        let mut tcursor: Option<String> = None;
+        for _ in 0..50 {
+            let params = match &tcursor {
+                Some(c) => json!({"cursor": c}),
+                None => json!({}),
+            };
+            let page = match self.request("resources/templates/list", params, timeout, control) {
+                Ok(page) => page,
+                Err(e) if e == ABORTED => return Err(e),
+                Err(_) => break,
+            };
+            for item in page["resourceTemplates"].as_array().into_iter().flatten() {
+                templates.push(format_resource_entry(item, "uriTemplate"));
+            }
+            tcursor = page["nextCursor"].as_str().map(str::to_owned);
+            if tcursor.is_none() || templates.len() >= 1000 {
+                break;
+            }
+        }
+
+        if resources.is_empty() && templates.is_empty() {
+            return Ok("No resources or resource templates available.".into());
+        }
+        let mut out = String::new();
+        if !resources.is_empty() {
+            out.push_str("Resources:\n");
+            for line in &resources {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        if !templates.is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str("Resource templates:\n");
+            for line in &templates {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        Ok(cap_output(out.trim_end().to_owned()))
+    }
+
+    fn call_read_resource(
+        &mut self,
+        args: &Map<String, Value>,
+        control: &Control,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let uri = args
+            .get("uri")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "missing required string argument `uri`".to_owned())?;
+        let result = self.request("resources/read", json!({"uri": uri}), timeout, control)?;
+        let contents = result["contents"].as_array();
+        let multi = contents.is_some_and(|items| items.len() > 1);
+        let mut text = String::new();
+        for item in contents.into_iter().flatten() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            if multi && let Some(item_uri) = item["uri"].as_str() {
+                text.push_str(&format!("[{item_uri}]\n"));
+            }
+            text.push_str(&format_resource_content(item));
+        }
+        Ok(cap_output(text))
+    }
+
+    fn call_list_prompts(
+        &mut self,
+        control: &Control,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let mut lines = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..50 {
+            let params = match &cursor {
+                Some(c) => json!({"cursor": c}),
+                None => json!({}),
+            };
+            let page = self.request("prompts/list", params, timeout, control)?;
+            for prompt in page["prompts"].as_array().into_iter().flatten() {
+                let name = prompt["name"].as_str().unwrap_or("(unknown)");
+                let mut line = format!("- {name}");
+                if let Some(desc) = prompt["description"].as_str().filter(|s| !s.is_empty()) {
+                    line.push_str(&format!(": {desc}"));
+                }
+                if let Some(args) = prompt["arguments"].as_array().filter(|a| !a.is_empty()) {
+                    let specs: Vec<String> = args
+                        .iter()
+                        .filter_map(|arg| {
+                            let arg_name = arg["name"].as_str()?;
+                            let req = if arg["required"] == true {
+                                "required"
+                            } else {
+                                "optional"
+                            };
+                            let mut spec = format!("{arg_name} ({req})");
+                            if let Some(ad) = arg["description"].as_str().filter(|s| !s.is_empty())
+                            {
+                                spec.push_str(&format!(" - {ad}"));
+                            }
+                            Some(spec)
+                        })
+                        .collect();
+                    if !specs.is_empty() {
+                        line.push_str(&format!("\n  arguments: {}", specs.join(", ")));
+                    }
+                }
+                lines.push(line);
+            }
+            cursor = page["nextCursor"].as_str().map(str::to_owned);
+            if cursor.is_none() || lines.len() >= 1000 {
+                break;
+            }
+        }
+        if lines.is_empty() {
+            return Ok("No prompts available.".into());
+        }
+        Ok(cap_output(lines.join("\n")))
+    }
+
+    fn call_get_prompt(
+        &mut self,
+        args: &Map<String, Value>,
+        control: &Control,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let prompt_name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "missing required string argument `name`".to_owned())?;
+        let mut params = Map::new();
+        params.insert("name".into(), Value::String(prompt_name.to_owned()));
+        if let Some(Value::Object(raw_args)) = args.get("arguments") {
+            let mut string_args = Map::new();
+            for (k, v) in raw_args {
+                let s = match v {
+                    Value::String(s) => s.clone(),
+                    Value::Null => continue,
+                    other => other.to_string(),
+                };
+                string_args.insert(k.clone(), Value::String(s));
+            }
+            params.insert("arguments".into(), Value::Object(string_args));
+        }
+        let result = self.request("prompts/get", Value::Object(params), timeout, control)?;
+        let mut out = String::new();
+        if let Some(desc) = result["description"].as_str().filter(|s| !s.is_empty()) {
+            out.push_str(desc);
+        }
+        for message in result["messages"].as_array().into_iter().flatten() {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            let role = message["role"].as_str().unwrap_or("message");
+            let content = format_prompt_content(&message["content"]);
+            out.push_str(&format!("[{role}]\n{content}"));
+        }
+        Ok(cap_output(out))
+    }
 }
+
+fn has_capability(init: &Value, name: &str) -> bool {
+    let cap = &init["capabilities"][name];
+    cap.is_object() || cap.as_bool() == Some(true)
+}
+
+fn cap_output(mut text: String) -> String {
+    if text.len() > OUTPUT_CAP {
+        text.truncate(text.floor_char_boundary(OUTPUT_CAP));
+        text.push_str("\n[output cut at 64 KiB]");
+    }
+    text
+}
+
+fn format_resource_entry(item: &Value, uri_key: &str) -> String {
+    let uri = item[uri_key].as_str().unwrap_or("(unknown)");
+    let mut line = format!("- {uri}");
+    if let Some(name) = item["name"].as_str().filter(|s| !s.is_empty()) {
+        line.push_str(&format!(" ({name})"));
+    }
+    if let Some(mime) = item["mimeType"].as_str().filter(|s| !s.is_empty()) {
+        line.push_str(&format!(" [{mime}]"));
+    }
+    if let Some(desc) = item["description"].as_str().filter(|s| !s.is_empty()) {
+        line.push_str(&format!(": {desc}"));
+    }
+    line
+}
+
+fn format_resource_content(item: &Value) -> String {
+    if let Some(body) = item["text"].as_str() {
+        body.to_owned()
+    } else if let Some(blob) = item["blob"].as_str() {
+        let mime = item["mimeType"]
+            .as_str()
+            .unwrap_or("application/octet-stream");
+        format!("[blob content: {mime}, {} base64 bytes]", blob.len())
+    } else {
+        "[empty resource content]".to_owned()
+    }
+}
+
+fn format_prompt_content(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .map(format_prompt_content)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Object(_) => {
+            if let Some(text) = content["text"].as_str() {
+                text.to_owned()
+            } else if content["type"] == "resource" {
+                let res = &content["resource"];
+                let body = format_resource_content(res);
+                match res["uri"].as_str() {
+                    Some(uri) => format!("[resource {uri}]\n{body}"),
+                    None => body,
+                }
+            } else {
+                format!(
+                    "[{} content]",
+                    content["type"].as_str().unwrap_or("unknown")
+                )
+            }
+        }
+        _ => "[empty content]".to_owned(),
+    }
+}
+
+/// Idle timeout, hard ceiling, and optional progress token for one request.
+#[derive(Clone, Copy)]
+struct Budget<'a> {
+    timeout: Duration,
+    hard_timeout: Duration,
+    progress_token: Option<&'a str>,
+}
+
+impl Budget<'_> {
+    fn fixed(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            hard_timeout: timeout,
+            progress_token: None,
+        }
+    }
+}
+
+enum HttpEvent {
+    Progress,
+    Done(Result<(Option<String>, Option<Value>), SendError>),
+}
+
+enum WaitError {
+    Aborted,
+    TimedOut {
+        hit_ceiling: bool,
+    },
+    /// The server answered HTTP 404 to a request carrying an active `Mcp-Session-Id`.
+    SessionExpired(String),
+    Other(String),
+}
+
+impl From<SendError> for WaitError {
+    fn from(err: SendError) -> Self {
+        match err {
+            SendError::SessionExpired(msg) => Self::SessionExpired(msg),
+            SendError::Other(msg) => Self::Other(msg),
+        }
+    }
+}
+
+impl WaitError {
+    fn into_message(self, method: &str, timeout: Duration, hard_timeout: Duration) -> String {
+        match self {
+            Self::Aborted => ABORTED.into(),
+            Self::TimedOut { hit_ceiling } => {
+                let limit = if hit_ceiling { hard_timeout } else { timeout };
+                format!("no reply to {method} in {} s", limit.as_secs())
+            }
+            Self::SessionExpired(msg) | Self::Other(msg) => msg,
+        }
+    }
+}
+
+/// Where `notifications/progress` for a request's token are reported while its stream is read.
+type ProgressSink<'a> = Option<(&'a str, &'a mpsc::Sender<HttpEvent>)>;
 
 /// One HTTP POST to a server, with everything it needs owned so that it can run on its own thread.
 struct Post {
@@ -509,6 +1253,7 @@ struct Post {
     url: String,
     headers: Vec<(String, String)>,
     session: Option<String>,
+    protocol_version: String,
     timeout: Duration,
 }
 
@@ -518,10 +1263,12 @@ impl Post {
         &self,
         message: &Value,
         want: Option<u64>,
-    ) -> Result<(Option<String>, Option<Value>), String> {
+        progress: ProgressSink<'_>,
+    ) -> Result<(Option<String>, Option<Value>), SendError> {
         // In errors, which the model reads, the server is named without its path: that may
         // hold a secret (a key in the address).
         let url = origin(&self.url);
+        let deadline = Instant::now() + self.timeout;
         let mut request = self
             .agent
             .post(self.url.as_str())
@@ -530,26 +1277,30 @@ impl Post {
             .build()
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
-            .header("MCP-Protocol-Version", VERSION);
+            .header("MCP-Protocol-Version", self.protocol_version.as_str());
         for (name, value) in &self.headers {
             request = request.header(name.as_str(), value.as_str());
         }
         if let Some(session) = &self.session {
             request = request.header("Mcp-Session-Id", session.as_str());
         }
-        let body = serde_json::to_vec(message).map_err(|e| e.to_string())?;
+        let body = serde_json::to_vec(message).map_err(|e| SendError::Other(e.to_string()))?;
         let response = request
             .send(&body[..])
-            .map_err(|e| format!("cannot reach {url}: {e}"))?;
+            .map_err(|e| SendError::Other(format!("cannot reach {url}: {e}")))?;
         let status = response.status();
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok());
         let session = header("mcp-session-id").map(str::to_owned);
-        let stream = header("content-type").is_some_and(|t| t.starts_with("text/event-stream"));
+        let stream = is_event_stream(header("content-type"));
         let mut reader = BufReader::new(response.into_body().into_reader().take(MAX_REPLY));
         if !status.is_success() {
             let mut text = String::new();
             let _ = reader.take(4096).read_to_string(&mut text);
-            return Err(format!("{url} answered {status}: {}", text.trim()));
+            let message = format!("{url} answered {status}: {}", text.trim());
+            if status.as_u16() == 404 && self.session.is_some() {
+                return Err(SendError::SessionExpired(message));
+            }
+            return Err(SendError::Other(message));
         }
         let Some(id) = want else {
             return Ok((session, None));
@@ -557,35 +1308,163 @@ impl Post {
         if !stream {
             return serde_json::from_reader(reader)
                 .map(|reply| (session, Some(reply)))
-                .map_err(|e| format!("{url} sent a bad reply: {e}"));
+                .map_err(|e| SendError::Other(format!("{url} sent a bad reply: {e}")));
         }
-        // The reply is one of the stream's events; others are notifications. An event's `data`
-        // lines are joined with newlines, and a blank line (or the end) closes it.
-        let (mut line, mut data) = (String::new(), String::new());
-        loop {
-            line.clear();
-            let read = reader
-                .read_line(&mut line)
-                .map_err(|e| format!("the stream from {url} broke: {e}"))?;
-            let text = line.trim_end_matches(['\r', '\n']);
-            if let Some(part) = text.strip_prefix("data:") {
-                if !data.is_empty() {
-                    data.push('\n');
-                }
-                data.push_str(part.strip_prefix(' ').unwrap_or(part));
-                continue;
+        let (reply, last_event_id) = read_sse_reply(&mut reader, url, id, true, progress)?;
+        if let Some(message) = reply {
+            return Ok((session, Some(message)));
+        }
+        if let Some(event_id) = last_event_id {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !remaining.is_zero()
+                && let Some(message) = self.resume_sse(
+                    url,
+                    id,
+                    &event_id,
+                    session.as_deref().or(self.session.as_deref()),
+                    remaining,
+                    progress,
+                )?
+            {
+                return Ok((session, Some(message)));
             }
-            if text.is_empty() {
-                if let Ok(message) = serde_json::from_str::<Value>(&data)
-                    && is_reply(&message, id)
+        }
+        Err(SendError::Other(format!(
+            "{url} closed the stream without a reply"
+        )))
+    }
+
+    /// One bounded SSE resumption attempt via `GET` with `Last-Event-ID`.
+    fn resume_sse(
+        &self,
+        url: &str,
+        want: u64,
+        last_event_id: &str,
+        session: Option<&str>,
+        timeout: Duration,
+        progress: ProgressSink<'_>,
+    ) -> Result<Option<Value>, SendError> {
+        let mut request = self
+            .agent
+            .get(self.url.as_str())
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("Accept", "text/event-stream")
+            .header("Last-Event-ID", last_event_id)
+            .header("MCP-Protocol-Version", self.protocol_version.as_str());
+        for (name, value) in &self.headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        let response = request
+            .call()
+            .map_err(|e| SendError::Other(format!("cannot resume stream from {url}: {e}")))?;
+        let status = response.status();
+        let stream = is_event_stream(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+        );
+        let mut reader = BufReader::new(response.into_body().into_reader().take(MAX_REPLY));
+        if !status.is_success() {
+            let mut text = String::new();
+            let _ = reader.take(4096).read_to_string(&mut text);
+            return Err(SendError::Other(format!(
+                "{url} answered {status}: {}",
+                text.trim()
+            )));
+        }
+        if !stream {
+            return Err(SendError::Other(format!(
+                "{url} did not return an event stream on resume"
+            )));
+        }
+        let (reply, _) = read_sse_reply(&mut reader, url, want, false, progress)?;
+        Ok(reply)
+    }
+}
+
+fn is_event_stream(content_type: Option<&str>) -> bool {
+    content_type
+        .and_then(|t| t.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
+/// Reads an SSE stream until the reply to `want` arrives or the stream ends, returning the reply
+/// (if received) and the last non-empty `id:` field seen. Progress for `progress`'s token is
+/// reported on its sender.
+fn read_sse_reply<R: BufRead>(
+    reader: &mut R,
+    url: &str,
+    want: u64,
+    allow_eof_error: bool,
+    progress: ProgressSink<'_>,
+) -> Result<(Option<Value>, Option<String>), SendError> {
+    // The reply is one of the stream's events; others are notifications. An event's `data`
+    // lines are joined with newlines, and a blank line (or the end) closes it.
+    let (mut line, mut data) = (String::new(), String::new());
+    let mut last_event_id = None;
+    loop {
+        line.clear();
+        let read = match reader.read_line(&mut line) {
+            Ok(n) => n,
+            Err(e)
+                if allow_eof_error
+                    && last_event_id.is_some()
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                    ) =>
+            {
+                return Ok((None, last_event_id));
+            }
+            Err(e) => {
+                return Err(SendError::Other(format!(
+                    "the stream from {url} broke: {e}"
+                )));
+            }
+        };
+        let text = line.trim_end_matches(['\r', '\n']);
+        if let Some(part) = text.strip_prefix("id:") {
+            let value = part.strip_prefix(' ').unwrap_or(part);
+            if !value.contains('\0') {
+                last_event_id = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_owned())
+                };
+            }
+            continue;
+        }
+        if let Some(part) = text.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(part.strip_prefix(' ').unwrap_or(part));
+            continue;
+        }
+        if text.is_empty() {
+            if let Ok(message) = serde_json::from_str::<Value>(&data) {
+                if is_reply(&message, want) {
+                    return Ok((Some(message), last_event_id));
+                }
+                if let Some((token, tx)) = progress
+                    && is_matching_progress(&message, token)
+                    && tx.send(HttpEvent::Progress).is_err()
                 {
-                    return Ok((session, Some(message)));
+                    return Err(SendError::Other(format!("{url} stream cancelled")));
                 }
-                data.clear();
             }
-            if read == 0 {
-                return Err(format!("{url} closed the stream without a reply"));
-            }
+            data.clear();
+        }
+        if read == 0 {
+            return Ok((None, last_event_id));
         }
     }
 }
@@ -600,6 +1479,12 @@ fn origin(url: &str) -> &str {
 /// A response to our request `id` (a request from the server has `method`).
 fn is_reply(message: &Value, id: u64) -> bool {
     message["id"] == id && message.get("method").is_none()
+}
+
+/// Whether `message` is a `notifications/progress` frame for `token`.
+fn is_matching_progress(message: &Value, token: &str) -> bool {
+    message["method"] == "notifications/progress"
+        && message["params"]["progressToken"].as_str() == Some(token)
 }
 
 fn is_valid_tool_byte(b: u8) -> bool {
@@ -743,24 +1628,464 @@ mod tests {
     use super::*;
     use proto::connectors::ToolFilter;
     use std::collections::BTreeMap;
+    use std::fs;
+    use std::net::{TcpListener, TcpStream};
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::thread;
 
-    struct TempDir(PathBuf);
+    static NEXT_TEST_DIR: AtomicUsize = AtomicUsize::new(0);
 
-    impl TempDir {
-        fn new(tag: &str) -> Self {
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let n = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
             let path =
-                std::env::temp_dir().join(format!("bate-mcp-test-{}-{tag}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
+                std::env::temp_dir().join(format!("bate-mcp-{label}-{}-{n}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
             Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
         }
     }
 
-    impl Drop for TempDir {
+    impl Drop for TestDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const FAKE_STDIO_MCP: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  tok=$(printf '%s' "$line" | sed -n 's/.*"progressToken":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}}\n' "$id"
+      ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"hang","inputSchema":{"type":"object"}},{"name":"progress_ok","inputSchema":{"type":"object"}},{"name":"progress_wrong","inputSchema":{"type":"object"}},{"name":"progress_forever","inputSchema":{"type":"object"}}]}}\n' "$id"
+      ;;
+    *'"method":"notifications/cancelled"'*)
+      printf '%s\n' "$line" >> cancelled.log
+      ;;
+    *'"method":"tools/call"'*)
+      printf '%s\n' "$line" >> calls.log
+      case "$line" in
+        *'"name":"hang"'*)
+          ;;
+        *'"name":"progress_ok"'*)
+          (
+            sleep 0.12
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":1,"total":3}}\n' "$tok"
+            sleep 0.12
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":2,"total":3}}\n' "$tok"
+            sleep 0.12
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":3,"total":3}}\n' "$tok"
+            sleep 0.12
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"finished with progress"}]}}\n' "$id"
+          ) &
+          ;;
+        *'"name":"progress_wrong"'*)
+          (
+            sleep 0.08
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"forged-token","progress":1}}\n'
+            sleep 0.08
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"forged-token","progress":2}}\n'
+            sleep 0.08
+            printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"forged-token","progress":3}}\n'
+            sleep 0.36
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"too late"}]}}\n' "$id"
+          ) &
+          ;;
+        *'"name":"progress_forever"'*)
+          (
+            i=0
+            while [ "$i" -lt 60 ]; do
+              sleep 0.06
+              printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":%s}}\n' "$tok" "$i"
+              i=$((i + 1))
+            done
+          ) &
+          ;;
+      esac
+      ;;
+  esac
+done
+"#;
+
+    fn fake_stdio_connector(dir: &TestDir) -> Connector {
+        let script = dir.path().join("fake-mcp");
+        fs::write(&script, FAKE_STDIO_MCP).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        Connector {
+            name: "fake".into(),
+            enabled: true,
+            transport: Transport::Stdio {
+                command: script.to_str().unwrap().into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        }
+    }
+
+    fn connect_fake_stdio(dir: &TestDir, control: &Control) -> Server {
+        Server::connect(&fake_stdio_connector(dir), dir.path(), control).unwrap()
+    }
+
+    fn wait_for_json_line(path: &Path) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Ok(text) = fs::read_to_string(path)
+                && let Some((line, _)) = text.split_once('\n')
+                && let Ok(value) = serde_json::from_str::<Value>(line)
+            {
+                return value;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!("timed out waiting for a JSON line in {}", path.display());
+    }
+
+    fn read_http_request(stream: &TcpStream) -> Option<(String, Value)> {
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+            let lower = line.to_ascii_lowercase();
+            if let Some(value) = lower.strip_prefix("content-length:") {
+                length = value.trim().parse().ok()?;
+            }
+            head.push_str(&lower);
+        }
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body).ok()?;
+        let json = serde_json::from_slice(&body).ok()?;
+        Some((head, json))
+    }
+
+    fn write_http_json(stream: &mut TcpStream, status: &str, extra: &str, body: &str) {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.flush();
+    }
+
+    struct FakeHttpServer {
+        url: String,
+        calls: std::sync::Mutex<Receiver<(String, Value)>>,
+        cancels: Receiver<(String, Value)>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Drop for FakeHttpServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl FakeHttpServer {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+            let (call_tx, calls) = mpsc::channel();
+            let (cancel_tx, cancels) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_loop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else {
+                        break;
+                    };
+                    let call_tx = call_tx.clone();
+                    let cancel_tx = cancel_tx.clone();
+                    let stop = Arc::clone(&stop_loop);
+                    std::thread::spawn(move || {
+                        let Some((head, body)) = read_http_request(&stream) else {
+                            return;
+                        };
+                        let id = body["id"].clone();
+                        let reply = |result: Value| {
+                            json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+                        };
+                        match body["method"].as_str().unwrap_or("") {
+                            "initialize" => {
+                                let payload = reply(json!({
+                                    "protocolVersion": VERSION,
+                                    "capabilities": {"tools": {}},
+                                    "serverInfo": {"name": "web", "version": "1"}
+                                }));
+                                write_http_json(
+                                    &mut stream,
+                                    "200 OK",
+                                    "mcp-session-id: sess-42\r\n",
+                                    &payload,
+                                );
+                            }
+                            "tools/list" => {
+                                let payload = reply(json!({
+                                    "tools": [
+                                        {"name": "hang", "inputSchema": {"type": "object"}},
+                                        {"name": "progress_ok", "inputSchema": {"type": "object"}},
+                                        {"name": "progress_wrong", "inputSchema": {"type": "object"}},
+                                        {"name": "progress_forever", "inputSchema": {"type": "object"}}
+                                    ]
+                                }));
+                                write_http_json(&mut stream, "200 OK", "", &payload);
+                            }
+                            "notifications/cancelled" => {
+                                let _ = cancel_tx.send((head, body));
+                                stop.store(true, Ordering::SeqCst);
+                                write_http_json(&mut stream, "202 Accepted", "", "");
+                            }
+                            "tools/call" => {
+                                let name = body["params"]["name"].as_str().unwrap_or("").to_owned();
+                                let token = body["params"]["_meta"]["progressToken"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .to_owned();
+                                let _ = call_tx.send((head, body));
+                                let sse_head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                                if stream.write_all(sse_head.as_bytes()).is_err()
+                                    || stream.flush().is_err()
+                                {
+                                    return;
+                                }
+                                match name.as_str() {
+                                    "hang" => {
+                                        let deadline = Instant::now() + Duration::from_secs(5);
+                                        while !stop.load(Ordering::SeqCst)
+                                            && Instant::now() < deadline
+                                        {
+                                            std::thread::sleep(Duration::from_millis(20));
+                                        }
+                                    }
+                                    "progress_ok" => {
+                                        for step in 1..=3 {
+                                            std::thread::sleep(Duration::from_millis(120));
+                                            let event = format!(
+                                                "data: {}\n\n",
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "method": "notifications/progress",
+                                                    "params": {
+                                                        "progressToken": token,
+                                                        "progress": step,
+                                                        "total": 3
+                                                    }
+                                                })
+                                            );
+                                            if stream.write_all(event.as_bytes()).is_err()
+                                                || stream.flush().is_err()
+                                            {
+                                                return;
+                                            }
+                                        }
+                                        std::thread::sleep(Duration::from_millis(120));
+                                        let done = format!(
+                                            "data: {}\n\n",
+                                            reply(json!({
+                                                "content": [{"type": "text", "text": "sse progress done"}]
+                                            }))
+                                        );
+                                        let _ = stream.write_all(done.as_bytes());
+                                        let _ = stream.flush();
+                                    }
+                                    "progress_wrong" => {
+                                        for step in 1..=3 {
+                                            std::thread::sleep(Duration::from_millis(80));
+                                            let event = format!(
+                                                "data: {}\n\n",
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "method": "notifications/progress",
+                                                    "params": {
+                                                        "progressToken": "forged-token",
+                                                        "progress": step
+                                                    }
+                                                })
+                                            );
+                                            if stream.write_all(event.as_bytes()).is_err()
+                                                || stream.flush().is_err()
+                                            {
+                                                return;
+                                            }
+                                        }
+                                        std::thread::sleep(Duration::from_millis(360));
+                                        let done = format!(
+                                            "data: {}\n\n",
+                                            reply(json!({
+                                                "content": [{"type": "text", "text": "too late"}]
+                                            }))
+                                        );
+                                        let _ = stream.write_all(done.as_bytes());
+                                        let _ = stream.flush();
+                                    }
+                                    "progress_forever" => {
+                                        for step in 0..60 {
+                                            if stop.load(Ordering::SeqCst) {
+                                                return;
+                                            }
+                                            std::thread::sleep(Duration::from_millis(60));
+                                            let event = format!(
+                                                "data: {}\n\n",
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "method": "notifications/progress",
+                                                    "params": {
+                                                        "progressToken": token,
+                                                        "progress": step
+                                                    }
+                                                })
+                                            );
+                                            if stream.write_all(event.as_bytes()).is_err()
+                                                || stream.flush().is_err()
+                                            {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            _ => write_http_json(&mut stream, "202 Accepted", "", ""),
+                        }
+                    });
+                }
+            });
+            Self {
+                url,
+                calls: std::sync::Mutex::new(calls),
+                cancels,
+                stop,
+            }
+        }
+    }
+
+    fn connect_http(url: String, dir: &TestDir, control: &Control) -> Server {
+        let connector = Connector {
+            name: "web".into(),
+            enabled: true,
+            transport: Transport::Http {
+                url,
+                headers: BTreeMap::from([("X-Test".to_owned(), "hdr-value".to_owned())]),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        };
+        Server::connect(&connector, dir.path(), control).unwrap()
+    }
+
+    struct TestReq {
+        method: String,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    impl TestReq {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        }
+
+        fn json(&self) -> Value {
+            serde_json::from_slice(&self.body).unwrap()
+        }
+    }
+
+    fn read_http_req(stream: &TcpStream) -> TestReq {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut reader = BufReader::new(stream);
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        let method = first.split_whitespace().next().unwrap().to_owned();
+        let mut headers = Vec::new();
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim_end().is_empty() {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                let name = k.trim().to_ascii_lowercase();
+                let value = v.trim().to_owned();
+                if name == "content-length" {
+                    length = value.parse().unwrap();
+                }
+                headers.push((name, value));
+            }
+        }
+        let mut body = vec![0u8; length];
+        if length > 0 {
+            reader.read_exact(&mut body).unwrap();
+        }
+        TestReq {
+            method,
+            headers,
+            body,
+        }
+    }
+
+    fn http_response(status: &str, content_type: &str, extra: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn spawn_scripted_server(
+        count: usize,
+        mut handler: impl FnMut(usize, TestReq) -> String + Send + 'static,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            for index in 0..count {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_req(&stream);
+                let resp = handler(index, req);
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+        (url, handle)
+    }
+
+    fn http_connector(url: String) -> Connector {
+        Connector {
+            name: "test".into(),
+            enabled: true,
+            transport: Transport::Http {
+                url,
+                headers: [("Authorization".into(), "Bearer tok".into())].into(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
         }
     }
 
@@ -772,11 +2097,893 @@ mod tests {
             url: "http://127.0.0.1:1/mcp/s3cret?key=s3cret".into(),
             headers: Vec::new(),
             session: None,
+            protocol_version: VERSION.to_owned(),
             timeout: Duration::from_secs(5),
         };
-        let error = post.send(&serde_json::json!({}), None).unwrap_err();
+        let SendError::Other(error) = post.send(&serde_json::json!({}), None, None).unwrap_err()
+        else {
+            panic!("expected a connection error");
+        };
         assert!(error.contains("http://127.0.0.1:1:"), "{error}");
         assert!(!error.contains("s3cret"), "{error}");
+    }
+
+    #[test]
+    fn matching_progress_requires_method_and_exact_string_token() {
+        let valid = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {"progressToken": "bate-3", "progress": 1, "total": 4}
+        });
+        assert!(is_matching_progress(&valid, "bate-3"));
+        assert!(!is_matching_progress(&valid, "bate-4"));
+
+        let numeric_token = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {"progressToken": 3, "progress": 1}
+        });
+        assert!(!is_matching_progress(&numeric_token, "3"));
+
+        let wrong_method = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/message",
+            "params": {"progressToken": "bate-3"}
+        });
+        assert!(!is_matching_progress(&wrong_method, "bate-3"));
+
+        let missing_params = json!({"jsonrpc": "2.0", "method": "notifications/progress"});
+        assert!(!is_matching_progress(&missing_params, "bate-3"));
+    }
+
+    #[test]
+    fn stdio_sends_cancelled_on_abort() {
+        let dir = TestDir::new("stdio-abort");
+        let control = Control::default();
+        let mut server = connect_fake_stdio(&dir, &control);
+        let calls_log = dir.path().join("calls.log");
+
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let req = wait_for_json_line(&calls_log);
+                assert_eq!(
+                    req["params"]["_meta"]["progressToken"],
+                    format!("bate-{}", req["id"])
+                );
+                control.abort();
+            });
+            server.call(
+                "hang",
+                &Map::new(),
+                &control,
+                Duration::from_secs(5),
+                Some(MAX_CALL_DEADLINE),
+            )
+        });
+
+        assert_eq!(result.unwrap_err(), ABORTED);
+        let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
+        assert_eq!(cancelled["jsonrpc"], "2.0");
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "aborted by user");
+    }
+
+    #[test]
+    fn stdio_sends_cancelled_on_timeout() {
+        let dir = TestDir::new("stdio-timeout");
+        let control = Control::default();
+        let mut server = connect_fake_stdio(&dir, &control);
+
+        let err = server
+            .call(
+                "hang",
+                &Map::new(),
+                &control,
+                Duration::from_millis(180),
+                Some(MAX_CALL_DEADLINE),
+            )
+            .unwrap_err();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+
+        let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
+        assert_eq!(cancelled["jsonrpc"], "2.0");
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn call_within_times_out_without_requesting_progress() {
+        let dir = TestDir::new("stdio-call-within");
+        let control = Control::default();
+        let mut servers = Servers::default();
+        servers.sync(&[fake_stdio_connector(&dir)], dir.path(), &control);
+
+        let err = servers
+            .call_within(
+                "fake__progress_forever",
+                &Map::new(),
+                &control,
+                Duration::from_secs(1),
+            )
+            .unwrap_err();
+        assert_eq!(err, "no reply to tools/call in 1 s");
+
+        let request = wait_for_json_line(&dir.path().join("calls.log"));
+        assert_eq!(request["params"]["_meta"].get("progressToken"), None);
+        let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], request["id"]);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn stdio_valid_progress_extends_deadline() {
+        let dir = TestDir::new("stdio-progress-ok");
+        let control = Control::default();
+        let mut server = connect_fake_stdio(&dir, &control);
+
+        let result = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_ok", "arguments": {}}),
+                Duration::from_millis(300),
+                Some(Duration::from_millis(2000)),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(result["content"][0]["text"], "finished with progress");
+
+        let req = wait_for_json_line(&dir.path().join("calls.log"));
+        assert_eq!(req["params"]["_meta"]["progressToken"], "bate-3");
+    }
+
+    #[test]
+    fn stdio_wrong_progress_token_does_not_extend_deadline() {
+        let dir = TestDir::new("stdio-progress-wrong");
+        let control = Control::default();
+        let mut server = connect_fake_stdio(&dir, &control);
+
+        let err = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_wrong", "arguments": {}}),
+                Duration::from_millis(240),
+                Some(Duration::from_millis(2000)),
+                &control,
+            )
+            .unwrap_err();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+
+        let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn stdio_continuous_progress_stops_at_hard_ceiling() {
+        let dir = TestDir::new("stdio-progress-ceiling");
+        let control = Control::default();
+        let mut server = connect_fake_stdio(&dir, &control);
+
+        let started = Instant::now();
+        let err = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_forever", "arguments": {}}),
+                Duration::from_millis(250),
+                Some(Duration::from_millis(550)),
+                &control,
+            )
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+        assert!(
+            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_secs(2),
+            "expected hard ceiling near 550ms, elapsed={elapsed:?}"
+        );
+
+        let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn http_sends_cancelled_on_abort_with_session_and_headers() {
+        let dir = TestDir::new("http-abort");
+        let http = FakeHttpServer::start();
+        let control = Control::default();
+        let mut server = connect_http(http.url.clone(), &dir, &control);
+
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (_, req) = http
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap();
+                assert_eq!(
+                    req["params"]["_meta"]["progressToken"],
+                    format!("bate-{}", req["id"])
+                );
+                control.abort();
+            });
+            server.call(
+                "hang",
+                &Map::new(),
+                &control,
+                Duration::from_secs(5),
+                Some(MAX_CALL_DEADLINE),
+            )
+        });
+
+        assert_eq!(result.unwrap_err(), ABORTED);
+        let (head, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(head.contains("mcp-session-id: sess-42"), "{head}");
+        assert!(head.contains("x-test: hdr-value"), "{head}");
+        assert!(
+            head.contains(&format!("mcp-protocol-version: {VERSION}")),
+            "{head}"
+        );
+        assert_eq!(cancelled["jsonrpc"], "2.0");
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "aborted by user");
+    }
+
+    #[test]
+    fn http_sends_cancelled_on_timeout() {
+        let dir = TestDir::new("http-timeout");
+        let http = FakeHttpServer::start();
+        let control = Control::default();
+        let mut server = connect_http(http.url.clone(), &dir, &control);
+
+        let err = server
+            .call(
+                "hang",
+                &Map::new(),
+                &control,
+                Duration::from_millis(180),
+                Some(MAX_CALL_DEADLINE),
+            )
+            .unwrap_err();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+
+        let (head, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(head.contains("mcp-session-id: sess-42"), "{head}");
+        assert_eq!(cancelled["jsonrpc"], "2.0");
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn http_sse_valid_progress_extends_deadline() {
+        let dir = TestDir::new("http-sse-progress-ok");
+        let http = FakeHttpServer::start();
+        let control = Control::default();
+        let mut server = connect_http(http.url.clone(), &dir, &control);
+
+        let result = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_ok", "arguments": {}}),
+                Duration::from_millis(300),
+                Some(Duration::from_millis(2000)),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(result["content"][0]["text"], "sse progress done");
+
+        let (_, req) = http
+            .calls
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(req["params"]["_meta"]["progressToken"], "bate-3");
+    }
+
+    #[test]
+    fn http_sse_wrong_token_does_not_extend_deadline() {
+        let dir = TestDir::new("http-sse-progress-wrong");
+        let http = FakeHttpServer::start();
+        let control = Control::default();
+        let mut server = connect_http(http.url.clone(), &dir, &control);
+
+        let err = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_wrong", "arguments": {}}),
+                Duration::from_millis(240),
+                Some(Duration::from_millis(2000)),
+                &control,
+            )
+            .unwrap_err();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+
+        let (_, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    #[test]
+    fn http_sse_continuous_progress_stops_at_hard_ceiling() {
+        let dir = TestDir::new("http-sse-progress-ceiling");
+        let http = FakeHttpServer::start();
+        let control = Control::default();
+        let mut server = connect_http(http.url.clone(), &dir, &control);
+
+        let started = Instant::now();
+        let err = server
+            .request_with_progress(
+                "tools/call",
+                json!({"name": "progress_forever", "arguments": {}}),
+                Duration::from_millis(250),
+                Some(Duration::from_millis(550)),
+                &control,
+            )
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(err.contains("no reply to tools/call"), "{err}");
+        assert!(
+            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_secs(2),
+            "expected hard ceiling near 550ms, elapsed={elapsed:?}"
+        );
+
+        let (_, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 3);
+        assert_eq!(cancelled["params"]["reason"], "request timed out");
+    }
+
+    fn sh_connector(name: &str, script: &str) -> Connector {
+        Connector {
+            name: name.into(),
+            enabled: true,
+            transport: Transport::Stdio {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), script.into()],
+                env: Default::default(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        }
+    }
+
+    #[test]
+    fn exposes_and_executes_resource_and_prompt_meta_tools() {
+        let script = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{},"resources":{},"prompts":{}},"serverInfo":{"name":"fake","version":"1"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"method":"resources/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"resources":[{"uri":"doc://readme","name":"README","description":"Project readme","mimeType":"text/markdown"}]}}\n' "$id" ;;
+    *'"method":"resources/templates/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"resourceTemplates":[{"uriTemplate":"doc://{slug}","name":"Doc by slug","description":"Fetch a doc","mimeType":"text/markdown"}]}}\n' "$id" ;;
+    *'"method":"resources/read"'*)
+      case "$line" in
+        *'doc://blob'*)
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"contents":[{"uri":"doc://blob","mimeType":"application/octet-stream","blob":"AQIDBA=="}]}}\n' "$id" ;;
+        *)
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"contents":[{"uri":"doc://readme","mimeType":"text/markdown","text":"Hello world"}]}}\n' "$id" ;;
+      esac ;;
+    *'"method":"prompts/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"prompts":[{"name":"review","description":"Code review prompt","arguments":[{"name":"topic","description":"Area to review","required":true}]}]}}\n' "$id" ;;
+    *'"method":"prompts/get"'*)
+      case "$line" in
+        *'"topic":"auth"'*)
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"description":"Review helper","messages":[{"role":"user","content":{"type":"text","text":"Please review auth."}}]}}\n' "$id" ;;
+        *)
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"description":"Review helper","messages":[{"role":"user","content":{"type":"text","text":"Please review general."}}]}}\n' "$id" ;;
+      esac ;;
+  esac
+done
+"#;
+        let control = Control::default();
+        let mut servers = Servers::default();
+        let loaded = servers.sync(
+            &[sh_connector("docs", script)],
+            &std::env::temp_dir(),
+            &control,
+        );
+        assert_eq!(loaded.len(), 1);
+        let (conn_name, names, read_only, _) = &loaded[0];
+        assert_eq!(conn_name, "docs");
+        for expected in [
+            "docs__ping",
+            "docs__mcp_list_resources",
+            "docs__mcp_read_resource",
+            "docs__mcp_list_prompts",
+            "docs__mcp_get_prompt",
+        ] {
+            assert!(
+                names.iter().any(|n| n == expected),
+                "missing {expected} in {names:?}"
+            );
+        }
+        for meta in [
+            "docs__mcp_list_resources",
+            "docs__mcp_read_resource",
+            "docs__mcp_list_prompts",
+            "docs__mcp_get_prompt",
+        ] {
+            assert!(
+                read_only.iter().any(|n| n == meta),
+                "expected {meta} to be read_only: {read_only:?}"
+            );
+        }
+        assert!(!read_only.iter().any(|n| n == "docs__ping"));
+
+        let empty = Map::new();
+        let listed = servers
+            .call("docs__mcp_list_resources", &empty, &control)
+            .unwrap();
+        assert!(listed.contains("doc://readme"), "{listed}");
+        assert!(listed.contains("README"), "{listed}");
+        assert!(listed.contains("text/markdown"), "{listed}");
+        assert!(listed.contains("doc://{slug}"), "{listed}");
+        assert!(listed.contains("Doc by slug"), "{listed}");
+
+        let mut read_args = Map::new();
+        read_args.insert("uri".into(), json!("doc://readme"));
+        let readme = servers
+            .call("docs__mcp_read_resource", &read_args, &control)
+            .unwrap();
+        assert_eq!(readme, "Hello world");
+
+        let mut blob_args = Map::new();
+        blob_args.insert("uri".into(), json!("doc://blob"));
+        let blob = servers
+            .call("docs__mcp_read_resource", &blob_args, &control)
+            .unwrap();
+        assert!(
+            blob.contains("blob")
+                && blob.contains("application/octet-stream")
+                && blob.contains("8 base64 bytes"),
+            "{blob}"
+        );
+        assert!(
+            servers
+                .call("docs__mcp_read_resource", &empty, &control)
+                .is_err()
+        );
+
+        let prompts = servers
+            .call("docs__mcp_list_prompts", &empty, &control)
+            .unwrap();
+        assert!(prompts.contains("review"), "{prompts}");
+        assert!(prompts.contains("Code review prompt"), "{prompts}");
+        assert!(prompts.contains("topic (required)"), "{prompts}");
+
+        let mut prompt_args = Map::new();
+        prompt_args.insert("name".into(), json!("review"));
+        prompt_args.insert("arguments".into(), json!({"topic": "auth"}));
+        let rendered = servers
+            .call("docs__mcp_get_prompt", &prompt_args, &control)
+            .unwrap();
+        assert!(rendered.contains("Review helper"), "{rendered}");
+        assert!(rendered.contains("[user]"), "{rendered}");
+        assert!(rendered.contains("Please review auth."), "{rendered}");
+        assert!(
+            servers
+                .call("docs__mcp_get_prompt", &empty, &control)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn omits_meta_tools_without_capabilities_and_avoids_name_collision() {
+        let tools_only = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+  esac
+done
+"#;
+        let colliding = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{},"resources":{}}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"mcp_list_resources","description":"Custom","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"custom-tool-result"}]}}\n' "$id" ;;
+  esac
+done
+"#;
+        let control = Control::default();
+        let mut servers = Servers::default();
+        let loaded = servers.sync(
+            &[
+                sh_connector("plain", tools_only),
+                sh_connector("custom", colliding),
+            ],
+            &std::env::temp_dir(),
+            &control,
+        );
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].1, vec!["plain__ping"]);
+        assert_eq!(
+            loaded[1].1,
+            vec!["custom__mcp_list_resources", "custom__mcp_read_resource"]
+        );
+        // The colliding tool stays routed to `tools/call` instead of `resources/list`.
+        let out = servers
+            .call("custom__mcp_list_resources", &Map::new(), &control)
+            .unwrap();
+        assert_eq!(out, "custom-tool-result");
+    }
+
+    #[test]
+    fn negotiates_2025_11_25_and_sends_delete_on_drop() {
+        let (url, handle) = spawn_scripted_server(5, |step, req| match step {
+            0 => {
+                assert_eq!(req.method, "POST");
+                assert_eq!(req.header("authorization"), Some("Bearer tok"));
+                let body = req.json();
+                assert_eq!(body["method"], "initialize");
+                assert_eq!(body["params"]["protocolVersion"], "2025-11-25");
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "mock", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response(
+                    "200 OK",
+                    "application/json",
+                    "Mcp-Session-Id: sess-abc\r\n",
+                    &reply,
+                )
+            }
+            1 => {
+                assert_eq!(req.method, "POST");
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-11-25"));
+                assert_eq!(req.header("mcp-session-id"), Some("sess-abc"));
+                assert_eq!(req.json()["method"], "notifications/initialized");
+                http_response("202 Accepted", "application/json", "", "")
+            }
+            2 => {
+                assert_eq!(req.method, "POST");
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-11-25"));
+                assert_eq!(req.header("mcp-session-id"), Some("sess-abc"));
+                let body = req.json();
+                assert_eq!(body["method"], "tools/list");
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"tools": [{"name": "ping", "inputSchema": {"type": "object"}}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            3 => {
+                assert_eq!(req.method, "POST");
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-11-25"));
+                assert_eq!(req.header("mcp-session-id"), Some("sess-abc"));
+                let body = req.json();
+                assert_eq!(body["method"], "tools/call");
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"content": [{"type": "text", "text": "pong"}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            4 => {
+                assert_eq!(req.method, "DELETE");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-abc"));
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-11-25"));
+                assert_eq!(req.header("authorization"), Some("Bearer tok"));
+                "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned()
+            }
+            other => panic!("unexpected request {other}"),
+        });
+
+        let control = Control::default();
+        let mut server = Server::connect(&http_connector(url), Path::new("."), &control).unwrap();
+        let out = server
+            .call("ping", &Map::new(), &control, SETUP, None)
+            .unwrap();
+        assert_eq!(out, "pong");
+        drop(server);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn falls_back_to_server_negotiated_2025_06_18_protocol_version() {
+        let (url, handle) = spawn_scripted_server(4, |step, req| match step {
+            0 => {
+                let body = req.json();
+                assert_eq!(body["params"]["protocolVersion"], "2025-11-25");
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "older", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            1 => {
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-06-18"));
+                http_response("202 Accepted", "application/json", "", "")
+            }
+            2 => {
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-06-18"));
+                let body = req.json();
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            3 => {
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-06-18"));
+                let body = req.json();
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"content": [{"type": "text", "text": "ok"}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            other => panic!("unexpected request {other}"),
+        });
+
+        let control = Control::default();
+        let mut server = Server::connect(&http_connector(url), Path::new("."), &control).unwrap();
+        let out = server
+            .call("echo", &Map::new(), &control, SETUP, None)
+            .unwrap();
+        assert_eq!(out, "ok");
+        drop(server);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn resumes_dropped_sse_stream_once_with_last_event_id() {
+        let mut call_id = Value::Null;
+        let (url, handle) = spawn_scripted_server(6, move |step, req| match step {
+            0 => {
+                let body = req.json();
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "sse", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response(
+                    "200 OK",
+                    "application/json",
+                    "Mcp-Session-Id: sess-sse\r\n",
+                    &reply,
+                )
+            }
+            1 => http_response("202 Accepted", "application/json", "", ""),
+            2 => {
+                let body = req.json();
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"tools": [{"name": "streamed", "inputSchema": {"type": "object"}}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            3 => {
+                assert_eq!(req.method, "POST");
+                let body = req.json();
+                call_id = body["id"].clone();
+                let sse = "id: evt-42\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n\n";
+                http_response("200 OK", "text/event-stream; charset=utf-8", "", sse)
+            }
+            4 => {
+                assert_eq!(req.method, "GET");
+                assert_eq!(req.header("last-event-id"), Some("evt-42"));
+                assert_eq!(req.header("accept"), Some("text/event-stream"));
+                assert_eq!(req.header("mcp-session-id"), Some("sess-sse"));
+                assert_eq!(req.header("mcp-protocol-version"), Some("2025-11-25"));
+                assert_eq!(req.header("authorization"), Some("Bearer tok"));
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": call_id,
+                    "result": {"content": [{"type": "text", "text": "resumed ok"}]}
+                })
+                .to_string();
+                let sse = format!("id: evt-43\ndata: {reply}\n\n");
+                http_response("200 OK", "text/event-stream", "", &sse)
+            }
+            5 => {
+                assert_eq!(req.method, "DELETE");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-sse"));
+                "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned()
+            }
+            other => panic!("unexpected request {other}"),
+        });
+
+        let control = Control::default();
+        let mut server = Server::connect(&http_connector(url), Path::new("."), &control).unwrap();
+        let out = server
+            .call("streamed", &Map::new(), &control, SETUP, None)
+            .unwrap();
+        assert_eq!(out, "resumed ok");
+        drop(server);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn reinitializes_once_and_retries_on_404_with_active_session() {
+        let (url, handle) = spawn_scripted_server(12, |step, req| match step {
+            0 => {
+                let body = req.json();
+                assert_eq!(body["method"], "initialize");
+                assert_eq!(req.header("mcp-session-id"), None);
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "reinit", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response(
+                    "200 OK",
+                    "application/json",
+                    "Mcp-Session-Id: sess-1\r\n",
+                    &reply,
+                )
+            }
+            1 => {
+                assert_eq!(req.header("mcp-session-id"), Some("sess-1"));
+                http_response("202 Accepted", "application/json", "", "")
+            }
+            2 => {
+                assert_eq!(req.header("mcp-session-id"), Some("sess-1"));
+                let body = req.json();
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"tools": [{"name": "work", "inputSchema": {"type": "object"}}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            3 => {
+                assert_eq!(req.header("mcp-session-id"), Some("sess-1"));
+                assert_eq!(req.json()["method"], "tools/call");
+                http_response("404 Not Found", "text/plain", "", "session expired")
+            }
+            4 => {
+                let body = req.json();
+                assert_eq!(body["method"], "initialize");
+                assert_eq!(req.header("mcp-session-id"), None);
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "reinit", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response(
+                    "200 OK",
+                    "application/json",
+                    "Mcp-Session-Id: sess-2\r\n",
+                    &reply,
+                )
+            }
+            5 => {
+                assert_eq!(req.json()["method"], "notifications/initialized");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-2"));
+                http_response("202 Accepted", "application/json", "", "")
+            }
+            6 => {
+                let body = req.json();
+                assert_eq!(body["method"], "tools/call");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-2"));
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"content": [{"type": "text", "text": "recovered"}]}
+                })
+                .to_string();
+                http_response("200 OK", "application/json", "", &reply)
+            }
+            7 => {
+                assert_eq!(req.header("mcp-session-id"), Some("sess-2"));
+                assert_eq!(req.json()["method"], "tools/call");
+                http_response("404 Not Found", "text/plain", "", "expired again")
+            }
+            8 => {
+                let body = req.json();
+                assert_eq!(body["method"], "initialize");
+                assert_eq!(req.header("mcp-session-id"), None);
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "reinit", "version": "1"}
+                    }
+                })
+                .to_string();
+                http_response(
+                    "200 OK",
+                    "application/json",
+                    "Mcp-Session-Id: sess-3\r\n",
+                    &reply,
+                )
+            }
+            9 => {
+                assert_eq!(req.json()["method"], "notifications/initialized");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-3"));
+                http_response("202 Accepted", "application/json", "", "")
+            }
+            10 => {
+                assert_eq!(req.json()["method"], "tools/call");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-3"));
+                http_response("404 Not Found", "text/plain", "", "still gone")
+            }
+            11 => {
+                assert_eq!(req.method, "DELETE");
+                assert_eq!(req.header("mcp-session-id"), Some("sess-3"));
+                "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned()
+            }
+            other => panic!("unexpected request {other}"),
+        });
+
+        let control = Control::default();
+        let mut server = Server::connect(&http_connector(url), Path::new("."), &control).unwrap();
+        let out = server
+            .call("work", &Map::new(), &control, SETUP, None)
+            .unwrap();
+        assert_eq!(out, "recovered");
+        // Second 404 in the same request fails instead of retrying indefinitely.
+        let err = server
+            .call("work", &Map::new(), &control, SETUP, None)
+            .unwrap_err();
+        assert!(err.contains("404"), "{err}");
+        drop(server);
+        handle.join().unwrap();
     }
 
     #[test]
@@ -883,9 +3090,9 @@ mod tests {
 
     #[test]
     fn sync_applies_tool_filter_sanitizes_names_and_captures_instructions() {
-        let dir = TempDir::new("sync-filter-instructions");
-        let script = dir.0.join("fake-mcp");
-        std::fs::write(
+        let dir = TestDir::new("sync-filter-instructions");
+        let script = dir.path().join("fake-mcp");
+        fs::write(
             &script,
             r#"#!/bin/sh
 while IFS= read -r line; do
@@ -903,7 +3110,7 @@ done
 "#,
         )
         .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
         let connector = Connector {
             name: "demo".into(),
@@ -923,7 +3130,7 @@ done
         };
         let control = Control::default();
         let mut servers = Servers::default();
-        let loaded = servers.sync(&[connector], &dir.0, &control);
+        let loaded = servers.sync(&[connector], dir.path(), &control);
         let expected_dot = sanitize_exposed_name("demo", "item.v2");
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].0, "demo");
