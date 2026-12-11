@@ -110,6 +110,9 @@ pub struct Egress<'a> {
 /// each model call.
 const KEY: &str = "BATE_MODEL_API_KEY";
 
+/// The fallback model server's key: the engine reads it, nothing else the service starts may.
+pub const FALLBACK_KEY: &str = "BATE_FALLBACK_API_KEY";
+
 /// The release signing key: never crosses into any child process.
 const UPDATE_KEY: &str = "BATE_UPDATE_KEY";
 
@@ -127,6 +130,15 @@ const ALLOWED_BATE: &[&str] = &[
     "BATE_MODEL_RETRY_MS",
     "BATE_CHECK_MS",
     "BATE_WEB_FETCH_ALLOW_LOCAL",
+    // Cross-provider failover, which the engine calls itself. Callers that start anything other
+    // than the engine (prechecks, project servers) remove `FALLBACK_KEY` again.
+    "BATE_FALLBACK_URL",
+    "BATE_FALLBACK_MODEL",
+    "BATE_FALLBACK_API",
+    FALLBACK_KEY,
+    "BATE_FALLBACK_ON",
+    "BATE_FALLBACK_THRESHOLD",
+    "BATE_FALLBACK_COOLDOWN_MS",
 ];
 
 /// Where the engine is told its working folder.
@@ -808,6 +820,8 @@ mod tests {
             "BATE_MODEL_RETRY_MS",
             "BATE_CHECK_MS",
             "BATE_WEB_FETCH_ALLOW_LOCAL",
+            "BATE_FALLBACK_URL",
+            "BATE_FALLBACK_API_KEY",
         ] {
             assert!(allowed_env(allowed), "{allowed} should be allowed");
         }

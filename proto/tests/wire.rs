@@ -75,7 +75,7 @@ fn engine_events_parse_from_the_documented_json() {
             id: "k1".into(),
             path: "/w/a.txt".into(),
             earlier: None,
-            after: "ab".into()
+            after: Some("ab".into())
         }
     );
     let ev: Event = serde_json::from_value(

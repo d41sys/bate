@@ -128,6 +128,14 @@ while IFS= read -r line; do
           echo "{\"type\":\"kept\",\"id\":\"k-$nonce\",\"path\":\"$path\",\"earlier\":$earlier,\"after\":\"$after\"}"
           echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"wrote\",\"isError\":false,\"undo\":\"k-$nonce\"}"
           echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"remove '*)
+          path=$(printf '%s' "$line" | sed 's/.*"text":"remove \([^"]*\)".*/\1/')
+          earlier="\"$(cat "$path")\""; rm -f "$path"
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo "{\"type\":\"tool_start\",\"call\":\"c-$nonce\",\"tool\":\"apply_patch\",\"args\":{}}"
+          echo "{\"type\":\"kept\",\"id\":\"k-$nonce\",\"path\":\"$path\",\"earlier\":$earlier,\"after\":null}"
+          echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"D $path\",\"isError\":false,\"undo\":\"k-$nonce\"}"
+          echo '{"type":"turn_end","reason":"done"}' ;;
         *'"text":"tell '*)
           to=$(printf '%s' "$line" | sed 's/.*"text":"tell \([^ ]*\) .*/\1/')
           words=$(printf '%s' "$line" | sed 's/.*"text":"tell [^ ]* \([^"]*\)".*/\1/')
@@ -4074,10 +4082,12 @@ fn search_finds_words_in_prompts_and_whole_replies_of_one_bot_or_all() {
 #[test]
 fn a_bug_report_archive_has_logs_and_settings_and_no_secret() {
     let home = home("report");
+    let fallback_key = format!("fallback-SECRET-{}", std::process::id());
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
             // Nothing listens there: the token below goes nowhere.
-            .env("BATE_TELEGRAM_API", "http://127.0.0.1:9");
+            .env("BATE_TELEGRAM_API", "http://127.0.0.1:9")
+            .env("BATE_FALLBACK_API_KEY", &fallback_key);
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
@@ -4114,7 +4124,8 @@ fn a_bug_report_archive_has_logs_and_settings_and_no_secret() {
          bot x: sent Authorization: Bearer hdr-SECRET-999 and env-SECRET-12345\n\
          bot x: the server says hdr-SECRET-999 expired; ran with arg-SECRET-777\n\
          bot x: access_token=unknown-SECRET-000 model-key-SECRET-888 harmless-marker\n\
-         bot x: telegram: GET /bot1234:chat-SECRET-222/getUpdates"
+         bot x: telegram: GET /bot1234:chat-SECRET-222/getUpdates\n\
+         bot x: fallback provider refused {fallback_key} in this request"
     )
     .unwrap();
 
@@ -4142,6 +4153,7 @@ fn a_bug_report_archive_has_logs_and_settings_and_no_secret() {
         log.contains("harmless-marker") && log.contains("serving") && log.contains("serve ok"),
         "{log}"
     );
+    assert!(log.contains("fallback provider refused [removed] in this request"));
     let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     let settings: Value = serde_json::from_str(&settings).unwrap();
@@ -14326,6 +14338,29 @@ fn a_file_changed_since_is_not_overwritten_unless_the_person_insists() {
 }
 
 #[test]
+fn a_file_the_bot_removed_is_put_back_without_insisting_while_it_is_still_gone() {
+    let home = home("undo-removed");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let gone = home
+        .join("bots")
+        .join(&bot)
+        .canonicalize()
+        .unwrap()
+        .join("gone.txt");
+    fs::write(&gone, "bye").unwrap();
+    let text = format!("remove {}", gone.display());
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    let end = w.wait_for(|f| f["entry"]["type"] == "tool_end" && f["entry"]["call"] == "c-n1");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    let id = end["entry"]["undo"].as_str().expect("an id").to_owned();
+    assert!(!gone.exists());
+    w.ok("undo_change", json!({"bot": bot, "change": id}));
+    assert_eq!(text_of(&gone), "bye");
+}
+
+#[test]
 fn the_bot_is_told_once_at_its_next_turn_which_files_the_person_put_back() {
     let home = home("undo-told");
     let _service = Service::start(&home);
@@ -15983,6 +16018,48 @@ fn a_precheck_runs_first_in_the_bots_limits_and_decides_whether_the_bot_runs() {
             .unwrap()
             .contains("precheck could not be started")
     );
+}
+
+#[test]
+fn a_precheck_never_gets_the_fallback_provider_key_even_with_the_whole_disk() {
+    let home = home("routine-precheck-fallback-key");
+    let key = format!("fallback-for-test-{}", std::process::id());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_FALLBACK_API_KEY", key)
+            .env("BATE_FALLBACK_MODEL", "kept");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    for whole_disk in [false, true] {
+        w.ok(
+            "set_disk_access",
+            json!({"bot": bot, "wholeDisk": whole_disk}),
+        );
+        let routine = w.ok(
+            "set_routine",
+            json!({"bot": bot, "routine": {
+                "name": format!("Check {whole_disk}"),
+                "prompt": "Never sent.",
+                "enabled": true,
+                "webhook": true,
+                "precheck": "if [ \"${BATE_FALLBACK_API_KEY+x}\" = x ]; then echo leaked; \
+                    else echo \"no fallback key, setting $BATE_FALLBACK_MODEL\"; fi; exit 1"
+            }}),
+        )["routine"]
+            .clone();
+        let id = routine["id"].as_str().unwrap();
+        let url = routine["hookUrl"].as_str().unwrap();
+        assert_eq!(http(url, "POST", None, "content-length: 0\r\n", ""), 202);
+        eventually("the skipped precheck", || {
+            !runs_of(&mut w, &bot, id).is_empty()
+        });
+        assert_eq!(
+            runs_of(&mut w, &bot, id)[0]["detail"],
+            "no fallback key, setting kept",
+            "whole disk: {whole_disk}"
+        );
+    }
 }
 
 /// A routine whose precheck waits until the file `gate` is in the bot's folder; it writes its
