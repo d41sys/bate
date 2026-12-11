@@ -33,11 +33,30 @@ export function Mail({ bot, bots }: { bot: string; bots: Bot[] }) {
   const [error, setError] = useState<{ seq?: number; text: string }>();
 
   useEffect(() => {
-    const load = () => request<{ mail: Mail[] }>("list_mail", { bot }).then((d) => setMail(d.mail), (e: Error) => setError({ text: e.message }));
-    load();
-    return listen((frame) => {
-      if (frame.type === "mail_changed") load();
+    let gone = false;
+    let latest = 0;
+    const load = () => {
+      const mine = ++latest;
+      return request<{ mail: Mail[] }>("list_mail", { bot }).then(
+        (d) => {
+          if (gone || mine !== latest) return;
+          setMail(d.mail);
+          setError((cur) => (cur?.seq === undefined ? undefined : cur));
+        },
+        (e: Error) => {
+          if (gone || mine !== latest) return;
+          setError({ text: e.message });
+        },
+      );
+    };
+    void load();
+    const stop = listen((frame) => {
+      if (frame.type === "mail_changed") void load();
     });
+    return () => {
+      gone = true;
+      stop();
+    };
   }, [bot]);
 
   // No messages, no line: most bots never write to another.
