@@ -15,6 +15,7 @@ on run argv
 						set out to out & my row({id of r, name of aList, name of r, due, body of r})
 					end repeat
 				end if
+				if n ≥ 100 then exit repeat
 			end repeat
 			return out
 		end if

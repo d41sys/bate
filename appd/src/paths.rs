@@ -41,6 +41,75 @@ pub fn bundle() -> Option<PathBuf> {
 /// Whether `app` is in `/Applications` or the user's `~/Applications`: the places macOS lets an
 /// app start itself at login from, and where an update may replace it.
 pub fn in_applications(app: &Path) -> bool {
-    let user = std::env::var_os("HOME").map(|h| Path::new(&h).join("Applications"));
-    app.parent() == Some(Path::new("/Applications")) || app.parent() == user.as_deref()
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    in_applications_with_home(app, home.as_deref())
+}
+
+fn in_applications_with_home(app: &Path, home: Option<&Path>) -> bool {
+    if !app.is_absolute() || app.file_name().is_none() {
+        return false;
+    }
+    let Some(parent) = app.parent() else {
+        return false;
+    };
+    if parent == Path::new("/Applications") {
+        return true;
+    }
+    home.filter(|h| !h.as_os_str().is_empty() && h.is_absolute())
+        .is_some_and(|h| parent == h.join("Applications"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_applications_accepts_system_and_user_applications_only() {
+        let home = Some(Path::new("/Users/ada"));
+        assert!(in_applications_with_home(
+            Path::new("/Applications/Bate.app"),
+            home
+        ));
+        assert!(in_applications_with_home(
+            Path::new("/Applications/Bate.app"),
+            None
+        ));
+        assert!(in_applications_with_home(
+            Path::new("/Users/ada/Applications/Bate.app"),
+            home
+        ));
+        assert!(!in_applications_with_home(
+            Path::new("/Users/ada/Applications/Bate.app"),
+            None
+        ));
+        assert!(!in_applications_with_home(
+            Path::new("/Applications/.."),
+            home
+        ));
+        assert!(!in_applications_with_home(
+            Path::new("/Users/ada/Applications/.."),
+            home
+        ));
+        assert!(!in_applications_with_home(
+            Path::new("/Applications/."),
+            home
+        ));
+        assert!(!in_applications_with_home(
+            Path::new("/Applications/sub/Bate.app"),
+            home
+        ));
+        assert!(!in_applications_with_home(
+            Path::new("Applications/Bate.app"),
+            Some(Path::new(""))
+        ));
+        assert!(!in_applications_with_home(
+            Path::new("Applications/Bate.app"),
+            Some(Path::new("relative/home"))
+        ));
+        assert!(!in_applications_with_home(
+            Path::new("relative/home/Applications/Bate.app"),
+            Some(Path::new("relative/home"))
+        ));
+        assert!(!in_applications_with_home(Path::new("/"), None));
+    }
 }
