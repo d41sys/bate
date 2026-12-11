@@ -19,6 +19,20 @@ import { ChevronDown, ChevronRight } from "./icons.ts";
 const KINDS: Record<SurfaceKind, string> = { table: "Table", tree: "Tree", code: "Code", notice: "Notice", frame: "Frame" };
 /** A cell of more characters than this wraps; a shorter one stays on its line. About what `--control-w` holds. */
 const LONG = 32;
+/** Maximum rendered tree indentation depth. */
+export const MAX_DEPTH = 20;
+
+/** Clamps a tree node depth to `0..20` so untrusted surface data cannot push layout off screen. */
+export function clampDepth(depth: number): number {
+  return Math.max(0, Math.min(MAX_DEPTH, Math.trunc(Number.isFinite(depth) ? depth : 0)));
+}
+
+/** What a key press on a pickable surface item does: `"open"`, `"select"`, or nothing. */
+export function surfaceKeyAction(key: string, canOpen: boolean): "open" | "select" | undefined {
+  if (key === " ") return "select";
+  if (key === "Enter") return canOpen ? "open" : "select";
+  return undefined;
+}
 
 type NoticePart = Extract<SurfacePart, { kind: "notice" }>;
 type FramePart = Extract<SurfacePart, { kind: "frame" }>;
@@ -264,6 +278,14 @@ export function SurfaceView({ projectId, uri }: { projectId: string; uri: string
   // Bumped to read again; `latest` drops an answer that a newer read has overtaken.
   const [again, setAgain] = useState(0);
   const latest = useRef(0);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -296,30 +318,39 @@ export function SurfaceView({ projectId, uri }: { projectId: string; uri: string
   const act = (tool: string, target?: string, text?: string) =>
     request<{ ok: boolean; text: string }>("act_surface", { projectId, uri, tool, target, text }).then(
       (r) => {
+        if (!mounted.current) return;
         setResult({ ok: r.ok, text: r.text || (!r.ok ? "That did not work." : text === undefined ? "Done." : "Saved.") });
         setAgain((n) => n + 1);
       },
-      (e: Error) => setResult({ ok: false, text: e.message }),
+      (e: Error) => {
+        if (!mounted.current) return;
+        setResult({ ok: false, text: e.message });
+      },
     );
   const choose = (id: string) => {
     setSelected(id);
     if (part?.select) void act(part.select, id);
   };
-  // Enter or a double click opens the item.
-  const opener = (id: string) =>
-    part?.open
+  const openTool = part?.open;
+  const pickable = part?.select || openTool;
+  // Space selects; Enter opens when the surface supports it, else selects; double click opens.
+  const opener = (id: string) => ({
+    ...(openTool ? { onDoubleClick: () => void act(openTool, id) } : {}),
+    ...(pickable
       ? {
-          onDoubleClick: () => void act(part.open!, id),
           onKeyDown: (e: React.KeyboardEvent) => {
-            if (e.key === "Enter") void act(part.open!, id);
-            if (e.key === " ") {
-              e.preventDefault();
+            if (e.target !== e.currentTarget) return;
+            const action = surfaceKeyAction(e.key, Boolean(openTool));
+            if (action === "select") {
+              if (e.key === " ") e.preventDefault();
               choose(id);
+            } else if (action === "open" && openTool) {
+              void act(openTool, id);
             }
           },
         }
-      : {};
-  const pickable = part?.select || part?.open;
+      : {}),
+  });
 
   if (!part)
     return error ? (
@@ -385,15 +416,16 @@ export function SurfaceView({ projectId, uri }: { projectId: string; uri: string
           <ul role="tree" className="tree">
             {visibleNodes(part.nodes, collapsed).map(({ index, hasChildren }) => {
               const n = part.nodes[index];
+              const depth = clampDepth(n.depth);
               return (
                 <li
                   key={part.offset + index}
                   role="treeitem"
-                  aria-level={n.depth + 1}
+                  aria-level={depth + 1}
                   aria-expanded={hasChildren ? !collapsed.has(n.id) : undefined}
                   aria-selected={pickable ? n.id === selected : undefined}
                   tabIndex={pickable ? 0 : undefined}
-                  style={{ "--depth": n.depth } as CSSProperties}
+                  style={{ "--depth": depth } as CSSProperties}
                   onClick={pickable ? () => choose(n.id) : undefined}
                   {...opener(n.id)}
                 >
@@ -402,6 +434,7 @@ export function SurfaceView({ projectId, uri }: { projectId: string; uri: string
                       type="button"
                       className="ghost small"
                       aria-label={`${collapsed.has(n.id) ? "Expand" : "Collapse"} ${n.label}`}
+                      onKeyDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         setCollapsed((c) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commentOn, countLines, covers, message, parseDiff, where } from "./changes.ts";
+import { commentOn, countLines, covers, loadComments, message, parseDiff, type Row, where } from "./changes.ts";
 
 const DIFF = [
   "diff --git a/a.ts b/a.ts",
@@ -93,4 +93,57 @@ test("lines with backticks cannot close the code fence", () => {
   const text = message([commentOn("n.md", rows, 1, 2, "Fence")!]);
   assert.match(text, /^````diff\n-a\n\+```js\n````\nFence$/m);
   assert.match(message([commentOn("n.md", rows, 1, 1, "One")!]), /^Comments on your changes \(1 comment\):/);
+});
+
+test("commentOn guards negative and non-finite indices instead of slicing from the end", () => {
+  const rows = parseDiff(DIFF);
+  assert.equal(commentOn("a.ts", rows, -3, -1, "neg"), undefined);
+  assert.equal(commentOn("a.ts", rows, NaN, 2, "nan"), undefined);
+  assert.equal(commentOn("a.ts", rows, 1, Infinity, "inf"), undefined);
+  const clamped = commentOn("a.ts", rows, -5, 1, "start")!;
+  assert.equal(clamped.from, 3);
+  assert.equal(clamped.to, 3);
+  assert.equal(clamped.quote, " keep");
+});
+
+test("commentOn and message handle very large diffs and many backtick runs without stack overflow", () => {
+  const count = 150_000;
+  const rows: Row[] = Array.from({ length: count }, (_, i) => ({ kind: "add", text: `\`x\` line ${i}`, now: i + 1 }));
+  const c = commentOn("big.md", rows, 0, count - 1, "Big diff")!;
+  assert.equal(c.from, 1);
+  assert.equal(c.to, count);
+  const out = message([c]);
+  assert.ok(out.startsWith("Comments on your changes (1 comment):\n\n1. big.md, lines 1-150000:\n```diff\n"));
+});
+
+test("loadComments validates every Comment field and drops malformed entries", () => {
+  const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const valid = { id: "1", path: "a.ts", side: "new", from: 1, to: 2, quote: "+x", text: "ok" };
+  const store = new Map<string, string>([
+    [
+      "bate-comments:b1:c1",
+      JSON.stringify([
+        valid,
+        null,
+        "bad",
+        { id: "2", text: "missing fields" },
+        { ...valid, id: "3", side: "both" },
+        { ...valid, id: "4", from: "1" },
+        { ...valid, id: "5", to: null },
+        { ...valid, id: "6", quote: 123 },
+        { ...valid, id: "7", path: 42 },
+      ]),
+    ],
+  ]);
+  Object.defineProperty(globalThis, "localStorage", {
+    value: { getItem: (k: string) => store.get(k) ?? null },
+    configurable: true,
+    writable: true,
+  });
+  try {
+    assert.deepEqual(loadComments("b1", "c1"), [valid]);
+  } finally {
+    if (prev) Object.defineProperty(globalThis, "localStorage", prev);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
 });
