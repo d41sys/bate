@@ -1,8 +1,9 @@
 //! Non-overridable safety guards for the built-in engine tools:
 //! - Shell hardline floor (`check_shell_hardline`): blocks catastrophic, irreversible, or
 //!   credential-dumping shell commands before spawning `/bin/sh`.
-//! - Credential-folder guard (`check_credential_path`): blocks `read`, `write`, `edit`, and
-//!   `search` from accessing sensitive credential stores directly, via `..`, or via symlinks.
+//! - Credential-folder guard (`check_credential_path`): blocks `read`, `write`, `edit`,
+//!   `search`, `find_files`, and `apply_patch` from accessing sensitive credential stores
+//!   directly, via `..`, or via symlinks.
 
 use std::fs;
 use std::iter::Peekable;
