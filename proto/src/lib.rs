@@ -255,8 +255,8 @@ pub enum Event {
         path: String,
         /// Its text before; `null`: there was no file.
         earlier: Option<String>,
-        /// `undo::digest` of the file as the change left it.
-        after: String,
+        /// `undo::digest` of the file as the change left it; `null`: the change removed it.
+        after: Option<String>,
     },
     /// The engine waits until the service sends `answer` for `question`.
     Question {

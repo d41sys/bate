@@ -4353,9 +4353,9 @@ fn a_write_or_edit_keeps_the_earlier_text_under_an_id_the_tool_end_names_and_a_l
     assert_eq!(kept.len(), 3, "{events:?}");
     assert_eq!(kept[0].1, a);
     assert_eq!(kept[0].2.as_deref(), Some("one two"));
-    assert_eq!(kept[0].3, proto::undo::digest(b"three"));
+    assert_eq!(kept[0].3, Some(proto::undo::digest(b"three")));
     assert_eq!(kept[1].2.as_deref(), Some("three"));
-    assert_eq!(kept[1].3, proto::undo::digest(b"four"));
+    assert_eq!(kept[1].3, Some(proto::undo::digest(b"four")));
     assert_eq!(kept[2].2, None);
     assert_eq!(
         undo[..3],
@@ -4934,6 +4934,249 @@ fn the_notes_of_a_failed_check_say_they_are_not_the_persons_words() {
         "{note}"
     );
     assert!(note.contains("The second file was never read."));
+}
+
+#[test]
+fn sub_agents_cap_at_eight_per_turn_and_reset_on_the_next_turn() {
+    let dir = workdir("sub-agent-cap");
+    let mut replies = Vec::new();
+    for n in 1..=8 {
+        replies.push(vec![call(
+            &format!("c{n}"),
+            "agent",
+            json!({"task": format!("task {n}")}),
+        )]);
+        replies.push(vec![text(&format!("done {n}"))]);
+    }
+    // 9th sub-agent in the same turn is refused without calling the model.
+    replies.push(vec![call("c9", "agent", json!({"task": "task 9"}))]);
+    replies.push(vec![text("turn 1 done")]);
+    // A new turn gets a fresh budget.
+    replies.push(vec![call("c10", "agent", json!({"task": "fresh"}))]);
+    replies.push(vec![text("fresh ok")]);
+    replies.push(vec![text("turn 2 done")]);
+
+    let model = Model::serve(replies);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+
+    engine.prompt_as("n1", "run sub-agents");
+    let events1 = engine.until(is_turn_end);
+    let ended1: Vec<_> = events1
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } => Some((call.as_str(), output.as_str(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended1.len(), 9, "{ended1:?}");
+    for (idx, &(call_id, output, is_error)) in ended1[..8].iter().enumerate() {
+        let n = idx + 1;
+        assert_eq!(call_id, format!("c{n}"));
+        assert_eq!(output, format!("done {n}"));
+        assert!(!is_error);
+    }
+    assert_eq!(ended1[8].0, "c9");
+    assert!(ended1[8].2, "{ended1:?}");
+    assert!(
+        ended1[8].1.contains("at most 8 sub-agents"),
+        "{}",
+        ended1[8].1
+    );
+    assert_eq!(
+        events1.last(),
+        Some(&Event::TurnEnd {
+            reason: TurnEnd::Done,
+            error: None,
+        })
+    );
+
+    engine.prompt_as("n2", "run again");
+    let events2 = engine.until(is_turn_end);
+    assert!(
+        events2.iter().any(|e| matches!(
+            e,
+            Event::ToolEnd {
+                call,
+                output,
+                is_error: false,
+                ..
+            } if call == "c10" && output == "fresh ok"
+        )),
+        "{events2:?}"
+    );
+    assert_eq!(
+        events2.last(),
+        Some(&Event::TurnEnd {
+            reason: TurnEnd::Done,
+            error: None,
+        })
+    );
+    assert_eq!(model.requests().len(), 21);
+}
+
+#[test]
+fn find_files_and_apply_patch_emit_kept_snapshots_for_every_touched_file() {
+    let dir = workdir("find-and-patch");
+    let real = dir.canonicalize().unwrap();
+    fs::write(dir.join("a.txt"), "one\n").unwrap();
+    fs::write(dir.join("gone.txt"), "bye\n").unwrap();
+    let patch = "\
+*** Begin Patch
+*** Update File: a.txt
+@@
+-one
++two
+*** Add File: b.txt
++hi
+*** Delete File: gone.txt
+*** End Patch
+";
+    let model = Model::serve(vec![
+        vec![call("f1", "find_files", json!({"pattern": "*.txt"}))],
+        vec![call("p1", "apply_patch", json!({"patch": patch}))],
+        vec![text("Patched.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("find and patch");
+
+    let q1 = answer(&mut engine, "Approve");
+    assert!(
+        matches!(q1.last(), Some(Event::Question { kind: Some(Kind::Read), target: Some(t), .. }) if t == "."),
+        "{q1:?}"
+    );
+    let mut events = engine.until(|e| matches!(e, Event::ToolEnd { .. }));
+    for path in ["a.txt", "b.txt", "gone.txt"] {
+        let questions = answer(&mut engine, "Approve");
+        assert!(
+            matches!(questions.last(), Some(Event::Question {
+                kind: Some(Kind::Write), target: Some(target), ..
+            }) if Path::new(target) == real.join(path)),
+            "{questions:?}"
+        );
+    }
+    events.extend(engine.until(is_turn_end));
+
+    let requests = model.requests();
+    let names = offered(&requests[0]);
+    assert!(names.contains(&"find_files") && names.contains(&"apply_patch"));
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ToolEnd {
+                call,
+                output,
+                is_error: false,
+                ..
+            } if call == "f1" && output == "a.txt\ngone.txt"
+        )),
+        "{events:?}"
+    );
+
+    let kept: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Kept {
+                id,
+                path,
+                earlier,
+                after,
+            } => Some((id.clone(), path.clone(), earlier.clone(), after.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept.len(), 3, "{events:?}");
+    assert_eq!(kept[0].1, real.join("a.txt").to_str().unwrap());
+    assert_eq!(kept[0].2.as_deref(), Some("one\n"));
+    assert_eq!(kept[0].3, Some(proto::undo::digest(b"two\n")));
+    assert_eq!(kept[1].1, real.join("b.txt").to_str().unwrap());
+    assert_eq!(kept[1].2, None);
+    assert_eq!(kept[1].3, Some(proto::undo::digest(b"hi\n")));
+    assert_eq!(kept[2].1, real.join("gone.txt").to_str().unwrap());
+    assert_eq!(kept[2].2.as_deref(), Some("bye\n"));
+    assert_eq!(kept[2].3, None, "a deleted file leaves nothing to compare");
+
+    let last_kept_pos = events
+        .iter()
+        .rposition(|e| matches!(e, Event::Kept { .. }))
+        .unwrap();
+    let patch_end_pos = events
+        .iter()
+        .position(|e| matches!(e, Event::ToolEnd { call, .. } if call == "p1"))
+        .unwrap();
+    assert!(last_kept_pos < patch_end_pos);
+    assert!(matches!(
+        &events[patch_end_pos],
+        Event::ToolEnd {
+            is_error: false,
+            undo: Some(id),
+            ..
+        } if *id == kept[0].0
+    ));
+    assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+    assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "hi\n");
+    assert!(!dir.join("gone.txt").exists());
+}
+
+#[test]
+fn apply_patch_rejects_bad_patches_before_asking_and_denial_leaves_every_file_unchanged() {
+    let dir = workdir("patch-approval");
+    let real = dir.canonicalize().unwrap();
+    fs::write(real.join("old.txt"), "old\n").unwrap();
+    let patch = "\
+*** Update File: old.txt
+*** Move to: new.txt
+*** Update File: ./new.txt
+@@
+-old
++new
+*** Add File: other.txt
++other
+";
+    let model = Model::serve(vec![
+        vec![
+            call("syntax", "apply_patch", json!({"patch": "not a patch"})),
+            call(
+                "hunk",
+                "apply_patch",
+                json!({"patch": "*** Update File: old.txt\n@@\n-wrong\n+new\n"}),
+            ),
+            call("denied", "apply_patch", json!({"patch": patch})),
+        ],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("patch these files");
+
+    for (name, choice) in [
+        ("old.txt", "Approve"),
+        ("new.txt", "Approve"),
+        ("other.txt", "Deny"),
+    ] {
+        let events = answer(&mut engine, choice);
+        assert!(
+            matches!(
+                events.last(),
+                Some(Event::Question { kind: Some(Kind::Write), target: Some(target), .. })
+                    if Path::new(target) == real.join(name)
+            ),
+            "{events:?}"
+        );
+    }
+    let events = engine.until(is_turn_end);
+    assert!(events.iter().any(|e| matches!(e, Event::ToolEnd {
+        call, is_error: true, ..
+    } if call == "denied")));
+    assert_eq!(fs::read_to_string(real.join("old.txt")).unwrap(), "old\n");
+    assert!(!real.join("new.txt").exists());
+    assert!(!real.join("other.txt").exists());
 }
 
 #[test]

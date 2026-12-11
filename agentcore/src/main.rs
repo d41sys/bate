@@ -16,7 +16,7 @@ use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request};
 use session::Session;
 use std::io::{self, BufReader};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -635,6 +635,7 @@ impl Engine {
             fallback_model: self.fallback_model.clone(),
             fast_model: self.fast_model.clone(),
             used_fallback: AtomicBool::new(false),
+            subagents_spawned: AtomicUsize::new(0),
             hydrated_tools: std::sync::Mutex::new(std::collections::HashSet::new()),
             context,
             check_back: false,
