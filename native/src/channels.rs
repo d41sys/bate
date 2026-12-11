@@ -114,10 +114,22 @@ pub fn sync(app: &mut App) {
         .filter(|kind| saves.saved(&key(&bot, &format!("token-{kind}"))))
         .cloned()
         .collect();
+    let failed: Vec<String> = app
+        .channels
+        .sending
+        .iter()
+        .filter(|kind| {
+            saves
+                .failure(&key(&bot, &format!("token-{kind}")))
+                .is_some()
+        })
+        .cloned()
+        .collect();
     for kind in sent {
         app.forms.set(&key(&bot, &format!("token-{kind}")), "");
         app.channels.sending.retain(|k| *k != kind);
     }
+    app.channels.sending.retain(|k| !failed.contains(k));
     if let Some((kind, at)) = app.channels.pairing.clone()
         && let Some(v) = app.state.pages.saves.output(&at)
     {
@@ -133,7 +145,7 @@ pub fn sync(app: &mut App) {
 
 /// The seconds a code has left.
 pub fn seconds_left(expires_at: i64, now: i64) -> i64 {
-    (((expires_at - now) as f64 / 1000.0).round() as i64).max(0)
+    ((expires_at.saturating_sub(now) as f64 / 1000.0).round() as i64).max(0)
 }
 
 /// `m:ss`.
@@ -412,5 +424,42 @@ mod tests {
     fn a_kind_the_page_does_not_know_keeps_its_own_name() {
         assert_eq!(name_of("telegram"), "Telegram");
         assert_eq!(name_of("matrix"), "matrix");
+    }
+
+    #[test]
+    fn seconds_left_handles_extreme_timestamps_without_overflow() {
+        assert_eq!(seconds_left(i64::MIN, 0), 0);
+        assert_eq!(seconds_left(i64::MIN, i64::MAX), 0);
+        assert!(seconds_left(i64::MAX, i64::MIN) > 0);
+        assert!(seconds_left(0, i64::MIN) > 0);
+    }
+
+    #[test]
+    fn sync_removes_failed_token_save_from_sending_without_clearing_field() {
+        let gone =
+            std::env::temp_dir().join(format!("bate-channels-test-{}.sock", std::process::id()));
+        let mut app = App::new(
+            crate::bridge::Bridge::start(gone),
+            crate::zone::Zone::Fixed(0),
+            Some(crate::app::picture_now()),
+            None,
+        );
+        app.state.open = Some(crate::state::Open {
+            bot: "b1".to_owned(),
+            conversation: None,
+        });
+        let token_key = key("b1", "token-telegram");
+        app.forms.set(&token_key, "draft-token");
+        app.channels.sending.push("telegram".to_owned());
+        app.state.pages.saves.failed(
+            &token_key,
+            crate::resource::Failure {
+                message: "invalid token".to_owned(),
+                code: "invalid".to_owned(),
+            },
+        );
+        sync(&mut app);
+        assert!(app.channels.sending.is_empty());
+        assert_eq!(app.forms.value(&token_key, ""), "draft-token");
     }
 }
