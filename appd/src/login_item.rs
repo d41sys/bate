@@ -98,13 +98,21 @@ pub fn start(app: &Path) -> io::Result<String> {
         register()?;
         match status() {
             Status::Enabled if started() => {
-                fs::write(&marker, build)?;
+                sys::Dir::open(&paths::run_dir())?.put(
+                    "login-item",
+                    build.as_bytes(),
+                    Some(0o600),
+                )?;
                 return Ok("enabled".into());
             }
             Status::Enabled => {}
             Status::RequiresApproval => {
                 open_settings();
-                fs::write(&marker, build)?;
+                sys::Dir::open(&paths::run_dir())?.put(
+                    "login-item",
+                    build.as_bytes(),
+                    Some(0o600),
+                )?;
                 return Ok(APPROVAL.into());
             }
             other => {
@@ -144,11 +152,17 @@ fn seen() -> Option<bool> {
     if fake().is_some() {
         return None;
     }
-    let print = Command::new("/bin/launchctl")
-        .args(["print", &format!("{}/{}", launch::domain(), id())])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let child = {
+        let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        Command::new("/bin/launchctl")
+            .args(["print", &format!("{}/{}", launch::domain(), id())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?
+    };
+    let print = child.wait_with_output().ok()?;
     judged(&String::from_utf8_lossy(&print.stdout))
 }
 
@@ -177,13 +191,19 @@ fn refresh_launch_services(app: &Path) {
     if fake().is_some() {
         return;
     }
-    let _ = Command::new(LSREGISTER)
-        .arg("-f")
-        .arg(app)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let child = {
+        let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        Command::new(LSREGISTER)
+            .arg("-f")
+            .arg(app)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    };
+    if let Ok(mut child) = child {
+        let _ = child.wait();
+    }
 }
 
 /// The build of `app`: the SHA-256 of its service program.
