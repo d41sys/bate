@@ -17,7 +17,11 @@ const MAX_TEXT: usize = 1000;
 
 const SELECT_COLS: &str = "SELECT m.ROWID,
         m.date,
-        datetime(m.date / 1000000000 + 978307200, 'unixepoch', 'localtime'),
+        datetime(
+            CASE WHEN m.date > 1000000000000 THEN m.date / 1000000000 ELSE m.date END + 978307200,
+            'unixepoch',
+            'localtime'
+        ),
         m.is_from_me,
         h.id,
         c.chat_identifier,
@@ -309,7 +313,7 @@ fn read_with_scan(
         .map_err(failed)?;
 
     let limit_usize = limit as usize;
-    // Dates are nanoseconds since 2001-01-01.
+    // Dates are nanoseconds since 2001-01-01 (or seconds on pre-macOS-10.13 databases).
     let results = if let Some(q) = query {
         let needle = q.to_lowercase();
         let like_pattern = format!("%{}%", like_candidates(q));
@@ -735,6 +739,40 @@ mod tests {
             "{recent}"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_second_granularity_timestamps_format_correctly() {
+        let dir =
+            std::env::temp_dir().join(format!("helper-chatdb-legacy-ts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chat.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE handle(ROWID INTEGER PRIMARY KEY, id TEXT);
+             CREATE TABLE chat(ROWID INTEGER PRIMARY KEY, chat_identifier TEXT, display_name TEXT);
+             CREATE TABLE message(ROWID INTEGER PRIMARY KEY, date INTEGER, is_from_me INTEGER,
+                                  handle_id INTEGER, text TEXT, attributedBody BLOB);
+             CREATE TABLE chat_message_join(chat_id INTEGER, message_id INTEGER);
+             INSERT INTO handle VALUES (1, 'anna@example.com');
+             INSERT INTO chat VALUES (1, 'anna@example.com', '');",
+        )
+        .unwrap();
+        // 2016-06-15 12:00:00 UTC in seconds since Apple's 2001-01-01 epoch (pre-macOS 10.13).
+        let legacy_seconds: i64 = 487_684_800;
+        db.execute(
+            "INSERT INTO message VALUES (1, ?1, 0, 1, 'from 2016', NULL)",
+            params![legacy_seconds],
+        )
+        .unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1, 1)", [])
+            .unwrap();
+        let out = read(&path, None, None, 5).unwrap();
+        assert!(out.starts_with("2016-06-"), "{out}");
+        assert!(!out.starts_with("2001-"), "{out}");
+        assert!(out.contains("from 2016"), "{out}");
         let _ = fs::remove_dir_all(&dir);
     }
 }
