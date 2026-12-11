@@ -70,10 +70,11 @@ if (missing.length > 0) {
 
 const entries = wanted.map((slug) => bySlug.get(slug));
 const literal = (value) => JSON.stringify(value);
+const compareCodePoints = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 const tsRecord = (rows) =>
   Object.entries(rows)
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => compareCodePoints(a, b))
     .map(([id, slug]) => `  ${literal(id)}: ${literal(slug)},`)
     .join("\n");
 
@@ -124,7 +125,7 @@ ${tsRecord(AGENT_BRAND_SLUGS)}
 
 const rsRecord = (rows) =>
   Object.entries(rows)
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => compareCodePoints(a, b))
     .map(([id, slug]) => `    (${literal(id)}, ${literal(slug)}),`)
     .join("\n");
 

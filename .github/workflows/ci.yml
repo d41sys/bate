@@ -14,6 +14,8 @@ jobs:
     runs-on: macos-latest # the service is macOS-only (launchd); the toolchain comes from rust-toolchain.toml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
@@ -25,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - run: cargo build -p agentcore --locked
 
   # A `v*` tag publishes `Bate.app` as a GitHub release, signed ad hoc (a Developer ID signature
@@ -38,12 +42,14 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
       # The tag is the version the running programs report; if the two differ, an updated
       # app would be offered the same release again.
-      - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: grep -Fqx -- "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       # Builds the page, the programs and the app, and signs it. The public half of the update key
       # is compiled in (unset: the app does not update itself).
       - run: window/bundle.sh
@@ -60,7 +66,7 @@ jobs:
             target/release/appd update sign "${files[0]}" "${GITHUB_REF_NAME#v}" > feed.json
             files+=(feed.json)
           fi
-          gh release create "$GITHUB_REF_NAME" "${files[@]}" --generate-notes
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
           BATE_UPDATE_KEY: ${{ secrets.BATE_UPDATE_KEY }}
@@ -78,12 +84,18 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - run: |
-          rest=${GITHUB_REF_NAME#wp-}
-          name=${rest%-v*}
-          version=${rest##*-v}
+          if [[ ! "$GITHUB_REF_NAME" =~ ^wp-([a-z0-9][a-z0-9-]*)-v([0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?)$ ]]; then
+            echo "Invalid workplace tag: $GITHUB_REF_NAME (expected wp-<name>-v<semver>)" >&2
+            exit 1
+          fi
+          name="${BASH_REMATCH[1]}"
+          version="${BASH_REMATCH[2]}"
           file="$name-$version.tar.gz"
-          read -r size sha < <(python3 workplaces/pack.py "workplaces/$name" "$file")
+          out=$(python3 workplaces/pack.py "workplaces/$name" "$file")
+          read -r size sha <<< "$out"
           want="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$file"
           jq -e --arg n "$name" --arg v "$version" --arg s "$size" --arg h "$sha" --arg u "$want" \
             '.workplaces[] | select(.name == $n and .version == $v and .url == $u and (.size | tostring) == $s and .sha256 == $h)' \
