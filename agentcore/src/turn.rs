@@ -15,6 +15,7 @@ use proto::projects::Peer;
 use proto::{CheckResult, Event, TurnEnd};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
