@@ -41,6 +41,10 @@ const DOWNLOADED_FILES: usize = 100_000;
 const DOWNLOADED_DEPTH: usize = 32;
 /// The most one download may be, and the stated size cannot be more.
 const LARGEST_DOWNLOAD: u64 = 16 << 30;
+/// Pre-extraction caps on unpacked catalog package entries and total uncompressed bytes.
+/// External tool downloads in `fetch_all` use `DOWNLOADED_FILES` and `LARGEST_DOWNLOAD`.
+const MAX_UNPACKED_ENTRIES: usize = 5_000;
+const MAX_UNPACKED_BYTES: u64 = 512 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -305,10 +309,12 @@ fn moved(from: &Path, to: &Path) {
 
 /// SHA-256 over the folder's entries, each folder's in order of name, depth first: for each,
 /// its path from `root`, its kind, and for a file whether it runs, its length and the SHA-256
-/// of its bytes. A link or special file counts as itself, so one added later changes it.
+/// of its bytes. A symlink hashes its target (`read_link`), and other special files count as
+/// themselves, so adding or retargeting one changes it.
 /// A file's bytes are read again only when its inode, length, mtime or ctime moved: the
 /// service's one thread checks a workplace at each listing and each start of its program, and
-/// ctime cannot be set back by the file's owner.
+/// ctime cannot be set back by the file's owner. The `READ` cache lock is never held across
+/// disk I/O so background `prepare()` never stalls `Core::run`.
 pub fn fingerprint(root: &Path) -> io::Result<String> {
     fn walk(
         root: &Path,
@@ -353,29 +359,40 @@ pub fn fingerprint(root: &Path) -> io::Result<String> {
                     meta.ctime(),
                     meta.ctime_nsec(),
                 );
-                let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
-                let read = read.get_or_insert_default();
-                match read.get(&path) {
-                    Some((k, sum)) if *k == key => hash.update(sum),
-                    _ => {
-                        let mut file = fs::File::open(&path)?;
-                        let mut sum = digest::Context::new(&digest::SHA256);
-                        let mut buf = [0u8; 64 * 1024];
-                        let mut left = meta.len();
-                        while left > 0 {
-                            let take = buf.len().min(left as usize);
-                            let n = file.read(&mut buf[..take])?;
-                            if n == 0 {
-                                return Err(io::Error::other("a file got shorter"));
-                            }
-                            sum.update(&buf[..n]);
-                            left -= n as u64;
+                let cached = {
+                    let read = READ.lock().unwrap_or_else(|e| e.into_inner());
+                    read.as_ref()
+                        .and_then(|map| map.get(&path))
+                        .filter(|(k, _)| *k == key)
+                        .map(|(_, sum)| sum.clone())
+                };
+                if let Some(sum) = cached {
+                    hash.update(&sum);
+                } else {
+                    let mut file = fs::File::open(&path)?;
+                    let mut sum = digest::Context::new(&digest::SHA256);
+                    let mut buf = [0u8; 64 * 1024];
+                    let mut left = meta.len();
+                    while left > 0 {
+                        let take = buf.len().min(left as usize);
+                        let n = file.read(&mut buf[..take])?;
+                        if n == 0 {
+                            return Err(io::Error::other("a file got shorter"));
                         }
-                        let sum = sum.finish().as_ref().to_vec();
-                        hash.update(&sum);
-                        read.insert(path.clone(), (key, sum));
+                        sum.update(&buf[..n]);
+                        left -= n as u64;
                     }
+                    let sum = sum.finish().as_ref().to_vec();
+                    hash.update(&sum);
+                    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+                    read.get_or_insert_default().insert(path, (key, sum));
                 }
+            } else if meta.is_symlink() {
+                let target = fs::read_link(&path)?;
+                let target_bytes = target.as_os_str().as_bytes();
+                hash.update(b"l");
+                hash.update(&(target_bytes.len() as u64).to_le_bytes());
+                hash.update(target_bytes);
             } else {
                 hash.update(b"o");
             }
@@ -626,7 +643,7 @@ fn fetch_all(
             ));
         }
         if let Some(kind) = &d.unpack {
-            unpack(kind, &archive, &dest)?;
+            unpack_with_limits(kind, &archive, &dest, DOWNLOADED_FILES, LARGEST_DOWNLOAD)?;
             fs::remove_file(&archive).map_err(|e| format!("cannot remove the archive: {e}"))?;
         }
         before += d.size;
@@ -635,27 +652,141 @@ fn fetch_all(
     Ok(())
 }
 
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn parse_listing_size(kind: &str, detail: &str) -> Result<u64, String> {
+    let bad = || format!("cannot read entry size from archive listing: {detail:?}");
+    let mut parts = detail.split_whitespace();
+    let _mode = parts.next().ok_or_else(bad)?;
+    let size_str = if kind == "zip" {
+        // Info-ZIP `unzip -Zs`: `<mode> <ver> <os> <size> <attr> <method> <date> <time> <name>`
+        parts.nth(2).ok_or_else(bad)?
+    } else {
+        // macOS BSD `tar --numeric-owner -tvzf`: `<mode> <nlink> <uid> <gid> <size> <mon> <day> <time/yr> <name>`
+        // GNU `tar --numeric-owner -tvzf`:       `<mode> <uid>/<gid> <size> <date> <time> <name>`
+        let second = parts.next().ok_or_else(bad)?;
+        if let Some((uid, gid)) = second.split_once('/') {
+            if !is_digits(uid) || !is_digits(gid) {
+                return Err(bad());
+            }
+            parts.next().ok_or_else(bad)?
+        } else if is_digits(second) {
+            let uid = parts.next().ok_or_else(bad)?;
+            let gid = parts.next().ok_or_else(bad)?;
+            if !is_digits(uid) || !is_digits(gid) {
+                return Err(bad());
+            }
+            parts.next().ok_or_else(bad)?
+        } else {
+            return Err(bad());
+        }
+    };
+    size_str.parse::<u64>().map_err(|_| bad())
+}
+
+/// Validates an archive's name listing (`names`) and verbose listing (`long`) before any entry is
+/// extracted: rejects empty or mismatched listings, entry counts above `max_entries`, unsafe paths
+/// (absolute, `..`, backslashes, control characters, excessive depth), non-regular/non-directory
+/// entries (links, devices, pipes, sockets, unknown), unparseable sizes, and total unpacked bytes
+/// above `max_bytes`.
+fn check_archive_listing(
+    kind: &str,
+    names: &str,
+    long: &str,
+    max_entries: usize,
+    max_bytes: u64,
+) -> Result<(), String> {
+    let name_lines: Vec<&str> = names.lines().collect();
+    // `-` a file, `d` a folder; a link shows as `l` or `h`, a device or pipe as another. Of
+    // `unzip -Zs` the entries are the lines that start with a kind (not its header or totals).
+    let detail_lines: Vec<&str> = (long.lines())
+        .filter(|l| kind != "zip" || l.starts_with(['-', 'd', 'l', 'h', 'b', 'c', 'p', 's', '?']))
+        .collect();
+    if name_lines.is_empty() {
+        return Err("the archive is empty".into());
+    }
+    if name_lines.len() != detail_lines.len() {
+        return Err("the archive has a listing that cannot be read".into());
+    }
+    if name_lines.len() > max_entries {
+        return Err(format!(
+            "the archive has {} entries, more than the limit of {max_entries}",
+            name_lines.len()
+        ));
+    }
+    let mut total_bytes: u64 = 0;
+    for (name, detail) in name_lines.into_iter().zip(detail_lines) {
+        if name.is_empty() || name.contains('\\') || name.chars().any(char::is_control) {
+            return Err(format!(
+                "the archive has {name:?}, which is outside its folder"
+            ));
+        }
+        let path = Path::new(name);
+        let inside =
+            (path.components()).all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+        if !inside {
+            return Err(format!(
+                "the archive has {name:?}, which is outside its folder"
+            ));
+        }
+        if path.components().count() > DOWNLOADED_DEPTH {
+            return Err(format!("the archive has {name:?}, which is too deep"));
+        }
+        if !detail.starts_with(['-', 'd']) {
+            return Err(format!(
+                "the archive has {name:?}, which is not a plain file or folder"
+            ));
+        }
+        let size = parse_listing_size(kind, detail)?;
+        total_bytes = total_bytes
+            .checked_add(size)
+            .ok_or_else(|| format!("the archive unpacks to more than {max_bytes} bytes"))?;
+        if total_bytes > max_bytes {
+            return Err(format!(
+                "the archive unpacks to more than {max_bytes} bytes"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Unpacks the archive at `archive` (`kind`: a `.tar.gz` with `/usr/bin/tar`, a `.zip` with
 /// `/usr/bin/unzip`) into the folder `dest`, once the listing shows that every entry is a plain
-/// file or folder and stays inside `dest`: no absolute path, no `..`, no link, device or other
-/// special file.
-// shortcut: the unpacked size is not capped (the hash pins the archive, and its maker is the
-// workplace's, who also supplies the program); cap it if archives from others are ever taken.
+/// file or folder, stays inside `dest`, and fits within `MAX_UNPACKED_ENTRIES` and
+/// `MAX_UNPACKED_BYTES`: no absolute path, no `..`, no link, device or other special file.
 pub fn unpack(kind: &str, archive: &Path, dest: &Path) -> Result<(), String> {
+    unpack_with_limits(
+        kind,
+        archive,
+        dest,
+        MAX_UNPACKED_ENTRIES,
+        MAX_UNPACKED_BYTES,
+    )
+}
+
+fn unpack_with_limits(
+    kind: &str,
+    archive: &Path,
+    dest: &Path,
+    max_entries: usize,
+    max_bytes: u64,
+) -> Result<(), String> {
     let (a, d) = (archive.as_os_str(), dest.as_os_str());
     let o = |s: &'static str| OsStr::new(s);
     let (tool, names, long, extract) = if kind == "zip" {
         (
             "/usr/bin/unzip",
-            [o("-Z1"), a],
-            [o("-Zs"), a],
+            vec![o("-Z1"), a],
+            vec![o("-Zs"), a],
             vec![o("-q"), a, o("-d"), d],
         )
     } else {
         (
             "/usr/bin/tar",
-            [o("-tzf"), a],
-            [o("-tvzf"), a],
+            vec![o("-tzf"), a],
+            vec![o("--numeric-owner"), o("-tvzf"), a],
             vec![o("-xzf"), a, o("-C"), d],
         )
     };
@@ -671,48 +802,27 @@ pub fn unpack(kind: &str, archive: &Path, dest: &Path) -> Result<(), String> {
         String::from_utf8(out.stdout)
             .map_err(|_| "the archive has names that are not text".to_owned())
     };
-    let (names, kinds) = (run(&names)?, run(&long)?);
-    // `-` a file, `d` a folder; a link shows as `l` or `h`, a device or pipe as another. Of
-    // `unzip -Zs` the entries are the lines that start with a kind (not its header or totals).
-    let kinds: Vec<&str> = (kinds.lines())
-        .filter(|l| kind != "zip" || l.starts_with(['-', 'd', 'l', 'b', 'c', 'p', 's', '?']))
-        .collect();
-    if names.lines().count() != kinds.len()
-        || names.lines().count() > LIMITS.files + DOWNLOADED_FILES
-    {
-        return Err(format!(
-            "the archive has more than {} files and folders, or a listing that cannot be read",
-            LIMITS.files + DOWNLOADED_FILES
-        ));
-    }
-    for (name, kind) in names.lines().zip(kinds) {
-        let path = Path::new(name);
-        let inside =
-            (path.components()).all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-        if name.is_empty() || !inside {
-            return Err(format!(
-                "the archive has {name:?}, which is outside its folder"
-            ));
-        }
-        if path.components().count() > DOWNLOADED_DEPTH {
-            return Err(format!("the archive has {name:?}, which is too deep"));
-        }
-        if !kind.starts_with(['-', 'd']) {
-            return Err(format!(
-                "the archive has {name:?}, which is not a plain file or folder"
-            ));
-        }
-    }
+    let (names, long) = (run(&names)?, run(&long)?);
+    check_archive_listing(kind, &names, &long, max_entries, max_bytes)?;
     run(&extract).map(drop)
 }
 
-/// A program that is a file of the workplace must be there and run.
+/// A program that is a file of the workplace must be there and run (and never a symlink).
 fn check_program(manifest: &Manifest, root: &Path) -> Result<(), String> {
     let command = &manifest.program.command;
     if !command.contains('/') {
         return Ok(());
     }
-    match fs::metadata(root.join(command)) {
+    let mut cur = root.to_path_buf();
+    for comp in Path::new(command).components() {
+        cur.push(comp);
+        let meta = fs::symlink_metadata(&cur)
+            .map_err(|_| format!("`{command}` is not in the workplace's folder"))?;
+        if meta.is_symlink() {
+            return Err(format!("`{command}` is not a file that can run"));
+        }
+    }
+    match fs::symlink_metadata(&cur) {
         Ok(meta) if meta.is_file() && meta.mode() & 0o100 != 0 => Ok(()),
         Ok(_) => Err(format!("`{command}` is not a file that can run")),
         Err(_) => Err(format!("`{command}` is not in the workplace's folder")),
@@ -850,6 +960,362 @@ mod tests {
         assert!(!root.join("escape").exists());
         let err = unpack("zip", &root.join("in/x.txt"), &root).unwrap_err();
         assert!(err.contains("cannot unpack"), "{err}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn archive_listing_accepts_valid_tar_and_zip_listings() {
+        let bsd_names = "roles/\nsub dir/hello world.txt\nworkplace.json\n";
+        let bsd_long = "\
+drwxr-xr-x  0 0      0           0 Jan  1  1970 roles/
+-rw-r--r--  0 501    20       1024 Dec  6 18:12 sub dir/hello world.txt
+-rw-r--r--  0 0      0         512 Jan  1  1970 workplace.json
+";
+        check_archive_listing("tar.gz", bsd_names, bsd_long, 3, 1536).unwrap();
+
+        let gnu_names = "dir/\ndir/file.txt\n";
+        let gnu_long = "\
+drwxr-xr-x 0/0         0 2026-12-06 18:12 dir/
+-rw-r--r-- 1000/1000 2048 2026-12-06 18:12 dir/file.txt
+";
+        check_archive_listing("tar.gz", gnu_names, gnu_long, 2, 2048).unwrap();
+
+        let zip_names = "bin/\nbin/run\nsub dir/hello world.txt\n";
+        let zip_long = "\
+Archive:  /tmp/test.zip
+Zip file size: 512 bytes, number of entries: 3
+drwxr-xr-x  3.0 unx        0 bx stor 26-Dec-06 18:12 bin/
+-rwxr-xr-x  3.0 unx      100 tx defN 26-Dec-06 18:12 bin/run
+-rw-r--r--  3.0 unx     1900 tx defN 26-Dec-06 18:12 sub dir/hello world.txt
+3 files, 2000 bytes uncompressed, 250 bytes compressed:  87.5%
+";
+        check_archive_listing("zip", zip_names, zip_long, 3, 2000).unwrap();
+    }
+
+    #[test]
+    fn archive_listing_rejects_entry_count_and_byte_caps() {
+        let names = "a.txt\nb.txt\nc.txt\n";
+        let long = "\
+-rw-r--r--  0 0      0         100 Jan  1  1970 a.txt
+-rw-r--r--  0 0      0         100 Jan  1  1970 b.txt
+-rw-r--r--  0 0      0         100 Jan  1  1970 c.txt
+";
+        let err = check_archive_listing("tar.gz", names, long, 2, 1024).unwrap_err();
+        assert!(err.contains("entries"), "{err}");
+
+        let bomb_tar_names = "bomb.bin\n";
+        let bomb_tar_long = "-rw-r--r--  0 0      0   536870913 Jan  1  1970 bomb.bin\n";
+        let err = check_archive_listing(
+            "tar.gz",
+            bomb_tar_names,
+            bomb_tar_long,
+            MAX_UNPACKED_ENTRIES,
+            MAX_UNPACKED_BYTES,
+        )
+        .unwrap_err();
+        assert!(err.contains("bytes"), "{err}");
+
+        let bomb_zip_names = "a.bin\nb.bin\n";
+        let bomb_zip_long = "\
+Archive:  /tmp/bomb.zip
+Zip file size: 100 bytes, number of entries: 2
+-rw-r--r--  3.0 unx 300000000 bx defN 26-Dec-06 18:12 a.bin
+-rw-r--r--  3.0 unx 300000000 bx defN 26-Dec-06 18:12 b.bin
+2 files, 600000000 bytes uncompressed, 100 bytes compressed:  99.9%
+";
+        let err = check_archive_listing(
+            "zip",
+            bomb_zip_names,
+            bomb_zip_long,
+            MAX_UNPACKED_ENTRIES,
+            MAX_UNPACKED_BYTES,
+        )
+        .unwrap_err();
+        assert!(err.contains("bytes"), "{err}");
+
+        // Overflow via checked_add fails closed.
+        let overflow_names = "a.bin\nb.bin\n";
+        let overflow_long = format!(
+            "-rw-r--r--  0 0 0 {} Jan  1  1970 a.bin\n-rw-r--r--  0 0 0 1 Jan  1  1970 b.bin\n",
+            u64::MAX
+        );
+        assert!(
+            check_archive_listing("tar.gz", overflow_names, &overflow_long, 10, u64::MAX).is_err()
+        );
+
+        // Empty and mismatched listings fail closed.
+        assert!(check_archive_listing("tar.gz", "", "", 10, 1024).is_err());
+        assert!(
+            check_archive_listing("tar.gz", "a.txt\nb.txt\n", bomb_tar_long, 10, u64::MAX).is_err()
+        );
+    }
+
+    #[test]
+    fn archive_listing_rejects_unsafe_types_paths_and_unparseable_sizes() {
+        for (label, detail) in [
+            (
+                "symlink",
+                "lrwxr-xr-x  0 0 0 0 Jan  1  1970 x -> /etc/passwd\n",
+            ),
+            ("hardlink", "hrw-r--r--  0 0 0 0 Jan  1  1970 x link to y\n"),
+            ("block", "brw-r--r--  0 0 0 1, 0 Jan  1  1970 x\n"),
+            ("char", "crw-r--r--  0 0 0 1, 3 Jan  1  1970 x\n"),
+            ("pipe", "prw-r--r--  0 0 0 0 Jan  1  1970 x\n"),
+            ("socket", "srw-r--r--  0 0 0 0 Jan  1  1970 x\n"),
+            ("unknown", "?rw-r--r--  0 0 0 0 Jan  1  1970 x\n"),
+        ] {
+            let err = check_archive_listing("tar.gz", "x\n", detail, 10, 1024).unwrap_err();
+            assert!(err.contains("not a plain file"), "{label}: {err}");
+        }
+
+        let plain = "-rw-r--r--  0 0 0 10 Jan  1  1970 x\n";
+        for bad_name in [
+            "/abs/file",
+            "../escape",
+            "a/../../escape",
+            "a\\b",
+            "a\0b",
+            "a\x1bb",
+        ] {
+            let names = format!("{bad_name}\n");
+            let err = check_archive_listing("tar.gz", &names, plain, 10, 1024).unwrap_err();
+            assert!(err.contains("outside its folder"), "{bad_name:?}: {err}");
+        }
+
+        for (kind, bad_detail) in [
+            (
+                "tar.gz",
+                "-rw-r--r--  0 0 0 notanumber Jan  1  1970 a.txt\n",
+            ),
+            (
+                "tar.gz",
+                "-rw-r--r--  0 a b 0  y     1000000 Jan  1  1970 a.txt\n",
+            ),
+            (
+                "tar.gz",
+                "-rw-r--r-- u/g 0 1000000 2026-12-06 18:12 a.txt\n",
+            ),
+            ("tar.gz", "-rw-r--r--  0 0\n"),
+            ("tar.gz", "-rw-r--r--  weird 0 0 10 Jan  1  1970 a.txt\n"),
+            (
+                "zip",
+                "-rw-r--r--  3.0 unx nope tx defN 26-Dec-06 18:12 a.txt\n",
+            ),
+            ("zip", "-rw-r--r--  3.0 unx\n"),
+        ] {
+            let err = check_archive_listing(kind, "a.txt\n", bad_detail, 10, 1024).unwrap_err();
+            assert!(err.contains("entry size"), "{kind} / {bad_detail:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn unpack_enforces_entry_and_byte_caps_before_extraction() {
+        let root = std::env::temp_dir().join(format!("appd-{}-tar-caps", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let inside = root.join("in");
+        fs::create_dir_all(&inside).unwrap();
+        fs::write(inside.join("one.bin"), [b'a'; 2048]).unwrap();
+        fs::write(inside.join("two.bin"), [b'b'; 2048]).unwrap();
+        let tgz = root.join("sample.tar.gz");
+        let done = Command::new("/usr/bin/tar")
+            .arg("-czf")
+            .arg(&tgz)
+            .arg("-C")
+            .arg(&inside)
+            .args(["one.bin", "two.bin"])
+            .status()
+            .unwrap();
+        assert!(done.success());
+
+        let dest_bytes = root.join("out-bytes");
+        fs::create_dir(&dest_bytes).unwrap();
+        let err = unpack_with_limits("tar.gz", &tgz, &dest_bytes, 100, 1024).unwrap_err();
+        assert!(err.contains("bytes"), "{err}");
+        assert!(fs::read_dir(&dest_bytes).unwrap().next().is_none());
+
+        let dest_entries = root.join("out-entries");
+        fs::create_dir(&dest_entries).unwrap();
+        let err = unpack_with_limits("tar.gz", &tgz, &dest_entries, 1, 1024 * 1024).unwrap_err();
+        assert!(err.contains("entries"), "{err}");
+        assert!(fs::read_dir(&dest_entries).unwrap().next().is_none());
+
+        let dest_ok = root.join("out-ok");
+        fs::create_dir(&dest_ok).unwrap();
+        unpack_with_limits("tar.gz", &tgz, &dest_ok, 10, 8192).unwrap();
+        assert_eq!(fs::read(dest_ok.join("one.bin")).unwrap().len(), 2048);
+        assert_eq!(fs::read(dest_ok.join("two.bin")).unwrap().len(), 2048);
+
+        // A crafted ustar header whose uname contains whitespace ("a b 0") must not spoof
+        // size=0 under `--numeric-owner`.
+        let mut tar_bytes = vec![0u8; 512 + 2048 + 1024];
+        tar_bytes[0..8].copy_from_slice(b"bomb.bin");
+        tar_bytes[100..108].copy_from_slice(b"0000644\0");
+        tar_bytes[108..116].copy_from_slice(b"0000000\0");
+        tar_bytes[116..124].copy_from_slice(b"0000000\0");
+        tar_bytes[124..136].copy_from_slice(b"00000004000\0"); // 2048 bytes in octal
+        tar_bytes[136..148].copy_from_slice(b"00000000000\0");
+        tar_bytes[148..156].copy_from_slice(b"        ");
+        tar_bytes[156] = b'0';
+        tar_bytes[257..263].copy_from_slice(b"ustar\0");
+        tar_bytes[263..265].copy_from_slice(b"00");
+        tar_bytes[265..270].copy_from_slice(b"a b 0");
+        tar_bytes[297..298].copy_from_slice(b"y");
+        let chksum: u32 = tar_bytes[..512].iter().map(|&b| u32::from(b)).sum();
+        let chksum_str = format!("{chksum:06o}\0 ");
+        tar_bytes[148..156].copy_from_slice(chksum_str.as_bytes());
+        let raw_tar = root.join("spoof.tar");
+        fs::write(&raw_tar, &tar_bytes).unwrap();
+        let gz_out = Command::new("gzip")
+            .arg("-c")
+            .arg(&raw_tar)
+            .output()
+            .unwrap();
+        assert!(gz_out.status.success());
+        let spoof_tgz = root.join("spoof.tar.gz");
+        fs::write(&spoof_tgz, &gz_out.stdout).unwrap();
+        let dest_spoof = root.join("out-spoof");
+        fs::create_dir(&dest_spoof).unwrap();
+        let err = unpack_with_limits("tar.gz", &spoof_tgz, &dest_spoof, 10, 1024).unwrap_err();
+        assert!(err.contains("bytes"), "{err}");
+        assert!(fs::read_dir(&dest_spoof).unwrap().next().is_none());
+
+        // Download limits accommodate large external toolchains (>512 MiB, >5k entries) while
+        // catalog `unpack` caps remain strict.
+        let big_zip_names = "tool/bin\n";
+        let big_zip_long = "\
+Archive:  /tmp/tool.zip
+Zip file size: 600000000 bytes, number of entries: 1
+-rw-r--r--  3.0 unx 700000000 bx defN 26-Dec-06 18:12 tool/bin
+1 file, 700000000 bytes uncompressed, 600000000 bytes compressed:  14.3%
+";
+        assert!(
+            check_archive_listing(
+                "zip",
+                big_zip_names,
+                big_zip_long,
+                MAX_UNPACKED_ENTRIES,
+                MAX_UNPACKED_BYTES,
+            )
+            .is_err()
+        );
+        check_archive_listing(
+            "zip",
+            big_zip_names,
+            big_zip_long,
+            DOWNLOADED_FILES,
+            LARGEST_DOWNLOAD,
+        )
+        .unwrap();
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn retargeting_a_symlink_changes_the_fingerprint() {
+        let root = std::env::temp_dir().join(format!("appd-{}-symlink-fp", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a"), "one").unwrap();
+        fs::write(root.join("b"), "two").unwrap();
+        std::os::unix::fs::symlink("a", root.join("link")).unwrap();
+        let before = fingerprint(&root).unwrap();
+        fs::remove_file(root.join("link")).unwrap();
+        std::os::unix::fs::symlink("b", root.join("link")).unwrap();
+        let after = fingerprint(&root).unwrap();
+        assert_ne!(before, after);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn check_program_rejects_symlinks() {
+        let root = std::env::temp_dir().join(format!("appd-{}-check-prog", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("real/run"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(root.join("real/run"), fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("../real/run", root.join("bin/run")).unwrap();
+        std::os::unix::fs::symlink("real", root.join("dirlink")).unwrap();
+
+        let make = |cmd: &str| Manifest {
+            name: "demo".into(),
+            version: "1".into(),
+            description: None,
+            author: None,
+            program: Program {
+                command: cmd.into(),
+                args: Vec::new(),
+            },
+            needs: Needs::default(),
+            downloads: Vec::new(),
+        };
+
+        assert!(check_program(&make("real/run"), &root).is_ok());
+        assert!(check_program(&make("bin/run"), &root).is_err());
+        assert!(check_program(&make("dirlink/run"), &root).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn unpack_rejects_archive_bombs_before_extracting() {
+        let root = std::env::temp_dir().join(format!("appd-{}-bomb", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        // 2 MiB of zeros compresses to ~2.5 KiB in both zip and tar.gz.
+        fs::write(src.join("zeros.bin"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+
+        let zip_path = root.join("bomb.zip");
+        let tar_path = root.join("bomb.tar.gz");
+        assert!(
+            Command::new("/usr/bin/zip")
+                .args(["-q", zip_path.to_str().unwrap(), "zeros.bin"])
+                .current_dir(&src)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("/usr/bin/tar")
+                .args(["-czf", tar_path.to_str().unwrap(), "zeros.bin"])
+                .current_dir(&src)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(fs::metadata(&zip_path).unwrap().len() < 50 * 1024);
+        assert!(fs::metadata(&tar_path).unwrap().len() < 50 * 1024);
+
+        let cap = 1024 * 1024;
+        let dest_zip = root.join("out-zip");
+        fs::create_dir(&dest_zip).unwrap();
+        let err =
+            unpack_with_limits("zip", &zip_path, &dest_zip, MAX_UNPACKED_ENTRIES, cap).unwrap_err();
+        assert!(err.contains("more than"), "{err}");
+        assert!(fs::read_dir(&dest_zip).unwrap().next().is_none());
+
+        let dest_tar = root.join("out-tar");
+        fs::create_dir(&dest_tar).unwrap();
+        let err = unpack_with_limits("tar.gz", &tar_path, &dest_tar, MAX_UNPACKED_ENTRIES, cap)
+            .unwrap_err();
+        assert!(err.contains("more than"), "{err}");
+        assert!(fs::read_dir(&dest_tar).unwrap().next().is_none());
+
+        let dest_ok = root.join("out-ok");
+        fs::create_dir(&dest_ok).unwrap();
+        unpack_with_limits(
+            "tar.gz",
+            &tar_path,
+            &dest_ok,
+            MAX_UNPACKED_ENTRIES,
+            4 * 1024 * 1024,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::metadata(dest_ok.join("zeros.bin")).unwrap().len(),
+            2 * 1024 * 1024
+        );
+
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -12,6 +12,8 @@ fn main() {
         "set_quick_shortcut",
         "hide_quick",
         "open_in_bate",
+        "window_version",
+        "botfile_nonce",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("the shell's build configuration");

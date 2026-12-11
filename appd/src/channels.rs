@@ -6,6 +6,7 @@
 use crate::core::Msg;
 use crate::paths;
 use crate::sys::{self, log, now_ms};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -21,14 +22,274 @@ use std::time::{Duration, Instant};
 use tungstenite::Message;
 use tungstenite::stream::MaybeTlsStream;
 
-pub const KINDS: [&str; 2] = ["telegram", "discord"];
+pub const KINDS: [&str; 3] = ["telegram", "discord", "imessage"];
 
 const TELEGRAM: (&str, &str) = ("BATE_TELEGRAM_API", "https://api.telegram.org");
 const DISCORD: (&str, &str) = ("BATE_DISCORD_API", "https://discord.com/api/v10");
 /// Discord turns away clients that do not say what they are in this form.
 const DISCORD_AGENT: &str = "DiscordBot (https://github.com/d41sys/bate, 0.1)";
-/// Direct messages, and nothing else.
-const DISCORD_INTENTS: u64 = 1 << 12;
+/// Direct messages, and nothing else (default when `allow_groups` is `false`).
+const DISCORD_DM_INTENTS: u64 = 1 << 12;
+/// Direct messages plus guild messages and message content (only when `allow_groups` is `true`).
+const DISCORD_GROUP_INTENTS: u64 = (1 << 12) | (1 << 9) | (1 << 15);
+
+fn discord_intents(allow_groups: bool) -> u64 {
+    if allow_groups {
+        DISCORD_GROUP_INTENTS
+    } else {
+        DISCORD_DM_INTENTS
+    }
+}
+
+/// Whether an inbound channel message arrived in a direct message or a group/guild chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatKind {
+    Direct,
+    Group,
+}
+
+/// Trust policy for a messaging channel. Fail-closed by default (`allow_groups = false`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelTrustPolicy {
+    #[serde(default)]
+    pub allow_groups: bool,
+}
+
+/// Sender and chat context evaluated by the central owner-only trust guardrail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboundContext<'a> {
+    pub chat_kind: ChatKind,
+    pub sender_id: &'a str,
+    pub owner_id: Option<&'a str>,
+    pub mentioned: bool,
+    pub reply_to_bot: bool,
+}
+
+/// Decision returned by `evaluate_inbound_trust` before any pairing or turn may run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustDecision {
+    Accept,
+    NeedsPairing,
+    IgnoreGroupDisabled,
+    IgnoreGroupUnmentioned,
+    RejectUntrustedSender,
+}
+
+/// Central owner-only trust guardrail for all inbound channel messages.
+///
+/// - Group chats are denied unless `policy.allow_groups` is `true`, the sender matches the
+///   paired owner, and the bot was explicitly mentioned or directly replied to. Group chats
+///   never enter the pairing flow.
+/// - Direct messages are accepted only from the paired owner, rejected for any other sender
+///   once paired, and routed to pairing only when no owner is paired yet.
+pub fn evaluate_inbound_trust(
+    policy: ChannelTrustPolicy,
+    ctx: &InboundContext<'_>,
+) -> TrustDecision {
+    match ctx.chat_kind {
+        ChatKind::Group => {
+            if !policy.allow_groups {
+                return TrustDecision::IgnoreGroupDisabled;
+            }
+            if ctx.sender_id.is_empty() || ctx.owner_id != Some(ctx.sender_id) {
+                return TrustDecision::RejectUntrustedSender;
+            }
+            if !ctx.mentioned && !ctx.reply_to_bot {
+                return TrustDecision::IgnoreGroupUnmentioned;
+            }
+            TrustDecision::Accept
+        }
+        ChatKind::Direct => match ctx.owner_id {
+            Some(owner) if !ctx.sender_id.is_empty() && owner == ctx.sender_id => {
+                TrustDecision::Accept
+            }
+            Some(_) => TrustDecision::RejectUntrustedSender,
+            None => TrustDecision::NeedsPairing,
+        },
+    }
+}
+
+fn push_segment(out: &mut String, seg: &str) {
+    if out.ends_with([' ', '\t']) {
+        out.push_str(seg.trim_start_matches([' ', '\t']));
+    } else {
+        out.push_str(seg);
+    }
+}
+
+fn strip_trailing_separator(text: &str, end: usize) -> usize {
+    if let Some(sep) = text[end..].chars().next()
+        && matches!(sep, ':' | ',')
+    {
+        let after_sep = &text[end + sep.len_utf8()..];
+        if after_sep.is_empty() || after_sep.starts_with(char::is_whitespace) {
+            return end + sep.len_utf8();
+        }
+    }
+    end
+}
+
+/// Case-insensitively detects `@<bot_username>` at a token boundary (excluding email-like
+/// prefixes such as `a@bot` and longer usernames such as `@bot2`), strips all occurrences
+/// along with an adjacent `:` or `,` separator, and returns `Some(cleaned)`.
+pub fn strip_telegram_mention(text: &str, bot_username: &str) -> Option<String> {
+    let handle = bot_username.trim().trim_start_matches('@');
+    if handle.is_empty() {
+        return None;
+    }
+    let handle_chars: Vec<char> = handle.chars().collect();
+    let mut matches: Vec<(usize, usize)> = Vec::new();
+    let mut scan_from = 0usize;
+    while scan_from < text.len() {
+        let Some(rel_at) = text[scan_from..].find('@') else {
+            break;
+        };
+        let at_idx = scan_from + rel_at;
+        let after_at = at_idx + 1;
+        let before_ok = text[..at_idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '_' | '.' | '+' | '-'));
+        if before_ok {
+            let rest = &text[after_at..];
+            let mut rest_iter = rest.char_indices();
+            let mut matched_end = None;
+            let mut all_match = true;
+            for &h_ch in &handle_chars {
+                match rest_iter.next() {
+                    Some((offset, r_ch)) if r_ch.to_lowercase().eq(h_ch.to_lowercase()) => {
+                        matched_end = Some(offset + r_ch.len_utf8());
+                    }
+                    _ => {
+                        all_match = false;
+                        break;
+                    }
+                }
+            }
+            if all_match && let Some(end_rel) = matched_end {
+                let end_idx = after_at + end_rel;
+                let after_ok = text[end_idx..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+                if after_ok {
+                    matches.push((at_idx, end_idx));
+                    scan_from = end_idx;
+                    continue;
+                }
+            }
+        }
+        scan_from = after_at;
+    }
+    if matches.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (start, end) in matches {
+        push_segment(&mut out, &text[cursor..start]);
+        cursor = strip_trailing_separator(text, end);
+    }
+    push_segment(&mut out, &text[cursor..]);
+    Some(out.trim().to_owned())
+}
+
+/// Detects Discord bot mentions `<@bot_user_id>` and `<@!bot_user_id>`, strips all occurrences
+/// (along with an adjacent `:` or `,` separator), trims whitespace, and returns `Some(cleaned)`.
+pub fn strip_discord_mention(text: &str, bot_user_id: &str) -> Option<String> {
+    let id = bot_user_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let plain = format!("<@{id}>");
+    let nick = format!("<@!{id}>");
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let mut found = false;
+    while cursor < text.len() {
+        let rest = &text[cursor..];
+        let next_plain = rest.find(&plain).map(|i| (i, plain.len()));
+        let next_nick = rest.find(&nick).map(|i| (i, nick.len()));
+        let chosen = match (next_plain, next_nick) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some((rel_start, len)) = chosen else {
+            push_segment(&mut out, rest);
+            break;
+        };
+        found = true;
+        push_segment(&mut out, &rest[..rel_start]);
+        cursor = strip_trailing_separator(text, cursor + rel_start + len);
+    }
+    found.then(|| out.trim().to_owned())
+}
+
+fn utf16_range_to_bytes(text: &str, offset: usize, length: usize) -> Option<(usize, usize)> {
+    if length == 0 {
+        return None;
+    }
+    let target_end = offset.checked_add(length)?;
+    let mut u16_pos = 0usize;
+    let mut start_byte = None;
+    let mut end_byte = None;
+    for (byte_idx, ch) in text.char_indices() {
+        if u16_pos == offset {
+            start_byte = Some(byte_idx);
+        }
+        u16_pos += ch.len_utf16();
+        if u16_pos == target_end {
+            end_byte = Some(byte_idx + ch.len_utf8());
+            break;
+        }
+        if u16_pos > target_end {
+            return None;
+        }
+    }
+    let (start, end) = (start_byte?, end_byte?);
+    (start <= end && end <= text.len()).then_some((start, end))
+}
+
+fn strip_telegram_bot_command_mention(
+    message: &Value,
+    text: &str,
+    bot_username: &str,
+) -> Option<String> {
+    let handle = bot_username.trim().trim_start_matches('@');
+    if handle.is_empty() {
+        return None;
+    }
+    let entities = if message["text"].is_string() {
+        message["entities"].as_array()?
+    } else {
+        message["caption_entities"].as_array()?
+    };
+    for entity in entities {
+        if entity["type"].as_str() != Some("bot_command") {
+            continue;
+        }
+        let (Some(offset), Some(length)) = (entity["offset"].as_u64(), entity["length"].as_u64())
+        else {
+            continue;
+        };
+        let (Ok(offset), Ok(length)) = (usize::try_from(offset), usize::try_from(length)) else {
+            continue;
+        };
+        let Some((start, end)) = utf16_range_to_bytes(text, offset, length) else {
+            continue;
+        };
+        let cmd = &text[start..end];
+        if let Some((head, tail)) = cmd.split_once('@')
+            && tail.eq_ignore_ascii_case(handle)
+        {
+            let cleaned = format!("{}{}{}", &text[..start], head, &text[end..]);
+            return Some(cleaned.trim().to_owned());
+        }
+    }
+    None
+}
 
 /// How long Telegram may hold a request for news, in seconds.
 const POLL_S: u64 = 25;
@@ -109,12 +370,16 @@ pub struct SavedAttachment {
 
 /// What a channel's reader tells the service.
 pub enum Note {
-    /// Someone wrote to the bot. `chat` is where the answer goes; `name` is who wrote; `text`
-    /// may be empty when only `attachments` were sent.
+    /// Someone wrote to the bot. `chat` is where the answer goes; `sender_id` is who wrote;
+    /// `name` is their display name; `text` may be empty when only `attachments` were sent.
     Message {
         chat: String,
+        chat_kind: ChatKind,
+        sender_id: String,
         name: String,
         text: String,
+        mentioned: bool,
+        reply_to_bot: bool,
         attachments: Vec<Attachment>,
     },
     /// Someone pressed an inline approval button (`Allow once` or `Deny`) on a question card.
@@ -133,6 +398,7 @@ struct Reader {
     bot: String,
     kind: &'static str,
     token: String,
+    allow_groups: bool,
     tx: Sender<Msg>,
     stop: Arc<AtomicBool>,
     /// The state last told to the service.
@@ -189,12 +455,19 @@ impl Reader {
 
 /// Starts reading `kind` for `bot`. Setting the flag it returns stops the reader; what it
 /// still sends after that names the flag, so the service can tell.
-pub fn start(bot: &str, kind: &'static str, token: &str, tx: Sender<Msg>) -> Arc<AtomicBool> {
+pub fn start(
+    bot: &str,
+    kind: &'static str,
+    token: &str,
+    allow_groups: bool,
+    tx: Sender<Msg>,
+) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let reader = Reader {
         bot: bot.to_owned(),
         kind,
         token: token.to_owned(),
+        allow_groups,
         tx,
         stop: stop.clone(),
         told: None,
@@ -202,6 +475,7 @@ pub fn start(bot: &str, kind: &'static str, token: &str, tx: Sender<Msg>) -> Arc
     };
     thread::spawn(move || match kind {
         "telegram" => telegram(reader),
+        "imessage" => imessage(reader),
         _ => discord(reader),
     });
     stop
@@ -306,10 +580,66 @@ fn telegram_attachments(message: &Value) -> Vec<Attachment> {
     out
 }
 
+fn parse_telegram_message(
+    message: &Value,
+    now_s: u64,
+    bot_id: Option<i64>,
+    bot_username: Option<&str>,
+) -> Option<Note> {
+    let chat = message["chat"]["id"].as_i64()?;
+    let chat_kind = match message["chat"]["type"].as_str()? {
+        "private" => ChatKind::Direct,
+        "group" | "supergroup" => ChatKind::Group,
+        _ => return None,
+    };
+    let age_s = now_s.saturating_sub(message["date"].as_u64().unwrap_or(u64::MAX));
+    if age_s > STALE_S {
+        return None;
+    }
+    let from = &message["from"];
+    if from["is_bot"] == true {
+        return None;
+    }
+    let sender_id = from["id"].as_i64()?.to_string();
+    let raw_text = message["text"]
+        .as_str()
+        .or_else(|| message["caption"].as_str())
+        .unwrap_or("");
+    let name = from["first_name"]
+        .as_str()
+        .or(from["username"].as_str())
+        .unwrap_or("someone")
+        .to_owned();
+    let reply_to_bot =
+        bot_id.is_some_and(|id| message["reply_to_message"]["from"]["id"].as_i64() == Some(id));
+    let (mentioned, text) = if chat_kind == ChatKind::Group
+        && let Some(cleaned) = bot_username.and_then(|u| {
+            strip_telegram_mention(raw_text, u)
+                .or_else(|| strip_telegram_bot_command_mention(message, raw_text, u))
+        }) {
+        (true, cleaned)
+    } else {
+        (false, raw_text.to_owned())
+    };
+    Some(Note::Message {
+        chat: chat.to_string(),
+        chat_kind,
+        sender_id,
+        name,
+        text,
+        mentioned,
+        reply_to_bot,
+        attachments: telegram_attachments(message),
+    })
+}
+
 fn telegram(mut r: Reader) {
     let api = api(TELEGRAM);
     let agent = agent(Duration::from_secs(POLL_S + 15));
     let mut offset = 0;
+    let mut me_fetched = false;
+    let mut bot_id: Option<i64> = None;
+    let mut bot_username: Option<String> = None;
     while !r.stopped() {
         let url = format!(
             "{api}/bot{}/getUpdates?timeout={POLL_S}&limit={UPDATES}&offset={offset}&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D",
@@ -324,29 +654,23 @@ fn telegram(mut r: Reader) {
             }
         };
         r.state(None);
+        if !me_fetched {
+            me_fetched = true;
+            let me_url = format!("{api}/bot{}/getMe", r.token);
+            if let Ok(me) = answer(agent.get(&me_url).call(), &r.token) {
+                bot_id = me["result"]["id"].as_i64();
+                bot_username = me["result"]["username"].as_str().map(str::to_owned);
+            }
+        }
         for update in updates["result"].as_array().into_iter().flatten() {
             offset = update["update_id"].as_i64().map_or(offset, |id| id + 1);
-            let message = &update["message"];
-            let age_s =
-                (now_ms() / 1000).saturating_sub(message["date"].as_u64().unwrap_or(u64::MAX));
-            if let (Some(chat), Some("private"), true) = (
-                message["chat"]["id"].as_i64(),
-                message["chat"]["type"].as_str(),
-                age_s <= STALE_S,
+            if let Some(note) = parse_telegram_message(
+                &update["message"],
+                now_ms() / 1000,
+                bot_id,
+                bot_username.as_deref(),
             ) {
-                let text = message["text"]
-                    .as_str()
-                    .or_else(|| message["caption"].as_str())
-                    .unwrap_or("");
-                let from = &message["from"];
-                let name = from["first_name"].as_str().or(from["username"].as_str());
-                let attachments = telegram_attachments(message);
-                r.note(Note::Message {
-                    chat: chat.to_string(),
-                    name: name.unwrap_or("someone").to_owned(),
-                    text: text.to_owned(),
-                    attachments,
-                });
+                r.note(note);
             }
             let cq = &update["callback_query"];
             if let (Some(callback_id), Some(data), Some(chat), Some("private")) = (
@@ -364,6 +688,45 @@ fn telegram(mut r: Reader) {
             }
         }
     }
+}
+
+fn parse_discord_message(data: &Value, bot_user_id: Option<&str>) -> Option<Note> {
+    let author = &data["author"];
+    if author["bot"] == true {
+        return None;
+    }
+    let chat = data["channel_id"].as_str()?;
+    let raw_text = data["content"].as_str()?;
+    let sender_id = author["id"].as_str()?;
+    let chat_kind = if data["guild_id"].is_null() {
+        ChatKind::Direct
+    } else {
+        ChatKind::Group
+    };
+    let name = author["global_name"]
+        .as_str()
+        .or(author["username"].as_str())
+        .unwrap_or("someone")
+        .to_owned();
+    let reply_to_bot = bot_user_id
+        .is_some_and(|id| data["referenced_message"]["author"]["id"].as_str() == Some(id));
+    let (mentioned, text) = if chat_kind == ChatKind::Group
+        && let Some(cleaned) = bot_user_id.and_then(|id| strip_discord_mention(raw_text, id))
+    {
+        (true, cleaned)
+    } else {
+        (false, raw_text.to_owned())
+    };
+    Some(Note::Message {
+        chat: chat.to_owned(),
+        chat_kind,
+        sender_id: sender_id.to_owned(),
+        name,
+        text,
+        mentioned,
+        reply_to_bot,
+        attachments: discord_attachments(data),
+    })
 }
 
 fn discord_attachments(data: &Value) -> Vec<Attachment> {
@@ -395,6 +758,8 @@ struct DiscordResumeState {
     session_id: String,
     resume_gateway_url: String,
     seq: u64,
+    /// The bot's own user id from `READY`, for mention handling after a resume.
+    bot_user_id: Option<String>,
 }
 
 fn scrub_token(text: String, token: &str) -> String {
@@ -580,6 +945,8 @@ fn discord_session(
     // How often the gateway wants a heartbeat, when the last went, and whether it was answered.
     let (mut every, mut last, mut answered) = (None, Instant::now(), true);
     let mut last_seq: Option<u64> = resume.as_ref().map(|s| s.seq);
+    // A resumed session gets no `READY`, so the bot's own id comes along in the resume state.
+    let mut bot_user_id: Option<String> = resume.as_ref().and_then(|s| s.bot_user_id.clone());
     loop {
         if r.stopped() {
             let _ = socket.close(None);
@@ -651,7 +1018,7 @@ fn discord_session(
                 } else {
                     json!({"op": 2, "d": {
                         "token": r.token,
-                        "intents": DISCORD_INTENTS,
+                        "intents": discord_intents(r.allow_groups),
                         "properties": {"os": "macos", "browser": "bate", "device": "bate"},
                     }})
                 };
@@ -681,6 +1048,7 @@ fn discord_session(
                 return Err("the gateway invalidated the session".into());
             }
             (Some(0), Some("READY")) => {
+                bot_user_id = data["user"]["id"].as_str().map(str::to_owned);
                 r.state(None);
                 if let Some(s) = event["s"].as_u64() {
                     last_seq = Some(s);
@@ -690,27 +1058,14 @@ fn discord_session(
                         session_id,
                         resume_gateway_url,
                         seq: last_seq.unwrap_or(0),
+                        bot_user_id: bot_user_id.clone(),
                     },
                 );
             }
             (Some(0), Some("RESUMED")) => r.state(None),
             (Some(0), Some("MESSAGE_CREATE")) => {
-                let author = &data["author"];
-                // shortcut: direct messages only, as for Telegram; a bot's own are not news.
-                if let (Some(chat), Some(text), true) = (
-                    data["channel_id"].as_str(),
-                    data["content"].as_str(),
-                    data["guild_id"].is_null() && author["bot"] != true,
-                ) {
-                    let name = author["global_name"]
-                        .as_str()
-                        .or(author["username"].as_str());
-                    r.note(Note::Message {
-                        chat: chat.to_owned(),
-                        name: name.unwrap_or("someone").to_owned(),
-                        text: text.to_owned(),
-                        attachments: discord_attachments(data),
-                    });
+                if let Some(note) = parse_discord_message(data, bot_user_id.as_deref()) {
+                    r.note(note);
                 }
             }
             (Some(0), Some("INTERACTION_CREATE")) => {
@@ -764,6 +1119,13 @@ pub fn send_question(kind: &'static str, token: &str, chat: &str, question_id: &
     }
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
+        if kind == "imessage" {
+            if let Err(e) = send_imessage(&chat, &piece) {
+                log!("imessage: approval prompt not sent: {e}");
+            }
+            SENDING.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
         let agent = agent(Duration::from_secs(30));
         let approve_id = format!("approve:{question_id}");
         let deny_id = format!("deny:{question_id}");
@@ -835,6 +1197,10 @@ pub fn answer_callback(
     );
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
+        if kind == "imessage" {
+            SENDING.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
         let agent = agent(Duration::from_secs(15));
         let sent = if kind == "telegram" {
             agent
@@ -877,6 +1243,9 @@ pub fn answer_callback(
 /// safety cap elapses). Runs off `Core::run`.
 pub fn start_typing(kind: &'static str, token: &str, chat: &str) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
+    if kind == "imessage" {
+        return stop;
+    }
     let flag = stop.clone();
     let (token, chat) = (token.to_owned(), chat.to_owned());
     thread::spawn(move || {
@@ -1184,6 +1553,13 @@ fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>) {
             if n > 0 {
                 thread::sleep(Duration::from_secs(1));
             }
+            if kind == "imessage" {
+                if let Err(e) = send_imessage(chat, &piece) {
+                    log!("imessage: a message was not sent: {e}");
+                    return;
+                }
+                continue;
+            }
             let sent = if kind == "telegram" {
                 let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
                 agent
@@ -1214,6 +1590,140 @@ fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>) {
     }
 }
 
+/// Polls macOS Messages (`~/Library/Messages/chat.db` or `$BATE_IMESSAGE_DB`) read-only for
+/// new incoming messages matching the owner-only allowlist stored in `r.token` (comma-separated
+/// phone numbers / Apple IDs, e.g. `+15551234567,owner@icloud.com`).
+fn imessage(mut r: Reader) {
+    let allowed: Vec<String> = r
+        .token
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if allowed.is_empty() {
+        r.state(Some(
+            "imessage requires at least one allowlisted owner handle (phone or email)".into(),
+        ));
+        r.wait_for_stop();
+        return;
+    }
+    let db_path = std::env::var_os("BATE_IMESSAGE_DB")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var_os("HOME").unwrap_or_default();
+            PathBuf::from(home).join("Library/Messages/chat.db")
+        });
+    let mut last_rowid: i64 = -1;
+    while !r.stopped() {
+        let conn = rusqlite::Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        let conn = match conn {
+            Ok(c) => {
+                r.state(None);
+                c
+            }
+            Err(e) => {
+                r.state(Some(format!(
+                    "cannot read Messages database ({}): grant Full Disk Access or check path",
+                    e
+                )));
+                r.pause();
+                continue;
+            }
+        };
+        if last_rowid < 0 {
+            last_rowid = conn
+                .query_row("SELECT COALESCE(MAX(ROWID), 0) FROM message", [], |row| {
+                    row.get(0)
+                })
+                .unwrap_or(0);
+        }
+        let query = "SELECT m.ROWID, COALESCE(h.id, ''), COALESCE(m.text, '') \
+                     FROM message m LEFT JOIN handle h ON m.handle_id = h.ROWID \
+                     WHERE m.ROWID > ?1 AND m.is_from_me = 0 \
+                     ORDER BY m.ROWID ASC LIMIT 25";
+        if let Ok(mut stmt) = conn.prepare(query)
+            && let Ok(rows) = stmt.query_map([last_rowid], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+        {
+            for row in rows.flatten() {
+                let (rowid, handle, text) = row;
+                last_rowid = last_rowid.max(rowid);
+                let normalized = handle.trim().to_ascii_lowercase();
+                // Owner-only allowlist enforced before any event reaches Core.
+                if !allowed.iter().any(|a| a == &normalized) {
+                    continue;
+                }
+                if text.trim().is_empty() {
+                    continue;
+                }
+                r.note(Note::Message {
+                    chat: handle.clone(),
+                    chat_kind: ChatKind::Direct,
+                    sender_id: handle.clone(),
+                    name: handle,
+                    text,
+                    mentioned: false,
+                    reply_to_bot: false,
+                    attachments: Vec::new(),
+                });
+            }
+        }
+        for _ in 0..10 {
+            if r.stopped() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// Sends an iMessage via `BATE_IMESSAGE_SEND_CMD` (for deterministic tests) or macOS `osascript`
+/// passing recipient and body strictly as argv parameters (zero AppleScript injection).
+fn send_imessage(chat: &str, text: &str) -> Result<(), String> {
+    if let Ok(cmd) = std::env::var("BATE_IMESSAGE_SEND_CMD")
+        && !cmd.trim().is_empty()
+    {
+        let status = Command::new(cmd.trim())
+            .args([chat, text])
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|e| format!("send command failed: {e}"))?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(format!("send command exited with {status}"))
+        };
+    }
+    const SCRIPT: &str = r#"on run argv
+  set targetBuddy to item 1 of argv
+  set msgBody to item 2 of argv
+  tell application "Messages"
+    set targetService to 1st account whose service type = iMessage
+    set targetHandle to participant targetBuddy of targetService
+    send msgBody to targetHandle
+  end tell
+end run"#;
+    let out = Command::new("/usr/bin/osascript")
+        .args(["-e", SCRIPT, "--", chat, text])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("osascript failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1232,6 +1742,7 @@ mod tests {
             bot: "bot-test".to_owned(),
             kind: "discord",
             token: token.to_owned(),
+            allow_groups: false,
             tx,
             stop: Arc::new(AtomicBool::new(false)),
             told: None,
@@ -1341,6 +1852,7 @@ mod tests {
             session_id: "sess-42".to_owned(),
             resume_gateway_url: "wss://gateway-us-east1-d.discord.gg".to_owned(),
             seq: 99,
+            bot_user_id: None,
         };
         assert_eq!(
             discord_resume_payload(&token, &state),
@@ -1494,6 +2006,7 @@ mod tests {
                     "d": {
                         "session_id": "sess-alpha",
                         "resume_gateway_url": resume_url_for_initial,
+                        "user": {"id": "bot-self"},
                     }
                 }),
             );
@@ -1578,6 +2091,7 @@ mod tests {
                 session_id: "sess-alpha".to_owned(),
                 resume_gateway_url: resume_ws_url.clone(),
                 seq: 42,
+                bot_user_id: Some("bot-self".to_owned()),
             })
         );
 
@@ -1597,6 +2111,7 @@ mod tests {
                 session_id: "sess-beta".to_owned(),
                 resume_gateway_url: resume_ws_url,
                 seq: 1,
+                bot_user_id: None,
             })
         );
 
@@ -1675,6 +2190,7 @@ mod tests {
             session_id: "sess-resumable".to_owned(),
             resume_gateway_url: resume_ws_url,
             seq: 7,
+            bot_user_id: None,
         };
         let mut resume = Some(initial_state.clone());
 
@@ -1703,9 +2219,453 @@ mod tests {
             session_id: "sess-dead".to_owned(),
             resume_gateway_url: format!("ws://{dead_addr}"),
             seq: 11,
+            bot_user_id: None,
         });
         let err = discord_session(&mut reader, api_base, &http, &mut dead_resume).unwrap_err();
         assert!(!err.contains(&token));
         assert_eq!(dead_resume, None);
+    }
+
+    #[test]
+    fn trust_policy_defaults_to_deny_groups_and_deserializes_backward_compatibly() {
+        assert!(!ChannelTrustPolicy::default().allow_groups);
+        let from_empty: ChannelTrustPolicy = serde_json::from_str("{}").unwrap();
+        assert!(!from_empty.allow_groups);
+        let enabled: ChannelTrustPolicy =
+            serde_json::from_str(r#"{"allow_groups": true}"#).unwrap();
+        assert!(enabled.allow_groups);
+        let disabled: ChannelTrustPolicy =
+            serde_json::from_str(r#"{"allow_groups": false}"#).unwrap();
+        assert!(!disabled.allow_groups);
+    }
+
+    #[test]
+    fn evaluate_inbound_trust_exhaustive_matrix() {
+        #[derive(Clone, Copy, Debug)]
+        enum SenderRole {
+            Owner,
+            NonOwner,
+            Unpaired,
+        }
+
+        #[derive(Clone, Copy, Debug)]
+        enum Signal {
+            Mentioned,
+            ReplyToBot,
+            Unmentioned,
+        }
+
+        let chat_kinds = [ChatKind::Direct, ChatKind::Group];
+        let roles = [
+            SenderRole::Owner,
+            SenderRole::NonOwner,
+            SenderRole::Unpaired,
+        ];
+        let policies = [false, true];
+        let signals = [Signal::Mentioned, Signal::ReplyToBot, Signal::Unmentioned];
+
+        let mut checked = 0usize;
+        for chat_kind in chat_kinds {
+            for role in roles {
+                let (sender_id, owner_id) = match role {
+                    SenderRole::Owner => ("100", Some("100")),
+                    SenderRole::NonOwner => ("200", Some("100")),
+                    SenderRole::Unpaired => ("100", None),
+                };
+                for allow_groups in policies {
+                    let policy = ChannelTrustPolicy { allow_groups };
+                    for signal in signals {
+                        let (mentioned, reply_to_bot) = match signal {
+                            Signal::Mentioned => (true, false),
+                            Signal::ReplyToBot => (false, true),
+                            Signal::Unmentioned => (false, false),
+                        };
+                        let ctx = InboundContext {
+                            chat_kind,
+                            sender_id,
+                            owner_id,
+                            mentioned,
+                            reply_to_bot,
+                        };
+                        let expected = match chat_kind {
+                            ChatKind::Direct => match role {
+                                SenderRole::Owner => TrustDecision::Accept,
+                                SenderRole::NonOwner => TrustDecision::RejectUntrustedSender,
+                                SenderRole::Unpaired => TrustDecision::NeedsPairing,
+                            },
+                            ChatKind::Group => {
+                                if !allow_groups {
+                                    TrustDecision::IgnoreGroupDisabled
+                                } else {
+                                    match role {
+                                        SenderRole::Owner => match signal {
+                                            Signal::Mentioned | Signal::ReplyToBot => {
+                                                TrustDecision::Accept
+                                            }
+                                            Signal::Unmentioned => {
+                                                TrustDecision::IgnoreGroupUnmentioned
+                                            }
+                                        },
+                                        SenderRole::NonOwner | SenderRole::Unpaired => {
+                                            TrustDecision::RejectUntrustedSender
+                                        }
+                                    }
+                                }
+                            }
+                        };
+                        assert_eq!(
+                            evaluate_inbound_trust(policy, &ctx),
+                            expected,
+                            "cell failed: chat_kind={chat_kind:?} role={role:?} allow_groups={allow_groups} signal={signal:?}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 36);
+
+        // Both mentioned and reply_to_bot for owner in enabled group -> Accept.
+        let both = InboundContext {
+            chat_kind: ChatKind::Group,
+            sender_id: "100",
+            owner_id: Some("100"),
+            mentioned: true,
+            reply_to_bot: true,
+        };
+        assert_eq!(
+            evaluate_inbound_trust(ChannelTrustPolicy { allow_groups: true }, &both),
+            TrustDecision::Accept
+        );
+
+        // Empty sender_id is never trusted even if owner_id is Some("").
+        let empty_group = InboundContext {
+            chat_kind: ChatKind::Group,
+            sender_id: "",
+            owner_id: Some(""),
+            mentioned: true,
+            reply_to_bot: true,
+        };
+        assert_eq!(
+            evaluate_inbound_trust(ChannelTrustPolicy { allow_groups: true }, &empty_group),
+            TrustDecision::RejectUntrustedSender
+        );
+        let empty_dm = InboundContext {
+            chat_kind: ChatKind::Direct,
+            sender_id: "",
+            owner_id: Some(""),
+            mentioned: false,
+            reply_to_bot: false,
+        };
+        assert_eq!(
+            evaluate_inbound_trust(ChannelTrustPolicy::default(), &empty_dm),
+            TrustDecision::RejectUntrustedSender
+        );
+    }
+
+    #[test]
+    fn strip_telegram_mention_handles_boundaries_case_unicode_and_empty() {
+        assert_eq!(
+            strip_telegram_mention("@Bot: hi", "bot"),
+            Some("hi".to_owned())
+        );
+        assert_eq!(
+            strip_telegram_mention("@BOT, check status", "bot"),
+            Some("check status".to_owned())
+        );
+        assert_eq!(
+            strip_telegram_mention("hi @bot", "Bot"),
+            Some("hi".to_owned())
+        );
+        assert_eq!(
+            strip_telegram_mention("hey @Bot, can you help?", "bot"),
+            Some("hey can you help?".to_owned())
+        );
+        assert_eq!(
+            strip_telegram_mention("@my_bot hi @MY_BOT", "@my_bot"),
+            Some("hi".to_owned())
+        );
+        // Email-like prefixes and longer usernames must NOT match.
+        assert_eq!(strip_telegram_mention("a@bot", "bot"), None);
+        assert_eq!(strip_telegram_mention("user.name@bot", "bot"), None);
+        assert_eq!(strip_telegram_mention("user-1@bot", "bot"), None);
+        assert_eq!(strip_telegram_mention("user+tag@bot", "bot"), None);
+        assert_eq!(strip_telegram_mention("@bot2 hi", "bot"), None);
+        assert_eq!(strip_telegram_mention("@bot_extra hi", "bot"), None);
+        assert_eq!(strip_telegram_mention("@botextra", "bot"), None);
+        assert_eq!(strip_telegram_mention("hello world", "bot"), None);
+        assert_eq!(strip_telegram_mention("@bot hi", ""), None);
+        assert_eq!(strip_telegram_mention("@bot hi", "@"), None);
+        // Unicode safety across multi-byte characters and astral emojis.
+        assert_eq!(
+            strip_telegram_mention("héllo @Bot café", "bot"),
+            Some("héllo café".to_owned())
+        );
+        assert_eq!(
+            strip_telegram_mention("👋 @Bot こんにちは", "bot"),
+            Some("👋 こんにちは".to_owned())
+        );
+        // Empty after strip still reports mention detected with empty text.
+        assert_eq!(strip_telegram_mention("@bot", "bot"), Some(String::new()));
+        assert_eq!(
+            strip_telegram_mention("  @Bot:  ", "bot"),
+            Some(String::new())
+        );
+        assert_eq!(strip_telegram_mention("@bot,", "bot"), Some(String::new()));
+    }
+
+    #[test]
+    fn strip_discord_mention_handles_plain_nick_multiple_unicode_and_empty() {
+        assert_eq!(
+            strip_discord_mention("<@123> hi", "123"),
+            Some("hi".to_owned())
+        );
+        assert_eq!(
+            strip_discord_mention("<@!123> hi", "123"),
+            Some("hi".to_owned())
+        );
+        assert_eq!(
+            strip_discord_mention("<@123>: check disk", "123"),
+            Some("check disk".to_owned())
+        );
+        assert_eq!(
+            strip_discord_mention("<@!123>, check disk", "123"),
+            Some("check disk".to_owned())
+        );
+        assert_eq!(
+            strip_discord_mention("<@123> hello <@!123> world", "123"),
+            Some("hello world".to_owned())
+        );
+        // Longer IDs must NOT match.
+        assert_eq!(strip_discord_mention("<@1234> hi", "123"), None);
+        assert_eq!(strip_discord_mention("<@!1234> hi", "123"), None);
+        assert_eq!(strip_discord_mention("hello world", "123"), None);
+        assert_eq!(strip_discord_mention("<@123> hi", ""), None);
+        // Unicode safety.
+        assert_eq!(
+            strip_discord_mention("👋 <@123> こんにちは <@!123>", "123"),
+            Some("👋 こんにちは".to_owned())
+        );
+        // Empty after strip.
+        assert_eq!(strip_discord_mention("<@123>", "123"), Some(String::new()));
+        assert_eq!(
+            strip_discord_mention("  <@!123>  ", "123"),
+            Some(String::new())
+        );
+    }
+
+    #[test]
+    fn parse_telegram_message_and_guardrail_matrix() {
+        let now_s = 1_700_000_000u64;
+        // Group mention strips @bot and detects mentioned=true.
+        let group_mention = json!({
+            "date": now_s,
+            "chat": {"id": -10055, "type": "supergroup"},
+            "from": {"id": 7, "is_bot": false, "first_name": "Ada"},
+            "text": "@MyBot: check builds"
+        });
+        let Some(Note::Message {
+            chat,
+            chat_kind,
+            sender_id,
+            text,
+            mentioned,
+            reply_to_bot,
+            ..
+        }) = parse_telegram_message(&group_mention, now_s, Some(999), Some("mybot"))
+        else {
+            panic!("expected Note::Message");
+        };
+        assert_eq!(chat, "-10055");
+        assert_eq!(chat_kind, ChatKind::Group);
+        assert_eq!(sender_id, "7");
+        assert_eq!(text, "check builds");
+        assert!(mentioned);
+        assert!(!reply_to_bot);
+        assert_eq!(
+            evaluate_inbound_trust(
+                ChannelTrustPolicy { allow_groups: true },
+                &InboundContext {
+                    chat_kind,
+                    sender_id: &sender_id,
+                    owner_id: Some("7"),
+                    mentioned,
+                    reply_to_bot,
+                },
+            ),
+            TrustDecision::Accept
+        );
+        assert_eq!(
+            evaluate_inbound_trust(
+                ChannelTrustPolicy { allow_groups: true },
+                &InboundContext {
+                    chat_kind,
+                    sender_id: &sender_id,
+                    owner_id: Some("8"),
+                    mentioned,
+                    reply_to_bot,
+                },
+            ),
+            TrustDecision::RejectUntrustedSender
+        );
+        assert_eq!(
+            evaluate_inbound_trust(
+                ChannelTrustPolicy {
+                    allow_groups: false
+                },
+                &InboundContext {
+                    chat_kind,
+                    sender_id: &sender_id,
+                    owner_id: Some("7"),
+                    mentioned,
+                    reply_to_bot,
+                },
+            ),
+            TrustDecision::IgnoreGroupDisabled
+        );
+
+        // Group reply to bot's own message sets reply_to_bot=true.
+        let group_reply = json!({
+            "date": now_s,
+            "chat": {"id": -10055, "type": "group"},
+            "from": {"id": 7, "is_bot": false, "first_name": "Ada"},
+            "reply_to_message": {"from": {"id": 999, "is_bot": true}},
+            "text": "follow up"
+        });
+        let Some(Note::Message {
+            chat_kind,
+            mentioned,
+            reply_to_bot,
+            text,
+            ..
+        }) = parse_telegram_message(&group_reply, now_s, Some(999), Some("mybot"))
+        else {
+            panic!("expected Note::Message");
+        };
+        assert_eq!(chat_kind, ChatKind::Group);
+        assert!(!mentioned);
+        assert!(reply_to_bot);
+        assert_eq!(text, "follow up");
+
+        // Group bot_command entity (/run@mybot report) strips @mybot and marks mentioned.
+        let group_cmd = json!({
+            "date": now_s,
+            "chat": {"id": -10055, "type": "group"},
+            "from": {"id": 7, "is_bot": false, "first_name": "Ada"},
+            "text": "/run@MyBot report",
+            "entities": [{"type": "bot_command", "offset": 0, "length": 10}]
+        });
+        let Some(Note::Message {
+            mentioned, text, ..
+        }) = parse_telegram_message(&group_cmd, now_s, Some(999), Some("mybot"))
+        else {
+            panic!("expected Note::Message");
+        };
+        assert!(mentioned);
+        assert_eq!(text, "/run report");
+
+        // Bot-authored and stale Telegram messages are ignored.
+        let from_bot = json!({
+            "date": now_s,
+            "chat": {"id": -10055, "type": "group"},
+            "from": {"id": 999, "is_bot": true, "first_name": "Bot"},
+            "text": "@mybot hi"
+        });
+        assert!(parse_telegram_message(&from_bot, now_s, Some(999), Some("mybot")).is_none());
+        let stale = json!({
+            "date": now_s - STALE_S - 10,
+            "chat": {"id": 7, "type": "private"},
+            "from": {"id": 7, "is_bot": false, "first_name": "Ada"},
+            "text": "old"
+        });
+        assert!(parse_telegram_message(&stale, now_s, Some(999), Some("mybot")).is_none());
+    }
+
+    #[test]
+    fn parse_discord_message_and_intents() {
+        assert_eq!(discord_intents(false), 1 << 12);
+        assert_eq!(discord_intents(true), (1 << 12) | (1 << 9) | (1 << 15));
+
+        // Guild message with nickname mention strips <@!id>.
+        let guild_msg = json!({
+            "channel_id": "900",
+            "guild_id": "42",
+            "content": "<@!555> deploy status",
+            "author": {"id": "77", "username": "owner", "global_name": "Owner"}
+        });
+        let Some(Note::Message {
+            chat,
+            chat_kind,
+            sender_id,
+            text,
+            mentioned,
+            reply_to_bot,
+            ..
+        }) = parse_discord_message(&guild_msg, Some("555"))
+        else {
+            panic!("expected Note::Message");
+        };
+        assert_eq!(chat, "900");
+        assert_eq!(chat_kind, ChatKind::Group);
+        assert_eq!(sender_id, "77");
+        assert_eq!(text, "deploy status");
+        assert!(mentioned);
+        assert!(!reply_to_bot);
+
+        // Guild reply to bot sets reply_to_bot=true even without mention.
+        let guild_reply = json!({
+            "channel_id": "900",
+            "guild_id": "42",
+            "content": "thanks, run it again",
+            "author": {"id": "77", "username": "owner"},
+            "referenced_message": {"author": {"id": "555", "bot": true}}
+        });
+        let Some(Note::Message {
+            chat_kind,
+            mentioned,
+            reply_to_bot,
+            text,
+            ..
+        }) = parse_discord_message(&guild_reply, Some("555"))
+        else {
+            panic!("expected Note::Message");
+        };
+        assert_eq!(chat_kind, ChatKind::Group);
+        assert!(!mentioned);
+        assert!(reply_to_bot);
+        assert_eq!(text, "thanks, run it again");
+
+        // Bot-authored Discord messages are ignored.
+        let bot_msg = json!({
+            "channel_id": "900",
+            "guild_id": "42",
+            "content": "<@555> loop",
+            "author": {"id": "88", "username": "otherbot", "bot": true}
+        });
+        assert!(parse_discord_message(&bot_msg, Some("555")).is_none());
+    }
+
+    #[test]
+    fn utf16_range_to_bytes_rejects_empty_surrogate_and_oob_ranges_without_panicking() {
+        // Zero-length entities must return None (never inverted start > end).
+        for offset in [0, 1, 5, 99] {
+            assert_eq!(utf16_range_to_bytes("hello", offset, 0), None);
+        }
+        // Mid-surrogate emoji (🚀 is 2 UTF-16 code units, 4 UTF-8 bytes) and OOB ranges.
+        let emoji = "🚀/run@batebot hi";
+        assert_eq!(utf16_range_to_bytes(emoji, 1, 5), None);
+        assert_eq!(utf16_range_to_bytes(emoji, 0, 1), None);
+        assert_eq!(utf16_range_to_bytes(emoji, 2, 12), Some((4, 16)));
+        assert_eq!(utf16_range_to_bytes(emoji, 2, 999), None);
+        assert_eq!(utf16_range_to_bytes(emoji, usize::MAX, 1), None);
+        // Untrusted Telegram bot_command entity with length 0 does not panic.
+        let zero_len_msg = json!({
+            "text": "hello /run@batebot",
+            "entities": [{"type": "bot_command", "offset": 1, "length": 0}]
+        });
+        assert_eq!(
+            strip_telegram_bot_command_mention(&zero_len_msg, "hello /run@batebot", "batebot"),
+            None
+        );
     }
 }
