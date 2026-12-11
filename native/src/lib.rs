@@ -42,6 +42,8 @@ pub mod connectors;
 #[cfg(feature = "gui")]
 pub mod controls;
 #[cfg(feature = "gui")]
+pub mod filmstrip;
+#[cfg(feature = "gui")]
 pub mod fixture;
 #[cfg(feature = "gui")]
 pub mod forms;
