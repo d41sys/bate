@@ -1526,6 +1526,76 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
         } => quiet(format!(
             "Switched to fallback model {to} ({from} failed: {error})."
         )),
+        Item::BriefCard {
+            brief_id,
+            title,
+            summary,
+            actions,
+            ..
+        } => {
+            let mut card = col()
+                .gap(SPACE_2)
+                .pad_xy(SPACE_3, SPACE_2)
+                .radius(RADIUS_L)
+                .fill(k.bg_raised)
+                .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+                .child(
+                    text(title.clone())
+                        .font_size(SIZE_UI)
+                        .line_height(LEADING)
+                        .color(k.fg),
+                )
+                .child(
+                    text(summary.clone())
+                        .font_size(SIZE_UI)
+                        .line_height(LEADING)
+                        .color(k.fg_muted),
+                );
+            for act in actions {
+                let bid_a = brief_id.clone();
+                let aid_a = act.id.clone();
+                let bid_d = brief_id.clone();
+                let aid_d = act.id.clone();
+                let mut action_row = wrap_row()
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .child(
+                        text(format!("{} ({:?})", act.label, act.status))
+                            .font_size(SIZE_UI)
+                            .line_height(LEADING)
+                            .color(k.fg),
+                    );
+                if matches!(act.status, proto::brief::ActionStatus::Pending) {
+                    action_row = action_row
+                        .child(
+                            controls::small(
+                                k,
+                                format!("brief-{brief_id}-{}-approve", act.id),
+                                "Approve",
+                                "Approve",
+                                false,
+                            )
+                            .on_press(move |app: &mut App| {
+                                app.act_brief(&bid_a, &aid_a, "approve");
+                            }),
+                        )
+                        .child(
+                            controls::small(
+                                k,
+                                format!("brief-{brief_id}-{}-dismiss", act.id),
+                                "Dismiss",
+                                "Dismiss",
+                                false,
+                            )
+                            .on_press(move |app: &mut App| {
+                                app.act_brief(&bid_d, &aid_d, "dismiss");
+                            }),
+                        );
+                }
+                card = card.child(action_row);
+            }
+            card
+        }
         // Replies, calls, thinking and the person's own are drawn by their own parts.
         Item::User(_) | Item::Reply { .. } | Item::Thinking { .. } | Item::Tool(_) => quiet(String::new()),
     }
