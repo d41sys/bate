@@ -181,7 +181,10 @@ pub fn midnight(cal: &impl Calendar, ms: i64) -> i64 {
 /// Whole calendar days apart; a day of 23 or 25 hours (the clocks changed) still counts as one.
 fn days_apart(cal: &impl Calendar, ms: i64, now: i64) -> i64 {
     // Rounded half up, as the sum is of whole days plus at most an hour either way.
-    (cal.midnight(ms) - cal.midnight(now) + DAY / 2).div_euclid(DAY)
+    cal.midnight(ms)
+        .saturating_sub(cal.midnight(now))
+        .saturating_add(DAY / 2)
+        .div_euclid(DAY)
 }
 
 /// The day alone: "Today", "Tomorrow", "Yesterday", the weekday within six days either way ("Fri"), else the date ("12 Nov"; the year too when it is not this one).
@@ -374,5 +377,38 @@ mod tests {
         let parsed: Schedule =
             serde_json::from_str(r#"{"frequency":"weekly","interval":2,"time":"09:30"}"#).unwrap();
         assert_eq!(when(Some(&parsed)), "Every 2 weeks from 09:30");
+    }
+
+    #[test]
+    fn extreme_timestamps_do_not_overflow_days_apart() {
+        struct Raw;
+        impl Calendar for Raw {
+            fn midnight(&self, ms: i64) -> i64 {
+                ms
+            }
+            fn year(&self, _: i64) -> i32 {
+                0
+            }
+            fn hour(&self, _: i64) -> u32 {
+                0
+            }
+            fn clock(&self, _: i64) -> String {
+                String::new()
+            }
+            fn weekday(&self, _: i64) -> String {
+                String::new()
+            }
+            fn date(&self, _: i64, _: bool) -> String {
+                "date".to_owned()
+            }
+        }
+
+        assert!(days_apart(&Raw, i64::MAX, 0) > 6);
+        assert!(days_apart(&Raw, i64::MAX, i64::MIN) > 6);
+        assert!(days_apart(&Raw, i64::MIN, i64::MAX) < -6);
+        assert!(days_apart(&Raw, i64::MIN, 0) < -6);
+        assert!(days_apart(&Fixed(0), i64::MAX, 0) > 6);
+        assert_eq!(day(&Raw, i64::MAX, i64::MIN), "date");
+        assert_eq!(day_time(&Raw, i64::MIN, i64::MAX), "date");
     }
 }

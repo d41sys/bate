@@ -94,7 +94,7 @@ pub fn parse(diff: &str) -> Vec<Row> {
                 old: None,
                 now: Some(now),
             });
-            now += 1;
+            now = now.saturating_add(1);
         } else if let Some(text) = line.strip_prefix('-') {
             rows.push(Row {
                 kind: Kind::Del,
@@ -102,7 +102,7 @@ pub fn parse(diff: &str) -> Vec<Row> {
                 old: Some(old),
                 now: None,
             });
-            old += 1;
+            old = old.saturating_add(1);
         } else if let Some(text) = line.strip_prefix(' ') {
             rows.push(Row {
                 kind: Kind::Context,
@@ -110,8 +110,8 @@ pub fn parse(diff: &str) -> Vec<Row> {
                 old: Some(old),
                 now: Some(now),
             });
-            old += 1;
-            now += 1;
+            old = old.saturating_add(1);
+            now = now.saturating_add(1);
         }
     }
     rows
@@ -382,5 +382,21 @@ mod tests {
             message(&[made("n.md", &rows, 1, 1, "One")])
                 .starts_with("Comments on your changes (1 comment):")
         );
+    }
+
+    #[test]
+    fn a_hunk_at_u32_max_saturates_line_numbers_instead_of_overflowing() {
+        let diff = format!(
+            "@@ -{0},3 +{0},3 @@\n-old1\n-old2\n+new1\n+new2\n ctx1\n ctx2\n",
+            u32::MAX
+        );
+        let rows = parse(&diff);
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[1].old, Some(u32::MAX));
+        assert_eq!(rows[2].old, Some(u32::MAX));
+        assert_eq!(rows[3].now, Some(u32::MAX));
+        assert_eq!(rows[4].now, Some(u32::MAX));
+        assert_eq!((rows[5].old, rows[5].now), (Some(u32::MAX), Some(u32::MAX)));
+        assert_eq!((rows[6].old, rows[6].now), (Some(u32::MAX), Some(u32::MAX)));
     }
 }

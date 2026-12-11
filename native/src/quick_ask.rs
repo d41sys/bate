@@ -682,6 +682,7 @@ fn send(app: &mut App) {
     app.state.error = None;
     let panel = panel_mut(app);
     panel.error = None;
+    panel.paths.clear();
     panel.stage = Stage::Making;
     // The conversation is a new one: nothing is read of the bot's own.
     app.state.open = Some(Open {
@@ -723,6 +724,7 @@ fn go_on(app: &mut App) {
         let panel = panel_mut(app);
         panel.error = Some(why);
         panel.asked = None;
+        panel.paths.clear();
         panel.stage = Stage::Writing;
         return;
     }
@@ -739,7 +741,7 @@ fn go_on(app: &mut App) {
                 Some(window) => {
                     let id = window.parse::<i64>().ok();
                     panel_mut(app).stage = Stage::Shooting;
-                    app.state.pages.saves.clear(SHOT);
+                    app.state.unwatch(SHOT);
                     app.run(
                         SHOT,
                         "quick_shot",
@@ -751,10 +753,14 @@ fn go_on(app: &mut App) {
             }
         }
         Stage::Shooting => {
+            if app.state.pages.saves.busy(SHOT) {
+                return;
+            }
             if let Some(why) = app.state.pages.saves.error(SHOT).map(str::to_owned) {
                 let panel = panel_mut(app);
                 panel.error = Some(why);
                 panel.asked = None;
+                panel.paths.clear();
                 panel.stage = Stage::Writing;
             } else if let Some(path) = app
                 .state
@@ -762,11 +768,19 @@ fn go_on(app: &mut App) {
                 .saves
                 .output(SHOT)
                 .and_then(|out| out["path"].as_str())
+                .filter(|p| !p.is_empty())
                 .map(str::to_owned)
             {
-                app.state.pages.saves.clear(SHOT);
+                app.state.unwatch(SHOT);
                 panel_mut(app).paths = vec![path];
                 ask(app);
+            } else {
+                app.state.unwatch(SHOT);
+                let panel = panel_mut(app);
+                panel.error = Some("Could not take a screenshot.".to_owned());
+                panel.asked = None;
+                panel.paths.clear();
+                panel.stage = Stage::Writing;
             }
         }
         // Asked, and nothing was refused: the answer is shown.
@@ -801,12 +815,11 @@ fn ask(app: &mut App) {
     }
 }
 
-/// "Open in Bate": the panel goes, and the main window shows the bot, its newest conversation (the
-/// question just asked) in front.
-fn open_in_bate(app: &mut App, act: &mut Act, bot: String) {
+/// "Open in Bate": the panel goes, and the main window shows the conversation just asked in.
+fn open_in_bate(app: &mut App, act: &mut Act, bot: String, conversation: String) {
     if let Some(main) = &panel_of(app).main {
         main.send(move |app: &mut App, act| {
-            app.open(&bot);
+            app.open_conversation(&bot, &conversation);
             act.show_main_window();
         });
     }
@@ -1058,10 +1071,9 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         )
         .child(
             forms::action(k, "quick-open", "Open in Bate", Kind::Fill, true, true).on_press_with(
-                move |app: &mut App, act| {
-                    let bot = panel_of(app).asked.as_ref().map(|(b, _)| b.clone());
-                    if let Some(bot) = bot {
-                        open_in_bate(app, act, bot);
+                |app: &mut App, act| {
+                    if let Some((bot, conversation)) = panel_of(app).asked.clone() {
+                        open_in_bate(app, act, bot, conversation);
                     }
                 },
             ),
@@ -1272,5 +1284,118 @@ mod tests {
             quoted(&long),
             format!("Selected text: “{}…”", "x".repeat(60))
         );
+    }
+
+    #[test]
+    fn stale_screenshot_paths_are_cleared_on_send_error_and_before_retry() {
+        let mut app = App::new(
+            crate::bridge::Bridge::start(PathBuf::new()),
+            crate::zone::Zone::Fixed(0),
+            Some(0),
+            None,
+        );
+        app.state.bots = bots(&["b1", "b2"]);
+        app.text = "Hello".to_owned();
+        let mut p = Panel::new(None, None);
+        p.context_asked = true;
+        p.context_applied = true;
+        p.stage = Stage::Sending;
+        p.asked = Some(("b1".to_owned(), "c1".to_owned()));
+        p.paths = vec!["attachments/old.png".to_owned()];
+        app.panel = Some(p);
+        app.state.error = Some("refused".to_owned());
+
+        go_on(&mut app);
+        assert_eq!(panel_of(&app).stage, Stage::Writing);
+        assert_eq!(panel_of(&app).error.as_deref(), Some("refused"));
+        assert!(panel_of(&app).asked.is_none());
+        assert!(panel_of(&app).paths.is_empty());
+
+        // Starting a new send also clears any stale paths before asking.
+        panel_mut(&mut app).paths = vec!["attachments/stale.png".to_owned()];
+        panel_mut(&mut app).shot = None;
+        send(&mut app);
+        assert!(panel_of(&app).paths.is_empty());
+
+        app.bridge().stop();
+    }
+
+    #[test]
+    fn shooting_without_a_path_recovers_to_writing_with_an_error() {
+        let mut app = App::new(
+            crate::bridge::Bridge::start(PathBuf::new()),
+            crate::zone::Zone::Fixed(0),
+            Some(0),
+            None,
+        );
+        for output in [json!({}), json!({"path": ""})] {
+            let mut p = Panel::new(None, None);
+            p.context_asked = true;
+            p.context_applied = true;
+            p.stage = Stage::Shooting;
+            p.asked = Some(("b1".to_owned(), "c1".to_owned()));
+            p.paths = vec!["attachments/old.png".to_owned()];
+            app.panel = Some(p);
+            app.state.unwatch(SHOT);
+            app.state.pages.saves.done(SHOT, output);
+
+            go_on(&mut app);
+            assert_eq!(panel_of(&app).stage, Stage::Writing);
+            assert_eq!(
+                panel_of(&app).error.as_deref(),
+                Some("Could not take a screenshot.")
+            );
+            assert!(panel_of(&app).asked.is_none());
+            assert!(panel_of(&app).paths.is_empty());
+        }
+        app.bridge().stop();
+    }
+
+    #[test]
+    fn open_in_bate_opens_the_exact_conversation_when_the_bot_is_already_open() {
+        let service = crate::fixture::Fixture::start(crate::fixture::Data::sample());
+        let main_app = App::new(
+            crate::bridge::Bridge::start(service.socket().to_path_buf()),
+            crate::zone::Zone::Fixed(0),
+            Some(crate::app::picture_now()),
+            Some("b1"),
+        );
+        let mut main_rt = crate::window::runtime(main_app, (1180.0, 760.0), 1.0, false);
+        crate::window::settle(&mut main_rt, |a| {
+            a.state.loaded
+                && a.state
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.bot == "b1" && o.conversation.as_deref() == Some("c-b1"))
+        });
+
+        let mut panel_app = App::new(
+            crate::bridge::Bridge::start(PathBuf::new()),
+            crate::zone::Zone::Fixed(0),
+            Some(0),
+            None,
+        );
+        panel_app.panel = Some(Panel::new(Some(main_rt.proxy()), None));
+        let mut panel_rt = Runtime::new(
+            panel_app,
+            view as fn(&App, &Cx) -> V,
+            (WIDTH, HEIGHT),
+            1.0,
+            false,
+        );
+        panel_rt.update(|app, act| {
+            open_in_bate(app, act, "b1".to_owned(), "c-b1-plums".to_owned());
+        });
+
+        crate::window::settle(&mut main_rt, |a| {
+            a.state.loaded
+                && a.state.open.as_ref().is_some_and(|o| {
+                    o.bot == "b1" && o.conversation.as_deref() == Some("c-b1-plums")
+                })
+        });
+        assert_eq!(main_rt.state().screen, Screen::Chat);
+
+        panel_rt.state().bridge().stop();
+        main_rt.state().bridge().stop();
     }
 }
