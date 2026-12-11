@@ -852,13 +852,17 @@ pub(crate) fn tool_schemas() -> Value {
         },
         {
             "name": "browser",
-            "description": "Drive this bot's isolated Chrome browser (supports model-blind Secrets via `secret`).",
+            "description": "Drive this bot's isolated Chrome browser (supports model-blind Secrets via `secret`, coordinate `click_at`, and `screenshot`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string"},
                     "url": {"type": "string"},
                     "element": {"type": "integer"},
+                    "x": {"type": "number"},
+                    "y": {"type": "number"},
+                    "button": {"type": "string"},
+                    "clickCount": {"type": "integer"},
                     "text": {"type": "string"},
                     "secret": {"type": "string"},
                     "submit": {"type": "boolean"},

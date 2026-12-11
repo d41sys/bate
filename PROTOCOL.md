@@ -13,7 +13,7 @@ The service starts the program with the bot's folder as its working directory (`
 ## Frames
 
 - One JSON object per line, UTF-8, `\n`-terminated.
-- Service → engine lines are capped at `proto::MAX_OP_FRAME` (1 MiB). Engine → service lines at `proto::MAX_EVENT_FRAME` (64 MiB), because tool output is forwarded whole.
+- Service → engine lines are capped at `proto::MAX_OP_FRAME` (8 MiB). Engine → service lines at `proto::MAX_EVENT_FRAME` (64 MiB), because tool output is forwarded whole.
 - A line over the cap ends the connection (`read_frame` returns `FileTooLarge`; the rest of the line is unread). A line that is not a JSON object, or whose `type` is not in the lists below, is refused (`InvalidData`) and the next line is read normally.
 - Field names are camelCase. `type` values are snake_case.
 
@@ -45,7 +45,7 @@ Each request is `{"id":"…","type":"<op>",…fields}`. `id` is a string chosen 
 | `skills_off` | `names` | The names of the bot's own skills that are switched off (see Skills), the whole list each time (empty: none); sent when the engine starts (when not empty) and when the list changes. The model is not told about them, from the next turn on. An installed agent (ACP) ignores it. |
 | `peers` | `peers`, `leads` | The bots this one may message (`proto::projects::Peer`: `id`, `name`, `lead`), the other bots of its project, the whole list each time, and whether this bot leads its project. |
 | `reply` | `message`, `text?`, `error?` | What came of the open `message`: the other bot's reply, or why there is none. |
-| `browser_result` | `request`, `output?`, `error?` | What came of the open `browser` request: the page after the action, or why not. |
+| `browser_result` | `request`, `output?`, `error?`, `images?` | What came of the open `browser` request: the page after the action (and any inline screenshot images `[{mediaType, data}]`), or why not. |
 | `desktop_result` | `request`, `output?`, `error?` | What came of the open `desktop` request: what the helper saw or did, or why not. |
 | `apple_result` | `request`, `output?`, `error?` | What came of the open `apple` request: what the app returned, or why not. |
 | `check_back_result` | `request`, `output?`, `error?` | What came of the open `check_back` request: when the later turn is set for, or why it was refused. |
@@ -737,9 +737,11 @@ Bate's engine has a `browser` tool, asked about as kind `connector`, target `bro
 
 | `action` | Fields | Does |
 |---|---|---|
-| `open` | `url` | Goes to the address: `http` or `https` only, never a file of this Mac or the browser's own pages. |
+| `open` | `url` | Goes to the address: `http` or `https` only, with no userinfo; cloud metadata hosts and local/private IP addresses are refused unless `BATE_BROWSER_ALLOW_LOCAL=1` is explicitly set for local testing. |
 | `look` | none | Nothing. |
+| `screenshot` | `som?` | Takes a PNG screenshot of the current web page (up to 4 MiB decoded) and returns it inline in `browser_result` (`images`) alongside the page summary; with `som`, the numbered elements are outlined and labelled in the picture. Refused while a password field on the page holds a value or the page's host is the site of one of the bot's secrets. |
 | `click` | `element` | Clicks the element with that number. |
+| `click_at` | `x`, `y`, `button?`, `clickCount?` | Dispatches trusted mouse events (`mouseMoved`, `mousePressed`, `mouseReleased`) at finite viewport coordinates (`0..=16384`), with `button` (`left`, `right` or `middle`, default `left`) and `clickCount` (`1` or `2`, default `1`). The synthetic mouse input does not trigger user takeover. |
 | `type` | `element`, `text` or `secret`, `submit?` | Puts `text` (at most 10 000 characters) in the field, or the bot's secret of that name (`secret`: only into a password field, see Secrets for a site; with both, or neither, the action is refused); with `submit`, sends its form. |
 | `back` | none | Goes back. |
 | `forward` | none | Goes forward. |
@@ -749,11 +751,11 @@ Bate's engine has a `browser` tool, asked about as kind `connector`, target `bro
 | `select` | `element`, `option` | Chooses the option of a dropdown (`<select>`, not a list that takes several) whose visible text is `option` (spaces in a row count as one; at most 200 characters), and tells the page (`input` and `change`). Refused when the element is not a dropdown, or has no such option (the message lists its options), or the option is disabled. |
 | `wait` | `seconds` | Waits 1 to 10 whole seconds, then reads the page. |
 
-Every result is the page as it is after the action, once loaded (at most 15 s): `Title:`, `Address:`, the page's text (at most 20 000 characters) and `Elements:`, the numbered links, buttons and fields (at most 200) that `click`, `type`, `press` and `select` refer to (a dropdown shows the option chosen: `select (Blue) "Red Green Blue"`); what is in a password field is not shown. The text is the whole page, not the screen, so `scroll` shows nothing new but what a page loads or changes as it is scrolled. A page that is not a web page (one the user opened) is not read. Downloads are refused: Chrome is not kept to the bot's folder.
+Every result is the page as it is after the action, once loaded (at most 15 s): `Title:`, `Address:`, the page's text (at most 20 000 characters) and `Elements:`, the numbered links, buttons and fields (at most 200) that `click`, `type`, `press` and `select` refer to (a dropdown shows the option chosen: `select (Blue) "Red Green Blue"`); what is in a password field is not shown. For `screenshot`, `browser_result` also carries `images: [{mediaType: "image/png", data: "<base64>"}]` so vision-capable models inspect the page directly. The text is the whole page, not the screen, so `scroll` shows nothing new but what a page loads or changes as it is scrolled. A page that is not a web page (one the user opened) is not read or screenshotted. Downloads are refused: Chrome is not kept to the bot's folder.
 
 An action with wrong arguments is refused with a message that says which (for example "`seconds` must be a whole number from 1 to 10") before the browser is touched. A bot with a network limit has its browser held to its hosts (see Network limit).
 
-The user watches in the browser's window. Clicking, tapping or typing in a page there takes the browser over (in the page's own frame; not in a frame from another site, the address bar or another tab): `browserTaken` becomes true (`bots_changed`), and the bot's next browser action waits, its turn with it, until `hand_back_browser`. An action that waited for a turn which has ended meanwhile (an abort) is not done. Scrolling does not take the browser over. An action already under way when the user takes over finishes.
+The user watches in the browser's window. Clicking, tapping or typing in a page there takes the browser over (in the page's own frame; not in a frame from another site, the address bar or another tab): `browserTaken` becomes true (`bots_changed`), and the bot's next browser action waits, its turn with it, until `hand_back_browser` (bounded so a forgotten takeover or superseded action reports a clear error instead of stalling indefinitely). An action that waited for a turn which has ended meanwhile (an abort) is dropped promptly and not done. Scrolling does not take the browser over. An action already under way when the user takes over finishes.
 
 The browser stays open while the service runs; a browser the user quit is started again by the next action.
 

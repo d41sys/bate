@@ -495,17 +495,55 @@ impl Engine {
                     self.respond(id, Ok(()));
                 }
             },
+            Op::BrowserResult {
+                request: message,
+                output: text,
+                error,
+                images,
+            } => {
+                let open = self.running.as_ref().map(|r| lock(&r.control.question));
+                match open {
+                    Some(mut open)
+                        if open.as_deref() == Some(message.as_str())
+                            && message.starts_with(prefix) =>
+                    {
+                        *open = None;
+                        drop(open);
+                        self.respond(id, Ok(()));
+                        let r = self.running.as_ref().expect("checked above");
+                        if error.is_none()
+                            && let Some(first) = images.into_iter().next()
+                            && let Some(mime) = match first.media_type.as_str() {
+                                "image/png" => Some("image/png"),
+                                "image/jpeg" => Some("image/jpeg"),
+                                "image/gif" => Some("image/gif"),
+                                "image/webp" => Some("image/webp"),
+                                _ => None,
+                            }
+                        {
+                            *lock(&r.control.image) = Some(tools::ImageData {
+                                mime,
+                                data: first.data,
+                            });
+                        }
+                        let reply = match (text, error) {
+                            (Some(text), None) => Ok(text),
+                            (_, error) => Err(error.unwrap_or_else(|| "no reply".into())),
+                        };
+                        let _ = r.answers.send((message, reply));
+                    }
+                    open => {
+                        drop(open);
+                        self.respond(id, Err(format!("message {message} is not open")));
+                    }
+                }
+            }
             Op::Reply {
                 message,
                 text,
                 error,
             }
-            // What the browser, the desktop, an app or a later turn did is waited on as a message is (`b…`, `d…`, `a…` or `c…` in place of `m…`).
-            | Op::BrowserResult {
-                request: message,
-                output: text,
-                error,
-            }
+            // What the desktop, an app or a later turn did is waited on as a message is (`d…`, `a…` or `c…` in place of `m…`).
             | Op::DesktopResult {
                 request: message,
                 output: text,

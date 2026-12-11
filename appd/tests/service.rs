@@ -7579,7 +7579,8 @@ fn a_bot_browses_in_its_own_chrome_and_waits_while_the_user_has_it() {
     let chrome = headless_chrome(&home);
     let service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("APPD_CHROME", &chrome);
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
@@ -7739,7 +7740,8 @@ fn a_bot_scrolls_presses_keys_chooses_from_a_dropdown_goes_forward_reloads_and_w
     let chrome = headless_chrome(&home);
     let service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("APPD_CHROME", &chrome);
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
@@ -8146,7 +8148,8 @@ fn the_real_engine_asks_for_a_secret_and_the_service_types_it_only_on_its_site_w
         c.env_remove("APPD_ENGINE")
             .env_remove("BATE_MODEL_API_KEY")
             .env("BATE_MODEL_BASE_URL", &url)
-            .env("APPD_CHROME", &chrome);
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
     });
     let mut w = Window::connect(&home);
     let mut other = Window::connect(&home);
@@ -8331,7 +8334,8 @@ fn a_secret_goes_only_into_a_password_field_and_a_page_that_unmasks_it_does_not_
         c.env_remove("APPD_ENGINE")
             .env_remove("BATE_MODEL_API_KEY")
             .env("BATE_MODEL_BASE_URL", &url)
-            .env("APPD_CHROME", &chrome);
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
@@ -8471,7 +8475,8 @@ fn a_bots_browser_reaches_only_the_hosts_of_its_network_limit() {
     let chrome = headless_chrome(&home);
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("APPD_CHROME", &chrome);
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
     });
     let mut w = Window::connect(&home);
     let bot = w.create_bot();

@@ -265,11 +265,15 @@ fn tool_list(
                     "required": ["names"]}}}));
         }
         list.push(json!({"type": "function", "function": {"name": BROWSER,
-            "description": "Use your own web browser, which the user can watch. Read actions (`open`, `look`, `scroll`, `back`, `forward`, `reload`, `wait`, `wait_for`, `screenshot`, `tabs`, `page_watch_hash`) are Tier-1; mutating actions (`click`, `type`, `press`, `select`, `hover`, `open_tab`, `switch_tab`, `close_tab`) are Tier-2; form submits and payment/delete/send actions are Tier-3 hard-stops. Supports named `profile` (`default`, `work`, `ephemeral`).",
+            "description": "Use your own web browser, which the user can watch. Read actions (`open`, `look`, `scroll`, `back`, `forward`, `reload`, `wait`, `wait_for`, `screenshot` (PNG attached inline), `tabs`, `page_watch_hash`) are Tier-1; mutating actions (`click`, `click_at` viewport coordinates `(x, y)` for canvas or custom controls, `type`, `press`, `select`, `hover`, `open_tab`, `switch_tab`, `close_tab`) are Tier-2; form submits and payment/delete/send actions are Tier-3 hard-stops. Supports named `profile` (`default`, `work`, `ephemeral`).",
             "parameters": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["open", "look", "click", "type", "scroll", "press", "select", "back", "forward", "reload", "wait", "wait_for", "screenshot", "tabs", "open_tab", "switch_tab", "close_tab", "hover", "page_watch_hash"]},
+                "action": {"type": "string", "enum": ["open", "look", "click", "click_at", "type", "scroll", "press", "select", "back", "forward", "reload", "wait", "wait_for", "screenshot", "tabs", "open_tab", "switch_tab", "close_tab", "hover", "page_watch_hash"]},
                 "url": {"type": "string", "description": "For `open`, `open_tab`, `page_watch_hash`: an http or https address"},
                 "element": {"type": "integer", "description": "For `click`, `type`, `select`, `hover`, and optionally `press`: the element's number"},
+                "x": {"type": "number", "description": "For `click_at`: horizontal viewport coordinate (0 to 16384)"},
+                "y": {"type": "number", "description": "For `click_at`: vertical viewport coordinate (0 to 16384)"},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "For `click_at`: mouse button (default `left`)"},
+                "clickCount": {"type": "integer", "minimum": 1, "maximum": 2, "description": "For `click_at`: 1 for single click (default) or 2 for double click"},
                 "text": {"type": "string", "description": "For `type` or `wait_for`: text to type or wait for"},
                 "selector": {"type": "string", "description": "For `wait_for` or `page_watch_hash`: CSS selector"},
                 "secret": {"type": "string", "description": "For `type`, instead of `text`: the name of a secret the person gave you with request_secret; the service types its value, and only on the site it was saved for, and only into a password field (shown as `password field`; never a text field, a text area or an editable page). You never see it, and it is hidden if the page shows it back."},
@@ -1843,7 +1847,17 @@ impl Turn {
         let title = match action_name.as_str() {
             "open" => format!("Browser: open {}", arg("url")),
             "look" => "Browser: look at the page".to_owned(),
+            "screenshot" => "Browser: take a screenshot".to_owned(),
             "click" => format!("Browser: click element {}", arg("element")),
+            "click_at" => {
+                let button = args.get("button").and_then(Value::as_str).unwrap_or("left");
+                let kind = if args.get("clickCount").and_then(Value::as_u64) == Some(2) {
+                    "double-click"
+                } else {
+                    "click"
+                };
+                format!("Browser: {button} {kind} at ({}, {})", arg("x"), arg("y"))
+            }
             "type" => match args.get("secret") {
                 Some(_) => format!(
                     "Browser: type the secret {} into element {}",
@@ -1875,7 +1889,6 @@ impl Turn {
             ),
             "wait" => format!("Browser: wait {} seconds", arg("seconds")),
             "wait_for" => format!("Browser: wait for {}", arg("selector")),
-            "screenshot" => "Browser: capture screenshot".to_owned(),
             "tabs" => "Browser: list tabs".to_owned(),
             "open_tab" => format!("Browser: open tab {}", arg("url")),
             "switch_tab" => format!("Browser: switch to tab {}", arg("tab")),
@@ -1884,7 +1897,7 @@ impl Turn {
             "page_watch_hash" => format!("Browser: watch hash {}", arg("url")),
             other => {
                 return Err(format!(
-                    "`{other}` is not an action: open, look, click, type, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash."
+                    "`{other}` is not an action: open, look, click, click_at, type, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash."
                 ));
             }
         };
