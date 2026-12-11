@@ -1301,7 +1301,7 @@ fn call_tool_calls_a_connector_tool_with_no_turn_and_refuses_a_blocked_one() {
     assert_eq!(log.lines().count(), 1, "{log}");
 }
 
-/// Reads one HTTP request: its header block in lower case, and its JSON body.
+/// Reads one HTTP request: its header block in lower case, and its JSON body if present.
 fn read_http(stream: &std::net::TcpStream) -> (String, Value) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let (mut head, mut length) = (String::new(), 0);
@@ -1319,7 +1319,12 @@ fn read_http(stream: &std::net::TcpStream) -> (String, Value) {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    (head, serde_json::from_slice(&body).unwrap())
+    let body = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&body).unwrap()
+    };
+    (head, body)
 }
 
 /// An MCP server over HTTP with one tool, `hello`. Replies to `tools/call` as an event stream,
@@ -1335,8 +1340,17 @@ fn mcp_http() -> (String, Receiver<(String, Value)>) {
             let id = body["id"].clone();
             let result =
                 |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
-            let (status, kind, extra, payload) = match body["method"].as_str().unwrap() {
-                "initialize" => (
+            let (status, kind, extra, payload) = match body["method"].as_str() {
+                None if head.starts_with("get /mcp ") => (
+                    "302 Found",
+                    "text/plain",
+                    "location: /moved\r\n",
+                    String::new(),
+                ),
+                None if head.starts_with("get /moved ") => {
+                    ("404 Not Found", "text/plain", "", String::new())
+                }
+                Some("initialize") => (
                     "200 OK",
                     "application/json",
                     "mcp-session-id: sess-1\r\n",
@@ -1345,16 +1359,20 @@ fn mcp_http() -> (String, Receiver<(String, Value)>) {
                         "serverInfo": {"name": "web", "version": "1"}}),
                     ),
                 ),
-                "tools/list" => (
+                Some("tools/list") => (
                     "200 OK",
                     "application/json",
                     "",
                     result(
                         json!({"tools": [{"name": "hello", "inputSchema": {"type": "object"}},
-                            {"name": "slow", "inputSchema": {"type": "object"}}]}),
+                            {"name": "slow", "inputSchema": {"type": "object"}},
+                            {"name": "redirect", "inputSchema": {"type": "object"}}]}),
                     ),
                 ),
-                "tools/call" => ("200 OK", "text/event-stream", "", {
+                Some("tools/call") if body["params"]["name"] == "redirect" => {
+                    ("200 OK", "text/event-stream", "", "id: last\n\n".into())
+                }
+                Some("tools/call") => ("200 OK", "text/event-stream", "", {
                     // One event whose data is split over two lines.
                     let reply = result(json!({"content": [{"type": "text", "text": "from http"}]}));
                     let (a, b) = reply.split_at(reply.find(',').unwrap() + 1);
@@ -1429,6 +1447,35 @@ fn an_http_connector_keeps_its_session_and_headers_and_reads_a_streamed_reply() 
         "{head}"
     );
     assert_eq!(body["params"]["name"], "hello");
+}
+
+#[test]
+fn an_http_connector_rejects_a_redirect_when_resuming_a_stream() {
+    let dir = workdir("mcp-http-redirect");
+    let (url, _seen) = mcp_http();
+    let model = Model::serve(Vec::new());
+    let mut engine = Engine::start(&dir, &model);
+    let connectors = vec![connector(
+        "web",
+        Transport::Http {
+            url,
+            headers: Default::default(),
+        },
+    )];
+    assert_eq!(engine.request(Op::Connectors { connectors }), None);
+    // The connector is reported loaded on its own, before or after the call's response.
+    engine.send(Op::CallTool {
+        tool: "web__redirect".into(),
+        args: serde_json::Map::new(),
+    });
+    let events = engine.until(|e| matches!(e, Event::Response { .. }));
+    let Some(Event::Response {
+        error: Some(error), ..
+    }) = events.last()
+    else {
+        panic!("the call did not fail: {events:?}");
+    };
+    assert!(error.contains("answered 302"), "{error}");
 }
 
 #[test]
@@ -3118,7 +3165,7 @@ fn the_desktop_tool_asks_for_the_app_and_waits_for_what_the_service_did() {
     );
     assert_eq!(
         result(4),
-        "`fly` is not an action: apps, look, screenshot, press, set_value or type."
+        "`fly` is not an action: apps, look, screenshot, press, set_value, type, key_chord, menu, scroll or click."
     );
 }
 
@@ -3472,6 +3519,102 @@ fn a_desktop_question_names_the_whole_action_so_a_grant_covers_only_that() {
     for (title, target) in &asked {
         assert_eq!(title, &format!("Desktop: {target}"));
     }
+}
+
+#[test]
+fn extended_desktop_actions_show_full_targets_on_approval_cards() {
+    let dir = workdir("desktop-extended-cards");
+    let model = Model::serve(vec![
+        vec![call(
+            "c1",
+            "desktop",
+            json!({"action": "key_chord", "app": "TextEdit", "key": "p", "modifiers": ["command", "shift"]}),
+        )],
+        vec![call(
+            "c2",
+            "desktop",
+            json!({"action": "menu", "app": "TextEdit", "path": ["File", "Save"]}),
+        )],
+        vec![call(
+            "c3",
+            "desktop",
+            json!({"action": "scroll", "app": "Safari", "dx": 0, "dy": -120}),
+        )],
+        vec![call(
+            "c4",
+            "desktop",
+            json!({"action": "click", "app": "Notes", "x": 120, "y": 240, "double": true}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    let mut asked = Vec::new();
+    for _ in 0..4 {
+        let events = answer(&mut engine, "Deny");
+        let Some(Event::Question {
+            kind,
+            title,
+            target,
+            ..
+        }) = events.last()
+        else {
+            unreachable!()
+        };
+        assert_eq!(*kind, Some(Kind::Desktop));
+        asked.push((title.clone(), target.clone().unwrap()));
+    }
+    engine.until(is_turn_end);
+    assert_eq!(asked[0].1, "press cmd+shift+p in TextEdit");
+    assert_eq!(asked[1].1, "menu File > Save in TextEdit");
+    assert_eq!(asked[2].1, "scroll Safari (dx=0, dy=-120)");
+    assert_eq!(asked[3].1, "double-click (120, 240) in Notes");
+    for (title, target) in &asked {
+        assert_eq!(title, &format!("Desktop: {target}"));
+    }
+}
+
+#[test]
+fn invalid_extended_desktop_actions_never_ask_for_approval() {
+    let dir = workdir("desktop-invalid-actions");
+    let model = Model::serve(vec![
+        vec![call(
+            "c1",
+            "desktop",
+            json!({"action": "key_chord", "app": "Notes", "key": "f13"}),
+        )],
+        vec![call(
+            "c2",
+            "desktop",
+            json!({"action": "key_chord", "app": "Notes", "key": "space", "modifiers": ["cmd"]}),
+        )],
+        vec![call(
+            "c3",
+            "desktop",
+            json!({"action": "scroll", "app": "Notes", "element": 0, "dx": 0, "dy": 120}),
+        )],
+        vec![call(
+            "c4",
+            "desktop",
+            json!({"action": "scroll", "app": "Notes", "element": 10_001, "dx": 0, "dy": 120}),
+        )],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    let events = engine.until(|event| {
+        is_turn_end(event) || matches!(event, Event::Question { .. } | Event::Desktop { .. })
+    });
+    assert!(events.last().is_some_and(is_turn_end), "{events:?}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::ToolEnd { is_error: true, .. }))
+            .count(),
+        4
+    );
 }
 
 #[test]
@@ -5073,6 +5216,134 @@ fn the_notes_of_a_failed_check_say_they_are_not_the_persons_words() {
         "{note}"
     );
     assert!(note.contains("The second file was never read."));
+}
+
+#[test]
+fn schema_invalid_tool_calls_return_diagnostics_without_asking_for_approval() {
+    let dir = workdir("schema-validation");
+    let script = dir.join("strict-mcp");
+    let strict_mcp = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"strict\",\"version\":\"1\"}}}" ;;
+    *'"method":"tools/list"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"tools\":[{\"name\":\"repeat\",\"description\":\"Repeat\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"text\"]}}]}}" ;;
+    *'"method":"tools/call"'*) printf '%s\n' "$line" >> calls.log
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"repeated\"}]}}" ;;
+  esac
+done
+"#;
+    fs::write(&script, strict_mcp).unwrap();
+    fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let model = Model::serve(vec![
+        vec![call("c1", "write", json!({"path": "out.txt"}))],
+        vec![call(
+            "c2",
+            "read",
+            json!({"path": "a.txt", "offset": "ten"}),
+        )],
+        vec![call(
+            "c3",
+            "edit",
+            json!({"path": "a.txt", "edits": [{"old": 123, "new": "x"}]}),
+        )],
+        vec![call(
+            "c4",
+            "browser",
+            json!({"action": "wait", "seconds": 99}),
+        )],
+        vec![call("c5", "strict__repeat", json!({"count": 0}))],
+        vec![call(
+            "c6",
+            "strict__repeat",
+            json!({"text": "ok", "count": 2}),
+        )],
+        vec![text("All done.")],
+    ]);
+
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    let connectors = vec![connector("strict", stdio(&script))];
+    assert_eq!(engine.request(Op::Connectors { connectors }), None);
+
+    engine.prompt("try invalid calls then valid");
+    // Calls c1..=c5 fail schema validation without emitting Event::Question;
+    // the first Question must belong to the valid `strict__repeat` call (c6).
+    let before_valid = answer(&mut engine, "Approve");
+    assert!(
+        matches!(
+            before_valid.last(),
+            Some(Event::Question {
+                title,
+                kind: Some(Kind::Connector),
+                target: Some(t),
+                ..
+            }) if title == "Use strict: repeat" && t == "strict__repeat"
+        ),
+        "{before_valid:?}"
+    );
+    let rest = engine.until(is_turn_end);
+    assert!(
+        !rest.iter().any(is_question),
+        "no extra questions expected: {rest:?}"
+    );
+
+    fn tool_end_in<'a>(events: &'a [Event], id: &str) -> (&'a str, bool) {
+        events
+            .iter()
+            .find_map(|e| match e {
+                Event::ToolEnd {
+                    call,
+                    output,
+                    is_error,
+                    ..
+                } if call == id => Some((output.as_str(), *is_error)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing ToolEnd for {id}: {events:?}"))
+    }
+
+    // Every invalid call completed before the first approval Question was emitted.
+    let (e1, err1) = tool_end_in(&before_valid, "c1");
+    assert!(
+        err1 && e1.contains("Invalid arguments for `write`")
+            && e1.contains("missing required field 'content'"),
+        "{e1}"
+    );
+    let (e2, err2) = tool_end_in(&before_valid, "c2");
+    assert!(
+        err2 && e2.contains("Invalid arguments for `read`")
+            && e2.contains("field 'offset': expected integer, got string"),
+        "{e2}"
+    );
+    let (e3, err3) = tool_end_in(&before_valid, "c3");
+    assert!(
+        err3 && e3.contains("Invalid arguments for `edit`")
+            && e3.contains("field 'edits[0].old': expected string, got number"),
+        "{e3}"
+    );
+    let (e4, err4) = tool_end_in(&before_valid, "c4");
+    assert!(
+        err4 && e4.contains("Invalid arguments for `browser`")
+            && e4.contains("field 'seconds': must be <= 10, got 99"),
+        "{e4}"
+    );
+    let (e5, err5) = tool_end_in(&before_valid, "c5");
+    assert!(
+        err5 && e5.contains("Invalid arguments for `strict__repeat`")
+            && e5.contains("missing required field 'text'")
+            && e5.contains("field 'count': must be >= 1, got 0"),
+        "{e5}"
+    );
+    let (e6, err6) = tool_end_in(&rest, "c6");
+    assert_eq!((e6, err6), ("repeated", false));
+
+    // Only the valid call reached the MCP server; invalid calls never wrote disk or called MCP.
+    assert!(!dir.join("out.txt").exists());
+    let calls_log = fs::read_to_string(dir.join("calls.log")).unwrap();
+    assert_eq!(calls_log.lines().count(), 1, "{calls_log}");
+    assert!(calls_log.contains(r#""text":"ok""#), "{calls_log}");
 }
 
 #[test]

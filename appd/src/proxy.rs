@@ -201,7 +201,8 @@ fn valid_header_value(value: &str) -> bool {
 /// and all, as it comes. No token: the program is not reachable but through here.
 fn forward_unix(socket: &Path, request: &Request, stream: &TcpStream) -> Result<(), Answer> {
     let mut head = format!(
-        "POST /mcp HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: {}\r\n",
+        "{} /mcp HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: {}\r\n",
+        request.method,
         request.body.len()
     );
     for name in PASSED {
@@ -254,18 +255,38 @@ fn send(
         // A redirect would carry the token to another address.
         .max_redirects(0)
         .build();
-    let mut post = ureq::Agent::new_with_config(config).post(&up.url);
+    let agent = ureq::Agent::new_with_config(config);
+    // Streamable HTTP: POST sends a message, GET resumes a stream, DELETE ends the session.
+    let failed = |e: ureq::Error| (502, format!("cannot reach the server: {e}"));
+    match request.method.as_str() {
+        "GET" => passed(agent.get(&up.url), up, tokens, request)
+            .call()
+            .map_err(failed),
+        "DELETE" => passed(agent.delete(&up.url), up, tokens, request)
+            .call()
+            .map_err(failed),
+        _ => passed(agent.post(&up.url), up, tokens, request)
+            .send(&request.body[..])
+            .map_err(failed),
+    }
+}
+
+/// The connector's own headers, the ones the engine may pass on, and the token.
+fn passed<B>(
+    mut call: ureq::RequestBuilder<B>,
+    up: &Upstream,
+    tokens: &Tokens,
+    request: &Request,
+) -> ureq::RequestBuilder<B> {
     for (name, value) in &up.headers {
-        post = post.header(name.as_str(), value.as_str());
+        call = call.header(name.as_str(), value.as_str());
     }
     for name in PASSED {
         if let Some(value) = request.header(name) {
-            post = post.header(name, value);
+            call = call.header(name, value);
         }
     }
-    post.header("Authorization", format!("Bearer {}", tokens.access))
-        .send(&request.body[..])
-        .map_err(|e| (502, format!("cannot reach the server: {e}")))
+    call.header("Authorization", format!("Bearer {}", tokens.access))
 }
 
 #[cfg(test)]

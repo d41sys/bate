@@ -13,6 +13,7 @@ pub mod apple;
 pub mod brief;
 pub mod connectors;
 pub mod desktop;
+pub mod keys;
 pub mod memory;
 pub mod net;
 pub mod paths;

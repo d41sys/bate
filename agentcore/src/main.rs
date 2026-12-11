@@ -7,6 +7,7 @@ mod mcp;
 mod memory;
 mod model;
 mod safety;
+mod schema;
 mod session;
 mod skills;
 mod tools;

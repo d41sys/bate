@@ -427,6 +427,10 @@ fn fuzz_appd_socket_frames_paths_and_hooks_http_parser() {
             hook_port,
             b"DELETE /mcp/x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
         ),
+        Some(404)
+    );
+    assert_eq!(
+        send_raw_http(hook_port, b"PUT /mcp/x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
         Some(405)
     );
     assert_eq!(

@@ -7935,13 +7935,9 @@ impl Core {
                 Ok((call.kind, target, title))
             }
             "desktop" => {
-                proto::desktop::Call::parse(arguments)?;
-                let action = arg_str("action").unwrap_or("act");
-                Ok((
-                    Kind::Desktop,
-                    action.to_owned(),
-                    format!("Desktop: {action}"),
-                ))
+                let call = proto::desktop::Call::parse(arguments)?;
+                let target = call.describe();
+                Ok((Kind::Desktop, target, call.title()))
             }
             "list_surfaces" => Ok((
                 Kind::Read,
