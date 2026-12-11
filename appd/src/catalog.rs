@@ -186,9 +186,8 @@ fn parse_adapters(text: &str) -> Result<Vec<AdapterEntry>, String> {
             workplaces::line("version", &e.version, 40)?;
             workplaces::line("description", &e.description, 500)?;
             workplaces::line("home", &e.home, 2000)?;
-            if !e.home.starts_with("https://") {
-                return Err("`home` must be an https address".into());
-            }
+            download::validate_https_url(&e.home)
+                .map_err(|_| "`home` must be an https address".to_owned())?;
             if !(1..=99).contains(&e.node) {
                 return Err("`node` is a Node version, 1 to 99".into());
             }
@@ -260,10 +259,9 @@ fn parse_connectors(text: &str) -> Result<Vec<ConnectorEntry>, String> {
         |e| {
             check_connector(&e.connector())?;
             check_about(&e.description, &e.author)?;
-            if !e.home.starts_with("https://") {
-                return Err("`home` must be an https address".into());
-            }
             workplaces::line("home", &e.home, 2000)?;
+            download::validate_https_url(&e.home)
+                .map_err(|_| "`home` must be an https address".to_owned())?;
             let left_out = |what: &str| {
                 format!("`{what}` is left out: name what is to be filled in under `fill`")
             };
@@ -554,6 +552,21 @@ mod tests {
         assert!(bad("codex-acp", "Bad Name"));
         assert!(bad("https://example.com/a.tgz", "ftp://example.com/a.tgz"));
         assert!(bad("\"home\":\"https://", "\"home\":\"http://"));
+        for bad_home in [
+            "https://",
+            "https://trusted.com@evil.com",
+            "https://example.com/has space",
+            "https://example.com:99999",
+            "http://127.0.0.1",
+        ] {
+            assert!(
+                bad(
+                    "\"home\":\"https://example.com\"",
+                    &format!("\"home\":\"{bad_home}\"")
+                ),
+                "{bad_home}"
+            );
+        }
         // A path stays under node_modules, and `bin` in one of the packages.
         for path in [
             "a",
@@ -593,6 +606,15 @@ mod tests {
         assert!(bad("notes", "Bad Name"));
         assert!(bad("https://example.com/mcp", "ftp://example.com/mcp"));
         assert!(bad("https://example.com/docs", "http://example.com/docs"));
+        for bad_home in [
+            "https://",
+            "https://trusted.com@evil.com/docs",
+            "https://example.com/has space",
+            "https://example.com:99999/docs",
+            "http://127.0.0.1/docs",
+        ] {
+            assert!(bad("https://example.com/docs", bad_home), "{bad_home}");
+        }
         // Sign-in is for a connector reached over http.
         assert!(bad(
             r#""transport":{"type":"http","url":"https://example.com/mcp"}"#,

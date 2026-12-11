@@ -34,7 +34,7 @@ fn the_service_runs_the_engine_named_by_appd_engine_over_stdio() {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let workdir = std::env::temp_dir().join(format!("proto-bot-{}", std::process::id()));
     fs::create_dir_all(&workdir).unwrap();
-    // Only test in this binary, so no other thread reads the environment.
+    // SAFETY: the only test in this binary, so no other thread reads the environment.
     unsafe { std::env::set_var("APPD_ENGINE", &script) };
 
     let mut engine = Engine::spawn(&proto::engine_program(), &workdir).unwrap();
