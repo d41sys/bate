@@ -255,8 +255,8 @@ pub enum Event {
         path: String,
         /// Its text before; `null`: there was no file.
         earlier: Option<String>,
-        /// `undo::digest` of the file as the change left it.
-        after: String,
+        /// `undo::digest` of the file as the change left it; `null`: the change removed it.
+        after: Option<String>,
     },
     /// The engine waits until the service sends `answer` for `question`.
     Question {
@@ -417,14 +417,21 @@ pub enum CheckResult {
     NotChecked,
 }
 
-/// Tokens a model server said were used. `input` counts all the request's input, and `cached`
-/// is the part of it that came from the server's cache.
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// Tokens a model server said were used. `input` counts all the request's input, `cached`
+/// is the part of it that came from the server's cache, and `cache_write` is the part written
+/// into the server's cache (e.g. Anthropic `cache_creation_input_tokens`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
     #[serde(default)]
     pub input: u64,
     #[serde(default)]
     pub cached: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write: u64,
     #[serde(default)]
     pub output: u64,
 }
@@ -440,6 +447,7 @@ impl std::ops::AddAssign for Tokens {
     fn add_assign(&mut self, other: Tokens) {
         self.input = self.input.saturating_add(other.input);
         self.cached = self.cached.saturating_add(other.cached);
+        self.cache_write = self.cache_write.saturating_add(other.cache_write);
         self.output = self.output.saturating_add(other.output);
     }
 }
@@ -592,5 +600,52 @@ impl EngineOutput {
     /// Next event; `Ok(None)` once the engine closed its output. Errors as in `read_frame`.
     pub fn recv(&mut self) -> io::Result<Option<Event>> {
         read_frame(&mut self.stdout, MAX_EVENT_FRAME, &mut self.buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tokens_cache_write_omits_when_zero_defaults_when_missing_and_accumulates() {
+        let zero = Tokens {
+            input: 100,
+            cached: 40,
+            cache_write: 0,
+            output: 20,
+        };
+        let encoded = serde_json::to_value(zero).unwrap();
+        assert_eq!(encoded, json!({"input": 100, "cached": 40, "output": 20}));
+        assert_eq!(serde_json::from_value::<Tokens>(encoded).unwrap(), zero);
+
+        let with_write = Tokens {
+            input: 200,
+            cached: 50,
+            cache_write: 30,
+            output: 25,
+        };
+        let encoded = serde_json::to_value(with_write).unwrap();
+        assert_eq!(
+            encoded,
+            json!({"input": 200, "cached": 50, "cache_write": 30, "output": 25})
+        );
+        assert_eq!(
+            serde_json::from_value::<Tokens>(encoded).unwrap(),
+            with_write
+        );
+
+        let mut acc = zero;
+        acc += with_write;
+        assert_eq!(
+            acc,
+            Tokens {
+                input: 300,
+                cached: 90,
+                cache_write: 30,
+                output: 45,
+            }
+        );
     }
 }
