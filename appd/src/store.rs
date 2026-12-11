@@ -2,17 +2,18 @@
 //! only by the service. Each change is its own committed transaction, so a
 //! row is on disk before the service acts on it.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::keychain;
 use crate::oauth::Tokens;
 use crate::sys::{log, random_hex};
-use proto::connectors::Connector;
-use proto::permissions::{Grant, Kind, Level};
+use proto::connectors::{Connector, Transport};
+use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::Project;
 use proto::routines::{Routine, RoutineRun};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub type Result<T, E = rusqlite::Error> = std::result::Result<T, E>;
@@ -55,6 +56,37 @@ pub struct Version {
     pub at_ms: u64,
     pub bytes: u64,
     pub by: String,
+}
+
+/// One recorded thumbnail frame in a bot's visual step audit filmstrip.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepFrame {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine_id: Option<String>,
+    pub step_index: u32,
+    pub label: String,
+    pub mime: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub at_ms: u64,
+}
+
+fn step_frame_row(r: &rusqlite::Row) -> Result<StepFrame> {
+    Ok(StepFrame {
+        id: r.get(0)?,
+        conversation: r.get(1)?,
+        routine_id: r.get(2)?,
+        step_index: r.get(3)?,
+        label: r.get(4)?,
+        mime: r.get(5)?,
+        bytes: r.get(6)?,
+        sha256: r.get(7)?,
+        at_ms: r.get(8)?,
+    })
 }
 
 #[derive(Serialize)]
@@ -255,6 +287,42 @@ pub struct Profile {
     pub color: String,
 }
 
+/// Hex-encoded SHA-256 of a prompt's text, stored in `ledger.text_hash` so reusing a nonce with
+/// different text can be rejected instead of silently deduplicated.
+pub fn prompt_text_hash(text: &str) -> String {
+    crate::download::hex(ring::digest::digest(&ring::digest::SHA256, text.as_bytes()).as_ref())
+}
+
+/// A prompt's row in the ledger: its delivery state and the SHA-256 of its prompt text (`None` for
+/// rows written before schema version 3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerEntry {
+    pub state: Ledger,
+    pub text_hash: Option<String>,
+}
+
+impl LedgerEntry {
+    /// Returns `true` when this entry recorded a `text_hash` that differs from `text`. Legacy rows
+    /// without a hash (`None`) never conflict so upgrades stay backward-compatible.
+    pub fn conflicts_with(&self, text: &str) -> bool {
+        self.text_hash
+            .as_deref()
+            .is_some_and(|recorded| prompt_text_hash(text) != recorded)
+    }
+}
+
+/// A named custom model provider profile. Its API key, when set, lives only in the Keychain
+/// under `provider:<id>`, never in `app.db`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProfile {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub default_model: Option<String>,
+    pub has_key: bool,
+}
+
 /// A prompt's place in the ledger. A nonce is sent to the engine at most once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ledger {
@@ -293,7 +361,7 @@ CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL 
 CREATE INDEX IF NOT EXISTS conversations_bot ON conversations(bot, touched_at);
 CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
-CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, nonce));
+CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, text_hash TEXT, PRIMARY KEY(bot, nonce));
 CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(conversation, nonce));
 CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS later_due ON later(due_ms);
@@ -302,17 +370,17 @@ CREATE TABLE IF NOT EXISTS access(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DE
 CREATE TABLE IF NOT EXISTS network(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, hosts TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agents(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, command TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS permissions(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, level TEXT NOT NULL, PRIMARY KEY(bot, kind));
-CREATE TABLE IF NOT EXISTS grants(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, kind, target));
-CREATE TABLE IF NOT EXISTS conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(conversation, kind, target));
+CREATE TABLE IF NOT EXISTS grants(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'exact', PRIMARY KEY(bot, kind, target));
+CREATE TABLE IF NOT EXISTS conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'exact', PRIMARY KEY(conversation, kind, target));
 CREATE TABLE IF NOT EXISTS usage(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, day TEXT NOT NULL, conversation TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, day, conversation));
-CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, day INTEGER, month INTEGER, everything INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, day INTEGER, month INTEGER, everything INTEGER NOT NULL DEFAULT 0, daily_spend_cents INTEGER DEFAULT 200);
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, PRIMARY KEY(bot, id));
 CREATE TABLE IF NOT EXISTS routine_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, run TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_runs_of ON routine_runs(bot, routine, seq);
 CREATE TABLE IF NOT EXISTS oauth(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, tokens TEXT, PRIMARY KEY(bot, name));
-CREATE TABLE IF NOT EXISTS secrets(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, site TEXT NOT NULL, PRIMARY KEY(bot, name));
+CREATE TABLE IF NOT EXISTS secrets(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, site TEXT NOT NULL, profile TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, project TEXT NOT NULL, lead TEXT REFERENCES bots(id) ON DELETE SET NULL);
 CREATE TABLE IF NOT EXISTS workplaces(name TEXT PRIMARY KEY, version TEXT NOT NULL, fingerprint TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workplace_archives(name TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
@@ -321,15 +389,21 @@ CREATE TABLE IF NOT EXISTS skills_off(bot TEXT NOT NULL REFERENCES bots(id) ON D
 CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER);
 CREATE TABLE IF NOT EXISTS models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
 CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS brief_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
+CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT);
+CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, default_model TEXT, has_key INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS bot_providers(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, provider_id TEXT NOT NULL REFERENCES provider_profiles(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shortcut TEXT NOT NULL, selection INTEGER NOT NULL, screenshot INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY(bot, kind));
-CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(bot, kind, chat));
+CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, allow_groups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, kind));
+CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, kind, chat));
 CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, author TEXT NOT NULL, to_bot TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
@@ -351,12 +425,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(name, text, content='me
 CREATE TRIGGER IF NOT EXISTS memory_index_ai AFTER INSERT ON memory_index BEGIN INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
 CREATE TRIGGER IF NOT EXISTS memory_index_ad AFTER DELETE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); END;
 CREATE TRIGGER IF NOT EXISTS memory_index_au AFTER UPDATE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
+CREATE TABLE IF NOT EXISTS step_frames(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, routine_id TEXT, step_index INTEGER NOT NULL, label TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS step_frames_bot_at ON step_frames(bot, at DESC, id DESC);
 ";
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
 /// a bot has many conversations and the transcript, the waiting prompts and the open questions
-/// belong to a conversation.
-const SCHEMA_VERSION: i64 = 2;
+/// belong to a conversation, 3 once `ledger` records a SHA-256 `text_hash` per prompt nonce.
+const SCHEMA_VERSION: i64 = 3;
 
 /// Every table that holds rows of a bot, in its `bot` column, besides `bots`, `mail` and
 /// `conversations`. A test compares it with the schema: a new table with a `bot` column that is
@@ -378,6 +454,8 @@ const BOT_TABLES: &[&str] = &[
     "profiles",
     "models",
     "fallback_models",
+    "fast_models",
+    "brief_cards",
     "step_limits",
     "web_search",
     "checks",
@@ -388,6 +466,8 @@ const BOT_TABLES: &[&str] = &[
     "token_limits",
     "secrets",
     "later",
+    "bot_providers",
+    "step_frames",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -410,8 +490,9 @@ fn old_version(conn: &Connection) -> Result<Option<i64>> {
 /// The move cannot be undone, and an older version cannot read its result: before it, keeps one
 /// copy of the database next to it, `<file>.before-N`, readable by its owner only, where N is
 /// one more than the version the database has (`before-1` holds one from before foreign keys,
-/// `before-2` one of version 1). A copy that is already there is kept (a move that failed is
-/// tried again from the same database). Without the copy there is no move.
+/// `before-2` one of version 1, `before-3` one of version 2). A copy that is already there is
+/// kept (a move that failed is tried again from the same database). Without the copy there is no
+/// move.
 fn back_up(conn: &Connection, path: &Path) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let Some(version) = old_version(conn)? else {
@@ -463,17 +544,17 @@ fn back_up(conn: &Connection, path: &Path) -> Result<()> {
 fn migrate(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "foreign_keys", false)?;
     let tx = conn.unchecked_transaction()?;
-    let old = old_version(&tx)?;
+    let rebuild = old_version(&tx)?.filter(|&v| v < 2);
     // The tables to rebuild: an older database may lack some that a still older one never made.
     let mut moved = Vec::new();
     let all = BOT_TABLES.iter().copied().chain(CONVERSATION_TABLES);
     for table in all.chain(["mail", "projects", "bots"]) {
-        if old.is_some() && has_table(&tx, table)? {
+        if rebuild.is_some() && has_table(&tx, table)? {
             tx.execute(&format!("ALTER TABLE {table} RENAME TO {table}_old"), [])?;
             moved.push(table);
         }
     }
-    if old.is_some() {
+    if rebuild.is_some() {
         // The indexes stayed with their tables; the new ones take their names.
         let mut stmt = tx.prepare(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL AND tbl_name LIKE '%\\_old' ESCAPE '\\'",
@@ -501,7 +582,46 @@ fn migrate(conn: &Connection) -> Result<()> {
             tx.execute(&format!("ALTER TABLE mail ADD COLUMN {column}"), [])?;
         }
     }
-    if let Some(version) = old {
+    if !has_column(&tx, "token_limits", "daily_spend_cents")? {
+        tx.execute(
+            "ALTER TABLE token_limits ADD COLUMN daily_spend_cents INTEGER DEFAULT 200",
+            [],
+        )?;
+    }
+    if !has_column(&tx, "secrets", "profile")? {
+        tx.execute(
+            "ALTER TABLE secrets ADD COLUMN profile TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    // Version 3: prompt ledger records a SHA-256 `text_hash` for nonce conflict detection.
+    if !has_column(&tx, "ledger", "text_hash")? {
+        tx.execute("ALTER TABLE ledger ADD COLUMN text_hash TEXT", [])?;
+    }
+    // And one before grants carried an explicit scope (`exact`, `folder`, `prefix`).
+    for table in ["grants", "conversation_grants"] {
+        if !has_column(&tx, table, "scope")? {
+            tx.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN scope TEXT NOT NULL DEFAULT 'exact'"),
+                [],
+            )?;
+        }
+    }
+    // Channels gained opt-in group-chat mention gating (`allow_groups`, default false).
+    if !has_column(&tx, "channels", "allow_groups")? {
+        tx.execute(
+            "ALTER TABLE channels ADD COLUMN allow_groups INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    // Paired chats record the paired owner's sender ID so group messages can verify sender identity.
+    if !has_column(&tx, "chats", "sender")? {
+        tx.execute(
+            "ALTER TABLE chats ADD COLUMN sender TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
         let known = "IN (SELECT id FROM bots)";
         for &table in BOT_TABLES {
@@ -844,13 +964,25 @@ fn snippet(text: &str, needle: &str) -> Option<String> {
     Some(shown.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// What a bot may use, in tokens; a missing number is no limit. `everything`: the person's own
-/// work is stopped too, not only unattended work.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a bot may use, in tokens and daily USD cents; a missing number is no limit.
+/// `everything`: the person's own work is stopped too, not only unattended work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TokenLimit {
     pub day: Option<u64>,
     pub month: Option<u64>,
     pub everything: bool,
+    pub daily_spend_cents: Option<u64>,
+}
+
+impl Default for TokenLimit {
+    fn default() -> Self {
+        Self {
+            day: None,
+            month: None,
+            everything: false,
+            daily_spend_cents: Some(crate::tokens::DEFAULT_DAILY_SPEND_CENTS),
+        }
+    }
 }
 
 fn json<T: Serialize>(v: &T) -> String {
@@ -878,6 +1010,74 @@ fn channel_account(bot: &str, kind: &str) -> String {
 
 fn secret_account(bot: &str, name: &str) -> String {
     format!("secret:{bot}:{name}")
+}
+
+/// Which secret map of a connector's `Transport` is kept in the Keychain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ConnectorSecret {
+    Env,
+    Headers,
+}
+
+/// On-disk JSON shape in `connectors.connector`. Plaintext `env`/`headers` are scrubbed to empty
+/// maps once kept in the Keychain, and `keychain_secret` records which account to hydrate from.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredConnector {
+    #[serde(flatten)]
+    connector: Connector,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keychain_secret: Option<ConnectorSecret>,
+}
+
+/// On-disk JSON shape in `routines.routine`. Plaintext `hook_token` is scrubbed to `None` once
+/// kept in the Keychain; `hook_token_hash` (SHA-256 hex) lets `POST /hooks/<token>` match without
+/// scanning the Keychain or keeping raw tokens in `app.db`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredRoutine {
+    #[serde(flatten)]
+    routine: Routine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hook_token_hash: Option<String>,
+}
+
+fn connector_secret_account(bot: &str, name: &str, kind: ConnectorSecret) -> String {
+    match kind {
+        ConnectorSecret::Env => keychain::connector_env_account(bot, name),
+        ConnectorSecret::Headers => keychain::connector_headers_account(bot, name),
+    }
+}
+
+fn connector_secret_map(c: &Connector) -> (ConnectorSecret, &BTreeMap<String, String>) {
+    match &c.transport {
+        Transport::Stdio { env, .. } => (ConnectorSecret::Env, env),
+        Transport::Http { headers, .. } => (ConnectorSecret::Headers, headers),
+    }
+}
+
+fn connector_secret_map_mut(c: &mut Connector) -> (ConnectorSecret, &mut BTreeMap<String, String>) {
+    match &mut c.transport {
+        Transport::Stdio { env, .. } => (ConnectorSecret::Env, env),
+        Transport::Http { headers, .. } => (ConnectorSecret::Headers, headers),
+    }
+}
+
+fn token_hash(token: &str) -> String {
+    crate::download::hex(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref())
+}
+
+fn hashes_equal(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn kc<T>(r: keychain::Result<T>) -> Result<T> {
@@ -957,6 +1157,52 @@ fn move_secrets(db: &Connection) -> Result<()> {
         let (bot, kind, token): (String, String, String) = row?;
         let blank = "UPDATE channels SET token = '' WHERE bot = ?1 AND kind = ?2";
         found.push((channel_account(&bot, &kind), token, blank, vec![bot, kind]));
+    }
+    let mut stmt = db.prepare("SELECT bot, name, connector FROM connectors")?;
+    for row in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))? {
+        let (bot, name, text): (String, String, String) = row?;
+        let Ok(mut stored) = serde_json::from_str::<StoredConnector>(&text) else {
+            continue;
+        };
+        let (kind, map) = connector_secret_map_mut(&mut stored.connector);
+        if map.is_empty() {
+            continue;
+        }
+        let payload = json(map);
+        map.clear();
+        let replacement = json(&StoredConnector {
+            connector: stored.connector,
+            keychain_secret: Some(kind),
+        });
+        let blank = "UPDATE connectors SET connector = ?1 WHERE bot = ?2 AND name = ?3";
+        found.push((
+            connector_secret_account(&bot, &name, kind),
+            payload,
+            blank,
+            vec![replacement, bot, name],
+        ));
+    }
+    let mut stmt = db.prepare("SELECT bot, id, routine FROM routines")?;
+    for row in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))? {
+        let (bot, id, text): (String, String, String) = row?;
+        let Ok(mut stored) = serde_json::from_str::<StoredRoutine>(&text) else {
+            continue;
+        };
+        let Some(tok) = stored.routine.hook_token.take().filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let hash = token_hash(&tok);
+        let replacement = json(&StoredRoutine {
+            routine: stored.routine,
+            hook_token_hash: Some(hash),
+        });
+        let blank = "UPDATE routines SET routine = ?1 WHERE bot = ?2 AND id = ?3";
+        found.push((
+            keychain::routine_hook_token_account(&bot, &id),
+            tok,
+            blank,
+            vec![replacement, bot, id],
+        ));
     }
     found.retain(|(_, secret, ..)| !secret.is_empty());
     let moved = !found.is_empty();
@@ -1135,6 +1381,132 @@ impl Store {
             .map(drop)
     }
 
+    /// Optional Fast-slot model for `bot` (used for auto-compaction, summaries, and read-only `fan_out`).
+    pub fn fast_model(&self, bot: &str) -> Result<Option<String>> {
+        self.0
+            .query_row("SELECT model FROM fast_models WHERE bot = ?1", [bot], |r| {
+                r.get(0)
+            })
+            .optional()
+    }
+
+    pub fn set_fast_model(&self, bot: &str, model: &str) -> Result<()> {
+        if model.is_empty() {
+            return self
+                .0
+                .execute("DELETE FROM fast_models WHERE bot = ?1", [bot])
+                .map(drop);
+        }
+        self.0
+            .execute(
+                "INSERT INTO fast_models(bot, model) VALUES (?1, ?2) \
+                 ON CONFLICT(bot) DO UPDATE SET model = ?2",
+                params![bot, model],
+            )
+            .map(drop)
+    }
+
+    /// Stores or replaces an Actionable Brief Card for `bot`.
+    pub fn put_brief(&self, card: &proto::brief::BriefCard) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(id) DO UPDATE SET card = ?4, at = ?5",
+                params![card.id, card.bot, card.conversation, json(card), card.at_ms],
+            )
+            .map(drop)
+    }
+
+    /// Lists Actionable Brief Cards for `bot`, newest first (capped at 100).
+    pub fn list_briefs(&self, bot: &str) -> Result<Vec<proto::brief::BriefCard>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT card FROM brief_cards WHERE bot = ?1 ORDER BY at DESC LIMIT 100",
+        )?;
+        stmt.query_map([bot], |r| parse(r.get(0)?))?.collect()
+    }
+
+    /// Fetches a single Brief Card by id for `bot`.
+    pub fn brief(&self, bot: &str, id: &str) -> Result<Option<proto::brief::BriefCard>> {
+        self.0
+            .query_row(
+                "SELECT card FROM brief_cards WHERE bot = ?1 AND id = ?2",
+                [bot, id],
+                |r| parse(r.get(0)?),
+            )
+            .optional()
+    }
+
+    /// Notification policy (`approvals_only` + quiet hours `22:00-08:00` by default).
+    pub fn notification_policy(&self) -> Result<crate::notify::Policy> {
+        let row: Option<(String, String, String)> = self
+            .0
+            .query_row(
+                "SELECT level, quiet_start, quiet_end FROM notification_prefs WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((level, quiet_start, quiet_end)) => crate::notify::Policy {
+                level: crate::notify::NotificationLevel::parse(&level).unwrap_or_default(),
+                quiet_start,
+                quiet_end,
+            },
+            None => crate::notify::Policy::default(),
+        })
+    }
+
+    pub fn set_notification_policy(&self, policy: &crate::notify::Policy) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO notification_prefs(id, level, quiet_start, quiet_end) VALUES (1, ?1, ?2, ?3) \
+                 ON CONFLICT(id) DO UPDATE SET level = ?1, quiet_start = ?2, quiet_end = ?3",
+                params![
+                    policy.level.as_str(),
+                    policy.quiet_start,
+                    policy.quiet_end
+                ],
+            )
+            .map(drop)
+    }
+
+    /// Redacts transcript entries of `bot` containing `query` (case-insensitive) for
+    /// "Forget about..." privacy controls; returns the number of entries redacted.
+    pub fn forget_transcript(&self, bot: &str, query: &str, dry_run: bool) -> Result<usize> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Ok(0);
+        }
+        let mut stmt = self.0.prepare(
+            "SELECT t.seq, t.entry FROM transcript t \
+             JOIN conversations c ON c.id = t.conversation \
+             WHERE c.bot = ?1",
+        )?;
+        let rows: Vec<(i64, String)> = stmt
+            .query_map([bot], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        let mut matched = Vec::new();
+        for (seq, entry) in rows {
+            if entry.to_ascii_lowercase().contains(&q) {
+                matched.push(seq);
+            }
+        }
+        if !dry_run && !matched.is_empty() {
+            let tx = self.0.unchecked_transaction()?;
+            let redacted =
+                serde_json::json!({"type": "text", "delta": "[forgotten by user]"}).to_string();
+            for seq in &matched {
+                tx.execute(
+                    "UPDATE transcript SET entry = ?1 WHERE seq = ?2",
+                    params![redacted, seq],
+                )?;
+                tx.execute("DELETE FROM search_items WHERE seq = ?1", [seq])?;
+            }
+            tx.commit()?;
+        }
+        Ok(matched.len())
+    }
+
     /// The tool rounds a turn of `bot` may take; `None`: the default.
     pub fn step_limit(&self, bot: &str) -> Result<Option<u32>> {
         self.0
@@ -1284,18 +1656,19 @@ impl Store {
         )
     }
 
-    /// The token limit of `bot`; none unless set.
+    /// The token and daily spend limit of `bot`; defaults to $2.00/day spend cap unless changed.
     pub fn token_limit(&self, bot: &str) -> Result<TokenLimit> {
         let row = self
             .0
             .query_row(
-                "SELECT day, month, everything FROM token_limits WHERE bot = ?1",
+                "SELECT day, month, everything, daily_spend_cents FROM token_limits WHERE bot = ?1",
                 [bot],
                 |r| {
                     Ok(TokenLimit {
                         day: r.get(0)?,
                         month: r.get(1)?,
                         everything: r.get(2)?,
+                        daily_spend_cents: r.get(3)?,
                     })
                 },
             )
@@ -1306,9 +1679,16 @@ impl Store {
     pub fn set_token_limit(&self, bot: &str, limit: &TokenLimit) -> Result<()> {
         self.0
             .execute(
-                "INSERT INTO token_limits(bot, day, month, everything) VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT(bot) DO UPDATE SET day = ?2, month = ?3, everything = ?4",
-                params![bot, limit.day, limit.month, limit.everything],
+                "INSERT INTO token_limits(bot, day, month, everything, daily_spend_cents) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(bot) DO UPDATE SET day = ?2, month = ?3, everything = ?4, daily_spend_cents = ?5",
+                params![
+                    bot,
+                    limit.day,
+                    limit.month,
+                    limit.everything,
+                    limit.daily_spend_cents
+                ],
             )
             .map(drop)
     }
@@ -1335,6 +1715,145 @@ impl Store {
                 "INSERT INTO providers (id, url, key) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET url = ?1, key = ?2",
                 params![url, kept],
             )
+            .map(drop)
+    }
+
+    /// All configured named provider profiles, ordered by creation time then id.
+    /// Never touches the Keychain or returns raw API keys.
+    pub fn provider_profiles(&self) -> Result<Vec<ProviderProfile>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, name, url, default_model, has_key FROM provider_profiles ORDER BY created_at, id",
+        )?;
+        stmt.query_map([], |r| {
+            Ok(ProviderProfile {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                url: r.get(2)?,
+                default_model: r.get(3)?,
+                has_key: r.get(4)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// One named provider profile by id, without touching the Keychain.
+    pub fn provider_profile(&self, id: &str) -> Result<Option<ProviderProfile>> {
+        self.0
+            .query_row(
+                "SELECT id, name, url, default_model, has_key FROM provider_profiles WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok(ProviderProfile {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        url: r.get(2)?,
+                        default_model: r.get(3)?,
+                        has_key: r.get(4)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// The API key of a named provider profile from the Keychain (`provider:<id>`).
+    pub fn provider_profile_key(&self, id: &str) -> Result<Option<String>> {
+        kc(keychain::get(&keychain::provider_profile_account(id)))
+            .map(|k| k.filter(|s| !s.is_empty()))
+    }
+
+    /// Creates or updates a named provider profile.
+    /// When `api_key` is `Some("")`, removes the Keychain item and sets `has_key = false`.
+    /// When `api_key` is `Some(k)`, stores `k` solely in the Keychain (`provider:<id>`) and sets
+    /// `has_key = true`. When `api_key` is `None`, leaves the Keychain and existing `has_key`
+    /// untouched (defaulting to `false` on insert).
+    pub fn set_provider_profile(
+        &self,
+        id: &str,
+        name: &str,
+        url: &str,
+        default_model: Option<&str>,
+        api_key: Option<&str>,
+        now: u64,
+    ) -> Result<()> {
+        match api_key {
+            Some(key) => {
+                let account = keychain::provider_profile_account(id);
+                let has_key = if key.is_empty() {
+                    kc(keychain::delete(&account))?;
+                    false
+                } else {
+                    kc(keychain::put(&account, key))?;
+                    true
+                };
+                self.0
+                    .execute(
+                        "INSERT INTO provider_profiles(id, name, url, default_model, has_key, created_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                         ON CONFLICT(id) DO UPDATE SET name = ?2, url = ?3, default_model = ?4, has_key = ?5",
+                        params![id, name, url, default_model, has_key, now],
+                    )
+                    .map(drop)
+            }
+            None => self
+                .0
+                .execute(
+                    "INSERT INTO provider_profiles(id, name, url, default_model, has_key, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, 0, ?5) \
+                     ON CONFLICT(id) DO UPDATE SET name = ?2, url = ?3, default_model = ?4",
+                    params![id, name, url, default_model, now],
+                )
+                .map(drop),
+        }
+    }
+
+    /// Removes a named provider profile and its Keychain item (`provider:<id>`).
+    /// Returns `false` when no such profile exists.
+    pub fn delete_provider_profile(&self, id: &str) -> Result<bool> {
+        let has_key: Option<bool> = self
+            .0
+            .query_row(
+                "SELECT has_key FROM provider_profiles WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(has_key) = has_key else {
+            return Ok(false);
+        };
+        if has_key {
+            kc(keychain::delete(&keychain::provider_profile_account(id)))?;
+        }
+        self.0
+            .execute("DELETE FROM provider_profiles WHERE id = ?1", [id])?;
+        Ok(true)
+    }
+
+    /// The named provider profile id assigned to `bot`, if any.
+    pub fn bot_provider(&self, bot: &str) -> Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT provider_id FROM bot_providers WHERE bot = ?1",
+                [bot],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    /// Assigns `bot` to a named provider profile.
+    pub fn set_bot_provider(&self, bot: &str, provider_id: &str) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO bot_providers(bot, provider_id) VALUES (?1, ?2) \
+                 ON CONFLICT(bot) DO UPDATE SET provider_id = ?2",
+                [bot, provider_id],
+            )
+            .map(drop)
+    }
+
+    /// Clears any named provider profile binding for `bot` so it falls back to the global provider.
+    pub fn clear_bot_provider(&self, bot: &str) -> Result<()> {
+        self.0
+            .execute("DELETE FROM bot_providers WHERE bot = ?1", [bot])
             .map(drop)
     }
 
@@ -1407,12 +1926,48 @@ impl Store {
             .transpose()
     }
 
-    pub fn set_channel(&self, bot: &str, kind: &str, token: &str) -> Result<()> {
+    pub fn channel_allow_groups(&self, bot: &str, kind: &str) -> Result<bool> {
+        let flag: Option<i64> = self
+            .0
+            .query_row(
+                "SELECT allow_groups FROM channels WHERE bot = ?1 AND kind = ?2",
+                [bot, kind],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(flag.is_some_and(|v| v != 0))
+    }
+
+    pub fn set_channel(
+        &self,
+        bot: &str,
+        kind: &str,
+        token: &str,
+        allow_groups: Option<bool>,
+    ) -> Result<()> {
         let kept = keep(&channel_account(bot, kind), token)?;
+        let resolved = match allow_groups {
+            Some(v) => v,
+            None => self.channel_allow_groups(bot, kind)?,
+        };
         self.0
             .execute(
-                "INSERT OR REPLACE INTO channels(bot, kind, token) VALUES (?1, ?2, ?3)",
-                params![bot, kind, kept.unwrap_or_default()],
+                "INSERT OR REPLACE INTO channels(bot, kind, token, allow_groups) VALUES (?1, ?2, ?3, ?4)",
+                params![bot, kind, kept.unwrap_or_default(), i64::from(resolved)],
+            )
+            .map(drop)
+    }
+
+    pub fn set_channel_allow_groups(
+        &self,
+        bot: &str,
+        kind: &str,
+        allow_groups: bool,
+    ) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE channels SET allow_groups = ?3 WHERE bot = ?1 AND kind = ?2",
+                params![bot, kind, i64::from(allow_groups)],
             )
             .map(drop)
     }
@@ -1438,11 +1993,31 @@ impl Store {
             .collect()
     }
 
-    pub fn put_chat(&self, bot: &str, kind: &str, chat: &str, name: &str) -> Result<()> {
+    /// The chats let in on a channel, as `(chat, name, sender)`.
+    pub fn chats_with_senders(
+        &self,
+        bot: &str,
+        kind: &str,
+    ) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT chat, name, sender FROM chats WHERE bot = ?1 AND kind = ?2 ORDER BY rowid",
+        )?;
+        stmt.query_map([bot, kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
+    }
+
+    pub fn put_chat(
+        &self,
+        bot: &str,
+        kind: &str,
+        chat: &str,
+        name: &str,
+        sender: &str,
+    ) -> Result<()> {
         self.0
             .execute(
-                "INSERT OR REPLACE INTO chats(bot, kind, chat, name) VALUES (?1, ?2, ?3, ?4)",
-                [bot, kind, chat, name],
+                "INSERT OR REPLACE INTO chats(bot, kind, chat, name, sender) VALUES (?1, ?2, ?3, ?4, ?5)",
+                [bot, kind, chat, name, sender],
             )
             .map(drop)
     }
@@ -1544,6 +2119,34 @@ impl Store {
                 .collect::<Result<_>>()?;
             for name in names {
                 kc(keychain::delete(&account(bot, &name)))?;
+            }
+        }
+        let connectors: Vec<(String, StoredConnector)> = {
+            let mut stmt = self
+                .0
+                .prepare("SELECT name, connector FROM connectors WHERE bot = ?1")?;
+            stmt.query_map([bot], |r| Ok((r.get(0)?, parse(r.get(1)?)?)))?
+                .collect::<Result<_>>()?
+        };
+        for (name, stored) in connectors {
+            if let Some(kind) = stored.keychain_secret {
+                kc(keychain::delete(&connector_secret_account(
+                    bot, &name, kind,
+                )))?;
+            }
+        }
+        let routines: Vec<(String, StoredRoutine)> = {
+            let mut stmt = self
+                .0
+                .prepare("SELECT id, routine FROM routines WHERE bot = ?1")?;
+            stmt.query_map([bot], |r| Ok((r.get(0)?, parse(r.get(1)?)?)))?
+                .collect::<Result<_>>()?
+        };
+        for (id, stored) in routines {
+            if stored.hook_token_hash.is_some() || stored.routine.webhook {
+                kc(keychain::delete(&keychain::routine_hook_token_account(
+                    bot, &id,
+                )))?;
             }
         }
         self.0
@@ -1999,23 +2602,37 @@ impl Store {
         Ok((page, more))
     }
 
-    pub fn ledger(&self, bot: &str, nonce: &str) -> Result<Option<Ledger>> {
+    pub fn ledger(&self, bot: &str, nonce: &str) -> Result<Option<LedgerEntry>> {
         self.0
             .query_row(
-                "SELECT state FROM ledger WHERE bot = ?1 AND nonce = ?2",
+                "SELECT state, text_hash FROM ledger WHERE bot = ?1 AND nonce = ?2",
                 [bot, nonce],
-                |r| r.get::<_, String>(0),
+                |r| {
+                    let state: String = r.get(0)?;
+                    let text_hash: Option<String> = r.get(1)?;
+                    Ok(LedgerEntry {
+                        state: Ledger::parse(&state),
+                        text_hash,
+                    })
+                },
             )
             .optional()
-            .map(|s| s.as_deref().map(Ledger::parse))
     }
 
-    pub fn set_ledger(&self, bot: &str, nonce: &str, state: Ledger, now: u64) -> Result<()> {
+    pub fn set_ledger(
+        &self,
+        bot: &str,
+        nonce: &str,
+        state: Ledger,
+        text_hash: Option<&str>,
+        now: u64,
+    ) -> Result<()> {
         self.0
             .execute(
-                "INSERT INTO ledger(bot, nonce, state, at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(bot, nonce) DO UPDATE SET state = excluded.state, at = excluded.at",
-                params![bot, nonce, state.as_str(), now],
+                "INSERT INTO ledger(bot, nonce, state, at, text_hash) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(bot, nonce) DO UPDATE SET state = excluded.state, at = excluded.at,
+                 text_hash = COALESCE(excluded.text_hash, ledger.text_hash)",
+                params![bot, nonce, state.as_str(), now, text_hash],
             )
             .map(drop)
     }
@@ -2334,32 +2951,196 @@ impl Store {
             .map(drop)
     }
 
+    fn migrate_routine_token(&self, bot: &str, stored: &mut StoredRoutine) -> bool {
+        let Some(tok) = stored.routine.hook_token.clone().filter(|t| !t.is_empty()) else {
+            return false;
+        };
+        let Some(id) = stored.routine.id.clone() else {
+            return false;
+        };
+        let account = keychain::routine_hook_token_account(bot, &id);
+        let kept = keychain::put(&account, &tok).and_then(|()| keychain::get(&account));
+        if !matches!(kept, Ok(Some(back)) if back == tok) {
+            return false;
+        }
+        let hash = token_hash(&tok);
+        let mut scrubbed = stored.routine.clone();
+        scrubbed.hook_token = None;
+        let replacement = StoredRoutine {
+            routine: scrubbed,
+            hook_token_hash: Some(hash.clone()),
+        };
+        if self
+            .0
+            .execute(
+                "UPDATE routines SET routine = ?3 WHERE bot = ?1 AND id = ?2",
+                params![bot, id, json(&replacement)],
+            )
+            .is_ok()
+        {
+            stored.hook_token_hash = Some(hash);
+            return true;
+        }
+        false
+    }
+
     pub fn routines(&self, bot: &str) -> Result<Vec<Routine>> {
+        let rows: Vec<StoredRoutine> = {
+            let mut stmt = self
+                .0
+                .prepare_cached("SELECT routine FROM routines WHERE bot = ?1")?;
+            stmt.query_map([bot], |r| parse(r.get(0)?))?
+                .collect::<Result<_>>()?
+        };
+        let mut migrated = false;
+        let mut out = Vec::with_capacity(rows.len());
+        for mut stored in rows {
+            if stored
+                .routine
+                .hook_token
+                .as_deref()
+                .is_some_and(|t| !t.is_empty())
+            {
+                migrated |= self.migrate_routine_token(bot, &mut stored);
+            } else if stored.routine.webhook
+                && let Some(id) = stored.routine.id.as_deref()
+            {
+                let account = keychain::routine_hook_token_account(bot, id);
+                stored.routine.hook_token = kc(keychain::get(&account))?.filter(|t| !t.is_empty());
+            }
+            out.push(stored.routine);
+        }
+        if migrated {
+            let _ = self
+                .0
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
+        Ok(out)
+    }
+
+    /// Like `routines`, without reading webhook tokens from the Keychain.
+    pub fn routines_without_tokens(&self, bot: &str) -> Result<Vec<Routine>> {
         let mut stmt = self
             .0
             .prepare_cached("SELECT routine FROM routines WHERE bot = ?1")?;
-        stmt.query_map([bot], |r| parse(r.get(0)?))?.collect()
+        stmt.query_map([bot], |r| Ok(parse::<StoredRoutine>(r.get(0)?)?.routine))?
+            .collect()
     }
 
+    /// Every routine across all bots, without reading webhook tokens from the Keychain.
     pub fn all_routines(&self) -> Result<Vec<(String, Routine)>> {
         let mut stmt = self.0.prepare_cached("SELECT bot, routine FROM routines")?;
-        stmt.query_map([], |r| Ok((r.get(0)?, parse(r.get(1)?)?)))?
-            .collect()
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, parse::<StoredRoutine>(r.get(1)?)?.routine))
+        })?
+        .collect()
+    }
+
+    /// Finds the enabled webhook routine whose token matches `token`, using constant-time SHA-256
+    /// comparison without reading the Keychain per request.
+    pub fn routine_by_hook_token(&self, token: &str) -> Result<Option<(String, Routine)>> {
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let want = token_hash(token);
+        let rows: Vec<(String, StoredRoutine)> = {
+            let mut stmt = self.0.prepare_cached("SELECT bot, routine FROM routines")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, parse(r.get(1)?)?)))?
+                .collect::<Result<_>>()?
+        };
+        for (bot, mut stored) in rows {
+            if !stored.routine.enabled || !stored.routine.webhook {
+                continue;
+            }
+            if let Some(legacy) = stored
+                .routine
+                .hook_token
+                .as_deref()
+                .filter(|t| !t.is_empty())
+            {
+                if hashes_equal(&token_hash(legacy), &want) {
+                    if self.migrate_routine_token(&bot, &mut stored) {
+                        let _ = self
+                            .0
+                            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+                    }
+                    return Ok(Some((bot, stored.routine)));
+                }
+                continue;
+            }
+            if let Some(hash) = stored.hook_token_hash.as_deref()
+                && hashes_equal(hash, &want)
+            {
+                return Ok(Some((bot, stored.routine)));
+            }
+        }
+        Ok(None)
     }
 
     /// Creates or replaces by `routine.id`, which must be set.
     pub fn put_routine(&self, bot: &str, routine: &Routine) -> Result<()> {
         let id = routine.id.as_deref().expect("stored routines have an id");
+        let old: Option<StoredRoutine> = self
+            .0
+            .query_row(
+                "SELECT routine FROM routines WHERE bot = ?1 AND id = ?2",
+                [bot, id],
+                |r| parse(r.get(0)?),
+            )
+            .optional()?;
+        let mut stored_routine = routine.clone();
+        let hook_token_hash = if routine.webhook {
+            if let Some(tok) = routine.hook_token.as_deref().filter(|t| !t.is_empty()) {
+                let hash = token_hash(tok);
+                let kept = keep(&keychain::routine_hook_token_account(bot, id), tok)?;
+                stored_routine.hook_token = kept;
+                Some(hash)
+            } else {
+                stored_routine.hook_token = old.as_ref().and_then(|o| o.routine.hook_token.clone());
+                old.and_then(|o| o.hook_token_hash)
+            }
+        } else {
+            if old
+                .as_ref()
+                .is_some_and(|o| o.hook_token_hash.is_some() || o.routine.webhook)
+            {
+                keep(&keychain::routine_hook_token_account(bot, id), "")?;
+            }
+            stored_routine.hook_token = None;
+            None
+        };
+        let stored = StoredRoutine {
+            routine: stored_routine,
+            hook_token_hash,
+        };
         self.0
             .execute(
                 "INSERT OR REPLACE INTO routines(bot, id, routine) VALUES (?1, ?2, ?3)",
-                params![bot, id, json(routine)],
+                params![bot, id, json(&stored)],
             )
             .map(drop)
     }
 
-    /// Deletes a routine and its past runs.
+    /// Deletes a routine and its past runs, and forgets any webhook token in the Keychain.
     pub fn delete_routine(&self, bot: &str, id: &str) -> Result<bool> {
+        let row: Option<String> = self
+            .0
+            .query_row(
+                "SELECT routine FROM routines WHERE bot = ?1 AND id = ?2",
+                [bot, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = row else {
+            return Ok(false);
+        };
+        if let Ok(stored) = parse::<StoredRoutine>(raw)
+            && (stored.hook_token_hash.is_some() || stored.routine.webhook)
+        {
+            kc(keychain::delete(&keychain::routine_hook_token_account(
+                bot, id,
+            )))?;
+        }
         self.0.execute(
             "DELETE FROM routine_runs WHERE bot = ?1 AND routine = ?2",
             [bot, id],
@@ -2512,18 +3293,60 @@ impl Store {
             .map(drop)
     }
 
-    /// Whether an "Always" answer covers exactly this action.
+    /// Whether an "Always" grant covers this action (exact, folder, or command prefix).
     pub fn has_grant(&self, bot: &str, kind: Kind, target: &str) -> Result<bool> {
-        self.0
-            .prepare_cached("SELECT 1 FROM grants WHERE bot = ?1 AND kind = ?2 AND target = ?3")?
-            .exists(params![bot, json(&kind), target])
+        if kind.always_asks() {
+            return Ok(false);
+        }
+        let kind_json = json(&kind);
+        if self
+            .0
+            .prepare_cached(
+                "SELECT 1 FROM grants WHERE bot = ?1 AND kind = ?2 AND target = ?3 AND scope = 'exact'",
+            )?
+            .exists(params![bot, &kind_json, target])?
+        {
+            return Ok(true);
+        }
+        let mut stmt = self.0.prepare_cached(
+            "SELECT target, at, scope FROM grants WHERE bot = ?1 AND kind = ?2 AND scope != 'exact'",
+        )?;
+        let mut rows = stmt.query(params![bot, &kind_json])?;
+        while let Some(r) = rows.next()? {
+            let scope_str: String = r.get(2)?;
+            let Some(scope) = GrantScope::parse(&scope_str) else {
+                continue;
+            };
+            let grant = Grant {
+                kind,
+                target: r.get(0)?,
+                scope,
+                at_ms: r.get(1)?,
+            };
+            if grant.matches(kind, target) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn put_grant(&self, bot: &str, grant: &Grant) -> Result<()> {
+        if !grant.scope.valid_for(grant.kind) {
+            return Err(refused("grant scope is not valid for this action kind"));
+        }
+        if !grant.scope.valid_target(&grant.target) {
+            return Err(refused("grant target is not valid for this scope"));
+        }
         self.0
             .execute(
-                "INSERT OR REPLACE INTO grants(bot, kind, target, at) VALUES (?1, ?2, ?3, ?4)",
-                params![bot, json(&grant.kind), grant.target, grant.at_ms],
+                "INSERT OR REPLACE INTO grants(bot, kind, target, at, scope) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    bot,
+                    json(&grant.kind),
+                    grant.target,
+                    grant.at_ms,
+                    grant.scope.as_str(),
+                ],
             )
             .map(drop)
     }
@@ -2531,44 +3354,99 @@ impl Store {
     /// A bot's grants, oldest first.
     pub fn grants(&self, bot: &str) -> Result<Vec<Grant>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT kind, target, at FROM grants WHERE bot = ?1 ORDER BY at, target",
+            "SELECT kind, target, at, scope FROM grants WHERE bot = ?1 ORDER BY at, target",
         )?;
         stmt.query_map([bot], |r| {
+            let scope: String = r.get(3)?;
             Ok(Grant {
                 kind: parse(r.get(0)?)?,
                 target: r.get(1)?,
+                scope: GrantScope::parse(&scope).unwrap_or(GrantScope::Exact),
                 at_ms: r.get(2)?,
             })
         })?
         .collect()
     }
 
-    pub fn delete_grant(&self, bot: &str, kind: Kind, target: &str) -> Result<bool> {
-        Ok(self.0.execute(
-            "DELETE FROM grants WHERE bot = ?1 AND kind = ?2 AND target = ?3",
-            params![bot, json(&kind), target],
-        )? > 0)
+    pub fn delete_grant(
+        &self,
+        bot: &str,
+        kind: Kind,
+        target: &str,
+        scope: Option<GrantScope>,
+    ) -> Result<bool> {
+        let changed = match scope {
+            Some(scope) => self.0.execute(
+                "DELETE FROM grants WHERE bot = ?1 AND kind = ?2 AND target = ?3 AND scope = ?4",
+                params![bot, json(&kind), target, scope.as_str()],
+            )?,
+            None => self.0.execute(
+                "DELETE FROM grants WHERE bot = ?1 AND kind = ?2 AND target = ?3",
+                params![bot, json(&kind), target],
+            )?,
+        };
+        Ok(changed > 0)
     }
 
-    /// Whether an "Allow in this conversation" answer in `conversation` covers exactly this action.
+    /// Whether an "Allow in this conversation" grant in `conversation` covers this action.
     pub fn has_conversation_grant(
         &self,
         conversation: &str,
         kind: Kind,
         target: &str,
     ) -> Result<bool> {
-        self.0
+        if kind.always_asks() {
+            return Ok(false);
+        }
+        let kind_json = json(&kind);
+        if self
+            .0
             .prepare_cached(
-                "SELECT 1 FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND target = ?3",
+                "SELECT 1 FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND target = ?3 AND scope = 'exact'",
             )?
-            .exists(params![conversation, json(&kind), target])
+            .exists(params![conversation, &kind_json, target])?
+        {
+            return Ok(true);
+        }
+        let mut stmt = self.0.prepare_cached(
+            "SELECT target, at, scope FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND scope != 'exact'",
+        )?;
+        let mut rows = stmt.query(params![conversation, &kind_json])?;
+        while let Some(r) = rows.next()? {
+            let scope_str: String = r.get(2)?;
+            let Some(scope) = GrantScope::parse(&scope_str) else {
+                continue;
+            };
+            let grant = Grant {
+                kind,
+                target: r.get(0)?,
+                scope,
+                at_ms: r.get(1)?,
+            };
+            if grant.matches(kind, target) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn put_conversation_grant(&self, conversation: &str, grant: &Grant) -> Result<()> {
+        if !grant.scope.valid_for(grant.kind) {
+            return Err(refused("grant scope is not valid for this action kind"));
+        }
+        if !grant.scope.valid_target(&grant.target) {
+            return Err(refused("grant target is not valid for this scope"));
+        }
         self.0
             .execute(
-                "INSERT OR REPLACE INTO conversation_grants(conversation, kind, target, at) VALUES (?1, ?2, ?3, ?4)",
-                params![conversation, json(&grant.kind), grant.target, grant.at_ms],
+                "INSERT OR REPLACE INTO conversation_grants(conversation, kind, target, at, scope) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    conversation,
+                    json(&grant.kind),
+                    grant.target,
+                    grant.at_ms,
+                    grant.scope.as_str(),
+                ],
             )
             .map(drop)
     }
@@ -2577,17 +3455,19 @@ impl Store {
     /// name (what the person called it, else its title).
     pub fn conversation_grants(&self, bot: &str) -> Result<Vec<(String, String, Grant)>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT c.id, COALESCE(NULLIF(c.name, ''), c.title), g.kind, g.target, g.at \
+            "SELECT c.id, COALESCE(NULLIF(c.name, ''), c.title), g.kind, g.target, g.at, g.scope \
              FROM conversation_grants g JOIN conversations c ON c.id = g.conversation \
              WHERE c.bot = ?1 ORDER BY g.at, g.target",
         )?;
         stmt.query_map([bot], |r| {
+            let scope: String = r.get(5)?;
             Ok((
                 r.get(0)?,
                 r.get(1)?,
                 Grant {
                     kind: parse(r.get(2)?)?,
                     target: r.get(3)?,
+                    scope: GrantScope::parse(&scope).unwrap_or(GrantScope::Exact),
                     at_ms: r.get(4)?,
                 },
             ))
@@ -2602,12 +3482,21 @@ impl Store {
         conversation: &str,
         kind: Kind,
         target: &str,
+        scope: Option<GrantScope>,
     ) -> Result<bool> {
-        Ok(self.0.execute(
-            "DELETE FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND target = ?3 \
-             AND conversation IN (SELECT id FROM conversations WHERE bot = ?4)",
-            params![conversation, json(&kind), target, bot],
-        )? > 0)
+        let changed = match scope {
+            Some(scope) => self.0.execute(
+                "DELETE FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND target = ?3 AND scope = ?4 \
+                 AND conversation IN (SELECT id FROM conversations WHERE bot = ?5)",
+                params![conversation, json(&kind), target, scope.as_str(), bot],
+            )?,
+            None => self.0.execute(
+                "DELETE FROM conversation_grants WHERE conversation = ?1 AND kind = ?2 AND target = ?3 \
+                 AND conversation IN (SELECT id FROM conversations WHERE bot = ?4)",
+                params![conversation, json(&kind), target, bot],
+            )?,
+        };
+        Ok(changed > 0)
     }
 
     /// Whether the bot's connector tool `tool` (`<connector>__<tool>`) is blocked.
@@ -2633,7 +3522,7 @@ impl Store {
                 "INSERT OR IGNORE INTO blocked_tools(bot, tool) VALUES (?1, ?2)",
                 params![bot, tool],
             )?;
-            self.delete_grant(bot, Kind::Connector, tool)?;
+            self.delete_grant(bot, Kind::Connector, tool, None)?;
         } else {
             self.0.execute(
                 "DELETE FROM blocked_tools WHERE bot = ?1 AND tool = ?2",
@@ -2712,18 +3601,124 @@ impl Store {
         Ok(forever + here + read)
     }
 
+    fn migrate_connector_secret(&self, bot: &str, c: &Connector) -> bool {
+        let (kind, map) = connector_secret_map(c);
+        if map.is_empty() {
+            return false;
+        }
+        let payload = json(map);
+        let account = connector_secret_account(bot, &c.name, kind);
+        let kept = keychain::put(&account, &payload).and_then(|()| keychain::get(&account));
+        if !matches!(kept, Ok(Some(back)) if back == payload) {
+            return false;
+        }
+        let mut scrubbed = c.clone();
+        connector_secret_map_mut(&mut scrubbed).1.clear();
+        let replacement = StoredConnector {
+            connector: scrubbed,
+            keychain_secret: Some(kind),
+        };
+        self.0
+            .execute(
+                "UPDATE connectors SET connector = ?3 WHERE bot = ?1 AND name = ?2",
+                params![bot, c.name, json(&replacement)],
+            )
+            .is_ok()
+    }
+
     pub fn connectors(&self, bot: &str) -> Result<Vec<Connector>> {
+        let rows: Vec<StoredConnector> = {
+            let mut stmt = self
+                .0
+                .prepare_cached("SELECT connector FROM connectors WHERE bot = ?1 ORDER BY name")?;
+            stmt.query_map([bot], |r| parse(r.get(0)?))?
+                .collect::<Result<_>>()?
+        };
+        let mut migrated = false;
+        let mut out = Vec::with_capacity(rows.len());
+        for mut stored in rows {
+            let (kind, is_inline) = {
+                let (kind, map) = connector_secret_map(&stored.connector);
+                (kind, !map.is_empty())
+            };
+            if is_inline {
+                migrated |= self.migrate_connector_secret(bot, &stored.connector);
+            } else if stored.keychain_secret == Some(kind) {
+                let account = connector_secret_account(bot, &stored.connector.name, kind);
+                if let Some(raw) = kc(keychain::get(&account))?
+                    && !raw.is_empty()
+                {
+                    let hydrated: BTreeMap<String, String> = parse(raw)?;
+                    *connector_secret_map_mut(&mut stored.connector).1 = hydrated;
+                }
+            }
+            out.push(stored.connector);
+        }
+        if migrated {
+            let _ = self
+                .0
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
+        Ok(out)
+    }
+
+    /// Like `connectors`, without reading `env`/`headers` from the Keychain.
+    pub fn connectors_without_secrets(&self, bot: &str) -> Result<Vec<Connector>> {
         let mut stmt = self
             .0
             .prepare_cached("SELECT connector FROM connectors WHERE bot = ?1 ORDER BY name")?;
-        stmt.query_map([bot], |r| parse(r.get(0)?))?.collect()
+        stmt.query_map(
+            [bot],
+            |r| Ok(parse::<StoredConnector>(r.get(0)?)?.connector),
+        )?
+        .collect()
     }
 
     pub fn put_connector(&self, bot: &str, c: &Connector) -> Result<()> {
+        let old_kind: Option<ConnectorSecret> = self
+            .0
+            .query_row(
+                "SELECT connector FROM connectors WHERE bot = ?1 AND name = ?2",
+                [bot, &c.name],
+                |r| parse::<StoredConnector>(r.get(0)?),
+            )
+            .optional()?
+            .and_then(|s| s.keychain_secret);
+        let (new_kind, map) = connector_secret_map(c);
+        if let Some(prev) = old_kind
+            && prev != new_kind
+        {
+            keep(&connector_secret_account(bot, &c.name, prev), "")?;
+        }
+        let stored = if !map.is_empty() {
+            let payload = json(map);
+            let kept = keep(&connector_secret_account(bot, &c.name, new_kind), &payload)?;
+            if kept.is_none() {
+                let mut scrubbed = c.clone();
+                connector_secret_map_mut(&mut scrubbed).1.clear();
+                StoredConnector {
+                    connector: scrubbed,
+                    keychain_secret: Some(new_kind),
+                }
+            } else {
+                StoredConnector {
+                    connector: c.clone(),
+                    keychain_secret: old_kind.filter(|&k| k == new_kind),
+                }
+            }
+        } else {
+            if old_kind == Some(new_kind) {
+                keep(&connector_secret_account(bot, &c.name, new_kind), "")?;
+            }
+            StoredConnector {
+                connector: c.clone(),
+                keychain_secret: None,
+            }
+        };
         self.0
             .execute(
                 "INSERT OR REPLACE INTO connectors(bot, name, connector) VALUES (?1, ?2, ?3)",
-                params![bot, c.name, json(c)],
+                params![bot, c.name, json(&stored)],
             )
             .map(drop)
     }
@@ -2975,12 +3970,12 @@ impl Store {
             .map(drop)
     }
 
-    /// What the bot has been given a secret for: the name and the host. Never the value.
-    pub fn secrets(&self, bot: &str) -> Result<Vec<(String, String)>> {
-        let mut stmt = self
-            .0
-            .prepare_cached("SELECT name, site FROM secrets WHERE bot = ?1 ORDER BY name")?;
-        stmt.query_map([bot], |r| Ok((r.get(0)?, r.get(1)?)))?
+    /// What the bot has been given a secret for: `(name, site, profile)`. Never the value.
+    pub fn secrets_scoped(&self, bot: &str) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT name, site, profile FROM secrets WHERE bot = ?1 ORDER BY name",
+        )?;
+        stmt.query_map([bot], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect()
     }
 
@@ -2989,16 +3984,21 @@ impl Store {
         kc(keychain::get(&secret_account(bot, name)))
     }
 
-    /// Keeps a secret the person typed, for `site`, and forgets an earlier one of that name.
-    /// The value goes to the Keychain and nowhere else: unlike `keep`, a Keychain that refuses
-    /// it fails the call, since a value in `app.db` is what this must never be.
-    pub fn put_secret(&self, bot: &str, name: &str, site: &str, value: &str) -> Result<()> {
+    /// Keeps a secret the person typed, for `(site, profile?)`, and forgets an earlier one of that name.
+    pub fn put_secret_scoped(
+        &self,
+        bot: &str,
+        name: &str,
+        site: &str,
+        profile: &str,
+        value: &str,
+    ) -> Result<()> {
         kc(keychain::put(&secret_account(bot, name), value))?;
         self.0
             .execute(
-                "INSERT INTO secrets(bot, name, site) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(bot, name) DO UPDATE SET site = ?3",
-                [bot, name, site],
+                "INSERT INTO secrets(bot, name, site, profile) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(bot, name) DO UPDATE SET site = ?3, profile = ?4",
+                [bot, name, site, profile],
             )
             .map(drop)
     }
@@ -3046,6 +4046,22 @@ impl Store {
     }
 
     pub fn delete_connector(&self, bot: &str, name: &str) -> Result<bool> {
+        let row: Option<String> = self
+            .0
+            .query_row(
+                "SELECT connector FROM connectors WHERE bot = ?1 AND name = ?2",
+                [bot, name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = row else {
+            return Ok(false);
+        };
+        if let Ok(stored) = parse::<StoredConnector>(raw)
+            && let Some(kind) = stored.keychain_secret
+        {
+            kc(keychain::delete(&connector_secret_account(bot, name, kind)))?;
+        }
         Ok(self.0.execute(
             "DELETE FROM connectors WHERE bot = ?1 AND name = ?2",
             [bot, name],
@@ -3211,10 +4227,165 @@ impl Store {
         }
         Ok(())
     }
+
+    /// Stores metadata for one recorded thumbnail frame in `step_frames`.
+    pub fn insert_step_frame(&self, bot: &str, frame: &StepFrame, filename: &str) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO step_frames(id, bot, conversation, routine_id, step_index, label, mime, bytes, sha256, filename, at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    frame.id,
+                    bot,
+                    frame.conversation,
+                    frame.routine_id,
+                    frame.step_index,
+                    frame.label,
+                    frame.mime,
+                    frame.bytes,
+                    frame.sha256,
+                    filename,
+                    frame.at_ms,
+                ],
+            )
+            .map(drop)
+    }
+
+    /// Lists recorded thumbnail frames for `bot`, newest first, optionally filtered by
+    /// `conversation` and/or `routine_id`. `limit` is clamped to at most 200.
+    pub fn list_step_frames(
+        &self,
+        bot: &str,
+        conversation: Option<&str>,
+        routine_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<StepFrame>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let capped = limit.min(200) as i64;
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, conversation, routine_id, step_index, label, mime, bytes, sha256, at \
+             FROM step_frames \
+             WHERE bot = ?1 \
+               AND (?2 IS NULL OR conversation = ?2) \
+               AND (?3 IS NULL OR routine_id = ?3) \
+             ORDER BY at DESC, id DESC \
+             LIMIT ?4",
+        )?;
+        stmt.query_map(
+            params![bot, conversation, routine_id, capped],
+            step_frame_row,
+        )?
+        .collect()
+    }
+
+    /// Returns metadata and relative filename for one step frame of `bot`.
+    pub fn step_frame_file(&self, bot: &str, id: &str) -> Result<Option<(StepFrame, String)>> {
+        self.0
+            .query_row(
+                "SELECT id, conversation, routine_id, step_index, label, mime, bytes, sha256, at, filename \
+                 FROM step_frames \
+                 WHERE bot = ?1 AND id = ?2",
+                [bot, id],
+                |r| Ok((step_frame_row(r)?, r.get(9)?)),
+            )
+            .optional()
+    }
+
+    /// Evicts oldest step frames for `bot` (by `(at ASC, id ASC)`) until retained bytes are at
+    /// most `max_bytes`, returning the evicted filenames so the caller can unlink them on disk.
+    pub fn prune_step_frames(&self, bot: &str, max_bytes: u64) -> Result<Vec<String>> {
+        let tx = self.0.unchecked_transaction()?;
+        let mut total: u64 = tx.query_row(
+            "SELECT COALESCE(SUM(bytes), 0) FROM step_frames WHERE bot = ?1",
+            [bot],
+            |r| r.get(0),
+        )?;
+        if total <= max_bytes {
+            tx.commit()?;
+            return Ok(Vec::new());
+        }
+        let mut stmt = tx.prepare(
+            "SELECT id, bytes, filename FROM step_frames WHERE bot = ?1 ORDER BY at ASC, id ASC",
+        )?;
+        let rows: Vec<(String, u64, String)> = stmt
+            .query_map([bot], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_>>()?;
+        drop(stmt);
+        let mut evicted = Vec::new();
+        for (id, bytes, filename) in rows {
+            if total <= max_bytes {
+                break;
+            }
+            tx.execute("DELETE FROM step_frames WHERE id = ?1", [&id])?;
+            total = total.saturating_sub(bytes);
+            evicted.push(filename);
+        }
+        tx.commit()?;
+        Ok(evicted)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn stored_connector_and_routine_shapes_scrub_secrets_and_match_hashes() {
+        let tok_a = format!("{}{}", "tok_", "a".repeat(24));
+        let tok_b = format!("{}{}", "tok_", "b".repeat(24));
+        let hash_a = token_hash(&tok_a);
+        let hash_b = token_hash(&tok_b);
+        assert_eq!(hash_a.len(), 64);
+        assert!(hash_a.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(hashes_equal(&hash_a, &token_hash(&tok_a)));
+        assert!(!hashes_equal(&hash_a, &hash_b));
+
+        // Legacy connector JSON without keychainSecret deserializes cleanly.
+        let env_val = format!("{}{}", "env_", "z".repeat(20));
+        let legacy_conn = serde_json::json!({
+            "name": "cli",
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "npx", "args": [], "env": {"KEY": env_val}},
+        })
+        .to_string();
+        let parsed: StoredConnector = parse(legacy_conn).unwrap();
+        assert_eq!(parsed.keychain_secret, None);
+        assert_eq!(connector_secret_map(&parsed.connector).1["KEY"], env_val);
+
+        // Scrubbed connector JSON holds zero secret values and records keychainSecret.
+        let mut scrubbed = parsed.connector.clone();
+        connector_secret_map_mut(&mut scrubbed).1.clear();
+        let serialized = json(&StoredConnector {
+            connector: scrubbed,
+            keychain_secret: Some(ConnectorSecret::Env),
+        });
+        assert!(!serialized.contains(&env_val));
+        let round: StoredConnector = parse(serialized).unwrap();
+        assert_eq!(round.keychain_secret, Some(ConnectorSecret::Env));
+        assert!(connector_secret_map(&round.connector).1.is_empty());
+
+        // Scrubbed routine JSON holds hookTokenHash and zero raw hookToken.
+        let routine = Routine {
+            id: Some("abcd1234".into()),
+            name: "Hook".into(),
+            prompt: "Run.".into(),
+            enabled: true,
+            webhook: true,
+            hook_token: None,
+            ..Routine::default()
+        };
+        let stored_r = json(&StoredRoutine {
+            routine,
+            hook_token_hash: Some(hash_a.clone()),
+        });
+        assert!(!stored_r.contains(&tok_a));
+        assert!(!stored_r.contains("hookToken\""));
+        let round_r: StoredRoutine = parse(stored_r).unwrap();
+        assert_eq!(round_r.hook_token_hash.as_deref(), Some(hash_a.as_str()));
+        assert_eq!(round_r.routine.hook_token, None);
+        assert!(round_r.routine.webhook);
+    }
 
     #[test]
     fn a_snippet_is_cut_around_the_words_even_when_lower_case_is_longer() {
@@ -3370,8 +4541,11 @@ mod tests {
                 .is_err()
         );
         assert!(
-            db.execute("INSERT INTO ledger VALUES ('ghost', 'n', 'sent', 1)", [])
-                .is_err()
+            db.execute(
+                "INSERT INTO ledger(bot, nonce, state, at) VALUES ('ghost', 'n', 'sent', 1)",
+                []
+            )
+            .is_err()
         );
         assert!(db.execute("INSERT INTO mail(from_bot, to_bot, text, state, at) VALUES ('a', 'ghost', '', 'waiting', 1)", []).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3382,9 +4556,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("appd-store-delete-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir.join("app.db")).unwrap();
+        store
+            .set_provider_profile("p1", "Primary", "https://api.example.com/v1", None, None, 1)
+            .unwrap();
         let mut conversation = std::collections::HashMap::new();
         for id in ["a", "b"] {
             store.create_bot(id, id, 1).unwrap();
+            store.set_bot_provider(id, "p1").unwrap();
             let c = store.current_conversation(id).unwrap();
             store
                 .append(&c, 1, &serde_json::json!({"type": "prompt"}))
@@ -3393,9 +4571,23 @@ mod tests {
             store.enqueue(&c, "n", "text", false).unwrap();
             store.add_later(id, &c, 5, "note", 1).unwrap();
             conversation.insert(id, c);
-            store.set_ledger(id, "n", Ledger::Sent, 1).unwrap();
+            store
+                .set_ledger(id, "n", Ledger::Sent, Some(&prompt_text_hash("text")), 1)
+                .unwrap();
             store.set_model(id, "m", None).unwrap();
             store.set_fallback_model(id, "fallback-m").unwrap();
+            store.set_fast_model(id, "fast-m").unwrap();
+            store
+                .put_brief(&proto::brief::BriefCard {
+                    id: format!("brief-{id}"),
+                    bot: id.into(),
+                    conversation: conversation[id].clone(),
+                    title: "T".into(),
+                    summary: "S".into(),
+                    actions: vec![],
+                    at_ms: 1,
+                })
+                .unwrap();
             store.set_blocked(id, "web__x", true).unwrap();
             let used = proto::Tokens {
                 input: 1,
@@ -3416,6 +4608,7 @@ mod tests {
                     &Grant {
                         kind: Kind::Run,
                         target: "ls".into(),
+                        scope: GrantScope::Exact,
                         at_ms: 1,
                     },
                 )
@@ -3426,8 +4619,26 @@ mod tests {
                     &Grant {
                         kind: Kind::Connector,
                         target: "t".into(),
+                        scope: GrantScope::Exact,
                         at_ms: 1,
                     },
+                )
+                .unwrap();
+            store
+                .insert_step_frame(
+                    id,
+                    &StepFrame {
+                        id: format!("sf_{id}"),
+                        conversation: Some(conversation[id].clone()),
+                        routine_id: None,
+                        step_index: 0,
+                        label: "Step 0".into(),
+                        mime: "image/png".into(),
+                        bytes: 16,
+                        sha256: "0".repeat(64),
+                        at_ms: 1,
+                    },
+                    &format!("sf_{id}.png"),
                 )
                 .unwrap();
         }
@@ -3470,6 +4681,7 @@ mod tests {
             assert_eq!(count(&store, table, "bot", "a"), 0, "{table}");
         }
         assert_eq!(count(&store, "conversations", "bot", "a"), 0);
+        assert_eq!(count(&store, "step_frames", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
         // Made after version 1, so not among the tables a version 1 database moves.
@@ -3889,6 +5101,587 @@ mod tests {
                 [],
             )
             .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prompt_ledger_hashes_text_detects_conflicts_and_allows_reuse_after_forget() {
+        let hash = prompt_text_hash("hello");
+        assert_eq!(
+            hash,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        assert_eq!(hash.len(), 64);
+        assert!(hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_ne!(hash, prompt_text_hash("hello!"));
+
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-ledger-hash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        let version: i64 = store
+            .0
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        store.create_bot("a", "Ada", 1).unwrap();
+
+        // Recording `Sending` stores the SHA-256 hash and detects different-text conflicts.
+        store
+            .set_ledger("a", "n1", Ledger::Sending, Some(&hash), 10)
+            .unwrap();
+        let entry = store.ledger("a", "n1").unwrap().unwrap();
+        assert_eq!(entry.state, Ledger::Sending);
+        assert_eq!(entry.text_hash.as_deref(), Some(hash.as_str()));
+        assert!(!entry.conflicts_with("hello"));
+        assert!(entry.conflicts_with("different"));
+
+        // Transitioning `Sending -> Sent` with `None` preserves the recorded `text_hash`.
+        store.set_ledger("a", "n1", Ledger::Sent, None, 20).unwrap();
+        let entry = store.ledger("a", "n1").unwrap().unwrap();
+        assert_eq!(entry.state, Ledger::Sent);
+        assert_eq!(entry.text_hash.as_deref(), Some(hash.as_str()));
+        assert!(!entry.conflicts_with("hello"));
+        assert!(entry.conflicts_with("different"));
+
+        // Legacy rows with `text_hash = NULL` never conflict (backward-compatible).
+        store
+            .set_ledger("a", "legacy", Ledger::Sent, None, 30)
+            .unwrap();
+        let legacy = store.ledger("a", "legacy").unwrap().unwrap();
+        assert_eq!(legacy.state, Ledger::Sent);
+        assert_eq!(legacy.text_hash, None);
+        assert!(!legacy.conflicts_with("anything"));
+        assert!(!legacy.conflicts_with("something else"));
+
+        // Forgetting a ledger entry removes it so the nonce can be reused with new text.
+        store.forget_ledger("a", "n1").unwrap();
+        assert_eq!(store.ledger("a", "n1").unwrap(), None);
+        let new_hash = prompt_text_hash("different");
+        store
+            .set_ledger("a", "n1", Ledger::Sending, Some(&new_hash), 40)
+            .unwrap();
+        let reused = store.ledger("a", "n1").unwrap().unwrap();
+        assert!(!reused.conflicts_with("different"));
+        assert!(reused.conflicts_with("hello"));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_database_of_version_2_migrates_ledger_with_text_hash_and_keeps_existing_rows() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-v2-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        // Build a version-2 database whose `ledger` table predates `text_hash`.
+        let db = Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE projects(id TEXT PRIMARY KEY, project TEXT NOT NULL, lead TEXT);
+             CREATE TABLE bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, project TEXT REFERENCES projects(id) ON DELETE SET NULL);
+             CREATE TABLE conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, touched_at INTEGER NOT NULL, session TEXT, title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
+             CREATE TABLE ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, nonce));
+             INSERT INTO bots(id, name, created_at) VALUES ('a', 'Ada', 1);
+             INSERT INTO conversations(id, bot, created_at, touched_at, title) VALUES ('c1', 'a', 1, 10, 'Hello');
+             INSERT INTO transcript(conversation, at, entry) VALUES ('c1', 10, '{\"type\":\"prompt\",\"nonce\":\"n1\",\"text\":\"hi\"}');
+             INSERT INTO ledger(bot, nonce, state, at) VALUES ('a', 'n1', 'sent', 10), ('a', 'n2', 'sending', 11);
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+        drop(db);
+
+        let store = Store::open(&db_path).unwrap();
+        let version: i64 = store
+            .0
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(has_column(&store.0, "ledger", "text_hash").unwrap());
+        // Pre-migration backup is preserved at `app.db.before-3`.
+        let backup = Connection::open(dir.join("app.db.before-3")).unwrap();
+        let backup_ver: i64 = backup
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(backup_ver, 2);
+        assert!(!has_column(&backup, "ledger", "text_hash").unwrap());
+        drop(backup);
+
+        // Existing conversations, transcript, and ledger rows survive with `text_hash = None`.
+        assert_eq!(store.conversations("a").unwrap().len(), 1);
+        assert_eq!(store.history("c1", i64::MAX, i64::MAX).unwrap().0.len(), 1);
+        let n1 = store.ledger("a", "n1").unwrap().unwrap();
+        assert_eq!(n1.state, Ledger::Sent);
+        assert_eq!(n1.text_hash, None);
+        assert!(!n1.conflicts_with("any text"));
+        let n2 = store.ledger("a", "n2").unwrap().unwrap();
+        assert_eq!(n2.state, Ledger::Uncertain);
+        assert_eq!(n2.text_hash, None);
+        assert!(!n2.conflicts_with("any text"));
+
+        // New ledger entries record SHA-256 `text_hash` and detect conflicts.
+        let h = prompt_text_hash("fresh prompt");
+        store
+            .set_ledger("a", "n3", Ledger::Sent, Some(&h), 20)
+            .unwrap();
+        let n3 = store.ledger("a", "n3").unwrap().unwrap();
+        assert_eq!(n3.text_hash.as_deref(), Some(h.as_str()));
+        assert!(!n3.conflicts_with("fresh prompt"));
+        assert!(n3.conflicts_with("other prompt"));
+
+        // Reopening an already-migrated v3 database is idempotent.
+        drop(store);
+        let reopened = Store::open(&db_path).unwrap();
+        assert_eq!(reopened.ledger("a", "n3").unwrap(), Some(n3));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scoped_grants_upgrade_persist_match_and_delete() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-scoped-grants-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        // Build a v2 DB whose `grants` and `conversation_grants` tables predate `scope`.
+        let store = Store::open(&db_path).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        let conv = store.current_conversation("a").unwrap();
+        drop(store);
+
+        let raw = Connection::open(&db_path).unwrap();
+        raw.execute_batch(
+            "DROP TABLE grants;
+             DROP TABLE conversation_grants;
+             CREATE TABLE grants(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, kind, target));
+             CREATE TABLE conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(conversation, kind, target));",
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO grants(bot, kind, target, at) VALUES ('a', '\"run\"', 'ls', 10)",
+            [],
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO conversation_grants(conversation, kind, target, at) VALUES (?1, '\"write\"', '/tmp/only.txt', 11)",
+            [&conv],
+        )
+        .unwrap();
+        drop(raw);
+
+        // Reopening upgrades both tables with `scope = 'exact'` and zero data loss.
+        let store = Store::open(&db_path).unwrap();
+        let bot_grants = store.grants("a").unwrap();
+        assert_eq!(
+            bot_grants,
+            vec![Grant {
+                kind: Kind::Run,
+                target: "ls".into(),
+                scope: GrantScope::Exact,
+                at_ms: 10,
+            }]
+        );
+        let conv_grants = store.conversation_grants("a").unwrap();
+        assert_eq!(conv_grants.len(), 1);
+        assert_eq!(
+            conv_grants[0].2,
+            Grant {
+                kind: Kind::Write,
+                target: "/tmp/only.txt".into(),
+                scope: GrantScope::Exact,
+                at_ms: 11,
+            }
+        );
+        assert!(store.has_grant("a", Kind::Run, "ls").unwrap());
+        assert!(!store.has_grant("a", Kind::Run, "ls -la").unwrap());
+        assert!(
+            store
+                .has_conversation_grant(&conv, Kind::Write, "/tmp/only.txt")
+                .unwrap()
+        );
+
+        // Persist Folder and Prefix grants on the bot and on the conversation.
+        let folder_grant = Grant {
+            kind: Kind::Write,
+            target: "/work/app".into(),
+            scope: GrantScope::Folder,
+            at_ms: 20,
+        };
+        let prefix_grant = Grant {
+            kind: Kind::Run,
+            target: "cargo test".into(),
+            scope: GrantScope::Prefix,
+            at_ms: 21,
+        };
+        store.put_grant("a", &folder_grant).unwrap();
+        store.put_grant("a", &prefix_grant).unwrap();
+
+        let conv_folder = Grant {
+            kind: Kind::Read,
+            target: "/work/docs".into(),
+            scope: GrantScope::Folder,
+            at_ms: 22,
+        };
+        let conv_prefix = Grant {
+            kind: Kind::Run,
+            target: "git status".into(),
+            scope: GrantScope::Prefix,
+            at_ms: 23,
+        };
+        store.put_conversation_grant(&conv, &conv_folder).unwrap();
+        store.put_conversation_grant(&conv, &conv_prefix).unwrap();
+
+        // Positive and negative matching for bot grants.
+        assert!(store.has_grant("a", Kind::Write, "/work/app").unwrap());
+        assert!(
+            store
+                .has_grant("a", Kind::Write, "/work/app/src/main.rs")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_grant("a", Kind::Write, "/work/app2/main.rs")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_grant("a", Kind::Write, "/work/app/../secret")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_grant("a", Kind::Read, "/work/app/src/main.rs")
+                .unwrap()
+        );
+
+        assert!(store.has_grant("a", Kind::Run, "cargo test").unwrap());
+        assert!(store.has_grant("a", Kind::Run, "cargo test --lib").unwrap());
+        assert!(!store.has_grant("a", Kind::Run, "cargo testing").unwrap());
+        assert!(
+            !store
+                .has_grant("a", Kind::Run, "cargo test; rm -rf /")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_grant("a", Kind::Run, "cargo test && whoami")
+                .unwrap()
+        );
+        assert!(!store.has_grant("a", Kind::Run, "cargo test $(id)").unwrap());
+
+        // Positive and negative matching for conversation grants.
+        assert!(
+            store
+                .has_conversation_grant(&conv, Kind::Read, "/work/docs/guide.md")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_conversation_grant(&conv, Kind::Read, "/work/docs2/guide.md")
+                .unwrap()
+        );
+        assert!(
+            store
+                .has_conversation_grant(&conv, Kind::Run, "git status -s")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_conversation_grant(&conv, Kind::Run, "git status | cat")
+                .unwrap()
+        );
+
+        // Invalid scope/kind and AppleChange are refused on write, and AppleChange never matches
+        // even if a raw SQL row exists in the database.
+        assert!(
+            store
+                .put_grant(
+                    "a",
+                    &Grant {
+                        kind: Kind::AppleChange,
+                        target: "messages send".into(),
+                        scope: GrantScope::Exact,
+                        at_ms: 30,
+                    },
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .put_grant(
+                    "a",
+                    &Grant {
+                        kind: Kind::Run,
+                        target: "/work/app".into(),
+                        scope: GrantScope::Folder,
+                        at_ms: 31,
+                    },
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .put_conversation_grant(
+                    &conv,
+                    &Grant {
+                        kind: Kind::Write,
+                        target: "cargo test".into(),
+                        scope: GrantScope::Prefix,
+                        at_ms: 32,
+                    },
+                )
+                .is_err()
+        );
+        store
+            .0
+            .execute(
+                "INSERT INTO grants(bot, kind, target, at, scope) VALUES ('a', '\"apple_change\"', 'messages send', 33, 'exact')",
+                [],
+            )
+            .unwrap();
+        store
+            .0
+            .execute(
+                "INSERT INTO conversation_grants(conversation, kind, target, at, scope) VALUES (?1, '\"apple_change\"', 'messages send', 34, 'exact')",
+                [&conv],
+            )
+            .unwrap();
+        assert!(
+            !store
+                .has_grant("a", Kind::AppleChange, "messages send")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_conversation_grant(&conv, Kind::AppleChange, "messages send")
+                .unwrap()
+        );
+
+        // Deletion respects optional scope filter and works without it.
+        assert!(
+            !store
+                .delete_grant("a", Kind::Write, "/work/app", Some(GrantScope::Exact))
+                .unwrap()
+        );
+        assert!(
+            store
+                .delete_grant("a", Kind::Write, "/work/app", Some(GrantScope::Folder))
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_grant("a", Kind::Write, "/work/app/src/main.rs")
+                .unwrap()
+        );
+        assert!(
+            store
+                .delete_grant("a", Kind::Run, "cargo test", None)
+                .unwrap()
+        );
+        assert!(!store.has_grant("a", Kind::Run, "cargo test --lib").unwrap());
+
+        assert!(
+            !store
+                .delete_conversation_grant(
+                    "a",
+                    &conv,
+                    Kind::Run,
+                    "git status",
+                    Some(GrantScope::Exact),
+                )
+                .unwrap()
+        );
+        assert!(
+            store
+                .delete_conversation_grant(
+                    "a",
+                    &conv,
+                    Kind::Run,
+                    "git status",
+                    Some(GrantScope::Prefix),
+                )
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_conversation_grant(&conv, Kind::Run, "git status -s")
+                .unwrap()
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn provider_profiles_and_bot_providers_crud_and_cascade() {
+        let dir = std::env::temp_dir().join(format!(
+            "appd-store-provider-profiles-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Ben", 2).unwrap();
+
+        assert!(store.provider_profiles().unwrap().is_empty());
+        assert_eq!(store.provider_profile("local").unwrap(), None);
+        assert_eq!(store.bot_provider("a").unwrap(), None);
+        assert!(!store.delete_provider_profile("missing").unwrap());
+
+        store
+            .set_provider_profile(
+                "local",
+                "Local Server",
+                "http://127.0.0.1:8080/v1",
+                Some("local-m1"),
+                None,
+                10,
+            )
+            .unwrap();
+        store
+            .set_provider_profile(
+                "cloud",
+                "Cloud Gateway",
+                "https://gateway.example.com/v1",
+                None,
+                None,
+                20,
+            )
+            .unwrap();
+
+        let listed = store.provider_profiles().unwrap();
+        assert_eq!(
+            listed,
+            vec![
+                ProviderProfile {
+                    id: "local".into(),
+                    name: "Local Server".into(),
+                    url: "http://127.0.0.1:8080/v1".into(),
+                    default_model: Some("local-m1".into()),
+                    has_key: false,
+                },
+                ProviderProfile {
+                    id: "cloud".into(),
+                    name: "Cloud Gateway".into(),
+                    url: "https://gateway.example.com/v1".into(),
+                    default_model: None,
+                    has_key: false,
+                },
+            ]
+        );
+
+        // Updating preserves created_at ordering and existing has_key when api_key is omitted.
+        store
+            .set_provider_profile(
+                "local",
+                "Local Updated",
+                "http://127.0.0.1:9090/v1",
+                Some("local-m2"),
+                None,
+                999,
+            )
+            .unwrap();
+        let updated = store.provider_profile("local").unwrap().unwrap();
+        assert_eq!(updated.name, "Local Updated");
+        assert_eq!(updated.url, "http://127.0.0.1:9090/v1");
+        assert_eq!(updated.default_model.as_deref(), Some("local-m2"));
+        assert_eq!(store.provider_profiles().unwrap()[0].id, "local");
+
+        // Foreign keys reject unknown bot or unknown provider profile.
+        assert!(store.set_bot_provider("ghost", "local").is_err());
+        assert!(store.set_bot_provider("a", "ghost").is_err());
+
+        // Bindings work, overwrite cleanly, and clear cleanly.
+        store.set_bot_provider("a", "local").unwrap();
+        store.set_bot_provider("b", "local").unwrap();
+        assert_eq!(store.bot_provider("a").unwrap().as_deref(), Some("local"));
+        store.set_bot_provider("a", "cloud").unwrap();
+        assert_eq!(store.bot_provider("a").unwrap().as_deref(), Some("cloud"));
+        store.clear_bot_provider("a").unwrap();
+        assert_eq!(store.bot_provider("a").unwrap(), None);
+
+        // Deleting a bot cascades its bot_providers row without deleting the profile.
+        store.set_bot_provider("a", "cloud").unwrap();
+        store.delete_bot("a").unwrap();
+        assert_eq!(count(&store, "bot_providers", "bot", "a"), 0);
+        assert!(store.provider_profile("cloud").unwrap().is_some());
+
+        // Deleting a provider profile cascades bot_providers rows referencing it.
+        assert!(store.delete_provider_profile("local").unwrap());
+        assert_eq!(store.provider_profile("local").unwrap(), None);
+        assert_eq!(store.bot_provider("b").unwrap(), None);
+        assert_eq!(count(&store, "bot_providers", "bot", "b"), 0);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn step_frames_list_filter_and_prune_oldest_first_per_bot() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-step-frames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bo", 1).unwrap();
+
+        let make = |id: &str, conv: Option<&str>, routine: Option<&str>, bytes: u64, at_ms: u64| {
+            StepFrame {
+                id: id.into(),
+                conversation: conv.map(str::to_owned),
+                routine_id: routine.map(str::to_owned),
+                step_index: 0,
+                label: format!("Step {id}"),
+                mime: "image/png".into(),
+                bytes,
+                sha256: "a".repeat(64),
+                at_ms,
+            }
+        };
+        store
+            .insert_step_frame("a", &make("f1", Some("c1"), None, 40, 10), "f1.png")
+            .unwrap();
+        store
+            .insert_step_frame("a", &make("f2", Some("c1"), Some("r1"), 40, 20), "f2.png")
+            .unwrap();
+        store
+            .insert_step_frame("a", &make("f3", Some("c2"), Some("r1"), 40, 30), "f3.png")
+            .unwrap();
+        store
+            .insert_step_frame("b", &make("fb", Some("cb"), None, 50, 5), "fb.png")
+            .unwrap();
+
+        let all = store.list_step_frames("a", None, None, 50).unwrap();
+        assert_eq!(
+            all.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["f3", "f2", "f1"]
+        );
+        let by_conv = store.list_step_frames("a", Some("c1"), None, 50).unwrap();
+        assert_eq!(
+            by_conv.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["f2", "f1"]
+        );
+        let by_routine = store.list_step_frames("a", None, Some("r1"), 1).unwrap();
+        assert_eq!(
+            by_routine.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["f3"]
+        );
+
+        let evicted = store.prune_step_frames("a", 80).unwrap();
+        assert_eq!(evicted, ["f1.png"]);
+        assert!(store.step_frame_file("a", "f1").unwrap().is_none());
+        assert_eq!(
+            store.step_frame_file("a", "f2").unwrap().unwrap().1,
+            "f2.png"
+        );
+        assert_eq!(
+            store.list_step_frames("b", None, None, 50).unwrap().len(),
+            1
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

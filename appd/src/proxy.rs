@@ -191,21 +191,30 @@ pub fn forward(
     Ok(())
 }
 
+/// RFC 9110 §5.5 / RFC 9112 §5.1: header field values may contain HTAB and visible ASCII /
+/// obs-text, never CR (`\r`), LF (`\n`), NUL, or other ASCII control bytes.
+fn valid_header_value(value: &str) -> bool {
+    !value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+}
+
 /// Sends the engine's message to a project's program on its socket and its answer back, head
 /// and all, as it comes. No token: the program is not reachable but through here.
 fn forward_unix(socket: &Path, request: &Request, stream: &TcpStream) -> Result<(), Answer> {
-    let down = |e: io::Error| (502, format!("cannot reach the project's connector: {e}"));
-    let mut up = project_server::connect(socket).map_err(down)?;
     let mut head = format!(
         "POST /mcp HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: {}\r\n",
         request.body.len()
     );
     for name in PASSED {
         if let Some(value) = request.header(name) {
+            if !valid_header_value(value) {
+                return Err((400, "bad header".into()));
+            }
             head.push_str(&format!("{name}: {value}\r\n"));
         }
     }
     head.push_str("\r\n");
+    let down = |e: io::Error| (502, format!("cannot reach the project's connector: {e}"));
+    let mut up = project_server::connect(socket).map_err(down)?;
     up.set_read_timeout(Some(CALL)).map_err(down)?;
     up.write_all(head.as_bytes())
         .and_then(|()| up.write_all(&request.body))
@@ -257,4 +266,50 @@ fn send(
     post.header("Authorization", format!("Bearer {}", tokens.access))
         .send(&request.body[..])
         .map_err(|e| (502, format!("cannot reach the server: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn forward_unix_rejects_cr_lf_and_ctl_headers_before_connecting() {
+        let sock_path = std::env::temp_dir().join(format!("bp-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock_path);
+        let unix = UnixListener::bind(&sock_path).unwrap();
+        unix.set_nonblocking(true).unwrap();
+
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+        let _server = tcp.accept().unwrap();
+
+        for bad in [
+            "ok\rX-Injected: 1",
+            "ok\nX-Injected: 1",
+            "ok\x00null",
+            "ok\x7fdel",
+        ] {
+            let req = Request {
+                method: "POST".into(),
+                path: "/mcp/k".into(),
+                query: String::new(),
+                headers: vec![("mcp-session-id".into(), bad.into())],
+                body: b"{}".to_vec(),
+            };
+            let err = forward_unix(&sock_path, &req, &client).unwrap_err();
+            assert_eq!(err.0, 400, "expected 400 for {bad:?}");
+            assert_eq!(err.1, "bad header");
+            match unix.accept() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                other => panic!("bad header {bad:?} must never reach unix socket: {other:?}"),
+            }
+        }
+
+        // HTAB and visible ASCII remain valid header values.
+        assert!(valid_header_value("application/json;\tcharset=utf-8"));
+
+        let _ = std::fs::remove_file(&sock_path);
+    }
 }
