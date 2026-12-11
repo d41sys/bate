@@ -1162,6 +1162,62 @@ fn the_engine_group_has_its_rows_even_when_the_agents_cannot_be_listed() {
 }
 
 #[test]
+fn the_model_server_picker_shows_changes_and_clears_the_saved_profile() {
+    let service = Fixture::start(Data::sample());
+    install(&service);
+    service.change(|data| {
+        let bot = data.bots.iter_mut().find(|b| b["id"] == "b1").unwrap();
+        bot["providerId"] = json!("local");
+    });
+    service.answer(
+        "list_providers",
+        json!({"providers": [
+            {"id": "local", "name": "Local server", "url": "http://127.0.0.1:1234/v1",
+                "defaultModel": "model-one", "hasKey": true},
+            {"id": "staging", "name": "Staging server", "url": "https://models.example.net/v1",
+                "defaultModel": null, "hasKey": false}
+        ]}),
+    );
+    let app = App::new(
+        Bridge::start(service.socket().to_path_buf()),
+        Zone::Fixed(0),
+        Some(picture_now()),
+        Some("b1"),
+    );
+    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    settle(&mut rt, native::window::picture_ready);
+    let mut w = World { rt, service };
+    go_page(&mut w, SETTINGS_PAGE);
+    settle(&mut w.rt, |a| a.state.idle());
+    w.rt.finish_rows();
+
+    let picker = k("b1", "provider-profile");
+    assert_eq!(chosen(&mut w.rt, &picker), "Local server (model-one)");
+
+    choose(&mut w, &picker, "Staging server");
+    settle(&mut w.rt, |a| a.state.idle());
+    let sent = |w: &World| {
+        requests_of(&w.service, "set_bot_provider")
+            .iter()
+            .map(fields)
+            .collect::<Vec<_>>()
+    };
+    let staging = json!({"bot": "b1", "providerId": "staging"});
+    assert_eq!(sent(&w), std::slice::from_ref(&staging));
+    bot_is(&mut w, |b| b.provider_id.as_deref() == Some("staging"));
+    assert_eq!(chosen(&mut w.rt, &picker), "Staging server");
+
+    choose(&mut w, &picker, "Default");
+    settle(&mut w.rt, |a| a.state.idle());
+    assert_eq!(
+        sent(&w),
+        [staging, json!({"bot": "b1", "providerId": null})]
+    );
+    bot_is(&mut w, |b| b.provider_id.is_none());
+    assert_eq!(chosen(&mut w.rt, &picker), "Default");
+}
+
+#[test]
 fn an_export_names_where_the_file_is_and_what_to_look_at_before_sharing_it() {
     let mut w = settings("b1");
     assert!(!on(&mut w, &k("b1", "export-notes")));

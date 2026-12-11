@@ -101,7 +101,31 @@ impl Place {
     }
 }
 
-/// The notes, by name.
+/// Splits a validated note name into optional subdirectory (`sites`) and leaf filename.
+fn split_note(name: &str) -> (Option<&str>, &str) {
+    match name.strip_prefix("sites/") {
+        Some(leaf) => (Some(proto::memory::SITES_DIR), leaf),
+        None => (None, name),
+    }
+}
+
+/// Opens the directory holding `name` (`memory/` or `memory/sites/`).
+fn note_dir(place: &Place, name: &str, create: bool) -> io::Result<Option<Dir>> {
+    let Some(base) = place.dir(create)? else {
+        return Ok(None);
+    };
+    let (sub, _) = split_note(name);
+    match sub {
+        Some(sub) => match base.subdir(sub, create) {
+            Ok(d) => Ok(Some(d)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !create => Ok(None),
+            Err(e) => Err(e),
+        },
+        None => Ok(Some(base)),
+    }
+}
+
+/// The notes, by name (including `sites/<host>.md` site playbooks).
 pub fn list(place: &Place) -> io::Result<Vec<Note>> {
     let Some(dir) = place.dir(false)? else {
         return Ok(Vec::new());
@@ -123,15 +147,33 @@ pub fn list(place: &Place) -> io::Result<Vec<Note>> {
             modified_ms: modified.map_or(0, |d| d.as_millis() as u64),
         });
     }
+    if let Ok(sites) = dir.subdir(proto::memory::SITES_DIR, false) {
+        for leaf in sites.names()? {
+            let full = format!("{}/{leaf}", proto::memory::SITES_DIR);
+            if !is_note_name(&full) {
+                continue;
+            }
+            let Ok(Some(file)) = sites.read(&leaf) else {
+                continue;
+            };
+            let meta = file.metadata()?;
+            let modified = meta.modified()?.duration_since(UNIX_EPOCH);
+            notes.push(Note {
+                name: full,
+                bytes: meta.len(),
+                modified_ms: modified.map_or(0, |d| d.as_millis() as u64),
+            });
+        }
+    }
     notes.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(notes)
 }
 
 /// The note's text; `None` if there is no such note.
 pub fn read(place: &Place, name: &str) -> io::Result<Option<String>> {
-    let Some(file) = place
-        .dir(false)?
-        .map(|dir| dir.read(name))
+    let (_, leaf) = split_note(name);
+    let Some(file) = note_dir(place, name, false)?
+        .map(|dir| dir.read(leaf))
         .transpose()?
         .flatten()
     else {
@@ -145,15 +187,18 @@ pub fn read(place: &Place, name: &str) -> io::Result<Option<String>> {
 /// Creates or replaces the note. The new file takes the name's place, so a link the bot left
 /// under that name is replaced, not followed.
 pub fn write(place: &Place, name: &str, bytes: &[u8]) -> io::Result<()> {
-    place.dir(true)?.expect("made").put(name, bytes, None)
+    let (_, leaf) = split_note(name);
+    note_dir(place, name, true)?
+        .expect("made")
+        .put(leaf, bytes, None)
 }
 
 /// The note's bytes as they are, to keep before it is replaced or removed; `None`: no plain
 /// file, or one over `proto::undo::MAX_FILE`.
 pub fn current(place: &Place, name: &str) -> io::Result<Option<Vec<u8>>> {
-    let Some(file) = place
-        .dir(false)?
-        .map(|d| d.read(name))
+    let (_, leaf) = split_note(name);
+    let Some(file) = note_dir(place, name, false)?
+        .map(|d| d.read(leaf))
         .transpose()?
         .flatten()
     else {
@@ -186,8 +231,9 @@ pub fn deleted(place: &Place, store: &Store) -> Result<Vec<Deleted>, String> {
         if !is_note_name(name) {
             continue;
         }
-        let there = match place.dir(false) {
-            Ok(Some(dir)) => dir.read(name).map_err(|e| e.to_string())?.is_some(),
+        let (_, leaf) = split_note(name);
+        let there = match note_dir(place, name, false) {
+            Ok(Some(dir)) => dir.read(leaf).map_err(|e| e.to_string())?.is_some(),
             Ok(None) => false,
             Err(e) => return Err(e.to_string()),
         };
@@ -206,8 +252,30 @@ pub fn deleted(place: &Place, store: &Store) -> Result<Vec<Deleted>, String> {
 
 /// Removes the note (or the link under its name); false if there was none.
 pub fn delete(place: &Place, name: &str) -> io::Result<bool> {
-    match place.dir(false)? {
-        Some(dir) => dir.remove(name),
+    let (_, leaf) = split_note(name);
+    match note_dir(place, name, false)? {
+        Some(dir) => dir.remove(leaf),
         None => Ok(false),
     }
+}
+
+/// Searches all notes in `place` matching `query` (case-insensitive substring in name or content).
+pub fn matching(place: &Place, query: &str) -> io::Result<Vec<String>> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut hits = Vec::new();
+    for note in list(place)? {
+        if note.name.to_ascii_lowercase().contains(&q) {
+            hits.push(note.name);
+            continue;
+        }
+        if let Some(text) = read(place, &note.name)?
+            && text.to_ascii_lowercase().contains(&q)
+        {
+            hits.push(note.name);
+        }
+    }
+    Ok(hits)
 }
