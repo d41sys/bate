@@ -30,14 +30,11 @@ What every change to this repo follows, whoever makes it. `PROTOCOL.md` says wha
 
 ## The gate
 
-All four pass before a push:
+`make check`, defined in the `Makefile`: it builds and tests the window's page, then runs rustfmt, clippy with warnings as errors, and the tests of the workspace.
 
-```
-cd window/ui && npm run build && npm test
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-```
+The `check` job of the pull request runs it; it is not run on the laptop. Push the branch and read the result from GitHub Actions. Locally, `cargo fmt --all` (it rewrites the files) and `cargo build` are fine.
+
+A new check goes in the `Makefile`, never only in `.github/workflows/ci.yml`. `CODEBASE-FIRST.md` says which layer checks what, and what is still missing.
 
 ## The pull request
 

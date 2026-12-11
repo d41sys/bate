@@ -1,0 +1,14 @@
+{
+  "name": "channel-slack",
+  "version": "0.1.0",
+  "description": "Slack Socket Mode channel workplace for a project's bots, emitting inbound messages and providing a status surface.",
+  "author": "Bate",
+  "program": {
+    "command": "python3",
+    "args": ["server.py"]
+  },
+  "needs": {
+    "hosts": ["slack.com", "wss-primary.slack.com"],
+    "commands": ["python3"]
+  }
+}

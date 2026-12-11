@@ -1089,6 +1089,12 @@ impl App {
         self.send_all(requests);
     }
 
+    /// Approves or dismisses an action on a declarative Actionable Brief Card.
+    pub fn act_brief(&mut self, brief_id: &str, action_id: &str, decision: &str) {
+        let requests = self.state.act_brief(brief_id, action_id, decision);
+        self.send_all(requests);
+    }
+
     /// The person answers a question on a card of Activity, which may be of any conversation.
     pub fn answer_in(&mut self, bot: &str, conversation: &str, question: &str, choice: &str) {
         let requests = self.state.answer_in(bot, conversation, question, choice);
