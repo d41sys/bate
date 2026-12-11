@@ -14,6 +14,7 @@ mod chatgpt;
 mod clients;
 mod core;
 mod desktop;
+mod doctor;
 mod download;
 mod egress;
 mod filmstrip;
@@ -62,6 +63,10 @@ use sys::log;
 
 const USAGE: &str = "usage:
   appd              serve (launchd runs this)
+  appd status [--json]
+                    print whether the service is running, its version and bot count
+  appd doctor [--json]
+                    run read-only health checks on data folder, socket, database, engine, helper and logs
   appd launch       register this appd with launchd and start it; from Bate.app, as the app's login item
   appd unregister   stop the service and remove its registration
   appd gate chatgpt [model]
@@ -80,6 +85,32 @@ fn main() -> ExitCode {
     let (arg, what) = (args.next(), args.next());
     let result = match (arg.as_deref(), what.as_deref()) {
         (None, _) => serve(),
+        (Some("status"), flag) => match (flag, args.next()) {
+            (None, None) => doctor::status(false),
+            (Some("--json"), None) => doctor::status(true),
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
+        (Some("doctor"), flag) => {
+            let json = match (flag, args.next()) {
+                (None, None) => false,
+                (Some("--json"), None) => true,
+                _ => {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            };
+            return match doctor::doctor(json) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(e) => {
+                    log!("appd: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         (Some("gate"), Some("chatgpt")) => gate::chatgpt(args.next()),
         (Some("keychain"), Some("ask")) => match args.next() {
             Some(account) => keychain::ask(&account).map_err(io::Error::other),
