@@ -1052,6 +1052,12 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
             f["keepPrecheck"] = Value::Bool(true);
             f.to_string().into_bytes()
         }
+        // The service tells a device's page from a window on this Mac by this mark, which the
+        // page cannot leave out.
+        Some(f) if f.get("type").and_then(Value::as_str) == Some("hello") => {
+            f["device"] = Value::Bool(true);
+            f.to_string().into_bytes()
+        }
         _ => body.to_vec(),
     };
     LanFrame::Forward(bytes)
@@ -2402,5 +2408,8 @@ mod tests {
         let forwarded = seen.lock().unwrap();
         assert_eq!(forwarded.len(), 1);
         assert!(forwarded[0].contains("\"hello\""));
+        // A device's page over /ws is marked as one, so the service never sends it `bate_event`.
+        let hello: Value = serde_json::from_str(&forwarded[0]).unwrap();
+        assert_eq!(hello["device"], true);
     }
 }
