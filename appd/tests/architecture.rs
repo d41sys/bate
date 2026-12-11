@@ -576,3 +576,124 @@ fn clippy_banned_apis_stay_configured() {
         "workspace Cargo.toml must keep `disallowed_methods = \"deny\"` under [workspace.lints.clippy]"
     );
 }
+
+#[test]
+fn allowed_over_lan_has_no_duplicates_and_contract_links_exist() {
+    let root = repo_root();
+
+    let lan_src =
+        fs::read_to_string(root.join("appd/src/lan.rs")).expect("appd/src/lan.rs must exist");
+    let start = lan_src
+        .find("const ALLOWED_OVER_LAN:")
+        .expect("ALLOWED_OVER_LAN must exist in appd/src/lan.rs");
+    let after_const = &lan_src[start..];
+    let slice_start = after_const
+        .find("= &[")
+        .expect("ALLOWED_OVER_LAN must initialize a slice");
+    let after_open = &after_const[slice_start + 4..];
+    let slice_end = after_open
+        .find("];")
+        .expect("ALLOWED_OVER_LAN slice must end with `];`");
+    let body = &after_open[..slice_end];
+
+    let mut seen = BTreeSet::new();
+    for raw in body.lines() {
+        let code = raw.split("//").next().unwrap_or("");
+        for cmd in code.split('"').skip(1).step_by(2) {
+            assert!(
+                !cmd.is_empty(),
+                "ALLOWED_OVER_LAN must not contain empty command names"
+            );
+            assert!(
+                seen.insert(cmd.to_owned()),
+                "duplicate command `{cmd}` in ALLOWED_OVER_LAN (appd/src/lan.rs)"
+            );
+        }
+    }
+    assert!(
+        seen.len() >= 20,
+        "expected ALLOWED_OVER_LAN to list allowed LAN commands, found only {}",
+        seen.len()
+    );
+
+    let contract_path = root.join("docs/agents/contract.md");
+    let contract = fs::read_to_string(&contract_path).expect("docs/agents/contract.md must exist");
+    assert!(
+        contract.len() <= 8192,
+        "docs/agents/contract.md is {} bytes (limit 8192): keep it compact",
+        contract.len()
+    );
+
+    let mut checked = 0usize;
+    for chunk in contract.split('`').skip(1).step_by(2) {
+        if chunk.contains(char::is_whitespace) || chunk.starts_with('/') {
+            continue;
+        }
+        let is_repo_file = chunk.ends_with(".md")
+            || (chunk.contains('/')
+                && (chunk.ends_with(".rs") || chunk.ends_with(".mjs") || chunk.ends_with(".css")));
+        if is_repo_file {
+            let target = root.join(chunk);
+            assert!(
+                target.exists(),
+                "docs/agents/contract.md references `{chunk}`, which does not exist at {}",
+                target.display()
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= 8,
+        "expected docs/agents/contract.md to reference repo files, found only {checked}"
+    );
+}
+
+#[test]
+fn public_ui_names_no_other_products() {
+    let root = repo_root();
+    let ui_dir = root.join("window/ui/src");
+    let excluded = [
+        "brandIcons.generated.ts",
+        "brandSlugs.ts",
+        "solarIcons.generated.ts",
+        "solarSlugs.ts",
+        "Catalog.tsx",
+        "BrandIcon.tsx",
+    ];
+    let forbidden = [
+        "openclaw", "zeroclaw", "nanoclaw", "clawdbot", "moltbot", "autogpt", "babyagi",
+    ];
+    let mut scanned = 0usize;
+    for entry in fs::read_dir(&ui_dir).expect("window/ui/src must exist") {
+        let path = entry.expect("dir entry").path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_ts = name.ends_with(".ts") || name.ends_with(".tsx");
+        if !is_ts
+            || name.ends_with(".test.ts")
+            || name.ends_with(".test.tsx")
+            || excluded.contains(&name)
+        {
+            continue;
+        }
+        scanned += 1;
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        for (idx, line) in text.lines().enumerate() {
+            let lower = line.to_ascii_lowercase();
+            for product in forbidden {
+                assert!(
+                    !lower.contains(product),
+                    "{}:{} mentions forbidden third-party product `{product}` (see docs/agents/contract.md)",
+                    path.display(),
+                    idx + 1
+                );
+            }
+        }
+    }
+    assert!(
+        scanned >= 20,
+        "expected to scan window/ui/src TypeScript files, scanned only {scanned}"
+    );
+}
