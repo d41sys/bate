@@ -46,7 +46,11 @@ const WHOLE_LINE: [&str; 3] = ["authorization", "auth", "cookie"];
 
 /// What a report takes from the store: the settings it shows, and the secrets it must not.
 pub fn gather(store: &Store) -> io::Result<(Value, Vec<String>)> {
-    let mut secrets: Vec<String> = std::env::var("BATE_MODEL_API_KEY").into_iter().collect();
+    let mut secrets: Vec<String> = ["BATE_MODEL_API_KEY", crate::limit::FALLBACK_KEY]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .filter(|key| !key.is_empty())
+        .collect();
     if let Some((_, Some(key))) = store.provider().map_err(io::Error::other)? {
         secrets.push(key);
     }

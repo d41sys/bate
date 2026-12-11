@@ -9692,7 +9692,7 @@ impl Core {
                 conversation,
                 path: path.clone(),
                 earlier: earlier.clone().map(String::into_bytes),
-                after: Some(after.clone()),
+                after: after.clone(),
                 who: "bot",
                 at: now_ms(),
                 bot: None,
@@ -10994,7 +10994,10 @@ impl Core {
             egress.as_ref(),
         )
         .map_err(|e| e.to_string())?;
-        run.arg("-c").arg(command).current_dir(&work);
+        run.arg("-c")
+            .arg(command)
+            .current_dir(&work)
+            .env_remove(limit::FALLBACK_KEY);
         Ok(run)
     }
 
