@@ -671,6 +671,7 @@ impl LandlockPolicy {
                     0u32,
                 )
             };
+            // SAFETY: `fd` was opened above and is closed once, here.
             unsafe { libc::close(fd) };
             if rc != 0 {
                 return Err(io::Error::last_os_error());
@@ -700,6 +701,7 @@ impl LandlockPolicy {
                     )
                 };
                 if rc != 0 {
+                    // SAFETY: `ruleset_fd` is ours and is closed once, on this error path.
                     unsafe { libc::close(ruleset_fd) };
                     return Err(io::Error::last_os_error());
                 }
@@ -707,6 +709,7 @@ impl LandlockPolicy {
         }
         // SAFETY: restrict current thread with prepared ruleset_fd.
         let rc = unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset_fd, 0u32) };
+        // SAFETY: `ruleset_fd` is ours and is not used after this.
         unsafe { libc::close(ruleset_fd) };
         if rc != 0 {
             return Err(io::Error::last_os_error());

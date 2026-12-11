@@ -779,6 +779,7 @@ fn abort_escalates_when_agent_ignores_cancellation() {
         "{stderr}"
     );
     // The hung agent process was killed and reaped before `agentcore` exited.
+    // SAFETY: signal 0 only checks whether the process still exists.
     assert_eq!(unsafe { libc::kill(agent_pid, 0) }, -1);
 }
 
@@ -1573,6 +1574,7 @@ fn client_terminals_are_cancelled_on_abort_start_and_open() {
             );
         }
         assert_eq!(
+            // SAFETY: signal 0 only checks whether the process still exists.
             unsafe { libc::kill(pid, 0) },
             -1,
             "{name} left terminal process {pid} running"
@@ -1720,8 +1722,8 @@ fn stopping_the_bridge_terminates_grandchild_processes() {
         .trim()
         .parse()
         .unwrap();
-    // SAFETY: signal 0 only checks whether the process exists.
     assert_eq!(
+        // SAFETY: signal 0 only checks whether the process exists.
         unsafe { libc::kill(gpid, 0) },
         0,
         "grandchild {gpid} should be running before stop"

@@ -2574,6 +2574,7 @@ mod tests {
         let (read_fd, write_fd) = pipe().unwrap();
         // SAFETY: descriptors are owned and open.
         let read_flags = unsafe { libc::fcntl(read_fd.as_raw_fd(), libc::F_GETFD) };
+        // SAFETY: as above: `write_fd` is owned and open.
         let write_flags = unsafe { libc::fcntl(write_fd.as_raw_fd(), libc::F_GETFD) };
         assert!(read_flags >= 0 && (read_flags & libc::FD_CLOEXEC) != 0);
         assert!(write_flags >= 0 && (write_flags & libc::FD_CLOEXEC) != 0);
