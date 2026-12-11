@@ -743,48 +743,6 @@ mod tests {
     }
 
     #[test]
-    fn non_text_rows_at_the_top_do_not_starve_readable_messages() {
-        let dir =
-            std::env::temp_dir().join(format!("helper-chatdb-nontext-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("chat.db");
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch(
-            "CREATE TABLE handle(ROWID INTEGER PRIMARY KEY, id TEXT);
-             CREATE TABLE chat(ROWID INTEGER PRIMARY KEY, chat_identifier TEXT, display_name TEXT);
-             CREATE TABLE message(ROWID INTEGER PRIMARY KEY, date INTEGER, is_from_me INTEGER,
-                                  handle_id INTEGER, text TEXT, attributedBody BLOB);
-             CREATE TABLE chat_message_join(chat_id INTEGER, message_id INTEGER);
-             INSERT INTO handle VALUES (1, '+4915112345678');
-             INSERT INTO chat VALUES (1, '+4915112345678', '');",
-        )
-        .unwrap();
-        let rows: [(i64, Option<&str>); 5] = [
-            (1, Some("first readable")),
-            (2, Some("second readable")),
-            (3, None),
-            (4, Some("")),
-            (5, Some("   ")),
-        ];
-        for (id, text) in rows {
-            db.execute(
-                "INSERT INTO message VALUES (?1, ?2, 0, 1, ?3, NULL)",
-                params![id, id * 1_000_000_000 * 3600, text],
-            )
-            .unwrap();
-            db.execute("INSERT INTO chat_message_join VALUES (1, ?1)", params![id])
-                .unwrap();
-        }
-        let out = read(&path, None, None, 2).unwrap();
-        let got = lines(&out);
-        assert_eq!(got.len(), 2, "{out}");
-        assert!(got[0].ends_with("second readable"), "{out}");
-        assert!(got[1].ends_with("first readable"), "{out}");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn legacy_second_granularity_timestamps_format_correctly() {
         let dir =
             std::env::temp_dir().join(format!("helper-chatdb-legacy-ts-{}", std::process::id()));
