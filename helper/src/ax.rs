@@ -1233,8 +1233,20 @@ fn is_bate(owner: &str) -> bool {
     owner.eq_ignore_ascii_case("bate")
 }
 
-/// Whether a window of Bate's is on screen now, at any layer. Fails closed: true when the
-/// windows cannot be listed.
+/// `NSStatusWindowLevel`: the layer of a menu-bar status item, and of the Quick Ask panel.
+const STATUS_LAYER: i64 = 25;
+/// Taller than any menu bar: a status-layer window this low is a status item, not a panel.
+const MENU_BAR_MAX_HEIGHT: f64 = 50.0;
+
+/// Whether a window keeps `screencapture` from drawing the screen: one of Bate's, but not its
+/// menu-bar status item, which shows only Bate's icon and is up as long as Bate runs. The Quick
+/// Ask panel shares the status item's layer, so the window's height tells them apart.
+fn blocks_capture(owner: &str, layer: i64, height: f64) -> bool {
+    is_bate(owner) && !(layer == STATUS_LAYER && height <= MENU_BAR_MAX_HEIGHT)
+}
+
+/// Whether a window of Bate's other than its status item is on screen now, at any layer. Fails
+/// closed: true when the windows cannot be listed, or an entry lacks its layer or size.
 fn bate_shown() -> bool {
     // SAFETY: plain call; the list is ours to release, which the wrapper does.
     let list = unsafe { CGWindowListCopyWindowInfo(1, 0) };
@@ -1248,7 +1260,14 @@ fn bate_shown() -> bool {
     (0..count).any(|i| {
         // SAFETY: `i` is in range; the entries are dictionaries.
         let entry = unsafe { CFArrayGetValueAtIndex(list.as_CFTypeRef().cast(), i) };
-        string(get(entry, "kCGWindowOwnerName")).is_some_and(|owner| is_bate(&owner))
+        let Some(owner) = string(get(entry, "kCGWindowOwnerName")) else {
+            return false;
+        };
+        let layer = int(get(entry, "kCGWindowLayer")).unwrap_or(0);
+        let height = get(entry, "kCGWindowBounds")
+            .and_then(|bounds| float(get(bounds.as_CFTypeRef(), "Height")))
+            .unwrap_or(f64::MAX);
+        blocks_capture(&owner, layer, height)
     })
 }
 
@@ -1346,6 +1365,27 @@ mod tests {
             "the far edge belongs to the next thing"
         );
         assert_eq!(at(700.0, 700.0), None);
+    }
+
+    #[test]
+    fn only_bates_own_windows_block_a_capture_and_its_status_item_does_not() {
+        assert!(
+            !blocks_capture("Bate", STATUS_LAYER, 24.0),
+            "the status item"
+        );
+        assert!(
+            !blocks_capture("Bate", STATUS_LAYER, 37.0),
+            "on a notched display"
+        );
+        assert!(blocks_capture("Bate", 0, 24.0), "a window");
+        assert!(blocks_capture("Bate", 0, 700.0));
+        assert!(
+            blocks_capture("Bate", STATUS_LAYER, 340.0),
+            "the Quick Ask panel"
+        );
+        assert!(blocks_capture("bate", 3, 200.0), "a floating panel");
+        assert!(!blocks_capture("Notes", 0, 700.0));
+        assert!(!blocks_capture("Notes", STATUS_LAYER, 24.0));
     }
 
     #[test]
