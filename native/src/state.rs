@@ -56,6 +56,7 @@ pub struct Bot {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub fallback_model: Option<String>,
+    pub provider_id: Option<String>,
     pub project: Option<BotProject>,
 }
 

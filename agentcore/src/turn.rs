@@ -1,7 +1,10 @@
 //! One turn: model call, tool calls, model call, … until the model stops calling tools.
 
 use crate::mcp::Servers;
-use crate::model::{Api, Ask, Call, Delta, Provider, RETRIES, Reply, millis};
+use crate::model::{
+    Api, Ask, Call, CircuitBreaker, Delta, Fail, FallbackPolicy, Provider, RETRIES, Reply, Route,
+    millis,
+};
 use crate::session::Session;
 use crate::tools::{self, Control, lock};
 use crate::{Out, Work};
@@ -13,7 +16,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -52,6 +55,10 @@ pub struct Turn {
     pub fast_model: Option<String>,
     /// Latched once this turn switches to `fallback_model` so later rounds do not re-hit a dead primary.
     pub used_fallback: AtomicBool,
+    /// Optional cross-provider failover policy and shared cooldown circuit breaker.
+    pub fallback: Option<(FallbackPolicy, Arc<Mutex<CircuitBreaker>>)>,
+    /// Sub-agents started so far in this turn (shared across nested sub-agents).
+    pub subagents_spawned: AtomicUsize,
     /// MCP tool names whose full JSON schemas have been hydrated on demand via `load_tool_schema`.
     pub hydrated_tools: Mutex<HashSet<String>>,
     /// `BATE_MODEL_CONTEXT`: the model's context size in tokens. It goes before the size that
@@ -92,6 +99,8 @@ pub type Answer = (String, Result<String, String>);
 pub const OPTIONS: [&str; 2] = [APPROVE, DENY];
 /// Most recent messages a compaction leaves as they are.
 const KEEP: usize = 4;
+/// Minimum byte length of an older tool output before Tier-1 observation masking omits it.
+const MASK_MIN_BYTES: usize = 1024;
 /// Bytes of each older tool result the summariser gets after the server refused the conversation.
 const CLEARED: usize = 2 << 10;
 /// Calls in a row with the same tool, arguments and result before the model is told it is stuck.
@@ -107,6 +116,13 @@ const SUMMARISE: &str = "Summarise the conversation so far for your own later us
     and found, with the exact file paths, commands, names and error text needed to go on; what is in \
     progress, and the next step. If the conversation begins with an earlier summary, keep what still \
     holds from it; where newer messages differ, they win. Answer with the summary only and do not call tools.";
+const SUMMARISE_MERGE: &str = "Summarise and merge the existing summary at the start of the conversation \
+    with the newer turns that follow it for your own later use: the earlier messages will be gone, and \
+    this merged summary is all you keep of them. Keep what still holds from the earlier summary and \
+    update or replace anything superseded by newer turns (newer turns win on conflict). In short lines, \
+    in this order: (1) Goal and user constraints/preferences; (2) Key decisions and why; (3) Modified \
+    file paths, commands run, and findings; (4) Open errors, blockers, and what is in progress with the \
+    next step. Answer with the merged summary only and do not call tools.";
 /// How many times a reply with no text and no tool call is asked again.
 const EMPTY_TRIES: u32 = 2;
 /// Sent after the conversation, and not kept, when the model's reply was empty.
@@ -166,6 +182,8 @@ const CHECKER: &str = "You check another assistant's answer. You are given what 
 
 /// How deep sub-agents nest: one at this depth cannot start another.
 pub const MAX_DEPTH: usize = 5;
+/// Most sub-agents one turn (including nested sub-agents) may start.
+pub const MAX_SUBAGENTS: usize = 8;
 /// The tool that starts a sub-agent.
 const AGENT: &str = "agent";
 const SUB_AGENT: &str = "\n\nYou are a sub-agent: another agent handed you the one task below and \
@@ -682,7 +700,58 @@ fn verdict(reply: &str) -> Result<(bool, String), String> {
     }
 }
 
+/// Choose where compaction splits `messages`: `messages[..cut]` is summarised and `messages[cut..]`
+/// is kept verbatim. Keeps at least `KEEP` messages, extends backwards while the kept tail stays
+/// within 20% of `window` (capped at half the conversation, and disabled during overflow `clear`),
+/// and never separates a `tool` result from its preceding `assistant` tool call.
+fn compact_cut(
+    messages: &[Value],
+    window: usize,
+    bytes_per_token: f64,
+    starts_with_summary: bool,
+    clear: bool,
+) -> usize {
+    let mut cut = messages.len().saturating_sub(KEEP);
+    // A tool result stays with the call it answers.
+    while cut > 0 && messages[cut]["role"] == "tool" {
+        cut -= 1;
+    }
+    let min_cut = if starts_with_summary { 2 } else { 1 };
+    if clear || cut <= min_cut {
+        return cut;
+    }
+    let total_bytes = crate::session::size(messages);
+    let tail_budget = ((window / 5) as f64 * bytes_per_token) as usize;
+    let budget = tail_budget.min(total_bytes / 2);
+    let mut tail_bytes = crate::session::size(&messages[cut..]);
+    while cut > min_cut {
+        let mut candidate = cut - 1;
+        while candidate > 0 && messages[candidate]["role"] == "tool" {
+            candidate -= 1;
+        }
+        if candidate < min_cut {
+            break;
+        }
+        let added = crate::session::size(&messages[candidate..cut]);
+        if tail_bytes + added > budget {
+            break;
+        }
+        cut = candidate;
+        tail_bytes += added;
+    }
+    cut
+}
+
 impl Turn {
+    /// Configures cross-provider failover and shares `breaker` across turns.
+    pub fn set_fallback_policy(
+        &mut self,
+        policy: FallbackPolicy,
+        breaker: Arc<Mutex<CircuitBreaker>>,
+    ) {
+        self.fallback = Some((policy, breaker));
+    }
+
     /// The model's size in tokens: what the person set, else what the token said, else `CONTEXT`.
     fn window(&self, holds: Option<usize>) -> usize {
         self.context.or(holds).unwrap_or(CONTEXT)
@@ -791,15 +860,25 @@ impl Turn {
                 // The summary was a model call of its own, and can have been a long one.
                 token = self.get_token();
             }
-            let (url, key, api, model, _) = match token {
+            let (url, key, api, model, holds) = match token {
                 Ok(token) => token,
                 Err(_) if self.control.aborted() => return Ok(TurnEnd::Aborted),
                 Err(e) => return Err(e),
             };
+            let window = self.window(holds);
+            let masked: Vec<Value>;
+            let mut was_masked = false;
+            let view = if session.tokens().max(session.guessed()) >= window.saturating_mul(6) / 10 {
+                masked = crate::session::mask_observations(&session.messages, KEEP, MASK_MIN_BYTES);
+                was_masked = masked != session.messages;
+                &masked[..]
+            } else {
+                &session.messages[..]
+            };
             let mut ask = self.ask_model(
                 &model,
                 &system,
-                &session.messages,
+                view,
                 (empties > 0).then_some(&empty),
                 &tools,
             );
@@ -843,10 +922,14 @@ impl Turn {
             // Output tokens are left out: they count thinking, which the model is not sent again.
             // An input count of 0 is a server that did not count input, not an empty context.
             if let Some(usage) = usage.filter(|u| u.input > 0) {
-                session.measured(usage.input as usize);
+                if was_masked {
+                    session.measured_masked(usage.input as usize);
+                } else {
+                    session.measured(usage.input as usize);
+                }
                 self.out.send(&Event::Context {
                     used: usage.input,
-                    size: self.window(holds) as u64,
+                    size: window as u64,
                 });
             }
             // Only thinking, or nothing: small models do this, and the turn would end with no answer.
@@ -898,7 +981,7 @@ impl Turn {
                 check.note(call, &result);
                 // The window got the whole result in `ToolEnd`; the model gets what fits.
                 session
-                    .push(repeats.note(call, fit(result, self.window(holds))))
+                    .push(repeats.note(call, fit(result, window)))
                     .map_err(saved)?;
             }
         }
@@ -1001,7 +1084,9 @@ impl Turn {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             });
-            let reply = self.stream_until(&stop, url, key.as_deref(), api, &ask, |_| {});
+            // A check may ask another model or server: it neither follows nor moves the
+            // primary's breaker, and does not switch to the turn's fallback.
+            let reply = self.stream_until(&stop, url, key.as_deref(), api, &ask, false, |_| {});
             over.store(true, Ordering::SeqCst);
             reply
         })?;
@@ -1055,17 +1140,22 @@ impl Turn {
             Err(out) => (out, true),
         };
         let image = lock(&self.control.image).take();
-        // The copy goes before the result, which names it.
-        let undo = lock(&self.control.kept).take().and_then(|k| {
-            let id = crate::session::new_id().ok()?;
-            self.out.send(&Event::Kept {
-                id: id.clone(),
-                path: k.path,
-                earlier: k.earlier,
-                after: k.after,
-            });
-            Some(id)
-        });
+        // The copies go before the result, which names the first (for single-file tools, the only one).
+        let kept_list = std::mem::take(&mut *lock(&self.control.kept));
+        let mut undo = None;
+        for k in kept_list {
+            if let Ok(id) = crate::session::new_id() {
+                self.out.send(&Event::Kept {
+                    id: id.clone(),
+                    path: k.path,
+                    earlier: k.earlier,
+                    after: k.after,
+                });
+                if undo.is_none() {
+                    undo = Some(id);
+                }
+            }
+        }
         self.out.send(&Event::ToolEnd {
             call: id,
             output: output.clone(),
@@ -1105,7 +1195,15 @@ impl Turn {
                 };
             }
             let (url, key, api, model, holds) = self.get_token()?;
-            let ask = self.ask_model(&model, &system, &messages, None, &tools);
+            let window = self.window(holds);
+            let masked: Vec<Value>;
+            let view = if crate::session::size(&messages) / 4 >= window.saturating_mul(6) / 10 {
+                masked = crate::session::mask_observations(&messages, KEEP, MASK_MIN_BYTES);
+                &masked[..]
+            } else {
+                &messages[..]
+            };
+            let ask = self.ask_model(&model, &system, view, None, &tools);
             let Reply {
                 text,
                 mut calls,
@@ -1136,7 +1234,7 @@ impl Turn {
             ));
             for call in &calls {
                 let result = self.run_call(mcp, call, depth, &format!("agent{n}/"));
-                messages.push(repeats.note(call, fit(result, self.window(holds))));
+                messages.push(repeats.note(call, fit(result, window)));
             }
         }
     }
@@ -1162,11 +1260,13 @@ impl Turn {
         ask: &Ask,
         on: impl FnMut(Delta),
     ) -> Result<Reply, String> {
-        self.stream_until(self.control.aborted_flag(), url, key, api, ask, on)
+        self.stream_until(self.control.aborted_flag(), url, key, api, ask, true, on)
     }
 
-    /// `stream` that gives up when `abort` is set. On an eligible primary failure before any
-    /// output was streamed, switches to `fallback_model` for the rest of this turn.
+    /// `stream` that gives up when `abort` is set. With `failover`, a configured cross-provider
+    /// `FallbackPolicy` routes through its `CircuitBreaker`, or else the same provider's
+    /// `fallback_model` is switched to for the rest of this turn; without, `url` alone is asked.
+    #[allow(clippy::too_many_arguments)]
     fn stream_until(
         &self,
         abort: &AtomicBool,
@@ -1174,11 +1274,16 @@ impl Turn {
         key: Option<&str>,
         api: Api,
         ask: &Ask,
+        failover: bool,
         mut on: impl FnMut(Delta),
     ) -> Result<Reply, String> {
-        let mut call_stream = |ask: &Ask| -> Result<Reply, crate::model::Fail> {
+        let mut call_endpoint = |ep_url: &str,
+                                 ep_key: Option<&str>,
+                                 ep_api: Api,
+                                 ep_ask: &Ask|
+         -> Result<Reply, Fail> {
             self.provider
-                .stream(url, key, api, ask, abort, |d| match d {
+                .stream(ep_url, ep_key, ep_api, ep_ask, abort, |d| match d {
                     Delta::Retry { .. } => self.out.send(&event(d)),
                     // The provider ran it: shown like a tool call of ours, done at once.
                     Delta::Search { id, query, failed } => {
@@ -1199,43 +1304,106 @@ impl Turn {
                     d => on(d),
                 })
         };
-        let fallback = self.fallback_model.as_deref().filter(|m| !m.is_empty());
-        let using_fallback = self.used_fallback.load(Ordering::Relaxed);
-        let effective = if using_fallback && let Some(fb) = fallback {
-            Ask {
-                model: fb,
-                effort: None,
-                ..*ask
-            }
-        } else {
-            Ask { ..*ask }
-        };
-        let mut reply = match call_stream(&effective) {
-            Ok(reply) => reply,
-            Err(fail)
-                if fail.fallback_eligible
-                    && !fail.streamed
-                    && !abort.load(Ordering::SeqCst)
-                    && !using_fallback =>
-            {
-                if let Some(fb) = fallback.filter(|fb| *fb != ask.model) {
-                    self.used_fallback.store(true, Ordering::Relaxed);
+        let mut reply = if !failover {
+            call_endpoint(url, key, api, ask).map_err(|f| f.why)?
+        } else if let Some((policy, breaker)) = &self.fallback {
+            let route = lock(breaker).route_at(Instant::now());
+            match route {
+                Route::Fallback => {
                     self.out.send(&Event::Fallback {
                         from: ask.model.to_owned(),
-                        to: fb.to_owned(),
-                        error: fail.why,
+                        to: policy.target.model.clone(),
+                        error: "primary circuit breaker open; routing to fallback provider".into(),
                     });
                     let backup = Ask {
-                        model: fb,
+                        model: &policy.target.model,
                         effort: None,
                         ..*ask
                     };
-                    call_stream(&backup).map_err(|f| f.why)?
-                } else {
-                    return Err(fail.why);
+                    call_endpoint(
+                        &policy.target.url,
+                        policy.target.api_key.as_deref(),
+                        policy.target.effective_api(),
+                        &backup,
+                    )
+                    .map_err(|f| f.why)?
                 }
+                Route::Primary | Route::PrimaryProbe => match call_endpoint(url, key, api, ask) {
+                    Ok(reply) => {
+                        if !reply.aborted {
+                            lock(breaker).record_primary_success();
+                        }
+                        reply
+                    }
+                    Err(fail) => {
+                        if abort.load(Ordering::SeqCst) {
+                            return Err(fail.why);
+                        }
+                        let eligible = policy.matches(&fail);
+                        lock(breaker).record_primary_failure_at(Instant::now(), eligible);
+                        if eligible {
+                            self.out.send(&Event::Fallback {
+                                from: ask.model.to_owned(),
+                                to: policy.target.model.clone(),
+                                error: fail.why,
+                            });
+                            let backup = Ask {
+                                model: &policy.target.model,
+                                effort: None,
+                                ..*ask
+                            };
+                            call_endpoint(
+                                &policy.target.url,
+                                policy.target.api_key.as_deref(),
+                                policy.target.effective_api(),
+                                &backup,
+                            )
+                            .map_err(|f| f.why)?
+                        } else {
+                            return Err(fail.why);
+                        }
+                    }
+                },
             }
-            Err(fail) => return Err(fail.why),
+        } else {
+            let fallback = self.fallback_model.as_deref().filter(|m| !m.is_empty());
+            let using_fallback = self.used_fallback.load(Ordering::Relaxed);
+            let effective = if using_fallback && let Some(fb) = fallback {
+                Ask {
+                    model: fb,
+                    effort: None,
+                    ..*ask
+                }
+            } else {
+                Ask { ..*ask }
+            };
+            match call_endpoint(url, key, api, &effective) {
+                Ok(reply) => reply,
+                Err(fail)
+                    if fail.fallback_eligible
+                        && !fail.streamed
+                        && !abort.load(Ordering::SeqCst)
+                        && !using_fallback =>
+                {
+                    if let Some(fb) = fallback.filter(|fb| *fb != ask.model) {
+                        self.used_fallback.store(true, Ordering::Relaxed);
+                        self.out.send(&Event::Fallback {
+                            from: ask.model.to_owned(),
+                            to: fb.to_owned(),
+                            error: fail.why,
+                        });
+                        let backup = Ask {
+                            model: fb,
+                            effort: None,
+                            ..*ask
+                        };
+                        call_endpoint(url, key, api, &backup).map_err(|f| f.why)?
+                    } else {
+                        return Err(fail.why);
+                    }
+                }
+                Err(fail) => return Err(fail.why),
+            }
         };
         // A call given up on has no `usage` to wait for.
         if !reply.aborted {
@@ -1467,9 +1635,10 @@ impl Turn {
         )
     }
 
-    /// Asks the model to summarise all but the last `KEEP` messages and puts the summary in their
-    /// place. Does nothing when there is nothing that old. With `clear`, the summariser gets each
-    /// older tool result cut to `CLEARED`, so a conversation the server refused fits once summarised.
+    /// Asks the model to summarise older messages (keeping a token-budgeted recent tail of at
+    /// least `KEEP` messages) and puts the summary in their place. Does nothing when there is
+    /// nothing old enough. With `clear`, the summariser gets each older tool result cut to
+    /// `CLEARED`, so a conversation the server refused fits once summarised.
     fn compact(
         &self,
         session: &mut Session,
@@ -1478,12 +1647,23 @@ impl Turn {
         clear: bool,
     ) -> Result<(), String> {
         let messages = &session.messages;
-        let mut cut = messages.len().saturating_sub(KEEP);
+        let mut base_cut = messages.len().saturating_sub(KEEP);
         // A tool result stays with the call it answers.
-        while cut > 0 && messages[cut]["role"] == "tool" {
-            cut -= 1;
+        while base_cut > 0 && messages[base_cut]["role"] == "tool" {
+            base_cut -= 1;
         }
         // Nothing old, or only an earlier summary: summarising that again would only lose detail.
+        if base_cut == 0 || (base_cut == 1 && session.starts_with_summary()) {
+            return Ok(());
+        }
+        let (url, key, api, model, holds) = self.get_token()?;
+        let cut = compact_cut(
+            messages,
+            self.window(holds),
+            session.bytes_per_token(),
+            session.starts_with_summary(),
+            clear,
+        );
         if cut == 0 || (cut == 1 && session.starts_with_summary()) {
             return Ok(());
         }
@@ -1505,8 +1685,12 @@ impl Turn {
         } else {
             &messages[..cut]
         };
-        let instruction = json!({"role": "user", "content": SUMMARISE});
-        let (url, key, api, model, holds) = self.get_token()?;
+        let prompt = if session.starts_with_summary() {
+            SUMMARISE_MERGE
+        } else {
+            SUMMARISE
+        };
+        let instruction = json!({"role": "user", "content": prompt});
         let compact_model = self.fast_model.as_deref().unwrap_or(&model);
         let mut ask = self.ask_model(compact_model, system, older, Some(&instruction), tools);
         // The summary is no place for a search.
@@ -1561,10 +1745,22 @@ impl Turn {
                     "Not started: sub-agents nest at most {MAX_DEPTH} deep."
                 ));
             }
-            return match args.get("task").and_then(Value::as_str) {
-                Some(task) if !task.trim().is_empty() => self.sub_agent(mcp, task, depth + 1),
-                _ => Err("`task` must say what the sub-agent is to do.".into()),
+            let task = match args.get("task").and_then(Value::as_str) {
+                Some(task) if !task.trim().is_empty() => task,
+                _ => return Err("`task` must say what the sub-agent is to do.".into()),
             };
+            if self
+                .subagents_spawned
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                    (n < MAX_SUBAGENTS).then_some(n + 1)
+                })
+                .is_err()
+            {
+                return Err(format!(
+                    "Not started: at most {MAX_SUBAGENTS} sub-agents may run in one turn."
+                ));
+            }
+            return self.sub_agent(mcp, task, depth + 1);
         }
         if tool == MESSAGE && !self.peers.is_empty() {
             return self.message(args);
@@ -1587,6 +1783,15 @@ impl Turn {
         }
         if let Some(app) = proto::apple::app(tool) {
             return self.apple(app, args);
+        }
+        // A patch is asked about file by file, each by its full path, once it is known to
+        // apply: a folder's grant then covers only what is in it, and a bad patch asks nothing.
+        if tool == "apply_patch" {
+            for path in tools::patch_targets(&self.work, args)? {
+                let title = format!("Apply patch to {path}");
+                self.allowed(Kind::Write, path, title)?;
+            }
+            return tools::run(tool, args, &self.work, &self.control);
         }
         // Every action is asked about: the service decides from the bot's permissions, and
         // asks the user where they say so. What is asked about is what then runs.
@@ -2130,5 +2335,49 @@ impl Turn {
         };
         *lock(&self.control.question) = None;
         answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_cut_extends_recent_tail_within_budget_and_keeps_tool_pairs() {
+        // 20 short messages (~40 bytes each = ~800 bytes total).
+        // Window = 500 tokens -> 20% budget = 100 tokens = 400 bytes, matching half of 800 bytes.
+        let msgs: Vec<Value> = (0..20)
+            .map(|i| {
+                let role = if i % 2 == 0 { "user" } else { "assistant" };
+                json!({"role": role, "content": format!("msg-{i:02}-padding")})
+            })
+            .collect();
+        let cut = compact_cut(&msgs, 500, 4.0, false, false);
+        // Kept tail must be strictly larger than KEEP (4) and leave older turns to summarise.
+        assert!(cut > 0 && msgs.len() - cut > KEEP, "cut={cut}");
+        assert!(crate::session::size(&msgs[cut..]) <= 400);
+
+        // During overflow (`clear = true`), keep only `KEEP` messages.
+        assert_eq!(compact_cut(&msgs, 500, 4.0, false, true), msgs.len() - KEEP);
+
+        // Tool results are never split away from their assistant call.
+        let mut with_tools = vec![json!({"role": "user", "content": "summary-anchor"})];
+        for i in 0..4 {
+            with_tools.push(json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": format!("c{i}"), "type": "function", "function": {"name": "read", "arguments": "{}"}}]
+            }));
+            with_tools.push(json!({
+                "role": "tool",
+                "tool_call_id": format!("c{i}"),
+                "content": format!("out-{i}")
+            }));
+        }
+        with_tools.push(json!({"role": "assistant", "content": "final"}));
+        with_tools.push(json!({"role": "user", "content": "follow-up"}));
+        let cut = compact_cut(&with_tools, 1000, 4.0, true, false);
+        assert!(cut >= 2, "must not shrink to summary-only: cut={cut}");
+        assert_ne!(with_tools[cut]["role"], "tool");
     }
 }

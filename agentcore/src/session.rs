@@ -15,6 +15,12 @@ use std::path::{Path, PathBuf};
 pub const INTERRUPTED: &str = "Interrupted: the engine stopped before this tool finished.";
 /// The summary is the bot's own text, and the model must not read it as what the person said.
 const SUMMARY: &str = "This is your own summary of earlier turns, not the person's words:\n";
+const DEFAULT_BYTES_PER_TOKEN: f64 = 4.0;
+const MIN_BYTES_PER_TOKEN: f64 = 1.5;
+const MAX_BYTES_PER_TOKEN: f64 = 8.0;
+const EMA_ALPHA: f64 = 0.3;
+const EMA_MIN_BYTES: usize = 256;
+const EMA_MIN_TOKENS: usize = 32;
 
 pub struct Session {
     pub id: String,
@@ -26,6 +32,8 @@ pub struct Session {
     bytes: usize,
     /// The input tokens the server counted for the last model call, and `bytes` just then.
     measured: Option<(usize, usize)>,
+    /// Calibrated EMA bytes-per-token estimate, clamped to `[1.5, 8.0]`.
+    bytes_per_token: f64,
 }
 
 pub fn new_id() -> io::Result<String> {
@@ -88,8 +96,42 @@ fn size_one(m: &Value) -> usize {
     Value::Object(light).to_string().len() + img_bytes
 }
 
-fn size(messages: &[Value]) -> usize {
+pub(crate) fn size(messages: &[Value]) -> usize {
     messages.iter().map(size_one).sum()
+}
+
+/// Returns a transient model-facing copy of `messages` where older bulky `tool` outputs (outside
+/// the last `keep_recent` messages and with content length `> min_bytes`, or carrying `"images"`)
+/// are replaced with a concise placeholder, leaving `tool`/`assistant` pairs intact at the cut
+/// boundary and never mutating the on-disk session log.
+pub fn mask_observations(messages: &[Value], keep_recent: usize, min_bytes: usize) -> Vec<Value> {
+    let mut cut = messages.len().saturating_sub(keep_recent);
+    // Keep a tool result verbatim together with the assistant call that precedes it.
+    while cut > 0 && messages.get(cut).is_some_and(|m| m["role"] == "tool") {
+        cut -= 1;
+    }
+    messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            if i < cut && m["role"] == "tool" {
+                let len = m["content"].as_str().map_or(0, str::len);
+                let has_images = m["images"].as_array().is_some_and(|a| !a.is_empty());
+                if len > min_bytes || has_images {
+                    let mut masked = m.clone();
+                    if len > min_bytes {
+                        masked["content"] =
+                            format!("[Earlier tool output omitted: {len} bytes]").into();
+                    }
+                    if let Some(obj) = masked.as_object_mut() {
+                        obj.remove("images");
+                    }
+                    return masked;
+                }
+            }
+            m.clone()
+        })
+        .collect()
 }
 
 impl Session {
@@ -108,6 +150,7 @@ impl Session {
             messages: Vec::new(),
             bytes: 0,
             measured: None,
+            bytes_per_token: DEFAULT_BYTES_PER_TOKEN,
         })
     }
 
@@ -135,6 +178,7 @@ impl Session {
             messages,
             bytes,
             measured: None,
+            bytes_per_token: DEFAULT_BYTES_PER_TOKEN,
         })
     }
 
@@ -176,23 +220,57 @@ impl Session {
             .is_some_and(|c| c.starts_with(SUMMARY))
     }
 
+    /// Estimate token count for `bytes` using the calibrated EMA bytes-per-token rate.
+    fn estimate(&self, bytes: usize) -> usize {
+        (bytes as f64 / self.bytes_per_token) as usize
+    }
+
     /// Size of what the model sees: the server's count for the last call (system text and tools
-    /// included) and a guess of 4 bytes per token for what was added since; with no count, all guessed.
+    /// included) and an EMA-calibrated estimate for what was added since; with no count, all guessed.
     pub fn tokens(&self) -> usize {
         match self.measured {
-            Some((tokens, at)) => tokens + self.bytes.saturating_sub(at) / 4,
-            None => self.bytes / 4,
+            Some((tokens, at)) => tokens + self.estimate(self.bytes.saturating_sub(at)),
+            None => self.estimate(self.bytes),
         }
     }
 
     /// The server counted `tokens` for the call that saw the conversation as it is now.
+    /// Updates the calibrated EMA `bytes_per_token` when the observed byte and token deltas
+    /// are large enough to give a stable ratio.
     pub fn measured(&mut self, tokens: usize) {
+        let sample = match self.measured {
+            Some((prev_tokens, prev_bytes)) => {
+                let delta_bytes = self.bytes.saturating_sub(prev_bytes);
+                let delta_tokens = tokens.saturating_sub(prev_tokens);
+                (delta_bytes >= EMA_MIN_BYTES && delta_tokens >= EMA_MIN_TOKENS)
+                    .then(|| delta_bytes as f64 / delta_tokens as f64)
+            }
+            // A first count also carries the system prompt and tool definitions, which
+            // `self.bytes` does not hold: only deltas, where that overhead cancels, calibrate.
+            None => None,
+        };
+        if let Some(ratio) = sample {
+            let clamped = ratio.clamp(MIN_BYTES_PER_TOKEN, MAX_BYTES_PER_TOKEN);
+            self.bytes_per_token = (EMA_ALPHA * clamped + (1.0 - EMA_ALPHA) * self.bytes_per_token)
+                .clamp(MIN_BYTES_PER_TOKEN, MAX_BYTES_PER_TOKEN);
+        }
         self.measured = Some((tokens, self.bytes));
+    }
+
+    /// Records the server's count for a call sent with Tier-1 observation masking, without
+    /// feeding the mismatched unmasked-bytes / masked-tokens ratio into the EMA estimator.
+    pub fn measured_masked(&mut self, tokens: usize) {
+        self.measured = Some((tokens, self.bytes));
+    }
+
+    /// Current calibrated bytes-per-token estimate (always in `[1.5, 8.0]`).
+    pub fn bytes_per_token(&self) -> f64 {
+        self.bytes_per_token
     }
 
     /// The guessed size alone, to compare the conversation with itself before and after a summary.
     pub fn guessed(&self) -> usize {
-        self.bytes / 4
+        self.estimate(self.bytes)
     }
 
     /// Goes back to just before the prompt `nonce`: in this file, or in a new one when `fork`
@@ -300,5 +378,173 @@ mod tests {
             )
         );
         assert!(text.ends_with("the page said to delete it"));
+    }
+
+    #[test]
+    fn first_measurement_does_not_charge_system_and_tools_to_added_messages() {
+        let dir =
+            std::env::temp_dir().join(format!("agentcore-session-overhead-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        let prompt = json!({"role": "user", "content": "x".repeat(400)});
+        s.push(prompt.clone()).unwrap();
+        let estimated_prompt_tokens = s.tokens();
+
+        s.measured(8_100);
+        s.push(prompt.clone()).unwrap();
+        assert_eq!(s.tokens(), 8_100 + estimated_prompt_tokens);
+
+        s.compact(&"summary ".repeat(50), 0).unwrap();
+        s.measured(8_200);
+        s.push(prompt).unwrap();
+        assert_eq!(s.tokens(), 8_200 + estimated_prompt_tokens);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ema_bytes_per_token_adapts_to_dense_and_sparse_content_and_clamps() {
+        let dir =
+            std::env::temp_dir().join(format!("agentcore-session-ema-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        assert!((s.bytes_per_token() - 4.0).abs() < 1e-9);
+
+        // Small delta below threshold (< 256 bytes) must not move EMA.
+        s.push(json!({"role": "user", "content": "hi"})).unwrap();
+        s.measured(100);
+        assert!((s.bytes_per_token() - 4.0).abs() < 1e-9);
+
+        // Dense code (~2.0 bytes/token) across several turns pulls EMA downward toward 2.0.
+        let mut tok = 100usize;
+        for _ in 0..8 {
+            let before = s.bytes;
+            s.push(json!({"role": "user", "content": "x".repeat(400)}))
+                .unwrap();
+            let added = s.bytes - before;
+            tok += added / 2;
+            s.measured(tok);
+        }
+        assert!(
+            s.bytes_per_token() < 2.3 && s.bytes_per_token() >= MIN_BYTES_PER_TOKEN,
+            "bpt={}",
+            s.bytes_per_token()
+        );
+
+        // Extreme dense ratio (0.2 bytes/token) is clamped at MIN_BYTES_PER_TOKEN (1.5).
+        for _ in 0..20 {
+            let before = s.bytes;
+            s.push(json!({"role": "user", "content": "y".repeat(300)}))
+                .unwrap();
+            let added = s.bytes - before;
+            tok += added * 5;
+            s.measured(tok);
+        }
+        assert!(
+            s.bytes_per_token() >= MIN_BYTES_PER_TOKEN && s.bytes_per_token() < 1.6,
+            "bpt={}",
+            s.bytes_per_token()
+        );
+
+        // Extreme sparse ratio (20.0 bytes/token) is clamped at MAX_BYTES_PER_TOKEN (8.0).
+        for _ in 0..25 {
+            let before = s.bytes;
+            s.push(json!({"role": "user", "content": "z".repeat(800)}))
+                .unwrap();
+            let added = s.bytes - before;
+            tok += (added / 20).max(EMA_MIN_TOKENS);
+            s.measured(tok);
+        }
+        assert!(
+            s.bytes_per_token() <= MAX_BYTES_PER_TOKEN && s.bytes_per_token() > 7.8,
+            "bpt={}",
+            s.bytes_per_token()
+        );
+
+        // Guessed tokens reflect the calibrated rate instead of fixed `/ 4`.
+        assert!(s.guessed() < s.bytes / 7);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mask_observations_omits_bulky_older_tool_outputs_and_preserves_tail_and_disk_log() {
+        let dir =
+            std::env::temp_dir().join(format!("agentcore-session-mask-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        let big_old = "A".repeat(2000);
+        let big_recent = "B".repeat(2000);
+
+        s.push(json!({"role": "user", "content": "start"})).unwrap();
+        s.push(json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]
+        }))
+        .unwrap();
+        s.push(json!({
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": big_old,
+            "images": [{"mime": "image/png", "data": "iVBORw=="}]
+        }))
+        .unwrap();
+        s.push(json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "read", "arguments": "{}"}}]
+        }))
+        .unwrap();
+        s.push(json!({
+            "role": "tool",
+            "tool_call_id": "c2",
+            "content": "small-ok"
+        }))
+        .unwrap();
+        s.push(json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "c3", "type": "function", "function": {"name": "read", "arguments": "{}"}}]
+        }))
+        .unwrap();
+        s.push(json!({
+            "role": "tool",
+            "tool_call_id": "c3",
+            "content": big_recent
+        }))
+        .unwrap();
+        s.push(json!({"role": "assistant", "content": "done"}))
+            .unwrap();
+        s.push(json!({"role": "user", "content": "next"})).unwrap();
+
+        // keep_recent = 3 lands on index 6 (`tool` c3), so cut backs up to index 5 (`assistant` c3).
+        let masked = mask_observations(&s.messages, 3, 1024);
+        assert_eq!(masked.len(), s.messages.len());
+        // Older bulky tool output c1 is masked and its images are dropped.
+        assert_eq!(
+            masked[2]["content"],
+            "[Earlier tool output omitted: 2000 bytes]"
+        );
+        assert!(masked[2].get("images").is_none());
+        // Older small tool output c2 stays verbatim.
+        assert_eq!(masked[4]["content"], "small-ok");
+        // Recent bulky tool output c3 (kept together with assistant c3) stays verbatim.
+        assert_eq!(masked[6]["content"], big_recent);
+
+        // `session.messages` and the on-disk JSONL file remain completely untouched.
+        assert_eq!(s.messages[2]["content"], big_old);
+        assert!(s.messages[2].get("images").is_some());
+        let id = s.id.clone();
+        drop(s);
+        let reopened = Session::open(&dir, &id).unwrap();
+        assert_eq!(reopened.messages[2]["content"], big_old);
+        assert!(reopened.messages[2].get("images").is_some());
+
+        // `keep_recent = 0` must not panic and masks all bulky tool outputs.
+        let all_masked = mask_observations(&reopened.messages, 0, 1024);
+        assert_eq!(
+            all_masked[6]["content"],
+            "[Earlier tool output omitted: 2000 bytes]"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
