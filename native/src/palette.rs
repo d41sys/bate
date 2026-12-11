@@ -46,6 +46,7 @@ const SEARCH: &str = "palette:search";
 /// as the page says it.
 pub const PAUSE: &str = "nav:pause";
 pub const ORDER: &str = "nav:order";
+pub const PROFILE: &str = "nav:profile";
 /// How many hits the search is asked for.
 const LIMIT: u32 = 20;
 /// The part of the window's height above the panel (`margin: 12vh auto 0`).
@@ -158,6 +159,11 @@ pub fn covered(app: &App) -> bool {
 
 /// ⌘K: the palette opens, with nothing typed.
 pub fn open(app: &mut App) {
+    open_with_query(app, "");
+}
+
+/// Opens the palette pre-filtered to `query` without triggering a conversation search.
+pub fn open_with_query(app: &mut App, query: &str) {
     if covered(app) {
         return;
     }
@@ -166,7 +172,7 @@ pub fn open(app: &mut App) {
     app.palette.reload();
     let p = &mut app.palette;
     p.open = true;
-    p.query.clear();
+    p.query = query.to_owned();
     p.at = 0;
     p.hits.clear();
     p.searching = false;
@@ -239,7 +245,7 @@ pub fn pause_over(app: &mut App, round: u64) {
 /// says why it could not, and a refusal of a change the sidebar or the palette made is the red
 /// banner's. Run after every line taken in.
 pub fn after_lines(app: &mut App) {
-    for key in [PAUSE, ORDER] {
+    for key in [PAUSE, ORDER, PROFILE] {
         if let Some(failure) = app.state.pages.saves.failure(key).cloned() {
             app.state.error = Some(failure.message);
             app.state.pages.saves.clear(key);
@@ -361,6 +367,7 @@ pub fn run_it(app: &mut App, act: &mut Act, run: Do) {
         Do::NewProject => crate::projects::ask_new(app),
         Do::NewWindow => crate::window::new_window(app, act),
         Do::Pause(paused) => pause(app, None, paused),
+        Do::BrowserProfile { bot, profile } => set_browser_profile(app, &bot, &profile),
         Do::Addons(name) => {
             app.go(Screen::Addons);
             if let Some(tab) = Tab::ALL.iter().copied().find(|t| t.name() == name) {
@@ -396,6 +403,16 @@ pub fn pause(app: &mut App, bot: Option<&str>, paused: bool) {
         None => json!({"paused": paused}),
     };
     app.run(PAUSE, "set_paused", fields, &[]);
+}
+
+/// Switches one bot's browser profile (`set_bot` with `browserProfile`).
+pub fn set_browser_profile(app: &mut App, bot: &str, profile: &str) {
+    app.run(
+        PROFILE,
+        "set_bot",
+        json!({"bot": bot, "browserProfile": profile}),
+        &[],
+    );
 }
 
 /// The sidebar's order is changed: `moved` goes where `onto` is. The list shows it at once, so

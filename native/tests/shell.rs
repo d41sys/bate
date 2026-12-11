@@ -423,6 +423,161 @@ fn the_answer_comes_in_the_panel_while_the_bot_works_and_when_it_is_done() {
 }
 
 #[test]
+fn quick_ask_refinement_chips_appear_only_after_an_answer_and_send_follow_ups_in_same_conversation()
+{
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    // Idle/writing state: no refinement chips.
+    assert!(!has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
+
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Which plums keep their shape?");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+
+    // While running/streaming: refinement chips stay hidden.
+    say(&mut s.w, "b1", json!({"type": "turn_start", "nonce": "x"}));
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "text", "delta": "The late blue plums hold their shape."}),
+    );
+    settle(&mut p.runtime(), |a| a.state.running);
+    p.runtime().finish_rows();
+    assert!(!has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
+
+    // Once the answer finishes: Shorter, Deeper, Simpler chips appear.
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "turn_end", "reason": "done"}),
+    );
+    settle(&mut p.runtime(), |a| !a.state.running);
+    p.runtime().finish_rows();
+    assert!(has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
+    for (suffix, label) in [
+        ("shorter", "Shorter"),
+        ("deeper", "Deeper"),
+        ("simpler", "Simpler"),
+    ] {
+        assert!(has_key(&mut p.runtime(), &format!("quick-refine-{suffix}")));
+        assert!(panel_shows(&p, label));
+    }
+
+    // Clicking Shorter sends a follow-up prompt in the SAME Quick Ask conversation.
+    let new_convs_before = requests_of(&s.w.service, "new_conversation").len();
+    let prompts_before = requests_of(&s.w.service, "prompt").len();
+    panel_press(&p, "quick-refine-shorter");
+    // Chips hide immediately while the follow-up is pending.
+    assert!(!has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
+
+    let sent = s.w.service.wait_request(|r| {
+        r["type"] == "prompt" && r["text"] == "Make that shorter and more concise."
+    });
+    assert_eq!(sent["bot"], "b1");
+    assert_eq!(sent["conversation"], "c-b1");
+    assert_eq!(
+        requests_of(&s.w.service, "new_conversation").len(),
+        new_convs_before,
+        "follow-up reuses the active Quick Ask conversation"
+    );
+    assert_eq!(
+        requests_of(&s.w.service, "prompt").len(),
+        prompts_before + 1
+    );
+
+    // When the follow-up answer arrives and finishes, the chips return.
+    let nonce = sent["nonce"].as_str().unwrap().to_owned();
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "prompt", "nonce": nonce, "text": "Make that shorter and more concise."}),
+    );
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "turn_start", "nonce": nonce}),
+    );
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "text", "delta": "Late blue plums."}),
+    );
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "turn_end", "reason": "done"}),
+    );
+    settle(&mut p.runtime(), quick_ask::ready);
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "Late blue plums."));
+    assert!(has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
+}
+
+#[test]
+fn quick_ask_queued_followup_shows_queued_notice_without_working_indicator() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Which plums keep their shape?");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+
+    say(&mut s.w, "b1", json!({"type": "turn_start", "nonce": "x"}));
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "text", "delta": "The late blue plums hold their shape."}),
+    );
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "turn_end", "reason": "done"}),
+    );
+    settle(&mut p.runtime(), quick_ask::ready);
+    p.runtime().finish_rows();
+    assert!(has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
+
+    // Bot becomes busy with another queued prompt before the follow-up is clicked.
+    s.w.service.change(|d| {
+        d.queue.insert(
+            "b1".into(),
+            vec![json!({"nonce": "other", "text": "earlier work"})],
+        );
+    });
+    panel_press(&p, "quick-refine-shorter");
+    let sent = s.w.service.wait_request(|r| {
+        r["type"] == "prompt" && r["text"] == "Make that shorter and more concise."
+    });
+    let nonce = sent["nonce"].as_str().unwrap().to_owned();
+    settle(&mut p.runtime(), |a| {
+        a.state.queue.iter().any(|q| q.nonce == nonce)
+    });
+    p.runtime().finish_rows();
+
+    assert!(panel_shows(
+        &p,
+        "The bot is busy with other work. Your question waits its turn."
+    ));
+    assert!(
+        !panel_shows(&p, "Working…"),
+        "queued follow-up must not overlap the working indicator"
+    );
+    assert!(
+        !has_key(&mut p.runtime(), "working-dot-0"),
+        "queued follow-up must not render breathing dots alongside the queued notice"
+    );
+    assert!(!has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
+}
+
+#[test]
 fn how_a_turn_ended_is_said_in_the_panel() {
     for (end, words, absent) in [
         (

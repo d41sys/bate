@@ -41,6 +41,9 @@ pub struct Bot {
     pub network: Option<Vec<String>>,
     pub agent: Option<Vec<String>>,
     pub browser_taken: bool,
+    /// Named browser profile for this bot (`default`, `work`, `personal`, `dev`, …); `None` when
+    /// the service does not report browser profiles.
+    pub browser_profile: Option<String>,
     pub recording: bool,
     pub instructions: String,
     pub step_limit: u32,

@@ -18,6 +18,7 @@ use crate::forms;
 use crate::icons::{Glyph, sign, sign_icon};
 use crate::later;
 use crate::lists;
+use crate::live_strip;
 use crate::nav::{self, RowState};
 use crate::pages;
 use crate::settings;
@@ -184,6 +185,44 @@ fn badge(word: &str, fill: Color, ink: Color) -> V {
         )
 }
 
+/// A subtle Zinc pill showing a bot's non-default browser profile (e.g. `Work`, `Personal`, `Dev`).
+fn profile_pill(key: String, label: &str, k: &Tokens) -> V {
+    row()
+        .key(key)
+        .shrink(0.0)
+        .pad_xy(SPACE_2, 0.0)
+        .radius(RADIUS_PILL)
+        .fill(k.bg_soft_2)
+        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
+        .align(Align::Center)
+        .child(
+            text(label)
+                .max_lines(1)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .weight(500)
+                .color(k.fg_muted),
+        )
+}
+
+/// A clickable Zinc pill button in the header showing the active bot's non-default browser profile.
+fn profile_pill_button(key: String, label: &str, k: &Tokens) -> V {
+    controls::button(k, key, &format!("Browser profile: {label}"), false)
+        .pad_xy(SPACE_2, 0.0)
+        .radius(RADIUS_PILL)
+        .fill(k.bg_soft_2)
+        .hover_fill(k.bg_soft_3)
+        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border_strong))
+        .child(
+            text(label)
+                .max_lines(1)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .weight(500)
+                .color(k.fg_muted),
+        )
+}
+
 fn name_text(name: &str, k: &Tokens) -> V {
     text(name)
         .max_lines(1)
@@ -212,6 +251,9 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         })
         .child(avatar(bot, AVATAR, k))
         .child(name_text(&bot.name, k));
+    if let Some(profile) = nav::profile_badge(bot.browser_profile.as_deref()) {
+        r = r.child(profile_pill(format!("bot-profile-{}", bot.id), &profile, k));
+    }
     match nav::row_state(bot, app.state.unread.contains(&bot.id)) {
         RowState::Working => {
             r = r
@@ -741,6 +783,14 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     if let Some(later) = later::chips(app, k, lane) {
         waiting = waiting.child(column_in(lane, later));
     }
+    if let Some(strip) = live_strip::view(app, bot, k) {
+        waiting = waiting.child(
+            col()
+                .shrink(0.0)
+                .pad_xy(0.0, SPACE_1)
+                .child(column_in(lane, strip)),
+        );
+    }
     s = s.child(waiting).child(composer(app, cx, k, bot));
     if starters::fresh(app) {
         s = s.child(starters::foot(k, lane));
@@ -796,12 +846,32 @@ pub(crate) fn header(app: &App, bot: &Bot, k: &Tokens, page: Option<&str>) -> V 
     if let Some(project) = &bot.project {
         who = who.child(crate::projects::crumb(k, project));
     }
-    let mut head = pages::header(true).child(who.child(pages::title(
+    who = who.child(pages::title(
         k,
         &bot.name,
         Some(avatar(bot, AVATAR, k)),
         page,
-    )));
+    ));
+    if let Some(profile) = nav::profile_badge(bot.browser_profile.as_deref()) {
+        who = who.child(
+            row()
+                .shrink(0.0)
+                .pad_edges(Edges {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: SPACE_2,
+                })
+                .child(
+                    profile_pill_button("header-browser-profile".to_owned(), &profile, k)
+                        .tip(format!("Browser profile: {profile} — click to switch"))
+                        .on_press(|app: &mut App| {
+                            crate::palette::open_with_query(app, "Switch browser profile");
+                        }),
+                ),
+        );
+    }
+    let mut head = pages::header(true).child(who);
     if page.is_none()
         && let Some(chip) = lists::conversation_chip(app, k)
     {

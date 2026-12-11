@@ -2052,3 +2052,143 @@ fn a_link_in_a_reply_opens_in_the_browser_when_it_is_a_web_address() {
         "only a web address or a mail address goes to the system"
     );
 }
+
+#[test]
+fn live_action_status_strip_shows_active_tool_step_and_controls_only_while_running_tools() {
+    let mut w = opened("b1");
+    // Idle conversation: strip is omitted.
+    assert!(!has_key(&mut w.rt, native::live_strip::STRIP));
+
+    // Running turn without tool calls yet: strip stays omitted.
+    w.service.say(
+        "b1",
+        json!({"type": "prompt", "nonce": "n-live", "text": "Check the site"}),
+    );
+    w.service
+        .say("b1", json!({"type": "turn_start", "nonce": "n-live"}));
+    settle(&mut w.rt, |a| a.state.running);
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, native::live_strip::STRIP));
+
+    // Step 1 finishes, Step 2 (browser) is actively running: strip renders above composer.
+    w.service.say(
+        "b1",
+        json!({"type": "tool_start", "call": "c1", "tool": "read", "args": {"path": "notes.md"}}),
+    );
+    w.service.say(
+        "b1",
+        json!({"type": "tool_end", "call": "c1", "output": "ok", "isError": false}),
+    );
+    w.service.say(
+        "b1",
+        json!({"type": "tool_start", "call": "c2", "tool": "browser", "args": {"url": "https://example.com/status"}}),
+    );
+    settle(&mut w.rt, |a| {
+        a.state
+            .items
+            .iter()
+            .any(|i| matches!(i, native::chat::Item::Tool(c) if c.call == "c2"))
+    });
+    w.rt.finish_rows();
+
+    assert!(has_key(&mut w.rt, native::live_strip::STRIP));
+    assert!(shows(&mut w.rt, "Browser · example.com"));
+    assert!(shows(&mut w.rt, "Step 2"));
+    assert!(has_key(&mut w.rt, native::live_strip::PAUSE));
+    assert!(has_key(&mut w.rt, native::live_strip::STOP));
+    let strip = by_key(&mut w.rt, native::live_strip::STRIP);
+    let composer = by_key(&mut w.rt, "box");
+    assert!(
+        strip.y + strip.h <= composer.y + 1.0,
+        "live status strip sits above the composer"
+    );
+
+    // 1-click Pause emits `set_paused` for this bot.
+    assert!(w.rt.press_key(native::live_strip::PAUSE));
+    let paused = w.service.wait_request(|r| r["type"] == "set_paused");
+    assert_eq!(paused["bot"], "b1");
+    assert_eq!(paused["paused"], true);
+
+    // 1-click Stop emits `abort` for this bot.
+    assert!(w.rt.press_key(native::live_strip::STOP));
+    let aborted = w.service.wait_request(|r| r["type"] == "abort");
+    assert_eq!(aborted["bot"], "b1");
+
+    // Once the turn ends, the strip disappears.
+    w.service
+        .say("b1", json!({"type": "turn_end", "reason": "done"}));
+    settle(&mut w.rt, |a| !a.state.running);
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, native::live_strip::STRIP));
+}
+
+#[test]
+fn live_action_status_strip_stays_hidden_when_bot_is_busy_elsewhere_or_turn_ended() {
+    let mut w = opened("b1");
+
+    // Run a turn with a tool call and end it abnormally (appending `Item::Ended`).
+    w.service.say(
+        "b1",
+        json!({"type": "prompt", "nonce": "n-done", "text": "Inspect"}),
+    );
+    w.service
+        .say("b1", json!({"type": "turn_start", "nonce": "n-done"}));
+    w.service.say(
+        "b1",
+        json!({"type": "tool_start", "call": "c-done", "tool": "read", "args": {"path": "README.md"}}),
+    );
+    w.service.say(
+        "b1",
+        json!({"type": "tool_end", "call": "c-done", "output": "ok", "isError": false}),
+    );
+    settle(&mut w.rt, |a| {
+        a.state.running
+            && a.state
+                .items
+                .iter()
+                .any(|i| matches!(i, native::chat::Item::Tool(c) if c.call == "c-done"))
+    });
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, native::live_strip::STRIP));
+
+    // End the turn with `aborted` (which pushes `Item::Ended`), while marking the bot busy
+    // elsewhere (e.g. another conversation or routine).
+    w.service
+        .say("b1", json!({"type": "turn_end", "reason": "aborted"}));
+    w.service.change(|d| d.bots[0]["busy"] = json!(true));
+    w.service.send(json!({"type": "bots_changed"}));
+    settle(&mut w.rt, |a| {
+        !a.state.running
+            && a.bot().is_some_and(|b| b.busy)
+            && a.state
+                .items
+                .iter()
+                .any(|i| matches!(i, native::chat::Item::Ended { .. }))
+    });
+    w.rt.finish_rows();
+
+    assert!(w.rt.state().working(), "bot is busy elsewhere");
+    assert!(
+        !w.rt.state().state.running,
+        "open conversation is not running"
+    );
+    assert!(
+        !has_key(&mut w.rt, native::live_strip::STRIP),
+        "live status strip stays hidden when only bot.busy is true or the turn ended"
+    );
+}
+
+#[test]
+fn sidebar_and_header_show_profile_pill_only_for_non_default_browser_profiles() {
+    let mut data = Data::sample();
+    data.bots[0]["browserProfile"] = json!("work");
+    data.bots[4]["browserProfile"] = json!("default");
+    let mut w = opened_on(data, "b1");
+
+    assert!(has_key(&mut w.rt, "bot-profile-b1"));
+    assert!(has_key(&mut w.rt, "header-browser-profile"));
+    assert!(shows(&mut w.rt, "Work"));
+    // Default and unspecified profiles show no badge.
+    assert!(!has_key(&mut w.rt, "bot-profile-b5"));
+    assert!(!has_key(&mut w.rt, "bot-profile-b6"));
+}

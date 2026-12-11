@@ -1211,6 +1211,88 @@ fn a_page_that_is_not_a_bots_is_left_for_the_conversation() {
     assert_eq!(focused_key(&mut w).as_deref(), Some(native::app::COMPOSER));
 }
 
+#[test]
+fn the_palette_switches_browser_profile_when_the_open_bot_reports_one() {
+    // Bot without a browser profile: no profile switch commands appear.
+    let mut plain = opened("b1");
+    open_palette(&mut plain);
+    type_into(&mut plain, palette::INPUT, "browser profile");
+    assert!(names(&mut plain).is_empty());
+
+    // Bot with a browser profile: quick switch commands appear and emit `set_bot`.
+    let mut w = opened("b1");
+    w.service
+        .change(|d| d.bots[0]["browserProfile"] = json!("work"));
+    w.service.send(json!({"type": "bots_changed"}));
+    settle(&mut w.rt, |a| {
+        a.bot().and_then(|b| b.browser_profile.as_deref()) == Some("work")
+    });
+    w.rt.finish_rows();
+    open_palette(&mut w);
+    type_into(&mut w, palette::INPUT, "browser profile");
+    assert_eq!(
+        names(&mut w),
+        [
+            "Switch browser profile: Default",
+            "Switch browser profile: Work",
+            "Switch browser profile: Personal",
+            "Switch browser profile: Dev",
+        ]
+    );
+    let dev = lines(&mut w)
+        .into_iter()
+        .find(|l| l.name == "Switch browser profile: Dev")
+        .expect("Dev profile switch command");
+    press(&mut w, &dev.key);
+    assert!(!has_key(&mut w.rt, palette::PANEL), "the palette closes");
+    let sent = w.service.wait_request(|r| r["type"] == "set_bot");
+    assert_eq!(sent["bot"], "b1");
+    assert_eq!(sent["browserProfile"], "dev");
+}
+
+#[test]
+fn clicking_the_header_browser_profile_pill_opens_the_palette_filtered_to_profile_switches() {
+    let mut w = opened("b1");
+    w.service
+        .change(|d| d.bots[0]["browserProfile"] = json!("work"));
+    w.service.send(json!({"type": "bots_changed"}));
+    settle(&mut w.rt, |a| {
+        a.bot().and_then(|b| b.browser_profile.as_deref()) == Some("work")
+    });
+    w.rt.finish_rows();
+
+    assert!(has_key(&mut w.rt, "header-browser-profile"));
+    press(&mut w, "header-browser-profile");
+    assert!(
+        has_key(&mut w.rt, palette::PANEL),
+        "clicking header-browser-profile opens the command palette"
+    );
+    assert_eq!(w.rt.state().palette.query, "Switch browser profile");
+    assert!(
+        !has_key(&mut w.rt, palette::SEARCHING),
+        "pre-filtered profile switch opens without launching a conversation search"
+    );
+    assert_eq!(
+        names(&mut w),
+        [
+            "Switch browser profile: Default",
+            "Switch browser profile: Work",
+            "Switch browser profile: Personal",
+            "Switch browser profile: Dev",
+        ]
+    );
+
+    let personal = lines(&mut w)
+        .into_iter()
+        .find(|l| l.name == "Switch browser profile: Personal")
+        .expect("Personal profile switch command");
+    press(&mut w, &personal.key);
+    assert!(!has_key(&mut w.rt, palette::PANEL), "the palette closes");
+    let sent = w.service.wait_request(|r| r["type"] == "set_bot");
+    assert_eq!(sent["bot"], "b1");
+    assert_eq!(sent["browserProfile"], "personal");
+}
+
 // ---- Pictures ----
 
 #[test]
