@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Most bytes of one line from the service (a transcript entry may be large).
 const MAX_LINE: usize = proto::MAX_EVENT_FRAME;
@@ -209,12 +209,21 @@ impl Bridge {
 
 /// For work of the shell's own, with no page behind it (the answer a notification's button gives):
 /// says `hello` on a connection of its own, sends `requests` (each a `type` and its fields) and
-/// returns each one's response frame, in order. Gives up after `ASK_LIMIT` of silence.
+/// returns each one's response frame, in order. Gives up after `ASK_LIMIT` overall.
 pub fn ask(socket: &Path, requests: &[Value]) -> Result<Vec<Value>, String> {
+    ask_with_limit(socket, requests, ASK_LIMIT)
+}
+
+fn ask_with_limit(
+    socket: &Path,
+    requests: &[Value],
+    limit: Duration,
+) -> Result<Vec<Value>, String> {
     let stream = UnixStream::connect(socket).map_err(|e| e.to_string())?;
     let failed = |e: io::Error| e.to_string();
-    stream.set_read_timeout(Some(ASK_LIMIT)).map_err(failed)?;
-    stream.set_write_timeout(Some(ASK_LIMIT)).map_err(failed)?;
+    let deadline = Instant::now() + limit;
+    stream.set_read_timeout(Some(limit)).map_err(failed)?;
+    stream.set_write_timeout(Some(limit)).map_err(failed)?;
     // Id 0 is the `hello`; the requests are 1, 2, ...
     let mut lines = vec![json!({"id": 0, "type": "hello", "protocol": 1})];
     for (n, request) in requests.iter().enumerate() {
@@ -233,6 +242,20 @@ pub fn ask(socket: &Path, requests: &[Value]) -> Result<Vec<Value>, String> {
     let mut reader = BufReader::new(&stream);
     let mut line = Vec::new();
     while replies.iter().any(Option::is_none) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("the service did not answer in time".into());
+        }
+        if reader.buffer().is_empty() {
+            // macOS returns EINVAL from setsockopt(SO_RCVTIMEO) once the peer has closed a Unix
+            // socket; ignore EINVAL so buffered bytes and EOF are still read cleanly.
+            let timeout = remaining.max(Duration::from_millis(1));
+            if let Err(e) = stream.set_read_timeout(Some(timeout))
+                && e.kind() != io::ErrorKind::InvalidInput
+            {
+                return Err(failed(e));
+            }
+        }
         line.clear();
         let read = (&mut reader)
             .take(MAX_LINE as u64)
@@ -387,5 +410,53 @@ mod tests {
         // No service: an error, not a hang.
         let _ = std::fs::remove_dir_all(&dir);
         assert!(ask(&socket, &[]).is_err());
+    }
+
+    #[test]
+    fn ask_times_out_within_overall_deadline_despite_continuous_events() {
+        let dir = std::env::temp_dir().join(format!("bate-ask-deadline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("s.sock");
+        let listener = listen(&socket);
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = done.clone();
+        let service = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            for _ in 0..2 {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+            }
+            let hello = json!({"type": "response", "id": 0, "success": true});
+            if stream.write_all(format!("{hello}\n").as_bytes()).is_err() {
+                return;
+            }
+            while !stop.load(Ordering::Relaxed) {
+                if stream.write_all(b"{\"type\":\"bots_changed\"}\n").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+
+        let started = Instant::now();
+        let result = ask_with_limit(
+            &socket,
+            &[json!({"type": "list_attention"})],
+            Duration::from_millis(150),
+        );
+        let elapsed = started.elapsed();
+
+        done.store(true, Ordering::Relaxed);
+        service.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(result.is_err(), "expected overall deadline timeout");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "ask hung past overall deadline: {elapsed:?}"
+        );
     }
 }
