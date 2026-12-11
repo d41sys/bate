@@ -72,8 +72,11 @@ struct Now {
     mode: Option<u32>,
 }
 
+/// Most bytes `look()` hashes before treating the file as changed without reading further.
+const MAX_HASH: u64 = 64 * MAX_FILE;
+
 fn look(dir: &Dir, name: &str) -> io::Result<Now> {
-    let Some(mut file) = dir.regular(name)? else {
+    let Some(file) = dir.regular(name)? else {
         return Ok(Now {
             sum: None,
             bytes: None,
@@ -81,22 +84,37 @@ fn look(dir: &Dir, name: &str) -> io::Result<Now> {
         });
     };
     let meta = file.metadata()?;
+    let mode = meta.permissions().mode() & 0o7777;
     // shortcut: a file over 64 times the bound is called changed without a look, also if a
     // change left it so (an edit of a huge file); read it off this thread if that is wanted.
     // A command can grow a file a bot wrote to gigabytes, and this is the service's one thread.
-    if meta.len() > 64 * MAX_FILE {
+    if meta.len() > MAX_HASH {
         return Ok(Now {
             // A sum no change has.
             sum: Some(String::new()),
             bytes: None,
-            mode: Some(meta.permissions().mode() & 0o7777),
+            mode: Some(mode),
         });
     }
+    look_reader(file, mode, MAX_HASH)
+}
+
+fn look_reader(mut reader: impl Read, mode: u32, max_hash: u64) -> io::Result<Now> {
     let (mut hash, mut bytes, mut chunk) = (Context::new(&SHA256), Vec::new(), vec![0; 64 << 10]);
+    let mut total_read = 0u64;
     loop {
-        let n = file.read(&mut chunk)?;
+        let n = reader.read(&mut chunk)?;
         if n == 0 {
             break;
+        }
+        total_read = total_read.saturating_add(n as u64);
+        if total_read > max_hash {
+            return Ok(Now {
+                // A sum no change has.
+                sum: Some(String::new()),
+                bytes: None,
+                mode: Some(mode),
+            });
         }
         hash.update(&chunk[..n]);
         // The file may grow while it is read: what is kept is only ever up to the bound.
@@ -107,7 +125,7 @@ fn look(dir: &Dir, name: &str) -> io::Result<Now> {
     Ok(Now {
         sum: Some(proto::undo::hex(hash.finish().as_ref())),
         bytes: (bytes.len() as u64 <= MAX_FILE).then_some(bytes),
-        mode: Some(meta.permissions().mode() & 0o7777),
+        mode: Some(mode),
     })
 }
 
@@ -175,4 +193,32 @@ pub fn undo(
         return Ok(());
     }
     replace(store, Owner::Bot(bot), kept, (&dir, &name), &now, earlier)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn look_reader_stops_at_max_hash_on_unbounded_stream() {
+        let now = look_reader(io::repeat(b'a'), 0o644, 1024).unwrap();
+        assert_eq!(now.sum.as_deref(), Some(""));
+        assert!(now.bytes.is_none());
+        assert_eq!(now.mode, Some(0o644));
+    }
+
+    #[test]
+    fn look_reader_hashes_exact_bound_and_rejects_one_byte_over() {
+        let at_limit = vec![b'x'; 1024];
+        let now = look_reader(at_limit.as_slice(), 0o600, 1024).unwrap();
+        assert_eq!(now.sum, Some(proto::undo::digest(&at_limit)));
+        assert_eq!(now.bytes.as_deref(), Some(at_limit.as_slice()));
+        assert_eq!(now.mode, Some(0o600));
+
+        let over_limit = vec![b'x'; 1025];
+        let over = look_reader(over_limit.as_slice(), 0o600, 1024).unwrap();
+        assert_eq!(over.sum.as_deref(), Some(""));
+        assert!(over.bytes.is_none());
+        assert_eq!(over.mode, Some(0o600));
+    }
 }

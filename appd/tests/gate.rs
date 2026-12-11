@@ -371,6 +371,13 @@ fn the_gate_takes_no_code_from_an_answer_that_is_not_to_its_own_request() {
         come_back(&url, "code=c0de&state=another&client_id=oaiapp_1"),
         400
     );
+    assert_eq!(openai.seen("POST").len(), 0);
+    // The stray callback did not abort the sign-in; a matching refusal ends it cleanly.
+    let state = param(&url, "state").unwrap();
+    assert_eq!(
+        come_back(&url, &format!("error=access_denied&state={state}")),
+        200
+    );
     let (ok, rest) = finish(child, out);
     assert!(!ok, "{rest}");
     assert_eq!(openai.seen("POST").len(), 0, "{rest}");
@@ -415,10 +422,22 @@ fn the_gate_takes_no_code_from_an_answer_that_is_not_to_its_own_request() {
     let (child, mut out) = gate(&home, &openai);
     let url = address(&mut out, &openai);
     assert_eq!(param(&url, "client_id").as_deref(), Some("oaiapp_1"));
-    // A refusal is shown, also one that names no state; a code in it is not.
-    come_back(
-        &url,
-        "error=access_denied&error_description=No+plan&code=c0de9",
+    // A callback with no state is turned away without aborting the sign-in; a matching refusal
+    // is shown, and any code in it is not.
+    assert_eq!(
+        come_back(
+            &url,
+            "error=access_denied&error_description=No+plan&code=c0de9",
+        ),
+        400
+    );
+    let state = param(&url, "state").unwrap();
+    assert_eq!(
+        come_back(
+            &url,
+            &format!("error=access_denied&error_description=No+plan&code=c0de9&state={state}"),
+        ),
+        200
     );
     let (ok, rest) = finish(child, out);
     assert!(!ok && rest.contains("access_denied No plan"), "{rest}");
