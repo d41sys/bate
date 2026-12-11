@@ -6,6 +6,7 @@
 use crate::sys::{now_ms, random_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -52,16 +53,57 @@ fn host(url: &str) -> Option<(&str, &str)> {
     if authority.is_empty() || authority.contains(odd) {
         return None;
     }
-    let host = match authority.strip_prefix('[') {
-        Some(_) => &authority[..=authority.find(']')?],
-        None => authority.split(':').next()?,
+    let port_ok = |tail: &str| {
+        tail.is_empty()
+            || tail
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
     };
+    let (host, tail) = if let Some(rest) = authority.strip_prefix('[') {
+        let (inner, tail) = rest.split_once(']')?;
+        inner.parse::<Ipv6Addr>().ok()?;
+        (&authority[..inner.len() + 2], tail)
+    } else {
+        let (host, tail) = match authority.find(':') {
+            Some(i) => (&authority[..i], &authority[i..]),
+            None => (authority, ""),
+        };
+        if host.contains(['[', ']']) {
+            return None;
+        }
+        (host, tail)
+    };
+    if host.is_empty() || !port_ok(tail) {
+        return None;
+    }
     matches!(scheme, "http" | "https").then_some((scheme, host))
+}
+
+fn is_local_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified() || v4.octets()[0] == 0,
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+    }
 }
 
 /// An address on this Mac.
 pub fn local(url: &str) -> bool {
-    host(url).is_some_and(|(_, host)| matches!(host, "127.0.0.1" | "localhost" | "[::1]"))
+    host(url).is_some_and(|(_, host)| {
+        if let Some(ip) = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.parse::<Ipv6Addr>().ok())
+        {
+            return is_local_ip(IpAddr::V6(ip));
+        }
+        let lower = host.trim_end_matches('.').to_ascii_lowercase();
+        if lower == "localhost" || lower.ends_with(".localhost") {
+            return true;
+        }
+        lower
+            .parse::<Ipv4Addr>()
+            .is_ok_and(|ip| is_local_ip(IpAddr::V4(ip)))
+    })
 }
 
 /// An address is fit to send secrets to: `https`, or this Mac.
@@ -75,12 +117,27 @@ fn fit(named: &str, url: &str) -> bool {
     safe(named) && (local(url) || !local(named))
 }
 
-/// `scheme://host[:port]` of a URL, and the path after it (no query).
+/// `scheme://host[:port]` of a URL, and the path after it (no query or fragment, no trailing `/`).
 fn split(url: &str) -> Option<(&str, &str)> {
     let start = url.find("://")? + 3;
-    let end = url[start..].find('/').map_or(url.len(), |i| start + i);
-    let path = url[end..].split(['?', '#']).next().unwrap_or("");
+    let end = url[start..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |i| start + i);
+    let rest = &url[end..];
+    let path = if rest.starts_with('/') {
+        rest.split(['?', '#']).next().unwrap_or("")
+    } else {
+        ""
+    };
     Some((&url[..end], path.trim_end_matches('/')))
+}
+
+fn discovery_urls(issuer: &str) -> Option<(String, String)> {
+    let (origin, path) = split(issuer)?;
+    Some((
+        format!("{origin}/.well-known/oauth-authorization-server{path}"),
+        format!("{origin}{path}/.well-known/openid-configuration"),
+    ))
 }
 
 fn agent() -> ureq::Agent {
@@ -291,12 +348,10 @@ pub fn begin(
     if !fit(&issuer, url) {
         return Err(format!("the sign-in server is not https: {issuer}"));
     }
-    let (as_origin, as_path) = split(&issuer).ok_or("the sign-in server is not a URL")?;
-    let meta = get(&format!(
-        "{as_origin}/.well-known/oauth-authorization-server{as_path}"
-    ))
-    .or_else(|_| get(&format!("{issuer}/.well-known/openid-configuration")))
-    .map_err(|e| format!("this server does not say how to sign in: {e}"))?;
+    let (as_url, oidc_url) = discovery_urls(&issuer).ok_or("the sign-in server is not a URL")?;
+    let meta = get(&as_url)
+        .or_else(|_| get(&oidc_url))
+        .map_err(|e| format!("this server does not say how to sign in: {e}"))?;
     if let Some(claimed) = meta.get("issuer")
         && claimed.as_str() != Some(issuer.as_str())
     {
@@ -452,6 +507,10 @@ pub fn revoke(tokens: &Tokens) {
     post(&tokens.access, "access_token");
 }
 
+fn expires_at(now: u64, seconds: u64) -> u64 {
+    now.saturating_add(seconds.saturating_mul(1000))
+}
+
 fn grant(
     token_endpoint: &str,
     revocation_endpoint: Option<&str>,
@@ -486,7 +545,7 @@ fn grant(
             .map(str::to_owned),
         expires_ms: answer["expires_in"]
             .as_u64()
-            .map(|seconds| now_ms() + seconds.saturating_mul(1000)),
+            .map(|seconds| expires_at(now_ms(), seconds)),
         token_endpoint: token_endpoint.to_owned(),
         revocation_endpoint: revocation_endpoint.map(str::to_owned),
         client_id: client_id.to_owned(),
@@ -938,5 +997,118 @@ mod tests {
                 .unwrap()
                 .contains("revocation_endpoint")
         );
+    }
+
+    #[test]
+    fn host_and_local_block_ssrf_and_malformed_authorities() {
+        for bad in [
+            "https://:443/x",
+            "http://:80/x",
+            "https://[::1]evil.com/x",
+            "http://[::1]evil.com/x",
+            "http://[::1]:abc/x",
+            "http://[::1]:/x",
+            "https://[]/x",
+            "https://[not-ipv6]/x",
+            "https://example.com:abc/x",
+            "https://example.com:/x",
+        ] {
+            assert!(host(bad).is_none(), "{bad}");
+            assert!(!safe(bad), "{bad}");
+            assert!(!local(bad), "{bad}");
+        }
+        let remote = "https://mcp.example.com/";
+        for mac in [
+            "https://LOCALHOST/x",
+            "https://localhost./x",
+            "https://sub.localhost/x",
+            "https://SUB.LOCALHOST./x",
+            "https://127.0.0.2/x",
+            "https://127.255.255.254:8443/x",
+            "https://0.0.0.0/x",
+            "https://0.1.2.3/x",
+            "https://[::]/x",
+            "https://[0:0:0:0:0:0:0:1]/x",
+            "https://[::ffff:127.0.0.1]/x",
+            "https://[::ffff:7f00:1]/x",
+            "https://[::ffff:0.0.0.0]/x",
+            "https://[::ffff:0.1.2.3]/x",
+        ] {
+            assert!(local(mac), "{mac} should be local");
+            assert!(!fit(mac, remote), "{mac} must not be named by remote");
+        }
+        assert!(!local("https://[2001:db8::1]/x"));
+        assert!(fit("https://[2001:db8::1]/x", remote));
+        assert!(!local("https://notlocalhost/x"));
+        assert!(fit("https://notlocalhost/x", remote));
+    }
+
+    #[test]
+    fn split_and_discovery_strip_queries_fragments_and_trailing_slashes() {
+        assert_eq!(split("https://a.com?x=1"), Some(("https://a.com", "")));
+        assert_eq!(split("https://a.com#frag"), Some(("https://a.com", "")));
+        assert_eq!(split("https://a.com?x=1/y"), Some(("https://a.com", "")));
+        assert_eq!(
+            split("https://a.com/v1/?x=1#frag"),
+            Some(("https://a.com", "/v1"))
+        );
+        assert_eq!(
+            discovery_urls("https://auth.example.com/"),
+            Some((
+                "https://auth.example.com/.well-known/oauth-authorization-server".into(),
+                "https://auth.example.com/.well-known/openid-configuration".into(),
+            ))
+        );
+        assert_eq!(
+            discovery_urls("https://auth.example.com/tenant/?a=b#c"),
+            Some((
+                "https://auth.example.com/.well-known/oauth-authorization-server/tenant".into(),
+                "https://auth.example.com/tenant/.well-known/openid-configuration".into(),
+            ))
+        );
+    }
+
+    #[test]
+    fn huge_expires_in_saturates_without_overflow() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        assert_eq!(expires_at(1_000, 60), 61_000);
+        assert_eq!(expires_at(1_700_000_000_000, u64::MAX), u64::MAX);
+        assert_eq!(expires_at(1_700_000_000_000, u64::MAX / 1000), u64::MAX);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut req_body = vec![0u8; content_len];
+            let _ = reader.read_exact(&mut req_body);
+            let mut out = &stream;
+            let body = format!("{{\"access_token\":\"tok\",\"expires_in\":{}}}", u64::MAX);
+            let _ = write!(
+                out,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        let endpoint = format!("http://127.0.0.1:{port}/token");
+        let tokens = grant(&endpoint, None, "cid", "http://127.0.0.1/mcp", None, &[])
+            .unwrap_or_else(|e| panic!("grant failed: {}", e.why));
+        server.join().unwrap();
+        assert_eq!(tokens.access, "tok");
+        assert_eq!(tokens.expires_ms, Some(u64::MAX));
     }
 }
