@@ -1172,6 +1172,7 @@ mod tests {
                         month: None,
                         time: "09:00".into(),
                         timezone: Some("UTC".into()),
+                        run_at_ms: None,
                     }),
                     webhook: false,
                     chat: true,
