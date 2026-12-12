@@ -219,9 +219,7 @@ pub fn ensure(appd: &Path) -> io::Result<()> {
         .file_name()
         .and_then(OsStr::to_str)
         .ok_or_else(|| io::Error::other("plist path has no file name"))?;
-    fs::create_dir_all(dir)?;
-    // launchd refuses a plist that others can write.
-    sys::Dir::open(dir)?.put(file_name, wanted.as_bytes(), Some(0o644))?;
+    write_plist(dir, file_name, &wanted)?;
     let domain = domain();
     let path = path.to_string_lossy();
     // `bootout` returns before launchd has fully let go of the label, so only then
@@ -334,6 +332,14 @@ fn fnv1a(bytes: &[u8]) -> u32 {
     })
 }
 
+/// Writes the plist into `dir`, made if missing. The agents folder is the user's own, so a
+/// symlinked one (as dotfiles managers make) is followed.
+fn write_plist(dir: &Path, file_name: &str, plist: &str) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    // launchd refuses a plist that others can write.
+    sys::Dir::open(&fs::canonicalize(dir)?)?.put(file_name, plist.as_bytes(), Some(0o644))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +413,25 @@ mod tests {
         );
         assert_eq!(protected_folder_in(&canonical_apps, &link_home), None);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plist_is_written_through_a_symlinked_agents_folder() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("bate-launch-test-{}", sys::random_hex(8)));
+        let real = root.join("dotfiles/LaunchAgents");
+        let link = root.join("LaunchAgents");
+        fs::create_dir_all(&real).unwrap();
+        symlink(&real, &link).unwrap();
+
+        write_plist(&link, "agent.plist", "<plist/>").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(real.join("agent.plist")).unwrap(),
+            "<plist/>"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
