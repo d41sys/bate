@@ -1,0 +1,9 @@
+{
+  "about": "The model calls a tool that does not exist; the engine returns an error and the model recovers.",
+  "style": "OpenAI",
+  "files": {},
+  "prompts": [
+    "Run nonexistent_tool."
+  ],
+  "answers": []
+}

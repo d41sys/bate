@@ -67,6 +67,9 @@ pub fn mention_at<'a>(
     caret: usize,
     members: &[&'a Bot],
 ) -> Option<(usize, Vec<&'a Bot>)> {
+    if caret > text.len() || !text.is_char_boundary(caret) {
+        return None;
+    }
     let before = &text[..caret];
     let at = before.rfind('@')?;
     let typed = &before[at + 1..];
@@ -85,6 +88,13 @@ pub fn mention_at<'a>(
 /// The text with the `@` and what was typed after it taken out (a bot picked becomes a chip, not
 /// words).
 pub fn without_mention(text: &str, start: usize, caret: usize) -> String {
+    if start > caret
+        || caret > text.len()
+        || !text.is_char_boundary(start)
+        || !text.is_char_boundary(caret)
+    {
+        return text.to_owned();
+    }
     let rest = &text[caret..];
     format!(
         "{}{}",
@@ -687,5 +697,24 @@ mod tests {
         assert_eq!(without_mention("@an", 0, 3), "");
         assert_eq!(without_mention("hi @an", 3, 6), "hi ");
         assert_eq!(without_mention("@an  two", 0, 3), " two");
+    }
+
+    #[test]
+    fn mention_helpers_guard_bounds_and_utf8_char_boundaries() {
+        let a = bot("a", "Ann");
+        let all = [&a];
+        assert!(mention_at("@a", 99, &all).is_none());
+        assert!(mention_at("é@a", 1, &all).is_none());
+        assert!(mention_at("é @a", 1, &all).is_none());
+        assert_eq!(
+            mention_at("é @a", "é @a".len(), &all).map(|(s, m)| (s, m[0].id.as_str())),
+            Some((3, "a"))
+        );
+
+        assert_eq!(without_mention("hi @an", 3, 99), "hi @an");
+        assert_eq!(without_mention("hi @an", 5, 3), "hi @an");
+        assert_eq!(without_mention("é@a", 1, 3), "é@a");
+        assert_eq!(without_mention("é@a", 0, 1), "é@a");
+        assert_eq!(without_mention("é @a", 3, "é @a".len()), "é ");
     }
 }

@@ -222,6 +222,7 @@ impl BridgeHandle {
             oauth: false,
             client_id: None,
             signed_in: None,
+            tool_filter: None,
         }
     }
 }

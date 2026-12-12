@@ -12,6 +12,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -495,8 +496,8 @@ fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-/// The JSON of an answer, or why there is none. The token is in Telegram's URLs, and so
-/// could be in an error: it is taken out.
+/// The JSON of an answer, or why there is none. The secret token is in Telegram's URLs and
+/// Discord's interaction callback URLs, and so could be in an error: it is taken out.
 fn answer(
     result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     token: &str,
@@ -753,46 +754,187 @@ fn discord_attachments(data: &Value) -> Vec<Attachment> {
     out
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DiscordResumeState {
+    session_id: String,
+    resume_gateway_url: String,
+    seq: u64,
+    /// The bot's own user id from `READY`, for mention handling after a resume.
+    bot_user_id: Option<String>,
+}
+
+fn scrub_token(text: String, token: &str) -> String {
+    if token.is_empty() {
+        text
+    } else {
+        text.replace(token, "[removed]")
+    }
+}
+
+fn gateway_broke(e: tungstenite::Error, token: &str) -> String {
+    scrub_token(format!("the gateway connection broke: {e}"), token)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+fn is_loopback_api(api: &str) -> bool {
+    let Ok(uri) = api.parse::<tungstenite::http::Uri>() else {
+        return false;
+    };
+    matches!(uri.scheme_str(), Some("http" | "https")) && uri.host().is_some_and(is_loopback_host)
+}
+
+fn validate_resume_gateway_url(url: &str, allow_ws_loopback: bool) -> Option<String> {
+    if url.is_empty()
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        || url.contains(['#', '\\'])
+    {
+        return None;
+    }
+    let uri: tungstenite::http::Uri = url.parse().ok()?;
+    let authority = uri.authority()?;
+    if authority.as_str().contains('@') {
+        return None;
+    }
+    let host = authority.host();
+    if host.is_empty() {
+        return None;
+    }
+    match uri.scheme_str() {
+        Some("wss") => Some(url.to_owned()),
+        Some("ws") if allow_ws_loopback && is_loopback_host(host) => Some(url.to_owned()),
+        _ => None,
+    }
+}
+
+fn discord_gateway_uri(url: &str) -> Result<tungstenite::http::Uri, String> {
+    let parsed: tungstenite::http::Uri = url
+        .parse()
+        .map_err(|e| format!("no connection to the gateway: {e}"))?;
+    if parsed.query().is_some() {
+        return Ok(parsed);
+    }
+    let has_path = url
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest.contains('/'));
+    let full = if has_path {
+        format!("{url}?v=10&encoding=json")
+    } else {
+        format!("{url}/?v=10&encoding=json")
+    };
+    full.parse()
+        .map_err(|e| format!("no connection to the gateway: {e}"))
+}
+
+fn discord_resume_payload(token: &str, state: &DiscordResumeState) -> Value {
+    json!({
+        "op": 6,
+        "d": {
+            "token": token,
+            "session_id": state.session_id,
+            "seq": state.seq,
+        }
+    })
+}
+
+/// Non-resumable Discord gateway close codes: auth/sharding/version/intents failures
+/// (`4004`, `4010..=4014`), invalid sequence (`4007`), and timed-out session (`4009`).
+fn should_clear_resume_on_close(code: u16) -> bool {
+    matches!(code, 4004 | 4007 | 4009..=4014)
+}
+
+fn extract_ready_resume(
+    d: &Value,
+    fallback_url: &str,
+    allow_ws_loopback: bool,
+) -> Option<(String, String)> {
+    let session_id = d["session_id"].as_str()?;
+    if session_id.trim().is_empty() {
+        return None;
+    }
+    let candidate = match d.get("resume_gateway_url") {
+        Some(Value::String(url)) => url.as_str(),
+        Some(Value::Null) | None => fallback_url,
+        Some(_) => return None,
+    };
+    let resume_gateway_url = validate_resume_gateway_url(candidate, allow_ws_loopback)?;
+    Some((session_id.to_owned(), resume_gateway_url))
+}
+
+fn connect_gateway(
+    url: &str,
+    token: &str,
+) -> Result<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    // Connected by hand, for the time limits `tungstenite::connect` does not set.
+    let no_gateway = |e: &dyn std::fmt::Display| {
+        scrub_token(format!("no connection to the gateway: {e}"), token)
+    };
+    let uri = discord_gateway_uri(url).map_err(|e| scrub_token(e, token))?;
+    let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("ws") {
+        80
+    } else {
+        443
+    });
+    let host = uri.host().unwrap_or_default();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    let found = (host, port).to_socket_addrs();
+    let address = found.map_err(|e| no_gateway(&e))?.next();
+    let address = address.ok_or_else(|| no_gateway(&"its name names no address"))?;
+    let stream = TcpStream::connect_timeout(&address, GATEWAY_WAIT).map_err(|e| no_gateway(&e))?;
+    let _ = stream.set_read_timeout(Some(GATEWAY_WAIT));
+    let _ = stream.set_write_timeout(Some(GATEWAY_WAIT));
+    let (socket, _) = tungstenite::client_tls(uri, stream).map_err(|e| no_gateway(&e))?;
+    Ok(socket)
+}
+
 fn discord(mut r: Reader) {
     let api = api(DISCORD);
     let agent = agent(Duration::from_secs(30));
+    let mut resume: Option<DiscordResumeState> = None;
     while !r.stopped() {
-        if let Err(e) = discord_session(&mut r, &api, &agent) {
+        if let Err(e) = discord_session(&mut r, &api, &agent, &mut resume) {
             r.state(Some(e));
             r.pause();
         }
     }
 }
 
-/// One connection to Discord's gateway, for as long as it holds.
-// shortcut: a broken connection starts a new session rather than resuming the old one, so
-// what was written in the seconds between is lost. Resume when that is missed.
-fn discord_session(r: &mut Reader, api: &str, agent: &ureq::Agent) -> Result<(), String> {
-    let asked = agent
-        .get(format!("{api}/gateway/bot"))
-        .header("Authorization", format!("Bot {}", r.token))
-        .header("User-Agent", DISCORD_AGENT)
-        .call();
-    let gateway = answer(asked, &r.token)?;
-    let url = gateway["url"].as_str().ok_or("Discord named no gateway")?;
-    // Connected by hand, for the time limits `tungstenite::connect` does not set.
-    let no_gateway = |e: &dyn std::fmt::Display| format!("no connection to the gateway: {e}");
-    let uri: tungstenite::http::Uri = format!("{url}/?v=10&encoding=json")
-        .parse()
-        .map_err(|e| no_gateway(&e))?;
-    let port = uri.port_u16();
-    let port = port.unwrap_or(if uri.scheme_str() == Some("ws") {
-        80
+/// One connection to Discord's gateway, for as long as it holds. Resumes the previous session
+/// via opcode `6` (`RESUME`) when `resume` holds a valid session state; otherwise calls
+/// `GET /gateway/bot` and sends opcode `2` (`IDENTIFY`).
+fn discord_session(
+    r: &mut Reader,
+    api: &str,
+    agent: &ureq::Agent,
+    resume: &mut Option<DiscordResumeState>,
+) -> Result<(), String> {
+    let allow_ws_loopback = is_loopback_api(api);
+    let (gateway_url, resuming) = if let Some(state) = resume.as_ref() {
+        (state.resume_gateway_url.clone(), true)
     } else {
-        443
-    });
-    let found = (uri.host().unwrap_or_default(), port).to_socket_addrs();
-    let address = found.map_err(|e| no_gateway(&e))?.next();
-    let address = address.ok_or_else(|| no_gateway(&"its name names no address"))?;
-    let stream = TcpStream::connect_timeout(&address, GATEWAY_WAIT).map_err(|e| no_gateway(&e))?;
-    let _ = stream.set_read_timeout(Some(GATEWAY_WAIT));
-    let _ = stream.set_write_timeout(Some(GATEWAY_WAIT));
-    let (mut socket, _) = tungstenite::client_tls(uri, stream).map_err(|e| no_gateway(&e))?;
+        let asked = agent
+            .get(format!("{api}/gateway/bot"))
+            .header("Authorization", format!("Bot {}", r.token))
+            .header("User-Agent", DISCORD_AGENT)
+            .call();
+        let gateway = answer(asked, &r.token)?;
+        let url = gateway["url"].as_str().ok_or("Discord named no gateway")?;
+        (url.to_owned(), false)
+    };
+    let mut socket = match connect_gateway(&gateway_url, &r.token) {
+        Ok(socket) => socket,
+        Err(e) => {
+            if resuming {
+                *resume = None;
+            }
+            return Err(e);
+        }
+    };
     let connected = Instant::now();
     // Short waits for news, so that heartbeats go out and a stop is noticed.
     let wait = Some(Duration::from_secs(1));
@@ -801,27 +943,30 @@ fn discord_session(r: &mut Reader, api: &str, agent: &ureq::Agent) -> Result<(),
         MaybeTlsStream::Rustls(stream) => stream.get_mut().set_read_timeout(wait),
         _ => Ok(()),
     };
-    let broke = |e: tungstenite::Error| format!("the gateway connection broke: {e}");
     // How often the gateway wants a heartbeat, when the last went, and whether it was answered.
     let (mut every, mut last, mut answered) = (None, Instant::now(), true);
-    let mut sequence = Value::Null;
-    let mut bot_user_id: Option<String> = None;
+    let mut last_seq: Option<u64> = resume.as_ref().map(|s| s.seq);
+    // A resumed session gets no `READY`, so the bot's own id comes along in the resume state.
+    let mut bot_user_id: Option<String> = resume.as_ref().and_then(|s| s.bot_user_id.clone());
     loop {
         if r.stopped() {
             let _ = socket.close(None);
             return Ok(());
         }
         if every.is_none() && connected.elapsed() >= GATEWAY_WAIT {
+            if resuming {
+                *resume = None;
+            }
             return Err("the gateway did not say hello".into());
         }
         if every.is_some_and(|every| last.elapsed() >= every) {
             if !answered {
                 return Err("the gateway stopped answering".into());
             }
-            let beat = json!({"op": 1, "d": sequence});
+            let beat = json!({"op": 1, "d": last_seq});
             socket
                 .send(Message::text(beat.to_string()))
-                .map_err(broke)?;
+                .map_err(|e| gateway_broke(e, &r.token))?;
             (last, answered) = (Instant::now(), false);
         }
         let text = match socket.read() {
@@ -829,7 +974,10 @@ fn discord_session(r: &mut Reader, api: &str, agent: &ureq::Agent) -> Result<(),
             Ok(Message::Close(frame)) => {
                 let code = frame.as_ref().map_or(0, |f| u16::from(f.code));
                 let reason = frame.map(|f| f.reason.to_string()).unwrap_or_default();
-                let why = format!("the gateway closed: {code} {reason}");
+                let why = scrub_token(format!("the gateway closed: {code} {reason}"), &r.token);
+                if should_clear_resume_on_close(code) || (resuming && every.is_none()) {
+                    *resume = None;
+                }
                 // What this token is refused for it is refused for again, and Discord counts
                 // the tries: none until the token is set anew.
                 if matches!(code, 4004 | 4010..=4014) {
@@ -845,40 +993,77 @@ fn discord_session(r: &mut Reader, api: &str, agent: &ureq::Agent) -> Result<(),
             {
                 continue;
             }
-            Err(e) => return Err(broke(e)),
+            Err(e) => {
+                if resuming && every.is_none() {
+                    *resume = None;
+                }
+                return Err(gateway_broke(e, &r.token));
+            }
         };
         let event: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if !event["s"].is_null() {
-            sequence = event["s"].clone();
+        if let Some(s) = event["s"].as_u64() {
+            let next = last_seq.map_or(s, |prev| prev.max(s));
+            last_seq = Some(next);
+            if let Some(state) = resume.as_mut() {
+                state.seq = state.seq.max(next);
+            }
         }
         let data = &event["d"];
         match (event["op"].as_u64(), event["t"].as_str()) {
-            // Hello: say who this is.
+            // Hello: resume the previous session when available, otherwise identify.
             (Some(10), _) => {
                 let interval = data["heartbeat_interval"].as_u64().unwrap_or(41_250);
                 (every, last) = (Some(Duration::from_millis(interval)), Instant::now());
-                let identify = json!({"op": 2, "d": {
-                    "token": r.token,
-                    "intents": discord_intents(r.allow_groups),
-                    "properties": {"os": "macos", "browser": "bate", "device": "bate"},
-                }});
+                let payload = if let Some(state) = resume.as_ref() {
+                    discord_resume_payload(&r.token, state)
+                } else {
+                    json!({"op": 2, "d": {
+                        "token": r.token,
+                        "intents": discord_intents(r.allow_groups),
+                        "properties": {"os": "macos", "browser": "bate", "device": "bate"},
+                    }})
+                };
                 socket
-                    .send(Message::text(identify.to_string()))
-                    .map_err(broke)?;
+                    .send(Message::text(payload.to_string()))
+                    .map_err(|e| gateway_broke(e, &r.token))?;
             }
             (Some(11), _) => answered = true,
             // Asked for a heartbeat now.
             (Some(1), _) => {
-                let beat = json!({"op": 1, "d": sequence});
+                let beat = json!({"op": 1, "d": last_seq});
                 socket
                     .send(Message::text(beat.to_string()))
-                    .map_err(broke)?;
+                    .map_err(|e| gateway_broke(e, &r.token))?;
             }
-            (Some(7 | 9), _) => return Err("the gateway asked for a new connection".into()),
+            // Reconnect: retain resume state so the next connect sends opcode 6 (`RESUME`).
+            (Some(7), _) => {
+                let _ = socket.close(None);
+                return Err("the gateway asked to reconnect".into());
+            }
+            // Invalid session: `d == true` is resumable; otherwise clear resume state.
+            (Some(9), _) => {
+                if data.as_bool() != Some(true) {
+                    *resume = None;
+                }
+                let _ = socket.close(None);
+                return Err("the gateway invalidated the session".into());
+            }
             (Some(0), Some("READY")) => {
                 bot_user_id = data["user"]["id"].as_str().map(str::to_owned);
                 r.state(None);
+                if let Some(s) = event["s"].as_u64() {
+                    last_seq = Some(s);
+                }
+                *resume = extract_ready_resume(data, &gateway_url, allow_ws_loopback).map(
+                    |(session_id, resume_gateway_url)| DiscordResumeState {
+                        session_id,
+                        resume_gateway_url,
+                        seq: last_seq.unwrap_or(0),
+                        bot_user_id: bot_user_id.clone(),
+                    },
+                );
             }
+            (Some(0), Some("RESUMED")) => r.state(None),
             (Some(0), Some("MESSAGE_CREATE")) => {
                 if let Some(note) = parse_discord_message(data, bot_user_id.as_deref()) {
                     r.note(note);
@@ -1017,42 +1202,64 @@ pub fn answer_callback(
             SENDING.fetch_sub(1, Ordering::SeqCst);
             return;
         }
-        let agent = agent(Duration::from_secs(15));
-        let sent = if kind == "telegram" {
-            agent
-                .post(format!("{}/bot{token}/answerCallbackQuery", api(TELEGRAM)))
-                .header("Content-Type", "application/json")
-                .send(
-                    json!({"callback_query_id": callback_id, "text": note})
-                        .to_string()
-                        .as_bytes(),
-                )
+        let base_api = if kind == "telegram" {
+            api(TELEGRAM)
         } else {
-            if !callback_id.bytes().all(|b| b.is_ascii_digit())
-                || callback_token.is_empty()
-                || callback_token.contains(['/', '?', '#', '\\'])
-            {
-                SENDING.fetch_sub(1, Ordering::SeqCst);
-                return;
-            }
-            agent
-                .post(format!(
-                    "{}/interactions/{callback_id}/{callback_token}/callback",
-                    api(DISCORD)
-                ))
-                .header("User-Agent", DISCORD_AGENT)
-                .header("Content-Type", "application/json")
-                .send(
-                    json!({"type": 4, "data": {"content": note, "flags": 64}})
-                        .to_string()
-                        .as_bytes(),
-                )
+            api(DISCORD)
         };
-        if let Err(e) = answer(sent, &token) {
+        if let Some(Err(e)) = post_callback(
+            kind,
+            &base_api,
+            &token,
+            &callback_id,
+            &callback_token,
+            &note,
+        ) {
             log!("{kind}: callback acknowledgement failed: {e}");
         }
         SENDING.fetch_sub(1, Ordering::SeqCst);
     });
+}
+
+fn post_callback(
+    kind: &str,
+    base_api: &str,
+    token: &str,
+    callback_id: &str,
+    callback_token: &str,
+    note: &str,
+) -> Option<Result<Value, String>> {
+    let agent = agent(Duration::from_secs(15));
+    if kind == "telegram" {
+        let sent = agent
+            .post(format!("{base_api}/bot{token}/answerCallbackQuery"))
+            .header("Content-Type", "application/json")
+            .send(
+                json!({"callback_query_id": callback_id, "text": note})
+                    .to_string()
+                    .as_bytes(),
+            );
+        Some(answer(sent, token))
+    } else {
+        if !callback_id.bytes().all(|b| b.is_ascii_digit())
+            || callback_token.is_empty()
+            || callback_token.contains(['/', '?', '#', '\\'])
+        {
+            return None;
+        }
+        let sent = agent
+            .post(format!(
+                "{base_api}/interactions/{callback_id}/{callback_token}/callback"
+            ))
+            .header("User-Agent", DISCORD_AGENT)
+            .header("Content-Type", "application/json")
+            .send(
+                json!({"type": 4, "data": {"content": note, "flags": 64}})
+                    .to_string()
+                    .as_bytes(),
+            );
+        Some(answer(sent, callback_token))
+    }
 }
 
 /// Sends periodic typing indicators to `chat` until the returned flag is set to `true` (or the
@@ -1115,41 +1322,40 @@ pub fn fetch_attachments(
 ) {
     thread::spawn(move || {
         let agent = agent(Duration::from_secs(30));
-        let inbox = paths::bot_dir(&bot).join("inbox");
         let mut saved = Vec::new();
         let mut skipped = Vec::new();
-        if let Err(e) = sys::create_private_dir(&inbox) {
-            skipped.push(format!("could not prepare inbox folder: {e}"));
-        } else {
-            for att in attachments.into_iter().take(MAX_ATTACHMENTS) {
-                let display_name = sanitize_name(&att.name);
-                if att.size.is_some_and(|s| s > MAX_ATTACHMENT) {
-                    skipped.push(format!("{display_name} is over 10 MB"));
-                    continue;
-                }
-                let bytes = match download_attachment(&agent, &token, &att.source) {
-                    Ok(bytes) => bytes,
-                    Err(why) => {
-                        skipped.push(format!("{display_name}: {why}"));
+        match crate::memory::made(&bot, "inbox") {
+            Err(e) => skipped.push(format!("could not prepare inbox folder: {e}")),
+            Ok(inbox) => {
+                for att in attachments.into_iter().take(MAX_ATTACHMENTS) {
+                    let display_name = sanitize_name(&att.name);
+                    if att.size.is_some_and(|s| s > MAX_ATTACHMENT) {
+                        skipped.push(format!("{display_name} is over 10 MB"));
                         continue;
                     }
-                };
-                let filename = format!("{}-{display_name}", sys::random_hex(4));
-                let path = inbox.join(&filename);
-                match write_private(&path, &bytes) {
-                    Ok(()) => {
-                        let transcript = if att.voice {
-                            transcribe_offline(&path)
-                        } else {
-                            None
-                        };
-                        saved.push(SavedAttachment {
-                            path,
-                            voice: att.voice,
-                            transcript,
-                        });
+                    let bytes = match download_attachment(&agent, &token, &att.source) {
+                        Ok(bytes) => bytes,
+                        Err(why) => {
+                            skipped.push(format!("{display_name}: {why}"));
+                            continue;
+                        }
+                    };
+                    let filename = format!("{}-{display_name}", sys::random_hex(4));
+                    match save_inbox_file(&bot, &inbox, &filename, &bytes) {
+                        Ok(path) => {
+                            let transcript = if att.voice {
+                                transcribe_voice_bytes(&display_name, &bytes)
+                            } else {
+                                None
+                            };
+                            saved.push(SavedAttachment {
+                                path,
+                                voice: att.voice,
+                                transcript,
+                            });
+                        }
+                        Err(e) => skipped.push(format!("{display_name}: could not save ({e})")),
                     }
-                    Err(e) => skipped.push(format!("{display_name}: could not save ({e})")),
                 }
             }
         }
@@ -1162,6 +1368,42 @@ pub fn fetch_attachments(
             skipped,
         });
     });
+}
+
+fn save_inbox_file(
+    bot: &str,
+    inbox: &sys::Dir,
+    filename: &str,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
+    let mut out = inbox.create(filename)?;
+    if let Err(e) = out.write_all(bytes) {
+        // A partial file must not keep the name.
+        let _ = inbox.remove(filename);
+        return Err(e);
+    }
+    Ok(paths::bot_dir(bot).join("inbox").join(filename))
+}
+
+/// Removes a temporary file when dropped so transcription scratch files never linger.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Copies voice bytes to a service-private `0600` temp file under `$APPD_HOME/tmp` before
+/// running local transcription, so a bot cannot swap its `inbox/` file before `/usr/bin/swift`
+/// reads it.
+fn transcribe_voice_bytes(display_name: &str, bytes: &[u8]) -> Option<String> {
+    let dir = paths::home().join("tmp");
+    sys::create_private_dir(&dir).ok()?;
+    let tmp_path = dir.join(format!("voice-{}-{display_name}", sys::random_hex(8)));
+    write_private(&tmp_path, bytes).ok()?;
+    let guard = TempFile(tmp_path);
+    transcribe_offline(&guard.0)
 }
 
 fn sanitize_name(raw: &str) -> String {
@@ -1188,7 +1430,11 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    file.write_all(bytes)
+    if let Err(e) = file.write_all(bytes) {
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn allowed_discord_url(url: &str) -> bool {
@@ -1305,12 +1551,11 @@ exit(5)
 "#;
         let path_arg = path.to_string_lossy().into_owned();
         if let Some(script) = write_temp_swift(SWIFT) {
-            let result = run_bounded_transcriber(
+            let guard = TempFile(script);
+            return run_bounded_transcriber(
                 "/usr/bin/swift",
-                &[script.to_string_lossy().as_ref(), &path_arg],
+                &[guard.0.to_string_lossy().as_ref(), &path_arg],
             );
-            let _ = fs::remove_file(script);
-            return result;
         }
     }
     None
@@ -1326,13 +1571,24 @@ fn write_temp_swift(source: &str) -> Option<PathBuf> {
 }
 
 fn run_bounded_transcriber(program: &str, args: &[&str]) -> Option<String> {
-    let mut child = Command::new(program)
-        .args(args)
+    run_bounded_transcriber_with_timeout(program, args, TRANSCRIBE_TIMEOUT)
+}
+
+fn run_bounded_transcriber_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Option<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .process_group(0);
+    let mut child = {
+        let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.spawn().ok()?
+    };
     let mut stdout = child.stdout.take()?;
     let reader = thread::spawn(move || {
         let mut buf = Vec::new();
@@ -1341,12 +1597,15 @@ fn run_bounded_transcriber(program: &str, args: &[&str]) -> Option<String> {
             .read_to_end(&mut buf);
         buf
     });
-    let deadline = Instant::now() + TRANSCRIBE_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let ok = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
             _ => {
+                // SAFETY: `child` was spawned with `process_group(0)` and has not been reaped,
+                // so its pid is its own process group id.
+                unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
                 let _ = child.kill();
                 let _ = child.wait();
                 break false;
@@ -1543,6 +1802,621 @@ end run"#;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc;
+    use tungstenite::protocol::CloseFrame;
+
+    fn synthetic_token() -> String {
+        ["synthetic", "discord", "gateway", "test"].join("-")
+    }
+
+    fn test_reader(token: &str) -> (Reader, mpsc::Receiver<Msg>) {
+        let (tx, rx) = mpsc::channel();
+        let reader = Reader {
+            bot: "bot-test".to_owned(),
+            kind: "discord",
+            token: token.to_owned(),
+            allow_groups: false,
+            tx,
+            stop: Arc::new(AtomicBool::new(false)),
+            told: None,
+            failures: 0,
+        };
+        (reader, rx)
+    }
+
+    fn ws_send(ws: &mut tungstenite::WebSocket<TcpStream>, payload: &Value) {
+        ws.send(Message::text(payload.to_string())).unwrap();
+    }
+
+    fn ws_read_json(ws: &mut tungstenite::WebSocket<TcpStream>) -> Value {
+        match ws.read().unwrap() {
+            Message::Text(text) => serde_json::from_str(&text).unwrap(),
+            other => panic!("expected text frame, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_resume_gateway_url_enforces_scheme_and_loopback() {
+        assert_eq!(
+            validate_resume_gateway_url("wss://gateway-us-east1-d.discord.gg", false).as_deref(),
+            Some("wss://gateway-us-east1-d.discord.gg")
+        );
+        assert_eq!(
+            validate_resume_gateway_url("wss://gateway.discord.gg/?v=10&encoding=json", false)
+                .as_deref(),
+            Some("wss://gateway.discord.gg/?v=10&encoding=json")
+        );
+        // Plain ws:// is always rejected in production mode.
+        assert_eq!(
+            validate_resume_gateway_url("ws://127.0.0.1:12345", false),
+            None
+        );
+        assert_eq!(
+            validate_resume_gateway_url("ws://localhost:12345", false),
+            None
+        );
+        // Loopback ws:// is allowed only when test loopback mode is enabled.
+        assert_eq!(
+            validate_resume_gateway_url("ws://127.0.0.1:12345", true).as_deref(),
+            Some("ws://127.0.0.1:12345")
+        );
+        assert_eq!(
+            validate_resume_gateway_url("ws://localhost:12345/?v=10&encoding=json", true)
+                .as_deref(),
+            Some("ws://localhost:12345/?v=10&encoding=json")
+        );
+        // Non-loopback ws:// remains rejected even in loopback mode.
+        assert_eq!(
+            validate_resume_gateway_url("ws://example.com:12345", true),
+            None
+        );
+        assert_eq!(
+            validate_resume_gateway_url("ws://127.0.0.1.example.com:12345", true),
+            None
+        );
+        // Non-WebSocket schemes, userinfo, whitespace, control characters, and empty hosts are rejected.
+        for bad in [
+            "",
+            "wss://",
+            "wss:///path",
+            "http://127.0.0.1:12345",
+            "https://gateway.discord.gg",
+            "javascript:alert(1)",
+            "wss://user:pass@gateway.discord.gg",
+            "wss://user@gateway.discord.gg",
+            "ws://127.0.0.1@example.com:12345",
+            "wss://gateway.discord.gg/a b",
+            "wss://gateway.discord.gg\r\n",
+            "wss://gateway.discord.gg#frag",
+        ] {
+            assert_eq!(
+                validate_resume_gateway_url(bad, true),
+                None,
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn discord_gateway_uri_appends_query_only_when_missing() {
+        let bare = discord_gateway_uri("wss://gateway.discord.gg").unwrap();
+        assert_eq!(
+            bare.to_string(),
+            "wss://gateway.discord.gg/?v=10&encoding=json"
+        );
+
+        let slash = discord_gateway_uri("wss://gateway.discord.gg/").unwrap();
+        assert_eq!(
+            slash.to_string(),
+            "wss://gateway.discord.gg/?v=10&encoding=json"
+        );
+
+        let existing = discord_gateway_uri("wss://gateway.discord.gg/?v=10&encoding=json").unwrap();
+        assert_eq!(
+            existing.to_string(),
+            "wss://gateway.discord.gg/?v=10&encoding=json"
+        );
+    }
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(label: &str) -> TempDir {
+        let path = std::env::temp_dir().join(format!(
+            "bate-channels-{label}-{}-{}",
+            std::process::id(),
+            sys::random_hex(4)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        TempDir(fs::canonicalize(&path).unwrap())
+    }
+
+    #[test]
+    fn symlinked_inbox_is_refused_without_writing_or_chmodding_target() {
+        let root = temp_dir("inbox-symlink");
+        let bot_dir = root.0.join("bots").join("b1");
+        let outside = root.0.join("outside");
+        fs::create_dir_all(&bot_dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&outside, bot_dir.join("inbox")).unwrap();
+
+        // Passing an absolute bot path makes `paths::bot_dir` resolve to `bot_dir`
+        // without mutating process-global `$APPD_HOME`.
+        let bot_arg = bot_dir.to_str().unwrap();
+        let err = crate::memory::made(bot_arg, "inbox")
+            .err()
+            .expect("symlinked inbox must be refused");
+        assert!(
+            err.to_string().contains("not a folder"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            fs::read_dir(&outside).unwrap().count(),
+            0,
+            "nothing may be written through symlinked inbox"
+        );
+        assert_eq!(
+            fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+            0o755,
+            "target directory permissions must not be changed"
+        );
+
+        // Positive check: a real bot folder creates `inbox/` and writes `0600` files via `dir.create`.
+        let ok_bot = root.0.join("bots").join("b2");
+        fs::create_dir_all(&ok_bot).unwrap();
+        let ok_bot_arg = ok_bot.to_str().unwrap();
+        let inbox = crate::memory::made(ok_bot_arg, "inbox").unwrap();
+        let full = save_inbox_file(ok_bot_arg, &inbox, "abcd-note.txt", b"hello").unwrap();
+        assert!(full.is_absolute());
+        assert_eq!(full, ok_bot.join("inbox").join("abcd-note.txt"));
+        assert_eq!(fs::read(&full).unwrap(), b"hello");
+        assert_eq!(
+            fs::metadata(&full).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // TempFile removes private voice scratch files unconditionally on drop.
+        let scratch = root.0.join("voice-scratch.ogg");
+        write_private(&scratch, b"audio").unwrap();
+        assert_eq!(
+            fs::metadata(&scratch).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        {
+            let _guard = TempFile(scratch.clone());
+            assert!(scratch.exists());
+        }
+        assert!(!scratch.exists());
+    }
+
+    #[test]
+    fn discord_callback_error_redacts_callback_token() {
+        let bot_token = "bot-secret-token-should-not-match";
+        let callback_token = "discord-callback-bearer-secret-99";
+        // An empty base API yields a relative URI, which `ureq` rejects synchronously with
+        // `BadUri` containing the full callback path (including `callback_token`) and no network.
+        let err = post_callback(
+            "discord",
+            "",
+            bot_token,
+            "123456789",
+            callback_token,
+            "Allowed once",
+        )
+        .expect("valid discord callback should attempt request")
+        .expect_err("missing scheme must return a transport error");
+        assert!(
+            !err.contains(callback_token),
+            "callback_token leaked in error: {err}"
+        );
+        assert!(
+            err.contains("[removed]"),
+            "expected redacted placeholder in error: {err}"
+        );
+
+        // Telegram still redacts the bot token in its URL.
+        let tg_err = post_callback("telegram", "", bot_token, "cb-1", "", "Allowed once")
+            .expect("telegram callback should attempt request")
+            .expect_err("missing scheme must return a transport error");
+        assert!(
+            !tg_err.contains(bot_token),
+            "telegram bot token leaked in error: {tg_err}"
+        );
+        assert!(
+            tg_err.contains("[removed]"),
+            "expected redacted placeholder in telegram error: {tg_err}"
+        );
+    }
+
+    #[test]
+    fn discord_resume_payload_matches_opcode_6_shape() {
+        let token = synthetic_token();
+        let state = DiscordResumeState {
+            session_id: "sess-42".to_owned(),
+            resume_gateway_url: "wss://gateway-us-east1-d.discord.gg".to_owned(),
+            seq: 99,
+            bot_user_id: None,
+        };
+        assert_eq!(
+            discord_resume_payload(&token, &state),
+            json!({
+                "op": 6,
+                "d": {
+                    "token": token,
+                    "session_id": "sess-42",
+                    "seq": 99,
+                }
+            })
+        );
+        assert!(!format!("{state:?}").contains(&token));
+    }
+
+    #[test]
+    fn extract_ready_resume_handles_explicit_fallback_and_invalid_urls() {
+        let explicit = json!({
+            "session_id": "sess-1",
+            "resume_gateway_url": "wss://gateway-us-east1-d.discord.gg",
+        });
+        assert_eq!(
+            extract_ready_resume(&explicit, "wss://gateway.discord.gg", false),
+            Some((
+                "sess-1".to_owned(),
+                "wss://gateway-us-east1-d.discord.gg".to_owned(),
+            ))
+        );
+
+        let missing_url = json!({"session_id": "sess-2"});
+        assert_eq!(
+            extract_ready_resume(&missing_url, "wss://gateway.discord.gg", false),
+            Some(("sess-2".to_owned(), "wss://gateway.discord.gg".to_owned()))
+        );
+
+        let null_url = json!({"session_id": "sess-3", "resume_gateway_url": null});
+        assert_eq!(
+            extract_ready_resume(&null_url, "ws://127.0.0.1:8080", true),
+            Some(("sess-3".to_owned(), "ws://127.0.0.1:8080".to_owned()))
+        );
+
+        assert_eq!(
+            extract_ready_resume(&json!({}), "wss://gateway.discord.gg", false),
+            None
+        );
+        assert_eq!(
+            extract_ready_resume(
+                &json!({"session_id": "   ", "resume_gateway_url": "wss://gateway.discord.gg"}),
+                "wss://gateway.discord.gg",
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            extract_ready_resume(
+                &json!({"session_id": "sess-bad", "resume_gateway_url": "http://example.com"}),
+                "wss://gateway.discord.gg",
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            extract_ready_resume(
+                &json!({"session_id": "sess-ws", "resume_gateway_url": "ws://127.0.0.1:8080"}),
+                "wss://gateway.discord.gg",
+                false
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn should_clear_resume_on_close_classifies_discord_codes() {
+        for clear in [4004, 4007, 4009, 4010, 4011, 4012, 4013, 4014] {
+            assert!(
+                should_clear_resume_on_close(clear),
+                "expected code {clear} to clear resume state"
+            );
+        }
+        for keep in [0, 1000, 1001, 1006, 4000, 4001, 4002, 4003, 4005, 4008] {
+            assert!(
+                !should_clear_resume_on_close(keep),
+                "expected code {keep} to preserve resume state"
+            );
+        }
+    }
+
+    #[test]
+    fn discord_session_lifecycle_identify_resume_and_invalid_session_fallback() {
+        let token = synthetic_token();
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let initial_ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let resume_ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+
+        let api_base = format!("http://{}", api_listener.local_addr().unwrap());
+        let initial_ws_url = format!("ws://{}", initial_ws_listener.local_addr().unwrap());
+        let resume_ws_url = format!("ws://{}", resume_ws_listener.local_addr().unwrap());
+
+        let api_hits = Arc::new(AtomicUsize::new(0));
+        let hits_for_server = api_hits.clone();
+        let initial_url_for_api = initial_ws_url.clone();
+        let api_server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = api_listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                }
+                if first.starts_with("GET /gateway/bot ") {
+                    hits_for_server.fetch_add(1, Ordering::SeqCst);
+                }
+                let body = json!({"url": initial_url_for_api, "shards": 1}).to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                stream.flush().unwrap();
+            }
+        });
+
+        let resume_url_for_initial = resume_ws_url.clone();
+        let initial_server = thread::spawn(move || {
+            // Connection 1: IDENTIFY -> READY -> dispatch (s=42) -> RECONNECT (op 7).
+            let (stream1, _) = initial_ws_listener.accept().unwrap();
+            stream1
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut ws1 = tungstenite::accept(stream1).unwrap();
+            ws_send(
+                &mut ws1,
+                &json!({"op": 10, "d": {"heartbeat_interval": 60_000}}),
+            );
+            let first_frame = ws_read_json(&mut ws1);
+            ws_send(
+                &mut ws1,
+                &json!({
+                    "op": 0,
+                    "t": "READY",
+                    "s": 1,
+                    "d": {
+                        "session_id": "sess-alpha",
+                        "resume_gateway_url": resume_url_for_initial,
+                        "user": {"id": "bot-self"},
+                    }
+                }),
+            );
+            ws_send(
+                &mut ws1,
+                &json!({
+                    "op": 0,
+                    "t": "MESSAGE_CREATE",
+                    "s": 42,
+                    "d": {
+                        "channel_id": "999",
+                        "content": "hi",
+                        "guild_id": null,
+                        "author": {"id": "1", "username": "alice", "bot": false}
+                    }
+                }),
+            );
+            ws_send(&mut ws1, &json!({"op": 7, "d": null}));
+            while ws1.read().is_ok() {}
+
+            // Connection 3: fresh IDENTIFY after INVALID_SESSION(false).
+            let (stream3, _) = initial_ws_listener.accept().unwrap();
+            stream3
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut ws3 = tungstenite::accept(stream3).unwrap();
+            ws_send(
+                &mut ws3,
+                &json!({"op": 10, "d": {"heartbeat_interval": 60_000}}),
+            );
+            let third_frame = ws_read_json(&mut ws3);
+            ws_send(
+                &mut ws3,
+                &json!({
+                    "op": 0,
+                    "t": "READY",
+                    "s": 1,
+                    "d": {
+                        "session_id": "sess-beta",
+                        "resume_gateway_url": resume_url_for_initial,
+                    }
+                }),
+            );
+            let _ = ws3.close(Some(CloseFrame {
+                code: 1000u16.into(),
+                reason: "done".into(),
+            }));
+            let _ = ws3.flush();
+            while ws3.read().is_ok() {}
+
+            (first_frame, third_frame)
+        });
+
+        let resume_server = thread::spawn(move || {
+            // Connection 2: RESUME (op 6) on resume_gateway_url -> INVALID_SESSION (op 9, d: false).
+            let (stream2, _) = resume_ws_listener.accept().unwrap();
+            stream2
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut ws2 = tungstenite::accept(stream2).unwrap();
+            ws_send(
+                &mut ws2,
+                &json!({"op": 10, "d": {"heartbeat_interval": 60_000}}),
+            );
+            let resume_frame = ws_read_json(&mut ws2);
+            ws_send(&mut ws2, &json!({"op": 9, "d": false}));
+            while ws2.read().is_ok() {}
+            resume_frame
+        });
+
+        let (mut reader, rx) = test_reader(&token);
+        let http = agent(Duration::from_secs(5));
+        let mut resume = None;
+
+        // 1. Initial session: IDENTIFY -> READY -> dispatch s:42 -> RECONNECT (keeps resume state).
+        let err1 = discord_session(&mut reader, &api_base, &http, &mut resume).unwrap_err();
+        assert!(!err1.contains(&token));
+        assert_eq!(api_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            resume,
+            Some(DiscordResumeState {
+                session_id: "sess-alpha".to_owned(),
+                resume_gateway_url: resume_ws_url.clone(),
+                seq: 42,
+                bot_user_id: Some("bot-self".to_owned()),
+            })
+        );
+
+        // 2. Reconnect: dials resume_gateway_url (no /gateway/bot call) -> RESUME -> INVALID_SESSION(false).
+        let err2 = discord_session(&mut reader, &api_base, &http, &mut resume).unwrap_err();
+        assert!(!err2.contains(&token));
+        assert_eq!(api_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(resume, None);
+
+        // 3. Third connect: calls /gateway/bot and sends fresh IDENTIFY.
+        let err3 = discord_session(&mut reader, &api_base, &http, &mut resume).unwrap_err();
+        assert!(!err3.contains(&token));
+        assert_eq!(api_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            resume,
+            Some(DiscordResumeState {
+                session_id: "sess-beta".to_owned(),
+                resume_gateway_url: resume_ws_url,
+                seq: 1,
+                bot_user_id: None,
+            })
+        );
+
+        api_server.join().unwrap();
+        let (first_frame, third_frame) = initial_server.join().unwrap();
+        let second_frame = resume_server.join().unwrap();
+
+        assert_eq!(first_frame["op"], 2);
+        assert_eq!(first_frame["d"]["token"], token);
+        assert_eq!(second_frame["op"], 6);
+        assert_eq!(second_frame["d"]["token"], token);
+        assert_eq!(second_frame["d"]["session_id"], "sess-alpha");
+        assert_eq!(second_frame["d"]["seq"], 42);
+        assert_eq!(third_frame["op"], 2);
+        assert_eq!(third_frame["d"]["token"], token);
+
+        let saw_message = rx.try_iter().any(|msg| {
+            matches!(
+                msg,
+                Msg::Channel {
+                    note: Note::Message { chat, text, .. },
+                    ..
+                } if chat == "999" && text == "hi"
+            )
+        });
+        assert!(saw_message);
+    }
+
+    #[test]
+    fn discord_session_handles_resumable_invalid_session_4007_close_and_dead_resume_host() {
+        let token = synthetic_token();
+        let resume_ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let resume_ws_url = format!("ws://{}", resume_ws_listener.local_addr().unwrap());
+
+        let server = thread::spawn(move || {
+            // Connection 1: INVALID_SESSION with d: true (resumable).
+            let (stream1, _) = resume_ws_listener.accept().unwrap();
+            stream1
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut ws1 = tungstenite::accept(stream1).unwrap();
+            ws_send(
+                &mut ws1,
+                &json!({"op": 10, "d": {"heartbeat_interval": 60_000}}),
+            );
+            let frame1 = ws_read_json(&mut ws1);
+            ws_send(&mut ws1, &json!({"op": 9, "d": true}));
+            while ws1.read().is_ok() {}
+
+            // Connection 2: RESUMED clears channel error, then close 4007 clears resume state.
+            let (stream2, _) = resume_ws_listener.accept().unwrap();
+            stream2
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut ws2 = tungstenite::accept(stream2).unwrap();
+            ws_send(
+                &mut ws2,
+                &json!({"op": 10, "d": {"heartbeat_interval": 60_000}}),
+            );
+            let frame2 = ws_read_json(&mut ws2);
+            ws_send(&mut ws2, &json!({"op": 0, "t": "RESUMED", "s": 8, "d": {}}));
+            let _ = ws2.close(Some(CloseFrame {
+                code: 4007u16.into(),
+                reason: "invalid seq".into(),
+            }));
+            let _ = ws2.flush();
+            while ws2.read().is_ok() {}
+
+            (frame1, frame2)
+        });
+
+        let (mut reader, _rx) = test_reader(&token);
+        let http = agent(Duration::from_secs(5));
+        let api_base = "http://127.0.0.1:9";
+        let initial_state = DiscordResumeState {
+            session_id: "sess-resumable".to_owned(),
+            resume_gateway_url: resume_ws_url,
+            seq: 7,
+            bot_user_id: None,
+        };
+        let mut resume = Some(initial_state.clone());
+
+        // 1. INVALID_SESSION(true) keeps resume state intact.
+        let _ = discord_session(&mut reader, api_base, &http, &mut resume).unwrap_err();
+        assert_eq!(resume, Some(initial_state));
+
+        // 2. RESUMED clears prior error state; subsequent close 4007 clears resume state.
+        reader.state(Some("prior disconnect".into()));
+        let _ = discord_session(&mut reader, api_base, &http, &mut resume).unwrap_err();
+        assert_eq!(reader.told, Some(None));
+        assert_eq!(reader.failures, 0);
+        assert_eq!(resume, None);
+
+        let (frame1, frame2) = server.join().unwrap();
+        assert_eq!(frame1["op"], 6);
+        assert_eq!(frame1["d"]["seq"], 7);
+        assert_eq!(frame2["op"], 6);
+        assert_eq!(frame2["d"]["seq"], 7);
+
+        // 3. Dialing a dead resume host clears resume state so next retry fetches /gateway/bot.
+        let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        drop(dead_listener);
+        let mut dead_resume = Some(DiscordResumeState {
+            session_id: "sess-dead".to_owned(),
+            resume_gateway_url: format!("ws://{dead_addr}"),
+            seq: 11,
+            bot_user_id: None,
+        });
+        let err = discord_session(&mut reader, api_base, &http, &mut dead_resume).unwrap_err();
+        assert!(!err.contains(&token));
+        assert_eq!(dead_resume, None);
+    }
 
     #[test]
     fn trust_policy_defaults_to_deny_groups_and_deserializes_backward_compatibly() {
@@ -1984,6 +2858,59 @@ mod tests {
         assert_eq!(
             strip_telegram_bot_command_mention(&zero_len_msg, "hello /run@batebot", "batebot"),
             None
+        );
+    }
+
+    #[test]
+    fn bounded_transcriber_kills_grandchild_holding_stdout_on_timeout() {
+        let root = temp_dir("transcriber-timeout");
+        let pid_file = root.0.join("grandchild.pid");
+        let pid_arg = pid_file.to_str().unwrap();
+
+        let started = Instant::now();
+        let result = run_bounded_transcriber_with_timeout(
+            "/bin/sh",
+            &[
+                "-c",
+                "sleep 60 & printf '%s\\n' \"$!\" > \"$1\"; wait",
+                "_",
+                pid_arg,
+            ],
+            Duration::from_millis(200),
+        );
+        assert_eq!(result, None, "timed-out transcriber must return None");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "transcriber hung waiting on grandchild stdout: {:?}",
+            started.elapsed()
+        );
+
+        if let Ok(raw) = fs::read_to_string(&pid_file)
+            && let Ok(gpid) = raw.trim().parse::<i32>()
+        {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                // SAFETY: signal 0 queries whether the grandchild process still exists.
+                let alive = unsafe { libc::kill(gpid, 0) } == 0;
+                if !alive {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "grandchild {gpid} survived transcriber timeout"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        // Positive check: fast output succeeds.
+        assert_eq!(
+            run_bounded_transcriber_with_timeout(
+                "/bin/sh",
+                &["-c", "printf 'hello world\\n'"],
+                Duration::from_secs(5),
+            ),
+            Some("hello world".to_owned())
         );
     }
 }

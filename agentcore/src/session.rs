@@ -56,7 +56,8 @@ fn replay(text: &str) -> Vec<Value> {
                 summarise(&mut messages, line["summary"].as_str().unwrap_or(""), kept);
             }
             Some(_) => {}
-            None => messages.push(line),
+            None if line.is_object() && line["role"].is_string() => messages.push(line),
+            None => {}
         }
     }
     messages
@@ -66,7 +67,12 @@ fn replay(text: &str) -> Vec<Value> {
 // shortcut: the summary is its own user message, so two user messages can follow each other;
 // merge it into the next one if a model's chat template insists on alternating roles.
 fn summarise(messages: &mut Vec<Value>, summary: &str, kept: usize) {
-    let tail = messages.split_off(messages.len().saturating_sub(kept));
+    let mut split = messages.len().saturating_sub(kept);
+    // Never leave orphaned `role: "tool"` results immediately after the summary message.
+    while split < messages.len() && messages[split]["role"] == "tool" {
+        split += 1;
+    }
+    let tail = messages.split_off(split);
     messages.clear();
     messages.push(json!({"role": "user", "content": format!("{SUMMARY}{summary}")}));
     messages.extend(tail);
@@ -78,7 +84,8 @@ fn summarise(messages: &mut Vec<Value>, summary: &str, kept: usize) {
 fn size_one(m: &Value) -> usize {
     let has_heavy = m.get("images").is_some()
         || m.get("reasoning_items").is_some()
-        || m.get("thinking_blocks").is_some();
+        || m.get("thinking_blocks").is_some()
+        || m.get("reasoning_model").is_some();
     if !has_heavy {
         return m.to_string().len();
     }
@@ -93,6 +100,7 @@ fn size_one(m: &Value) -> usize {
     light.remove("images");
     light.remove("reasoning_items");
     light.remove("thinking_blocks");
+    light.remove("reasoning_model");
     Value::Object(light).to_string().len() + img_bytes
 }
 
@@ -325,13 +333,14 @@ impl Session {
             .iter()
             .filter_map(|m| m["tool_call_id"].as_str())
             .collect();
+        let mut seen = HashSet::new();
         let open: Vec<String> = self
             .messages
             .iter()
             .filter_map(|m| m["tool_calls"].as_array())
             .flatten()
             .filter_map(|c| c["id"].as_str())
-            .filter(|id| !answered.contains(id))
+            .filter(|id| !id.is_empty() && !answered.contains(id) && seen.insert(*id))
             .map(str::to_owned)
             .collect();
         for id in &open {
@@ -546,5 +555,121 @@ mod tests {
             "[Earlier tool output omitted: 2000 bytes]"
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn summarise_never_leaves_leading_tool_messages_after_summary() {
+        // Split lands between assistant(tool_calls) and its two tool results: advance past them.
+        let mut messages = vec![
+            json!({"role": "user", "content": "q1"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}, {"id": "c2"}]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "r1"}),
+            json!({"role": "tool", "tool_call_id": "c2", "content": "r2"}),
+            json!({"role": "assistant", "content": "done"}),
+        ];
+        summarise(&mut messages, "earlier", 3);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[1], json!({"role": "assistant", "content": "done"}));
+
+        // When split lands on the assistant(tool_calls) itself, keep the full group intact.
+        let mut intact = vec![
+            json!({"role": "user", "content": "q1"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "r1"}),
+            json!({"role": "assistant", "content": "done"}),
+        ];
+        summarise(&mut intact, "earlier", 3);
+        assert_eq!(intact.len(), 4);
+        assert_eq!(intact[1]["role"], "assistant");
+        assert_eq!(intact[2]["role"], "tool");
+
+        // All kept messages being tool results leaves only the summary.
+        let mut only_tools = vec![
+            json!({"role": "tool", "tool_call_id": "c1", "content": "orphan"}),
+            json!({"role": "tool", "tool_call_id": "c2", "content": "orphan2"}),
+        ];
+        summarise(&mut only_tools, "earlier", 5);
+        assert_eq!(only_tools.len(), 1);
+        assert_eq!(only_tools[0]["role"], "user");
+    }
+
+    #[test]
+    fn replay_ignores_valid_non_message_json_lines() {
+        let log = [
+            "42",
+            "\"hello\"",
+            "null",
+            "[1, 2, 3]",
+            r#"{"foo":"bar"}"#,
+            r#"{"role":123,"content":"bad"}"#,
+            r#"{"role":null,"content":"bad"}"#,
+            r#"{"mark":"prompt","nonce":"n1"}"#,
+            r#"{"role":"user","content":"kept"}"#,
+            r#"{"role":"assistant","content":"ok"}"#,
+        ]
+        .join("\n");
+        let msgs = replay(&log);
+        assert_eq!(
+            msgs,
+            vec![
+                json!({"role": "user", "content": "kept"}),
+                json!({"role": "assistant", "content": "ok"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn close_interrupted_skips_empty_ids_and_deduplicates_unanswered_tool_calls() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentcore-session-interrupted-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        s.push(json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "", "type": "function", "function": {"name": "read", "arguments": "{}"}},
+                {"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}},
+                {"id": "c2", "type": "function", "function": {"name": "read", "arguments": "{}"}},
+                {"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}},
+                {"id": "c3", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+            ]
+        }))
+        .unwrap();
+        s.push(json!({"role": "tool", "tool_call_id": "c2", "content": "ok"}))
+            .unwrap();
+
+        let closed = s.close_interrupted().unwrap();
+        assert_eq!(closed, vec!["c1".to_owned(), "c3".to_owned()]);
+        let tool_ids: Vec<&str> = s
+            .messages
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .filter_map(|m| m["tool_call_id"].as_str())
+            .collect();
+        assert_eq!(tool_ids, vec!["c2", "c1", "c3"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn size_one_excludes_reasoning_metadata_fields() {
+        let plain = json!({"role": "assistant", "content": "hello"});
+        let with_meta = json!({
+            "role": "assistant",
+            "content": "hello",
+            "reasoning_items": [{"type": "reasoning", "encrypted_content": "ENCRYPTED_BLOB"}],
+            "thinking_blocks": [{"type": "thinking", "thinking": "plan", "signature": "sig_123"}],
+            "reasoning_model": "claude-sonnet-4-5"
+        });
+        assert_eq!(size_one(&with_meta), size_one(&plain));
+        let only_model = json!({
+            "role": "assistant",
+            "content": "hello",
+            "reasoning_model": "claude-sonnet-4-5"
+        });
+        assert_eq!(size_one(&only_model), size_one(&plain));
     }
 }

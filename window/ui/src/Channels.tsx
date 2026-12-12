@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { BrandGlyph } from "./BrandIcon.tsx";
 import { CodeBlock, Field, Problem, Saved, useSaves } from "./Form.tsx";
 import { listen, request } from "./service.ts";
+import { channelName } from "./uiHardening.ts";
+
+export { channelName };
 
 type Channel = { kind: string; hasToken: boolean; pairing: boolean; chats: { chat: string; name: string }[]; error: string | null };
 type Code = { kind: string; code: string; expiresAt: number };
-
-const NAMES: Record<string, string> = { telegram: "Telegram", discord: "Discord" };
 
 /** Writing to the bot from Telegram or Discord: each one's bot token, who may write, and letting one more in. */
 export function Channels({ bot }: { bot: string }) {
@@ -46,13 +47,13 @@ export function Channels({ bot }: { bot: string }) {
             act(`token-${c.kind}`, request("set_channel", { bot, kind: c.kind, token: tokens[c.kind] ?? "" }).then(() => setTokens({ ...tokens, [c.kind]: "" })));
           }}
         >
-          <Field id={`token-${c.kind}`} icon={<BrandGlyph namespace="channel" id={c.kind} />} label={`${NAMES[c.kind] ?? c.kind} bot token`} hint={c.hasToken ? "A saved token is never shown again; enter a new one to change it." : undefined} error={error(`token-${c.kind}`)}>
+          <Field id={`token-${c.kind}`} icon={<BrandGlyph namespace="channel" id={c.kind} />} label={`${channelName(c.kind)} bot token`} hint={c.hasToken ? "A saved token is never shown again; enter a new one to change it." : undefined} error={error(`token-${c.kind}`)}>
             <input type="password" autoComplete="off" value={tokens[c.kind] ?? ""} placeholder={c.hasToken ? "saved" : ""} onChange={(e) => (edit(`token-${c.kind}`), setTokens({ ...tokens, [c.kind]: e.target.value }))} />
           </Field>
           <div className="actions">
             <button type="submit" disabled={!tokens[c.kind]?.trim()}>Save</button>
             {c.hasToken && (
-              <button type="button" aria-label={`Remove the ${NAMES[c.kind]} token`} onClick={() => act(`token-${c.kind}`, request("set_channel", { bot, kind: c.kind, token: "" }))}>Remove</button>
+              <button type="button" aria-label={`Remove the ${channelName(c.kind)} token`} onClick={() => act(`token-${c.kind}`, request("set_channel", { bot, kind: c.kind, token: "" }))}>Remove</button>
             )}
             {c.hasToken && !(code?.kind === c.kind && c.pairing && left > 0) && (
               <button
@@ -69,11 +70,11 @@ export function Channels({ bot }: { bot: string }) {
           <Problem text={error(`pair-${c.kind}`)} />
           {c.hasToken && code?.kind === c.kind && c.pairing && left > 0 && (
             <>
-              <p>Send this code to the bot in {NAMES[c.kind]} ({Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")} left):</p>
+              <p>Send this code to the bot in {channelName(c.kind)} ({Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")} left):</p>
               <CodeBlock key={code.code} text={code.code} label="the pairing code" />
             </>
           )}
-          <Problem text={c.error ? `${NAMES[c.kind]} is not connected: ${c.error}` : undefined} />
+          <Problem text={c.error ? `${channelName(c.kind)} is not connected: ${c.error}` : undefined} />
           {c.hasToken && !c.chats.length && <p className="note">No chat is paired yet. Choose Pair a chat, then send the code to the bot.</p>}
           {!!c.chats.length && (
             <ul className="rows">

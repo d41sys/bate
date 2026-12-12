@@ -8,6 +8,7 @@ mod messages;
 
 use proto::desktop::{Call, Frame, MAX_FRAME, Request};
 use proto::{read_frame, write_frame};
+use std::ffi::OsStr;
 use std::io::{self, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -21,9 +22,8 @@ const NO_SCREEN: &str = "Bate Helper is not allowed to record the screen. The us
 
 fn main() -> ExitCode {
     // The service passes its socket when it starts the helper.
-    let socket = std::env::args_os()
-        .nth(1)
-        .map_or_else(proto::paths::helper_socket, PathBuf::from);
+    let socket =
+        socket_path_from_args(std::env::args_os()).unwrap_or_else(proto::paths::helper_socket);
     let stream = match connect(&socket) {
         Ok(stream) => stream,
         Err(e) => {
@@ -94,6 +94,18 @@ fn main() -> ExitCode {
     }
 }
 
+/// Returns the first non-flag argument after `argv[0]` (ignoring `--ask-when-used`).
+fn socket_path_from_args<I, S>(args: I) -> Option<PathBuf>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    args.into_iter()
+        .skip(1)
+        .find(|arg| arg.as_ref() != OsStr::new("--ask-when-used"))
+        .map(|arg| PathBuf::from(arg.as_ref()))
+}
+
 /// Connects to the service. The helper holds the user's privacy permissions, so it does what a
 /// socket says only when the program on the other end is the service's own `appd`, and, when
 /// the helper is signed with a certificate, signed with the same one: a program of the user's
@@ -122,10 +134,32 @@ fn frame((accessibility, screen_recording, full_disk_access): (bool, bool, bool)
     }
 }
 
+/// Writes `frame` to `out`. If a `Reply` exceeds `limit`, sends a compact error reply for the
+/// same request id instead so the caller gets an error and the helper stays alive.
+fn write_or_fallback(out: &mut impl io::Write, frame: &Frame, limit: usize) -> io::Result<()> {
+    match write_frame(out, frame, limit) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            if let Frame::Reply { id, .. } = frame {
+                let fallback = Frame::Reply {
+                    id: *id,
+                    output: None,
+                    png: None,
+                    error: Some("response exceeded maximum frame size".into()),
+                };
+                write_frame(out, &fallback, limit)
+            } else {
+                Ok(())
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// A closed socket means the service is gone: so is the helper's reason to run.
 fn send(out: &Mutex<UnixStream>, frame: &Frame) {
     let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
-    if write_frame(&mut *out, frame, MAX_FRAME).is_err() {
+    if write_or_fallback(&mut *out, frame, MAX_FRAME).is_err() {
         // Called from the permission-watcher thread as well as main; exit the process at once.
         #[allow(clippy::disallowed_methods)]
         exit(0);
@@ -333,5 +367,63 @@ mod tests {
         let refused = connect(&socket).expect_err("a stranger was trusted");
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
         let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn socket_path_ignores_ask_when_used_flag() {
+        assert_eq!(socket_path_from_args(["bate-helper"]), None);
+        assert_eq!(
+            socket_path_from_args(["bate-helper", "--ask-when-used"]),
+            None
+        );
+        assert_eq!(
+            socket_path_from_args(["bate-helper", "--ask-when-used", "/tmp/helper.sock"]),
+            Some(PathBuf::from("/tmp/helper.sock"))
+        );
+        assert_eq!(
+            socket_path_from_args(["bate-helper", "/tmp/helper.sock", "--ask-when-used"]),
+            Some(PathBuf::from("/tmp/helper.sock"))
+        );
+    }
+
+    #[test]
+    fn oversized_reply_writes_error_fallback_instead_of_failing() {
+        let oversized = Frame::Reply {
+            id: 42,
+            output: Some("A picture.".into()),
+            png: Some("A".repeat(1024)),
+            error: None,
+        };
+        let mut wire = Vec::new();
+        write_or_fallback(&mut wire, &oversized, 256).unwrap();
+
+        let mut reader = io::Cursor::new(wire);
+        let mut buf = Vec::new();
+        let got = read_frame::<Frame>(&mut reader, 256, &mut buf).unwrap();
+        assert_eq!(
+            got,
+            Some(Frame::Reply {
+                id: 42,
+                output: None,
+                png: None,
+                error: Some("response exceeded maximum frame size".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn broken_pipe_is_propagated_from_write_or_fallback() {
+        struct BrokenWriter;
+        impl io::Write for BrokenWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let err = write_or_fallback(&mut BrokenWriter, &frame((true, true, true)), MAX_FRAME)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 }

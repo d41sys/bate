@@ -22,7 +22,7 @@ One `key: value` per line. Empty lines and lines starting with `#` are skipped. 
 |---|---|
 | `name` | Required. The bot's name, 1 to 80 characters. |
 | `model` | Optional. The model the bot uses, as in the model menu. |
-| `effort` | Optional, only with `model`: `minimal`, `low`, `medium` or `high`. |
+| `effort` | Optional, only with `model`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. |
 | `skills` | Optional. Skill names separated by commas. Each is a skill folder (with its `SKILL.md`) in the same folder as the role file, named after the skill. |
 | `read`, `write`, `run`, `connector`, `desktop`, `apple_read`, `apple_change` | Optional. The permission level for that kind of action: `always`, `ask` or `never`. A kind left out keeps a new bot's level: `read` on `always`, the rest on `ask`. `apple_change` cannot be `always`. |
 

@@ -14,10 +14,10 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,8 +26,20 @@ use std::time::{Duration, Instant};
 const ACP: u64 = 1;
 /// Most bytes of one line from the agent.
 const MAX_LINE: usize = MAX_EVENT_FRAME;
+/// Context lines kept above and below a unified diff hunk.
+const DIFF_CONTEXT: usize = 3;
+/// Marker appended when a unified diff exceeds `OUTPUT_CAP`.
+const DIFF_CUT: &str = "\n[diff cut at 64 KiB]";
+/// Marker appended when tool output exceeds `OUTPUT_CAP`.
+const OUTPUT_CUT: &str = "\n[output cut at 64 KiB]";
+/// Default wait for an agent to answer `session/cancel` before escalating.
+const DEFAULT_CANCEL_MS: u64 = 5_000;
+const MIN_CANCEL_MS: u64 = 50;
+const MAX_CANCEL_MS: u64 = 60_000;
 /// Most concurrent client terminals the bridge will keep alive at once.
 const MAX_TERMINALS: usize = 8;
+/// Most serialized bytes kept for one argument field in `Event::ToolStart`.
+const MAX_TOOL_ARGS: usize = 256 << 10;
 
 enum Input {
     Op(Request),
@@ -52,6 +64,9 @@ enum Asked {
         loaded: Option<String>,
     },
     Prompt,
+    /// Config or mode updates (`session/set_config_option`, `session/set_mode`): responses are
+    /// absorbed without failing the bridge.
+    Ignore,
 }
 
 /// A permission the agent waits for (`session/request_permission`).
@@ -212,7 +227,21 @@ struct Bridge {
     takes_http: bool,
     /// How to sign in, as the agent says it.
     sign_in: String,
+    /// The bot's own folder: holds its `memory/` and `skills/`.
+    dir: PathBuf,
     connectors: Vec<Connector>,
+    instructions: String,
+    skill_folders: Vec<PathBuf>,
+    skills_off: Vec<String>,
+    desired_model: Option<String>,
+    desired_effort: Option<String>,
+    config_options: Vec<Value>,
+    available_modes: Vec<String>,
+    last_sent_model: Option<String>,
+    last_sent_effort: Option<String>,
+    last_sent_mode: Option<String>,
+    /// Whether Bate context has already been injected (or skipped on a reopened session).
+    context_injected: bool,
     permissions: HashMap<String, Pending>,
     questions: u64,
     /// Active client-managed terminals, keyed by `terminalId`.
@@ -220,10 +249,14 @@ struct Bridge {
     next_terminal: u64,
     /// Tool calls shown as started.
     started: Vec<String>,
+    /// Output streamed while a tool call is still in progress, keyed by `toolCallId`.
+    in_progress_output: HashMap<String, String>,
     /// Plans shown, to give each an id of its own.
     plans: u64,
     /// The turn was aborted: however the agent ends it, it ends `aborted`.
     aborted: bool,
+    /// Deadline for the agent to finish an aborted turn before we escalate.
+    cancel_deadline: Option<Instant>,
 }
 
 impl Drop for Bridge {
@@ -378,8 +411,16 @@ fn write_text_file(path: &str, content: &str) -> Result<Option<KeptWrite>, Strin
     Ok(kept)
 }
 
-/// The agent's process, so that it is not left running when this one ends.
+/// The agent's process group (equal to its pid), so neither it nor its children survive exit.
 static AGENT_PID: AtomicI32 = AtomicI32::new(0);
+
+fn kill_child(child: &mut Child) {
+    #[cfg(unix)]
+    kill_group(child.id() as i32);
+    let _ = child.kill();
+    let _ = child.wait();
+    AGENT_PID.store(0, Ordering::SeqCst);
+}
 
 fn out(event: &Event) {
     let mut stdout = io::stdout().lock();
@@ -388,8 +429,7 @@ fn out(event: &Event) {
         eprintln!("cannot send an event: {e}");
         let pid = AGENT_PID.load(Ordering::SeqCst);
         if pid > 0 {
-            // SAFETY: a plain signal to our own child.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            kill_group(pid);
         }
         // The service stdout pipe is gone; abort immediately after killing the child agent.
         #[allow(clippy::disallowed_methods)]
@@ -418,6 +458,190 @@ fn respond(id: String, result: Result<(), String>) {
     });
 }
 
+fn parse_cancel_timeout(raw: Option<&str>) -> Duration {
+    let ms = raw
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|ms| ms.clamp(MIN_CANCEL_MS, MAX_CANCEL_MS))
+        .unwrap_or(DEFAULT_CANCEL_MS);
+    Duration::from_millis(ms)
+}
+
+fn cancel_timeout() -> Duration {
+    parse_cancel_timeout(std::env::var("BATE_ACP_CANCEL_MS").ok().as_deref())
+}
+
+fn cap_output(output: &mut String) {
+    if output.len() > OUTPUT_CAP {
+        output.truncate(output.floor_char_boundary(OUTPUT_CAP));
+        output.push_str(OUTPUT_CUT);
+    }
+}
+
+fn append_streamed(buf: &mut String, chunk: &str) {
+    if chunk.is_empty() || buf.len() > OUTPUT_CAP {
+        return;
+    }
+    if !buf.is_empty() {
+        buf.push('\n');
+    }
+    let room = OUTPUT_CAP.saturating_sub(buf.len());
+    if chunk.len() <= room {
+        buf.push_str(chunk);
+    } else {
+        // Keep at most one character past `OUTPUT_CAP` so `cap_output` truncates at the exact
+        // UTF-8 boundary without buffering unbounded input.
+        let end = chunk.ceil_char_boundary(room + 1);
+        buf.push_str(&chunk[..end]);
+    }
+}
+
+/// Appends `prefix` + `line` (preceded by `\n` when `out` is non-empty) while staying within
+/// `OUTPUT_CAP`. Returns `false` once the diff had to be cut and the marker was added.
+fn push_diff_line(out: &mut String, prefix: &str, line: &str) -> bool {
+    let limit = OUTPUT_CAP - DIFF_CUT.len();
+    let sep = usize::from(!out.is_empty());
+    let needed = sep + prefix.len() + line.len();
+    if out.len() + needed <= limit {
+        if sep == 1 {
+            out.push('\n');
+        }
+        out.push_str(prefix);
+        out.push_str(line);
+        return true;
+    }
+    let mut room = limit.saturating_sub(out.len());
+    if sep == 1 && room > 0 {
+        out.push('\n');
+        room -= 1;
+    }
+    if prefix.len() <= room {
+        out.push_str(prefix);
+        room -= prefix.len();
+        let take = line.floor_char_boundary(room);
+        out.push_str(&line[..take]);
+    }
+    out.push_str(DIFF_CUT);
+    false
+}
+
+fn render_diff(path: &str, old_text: Option<&str>, new_text: Option<&str>) -> String {
+    let old_header = match old_text {
+        Some(_) => format!("--- a/{path}"),
+        None => "--- /dev/null".to_owned(),
+    };
+    let new_header = match new_text {
+        Some(_) => format!("+++ b/{path}"),
+        None => "+++ /dev/null".to_owned(),
+    };
+
+    let old_lines: Vec<&str> = old_text.map(|s| s.lines().collect()).unwrap_or_default();
+    let new_lines: Vec<&str> = new_text.map(|s| s.lines().collect()).unwrap_or_default();
+
+    let mut out = String::new();
+    if !push_diff_line(&mut out, "", &old_header) || !push_diff_line(&mut out, "", &new_header) {
+        return out;
+    }
+
+    let min_len = old_lines.len().min(new_lines.len());
+    let mut prefix = 0;
+    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    let remaining = (old_lines.len() - prefix).min(new_lines.len() - prefix);
+    while suffix < remaining
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_change_end = old_lines.len() - suffix;
+    let new_change_end = new_lines.len() - suffix;
+    if prefix == old_change_end && prefix == new_change_end {
+        return out;
+    }
+
+    let ctx_before = prefix.min(DIFF_CONTEXT);
+    let ctx_after = suffix.min(DIFF_CONTEXT);
+    let start = prefix - ctx_before;
+    let old_end = old_change_end + ctx_after;
+    let new_end = new_change_end + ctx_after;
+
+    let old_len = old_end - start;
+    let new_len = new_end - start;
+    let old_start = if old_len == 0 { 0 } else { start + 1 };
+    let new_start = if new_len == 0 { 0 } else { start + 1 };
+    let hunk = format!("@@ -{old_start},{old_len} +{new_start},{new_len} @@");
+    if !push_diff_line(&mut out, "", &hunk) {
+        return out;
+    }
+
+    for line in &old_lines[start..prefix] {
+        if !push_diff_line(&mut out, " ", line) {
+            return out;
+        }
+    }
+    for line in &old_lines[prefix..old_change_end] {
+        if !push_diff_line(&mut out, "-", line) {
+            return out;
+        }
+    }
+    for line in &new_lines[prefix..new_change_end] {
+        if !push_diff_line(&mut out, "+", line) {
+            return out;
+        }
+    }
+    for line in &old_lines[old_change_end..old_end] {
+        if !push_diff_line(&mut out, " ", line) {
+            return out;
+        }
+    }
+    out
+}
+
+fn render_resource_link(content: &Value) -> String {
+    let uri = content["uri"].as_str().unwrap_or("");
+    let name = content["name"]
+        .as_str()
+        .or_else(|| content["title"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let desc = content["description"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 120 && !s.contains('\n'));
+    let label = match (name, uri.is_empty()) {
+        (Some(name), false) => format!("{name} ({uri})"),
+        (Some(name), true) => name.to_owned(),
+        (None, false) => uri.to_owned(),
+        (None, true) => "unnamed".to_owned(),
+    };
+    match desc {
+        Some(desc) => format!("[resource_link: {label} - {desc}]"),
+        None => format!("[resource_link: {label}]"),
+    }
+}
+
+fn render_resource(content: &Value) -> String {
+    let res = &content["resource"];
+    let uri = res["uri"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown");
+    let mime = res["mimeType"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|m| format!(" ({m})"))
+        .unwrap_or_default();
+    if let Some(text) = res["text"].as_str() {
+        format!("[resource: {uri}{mime}]\n{text}")
+    } else if res["blob"].as_str().is_some() {
+        format!("[resource: {uri}{mime}, binary blob]")
+    } else {
+        format!("[resource: {uri}]")
+    }
+}
+
 /// The text in one ACP content block, or in a list of a tool call's content.
 fn text_of(content: &Value) -> String {
     match content {
@@ -429,20 +653,63 @@ fn text_of(content: &Value) -> String {
                 .collect();
             parts.join("\n")
         }
-        _ if content["type"] == "text" => content["text"].as_str().unwrap_or("").to_owned(),
-        // A tool call wraps its content once more.
-        _ if content["type"] == "content" => text_of(&content["content"]),
-        _ if content["type"] == "diff" => {
-            format!("changed {}", content["path"].as_str().unwrap_or("a file"))
-        }
-        _ => String::new(),
+        _ => match content["type"].as_str() {
+            Some("text") => content["text"].as_str().unwrap_or("").to_owned(),
+            // A tool call wraps its content once more.
+            Some("content") => text_of(&content["content"]),
+            Some("diff") => {
+                let path = content["path"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("a file");
+                let old_text = content["oldText"].as_str();
+                let new_text = content["newText"].as_str();
+                if old_text.is_none() && new_text.is_none() {
+                    format!("changed {path}")
+                } else {
+                    render_diff(path, old_text, new_text)
+                }
+            }
+            Some("resource_link") => render_resource_link(content),
+            Some("resource") => render_resource(content),
+            Some("terminal") => {
+                let id = content["terminalId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unknown");
+                format!("[terminal: {id}]")
+            }
+            Some("image") => {
+                let mime = content["mimeType"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unknown");
+                format!("[image: {mime}]")
+            }
+            _ => String::new(),
+        },
     }
 }
 
 /// What Bate's permissions call the agent's kind of tool, and what exactly it acts on.
-fn action(call: &Value) -> (Option<Kind>, String) {
+fn action(call: &Value) -> (Option<Kind>, Option<String>) {
     let title = call["title"].as_str().unwrap_or("a tool").to_owned();
     let input = &call["rawInput"];
+    let multi = call["locations"]
+        .as_array()
+        .filter(|locs| locs.len() > 1)
+        .map(|locs| {
+            let mut joined = locs
+                .iter()
+                .map(|loc| loc["path"].as_str().unwrap_or("?"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if joined.len() > MAX_TOOL_ARGS {
+                joined.truncate(joined.floor_char_boundary(MAX_TOOL_ARGS));
+                joined.push_str("\n[truncated]");
+            }
+            joined
+        });
     let path = || {
         let found = call["locations"][0]["path"].as_str();
         let found = found
@@ -451,15 +718,131 @@ fn action(call: &Value) -> (Option<Kind>, String) {
         found.or(input["filePath"].as_str()).map(str::to_owned)
     };
     match call["kind"].as_str() {
-        Some("read" | "search") => (Some(Kind::Read), path().unwrap_or(title)),
-        Some("edit" | "delete" | "move") => (Some(Kind::Write), path().unwrap_or(title)),
+        // Multiple locations cannot be matched by a single-path grant: force an explicit prompt
+        // showing every path.
+        Some("read" | "search" | "edit" | "delete" | "move") if multi.is_some() => (None, multi),
+        Some("read" | "search") => (Some(Kind::Read), Some(path().unwrap_or(title))),
+        Some("edit" | "delete" | "move") => (Some(Kind::Write), Some(path().unwrap_or(title))),
         Some("execute") => {
             let command = input["command"].as_str().map(str::to_owned);
-            (Some(Kind::Run), command.unwrap_or(title))
+            (Some(Kind::Run), Some(command.unwrap_or(title)))
         }
         // No kind Bate knows: the user is asked each time.
-        _ => (None, title),
+        _ => (None, multi),
     }
+}
+
+/// Whether `option` accepts `value`: true when no `options` array is advertised, or when
+/// `value` matches an entry (flat or grouped) inside `option["options"]`.
+fn config_option_allows(option: &Value, value: &str) -> bool {
+    let Some(options) = option.get("options").and_then(Value::as_array) else {
+        return true;
+    };
+    options.iter().any(|entry| {
+        entry["value"].as_str() == Some(value)
+            || entry
+                .get("options")
+                .and_then(Value::as_array)
+                .is_some_and(|group| {
+                    group
+                        .iter()
+                        .any(|item| item["value"].as_str() == Some(value))
+                })
+    })
+}
+
+/// Finds the `id` of an advertised ACP config option matching `categories` or `ids` that accepts `value`.
+fn find_config_option_id(
+    config_options: &[Value],
+    categories: &[&str],
+    ids: &[&str],
+    value: &str,
+) -> Option<String> {
+    config_options.iter().find_map(|opt| {
+        let matches = opt["category"]
+            .as_str()
+            .is_some_and(|c| categories.contains(&c))
+            || opt["id"].as_str().is_some_and(|id| ids.contains(&id));
+        if matches && config_option_allows(opt, value) {
+            opt["id"].as_str().map(str::to_owned)
+        } else {
+            None
+        }
+    })
+}
+
+/// Whether a memory prompt generated by `crate::memory` actually contains note entries
+/// (inline headings or an overflow list), rather than only the boilerplate intro.
+fn has_memory_entries(prompt: &str) -> bool {
+    prompt.contains("\n\n## ") || prompt.contains("\n\nNot shown here, read them when needed: ")
+}
+
+/// Builds the framed Bate context block (instructions, active skills index, and memory notes)
+/// to prepend to the first prompt of a fresh ACP session. Returns `None` when all are empty.
+fn build_bate_context(
+    instructions: &str,
+    skill_folders: &[PathBuf],
+    skills_off: &[String],
+    dir: &Path,
+    work: &Path,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let trimmed = instructions.trim();
+    if !trimmed.is_empty() {
+        parts.push(trimmed.to_owned());
+    }
+    let named = if work == dir { Path::new("") } else { dir };
+    let skills = crate::skills::prompt(dir, named, skill_folders, skills_off);
+    if !skills.trim().is_empty() {
+        parts.push(skills.trim().to_owned());
+    }
+    let memory = crate::memory::prompt(dir, named);
+    if has_memory_entries(&memory) {
+        parts.push(memory.trim().to_owned());
+    }
+    if work != dir {
+        let project_memory = crate::memory::project_prompt(work);
+        if has_memory_entries(&project_memory) {
+            parts.push(project_memory.trim().to_owned());
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "[Bate context for this conversation — follow these instructions and use the listed skills/memory notes when relevant:]\n\n{}",
+        parts.join("\n\n")
+    ))
+}
+
+fn bound_tool_arg(value: &Value, cap: usize) -> Value {
+    let serialized = value.to_string();
+    if serialized.len() <= cap {
+        return value.clone();
+    }
+    Value::String(format!(
+        "[truncated: {} bytes exceeds {} KiB limit]",
+        serialized.len(),
+        cap >> 10
+    ))
+}
+
+fn tool_args(call: &Value) -> Map<String, Value> {
+    let mut args = Map::new();
+    for key in ["title", "rawInput", "locations"] {
+        if let Some(value) = call.get(key).filter(|v| !v.is_null()) {
+            args.insert(key.to_owned(), bound_tool_arg(value, MAX_TOOL_ARGS));
+        }
+    }
+    args
+}
+
+fn pick_option(params: &Value, kinds: &[&str]) -> Option<Value> {
+    let options = params["options"].as_array()?;
+    let found = kinds
+        .iter()
+        .find_map(|kind| options.iter().find(|o| o["kind"] == *kind))?;
+    found.get("optionId").filter(|v| !v.is_null()).cloned()
 }
 
 impl Bridge {
@@ -532,6 +915,109 @@ impl Bridge {
         servers.collect()
     }
 
+    fn reset_session_config(&mut self) {
+        self.config_options.clear();
+        self.available_modes.clear();
+        self.last_sent_model = None;
+        self.last_sent_effort = None;
+        self.last_sent_mode = None;
+    }
+
+    /// Replaces `config_options` when `value["configOptions"]` is an array; reports whether it did.
+    fn capture_config_options(&mut self, value: &Value) -> bool {
+        let Some(options) = value.get("configOptions").and_then(Value::as_array) else {
+            return false;
+        };
+        self.config_options = options.clone();
+        true
+    }
+
+    /// Captures advertised mode ids from `value["modes"]["availableModes"]`, when present.
+    fn capture_modes(&mut self, value: &Value) {
+        let Some(modes) = value
+            .get("modes")
+            .and_then(|m| m.get("availableModes"))
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        self.available_modes = modes
+            .iter()
+            .filter_map(|m| m["id"].as_str().map(str::to_owned))
+            .collect();
+    }
+
+    /// Applies any desired model, effort, or mode against the open session's advertised ACP options.
+    fn sync_config(&mut self) {
+        if self.opening {
+            return;
+        }
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+
+        let mut model_matched = false;
+        if let Some(model) = self.desired_model.clone()
+            && let Some(config_id) =
+                find_config_option_id(&self.config_options, &["model"], &["model"], &model)
+        {
+            model_matched = true;
+            if self.last_sent_model.as_deref() != Some(model.as_str()) {
+                self.last_sent_model = Some(model.clone());
+                self.request(
+                    "session/set_config_option",
+                    json!({"sessionId": &sid, "configId": config_id, "value": model}),
+                    Asked::Ignore,
+                );
+            }
+        }
+
+        let mut effort_matched = false;
+        if let Some(effort) = self.desired_effort.clone()
+            && let Some(config_id) = find_config_option_id(
+                &self.config_options,
+                &["thought_level"],
+                &["thought_level", "reasoning_effort", "effort"],
+                &effort,
+            )
+        {
+            effort_matched = true;
+            if self.last_sent_effort.as_deref() != Some(effort.as_str()) {
+                self.last_sent_effort = Some(effort.clone());
+                self.request(
+                    "session/set_config_option",
+                    json!({"sessionId": &sid, "configId": config_id, "value": effort}),
+                    Asked::Ignore,
+                );
+            }
+        }
+
+        let has_mode = |m: &str| self.available_modes.iter().any(|avail| avail == m);
+        let mode_id = if !effort_matched
+            && let Some(effort) = self.desired_effort.as_deref()
+            && has_mode(effort)
+        {
+            Some(effort.to_owned())
+        } else if !model_matched
+            && let Some(model) = self.desired_model.as_deref()
+            && has_mode(model)
+        {
+            Some(model.to_owned())
+        } else {
+            None
+        };
+        if let Some(mode_id) = mode_id
+            && self.last_sent_mode.as_deref() != Some(mode_id.as_str())
+        {
+            self.last_sent_mode = Some(mode_id.clone());
+            self.request(
+                "session/set_mode",
+                json!({"sessionId": &sid, "modeId": mode_id}),
+                Asked::Ignore,
+            );
+        }
+    }
+
     fn op(&mut self, id: String, op: Op) {
         let cwd = crate::work_dir();
         match op {
@@ -543,6 +1029,7 @@ impl Bridge {
             Op::Start { .. } => {
                 self.cancel_terminals();
                 self.opening = true;
+                self.reset_session_config();
                 let params = json!({"cwd": cwd, "mcpServers": self.servers()});
                 self.request(
                     "session/new",
@@ -557,6 +1044,7 @@ impl Bridge {
                 self.cancel_terminals();
                 self.loading = true;
                 self.opening = true;
+                self.reset_session_config();
                 let params =
                     json!({"sessionId": session, "cwd": cwd, "mcpServers": self.servers()});
                 let asked = Asked::Session {
@@ -568,6 +1056,8 @@ impl Bridge {
             Op::Open { .. } => {
                 self.cancel_terminals();
                 self.session = None;
+                self.context_injected = false;
+                self.reset_session_config();
                 respond(
                     id,
                     Err("this agent cannot reopen an earlier conversation".into()),
@@ -586,20 +1076,35 @@ impl Bridge {
                         respond(id, Ok(()));
                         self.turn = true;
                         out(&Event::TurnStart { nonce });
-                        let prompt = json!([{"type": "text", "text": text}]);
-                        let params = json!({"sessionId": session, "prompt": prompt});
+                        let mut blocks = Vec::new();
+                        if !self.context_injected {
+                            self.context_injected = true;
+                            if let Some(ctx) = build_bate_context(
+                                &self.instructions,
+                                &self.skill_folders,
+                                &self.skills_off,
+                                &self.dir,
+                                &cwd,
+                            ) {
+                                blocks.push(json!({"type": "text", "text": ctx}));
+                            }
+                        }
+                        blocks.push(json!({"type": "text", "text": text}));
+                        let params = json!({"sessionId": session, "prompt": blocks});
                         self.request("session/prompt", params, Asked::Prompt);
                     }
                     Err(e) => respond(id, Err(e)),
                 }
             }
-            // shortcut: the turn ends when the agent answers the cancellation, as ACP requires of
-            // it; an agent that never does keeps the bot busy until its engine is stopped.
+            // Send `session/cancel` and arm a deadline so an agent that ignores it cannot wedge
+            // the turn indefinitely.
             Op::Abort => {
                 respond(id, Ok(()));
                 self.cancel_terminals();
                 if self.turn {
                     self.aborted = true;
+                    self.cancel_deadline
+                        .get_or_insert_with(|| Instant::now() + cancel_timeout());
                     self.close_permissions();
                     let params = json!({"sessionId": self.session});
                     self.send(
@@ -642,17 +1147,30 @@ impl Bridge {
                 self.connectors = connectors;
                 respond(id, Ok(()));
             }
-            // The agent has its own model, chosen in the agent; and no other bots to reach.
-            // shortcut: an installed agent keeps its own instructions; Bate's are not passed on until ACP has a place for them.
-            Op::SetModel { .. }
-            | Op::FallbackModel { .. }
+            Op::SetModel { model, effort } => {
+                self.desired_model = Some(model).filter(|m| !m.trim().is_empty());
+                self.desired_effort = effort.filter(|e| !e.trim().is_empty());
+                respond(id, Ok(()));
+                self.sync_config();
+            }
+            Op::Instructions { text } => {
+                self.instructions = text;
+                respond(id, Ok(()));
+            }
+            Op::SkillFolders { folders } => {
+                self.skill_folders = folders;
+                respond(id, Ok(()));
+            }
+            Op::SkillsOff { names } => {
+                self.skills_off = names;
+                respond(id, Ok(()));
+            }
+            // The agent has no other bots to reach, and handles its own fallback, limits, and web search.
+            Op::FallbackModel { .. }
             | Op::FastModel { .. }
             | Op::Peers { .. }
-            | Op::SkillFolders { .. }
-            | Op::SkillsOff { .. }
             // The agent runs the connectors' tools itself: they do not pass through Bate to be blocked.
             | Op::BlockedTools { .. }
-            | Op::Instructions { .. }
             | Op::StepLimit { .. }
             | Op::WebSearch { .. } => respond(id, Ok(())),
             Op::Steer { .. } => {
@@ -704,6 +1222,8 @@ impl Bridge {
         self.close_permissions();
         self.turn = false;
         self.aborted = false;
+        self.cancel_deadline = None;
+        self.in_progress_output.clear();
         // A call the agent never finished is shown as ended with the turn.
         for call in std::mem::take(&mut self.started) {
             out(&Event::ToolEnd {
@@ -720,7 +1240,7 @@ impl Bridge {
     fn agent(&mut self, message: Value) -> Result<(), String> {
         let method = message["method"].as_str();
         match (method, message.get("id").filter(|id| !id.is_null())) {
-            (Some("session/update"), _) => self.update(&message["params"]["update"]),
+            (Some("session/update"), _) => self.update(&message["params"]),
             (Some("session/request_permission"), Some(id)) => {
                 self.permission(id.clone(), &message["params"])
             }
@@ -746,7 +1266,7 @@ impl Bridge {
             (Some(_), None) => {}
             (None, Some(id)) => {
                 let asked = id.as_u64().and_then(|id| self.asked.remove(&id));
-                let result = match message.get("error") {
+                let result = match message.get("error").filter(|e| !e.is_null()) {
                     Some(error) => Err(error["message"].as_str().unwrap_or("it failed").to_owned()),
                     None => Ok(&message["result"]),
                 };
@@ -795,9 +1315,10 @@ impl Bridge {
             Asked::Session { op, loaded } => {
                 self.loading = false;
                 self.opening = false;
-                let session = match (result, loaded) {
+                let was_loaded = loaded.is_some();
+                let session = match (&result, loaded) {
                     (Ok(_), Some(session)) => Ok(session),
-                    (Ok(result), None) => result["sessionId"]
+                    (Ok(res), None) => res["sessionId"]
                         .as_str()
                         .map(str::to_owned)
                         .ok_or("the agent opened no conversation".to_owned()),
@@ -806,19 +1327,24 @@ impl Bridge {
                         "{e}. If the agent is not signed in: {}",
                         self.sign_in
                     )),
-                    (Err(e), _) => Err(e),
+                    (Err(e), _) => Err(e.clone()),
                 };
                 match session {
                     Ok(session) => {
+                        if let Ok(res) = result {
+                            self.capture_config_options(res);
+                            self.capture_modes(res);
+                        }
+                        self.context_injected = was_loaded;
+                        self.session = Some(session.clone());
+                        self.sync_config();
                         respond(op, Ok(()));
-                        out(&Event::Session {
-                            session: session.clone(),
-                        });
-                        self.session = Some(session);
+                        out(&Event::Session { session });
                     }
                     Err(e) => {
                         // Neither the old conversation nor the new one is open now.
                         self.session = None;
+                        self.context_injected = false;
                         respond(op, Err(e))
                     }
                 }
@@ -833,8 +1359,20 @@ impl Bridge {
                 }
                 Err(e) => self.end_turn(TurnEnd::Error, Some(e)),
             },
+            Asked::Ignore => {
+                if let Ok(res) = result {
+                    self.capture_config_options(res);
+                }
+            }
         }
         Ok(())
+    }
+
+    fn wrong_session(&self, params: &Value) -> bool {
+        matches!(
+            (params["sessionId"].as_str(), self.session.as_deref()),
+            (Some(incoming), Some(active)) if incoming != active
+        )
     }
 
     fn start_tool(&mut self, call: &Value) {
@@ -845,20 +1383,24 @@ impl Bridge {
             return;
         }
         self.started.push(id.to_owned());
-        let mut args = Map::new();
-        for key in ["title", "rawInput", "locations"] {
-            if let Some(value) = call.get(key).filter(|v| !v.is_null()) {
-                args.insert(key.to_owned(), value.clone());
-            }
-        }
         out(&Event::ToolStart {
             call: id.to_owned(),
             tool: call["kind"].as_str().unwrap_or("tool").to_owned(),
-            args,
+            args: tool_args(call),
         });
     }
 
-    fn update(&mut self, update: &Value) {
+    fn update(&mut self, params: &Value) {
+        if self.wrong_session(params) {
+            return;
+        }
+        let update = &params["update"];
+        if update["sessionUpdate"] == "config_option_update" {
+            if self.capture_config_options(update) {
+                self.sync_config();
+            }
+            return;
+        }
         if self.loading || !self.turn {
             return;
         }
@@ -868,33 +1410,53 @@ impl Bridge {
             Some("agent_thought_chunk") => out(&Event::Thinking { delta: delta() }),
             Some("tool_call") => self.start_tool(update),
             Some("tool_call_update") => {
-                let failed = update["status"] == "failed";
-                if !(failed || update["status"] == "completed") {
-                    return;
-                }
-                // Some agents report a call only when it is over.
-                self.start_tool(update);
                 let Some(id) = update["toolCallId"].as_str() else {
                     return;
                 };
-                let mut output = text_of(&update["content"]);
-                if output.is_empty() && !update["rawOutput"].is_null() {
-                    output = match &update["rawOutput"] {
-                        Value::String(text) => text.clone(),
-                        other => other.to_string(),
-                    };
+                let status = update["status"].as_str();
+                match status {
+                    Some("completed" | "failed") => {
+                        let failed = status == Some("failed");
+                        // Some agents report a call only when it is over.
+                        self.start_tool(update);
+                        let streamed = self.in_progress_output.remove(id).unwrap_or_default();
+                        let mut output = text_of(&update["content"]);
+                        if !streamed.is_empty() {
+                            if output.is_empty() {
+                                output = streamed;
+                            } else if !output.starts_with(&streamed) {
+                                let mut combined = streamed;
+                                append_streamed(&mut combined, &output);
+                                output = combined;
+                            }
+                        }
+                        if output.is_empty() && !update["rawOutput"].is_null() {
+                            output = match &update["rawOutput"] {
+                                Value::String(text) => text.clone(),
+                                other => other.to_string(),
+                            };
+                        }
+                        cap_output(&mut output);
+                        self.started.retain(|started| started != id);
+                        out(&Event::ToolEnd {
+                            call: id.to_owned(),
+                            output,
+                            is_error: failed,
+                            undo: None,
+                        });
+                    }
+                    _ if status == Some("in_progress")
+                        || (status.is_none()
+                            && self.started.iter().any(|started| started == id)) =>
+                    {
+                        let chunk = text_of(&update["content"]);
+                        if !chunk.is_empty() {
+                            let buf = self.in_progress_output.entry(id.to_owned()).or_default();
+                            append_streamed(buf, &chunk);
+                        }
+                    }
+                    _ => {}
                 }
-                if output.len() > OUTPUT_CAP {
-                    output.truncate(output.floor_char_boundary(OUTPUT_CAP));
-                    output.push_str("\n[output cut at 64 KiB]");
-                }
-                self.started.retain(|started| started != id);
-                out(&Event::ToolEnd {
-                    call: id.to_owned(),
-                    output,
-                    is_error: failed,
-                    undo: None,
-                });
             }
             // The agent's plan, shown as the `plan` tool of Bate's own engine is: a call whose
             // arguments are the steps.
@@ -941,26 +1503,20 @@ impl Bridge {
     /// The agent asks whether a tool may run: a question for the service, which decides from
     /// the bot's permissions or asks the user.
     fn permission(&mut self, request: Value, params: &Value) {
-        if !self.turn {
+        if !self.turn || self.aborted || self.wrong_session(params) {
             let result = json!({"outcome": {"outcome": "cancelled"}});
             return self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
         }
         let call = &params["toolCall"];
         self.start_tool(call);
-        let option = |kinds: [&str; 2]| {
-            let options = params["options"].as_array()?;
-            // This once, if the agent offers it: what is remembered, Bate remembers.
-            let found = kinds
-                .iter()
-                .find_map(|kind| options.iter().find(|o| o["kind"] == *kind))?;
-            Some(found["optionId"].clone())
-        };
         self.questions += 1;
         let question = format!("q{}", self.questions);
+        // Never fall back from `allow_once` to `allow_always`: a one-time approval in Bate must
+        // not silently grant permanent permission inside the agent.
         let permission = Permission {
             request,
-            allow: option(["allow_once", "allow_always"]),
-            reject: option(["reject_once", "reject_always"]),
+            allow: pick_option(params, &["allow_once"]),
+            reject: pick_option(params, &["reject_once", "reject_always"]),
         };
         self.permissions
             .insert(question.clone(), Pending::AgentPermission(permission));
@@ -969,7 +1525,7 @@ impl Bridge {
             question,
             title: call["title"].as_str().unwrap_or("Use a tool").to_owned(),
             options: vec![APPROVE.into(), DENY.into()],
-            target: kind.map(|_| target),
+            target,
             kind,
             secret: None,
         });
@@ -1385,7 +1941,8 @@ impl Bridge {
 }
 
 fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env_remove(crate::model::KEY)
         .env_remove(crate::model::FALLBACK_KEY)
@@ -1393,7 +1950,8 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         .stdout(Stdio::piped())
         // The agent's own diagnostics go where ours go: into the service's log.
         .stderr(Stdio::inherit())
-        .spawn()?;
+        .process_group(0);
+    let mut child = command.spawn()?;
     AGENT_PID.store(child.id() as i32, Ordering::SeqCst);
     let agent = child.stdin.take().expect("piped");
     let from_agent = child.stdout.take().expect("piped");
@@ -1449,14 +2007,28 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         can_load: false,
         takes_http: false,
         sign_in: String::new(),
+        dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         connectors: Vec::new(),
+        instructions: String::new(),
+        skill_folders: Vec::new(),
+        skills_off: Vec::new(),
+        desired_model: None,
+        desired_effort: None,
+        config_options: Vec::new(),
+        available_modes: Vec::new(),
+        last_sent_model: None,
+        last_sent_effort: None,
+        last_sent_mode: None,
+        context_injected: false,
         permissions: HashMap::new(),
         questions: 0,
         terminals: HashMap::new(),
         next_terminal: 0,
         started: Vec::new(),
+        in_progress_output: HashMap::new(),
         plans: 0,
         aborted: false,
+        cancel_deadline: None,
     };
     Ok((child, bridge, rx))
 }
@@ -1485,7 +2057,29 @@ pub fn run(args: &[String]) -> i32 {
     let params = json!({"protocolVersion": ACP, "clientCapabilities": caps});
     bridge.request("initialize", params, Asked::Initialize);
     let mut code = 0;
-    for input in inputs {
+    loop {
+        let next = match bridge.cancel_deadline {
+            None => inputs.recv().ok(),
+            Some(deadline) => match deadline
+                .checked_duration_since(Instant::now())
+                .map(|remaining| inputs.recv_timeout(remaining))
+            {
+                Some(Ok(input)) => Some(input),
+                Some(Err(RecvTimeoutError::Disconnected)) => None,
+                None | Some(Err(RecvTimeoutError::Timeout)) => {
+                    if bridge.turn && bridge.aborted {
+                        eprintln!("the agent did not answer cancellation in time");
+                        bridge.end_turn(TurnEnd::Aborted, None);
+                        break;
+                    }
+                    bridge.cancel_deadline = None;
+                    continue;
+                }
+            },
+        };
+        let Some(input) = next else {
+            break;
+        };
         match input {
             Input::Op(Request { id, op: Op::Stop }) => {
                 respond(id, Ok(()));
@@ -1514,7 +2108,255 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
     bridge.cleanup_terminals();
-    let _ = child.kill();
-    let _ = child.wait();
+    kill_child(&mut child);
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_renders_unified_hunk_with_context() {
+        let content = json!({
+            "type": "diff",
+            "path": "src/lib.rs",
+            "oldText": "1\n2\n3\n4\n5\n6\n7\n8\n9",
+            "newText": "1\n2\n3\n4\nFIVE\n6\n7\n8\n9",
+        });
+        assert_eq!(
+            text_of(&content),
+            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+FIVE\n 6\n 7\n 8"
+        );
+    }
+
+    #[test]
+    fn diff_renders_file_creation_and_deletion() {
+        let added = json!({
+            "type": "diff",
+            "path": "new.txt",
+            "newText": "hello\nworld",
+        });
+        assert_eq!(
+            text_of(&added),
+            "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+hello\n+world"
+        );
+
+        let deleted = json!({
+            "type": "diff",
+            "path": "old.txt",
+            "oldText": "gone\nsoon",
+        });
+        assert_eq!(
+            text_of(&deleted),
+            "--- a/old.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-gone\n-soon"
+        );
+    }
+
+    #[test]
+    fn diff_without_text_falls_back_to_changed_path() {
+        assert_eq!(
+            text_of(&json!({"type": "diff", "path": "src/main.rs"})),
+            "changed src/main.rs"
+        );
+        assert_eq!(text_of(&json!({"type": "diff"})), "changed a file");
+    }
+
+    #[test]
+    fn diff_is_bounded_at_output_cap_on_utf8_boundary() {
+        let line = "🦀".repeat(50);
+        let big = vec![line.as_str(); 500].join("\n");
+        let rendered = text_of(&json!({
+            "type": "diff",
+            "path": "huge.txt",
+            "newText": big,
+        }));
+        assert!(rendered.len() <= OUTPUT_CAP, "len={}", rendered.len());
+        assert!(rendered.starts_with("--- /dev/null\n+++ b/huge.txt\n"));
+        assert!(rendered.ends_with(DIFF_CUT));
+    }
+
+    #[test]
+    fn resource_link_formats_name_uri_and_short_description() {
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource_link",
+                "name": "README.md",
+                "uri": "file:///repo/README.md",
+            })),
+            "[resource_link: README.md (file:///repo/README.md)]"
+        );
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource_link",
+                "uri": "file:///repo/README.md",
+            })),
+            "[resource_link: file:///repo/README.md]"
+        );
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource_link",
+                "name": "README.md",
+                "uri": "file:///repo/README.md",
+                "description": "Project overview",
+            })),
+            "[resource_link: README.md (file:///repo/README.md) - Project overview]"
+        );
+    }
+
+    #[test]
+    fn resource_formats_embedded_text_blob_and_bare() {
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource",
+                "resource": {
+                    "uri": "file:///a.rs",
+                    "mimeType": "text/x-rust",
+                    "text": "fn main() {}",
+                },
+            })),
+            "[resource: file:///a.rs (text/x-rust)]\nfn main() {}"
+        );
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource",
+                "resource": {
+                    "uri": "file:///a.rs",
+                    "text": "plain",
+                },
+            })),
+            "[resource: file:///a.rs]\nplain"
+        );
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource",
+                "resource": {
+                    "uri": "file:///img.png",
+                    "mimeType": "image/png",
+                    "blob": "iVBORw0KGgo=",
+                },
+            })),
+            "[resource: file:///img.png (image/png), binary blob]"
+        );
+        assert_eq!(
+            text_of(&json!({
+                "type": "resource",
+                "resource": {
+                    "uri": "file:///empty",
+                },
+            })),
+            "[resource: file:///empty]"
+        );
+    }
+
+    #[test]
+    fn terminal_and_image_format_tags() {
+        assert_eq!(
+            text_of(&json!({"type": "terminal", "terminalId": "term-7"})),
+            "[terminal: term-7]"
+        );
+        assert_eq!(
+            text_of(&json!({"type": "image", "mimeType": "image/png"})),
+            "[image: image/png]"
+        );
+    }
+
+    #[test]
+    fn append_streamed_bounds_memory_and_truncates_utf8() {
+        let mut buf = String::new();
+        let chunk = "é".repeat(OUTPUT_CAP / 2);
+        append_streamed(&mut buf, &chunk);
+        append_streamed(&mut buf, "overflow");
+        assert!(buf.len() > OUTPUT_CAP);
+        assert!(buf.len() <= OUTPUT_CAP + 8);
+        cap_output(&mut buf);
+        assert!(buf.ends_with(OUTPUT_CUT));
+        assert!(buf.len() <= OUTPUT_CAP + OUTPUT_CUT.len());
+    }
+
+    #[test]
+    fn cancel_timeout_parses_defaults_and_clamps() {
+        assert_eq!(
+            parse_cancel_timeout(None),
+            Duration::from_millis(DEFAULT_CANCEL_MS)
+        );
+        assert_eq!(
+            parse_cancel_timeout(Some("10")),
+            Duration::from_millis(MIN_CANCEL_MS)
+        );
+        assert_eq!(
+            parse_cancel_timeout(Some("150")),
+            Duration::from_millis(150)
+        );
+        assert_eq!(
+            parse_cancel_timeout(Some("999999")),
+            Duration::from_millis(MAX_CANCEL_MS)
+        );
+        assert_eq!(
+            parse_cancel_timeout(Some("not-a-number")),
+            Duration::from_millis(DEFAULT_CANCEL_MS)
+        );
+    }
+
+    #[test]
+    fn multi_location_edit_forces_prompt_and_lists_every_path() {
+        let call = json!({
+            "title": "Edit files",
+            "kind": "edit",
+            "locations": [{"path": "a.rs"}, {"path": "b.rs"}]
+        });
+        let (kind, target) = action(&call);
+        assert_eq!(kind, None);
+        let target = target.expect("all paths shown in target");
+        assert!(
+            target.contains("a.rs") && target.contains("b.rs"),
+            "{target}"
+        );
+
+        let single = json!({
+            "title": "Edit file",
+            "kind": "edit",
+            "locations": [{"path": "a.rs"}]
+        });
+        assert_eq!(action(&single), (Some(Kind::Write), Some("a.rs".into())));
+    }
+
+    #[test]
+    fn allow_once_never_falls_back_to_allow_always() {
+        let only_always = json!({
+            "options": [
+                {"optionId": "ever", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"}
+            ]
+        });
+        assert_eq!(pick_option(&only_always, &["allow_once"]), None);
+        assert_eq!(
+            pick_option(&only_always, &["reject_once", "reject_always"]),
+            Some(json!("no"))
+        );
+
+        let with_once = json!({
+            "options": [
+                {"optionId": "ever", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "yes", "name": "Allow", "kind": "allow_once"}
+            ]
+        });
+        assert_eq!(pick_option(&with_once, &["allow_once"]), Some(json!("yes")));
+    }
+
+    #[test]
+    fn oversized_tool_args_are_truncated_within_cap() {
+        let big = "x".repeat(MAX_TOOL_ARGS + 1024);
+        let call = json!({
+            "title": "Write",
+            "rawInput": {"content": big},
+            "locations": [{"path": "a.txt"}]
+        });
+        let args = tool_args(&call);
+        assert_eq!(args["title"], json!("Write"));
+        assert_eq!(args["locations"], json!([{"path": "a.txt"}]));
+        let raw = args["rawInput"].as_str().expect("truncated placeholder");
+        assert!(raw.contains("truncated"), "{raw}");
+        assert!(raw.len() < 128, "{raw}");
+    }
 }

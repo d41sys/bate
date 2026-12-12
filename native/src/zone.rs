@@ -20,8 +20,10 @@ impl Zone {
             Zone::Fixed(minutes) => minutes,
             Zone::Local => {
                 let seconds = ms.div_euclid(1000) as libc::time_t;
-                // SAFETY: `tm` is plain data that `localtime_r` fills in; both pointers are valid.
+                // SAFETY: `libc::tm` is plain data, for which all zeroes is a valid value.
                 let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+                // SAFETY: both pointers are valid for the call, and `localtime_r` writes only
+                // into `tm`.
                 let filled = unsafe { libc::localtime_r(&seconds, &mut tm) };
                 if filled.is_null() {
                     0
@@ -38,13 +40,20 @@ impl Zone {
     }
 }
 
+/// The first moment of the calendar day that `ms` falls in, given a function returning the zone's
+/// UTC offset in minutes at any moment.
+fn midnight_with(ms: i64, offset_at: impl Fn(i64) -> i32) -> i64 {
+    let offset = i64::from(offset_at(ms)) * 60_000;
+    let civil_midnight = (ms + offset).div_euclid(DAY) * DAY;
+    let start = civil_midnight - offset;
+    // The clocks may have changed during the day: the day starts at the offset it has then.
+    let then = i64::from(offset_at(start)) * 60_000;
+    civil_midnight - then
+}
+
 impl Calendar for Zone {
     fn midnight(&self, ms: i64) -> i64 {
-        let offset = i64::from(self.offset(ms)) * 60_000;
-        let start = (ms + offset).div_euclid(DAY) * DAY - offset;
-        // The clocks may have changed during the day: the day starts at the offset it has then.
-        let then = i64::from(self.offset(start)) * 60_000;
-        (ms + then).div_euclid(DAY) * DAY - then
+        midnight_with(ms, |t| self.offset(t))
     }
 
     fn year(&self, ms: i64) -> i32 {
@@ -94,5 +103,43 @@ mod tests {
         let midnight = Zone::Local.midnight(ms);
         assert!(midnight <= ms && ms - midnight <= DAY + 3_600_000);
         assert_eq!(Zone::Local.midnight(midnight), midnight);
+    }
+
+    #[test]
+    fn midnight_on_dst_fall_back_day_returns_local_start_of_day() {
+        // Europe/Berlin fall-back on 2025-10-26: 03:00 CEST (+120) -> 02:00 CET (+60) at 01:00 UTC.
+        let transition = Fixed(0).ms(2025, 10, 26, 1, 0);
+        let off = |t: i64| if t < transition { 120 } else { 60 };
+        let expected = Fixed(120).ms(2025, 10, 26, 0, 0);
+
+        for ms in [
+            Fixed(120).ms(2025, 10, 26, 0, 30),
+            Fixed(60).ms(2025, 10, 26, 2, 30),
+            Fixed(60).ms(2025, 10, 26, 23, 30),
+        ] {
+            let m = midnight_with(ms, off);
+            assert_eq!(m, expected);
+            assert!(m <= ms);
+            assert_eq!(midnight_with(m, off), m);
+        }
+    }
+
+    #[test]
+    fn midnight_on_dst_spring_forward_day_returns_local_start_of_day() {
+        // Europe/Berlin spring-forward on 2025-03-30: 02:00 CET (+60) -> 03:00 CEST (+120) at 01:00 UTC.
+        let transition = Fixed(0).ms(2025, 3, 30, 1, 0);
+        let off = |t: i64| if t < transition { 60 } else { 120 };
+        let expected = Fixed(60).ms(2025, 3, 30, 0, 0);
+
+        for ms in [
+            Fixed(60).ms(2025, 3, 30, 0, 30),
+            Fixed(120).ms(2025, 3, 30, 3, 30),
+            Fixed(120).ms(2025, 3, 30, 23, 30),
+        ] {
+            let m = midnight_with(ms, off);
+            assert_eq!(m, expected);
+            assert!(m <= ms);
+            assert_eq!(midnight_with(m, off), m);
+        }
     }
 }

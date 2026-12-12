@@ -1,0 +1,7 @@
+{
+  "name": "code-review",
+  "version": "1.0.0",
+  "description": "Git diff inspection and shared review notes for a project: inspect status, diff stats, recent commits, and structured findings across table, tree, and code surfaces.",
+  "program": { "command": "python3", "args": ["server.py"] },
+  "needs": { "folders": [], "hosts": [], "commands": ["python3", "git"] }
+}

@@ -7,20 +7,23 @@ import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 
 /** Addresses that may open, in the user's browser (the shell sends them there). */
-const web = (href?: string) => (href && /^(https?:|mailto:)/i.test(href) ? href : undefined);
+const web = (href?: string) => (href && /^(https?:\/\/|mailto:)/i.test(href) ? href : undefined);
+
+const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
 /** A file in the bot's folder, by a relative path that stays inside it; `undefined` otherwise. */
 export function inFolder(href?: string): string | undefined {
-  if (!href || /^[a-z][a-z0-9+.-]*:/i.test(href) || /^[/#?\\]/.test(href)) return undefined;
+  if (!href || SCHEME.test(href) || /^[/#?\\]/.test(href) || href.includes("\0")) return undefined;
   let path: string;
   try {
     path = decodeURIComponent(href.split(/[?#]/)[0]);
   } catch {
     return undefined;
   }
+  if (!path || SCHEME.test(path) || /^[/#?\\]/.test(path) || path.includes("\0") || path.includes("\\")) return undefined;
   const parts = path.split("/").filter((p) => p && p !== ".");
   // Hidden files (the engine's own) are not shown.
-  return parts.length && !parts.some((p) => p.startsWith(".")) && !path.includes("\\") ? parts.join("/") : undefined;
+  return parts.length && !parts.some((p) => p.startsWith(".")) ? parts.join("/") : undefined;
 }
 
 /** A button that copies `text()`, and says beside it that it did. */
@@ -60,9 +63,11 @@ export function Markdown({ text, open }: { text: string; open?: (path: string) =
   const components: Components = {
     a: ({ href, children }) => {
       const file = open && inFolder(href);
-      return file
-        ? h("button", { type: "button", className: "file", title: file, onClick: () => open(file) }, children)
-        : h("a", { href: web(href), title: web(href), target: "_blank", rel: "noreferrer" }, children);
+      if (file) return h("button", { type: "button", className: "file", title: file, onClick: () => open(file) }, children);
+      const url = web(href);
+      return url
+        ? h("a", { href: url, title: url, target: "_blank", rel: "noreferrer" }, children)
+        : h("span", null, children);
     },
     // No image is fetched: a reply could use one to report what it saw.
     img: ({ alt }) => h("span", { className: "image" }, alt ? `[${alt}]` : "[image]"),

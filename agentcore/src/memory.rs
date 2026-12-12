@@ -55,12 +55,13 @@ fn notes(dir: &Path, shown: &Path, text: &mut String) {
     let shown = shown.display();
     // Notes go to the model with no question asked, so only plain files in a plain folder
     // count: a link would send whatever it points to. (`DirEntry::metadata` follows no link.)
-    let plain = fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir());
+    if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
     let mut files: Vec<_> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|_| plain)
         // The notes the panel lists, no others: a name the user cannot see there (hidden, or
         // with a line break that would pass for a heading here) is not shown to the model.
         .filter(|entry| entry.file_name().to_str().is_some_and(is_note_name))
@@ -73,23 +74,22 @@ fn notes(dir: &Path, shown: &Path, text: &mut String) {
     let mut unread = Vec::new();
     for (path, meta) in files {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        // The size is checked before reading, and the read stops there even if the file grew
-        // or was swapped for a link since.
-        let note = (meta.len() <= left as u64)
-            .then(|| open(&path).ok())
-            .flatten()
-            .and_then(|file| {
-                let mut note = String::new();
-                file.take(left as u64).read_to_string(&mut note).ok()?;
-                Some(note)
-            });
-        match note {
-            Some(note) => {
+        if meta.len() > left as u64 {
+            unread.push(format!("{shown}/{name}"));
+            continue;
+        }
+        let Ok(file) = open(&path) else {
+            continue;
+        };
+        match read_note(file, left) {
+            NoteRead::Ok(note) => {
                 left -= note.len();
                 text.push_str(&format!("\n\n## {shown}/{name}\n{}", note.trim_end()));
             }
             // Too much for this turn, or not text: named, so the model can read it itself.
-            None => unread.push(format!("{shown}/{name}")),
+            NoteRead::TooBigOrNotText => unread.push(format!("{shown}/{name}")),
+            // No longer a plain single-link file after open: skip without advertising.
+            NoteRead::Skip => {}
         }
     }
     if !unread.is_empty() {
@@ -98,6 +98,44 @@ fn notes(dir: &Path, shown: &Path, text: &mut String) {
             unread.join(", ")
         ));
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NoteRead {
+    Ok(String),
+    TooBigOrNotText,
+    Skip,
+}
+
+/// Checks the opened handle itself (preventing TOCTOU swaps) and reads up to `limit` bytes.
+fn read_note(file: File, limit: usize) -> NoteRead {
+    let Ok(fmeta) = file.metadata() else {
+        return NoteRead::Skip;
+    };
+    if !fmeta.is_file() || fmeta.nlink() != 1 {
+        return NoteRead::Skip;
+    }
+    if fmeta.len() > limit as u64 {
+        return NoteRead::TooBigOrNotText;
+    }
+    match read_bounded(file, limit) {
+        Some(note) => NoteRead::Ok(note),
+        None => NoteRead::TooBigOrNotText,
+    }
+}
+
+/// Reads at most `limit` UTF-8 bytes; returns `None` if the stream exceeds `limit` (instead of
+/// silently truncating) or is not valid UTF-8.
+fn read_bounded(reader: impl Read, limit: usize) -> Option<String> {
+    let mut buf = Vec::new();
+    reader
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > limit {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 #[cfg(test)]
@@ -153,6 +191,55 @@ mod tests {
         fs::rename(folder.join(DIR), folder.join("real")).unwrap();
         std::os::unix::fs::symlink(folder.join("real"), folder.join(DIR)).unwrap();
         assert!(!prompt(&folder).contains("##"));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn read_bounded_rejects_oversized_and_invalid_utf8_instead_of_truncating() {
+        assert_eq!(
+            read_bounded(io::Cursor::new(b"hello"), 5),
+            Some("hello".to_owned())
+        );
+        assert_eq!(read_bounded(io::Cursor::new(b"hello!"), 5), None);
+        assert_eq!(read_bounded(io::Cursor::new(b"\xff\xfe"), 5), None);
+    }
+
+    #[test]
+    fn read_note_checks_hardlinks_and_size_on_the_open_handle() {
+        let folder =
+            std::env::temp_dir().join(format!("agentcore-memory-handle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let one = folder.join("one.md");
+        let two = folder.join("two.md");
+        fs::write(&one, "hello").unwrap();
+
+        assert_eq!(
+            read_note(open(&one).unwrap(), 5),
+            NoteRead::Ok("hello".to_owned())
+        );
+        assert_eq!(read_note(open(&one).unwrap(), 4), NoteRead::TooBigOrNotText);
+
+        fs::hard_link(&one, &two).unwrap();
+        assert_eq!(read_note(open(&one).unwrap(), 10), NoteRead::Skip);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn invalid_utf8_note_is_named_as_unread() {
+        let folder =
+            std::env::temp_dir().join(format!("agentcore-memory-utf8-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join(DIR)).unwrap();
+        fs::write(folder.join(DIR).join("good.md"), "ok\n").unwrap();
+        fs::write(folder.join(DIR).join("bad.md"), b"\xff\xfe").unwrap();
+
+        let text = prompt(&folder, Path::new(""));
+        assert!(text.contains("## memory/good.md\nok"), "{text}");
+        assert!(
+            text.ends_with("read them when needed: memory/bad.md"),
+            "{text}"
+        );
         fs::remove_dir_all(&folder).unwrap();
     }
 }

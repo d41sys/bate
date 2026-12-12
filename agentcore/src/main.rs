@@ -3,6 +3,7 @@
 
 mod acp;
 mod cli;
+mod loop_guard;
 mod mcp;
 mod memory;
 mod model;
@@ -99,6 +100,8 @@ struct Engine {
     blocked_tools: Vec<String>,
     /// From the user, through the service; first in the system prompt.
     instructions: String,
+    /// Per-session random nonce delimiting untrusted tool outputs and workspace instruction files.
+    session_nonce: String,
     /// Tool rounds a turn may take; set by the service.
     steps: u32,
     /// Whether the provider's web search tool is offered; set by the service.
@@ -201,6 +204,7 @@ fn main() {
         skills_off: Vec::new(),
         blocked_tools: Vec::new(),
         instructions: String::new(),
+        session_nonce: turn::new_session_nonce(),
         steps: proto::STEP_LIMIT,
         web_search: true,
         refused: Arc::default(),
@@ -282,6 +286,7 @@ impl Engine {
                 .and_then(|()| Session::create(&self.dir).map_err(saved))
             {
                 Ok(session) => {
+                    self.session_nonce = turn::new_session_nonce();
                     self.respond(id, Ok(()));
                     self.out.send(&Event::Session {
                         session: session.id.clone(),
@@ -299,6 +304,7 @@ impl Engine {
                 });
                 match opened {
                     Ok((session, interrupted)) => {
+                        self.session_nonce = turn::new_session_nonce();
                         self.respond(id, Ok(()));
                         self.out.send(&Event::Session {
                             session: session.id.clone(),
@@ -688,6 +694,7 @@ impl Engine {
             skills_off: self.skills_off.clone(),
             blocked_tools: self.blocked_tools.clone(),
             instructions: self.instructions.clone(),
+            session_nonce: self.session_nonce.clone(),
             steps: self.steps,
             web_search: self.web_search,
             check,

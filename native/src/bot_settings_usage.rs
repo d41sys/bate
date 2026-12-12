@@ -51,7 +51,7 @@ pub struct Usage {
 
 /// "12,345 tokens": what a limit counts, input and output.
 pub fn token_count(t: &Tally) -> String {
-    let n = t.input + t.output;
+    let n = t.input.saturating_add(t.output);
     format!(
         "{} {}",
         thousands(n),
@@ -62,7 +62,7 @@ pub fn token_count(t: &Tally) -> String {
 /// What a period shows: its count with what it is made of, or that it is not counted when the
 /// server said nothing of every request.
 pub fn used_text(t: &Tally) -> (String, String) {
-    if t.unreported > 0 && t.input + t.output == 0 {
+    if t.unreported > 0 && t.input.saturating_add(t.output) == 0 {
         return (
             "Not counted".to_owned(),
             "The model server (or the agent) does not say what a request used.".to_owned(),
@@ -264,5 +264,20 @@ mod tests {
         assert_eq!(limit_of(""), Some(Value::Null));
         assert_eq!(limit_of(" 50 "), Some(json!(50)));
         assert_eq!(limit_of("0"), None);
+    }
+
+    #[test]
+    fn large_token_totals_saturate_instead_of_overflowing_or_wrapping_to_not_counted() {
+        let tally = Tally {
+            input: u64::MAX,
+            cached: 0,
+            output: 1,
+            unreported: 1,
+        };
+        let (count, hint) = used_text(&tally);
+        assert_ne!(count, "Not counted");
+        assert_eq!(count, format!("{} tokens", thousands(u64::MAX)));
+        assert_eq!(token_count(&tally), count);
+        assert!(hint.contains("1 request was not reported"));
     }
 }

@@ -1270,6 +1270,10 @@ impl Store {
     /// a prompt still `sending` becomes uncertain and open questions are dropped.
     pub fn open(path: &Path) -> Result<Store> {
         let conn = Connection::open(path)?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         // FULL: a committed ledger row survives power loss, not only a crash.
         conn.pragma_update(None, "synchronous", "FULL")?;

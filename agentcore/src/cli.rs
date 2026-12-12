@@ -137,6 +137,16 @@ fn work_dir() -> PathBuf {
     }
 }
 
+fn validate_session_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('-')
+        && !s.starts_with('.')
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 fn cap_text(s: &str) -> String {
     if s.len() <= OUTPUT_CAP {
         return s.to_owned();
@@ -426,6 +436,15 @@ fn handle_codex(v: &Value, st: &mut ParseState) {
                     } else {
                         id
                     };
+                    if !st.started_tools.contains(&call) {
+                        let tool = item["tool"]
+                            .as_str()
+                            .or_else(|| item["name"].as_str())
+                            .unwrap_or("mcp")
+                            .to_owned();
+                        let args = item["arguments"].clone();
+                        st.emit_tool_start(call.clone(), tool, args);
+                    }
                     let output = item["result"].to_string();
                     let is_err = item["error"].is_string() || item["status"] == "failed";
                     st.emit_tool_end(call, output, is_err);
@@ -621,7 +640,7 @@ struct TurnParams {
     aborted: Arc<AtomicBool>,
 }
 
-fn spawn_cli_turn(p: &TurnParams) -> io::Result<Child> {
+fn build_cli_command(p: &TurnParams) -> Command {
     let mut cmd = Command::new(&p.program);
     cmd.current_dir(&p.work)
         .env_remove(crate::model::KEY)
@@ -634,7 +653,6 @@ fn spawn_cli_turn(p: &TurnParams) -> io::Result<Child> {
         Kind::Claude => {
             cmd.args([
                 "-p",
-                &p.prompt,
                 "--output-format",
                 "stream-json",
                 "--verbose",
@@ -675,7 +693,6 @@ fn spawn_cli_turn(p: &TurnParams) -> io::Result<Child> {
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
             }
-            cmd.arg(&p.prompt);
         }
         Kind::Pi | Kind::Omp => {
             cmd.args(["-p", "--mode", "json"]);
@@ -688,7 +705,6 @@ fn spawn_cli_turn(p: &TurnParams) -> io::Result<Child> {
             if let Some(sf) = &p.pi_session_file {
                 cmd.arg("--session").arg(sf);
             }
-            cmd.arg(&p.prompt);
         }
         Kind::OpenCode => {
             cmd.args(["run", "--format", "json"]);
@@ -698,11 +714,15 @@ fn spawn_cli_turn(p: &TurnParams) -> io::Result<Child> {
             if let Some(sid) = &p.session_id {
                 cmd.args(["--session", sid]);
             }
-            cmd.arg(&p.prompt);
         }
     }
     cmd.args(&p.extra_args);
-    cmd.spawn()
+    cmd.arg("--").arg(&p.prompt);
+    cmd
+}
+
+fn spawn_cli_turn(p: &TurnParams) -> io::Result<Child> {
+    build_cli_command(p).spawn()
 }
 
 fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
@@ -887,6 +907,10 @@ pub fn run(args: &[String]) -> i32 {
                         err(id, "a turn is running");
                         continue;
                     }
+                    if !validate_session_id(&session) {
+                        err(id, format!("invalid session id `{session}`"));
+                        continue;
+                    }
                     session_id = Some(session.clone());
                     pi_session_file = Some(bot_dir.join(format!("{session}.jsonl")));
                     ok(id);
@@ -1056,5 +1080,83 @@ mod tests {
                 output: 40
             })
         );
+    }
+
+    #[test]
+    fn validate_session_id_accepts_safe_ids_and_rejects_traversal_or_flags() {
+        for good in [
+            "sess-42",
+            "cli-claude-1",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "thr_abc.1",
+            "0123456789abcdef",
+        ] {
+            assert!(validate_session_id(good), "expected valid: {good}");
+        }
+        for bad in [
+            "",
+            "-resume",
+            "--flag",
+            ".",
+            "..",
+            ".hidden",
+            "../etc/passwd",
+            "a/../b",
+            "a..b",
+            "a/b",
+            "a\\b",
+            "bad id",
+            "bad\nid",
+            "bad\0id",
+        ] {
+            assert!(!validate_session_id(bad), "expected invalid: {bad:?}");
+        }
+        assert!(!validate_session_id(&"a".repeat(129)));
+    }
+
+    #[test]
+    fn build_cli_command_places_extra_args_before_double_dash_and_prompt() {
+        for kind in [
+            Kind::Claude,
+            Kind::Codex,
+            Kind::Pi,
+            Kind::Omp,
+            Kind::OpenCode,
+        ] {
+            let params = TurnParams {
+                kind,
+                program: kind.default_bin().into(),
+                extra_args: vec!["--profile".into(), "fast".into()],
+                work: PathBuf::from("."),
+                bot_dir: PathBuf::from("."),
+                prompt: "--help".into(),
+                instructions: String::new(),
+                model: Some("test-model".into()),
+                session_id: Some("sess-1".into()),
+                pi_session_file: None,
+                connectors: Vec::new(),
+                aborted: Arc::new(AtomicBool::new(false)),
+            };
+            let cmd = build_cli_command(&params);
+            let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+            let tail = &args[args.len() - 4..];
+            assert_eq!(
+                tail,
+                ["--profile", "fast", "--", "--help"].as_slice(),
+                "unexpected argv for {kind:?}: {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_unpaired_mcp_tool_call_completion_records_tool_start_before_end() {
+        let mut st = ParseState::default();
+        handle_line(
+            Kind::Codex,
+            r#"{"type":"item.completed","item":{"id":"mcp_1","type":"mcp_tool_call","tool":"search","arguments":{"q":"hi"},"result":"ok","status":"completed"}}"#,
+            &mut st,
+        );
+        assert!(st.started_tools.contains("mcp_1"));
+        assert!(st.ended_tools.contains("mcp_1"));
     }
 }

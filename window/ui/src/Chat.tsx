@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { inShell, listen, request, startDictation, type Failure } from "./service.ts";
-import { add, aim, build, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, WORKING, type Entry, type Fullness, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
+import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, WORKING, type Entry, type Fullness, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
 import { Avatar } from "./Avatar.tsx";
 import { KeychainNotice } from "./Keychain.tsx";
 import { CopyButton, Markdown } from "./Markdown.ts";
@@ -353,7 +353,8 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
       if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing) run(asked?.options.includes("Deny") ? answer(asked, "Deny") : stop());
     };
     const onChord = (e: KeyboardEvent) => {
-      if (!asked || e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.isComposing || !asked.options.includes("Approve")) return;
+      if (!asked || !asked.options.includes("Approve")) return;
+      if (!canApproveChord(e, Boolean(asked.secret), Boolean(document.querySelector("dialog[open]")))) return;
       e.preventDefault();
       e.stopPropagation();
       run(answer(asked, "Approve"));

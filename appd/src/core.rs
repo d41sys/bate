@@ -19,7 +19,7 @@ use proto::permissions::{
 };
 use proto::projects::{Peer, Project, ProjectConnector};
 use proto::routines::{
-    After, AfterOutcome, Backoff, Check, Routine, RoutineRun, RunOutcome, Watch,
+    After, AfterOutcome, Backoff, Check, Frequency, Routine, RoutineRun, RunOutcome, Watch,
 };
 use proto::{
     Engine, EngineInput, Event, MAX_STEP_LIMIT, Op, PROTOCOL, STEP_LIMIT, WINDOW_PROTOCOL,
@@ -4780,6 +4780,7 @@ impl Core {
                             oauth: false,
                             client_id: None,
                             signed_in: None,
+                            tool_filter: None,
                         };
                         let _ = self.store.put_connector(&bot, &conn);
                         resolved_plugins.push(json!({"id": pid, "status": "attached"}));
@@ -8751,6 +8752,7 @@ impl Core {
                 oauth: false,
                 client_id: None,
                 signed_in: None,
+                tool_filter: None,
             });
         }
         if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
@@ -10975,6 +10977,9 @@ impl Core {
     /// Whether the routine is held to fewer runs, and when it next runs.
     fn backoff_of(&self, bot: &str, r: &Routine) -> Option<Backoff> {
         let (schedule, anchor) = (r.schedule.as_ref()?, r.anchor.as_deref()?);
+        if schedule.frequency == Frequency::Once && r.next_run_ms.is_none() {
+            return None;
+        }
         let runs = self.store.runs(bot, r.id.as_deref()?).ok()?;
         let (failures, last) = health(&runs);
         let wait = hold_ms(failures);
@@ -11197,11 +11202,18 @@ impl Core {
             data,
             caller,
             reply,
+            scheduled,
             depth,
             last,
             seen,
-            ..
         } = start;
+        if scheduled
+            && r.schedule
+                .as_ref()
+                .is_some_and(|s| s.frequency == Frequency::Once)
+        {
+            r.next_run_ms = None;
+        }
         let sent = match gate {
             Gate::Skip(reason, detail) => {
                 let how = Started::Skipped(skip_text(reason, detail.as_deref()));

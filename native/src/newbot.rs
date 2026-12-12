@@ -124,6 +124,8 @@ pub fn chosen(app: &mut App, path: &Path) {
     if app.screen != Screen::NewBot {
         return;
     }
+    app.state.unwatch(PREVIEW);
+    app.state.pages.saves.clear(IMPORT);
     app.forms.set(ASKED, &path.to_string_lossy());
     let fields = json!({"path": path.to_string_lossy()});
     app.run(PREVIEW, "preview_bot_file", fields, &[]);
@@ -131,8 +133,12 @@ pub fn chosen(app: &mut App, path: &Path) {
 
 /// The file whose sheet is open, and what the service said it holds.
 fn asked(app: &App) -> Option<(String, Preview)> {
+    let saves = &app.state.pages.saves;
+    if saves.busy(PREVIEW) || saves.error(PREVIEW).is_some() {
+        return None;
+    }
     let path = app.forms.typed(ASKED).filter(|p| !p.is_empty())?;
-    let value = app.state.pages.saves.output(PREVIEW)?;
+    let value = saves.output(PREVIEW)?;
     let preview = serde_json::from_value(value.clone()).ok()?;
     Some((path.to_owned(), preview))
 }
@@ -495,11 +501,86 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
 
 #[cfg(test)]
 mod tests {
-    use super::key_of;
+    use super::*;
+    use crate::bridge::Bridge;
+    use crate::resource::Failure;
+    use crate::state::Connection;
+    use crate::zone::Zone;
+
+    fn test_app() -> App {
+        let gone =
+            std::env::temp_dir().join(format!("bate-newbot-test-{}.sock", std::process::id()));
+        let mut app = App::new(
+            Bridge::start(gone),
+            Zone::Fixed(0),
+            Some(crate::app::picture_now()),
+            None,
+        );
+        app.screen = Screen::NewBot;
+        app.state.connection = Connection::Connected;
+        app
+    }
 
     #[test]
     fn a_card_is_keyed_by_its_name() {
         assert_eq!(key_of("card", "Researcher"), "newbot-card-researcher");
         assert_eq!(key_of("icon", "First letter"), "newbot-icon-first-letter");
+    }
+
+    #[test]
+    fn choosing_a_second_file_never_renders_stale_preview_while_loading_or_failed() {
+        let mut app = test_app();
+        // Preview file A succeeds, and a previous import attempt left an error.
+        app.forms.set(ASKED, "/tmp/file_a.batebot");
+        app.state
+            .pages
+            .saves
+            .done(PREVIEW, json!({"name": "Bot A", "sha256": "aaa"}));
+        app.state.pages.saves.failed(
+            IMPORT,
+            Failure {
+                message: "previous import error".to_owned(),
+                code: "failed".to_owned(),
+            },
+        );
+        let (path, preview) = asked(&app).expect("file A preview shown");
+        assert_eq!(path, "/tmp/file_a.batebot");
+        assert_eq!(preview.name, "Bot A");
+
+        // Cancel file A's sheet: ASKED is cleared while saves.output(PREVIEW) still holds A.
+        app.forms.set(ASKED, "");
+        assert!(asked(&app).is_none());
+
+        // Choose file B: stale preview output and prior import error are cleared, preview is busy.
+        chosen(&mut app, Path::new("/tmp/file_b.batebot"));
+        assert!(app.state.pages.saves.busy(PREVIEW));
+        assert!(app.state.pages.saves.output(PREVIEW).is_none());
+        assert!(app.state.pages.saves.error(IMPORT).is_none());
+        assert!(asked(&app).is_none());
+
+        // Even if a stale output remained while busy or after a failure, asked() refuses it.
+        app.state
+            .pages
+            .saves
+            .done(PREVIEW, json!({"name": "Bot A", "sha256": "aaa"}));
+        app.state.pages.saves.start(PREVIEW);
+        assert!(asked(&app).is_none());
+        app.state.pages.saves.failed(
+            PREVIEW,
+            Failure {
+                message: "bad file B".to_owned(),
+                code: "invalid".to_owned(),
+            },
+        );
+        assert!(asked(&app).is_none());
+
+        // Once file B's preview succeeds, asked() returns file B's preview.
+        app.state
+            .pages
+            .saves
+            .done(PREVIEW, json!({"name": "Bot B", "sha256": "bbb"}));
+        let (path, preview) = asked(&app).expect("file B preview shown");
+        assert_eq!(path, "/tmp/file_b.batebot");
+        assert_eq!(preview.name, "Bot B");
     }
 }

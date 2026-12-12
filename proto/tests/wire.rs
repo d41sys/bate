@@ -1,5 +1,8 @@
-use proto::{Event, Image, MAX_OP_FRAME, Op, Request, TurnEnd, read_frame, write_frame};
-use serde_json::json;
+use proto::{
+    Event, Image, MAX_EVENT_FRAME, MAX_OP_FRAME, MAX_WINDOW_FRAME, Op, Request, TurnEnd,
+    read_frame, write_frame,
+};
+use serde_json::{Value, json};
 use std::io::{Cursor, ErrorKind};
 
 #[test]
@@ -163,6 +166,134 @@ fn oversize_frames_are_refused_both_ways() {
     };
     assert_eq!(read(8).unwrap(), Some(frame));
     assert_eq!(read(7).unwrap_err().kind(), ErrorKind::FileTooLarge);
+}
+
+#[test]
+fn exact_window_and_event_frame_limits_are_enforced() {
+    // Window frame exact boundary (MAX_WINDOW_FRAME) and limit + 1.
+    let window_overhead = serde_json::to_vec(&json!({"type": "prompt", "text": ""}))
+        .unwrap()
+        .len()
+        + 1;
+    let exact_window = json!({
+        "type": "prompt",
+        "text": "w".repeat(MAX_WINDOW_FRAME - window_overhead),
+    });
+    let mut wire = Vec::new();
+    write_frame(&mut wire, &exact_window, MAX_WINDOW_FRAME).unwrap();
+    assert_eq!(wire.len(), MAX_WINDOW_FRAME);
+    let mut buf = Vec::new();
+    let parsed = read_frame::<Value>(
+        &mut Cursor::new(wire.as_slice()),
+        MAX_WINDOW_FRAME,
+        &mut buf,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        parsed["text"].as_str().unwrap().len(),
+        MAX_WINDOW_FRAME - window_overhead
+    );
+
+    let over_window = json!({
+        "type": "prompt",
+        "text": "w".repeat(MAX_WINDOW_FRAME - window_overhead + 1),
+    });
+    let err = write_frame(&mut Vec::new(), &over_window, MAX_WINDOW_FRAME).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+    wire.clear();
+    write_frame(&mut wire, &over_window, MAX_WINDOW_FRAME + 1).unwrap();
+    assert_eq!(wire.len(), MAX_WINDOW_FRAME + 1);
+    let err = read_frame::<Value>(
+        &mut Cursor::new(wire.as_slice()),
+        MAX_WINDOW_FRAME,
+        &mut buf,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::FileTooLarge);
+
+    // Event frame exact boundary (MAX_EVENT_FRAME) and limit + 1.
+    let event_overhead = serde_json::to_vec(&Event::Text {
+        delta: String::new(),
+    })
+    .unwrap()
+    .len()
+        + 1;
+    let exact_event = Event::Text {
+        delta: "e".repeat(MAX_EVENT_FRAME - event_overhead),
+    };
+    wire.clear();
+    write_frame(&mut wire, &exact_event, MAX_EVENT_FRAME).unwrap();
+    assert_eq!(wire.len(), MAX_EVENT_FRAME);
+    let got =
+        read_frame::<Event>(&mut Cursor::new(wire.as_slice()), MAX_EVENT_FRAME, &mut buf).unwrap();
+    match got {
+        Some(Event::Text { delta }) => assert_eq!(delta.len(), MAX_EVENT_FRAME - event_overhead),
+        other => panic!("expected Event::Text at MAX_EVENT_FRAME, got {other:?}"),
+    }
+
+    let over_event = Event::Text {
+        delta: "e".repeat(MAX_EVENT_FRAME - event_overhead + 1),
+    };
+    let err = write_frame(&mut Vec::new(), &over_event, MAX_EVENT_FRAME).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidData);
+    wire.clear();
+    write_frame(&mut wire, &over_event, MAX_EVENT_FRAME + 1).unwrap();
+    assert_eq!(wire.len(), MAX_EVENT_FRAME + 1);
+    let err = read_frame::<Event>(&mut Cursor::new(wire.as_slice()), MAX_EVENT_FRAME, &mut buf)
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::FileTooLarge);
+}
+
+#[test]
+fn read_frame_clears_and_reuses_buffer_across_frames() {
+    let long_text = "z".repeat(4096);
+    let mut wire = Vec::new();
+    write_frame(
+        &mut wire,
+        &Op::Steer {
+            text: long_text.clone(),
+        },
+        MAX_OP_FRAME,
+    )
+    .unwrap();
+    write_frame(&mut wire, &Op::Abort, MAX_OP_FRAME).unwrap();
+    wire.extend_from_slice(b"not json at all\n");
+    write_frame(&mut wire, &Op::Compact, MAX_OP_FRAME).unwrap();
+
+    let mut input = Cursor::new(wire.as_slice());
+    let mut buf = b"stale-prefix-must-be-cleared".to_vec();
+
+    assert_eq!(
+        read_frame::<Op>(&mut input, MAX_OP_FRAME, &mut buf).unwrap(),
+        Some(Op::Steer { text: long_text })
+    );
+    assert!(buf.len() > 4096);
+
+    assert_eq!(
+        read_frame::<Op>(&mut input, MAX_OP_FRAME, &mut buf).unwrap(),
+        Some(Op::Abort)
+    );
+    assert!(buf.len() < 64);
+
+    assert_eq!(
+        read_frame::<Op>(&mut input, MAX_OP_FRAME, &mut buf)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+
+    assert_eq!(
+        read_frame::<Op>(&mut input, MAX_OP_FRAME, &mut buf).unwrap(),
+        Some(Op::Compact)
+    );
+    assert!(buf.len() < 64);
+
+    assert_eq!(
+        read_frame::<Op>(&mut input, MAX_OP_FRAME, &mut buf).unwrap(),
+        None
+    );
+    assert!(buf.is_empty());
 }
 
 #[test]

@@ -25,12 +25,13 @@ fn opened_on(data: Data, bot: &str) -> World {
     let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
     let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
     settle(&mut rt, |a| {
-        a.connected() && !a.state.bots.is_empty() && !a.state.projects.is_empty()
+        a.connected() && !a.state.bots.is_empty() && !a.state.projects.is_empty() && a.state.idle()
     });
+    rt.finish_rows();
     assert!(rt.press_key(&format!("bot-{bot}")));
     let id = bot.to_owned();
     settle(&mut rt, move |a| {
-        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id)
+        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == id) && a.state.idle()
     });
     rt.finish_rows();
     World { rt, service }
@@ -53,7 +54,7 @@ fn find_for(w: &mut World, words: &str) {
     assert!(w.rt.key_down(&KeyEvent::new("f").cmd()), "⌘F is taken");
     w.rt.finish_rows();
     type_into(w, FIND_INPUT, words);
-    settle(&mut w.rt, |a| a.talk.find.hits.is_some());
+    settle(&mut w.rt, |a| a.talk.find.hits.is_some() && a.state.idle());
     w.rt.finish_rows();
 }
 
@@ -250,7 +251,7 @@ fn a_search_the_service_refuses_is_said_in_the_bar_and_not_in_the_banner() {
     // Typing again asks again, and the words go once it is answered.
     w.service.answer("search", json!({"hits": []}));
     type_into(&mut w, FIND_INPUT, "s");
-    settle(&mut w.rt, |a| a.talk.find.hits.is_some());
+    settle(&mut w.rt, |a| a.talk.find.hits.is_some() && a.state.idle());
     w.rt.finish_rows();
     assert!(!shows(&mut w.rt, "the words are too long"));
     assert_eq!(count(&mut w), "Not found");
@@ -266,7 +267,7 @@ fn done_closes_the_bar_keeps_the_words_and_searches_them_again_when_it_is_opened
     // The item that was shown stays outlined, as on the page.
     assert!(marked(&mut w).is_some());
     assert!(w.rt.key_down(&KeyEvent::new("f").cmd()));
-    settle(&mut w.rt, |a| a.talk.find.hits.is_some());
+    settle(&mut w.rt, |a| a.talk.find.hits.is_some() && a.state.idle());
     w.rt.finish_rows();
     let input = node(&mut w.rt, FIND_INPUT).expect("the box");
     assert_eq!(input["value"], "plum");
@@ -345,7 +346,7 @@ fn a_late_reply_to_an_older_search_is_not_taken() {
         talk::typed(app, "pl");
         talk::typed(app, "plums");
     });
-    settle(&mut w.rt, |a| a.talk.find.hits.is_some());
+    settle(&mut w.rt, |a| a.talk.find.hits.is_some() && a.state.idle());
     w.rt.finish_rows();
     let asked = requests_of(&w.service, "search");
     assert_eq!(asked.len(), 2);
@@ -791,6 +792,86 @@ fn a_resume_the_service_refuses_is_said_under_the_banner_which_stays() {
     settle(&mut w.rt, |a| a.state.pages.saves.saved("chat:resume"));
     w.rt.finish_rows();
     assert!(!shows(&mut w.rt, "this device may not resume the bot"));
+}
+
+// ---- The browser takeover banner ----
+
+#[test]
+fn a_browser_takeover_banner_shows_above_the_composer_only_when_taken_and_hands_back() {
+    let mut data = Data::sample();
+    data.bots[0]["browserTaken"] = json!(true);
+    let mut w = opened_on(data, "b1");
+    assert!(has_key(&mut w.rt, "browser-taken"));
+    assert!(shows(&mut w.rt, "You have control of the browser"));
+    let hand_back = node(&mut w.rt, talk::HAND_BACK).expect("Hand back button");
+    assert_eq!(hand_back["label"], "Hand back");
+    let (banner, boxed) = (by_key(&mut w.rt, "browser-taken"), by_key(&mut w.rt, "box"));
+    assert!(banner.y + banner.h <= boxed.y, "over the composer");
+
+    // Another bot without takeover shows no browser banner.
+    press(&mut w, "bot-b5");
+    settle(&mut w.rt, |a| {
+        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b5")
+    });
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, "browser-taken"));
+
+    // Back to b1: pressing Hand back dispatches hand_back_browser and clears the banner on update.
+    press(&mut w, "bot-b1");
+    settle(&mut w.rt, |a| {
+        a.state.loaded && a.state.open.as_ref().is_some_and(|o| o.bot == "b1")
+    });
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, "browser-taken"));
+    w.service
+        .answer_with("hand_back_browser", |data: &mut Data, request: &Value| {
+            let id = request["bot"].clone();
+            for bot in &mut data.bots {
+                if bot["id"] == id {
+                    bot["browserTaken"] = json!(false);
+                }
+            }
+            Reply {
+                data: json!({}),
+                then: vec![json!({"type": "bots_changed"})],
+            }
+        });
+    press(&mut w, talk::HAND_BACK);
+    let sent = w.service.wait_request(|r| r["type"] == "hand_back_browser");
+    assert_eq!(sent["bot"], "b1");
+    settle(&mut w.rt, |a| a.bot().is_some_and(|b| !b.browser_taken));
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, "browser-taken"));
+}
+
+#[test]
+fn browser_takeover_events_toggle_the_banner_and_refusals_say_why_under_it() {
+    let mut w = opened_on(Data::sample(), "b1");
+    assert!(
+        !has_key(&mut w.rt, "browser-taken"),
+        "default fixture has no browser takeover"
+    );
+    w.service
+        .send(json!({"type": "browser_taken", "bot": "b1"}));
+    settle(&mut w.rt, |a| a.bot().is_some_and(|b| b.browser_taken));
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, "browser-taken"));
+
+    w.service
+        .refuse("hand_back_browser", "failed", "The browser is not there.");
+    press(&mut w, talk::HAND_BACK);
+    settle(&mut w.rt, |a| {
+        a.state.pages.saves.failure(talk::HAND_BACK_KEY).is_some()
+    });
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "The browser is not there."));
+    assert!(has_key(&mut w.rt, "browser-taken"));
+
+    w.service
+        .send(json!({"type": "browser_handed_back", "bot": "b1"}));
+    settle(&mut w.rt, |a| a.bot().is_some_and(|b| !b.browser_taken));
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, "browser-taken"));
 }
 
 // ---- The pictures ----

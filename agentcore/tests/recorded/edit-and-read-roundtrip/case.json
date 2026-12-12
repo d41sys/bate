@@ -1,0 +1,14 @@
+{
+  "about": "Multi-step read, edit with kept version, and final reply.",
+  "style": "OpenAI",
+  "files": {
+    "notes.txt": "alpha\nbeta\ngamma\n"
+  },
+  "prompts": [
+    "Uppercase beta in notes.txt."
+  ],
+  "answers": [
+    "Approve",
+    "Approve"
+  ]
+}

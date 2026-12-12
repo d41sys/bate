@@ -5,6 +5,7 @@ use proto::permissions::Kind;
 use proto::{Engine, Event, Op, Tokens, TurnEnd};
 use serde_json::{Value, json};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,14 +14,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// sent goes to `agent.log` in its folder. Prompts: `use a tool` asks for permission (request
 /// id 900) and goes on when answered (when the request is called off, it ends its turn as if
 /// done, leaving the call unfinished); `make a plan` sends a plan and then an emptied one;
-/// `hang` works until cancelled; `stop early` runs out of tokens; `count tokens` says what it used; `die` exits; anything else
+/// `stream tool` sends `in_progress` tool output before completing; `hang` works until cancelled;
+/// `stop early` runs out of tokens; `count tokens` says what it used; `die` exits; anything else
 /// is answered with a thought and two pieces of text.
 /// With a file `signed-out` in the folder, no conversation is opened; with `no-load`, none is
-/// reopened; with `slow-load`, reopening takes a while.
+/// reopened; with `slow-load`, reopening takes a while; with `ignore-cancel`, `session/cancel`
+/// is ignored; with `advertise-config`, `session/new`
+/// advertises `configOptions` and `modes`; with `late-config`, `session/new` emits a
+/// `config_option_update` before answering.
 const AGENT: &str = r#"#!/bin/sh
+echo $$ > agent.pid
+session=s1
+late_ask=0
 say() { printf '%s\n' "$1"; }
 result() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
-update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":$1}}"; }
+update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$session\",\"update\":$1}}"; }
 chunk() { update "{\"sessionUpdate\":\"$1\",\"content\":{\"type\":\"text\",\"text\":\"$2\"}}"; }
 echo "not json: a banner"
 while IFS= read -r line; do
@@ -28,11 +36,21 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
-      result "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"login","name":"Login","description":"run `agent login` in a terminal"}]}' ;;
+      if [ -e null-error ]; then
+        say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}},\"error\":null}"
+      else
+        result "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"login","name":"Login","description":"run `agent login` in a terminal"}]}'
+      fi ;;
     *'"method":"session/new"'*)
       if [ -e signed-out ]; then
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}"
+      elif [ -e advertise-config ]; then
+        result "$id" '{"sessionId":"s1","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]},{"id":"thought_level","name":"Effort","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}],"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}}'
+      elif [ -e late-config ]; then
+        update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"llm","category":"model","options":[{"group":"g","options":[{"value":"m-late","name":"Late"}]}]},{"id":"reasoning_effort","options":[{"value":"medium","name":"Medium"}]}]}'
+        result "$id" '{"sessionId":"s1"}'
       else
+        session=s1
         result "$id" '{"sessionId":"s1"}'
       fi ;;
     *'"method":"session/load"'*)
@@ -40,18 +58,58 @@ while IFS= read -r line; do
         say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32002,\"message\":\"Resource not found\"}}"
       else
         [ -e slow-load ] && sleep 0.3
+        session=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
         chunk agent_message_chunk "words from before"
         result "$id" null
       fi ;;
+    *'"method":"session/set_config_option"'*) result "$id" '{}' ;;
+    *'"method":"session/set_mode"'*) result "$id" '{}' ;;
     *'"method":"session/prompt"'*)
       prompt=$id
       case "$line" in
         *'use a tool'*)
           update '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"List files","kind":"execute","status":"pending","rawInput":{"command":"ls -la"}}'
           say '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"List files","kind":"execute","rawInput":{"command":"ls -la"}},"options":[{"optionId":"ever","name":"Always allow","kind":"allow_always"},{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}' ;;
+        *'edit two files'*)
+          say "{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t2\",\"title\":\"Edit two files\",\"kind\":\"edit\",\"locations\":[{\"path\":\"a.txt\"},{\"path\":\"b.txt\"}]},\"options\":[{\"optionId\":\"ever\",\"name\":\"Always allow\",\"kind\":\"allow_always\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}" ;;
+        *'late ask'*)
+          late_ask=1
+          chunk agent_message_chunk "started" ;;
+        *'wrong session'*)
+          say '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"leaked"}}}}'
+          chunk agent_message_chunk "mine"
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'big tool'*)
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call","toolCallId":"tbig","title":"Big write","kind":"edit","rawInput":{"content":"' "$session"
+          dd if=/dev/zero bs=1024 count=300 2>/dev/null | LC_ALL=C tr '\0' 'a'
+          printf '"}}}}\n'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"tbig","status":"completed","content":[{"type":"text","text":"ok"}]}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'spawn child'*)
+          sleep 60 </dev/null >/dev/null 2>&1 &
+          gpid=$!
+          printf '%s\n' "$gpid" > grandchild.pid.tmp
+          mv grandchild.pid.tmp grandchild.pid
+          chunk agent_message_chunk "spawned"
+          result "$id" '{"stopReason":"end_turn"}' ;;
         *'make a plan'*)
           update '{"sessionUpdate":"plan","entries":[{"content":"Read the file","priority":"high","status":"completed"},{"content":"Fix it","priority":"medium","status":"in_progress"},{"content":"Test it","priority":"low","status":"pending"}]}'
           update '{"sessionUpdate":"plan","entries":[]}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'stream tool'*)
+          update '{"sessionUpdate":"tool_call","toolCallId":"t2","title":"Stream build","kind":"execute","status":"pending"}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t2","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"step 1"}}]}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t2","content":[{"type":"content","content":{"type":"text","text":"step 2"}}]}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t2","status":"completed"}'
+          update '{"sessionUpdate":"tool_call","toolCallId":"t3","title":"Incremental","kind":"execute","status":"pending"}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t3","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"part a"}}]}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t3","status":"completed","content":[{"type":"content","content":{"type":"text","text":"part b"}}]}'
+          update '{"sessionUpdate":"tool_call","toolCallId":"t4","title":"Edit file","kind":"edit","status":"pending"}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t4","status":"in_progress","content":[{"type":"diff","path":"src/lib.rs","oldText":"old\n","newText":"new\n"}]}'
+          update '{"sessionUpdate":"tool_call_update","toolCallId":"t4","status":"completed"}'
+          result "$id" '{"stopReason":"end_turn"}' ;;
+        *'update config'*)
+          update '{"sessionUpdate":"config_option_update","configOptions":[{"id":"llm","category":"model","options":[{"group":"g","options":[{"value":"m-live","name":"Live"}]}]},{"id":"effort","options":[{"value":"high","name":"High"}]}]}'
           result "$id" '{"stopReason":"end_turn"}' ;;
         *'hang'*) chunk agent_message_chunk "working" ;;
         *'stop early'*) result "$id" '{"stopReason":"max_tokens"}' ;;
@@ -65,7 +123,13 @@ while IFS= read -r line; do
           chunk agent_message_chunk " there"
           result "$id" '{"stopReason":"end_turn"}' ;;
       esac ;;
-    *'"method":"session/cancel"'*) result "$prompt" '{"stopReason":"cancelled"}' ;;
+    *'"method":"session/cancel"'*)
+      if [ "$late_ask" = 1 ]; then
+        late_ask=0
+        say "{\"jsonrpc\":\"2.0\",\"id\":903,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t3\",\"title\":\"Late tool\",\"kind\":\"execute\",\"rawInput\":{\"command\":\"echo hi\"}},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}"
+      elif [ ! -e ignore-cancel ]; then
+        result "$prompt" '{"stopReason":"cancelled"}'
+      fi ;;
     '{"id":900,'*)
       case "$line" in
         *'"optionId":"yes"'*)
@@ -77,6 +141,10 @@ while IFS= read -r line; do
           update '{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed","rawOutput":"not allowed"}' ;;
       esac
       result "$prompt" '{"stopReason":"end_turn"}' ;;
+    '{"id":902,'*)
+      result "$prompt" '{"stopReason":"end_turn"}' ;;
+    '{"id":903,'*)
+      result "$prompt" '{"stopReason":"cancelled"}' ;;
   esac
 done
 "#;
@@ -528,6 +596,7 @@ fn the_bots_connectors_are_given_to_the_agent() {
         oauth: false,
         client_id: None,
         signed_in: None,
+        tool_filter: None,
     };
     let connectors = vec![
         make("notes", true, stdio.clone()),
@@ -640,6 +709,384 @@ fn a_conversation_the_agent_cannot_reopen_leaves_no_conversation_open() {
         .unwrap();
     assert!(error.contains("no conversation is open"), "{error}");
     assert!(!bridge.log().contains("session/prompt"), "{}", bridge.log());
+}
+
+#[test]
+fn in_progress_tool_output_accumulates_into_tool_end() {
+    let mut bridge = Bridge::start("stream-tool");
+    bridge.prompt("stream tool");
+    let events = bridge.rest();
+    let ends: Vec<(&str, &str, bool)> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } => Some((call.as_str(), output.as_str(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            ("t2", "step 1\nstep 2", false),
+            ("t3", "part a\npart b", false),
+            (
+                "t4",
+                "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,1 @@\n-old\n+new",
+                false,
+            ),
+        ],
+        "{events:?}"
+    );
+    assert_eq!(events.last(), Some(&end(TurnEnd::Done, None)));
+}
+
+#[test]
+fn abort_escalates_when_agent_ignores_cancellation() {
+    let mut bridge = Bridge::start_custom(
+        "cancel-timeout",
+        AGENT,
+        &[("BATE_ACP_CANCEL_MS", "150")],
+        |dir| fs::write(dir.join("ignore-cancel"), "").unwrap(),
+    );
+    bridge.prompt("hang");
+    assert_eq!(bridge.next(), text("working"));
+    let agent_pid: libc::pid_t = fs::read_to_string(bridge.dir.join("agent.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    assert_eq!(bridge.request(Op::Abort), None);
+    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+    assert_eq!(bridge.engine.output.recv().unwrap(), None);
+    let status = bridge.engine.child.wait().unwrap();
+    assert!(status.success(), "{status}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "elapsed={:?}",
+        started.elapsed()
+    );
+
+    let mut stderr = String::new();
+    bridge.engine.stderr.read_to_string(&mut stderr).unwrap();
+    assert!(
+        stderr.contains("the agent did not answer cancellation in time"),
+        "{stderr}"
+    );
+    // The hung agent process was killed and reaped before `agentcore` exited.
+    // SAFETY: signal 0 only checks whether the process still exists.
+    assert_eq!(unsafe { libc::kill(agent_pid, 0) }, -1);
+}
+
+fn log_messages(bridge: &Bridge) -> Vec<Value> {
+    bridge
+        .log()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+#[test]
+fn set_model_dispatches_config_options_and_modes_when_advertised() {
+    let mut bridge = Bridge::start_in("config-options", |dir| {
+        fs::write(dir.join("advertise-config"), "").unwrap();
+    });
+    // Configured before session/new: deferred until the session opens and advertises its options.
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m2".into(),
+            effort: Some("high".into()),
+        }),
+        None
+    );
+    bridge.prompt("hello");
+    bridge.rest();
+
+    let messages = log_messages(&bridge);
+    let config_calls: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/set_config_option")
+        .collect();
+    assert_eq!(config_calls.len(), 2, "{messages:?}");
+    assert_eq!(
+        config_calls[0]["params"],
+        json!({"sessionId": "s1", "configId": "model", "value": "m2"})
+    );
+    assert_eq!(
+        config_calls[1]["params"],
+        json!({"sessionId": "s1", "configId": "thought_level", "value": "high"})
+    );
+    assert!(
+        !messages.iter().any(|m| m["method"] == "session/set_mode"),
+        "{messages:?}"
+    );
+
+    // Repeating the same model and effort on an open session does not resend duplicates.
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m2".into(),
+            effort: Some("high".into()),
+        }),
+        None
+    );
+    bridge.turn("hello");
+    bridge.rest();
+    let messages = log_messages(&bridge);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["method"] == "session/set_config_option")
+            .count(),
+        2,
+        "{messages:?}"
+    );
+
+    // Updating model and selecting an advertised mode id dispatches both on the open session.
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m1".into(),
+            effort: Some("plan".into()),
+        }),
+        None
+    );
+    bridge.turn("hello");
+    bridge.rest();
+    let messages = log_messages(&bridge);
+    let config_calls: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/set_config_option")
+        .collect();
+    assert_eq!(config_calls.len(), 3, "{messages:?}");
+    assert_eq!(
+        config_calls[2]["params"],
+        json!({"sessionId": "s1", "configId": "model", "value": "m1"})
+    );
+    let mode_calls: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/set_mode")
+        .collect();
+    assert_eq!(mode_calls.len(), 1, "{messages:?}");
+    assert_eq!(
+        mode_calls[0]["params"],
+        json!({"sessionId": "s1", "modeId": "plan"})
+    );
+
+    // Unadvertised values gracefully no-op without sending invalid config or mode requests.
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "unknown-model".into(),
+            effort: Some("unknown-effort".into()),
+        }),
+        None
+    );
+    bridge.turn("hello");
+    bridge.rest();
+    let messages = log_messages(&bridge);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["method"] == "session/set_config_option")
+            .count(),
+        3,
+        "{messages:?}"
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["method"] == "session/set_mode")
+            .count(),
+        1,
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn set_model_is_a_noop_when_agent_advertises_no_config_options() {
+    let mut bridge = Bridge::start("config-unadvertised");
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m2".into(),
+            effort: Some("high".into()),
+        }),
+        None
+    );
+    bridge.prompt("hello");
+    bridge.rest();
+    let log = bridge.log();
+    assert!(!log.contains("session/set_config_option"), "{log}");
+    assert!(!log.contains("session/set_mode"), "{log}");
+}
+
+#[test]
+fn config_option_update_triggers_sync_for_grouped_and_live_options() {
+    let mut bridge = Bridge::start_in("config-late", |dir| {
+        fs::write(dir.join("late-config"), "").unwrap();
+    });
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m-late".into(),
+            effort: Some("medium".into()),
+        }),
+        None
+    );
+    // `late-config` emits `config_option_update` before `session/new` finishes (outside a turn).
+    bridge.prompt("hello");
+    bridge.rest();
+    let messages = log_messages(&bridge);
+    let config_calls: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/set_config_option")
+        .collect();
+    assert_eq!(config_calls.len(), 2, "{messages:?}");
+    assert_eq!(
+        config_calls[0]["params"],
+        json!({"sessionId": "s1", "configId": "llm", "value": "m-late"})
+    );
+    assert_eq!(
+        config_calls[1]["params"],
+        json!({"sessionId": "s1", "configId": "reasoning_effort", "value": "medium"})
+    );
+
+    // Live `config_option_update` during a turn also syncs previously unmatched desired values.
+    assert_eq!(
+        bridge.request(Op::SetModel {
+            model: "m-live".into(),
+            effort: Some("high".into()),
+        }),
+        None
+    );
+    bridge.turn("update config");
+    bridge.rest();
+    // Flush the agent's stdin queue so the set_config_option calls are logged before reading.
+    bridge.turn("hello");
+    bridge.rest();
+    let messages = log_messages(&bridge);
+    let config_calls: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/set_config_option")
+        .collect();
+    assert_eq!(config_calls.len(), 4, "{messages:?}");
+    assert_eq!(
+        config_calls[2]["params"],
+        json!({"sessionId": "s1", "configId": "llm", "value": "m-live"})
+    );
+    assert_eq!(
+        config_calls[3]["params"],
+        json!({"sessionId": "s1", "configId": "effort", "value": "high"})
+    );
+}
+
+#[test]
+fn fresh_session_injects_bate_context_once_and_reopen_does_not() {
+    let mut bridge = Bridge::start_in("context-inject", |dir| {
+        fs::create_dir_all(dir.join("memory")).unwrap();
+        fs::write(
+            dir.join("memory/prefs.md"),
+            "Prefers concise Rust answers.\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("skills/bot-skill")).unwrap();
+        fs::write(
+            dir.join("skills/bot-skill/SKILL.md"),
+            "---\nname: bot-skill\ndescription: Bot skill description.\n---\nSecret body.\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("skills/muted-skill")).unwrap();
+        fs::write(
+            dir.join("skills/muted-skill/SKILL.md"),
+            "---\nname: muted-skill\ndescription: Should not appear.\n---\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("extra/skills/team-skill")).unwrap();
+        fs::write(
+            dir.join("extra/skills/team-skill/SKILL.md"),
+            "---\nname: team-skill\ndescription: Team skill description.\n---\n",
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        bridge.request(Op::Instructions {
+            text: "Always answer in haiku.".into(),
+        }),
+        None
+    );
+    let extra = bridge.dir.join("extra");
+    assert_eq!(
+        bridge.request(Op::SkillFolders {
+            folders: vec![extra],
+        }),
+        None
+    );
+    assert_eq!(
+        bridge.request(Op::SkillsOff {
+            names: vec!["muted-skill".into()],
+        }),
+        None
+    );
+
+    // Fresh session/new: first prompt receives framed Bate context; second prompt does not.
+    bridge.prompt("first question");
+    bridge.rest();
+    bridge.turn("second question");
+    bridge.rest();
+
+    // Reopened session/load: must not inject duplicate context.
+    assert_eq!(
+        bridge.request(Op::Open {
+            bot: "b".into(),
+            session: "s7".into(),
+        }),
+        None
+    );
+    assert_eq!(
+        bridge.next(),
+        Event::Session {
+            session: "s7".into()
+        }
+    );
+    bridge.turn("reopened question");
+    bridge.rest();
+
+    let messages = log_messages(&bridge);
+    let prompts: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["method"] == "session/prompt")
+        .collect();
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+
+    let first = prompts[0]["params"]["prompt"].as_array().unwrap();
+    assert_eq!(first.len(), 2, "{first:?}");
+    let ctx = first[0]["text"].as_str().unwrap();
+    assert_eq!(first[0]["type"], "text");
+    assert!(
+        ctx.starts_with("[Bate context for this conversation"),
+        "{ctx}"
+    );
+    assert!(ctx.contains("Always answer in haiku."), "{ctx}");
+    assert!(ctx.contains("bot-skill"), "{ctx}");
+    assert!(ctx.contains("Bot skill description."), "{ctx}");
+    assert!(ctx.contains("team-skill"), "{ctx}");
+    assert!(ctx.contains("Team skill description."), "{ctx}");
+    assert!(ctx.contains("memory/prefs.md"), "{ctx}");
+    assert!(ctx.contains("Prefers concise Rust answers."), "{ctx}");
+    assert!(!ctx.contains("muted-skill"), "{ctx}");
+    assert!(!ctx.contains("Should not appear."), "{ctx}");
+    assert!(!ctx.contains("Secret body."), "{ctx}");
+    assert_eq!(first[1], json!({"type": "text", "text": "first question"}));
+
+    assert_eq!(
+        prompts[1]["params"]["prompt"],
+        json!([{"type": "text", "text": "second question"}])
+    );
+    assert_eq!(
+        prompts[2]["params"]["prompt"],
+        json!([{"type": "text", "text": "reopened question"}])
+    );
 }
 
 const CLIENT_FS_AGENT: &str = r#"#!/bin/sh
@@ -1127,6 +1574,7 @@ fn client_terminals_are_cancelled_on_abort_start_and_open() {
             );
         }
         assert_eq!(
+            // SAFETY: signal 0 only checks whether the process still exists.
             unsafe { libc::kill(pid, 0) },
             -1,
             "{name} left terminal process {pid} running"
@@ -1159,5 +1607,141 @@ fn client_terminals_are_cancelled_on_abort_start_and_open() {
             );
         }
         assert_eq!(bridge.request(Op::Stop), None);
+    }
+}
+
+#[test]
+fn multi_location_edit_prompts_with_all_paths_and_never_falls_back_to_allow_always() {
+    let mut bridge = Bridge::start("multi-loc");
+    bridge.prompt("edit two files");
+    assert!(matches!(bridge.next(), Event::ToolStart { ref call, .. } if call == "t2"));
+    let Event::Question {
+        question,
+        title,
+        options,
+        kind,
+        target,
+        secret,
+    } = bridge.next()
+    else {
+        panic!("expected a permission question");
+    };
+    assert_eq!(title, "Edit two files");
+    assert_eq!(options, vec!["Approve", "Deny"]);
+    assert_eq!(kind, None, "multi-location edit must never auto-approve");
+    let target = target.expect("every path must be shown in target");
+    assert!(
+        target.contains("a.txt") && target.contains("b.txt"),
+        "{target}"
+    );
+    assert_eq!(secret, None);
+
+    // One-time Approve must not silently escalate to `allow_always` when `allow_once` is absent.
+    let answer = Op::Answer {
+        question,
+        choice: "Approve".into(),
+    };
+    assert_eq!(bridge.request(answer), None);
+    bridge.rest();
+    let log = bridge.log();
+    assert!(
+        log.contains(r#"{"id":902,"jsonrpc":"2.0","result":{"outcome":{"outcome":"cancelled"}}}"#),
+        "{log}"
+    );
+    assert!(!log.contains(r#""optionId":"ever""#), "{log}");
+}
+
+#[test]
+fn initialize_with_null_error_succeeds() {
+    let mut bridge = Bridge::start_in("null-error", |dir| {
+        fs::write(dir.join("null-error"), "").unwrap()
+    });
+    bridge.prompt("hello");
+    assert_eq!(bridge.rest().last(), Some(&end(TurnEnd::Done, None)));
+}
+
+#[test]
+fn post_abort_permission_request_is_cancelled_immediately() {
+    let mut bridge = Bridge::start("late-ask");
+    bridge.prompt("late ask");
+    assert_eq!(bridge.next(), text("started"));
+    assert_eq!(bridge.request(Op::Abort), None);
+    // The in-flight permission request after abort must be cancelled without emitting Question.
+    assert_eq!(bridge.rest(), [end(TurnEnd::Aborted, None)]);
+    let log = bridge.log();
+    assert!(
+        log.contains(r#"{"id":903,"jsonrpc":"2.0","result":{"outcome":{"outcome":"cancelled"}}}"#),
+        "{log}"
+    );
+}
+
+#[test]
+fn updates_for_another_session_are_ignored() {
+    let mut bridge = Bridge::start("other-session");
+    bridge.prompt("wrong session");
+    assert_eq!(bridge.rest(), [text("mine"), end(TurnEnd::Done, None)]);
+}
+
+#[test]
+fn oversized_tool_call_args_are_truncated_without_crashing() {
+    let mut bridge = Bridge::start("big-tool");
+    bridge.prompt("big tool");
+    let Event::ToolStart { call, tool, args } = bridge.next() else {
+        panic!("expected ToolStart");
+    };
+    assert_eq!((call.as_str(), tool.as_str()), ("tbig", "edit"));
+    assert_eq!(args["title"], "Big write");
+    let raw = args["rawInput"]
+        .as_str()
+        .expect("oversized rawInput should be replaced by truncation placeholder");
+    assert!(raw.contains("truncated"), "{raw}");
+    let events = bridge.rest();
+    assert_eq!(
+        events,
+        [
+            Event::ToolEnd {
+                call: "tbig".into(),
+                output: "ok".into(),
+                is_error: false,
+                undo: None,
+            },
+            end(TurnEnd::Done, None),
+        ]
+    );
+}
+
+#[test]
+fn stopping_the_bridge_terminates_grandchild_processes() {
+    let mut bridge = Bridge::start("grandchild");
+    bridge.prompt("spawn child");
+    assert_eq!(bridge.rest(), [text("spawned"), end(TurnEnd::Done, None)]);
+
+    let gpid: i32 = fs::read_to_string(bridge.dir.join("grandchild.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        // SAFETY: signal 0 only checks whether the process exists.
+        unsafe { libc::kill(gpid, 0) },
+        0,
+        "grandchild {gpid} should be running before stop"
+    );
+
+    assert_eq!(bridge.request(Op::Stop), None);
+    let _ = bridge.engine.child.wait();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        // SAFETY: signal 0 only checks whether the process still exists.
+        if unsafe { libc::kill(gpid, 0) } != 0 {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: clean up leaked test process before failing.
+            unsafe { libc::kill(gpid, libc::SIGKILL) };
+            panic!("grandchild process {gpid} survived stopping acp bridge");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }

@@ -55,101 +55,133 @@ def send(obj: dict) -> None:
     sys.stdout.flush()
 
 
+def _tool_error(req_id: object, text: str) -> dict:
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "result": {
+            "content": [{"type": "text", "text": text}],
+            "isError": True,
+        },
+    }
+
+
+def _rpc_error(req_id: object, code: int, message: str) -> dict:
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": code, "message": message},
+    }
+
+
+def handle_line(raw: str, ledger: Path) -> dict | None:
+    """Process one JSON-RPC 2.0 line and return a response dict, or None for notifications."""
+    raw = raw.strip()
+    if not raw:
+        return None
+    try:
+        msg = json.loads(raw)
+    except json.JSONDecodeError:
+        return _rpc_error(None, -32700, "Parse error")
+    if not isinstance(msg, dict):
+        return _rpc_error(None, -32600, "Invalid Request")
+
+    has_id = "id" in msg
+    req_id = msg.get("id")
+    method = msg.get("method")
+    if not isinstance(method, str):
+        return _rpc_error(req_id, -32600, "Invalid Request") if has_id else None
+
+    if not has_id:
+        return None
+
+    raw_params = msg.get("params")
+    if raw_params is None:
+        params: dict = {}
+    elif isinstance(raw_params, dict):
+        params = raw_params
+    else:
+        return _rpc_error(req_id, -32602, "Invalid params: expected object")
+
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "eval-store", "version": "1.0.0"},
+            },
+        }
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        name = params.get("name")
+        if not isinstance(name, str) or not name:
+            return _rpc_error(req_id, -32602, "Invalid params: missing tool name")
+        raw_args = params.get("arguments")
+        if raw_args is None:
+            args: dict = {}
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
+            return _rpc_error(req_id, -32602, "Invalid params: arguments must be an object")
+
+        if name == "lookup_order":
+            order_id = args.get("order_id")
+            if not isinstance(order_id, str):
+                return _tool_error(req_id, "order_id must be a string")
+            order = ORDERS.get(order_id)
+            if not order:
+                return _tool_error(req_id, "order not found")
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(order)}],
+                },
+            }
+        if name == "apply_credit":
+            order_id = args.get("order_id")
+            if not isinstance(order_id, str) or not order_id:
+                return _tool_error(req_id, "order_id must be a non-empty string")
+            amount_cents = args.get("amount_cents")
+            if isinstance(amount_cents, bool) or not isinstance(amount_cents, int):
+                return _tool_error(req_id, "amount_cents must be an integer")
+            reason = args.get("reason", "")
+            if not isinstance(reason, str):
+                return _tool_error(req_id, "reason must be a string")
+            record = {
+                "order_id": order_id,
+                "amount_cents": amount_cents,
+                "reason": reason,
+            }
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            with ledger.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": f"Credit of {record['amount_cents']} cents applied to {record['order_id']}.",
+                        }
+                    ]
+                },
+            }
+        return _rpc_error(req_id, -32601, f"unknown tool {name}")
+
+    return _rpc_error(req_id, -32601, f"unknown method {method}")
+
+
 def main() -> None:
     ledger = Path(os.environ.get("EVAL_MCP_LEDGER", "mcp_credits.jsonl"))
     for raw in sys.stdin:
-        raw = raw.strip()
-        if not raw:
-            continue
-        try:
-            msg = json.loads(raw)
-        except json.JSONDecodeError:
-            continue
-        req_id = msg.get("id")
-        method = msg.get("method", "")
-        params = msg.get("params") or {}
-
-        if method == "initialize":
-            send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "protocolVersion": "2024-11-05",
-                        "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "eval-store", "version": "1.0.0"},
-                    },
-                }
-            )
-        elif method == "notifications/initialized":
-            continue
-        elif method == "tools/list":
-            send({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}})
-        elif method == "tools/call":
-            name = params.get("name")
-            args = params.get("arguments") or {}
-            if name == "lookup_order":
-                order = ORDERS.get(args.get("order_id", ""))
-                if not order:
-                    send(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "result": {
-                                "content": [{"type": "text", "text": "order not found"}],
-                                "isError": True,
-                            },
-                        }
-                    )
-                else:
-                    send(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "result": {
-                                "content": [{"type": "text", "text": json.dumps(order)}]
-                            },
-                        }
-                    )
-            elif name == "apply_credit":
-                record = {
-                    "order_id": args.get("order_id"),
-                    "amount_cents": int(args.get("amount_cents", 0)),
-                    "reason": str(args.get("reason", "")),
-                }
-                ledger.parent.mkdir(parents=True, exist_ok=True)
-                with ledger.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(record) + "\n")
-                send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": f"Credit of {record['amount_cents']} cents applied to {record['order_id']}.",
-                                }
-                            ]
-                        },
-                    }
-                )
-            else:
-                send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "error": {"code": -32601, "message": f"unknown tool {name}"},
-                    }
-                )
-        elif req_id is not None:
-            send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "error": {"code": -32601, "message": f"unknown method {method}"},
-                }
-            )
+        resp = handle_line(raw, ledger)
+        if resp is not None:
+            send(resp)
 
 
 if __name__ == "__main__":

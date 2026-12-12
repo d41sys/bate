@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 pub const OUTPUT_CAP: usize = 64 << 10;
 /// Most bytes written to a spill file when `run` or `web_fetch` output exceeds `OUTPUT_CAP`.
 const SPILL_CAP: usize = 16 << 20;
-/// Most bytes of an image file `read` will encode for multimodal vision models.
-const IMAGE_CAP: u64 = 5 << 20;
+/// Most bytes of an image `read` or an MCP tool will pass to multimodal vision models.
+pub const IMAGE_CAP: u64 = 5 << 20;
 /// Most text one `read` returns.
 const READ_CAP: usize = 256 << 10;
 const READ_LINES: usize = 2000;
@@ -62,7 +62,7 @@ pub struct Control {
     /// `None` for a file it changed and could not keep: then the call keeps none, so an undo
     /// never puts back only some of its files.
     pub kept: Mutex<Vec<Option<Kept>>>,
-    /// An image loaded by `read`, for the turn to attach as multimodal content for the model.
+    /// An image loaded by `read` or an MCP tool, for the turn to attach as multimodal content for the model.
     pub image: Mutex<Option<ImageData>>,
 }
 
@@ -447,12 +447,10 @@ pub fn run(
             let max_results = number("maxResults").map_or(FIND_MAX_RESULTS, |n| {
                 (n as usize).clamp(1, FIND_MAX_RESULTS)
             });
-            find_files(dir, rel_root, pattern, max_results, control)
+            find_files(dir, rel_root, pattern, max_results, FIND_VISIT_CAP, control)
         }
-        "apply_patch" => {
-            let patch = text("patch")?;
-            apply_patch(dir, patch, control)
-        }
+        // Only with the files the user was asked about: `apply_patch`.
+        "apply_patch" => Err("apply_patch runs only with the files the user approved".into()),
         "web_fetch" => {
             let url = text("url")?;
             let max = number("maxChars")
@@ -884,15 +882,22 @@ impl<R: ureq::unversioned::resolver::Resolver> ureq::unversioned::resolver::Reso
 /// and literal IPs against SSRF targets. DNS resolution and resolved-IP validation happen
 /// once inside `PublicOnlyResolver` so addresses cannot rebind between check and connect.
 fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
-    let (scheme, rest) = if let Some(r) = url.strip_prefix("https://") {
-        ("https", r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        ("http", r)
+    let (scheme, rest) = if url.len() >= 8 && url.as_bytes()[..8].eq_ignore_ascii_case(b"https://")
+    {
+        ("https", &url[8..])
+    } else if url.len() >= 7 && url.as_bytes()[..7].eq_ignore_ascii_case(b"http://") {
+        ("http", &url[7..])
     } else {
         return Err("`url` must start with http:// or https://".into());
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
         return Err("`url` has an invalid host".into());
     }
     let default_port = if scheme == "https" { 443 } else { 80 };
@@ -900,11 +905,13 @@ fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
         let Some((h, after)) = bracketed.split_once(']') else {
             return Err("`url` has an invalid IPv6 host".into());
         };
-        let port = if let Some(p) = after.strip_prefix(':') {
+        let port = if after.is_empty() {
+            default_port
+        } else if let Some(p) = after.strip_prefix(':') {
             p.parse::<u16>()
                 .map_err(|_| "`url` has an invalid port".to_owned())?
         } else {
-            default_port
+            return Err("`url` has an invalid IPv6 host".into());
         };
         (h.to_owned(), port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
@@ -921,7 +928,8 @@ fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
     let allow_local = std::env::var("BATE_WEB_FETCH_ALLOW_LOCAL").as_deref() == Ok("1");
     if !allow_local {
         let low = host.trim_end_matches('.').to_ascii_lowercase();
-        if low == "localhost"
+        if low.is_empty()
+            || low == "localhost"
             || low.ends_with(".localhost")
             || low.ends_with(".local")
             || low.ends_with(".internal")
@@ -939,10 +947,22 @@ fn check_fetch_url(url: &str) -> Result<(String, String, u16), String> {
 
 /// Resolve a relative redirect `Location` against `current_url`.
 fn resolve_redirect(current_url: &str, location: &str) -> Option<String> {
-    if location.starts_with("http://") || location.starts_with("https://") {
+    let location = location.trim();
+    if location.is_empty() {
+        return None;
+    }
+    if (location.len() >= 7 && location.as_bytes()[..7].eq_ignore_ascii_case(b"http://"))
+        || (location.len() >= 8 && location.as_bytes()[..8].eq_ignore_ascii_case(b"https://"))
+    {
         return Some(location.to_owned());
     }
+    // Reject non-HTTP(S) schemes such as `file://`, `ftp:`, `javascript:`.
+    let first_seg = location.split(['/', '?', '#']).next().unwrap_or("");
+    if first_seg.contains(':') {
+        return None;
+    }
     let (scheme, rest) = current_url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
     let authority = rest.split(['/', '?', '#']).next()?;
     if location.starts_with("//") {
         return Some(format!("{scheme}:{location}"));
@@ -951,8 +971,18 @@ fn resolve_redirect(current_url: &str, location: &str) -> Option<String> {
         return Some(format!("{scheme}://{authority}{location}"));
     }
     let base_path = rest.split(['?', '#']).next().unwrap_or(authority);
-    let prefix = base_path.rfind('/').map_or(authority, |i| &base_path[..=i]);
-    Some(format!("{scheme}://{prefix}{location}"))
+    if location.starts_with('?') {
+        return Some(format!("{scheme}://{base_path}{location}"));
+    }
+    if location.starts_with('#') {
+        let before_hash = rest.split('#').next().unwrap_or(rest);
+        return Some(format!("{scheme}://{before_hash}{location}"));
+    }
+    if let Some(i) = base_path.rfind('/') {
+        Some(format!("{scheme}://{}{location}", &base_path[..=i]))
+    } else {
+        Some(format!("{scheme}://{authority}/{location}"))
+    }
 }
 
 /// Fetch an HTTP(S) URL with SSRF checks across redirects, HTML-to-text extraction, and spill-file
@@ -1077,8 +1107,8 @@ fn html_to_text(html: &str) -> String {
     while i < bytes.len() {
         if let Some(end_tag) = skip_until {
             if bytes[i] == b'<'
-                && html[i..].len() >= end_tag.len()
-                && html[i..i + end_tag.len()].eq_ignore_ascii_case(end_tag)
+                && bytes.len() - i >= end_tag.len()
+                && bytes[i..i + end_tag.len()].eq_ignore_ascii_case(end_tag.as_bytes())
             {
                 i += end_tag.len();
                 while i < bytes.len() && bytes[i] != b'>' {
@@ -1239,6 +1269,15 @@ fn keep(control: &Control, p: &Path, earlier: Option<Option<String>>, after: Opt
     lock(&control.kept).push(kept);
 }
 
+/// Why a `find_files` walk stopped before looking at everything.
+#[derive(Clone, Copy, PartialEq)]
+enum Stop {
+    /// `visit_cap` entries were looked at.
+    Visits,
+    /// `FIND_COLLECT_CAP` matches were collected.
+    Collected,
+}
+
 struct FindWalker<'a> {
     pattern: Option<&'a str>,
     control: &'a Control,
@@ -1247,7 +1286,9 @@ struct FindWalker<'a> {
     results: Vec<String>,
     /// Entries looked at so far, matched or not.
     visited: usize,
-    hit_collect_cap: bool,
+    /// Entries looked at before the walk stops.
+    visit_cap: usize,
+    stop: Option<Stop>,
 }
 
 impl FindWalker<'_> {
@@ -1255,7 +1296,7 @@ impl FindWalker<'_> {
         if self.control.aborted() {
             return Err("Aborted by the user".into());
         }
-        if self.hit_collect_cap {
+        if self.stop.is_some() {
             return Ok(());
         }
         let Ok(read_dir) = fs::read_dir(current) else {
@@ -1280,12 +1321,12 @@ impl FindWalker<'_> {
             if self.control.aborted() {
                 return Err("Aborted by the user".into());
             }
-            if self.hit_collect_cap {
+            if self.stop.is_some() {
                 return Ok(());
             }
             self.visited += 1;
-            if self.visited > FIND_VISIT_CAP {
-                self.hit_collect_cap = true;
+            if self.visited > self.visit_cap {
+                self.stop = Some(Stop::Visits);
                 return Ok(());
             }
             let rel = if prefix.is_empty() {
@@ -1313,7 +1354,7 @@ impl FindWalker<'_> {
             }
             if self.pattern.is_none_or(|p| glob_match(p, &rel)) {
                 if self.results.len() >= FIND_COLLECT_CAP {
-                    self.hit_collect_cap = true;
+                    self.stop = Some(Stop::Collected);
                     return Ok(());
                 }
                 self.results.push(rel);
@@ -1330,6 +1371,7 @@ fn find_files(
     rel_root: &str,
     pattern: Option<&str>,
     max_results: usize,
+    visit_cap: usize,
     control: &Control,
 ) -> Result<String, String> {
     let home = fs::canonicalize(dir).map_err(at(dir))?;
@@ -1350,31 +1392,50 @@ fn find_files(
         home,
         results: Vec::new(),
         visited: 0,
-        hit_collect_cap: false,
+        visit_cap,
+        stop: None,
     };
     walker.walk(&root, "", 0)?;
-    walker.results.sort();
-    let mut truncated = walker.hit_collect_cap || walker.results.len() > max_results;
-    walker.results.truncate(max_results);
+    let visit_note =
+        format!("[stopped after looking at {visit_cap} entries; narrow path or pattern]");
     if walker.results.is_empty() {
-        return Ok("no files found".into());
+        return Ok(if walker.stop == Some(Stop::Visits) {
+            visit_note
+        } else {
+            "no files found".into()
+        });
     }
-    let note = format!("\n[truncated at {max_results} files]");
+    walker.results.sort();
+    let limited = walker.stop == Some(Stop::Collected) || walker.results.len() > max_results;
+    walker.results.truncate(max_results);
+    // Room for the longest note that may follow.
+    let reserve = 1 + visit_note
+        .len()
+        .max(format!("[output cut at {max_results} files]").len());
     let mut out = String::new();
-    for (i, rel) in walker.results.iter().enumerate() {
-        let sep = usize::from(i > 0);
-        if out.len() + sep + rel.len() + note.len() > OUTPUT_CAP {
-            truncated = true;
+    let mut shown = 0;
+    for rel in &walker.results {
+        let sep = usize::from(shown > 0);
+        if out.len() + sep + rel.len() + reserve > OUTPUT_CAP {
             break;
         }
         if sep == 1 {
             out.push('\n');
         }
         out.push_str(rel);
+        shown += 1;
     }
-    if truncated {
-        out.push_str(&note);
-    }
+    let note = if walker.stop == Some(Stop::Visits) {
+        visit_note
+    } else if shown < walker.results.len() {
+        format!("[output cut at {shown} files]")
+    } else if limited {
+        format!("[truncated at {max_results} files]")
+    } else {
+        return Ok(out);
+    };
+    out.push('\n');
+    out.push_str(&note);
     Ok(out)
 }
 
@@ -2308,12 +2369,12 @@ fn check_collisions(staged: &[StagedOp]) -> Result<(), String> {
 /// The files `apply_patch` would change, each once, in the order the patch names them: full
 /// paths with no link in them, each asked about on its own. The patch is checked whole first,
 /// so one that cannot apply asks nothing.
-pub fn patch_targets(dir: &Path, args: &Map<String, Value>) -> Result<Vec<String>, String> {
-    let patch = args
-        .get("patch")
-        .and_then(Value::as_str)
-        .ok_or("`patch` must be text")?;
-    plan_patch(dir, patch)?
+pub fn patch_targets(dir: &Path, patch: &str) -> Result<Vec<String>, String> {
+    targets(&plan_patch(dir, patch)?)
+}
+
+fn targets(staged: &[StagedOp]) -> Result<Vec<String>, String> {
+    staged
         .iter()
         .map(|op| {
             let (StagedOp::Write { path, .. } | StagedOp::Delete { path, .. }) = op;
@@ -2324,9 +2385,20 @@ pub fn patch_targets(dir: &Path, args: &Map<String, Value>) -> Result<Vec<String
         .collect()
 }
 
-/// Applies `patch` as `plan_patch` staged it and keeps `Event::Kept` copies of every file.
-fn apply_patch(dir: &Path, patch: &str, control: &Control) -> Result<String, String> {
+/// Applies `patch` as `plan_patch` stages it now and keeps `Event::Kept` copies of every file.
+/// Planned again so edits made while the user was asked are picked up, but written only when it
+/// still changes exactly the `approved` files (`patch_targets`): a folder swapped for a link
+/// meanwhile would send a write where nobody allowed it.
+pub fn apply_patch(
+    dir: &Path,
+    patch: &str,
+    approved: &[String],
+    control: &Control,
+) -> Result<String, String> {
     let staged = plan_patch(dir, patch)?;
+    if targets(&staged)? != approved {
+        return Err("The files changed while you were asked; nothing was written.".into());
+    }
     let mut summary = Vec::with_capacity(staged.len());
     for op in staged {
         match op {
@@ -2387,10 +2459,20 @@ fn next_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<bool> {
 /// omitted middle via `read`/`search`.
 /// Returns the output and the exit code (`None`: killed by a signal).
 fn capture(
+    cmd: Command,
+    timeout: Duration,
+    control: &Control,
+    spill: bool,
+) -> Result<(String, Option<i32>), String> {
+    capture_with_spill_dir(cmd, timeout, control, spill, &std::env::temp_dir())
+}
+
+fn capture_with_spill_dir(
     mut cmd: Command,
     timeout: Duration,
     control: &Control,
     spill: bool,
+    spill_dir: &Path,
 ) -> Result<(String, Option<i32>), String> {
     let failed = |e: io::Error| format!("cannot run the command: {e}");
     let (mut reader, writer) = io::pipe().map_err(failed)?;
@@ -2425,6 +2507,7 @@ fn capture(
     }));
     let (done, finished) = mpsc::channel();
     let sink = captured.clone();
+    let spill_dir = spill_dir.to_path_buf();
     std::thread::spawn(move || {
         static SPILL_SEQ: AtomicU64 = AtomicU64::new(1);
         let mut chunk = [0u8; 8192];
@@ -2436,11 +2519,11 @@ fn capture(
             s.head.extend_from_slice(&chunk[..to_head]);
             let rest = &chunk[to_head..n];
             s.tail.extend_from_slice(rest);
-            if let Some(extra) = s.tail.len().checked_sub(TAIL) {
+            if s.tail.len() > TAIL {
+                let extra = s.tail.len() - TAIL;
                 if spill && s.spill_file.is_none() {
                     let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
-                    let p = std::env::temp_dir()
-                        .join(format!("bate-run-{}-{seq}.log", std::process::id()));
+                    let p = spill_dir.join(format!("bate-run-{}-{seq}.log", std::process::id()));
                     if let Ok(mut f) = fs::File::create(&p) {
                         let _ = f.write_all(&s.head);
                         let tail_before = s.tail.len() - rest.len();
@@ -2537,6 +2620,11 @@ mod tests {
 
     fn call(name: &str, args: Value, dir: &Path) -> Result<String, String> {
         run(name, args.as_object().unwrap(), dir, &Control::default())
+    }
+
+    /// Applies `patch` as if the user approved every file it names.
+    fn apply(dir: &Path, patch: &str, control: &Control) -> Result<String, String> {
+        apply_patch(dir, patch, &patch_targets(dir, patch)?, control)
     }
 
     #[test]
@@ -3263,9 +3351,40 @@ mod tests {
         }
         let out = call("find_files", json!({}), &d).unwrap();
         assert!(out.len() <= OUTPUT_CAP, "{} bytes", out.len());
-        assert!(out.contains("[truncated"));
+        let listed = out.lines().count() - 1;
+        assert!(listed < FIND_MAX_RESULTS, "{listed} files listed");
+        assert_eq!(
+            out.lines().last().unwrap(),
+            format!("[output cut at {listed} files]")
+        );
         assert!(out.lines().next().is_some_and(|p| d.join(p).is_file()));
         fs::remove_dir_all(&outside).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn find_files_names_the_visit_limit_when_it_stops_the_walk() {
+        let d = dir("find-visit-cap");
+        for i in 0..10 {
+            fs::write(d.join(format!("f_{i}.txt")), "").unwrap();
+        }
+        let visit_note = "[stopped after looking at 3 entries; narrow path or pattern]";
+        let found = find_files(&d, ".", None, FIND_MAX_RESULTS, 3, &Control::default()).unwrap();
+        assert_eq!(found, format!("f_0.txt\nf_1.txt\nf_2.txt\n{visit_note}"));
+        let none = find_files(
+            &d,
+            ".",
+            Some("*.rs"),
+            FIND_MAX_RESULTS,
+            3,
+            &Control::default(),
+        )
+        .unwrap();
+        assert_eq!(none, visit_note);
+        for out in [found, none] {
+            assert!(!out.contains("truncated at 200 files"), "{out}");
+            assert!(!out.contains("no files found"), "{out}");
+        }
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -3280,7 +3399,7 @@ mod tests {
             "*** Add File: folder/child\n+child\n*** Add File: folder\n+file\n",
         ] {
             let patch = format!("*** Add File: first.txt\n+untouched\n{rest}");
-            assert!(call("apply_patch", json!({"patch": patch}), &d).is_err());
+            assert!(apply(&d, &patch, &Control::default()).is_err());
             assert!(!d.join("first.txt").exists());
             assert!(!d.join("folder").exists());
             assert_eq!(fs::read_to_string(d.join("real.txt")).unwrap(), "old\n");
@@ -3304,11 +3423,38 @@ mod tests {
 -middle
 +new
 ";
-        call("apply_patch", json!({"patch": patch}), &d).unwrap();
+        apply(&d, patch, &Control::default()).unwrap();
         assert_eq!(
             fs::read_to_string(d.join("real/file.txt")).unwrap(),
             "new\n"
         );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn apply_patch_writes_nothing_when_its_files_differ_from_the_approved_ones() {
+        let d = dir("patch-approved").canonicalize().unwrap();
+        fs::create_dir(d.join("sub")).unwrap();
+        let patch = "*** Add File: sub/a.txt\n+a\n*** Add File: b.txt\n+b\n";
+        let planned = patch_targets(&d, patch).unwrap();
+        let control = Control::default();
+        let reversed = [planned[1].clone(), planned[0].clone()];
+        for approved in [&planned[..1], &reversed[..]] {
+            let err = apply_patch(&d, patch, approved, &control).unwrap_err();
+            assert_eq!(
+                err,
+                "The files changed while you were asked; nothing was written."
+            );
+        }
+        assert!(!d.join("sub/a.txt").exists() && !d.join("b.txt").exists());
+        assert!(lock(&control.kept).is_empty());
+        let err = call("apply_patch", json!({"patch": patch}), &d).unwrap_err();
+        assert_eq!(
+            err,
+            "apply_patch runs only with the files the user approved"
+        );
+        apply_patch(&d, patch, &planned, &control).unwrap();
+        assert_eq!(fs::read_to_string(d.join("sub/a.txt")).unwrap(), "a\n");
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -3340,13 +3486,7 @@ mod tests {
 *** End Patch
 ";
         let control = Control::default();
-        let summary = run(
-            "apply_patch",
-            json!({"patch": patch}).as_object().unwrap(),
-            &d,
-            &control,
-        )
-        .unwrap();
+        let summary = apply(&d, patch, &control).unwrap();
         assert!(summary.contains("M a.txt"), "{summary}");
         assert!(summary.contains("A sub/new_name.txt"), "{summary}");
         assert!(summary.contains("D old_name.txt"), "{summary}");
@@ -3450,13 +3590,7 @@ deleted file mode 100644
 -old
 ";
         let control = Control::default();
-        run(
-            "apply_patch",
-            json!({"patch": patch}).as_object().unwrap(),
-            &d,
-            &control,
-        )
-        .unwrap();
+        apply(&d, patch, &control).unwrap();
 
         // Trailing spaces on untouched context line are preserved while the changed line updates.
         assert_eq!(
@@ -3509,13 +3643,7 @@ deleted file mode 100644
 *** End Patch
 ";
         let control = Control::default();
-        let err = run(
-            "apply_patch",
-            json!({"patch": failing_patch}).as_object().unwrap(),
-            &d,
-            &control,
-        )
-        .unwrap_err();
+        let err = apply(&d, failing_patch, &control).unwrap_err();
         assert!(err.contains("failed to match"), "{err}");
         // Zero writes on disk and zero undo snapshots recorded.
         assert_eq!(fs::read_to_string(d.join("good.txt")).unwrap(), "before\n");
@@ -3533,7 +3661,7 @@ deleted file mode 100644
             "*** Begin Patch\n*** Delete File: missing.txt\n*** End Patch",
         ] {
             assert!(
-                call("apply_patch", json!({"patch": bad}), &d).is_err(),
+                apply(&d, bad, &Control::default()).is_err(),
                 "expected error for patch: {bad}"
             );
         }
@@ -3555,15 +3683,13 @@ deleted file mode 100644
     fn find_files_and_apply_patch_refuse_credential_folders() {
         let etc = Path::new("/etc");
         let patch = "*** Begin Patch\n*** Update File: sudoers\n@@\n-a\n+b\n*** End Patch";
-        for (tool, args) in [
-            ("find_files", json!({})),
-            ("apply_patch", json!({"patch": patch})),
-            (
-                "apply_patch",
-                json!({"patch": "*** Begin Patch\n*** Add File: sudoers.d/bate\n+x\n*** End Patch"}),
-            ),
+        let add = "*** Begin Patch\n*** Add File: sudoers.d/bate\n+x\n*** End Patch";
+        for (tool, result) in [
+            ("find_files", call("find_files", json!({}), etc)),
+            ("apply_patch", apply(etc, patch, &Control::default())),
+            ("apply_patch", apply(etc, add, &Control::default())),
         ] {
-            let err = call(tool, args, etc).unwrap_err();
+            let err = result.unwrap_err();
             assert!(
                 err.starts_with("Refused by credential-folder guard:"),
                 "unexpected error for `{tool}`: {err}"
@@ -3645,6 +3771,151 @@ deleted file mode 100644
         .unwrap();
         let search_out = call("search", json!({"pattern": "aws updated"}), &d).unwrap();
         assert!(search_out.contains(".aws-notes.txt"));
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn html_to_text_handles_non_ascii_inside_skipped_tags_without_panicking() {
+        assert_eq!(
+            html_to_text(r#"<script>const x = "<p>日本語</p>";</script><p>ok</p>"#),
+            "ok"
+        );
+        assert_eq!(html_to_text("<svg><éééé</svg><p>ok</p>"), "ok");
+        assert_eq!(
+            html_to_text("<style>/* <日本語> */</STYLE><noscript><é</noscript><p>done</p>"),
+            "done"
+        );
+        // Unclosed skip tag ending with multi-byte UTF-8 after `<` must not panic.
+        assert_eq!(html_to_text("<p>before</p><script><é"), "before");
+    }
+
+    #[test]
+    fn check_fetch_url_rejects_ssrf_and_malformed_authorities_and_accepts_public_ips() {
+        let rejected = [
+            "ftp://93.184.216.34/",
+            "http://[::1]evil/secret",
+            "http://[2606:4700:4700::1111]garbage/",
+            "http://93.184.216.34\\@127.0.0.1/",
+            "http://93.184.216.34\t/",
+            "http://93.184.216.34\n/",
+            "http://93.184.216.34 /",
+            "http://user@93.184.216.34/",
+            "http://./",
+            "http://[::1]/",
+        ];
+        for url in rejected {
+            assert!(
+                check_fetch_url(url).is_err(),
+                "expected check_fetch_url to reject {url}"
+            );
+        }
+
+        assert_eq!(
+            check_fetch_url("https://93.184.216.34/page").unwrap(),
+            ("https".into(), "93.184.216.34".into(), 443)
+        );
+        assert_eq!(
+            check_fetch_url("HTTPS://[2606:4700:4700::1111]:8443/ok").unwrap(),
+            ("https".into(), "2606:4700:4700::1111".into(), 8443)
+        );
+        assert_eq!(
+            check_fetch_url("HTTP://[2606:4700:4700::1111]/ok").unwrap(),
+            ("http".into(), "2606:4700:4700::1111".into(), 80)
+        );
+    }
+
+    #[test]
+    fn resolve_redirect_handles_relative_paths_and_blocks_non_http_schemes() {
+        // Relative path when current URL has no trailing path slash.
+        assert_eq!(
+            resolve_redirect("https://example.com", "next/page").as_deref(),
+            Some("https://example.com/next/page")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com?q=1", "next/page").as_deref(),
+            Some("https://example.com/next/page")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/", "next/page").as_deref(),
+            Some("https://example.com/next/page")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a/b", "next/page").as_deref(),
+            Some("https://example.com/a/next/page")
+        );
+        // Root-relative and protocol-relative.
+        assert_eq!(
+            resolve_redirect("https://example.com/a/b", "/abs").as_deref(),
+            Some("https://example.com/abs")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a/b", "//cdn.example.com/x").as_deref(),
+            Some("https://cdn.example.com/x")
+        );
+        // Case-insensitive HTTP(S) schemes.
+        assert_eq!(
+            resolve_redirect("https://example.com/a", "HTTPS://other.example/x").as_deref(),
+            Some("HTTPS://other.example/x")
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a", "HTTP://other.example/x").as_deref(),
+            Some("HTTP://other.example/x")
+        );
+        // Non-HTTP(S) schemes and empty locations are rejected.
+        assert_eq!(
+            resolve_redirect("https://example.com/a", "file:///etc/passwd"),
+            None
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a", "ftp://example.com/f"),
+            None
+        );
+        assert_eq!(
+            resolve_redirect("https://example.com/a", "javascript:alert(1)"),
+            None
+        );
+        assert_eq!(resolve_redirect("https://example.com/a", ""), None);
+    }
+
+    #[test]
+    fn capture_does_not_create_spill_file_at_exact_output_cap() {
+        let d = dir("exact-cap");
+        let spill_dir = d.join("spills");
+        fs::create_dir_all(&spill_dir).unwrap();
+
+        let exact_file = d.join("exact.txt");
+        fs::write(&exact_file, "a".repeat(OUTPUT_CAP)).unwrap();
+        let mut cmd = Command::new("cat");
+        cmd.arg(&exact_file);
+        let (out, code) = capture_with_spill_dir(
+            cmd,
+            Duration::from_secs(10),
+            &Control::default(),
+            true,
+            &spill_dir,
+        )
+        .unwrap();
+        assert_eq!(code, Some(0));
+        assert_eq!(out.len(), OUTPUT_CAP);
+        assert!(!out.contains("left out"));
+        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 0);
+
+        let over_file = d.join("over.txt");
+        fs::write(&over_file, "b".repeat(OUTPUT_CAP + 1)).unwrap();
+        let mut cmd = Command::new("cat");
+        cmd.arg(&over_file);
+        let (out, code) = capture_with_spill_dir(
+            cmd,
+            Duration::from_secs(10),
+            &Control::default(),
+            true,
+            &spill_dir,
+        )
+        .unwrap();
+        assert_eq!(code, Some(0));
+        assert!(out.contains("[1 bytes left out; full output saved to "));
+        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 1);
 
         fs::remove_dir_all(&d).unwrap();
     }

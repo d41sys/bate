@@ -1,0 +1,7 @@
+{"type":"tool_start","call":"call_c1","tool":"read","args":{"path":"count.txt"}}
+{"type":"question","question":"q1","title":"Read count.txt","options":["Approve","Deny"],"kind":"read","target":"count.txt"}
+{"type":"tool_end","call":"call_c1","output":"     1\t42\n","isError":false}
+{"type":"text","delta":"Count is 42."}
+{"type":"turn_end","reason":"done"}
+{"type":"text","delta":"Confirmed 42 from turn one."}
+{"type":"turn_end","reason":"done"}

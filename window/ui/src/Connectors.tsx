@@ -8,7 +8,10 @@ import { RowMenu } from "./RowMenu.tsx";
 import { Sheet } from "./Sheet.tsx";
 import { usePerBot } from "./usePerBot.ts";
 import { inShell, openInBrowser, request } from "./service.ts";
+import { safeHomeUrl } from "./uiHardening.ts";
 import type { Bot, Connector, ConnectorListed } from "./types.ts";
+
+export { safeHomeUrl };
 
 const blank: ConnectorDraft = { name: "", type: "http", url: "", command: "", args: "", oauth: false, clientId: "", headers: "", env: "" };
 const draftOf = (e: ConnectorListed): ConnectorDraft => ({
@@ -145,12 +148,15 @@ export function Connectors({ bots }: { bots: Bot[] }) {
       {inShell && (
         <Catalog<ConnectorListed>
           kind="connectors"
-          lines={(e) => (
-            <>
-              <small><code>{address({ name: e.name, enabled: true, transport: e.transport })}</code></small>
-              <small>Read from <a href={e.home} target="_blank" rel="noreferrer">{e.home}</a></small>
-            </>
-          )}
+          lines={(e) => {
+            const safe = safeHomeUrl(e.home);
+            return (
+              <>
+                <small><code>{address({ name: e.name, enabled: true, transport: e.transport })}</code></small>
+                <small>Read from {safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{e.home}</a> : e.home}</small>
+              </>
+            );
+          }}
           action={(e) => ({ label: "Add…", run: () => (setForm(draftOf(e)), setAsk({ form: draftOf(e), listed: e })) })}
           report={setError}
         />

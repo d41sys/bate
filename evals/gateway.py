@@ -29,10 +29,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+ALLOWED_CLI_BINS = frozenset({"claude", "codex", "pi", "omp", "opencode"})
 
 
 @dataclass
@@ -116,7 +119,7 @@ def openai_to_anthropic(req: dict[str, Any]) -> dict[str, Any]:
                 raw_args = fn.get("arguments", "{}")
                 try:
                     parsed = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, TypeError):
                     parsed = {}
                 if not isinstance(parsed, dict):
                     parsed = {}
@@ -185,19 +188,23 @@ def openai_to_gemini(req: dict[str, Any]) -> dict[str, Any]:
                 raw_args = fn.get("arguments", "{}")
                 try:
                     parsed = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, TypeError):
                     parsed = {}
                 parts.append({"functionCall": {"name": name, "args": parsed if isinstance(parsed, dict) else {}}})
             if parts:
                 contents.append({"role": "model", "parts": parts})
         elif role == "tool":
             name = id_to_name.get(m.get("tool_call_id", ""), "tool")
-            contents.append(
-                {
-                    "role": "user",
-                    "parts": [{"functionResponse": {"name": name, "response": {"output": text}}}],
-                }
-            )
+            part = {"functionResponse": {"name": name, "response": {"output": text}}}
+            if (
+                contents
+                and contents[-1]["role"] == "user"
+                and contents[-1]["parts"]
+                and all("functionResponse" in p for p in contents[-1]["parts"])
+            ):
+                contents[-1]["parts"].append(part)
+            else:
+                contents.append({"role": "user", "parts": [part]})
         else:
             if text:
                 contents.append({"role": "user", "parts": [{"text": text}]})
@@ -411,6 +418,13 @@ class GatewayServer:
         self._omp_proc: subprocess.Popen[str] | None = None
         self._omp_lock = threading.Lock()
         self._omp_req_id = 0
+        self._gem_call_seq = 0
+
+    def _next_gemini_call_id(self) -> str:
+        with self._lock:
+            self._gem_call_seq += 1
+            seq = self._gem_call_seq
+        return f"gem_{seq}_{uuid.uuid4().hex[:8]}"
 
     def resolve_route(self, model: str) -> RouteTarget:
         with self._lock:
@@ -487,11 +501,26 @@ class GatewayServer:
         if op == "route":
             prefix = str(cmd.get("prefix", ""))
             backend = str(cmd.get("backend", "openai"))
+            upstream = str(cmd.get("upstream", ""))
+            cli_bin_override = str(cmd.get("cli_bin", ""))
             target = _default_target(
                 backend,
-                upstream=str(cmd.get("upstream", "")),
+                upstream=upstream,
                 api_key=str(cmd.get("api_key", "")),
             )
+            if target.backend == "cli":
+                if (
+                    cli_bin_override
+                    or target.cli_kind not in ALLOWED_CLI_BINS
+                    or target.cli_bin not in ALLOWED_CLI_BINS
+                ):
+                    return {
+                        "ok": False,
+                        "error": (
+                            "cli route binary/kind must be one of "
+                            f"{sorted(ALLOWED_CLI_BINS)} without path overrides"
+                        ),
+                    }
             target.model_override = str(cmd.get("model", ""))
             with self._lock:
                 if prefix:
@@ -514,22 +543,28 @@ class GatewayServer:
         with self._omp_lock:
             if self._omp_proc is None or self._omp_proc.poll() is not None:
                 omp_bin = shutil.which("omp") or "omp"
-                self._omp_proc = subprocess.Popen(
-                    [omp_bin, "auth-gateway", "stdio"],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    bufsize=1,
-                )
+                try:
+                    self._omp_proc = subprocess.Popen(
+                        [omp_bin, "auth-gateway", "stdio"],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        bufsize=1,
+                    )
+                except OSError as e:
+                    return 502, {"error": {"message": f"failed to launch omp auth-gateway: {e}"}}
             assert self._omp_proc.stdin is not None and self._omp_proc.stdout is not None
             self._omp_req_id += 1
             req_id = self._omp_req_id
             req_frame: dict[str, Any] = {"id": req_id, "method": method, "path": path}
             if body is not None:
                 req_frame["body"] = {**body, "stream": False}
-            self._omp_proc.stdin.write(json.dumps(req_frame) + "\n")
-            self._omp_proc.stdin.flush()
+            try:
+                self._omp_proc.stdin.write(json.dumps(req_frame) + "\n")
+                self._omp_proc.stdin.flush()
+            except OSError as e:
+                return 502, {"error": {"message": f"omp auth-gateway stdio write failed: {e}"}}
             # Skip startup banners (e.g. `{"ready":true,"version":...}`) until matching `id`.
             while True:
                 line = self._omp_proc.stdout.readline()
@@ -587,6 +622,8 @@ class GatewayServer:
             except urllib.error.HTTPError as e:
                 raw = e.read()
                 return e.code, "application/json", raw, 0, 0
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                return 502, "application/json", json.dumps({"error": {"message": str(e)}}).encode("utf-8"), 0, 0
 
         if target.backend == "anthropic":
             ant_body = openai_to_anthropic({**forwarded, "stream": False})
@@ -606,6 +643,8 @@ class GatewayServer:
                     data = json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
                 return e.code, "application/json", e.read(), 0, 0
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+                return 502, "application/json", json.dumps({"error": {"message": str(e)}}).encode("utf-8"), 0, 0
             text_parts: list[str] = []
             tool_calls: list[dict[str, Any]] = []
             for blk in data.get("content") or []:
@@ -628,12 +667,13 @@ class GatewayServer:
             gem_body = openai_to_gemini(forwarded)
             base = target.upstream.rstrip("/")
             url = f"{base}/models/{model}:generateContent"
+            headers = {"Content-Type": "application/json"}
             if target.api_key:
-                url = f"{url}?key={target.api_key}"
+                headers["x-goog-api-key"] = target.api_key
             http_req = urllib.request.Request(
                 url,
                 data=json.dumps(gem_body).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers=headers,
                 method="POST",
             )
             try:
@@ -641,17 +681,23 @@ class GatewayServer:
                     data = json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
                 return e.code, "application/json", e.read(), 0, 0
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+                return 502, "application/json", json.dumps({"error": {"message": str(e)}}).encode("utf-8"), 0, 0
             text_parts = []
             tool_calls = []
             cands = data.get("candidates") or []
             if cands:
-                for idx, part in enumerate((cands[0].get("content") or {}).get("parts") or []):
+                for part in (cands[0].get("content") or {}).get("parts") or []:
                     if "text" in part:
                         text_parts.append(part["text"])
                     elif "functionCall" in part:
                         fc = part["functionCall"]
                         tool_calls.append(
-                            {"id": f"gem_{idx}", "name": fc.get("name", ""), "args": fc.get("args", {})}
+                            {
+                                "id": self._next_gemini_call_id(),
+                                "name": fc.get("name", ""),
+                                "args": fc.get("args", {}),
+                            }
                         )
             um = data.get("usageMetadata") or {}
             tin = int(um.get("promptTokenCount", 0))
@@ -676,9 +722,12 @@ class GatewayServer:
                 tcs = []
                 for tc in msg.get("tool_calls") or []:
                     fn = tc.get("function") or {}
+                    raw_args = fn.get("arguments", "{}")
                     try:
-                        parsed = json.loads(fn.get("arguments", "{}"))
-                    except json.JSONDecodeError:
+                        parsed = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                    except (json.JSONDecodeError, TypeError):
+                        parsed = {}
+                    if not isinstance(parsed, dict):
                         parsed = {}
                     tcs.append({"id": tc.get("id", ""), "name": fn.get("name", ""), "args": parsed})
                 raw = _openai_sse_from_result(model, msg.get("content") or "", tcs, tin, tout)
@@ -697,7 +746,10 @@ class GatewayServer:
                     cmd.extend(["--model", model])
             else:
                 cmd = [bin_path, "-p", "--no-tools", "--mode", "json", transcript]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            except (subprocess.TimeoutExpired, OSError) as e:
+                return 502, "application/json", json.dumps({"error": {"message": str(e)}}).encode("utf-8"), 0, 0
             if proc.returncode != 0:
                 err_payload = {"error": {"message": (proc.stderr or proc.stdout).strip()[:500]}}
                 return 502, "application/json", json.dumps(err_payload).encode("utf-8"), 0, 0
@@ -775,6 +827,8 @@ class GatewayServer:
                     return resp.status, ct, raw, tin, tout
             except urllib.error.HTTPError as e:
                 return e.code, "application/json", e.read(), 0, 0
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                return 502, "application/json", json.dumps({"error": {"message": str(e)}}).encode("utf-8"), 0, 0
 
         return 400, "application/json", json.dumps({"error": {"message": f"/v1/messages unsupported on backend {target.backend}"}}).encode(), 0, 0
 
@@ -791,7 +845,10 @@ class GatewayServer:
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Connection", "close")
                 self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
 
             def do_GET(self) -> None:
                 if self.path == "/health":
@@ -810,12 +867,47 @@ class GatewayServer:
                 self._send(404, "application/json", b'{"error":"not found"}')
 
             def do_POST(self) -> None:
-                n = int(self.headers.get("Content-Length", "0"))
+                t0 = time.monotonic()
+                try:
+                    n = int(self.headers.get("Content-Length", "0"))
+                    if n < 0:
+                        raise ValueError("negative Content-Length")
+                except ValueError as e:
+                    err = json.dumps({"error": {"message": f"invalid Content-Length: {e}"}}).encode("utf-8")
+                    gw.record(
+                        {
+                            "ts": round(time.time(), 3),
+                            "path": self.path,
+                            "model": "unknown",
+                            "backend": gw.default_target.backend,
+                            "status": 400,
+                            "latency_ms": int((time.monotonic() - t0) * 1000),
+                            "tokens_in": 0,
+                            "tokens_out": 0,
+                        }
+                    )
+                    self._send(400, "application/json", err)
+                    return
                 raw = self.rfile.read(n)
                 try:
                     body = json.loads(raw.decode("utf-8"))
-                except Exception as e:
-                    self._send(400, "application/json", json.dumps({"error": {"message": str(e)}}).encode("utf-8"))
+                    if not isinstance(body, dict):
+                        raise ValueError("request body must be a JSON object")
+                except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as e:
+                    err = json.dumps({"error": {"message": str(e)}}).encode("utf-8")
+                    gw.record(
+                        {
+                            "ts": round(time.time(), 3),
+                            "path": self.path,
+                            "model": "unknown",
+                            "backend": gw.default_target.backend,
+                            "status": 400,
+                            "latency_ms": int((time.monotonic() - t0) * 1000),
+                            "tokens_in": 0,
+                            "tokens_out": 0,
+                        }
+                    )
+                    self._send(400, "application/json", err)
                     return
                 clean_path = self.path.split("?", 1)[0].rstrip("/")
                 if clean_path.endswith("/messages/count_tokens"):
@@ -824,28 +916,39 @@ class GatewayServer:
                     return
                 model = str(body.get("model", "default"))
                 target = gw.resolve_route(model)
-                t0 = time.monotonic()
 
-                if clean_path.endswith("/messages"):
-                    code, ct, out_raw, tin, tout = gw._dispatch_anthropic_messages(body, target)
-                elif clean_path.endswith("/responses") and target.backend == "openai":
-                    url = f"{target.upstream.rstrip('/')}/responses"
-                    headers = {"Content-Type": "application/json"}
-                    if target.api_key:
-                        headers["Authorization"] = f"Bearer {target.api_key}"
-                    req = urllib.request.Request(url, data=raw, headers=headers, method="POST")
-                    try:
-                        with urllib.request.urlopen(req, timeout=180) as resp:
-                            out_raw = resp.read()
-                            code = resp.status
-                            ct = resp.headers.get("Content-Type", "application/json")
-                    except urllib.error.HTTPError as e:
-                        out_raw = e.read()
-                        code = e.code
-                        ct = "application/json"
-                    tin, tout = _extract_usage_from_openai_bytes(out_raw)
-                else:
-                    code, ct, out_raw, tin, tout = gw._dispatch_chat(body, target)
+                try:
+                    if clean_path.endswith("/messages"):
+                        code, ct, out_raw, tin, tout = gw._dispatch_anthropic_messages(body, target)
+                    elif clean_path.endswith("/responses") and target.backend == "openai":
+                        url = f"{target.upstream.rstrip('/')}/responses"
+                        headers = {"Content-Type": "application/json"}
+                        if target.api_key:
+                            headers["Authorization"] = f"Bearer {target.api_key}"
+                        req = urllib.request.Request(url, data=raw, headers=headers, method="POST")
+                        try:
+                            with urllib.request.urlopen(req, timeout=180) as resp:
+                                out_raw = resp.read()
+                                code = resp.status
+                                ct = resp.headers.get("Content-Type", "application/json")
+                        except urllib.error.HTTPError as e:
+                            out_raw = e.read()
+                            code = e.code
+                            ct = "application/json"
+                        tin, tout = _extract_usage_from_openai_bytes(out_raw)
+                    else:
+                        code, ct, out_raw, tin, tout = gw._dispatch_chat(body, target)
+                except (
+                    urllib.error.URLError,
+                    TimeoutError,
+                    OSError,
+                    subprocess.TimeoutExpired,
+                    json.JSONDecodeError,
+                ) as e:
+                    code = 502
+                    ct = "application/json"
+                    out_raw = json.dumps({"error": {"message": str(e)}}).encode("utf-8")
+                    tin = tout = 0
 
                 lat_ms = int((time.monotonic() - t0) * 1000)
                 gw.record(
@@ -873,7 +976,12 @@ class GatewayServer:
                 self.control_path.unlink()
             self.control_path.parent.mkdir(parents=True, exist_ok=True)
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.bind(str(self.control_path))
+            old_umask = os.umask(0o177)
+            try:
+                sock.bind(str(self.control_path))
+            finally:
+                os.umask(old_umask)
+            os.chmod(self.control_path, 0o600)
             sock.listen(16)
             sock.settimeout(0.25)
             self._ctl_sock = sock
@@ -892,12 +1000,16 @@ class GatewayServer:
                 break
             with conn:
                 try:
+                    conn.settimeout(5.0)
                     data = conn.recv(65536).decode("utf-8").strip()
                     req = json.loads(data) if data else {}
                     resp = self.handle_ctl(req)
                 except Exception as e:
                     resp = {"ok": False, "error": str(e)}
-                conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                try:
+                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                except (BrokenPipeError, OSError):
+                    pass
 
     def wait_forever(self) -> None:
         try:
@@ -945,9 +1057,47 @@ def send_ctl(control_path: Path, payload: dict[str, Any], timeout: float = 5.0) 
         return json.loads(b"".join(chunks).decode("utf-8").strip())
 
 
+def _usage_from_obj(obj: Any, tin: int, tout: int) -> tuple[int, int]:
+    if not isinstance(obj, dict):
+        return tin, tout
+    u = obj.get("usage")
+    if not isinstance(u, dict):
+        resp_obj = obj.get("response")
+        if isinstance(resp_obj, dict):
+            u = resp_obj.get("usage")
+    if not isinstance(u, dict):
+        msg_obj = obj.get("message")
+        if isinstance(msg_obj, dict):
+            u = msg_obj.get("usage")
+    if isinstance(u, dict):
+        if u.get("prompt_tokens") is not None:
+            tin = int(u["prompt_tokens"])
+        elif any(k in u for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")):
+            in_total = (
+                int(u.get("input_tokens") or 0)
+                + int(u.get("cache_read_input_tokens") or 0)
+                + int(u.get("cache_creation_input_tokens") or 0)
+            )
+            if in_total or tin == 0:
+                tin = in_total
+        out_val = u.get("completion_tokens")
+        if out_val is None:
+            out_val = u.get("output_tokens")
+        if out_val is not None:
+            tout = int(out_val)
+    return tin, tout
+
+
 def _extract_usage_from_openai_bytes(raw: bytes) -> tuple[int, int]:
     tin = tout = 0
     text = raw.decode("utf-8", errors="ignore")
+    stripped = text.strip()
+    if stripped.startswith("{"):
+        try:
+            obj = json.loads(stripped)
+            return _usage_from_obj(obj, tin, tout)
+        except json.JSONDecodeError:
+            pass
     for line in text.splitlines():
         s = line.strip()
         if s.startswith("data:"):
@@ -958,8 +1108,5 @@ def _extract_usage_from_openai_bytes(raw: bytes) -> tuple[int, int]:
             obj = json.loads(s)
         except json.JSONDecodeError:
             continue
-        u = obj.get("usage") or (obj.get("response") or {}).get("usage")
-        if isinstance(u, dict):
-            tin = int(u.get("prompt_tokens") or u.get("input_tokens") or tin)
-            tout = int(u.get("completion_tokens") or u.get("output_tokens") or tout)
+        tin, tout = _usage_from_obj(obj, tin, tout)
     return tin, tout

@@ -29,9 +29,42 @@ test("a link to a file in the bot's folder opens it in the page; any other path 
   assert.match(html, /<button type="button" class="file" title="out\/chart one.html">chart<\/button>/);
   assert.ok(!html.includes("b2") && !html.includes("/etc/hosts"), html);
   assert.equal(inFolder("./a//b.svg?x=1#top"), "a/b.svg");
-  for (const bad of [".agentcore/s.jsonl", "a/.hidden", "../x", "a/../../x", "a%2F..%2F..%2Fx", "/x", "\\x", "javascript:x", "botfile://localhost/b2/x", "#top", ""]) {
+  for (const bad of [
+    ".agentcore/s.jsonl",
+    "a/.hidden",
+    "../x",
+    "a/../../x",
+    "a%2F..%2F..%2Fx",
+    "/x",
+    "\\x",
+    "javascript:x",
+    "botfile://localhost/b2/x",
+    "#top",
+    "",
+    "%2Fetc/hosts",
+    "%23top",
+    "%3Fq=1",
+    "javascript%3Aalert(1)",
+    "file%3A///etc/hosts",
+    "a%00b.txt",
+    "a\0b.txt",
+    "a%5Cb",
+    "%5Cshare",
+    ".",
+    "./",
+  ]) {
     assert.equal(inFolder(bad), undefined, bad);
   }
+});
+
+test("blocked or malformed links render as plain text instead of an anchor without href", () => {
+  const html = show("[bad](javascript:alert(1)) [rel](https:example.com) [http](http:foo) [ok](https://example.com) [mail](mailto:a@example.com)");
+  assert.doesNotMatch(html, /<a(?:\s|>)(?![^>]*href=")/);
+  assert.match(html, /<span>bad<\/span>/);
+  assert.match(html, /<span>rel<\/span>/);
+  assert.match(html, /<span>http<\/span>/);
+  assert.match(html, /<a href="https:\/\/example\.com"/);
+  assert.match(html, /<a href="mailto:a@example\.com"/);
 });
 
 test("Markdown, tables, highlighted code and web links are shown", () => {

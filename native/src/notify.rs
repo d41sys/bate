@@ -41,11 +41,15 @@ const TARGET: usize = 160;
 pub fn notice_for(bot: &str, q: &Question) -> Notice {
     let target = q.target.as_deref().unwrap_or("");
     let asked_by = q.asked_by.iter().flatten().map(String::as_str);
+    let secret_site = q.secret.as_ref().map_or("", |s| s.site.as_str());
+    let secret_name = q.secret.as_ref().map_or("", |s| s.name.as_str());
     let shown = [
         bot,
         q.title.as_str(),
         target,
         q.folder.as_deref().unwrap_or(""),
+        secret_site,
+        secret_name,
     ]
     .into_iter()
     .chain(asked_by);
@@ -381,8 +385,11 @@ mod system {
         #[name = "BateNativeNotificationDelegate"]
         struct Delegate;
 
+        // SAFETY: the superclass is `NSObject`, which implements the protocol.
         unsafe impl NSObjectProtocol for Delegate {}
 
+        // SAFETY: the one method below has the selector and the argument types that the protocol
+        // declares for it.
         unsafe impl UNUserNotificationCenterDelegate for Delegate {
             #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
             fn did_receive(
@@ -404,6 +411,7 @@ mod system {
     // SAFETY: the delegate holds a closure that is `Send` and `Sync` and nothing else; the system
     // calls it from its own queue.
     unsafe impl Send for Delegate {}
+    // SAFETY: as for `Send`: the closure is `Sync`, and nothing else is shared.
     unsafe impl Sync for Delegate {}
 
     /// The notification centre keeps its delegate weakly.
@@ -612,6 +620,27 @@ mod tests {
             n.body,
             "Maple asks for a secret for example.test. Open Bate to give or refuse it."
         );
+    }
+
+    #[test]
+    fn hidden_or_direction_changing_characters_in_a_secret_leave_out_the_site_and_the_text() {
+        for (name, site) in [
+            ("entry", "bank\u{202E}.example"),
+            ("field\u{200B}label", "example.test"),
+        ] {
+            let q = ask(|q| {
+                q.secret = Some(Secret {
+                    name: name.to_owned(),
+                    site: site.to_owned(),
+                });
+            });
+            let n = notice_for("Maple", &q);
+            assert!(!n.actions);
+            assert_eq!(n.title, "A bot needs you");
+            for word in ["bank", "example", "field", "Maple"] {
+                assert!(!n.body.contains(word), "{word} in {}", n.body);
+            }
+        }
     }
 
     #[test]

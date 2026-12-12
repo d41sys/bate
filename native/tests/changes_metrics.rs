@@ -91,7 +91,7 @@ fn pane_at(size: (f32, f32)) -> World {
         (0..4).all(|i| {
             let name = ["notes/index.md", PEARS, "notes/plums.md", "assets/map.png"][i];
             a.state.pages.get(&format!("changes:file:{name}")).is_some()
-        })
+        }) && a.state.idle()
     });
     w.rt.finish_rows();
     w
@@ -360,6 +360,7 @@ fn the_tools_the_notes_and_the_banners_above_the_files_have_the_margins_of_the_s
             .pages
             .get("changes:list")
             .is_some_and(|l| l["source"] == "copies")
+            && a.state.idle()
     });
     w.rt.finish_rows();
     let banner = by_text(
@@ -865,7 +866,7 @@ fn the_buttons_under_a_run_and_its_line_have_the_size_the_padding_the_gap_and_th
         a.shown.iter().any(|s| {
             matches!(s, native::chat::Shown::Run { parts, .. }
                 if parts.iter().any(|p| matches!(p, native::chat::Part::Tool(c) if c.undone)))
-        })
+        }) && a.state.idle()
     });
     w.rt.finish_rows();
     let done = by_key(&mut w.rt, "undone-19");
@@ -881,7 +882,7 @@ fn the_buttons_under_a_run_and_its_line_have_the_size_the_padding_the_gap_and_th
     press(&mut w, "run-26/summary");
     press(&mut w, "undo-26");
     settle(&mut w.rt, |a| {
-        a.state.pages.saves.failure("undo:k7").is_some()
+        a.state.pages.saves.failure("undo:k7").is_some() && a.state.idle()
     });
     w.rt.finish_rows();
     let why = by_key(&mut w.rt, "undo-changed-26");

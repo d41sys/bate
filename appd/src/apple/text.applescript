@@ -28,28 +28,56 @@ on trim(s)
 	return s
 end trim
 
--- "2026-03-01T09:00:00" (or just the day) as a date; built from its numbers, never parsed
--- by the locale.
+on parseDigits(s)
+	if length of s is 0 then error "empty digits"
+	set n to 0
+	repeat with ch in characters of s
+		set code to id of (contents of ch)
+		if code < 48 or code > 57 then error "non-digit"
+		set n to n * 10 + (code - 48)
+	end repeat
+	return n
+end parseDigits
+
+-- "2026-03-01", "2026-03-01T09:00", or "2026-03-01T09:00:00" as a local date; built from its
+-- numbers, never parsed by the locale. Rejects timezone offsets, truncated times, and out-of-range
+-- calendar dates or clock fields.
 on parseDate(s)
 	try
-		set d to current date
-		set day of d to 1
-		set year of d to (text 1 thru 4 of s) as integer
-		set month of d to (text 6 thru 7 of s) as integer
-		set day of d to (text 9 thru 10 of s) as integer
-		if day of d is not (text 9 thru 10 of s) as integer then error
+		if class of s is not text then error "not text"
+		set n to length of s
+		if n is not 10 and n is not 16 and n is not 19 then error "bad length"
+		-- ASCII separators: '-' (45), 'T' (84), ':' (58)
+		if (id of character 5 of s) is not 45 or (id of character 8 of s) is not 45 then error "bad date separator"
+		set y to my parseDigits(text 1 thru 4 of s)
+		set mo to my parseDigits(text 6 thru 7 of s)
+		set da to my parseDigits(text 9 thru 10 of s)
+		if y < 1 or y > 9999 or mo < 1 or mo > 12 or da < 1 or da > 31 then error "date out of range"
 		set hh to 0
 		set mm to 0
 		set ss to 0
-		if length of s ≥ 16 then
-			set hh to (text 12 thru 13 of s) as integer
-			set mm to (text 15 thru 16 of s) as integer
+		if n ≥ 16 then
+			if (id of character 11 of s) is not 84 or (id of character 14 of s) is not 58 then error "bad time separator"
+			set hh to my parseDigits(text 12 thru 13 of s)
+			set mm to my parseDigits(text 15 thru 16 of s)
+			if hh > 23 or mm > 59 then error "time out of range"
 		end if
-		if length of s ≥ 19 then set ss to (text 18 thru 19 of s) as integer
+		if n is 19 then
+			if (id of character 17 of s) is not 58 then error "bad second separator"
+			set ss to my parseDigits(text 18 thru 19 of s)
+			if ss > 59 then error "second out of range"
+		end if
+		set d to current date
+		set time of d to 0
+		set day of d to 1
+		set year of d to y
+		set month of d to mo
+		set day of d to da
+		if (year of d is not y) or ((month of d as integer) is not mo) or (day of d is not da) then error "invalid calendar date"
 		set time of d to hh * hours + mm * minutes + ss
 		return d
 	on error
-		error "`" & s & "` is not a date like 2026-03-01T09:00:00"
+		error "`" & s & "` is not a local date like 2026-03-01 or 2026-03-01T09:00:00 (no timezone offset)"
 	end try
 end parseDate
 
@@ -68,11 +96,19 @@ end clip
 
 -- One reply line: the fields joined by tabs, with no tab or line break inside a field.
 on row(fields)
+	if (count of fields) is 0 then return linefeed
 	set out to ""
+	set firstField to true
 	repeat with f in fields
+		set v to contents of f
 		set t to ""
-		if f is not missing value then set t to my replaceText(my replaceText(my replaceText(f as text, tab, " "), return, " "), linefeed, " ")
-		set out to out & t & tab
+		if v is not missing value then set t to my replaceText(my replaceText(my replaceText(v as text, tab, " "), return, " "), linefeed, " ")
+		if firstField then
+			set out to t
+			set firstField to false
+		else
+			set out to out & tab & t
+		end if
 	end repeat
-	return (text 1 thru -2 of out) & linefeed
+	return out & linefeed
 end row

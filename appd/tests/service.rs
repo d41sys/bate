@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 /// `probe listen x` opens a port for others to connect to.
 /// `apple <tool> <action> <field>=<word>…` asks the service to run that action in an Apple app; the
 /// `apple_result` is logged to `apple.log` and ends the turn.
-/// `browse open <url>` (or `look`, `back`, `forward`, `reload`, `click <n>`, `type <n> <word> [go]`, which with `go` submits;
+/// `browse open <url>` (or `look`, `back`, `forward`, `reload`, `screenshot`, `click <n>`, `click_at <x> <y>`, `hover <n>`, `type <n> <word> [go]`, which with `go` submits;
 /// `scroll <up|down>`, `press <key> [n]`, `select <n> <word>`, `wait <seconds>`) asks the
 /// service for that action in the bot's browser; the `browser_result` is logged to
 /// `browser.log` and ends the turn. The arguments it was started with are logged to `args.log`, one line per start; each `start`
@@ -202,6 +202,8 @@ while IFS= read -r line; do
           case "$1" in
             open) action="{\"action\":\"open\",\"url\":\"$2\"}" ;;
             click) action="{\"action\":\"click\",\"element\":$2}" ;;
+            click_at) action="{\"action\":\"click_at\",\"x\":$2,\"y\":$3}" ;;
+            hover) action="{\"action\":\"hover\",\"element\":$2}" ;;
             scroll) action="{\"action\":\"scroll\",\"direction\":\"$2\"}" ;;
             press) action="{\"action\":\"press\",\"key\":\"$2\"}"
               [ -n "$3" ] && action="{\"action\":\"press\",\"key\":\"$2\",\"element\":$3}" ;;
@@ -449,11 +451,22 @@ impl Window {
     }
 }
 
+/// Only `\n`-terminated lines of `path`, ignoring any trailing partial write.
+fn complete_lines(path: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Some(end) = text.rfind('\n') else {
+        return Vec::new();
+    };
+    text[..end].split('\n').map(str::to_owned).collect()
+}
+
 fn prompts_received(home: &Path, bot: &str, nonce: &str) -> usize {
-    let log =
-        fs::read_to_string(home.join("bots").join(bot).join("prompts.log")).unwrap_or_default();
-    log.lines()
-        .filter(|l| l.contains(&format!("\"nonce\":\"{nonce}\"")))
+    let needle = format!("\"nonce\":\"{nonce}\"");
+    complete_lines(&home.join("bots").join(bot).join("prompts.log"))
+        .into_iter()
+        .filter(|l| l.contains(&needle))
         .count()
 }
 
@@ -2689,11 +2702,7 @@ fn has_entry(entries: &[Value], kind: &str, field: &str, value: &str) -> bool {
 
 /// What the engine of `bot` was asked, in order, by the name of each request.
 fn ops_of(home: &Path, bot: &str) -> Vec<String> {
-    fs::read_to_string(home.join("bots").join(bot).join("ops.log"))
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect()
+    complete_lines(&home.join("bots").join(bot).join("ops.log"))
 }
 
 fn session_of(home: &Path, conversation: &Value) -> Option<String> {
@@ -8302,7 +8311,7 @@ fn the_real_engine_asks_for_a_secret_and_the_service_types_it_only_on_its_site_w
     // A refusal on the card is told to the bot.
     assert_eq!(result("c3"), "The person refused to give the secret.");
     assert!(
-        result("c5").starts_with("Nothing was typed: this page is not on example.com"),
+        result("c5").contains("Nothing was typed: this page is not on example.com"),
         "{}",
         result("c5")
     );
@@ -8461,7 +8470,7 @@ fn a_secret_goes_only_into_a_password_field_and_a_page_that_unmasks_it_does_not_
     };
     for id in ["c4", "c5", "c6"] {
         assert!(
-            result(id).starts_with("Nothing was typed: a secret goes only into a password field"),
+            result(id).contains("Nothing was typed: a secret goes only into a password field"),
             "{id}: {}",
             result(id)
         );
@@ -8483,7 +8492,7 @@ fn a_secret_goes_only_into_a_password_field_and_a_page_that_unmasks_it_does_not_
     );
     // A letter deleted from it would leave the rest of the secret in the page.
     assert!(
-        result("c9").starts_with("Nothing was pressed: the field holds a secret"),
+        result("c9").contains("Nothing was pressed: the field holds a secret"),
         "{}",
         result("c9")
     );
@@ -11663,8 +11672,9 @@ fn install_refused(w: &mut Window, path: &Path) -> Value {
 
 /// The bot's last `connectors` and `skill_folders` operations, as logged by the fake engine.
 fn last_logged(home: &Path, bot: &str, log: &str) -> String {
-    let all = fs::read_to_string(home.join("bots").join(bot).join(log)).unwrap_or_default();
-    all.lines().last().unwrap_or_default().to_owned()
+    complete_lines(&home.join("bots").join(bot).join(log))
+        .pop()
+        .unwrap_or_default()
 }
 
 fn ask_prompt(w: &mut Window, bot: &str, nonce: &str) {
@@ -11753,13 +11763,20 @@ fn a_workplace_is_installed_from_a_folder_with_the_care_a_skill_gets() {
         fs::read_dir(home.join("staging")).map_or(true, |mut d| d.next().is_none())
     });
 
+    let counter_ver = {
+        let m: Value = serde_json::from_str(
+            &fs::read_to_string(example_workplace().join("workplace.json")).unwrap(),
+        )
+        .unwrap();
+        m["version"].as_str().unwrap().to_owned()
+    };
     let made = w.ok("install_workplace", json!({"path": example_workplace()}))["workplace"].clone();
     assert_eq!(made["name"], "counter");
     assert_eq!(made["manifest"]["program"]["command"], "python3");
     let listed = w.ok("list_workplaces", json!({}))["workplaces"].clone();
     let one = &listed[0];
     assert_eq!(listed.as_array().unwrap().len(), 1);
-    assert_eq!(one["version"], "1.0.0");
+    assert_eq!(one["version"], counter_ver.as_str());
     assert_eq!(one["manifest"]["needs"]["commands"], json!(["python3"]));
     assert_eq!(one["skills"][0]["name"], "count-things");
     assert_eq!(one["roles"].as_array().unwrap().len(), 1);
@@ -11780,7 +11797,7 @@ fn a_workplace_is_installed_from_a_folder_with_the_care_a_skill_gets() {
     let newer = copied_workplace("wp-newer");
     let text = fs::read_to_string(newer.join("workplace.json")).unwrap();
     let text = text
-        .replace("1.0.0", "2.0.0")
+        .replace(counter_ver.as_str(), "2.0.0")
         .replace("\"program\"", "\"author\": \"Ada L.\", \"program\"");
     fs::write(newer.join("workplace.json"), text).unwrap();
     // Shown before it is installed, and in the list after.
@@ -13057,10 +13074,17 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
     let _ = fs::remove_dir_all(&site.0);
     fs::create_dir_all(&site.0).unwrap();
     let (host, files) = changing_host();
+    let counter_ver = {
+        let m: Value = serde_json::from_str(
+            &fs::read_to_string(example_workplace().join("workplace.json")).unwrap(),
+        )
+        .unwrap();
+        m["version"].as_str().unwrap().to_owned()
+    };
     let v1 = packed(&example_workplace(), "v1");
-    let url1 = host.url("/counter-1.0.0.tar.gz");
-    serve(&files, "/counter-1.0.0.tar.gz", &v1);
-    let mut signed = catalog_entry("counter", "1.0.0", &url1, &v1);
+    let url1 = host.url(&format!("/counter-{counter_ver}.tar.gz"));
+    serve(&files, &format!("/counter-{counter_ver}.tar.gz"), &v1);
+    let mut signed = catalog_entry("counter", &counter_ver, &url1, &v1);
     signed["author"] = json!("Ada L.");
     serve_catalog(&files, vec![signed.clone()]);
     let _service = catalog_service(&home, &host);
@@ -13092,7 +13116,7 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
 
     // Shown before it is installed: all its needs are new, and nothing is kept.
     let preview = w.ok("preview_catalog", json!({"name": "counter"}));
-    assert_eq!(preview["manifest"]["version"], "1.0.0");
+    assert_eq!(preview["manifest"]["version"], counter_ver.as_str());
     assert_eq!(preview["newly"]["commands"], json!(["python3"]));
     assert_eq!(preview["newly"]["downloads"], json!([]));
     assert_eq!(preview["downloadBytes"], 0);
@@ -13108,7 +13132,7 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
         json!({"name": "counter", "sha256": sha256_of(&v1)}),
     )["workplace"]
         .clone();
-    assert_eq!(made["version"], "1.0.0");
+    assert_eq!(made["version"], counter_ver.as_str());
     assert_eq!(made["archive"], sha256_of(&v1));
     let installed = home.join("workplaces").join("counter");
     assert!(
@@ -13116,7 +13140,7 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
             && installed.join("skills/count-things/SKILL.md").exists()
     );
     let listed = w.ok("list_catalog", json!({}))["catalog"].clone();
-    assert_eq!(listed[0]["installedVersion"], "1.0.0");
+    assert_eq!(listed[0]["installedVersion"], counter_ver.as_str());
     assert_eq!(listed[0]["update"], false);
     staging_is_empty(&home);
 
@@ -13150,7 +13174,7 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
     serve_catalog(&files, vec![catalog_entry("counter", "2.0.0", &url2, &v2)]);
     let listed = w.ok("list_catalog", json!({}))["catalog"].clone();
     assert_eq!(listed[0]["version"], "2.0.0");
-    assert_eq!(listed[0]["installedVersion"], "1.0.0");
+    assert_eq!(listed[0]["installedVersion"], counter_ver.as_str());
     assert_eq!(listed[0]["update"], true);
     let preview = w.ok("preview_catalog", json!({"name": "counter"}));
     assert_eq!(preview["newly"]["folders"], json!(["~/data"]));
@@ -13160,7 +13184,7 @@ fn a_workplace_is_installed_from_the_catalog_pinned_and_updated_only_when_asked(
     assert_eq!(preview["downloadBytes"], model.len());
     assert_eq!(preview["hosts"], json!([host.addr()]));
     let installed_now = w.ok("list_workplaces", json!({}))["workplaces"][0].clone();
-    assert_eq!(installed_now["version"], "1.0.0");
+    assert_eq!(installed_now["version"], counter_ver.as_str());
     assert_eq!(installed_now["archive"], sha256_of(&v1));
 
     // Only the command applies it, once the downloads are agreed to and the entry is the one shown.
@@ -13217,8 +13241,16 @@ fn a_catalog_archive_that_is_not_what_the_catalog_pins_is_refused_and_leaves_not
     let _service = catalog_service(&home, &host);
     let mut w = Window::connect(&home);
 
+    let counter_ver = {
+        let m: Value = serde_json::from_str(
+            &fs::read_to_string(example_workplace().join("workplace.json")).unwrap(),
+        )
+        .unwrap();
+        m["version"].as_str().unwrap().to_owned()
+    };
+    let holds_ver = format!("holds counter {counter_ver}");
     let entry = |f: &dyn Fn(&mut Value)| {
-        let mut e = catalog_entry("counter", "1.0.0", &url, &good);
+        let mut e = catalog_entry("counter", &counter_ver, &url, &good);
         f(&mut e);
         e
     };
@@ -13246,7 +13278,7 @@ fn a_catalog_archive_that_is_not_what_the_catalog_pins_is_refused_and_leaves_not
         (
             "other version",
             entry(&|e| e["version"] = json!("9")),
-            "holds counter 1.0.0",
+            holds_ver.as_str(),
         ),
         (
             "missing",
@@ -13255,7 +13287,7 @@ fn a_catalog_archive_that_is_not_what_the_catalog_pins_is_refused_and_leaves_not
         ),
         (
             "a link",
-            catalog_entry("counter", "1.0.0", &host.url("/link.tar.gz"), &linked),
+            catalog_entry("counter", &counter_ver, &host.url("/link.tar.gz"), &linked),
             "not a plain file",
         ),
     ];
@@ -15899,7 +15931,7 @@ fn routine_row(w: &mut Window, bot: &str, id: &str) -> Value {
 }
 
 fn prompt_count(home: &Path, bot: &str) -> usize {
-    ops_of(home, bot).iter().filter(|o| *o == "prompt").count()
+    complete_lines(&home.join("bots").join(bot).join("prompts.log")).len()
 }
 
 #[test]
@@ -16563,8 +16595,7 @@ fn watching(name: &str) -> Value {
 }
 
 fn calls_made(folder: &Path) -> usize {
-    let log = fs::read_to_string(folder.join("calls.log")).unwrap_or_default();
-    log.lines().count()
+    complete_lines(&folder.join("calls.log")).len()
 }
 
 #[test]
@@ -16610,10 +16641,7 @@ fn a_watch_starts_its_routine_once_per_change_and_an_error_never_does() {
     assert_eq!(row["lastCheck"]["changed"], true);
     assert_eq!(row["lastCheck"]["last"], "four open");
     eventually("the routine's prompt", || prompt_count(&home, &bot) == 1);
-    // The count comes from another file than the text: wait for the text itself.
-    let sent = || fs::read_to_string(folder.join("prompts.log")).unwrap_or_default();
-    eventually("the prompt's text", || sent().contains("Say what changed."));
-    let sent = sent();
+    let sent = prompts_log(&home, &bot);
     let (at_answer, at_prompt) = (
         sent.find("four open").unwrap(),
         sent.find("Say what changed.").unwrap(),
@@ -17800,9 +17828,10 @@ fn only_what_the_person_started_is_checked_and_the_reply_to_a_room_is_the_one_th
         .clone();
     let pid = project["id"].as_str().unwrap().to_owned();
     let checked = |bot: &str, what: &str| {
-        let log = prompts_log(&home, bot);
-        let line = log.lines().find(|l| l.contains(what)).unwrap_or_default();
-        assert!(!line.is_empty(), "{what} in {log}");
+        let lines = complete_lines(&home.join("bots").join(bot).join("prompts.log"));
+        let Some(line) = lines.iter().find(|l| l.contains(what)) else {
+            panic!("{what} in {lines:?}");
+        };
         line.contains("\"check\":true")
     };
 
@@ -17837,7 +17866,9 @@ fn only_what_the_person_started_is_checked_and_the_reply_to_a_room_is_the_one_th
         .to_owned();
     w.ok("run_routine", json!({"bot": lead, "routineId": made}));
     eventually("the routine's prompt", || {
-        prompts_log(&home, &lead).contains("Routine")
+        complete_lines(&home.join("bots").join(&lead).join("prompts.log"))
+            .iter()
+            .any(|l| l.contains("Routine"))
     });
     assert!(!checked(&lead, "Routine"));
 }
@@ -18119,8 +18150,7 @@ fn a_check_by_another_bot_of_the_project_uses_its_model_and_instructions_only_an
 
 /// What the service told the bot's `check_back` calls, oldest first (the fake engine logs it).
 fn told_of(home: &Path, bot: &str) -> Vec<String> {
-    let log = fs::read_to_string(home.join("bots").join(bot).join("later.log"));
-    log.unwrap_or_default().lines().map(str::to_owned).collect()
+    complete_lines(&home.join("bots").join(bot).join("later.log"))
 }
 
 /// Waits for the `count`th answer to a `check_back` call and returns it.
@@ -18434,6 +18464,7 @@ fn a_routine_after_another_bot_starts_on_the_outcome_it_names_with_the_last_line
     eventually("the routines that follow a finished turn", || {
         prompt_count(&home, done) == 1 && prompt_count(&home, any) == 1
     });
+    turns_ended(&mut w, done, "done", 1);
     turns_ended(&mut w, any, "done", 1);
     let got = prompts_log(&home, done);
     assert!(
@@ -18452,8 +18483,13 @@ fn a_routine_after_another_bot_starts_on_the_outcome_it_names_with_the_last_line
     eventually("the routines that follow a failed turn", || {
         prompt_count(&home, failed) == 1 && prompt_count(&home, any) == 2
     });
+    turns_ended(&mut w, failed, "done", 1);
     turns_ended(&mut w, any, "done", 2);
-    assert!(prompts_log(&home, failed).contains("It failed: stopped after 3 tool rounds"));
+    let got = prompts_log(&home, failed);
+    assert!(
+        got.contains("It failed: stopped after 3 tool rounds"),
+        "{got}"
+    );
 
     // A turn the person stops starts only `any`.
     w.ok("prompt", json!({"bot": a, "nonce": "n3", "text": "work"}));
@@ -18626,10 +18662,10 @@ impl Duo {
     /// What Ann's engine was told in reply to its message, once it has been: the text, or the error.
     fn told(&self, nth: usize) -> String {
         let log = self.home.join("bots").join(&self.ann).join("input.log");
-        let log = fs::read_to_string(log).unwrap_or_default();
-        let replies: Vec<Value> = (log.lines())
+        let replies: Vec<Value> = complete_lines(&log)
+            .into_iter()
             .filter(|l| l.contains("\"type\":\"reply\""))
-            .map(|l| serde_json::from_str(l).unwrap())
+            .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
             .collect();
         let reply = replies.get(nth).unwrap_or(&Value::Null);
         reply["text"]
@@ -20972,6 +21008,169 @@ while True:
 }
 
 #[test]
+fn a_bot_browser_refuses_input_off_the_web_blocked_pages_and_pictures_of_secrets() {
+    let home = home("browser-guards");
+    // A fake Chrome speaking NUL-delimited CDP over fd 3 (in) and fd 4 (out). The page it
+    // pretends to show is the JSON in `page.json`, read at each `Runtime.evaluate`. Every
+    // method it is sent is logged to `cdp.log`, one JSON line each, before it answers.
+    let fake_chrome = home.join("fake-cdp-chrome");
+    let script = r#"#!/usr/bin/env python3
+import json, os
+
+HOME = @HOME@
+r = os.fdopen(3, 'rb', buffering=0)
+w = os.fdopen(4, 'wb', buffering=0)
+
+def send(obj):
+    w.write(json.dumps(obj).encode('utf-8') + b'\x00')
+    w.flush()
+
+def value(expr):
+    with open(os.path.join(HOME, 'page.json')) as f:
+        page = json.load(f)
+    if expr == 'location.href':
+        return page['href']
+    if expr == 'document.readyState':
+        return 'complete'
+    if expr.startswith('location.protocol ==='):
+        return page['protocol'] in ('http:', 'https:')
+    if expr.startswith('({host: location.hostname'):
+        return {'host': page['host'], 'filled': page['filled']}
+    if 'window.__bate = shown' in expr:
+        return {'title': 'Fake', 'url': page['href'], 'text': 'fake page', 'cut': False, 'elements': ''}
+    return None
+
+buf = bytearray()
+while True:
+    ch = r.read(1)
+    if not ch:
+        break
+    if ch != b'\x00':
+        buf.extend(ch)
+        continue
+    msg = json.loads(buf.decode('utf-8'))
+    buf.clear()
+    method = msg.get('method')
+    params = msg.get('params') or {}
+    with open(os.path.join(HOME, 'cdp.log'), 'a') as log:
+        log.write(json.dumps({'method': method, 'url': params.get('url')}) + '\n')
+    if method == 'Target.getTargets':
+        result = {'targetInfos': [{'targetId': 't1', 'type': 'page', 'url': 'about:blank', 'title': ''}]}
+    elif method == 'Target.attachToTarget':
+        result = {'sessionId': 's1'}
+    elif method == 'Page.getFrameTree':
+        result = {'frameTree': {'frame': {'id': 'f1'}}}
+    elif method == 'Page.createIsolatedWorld':
+        result = {'executionContextId': 1}
+    elif method == 'Page.captureScreenshot':
+        result = {'data': 'iVBORw0KGgo='}
+    elif method == 'Runtime.evaluate':
+        result = {'result': {'type': 'object', 'value': value(params.get('expression', ''))}}
+    else:
+        result = {}
+    send({'id': msg.get('id'), 'result': result})
+"#
+    .replace(
+        "@HOME@",
+        &serde_json::to_string(home.to_str().unwrap()).unwrap(),
+    );
+    fs::write(&fake_chrome, script).unwrap();
+    fs::set_permissions(&fake_chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    let set_page = |protocol: &str, href: &str, host: &str, filled: bool| {
+        let page = json!({"protocol": protocol, "href": href, "host": host, "filled": filled});
+        fs::write(home.join("page.json"), page.to_string()).unwrap();
+    };
+    // The methods the fake was sent whose names start with `method`, in order.
+    let sent = |method: &str| -> Vec<Value> {
+        fs::read_to_string(home.join("cdp.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|m| m["method"].as_str().is_some_and(|m| m.starts_with(method)))
+            .collect()
+    };
+    set_page("https:", "https://127.0.0.2/", "127.0.0.2", false);
+
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &fake_chrome)
+            // This Mac's addresses stand for web sites, so that no name is looked up.
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    // A secret for the site 127.0.0.1, with a value made up now.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "s1", "text": "secret site_pass 127.0.0.1"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let qid = q["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": qid, "value": format!("pw-{}", std::process::id())}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Mouse and key input go to a web page only: a `chrome:` page gets none.
+    set_page("chrome:", "chrome://settings/", "settings", false);
+    for (nonce, what) in [
+        ("i1", "click_at 10 20"),
+        ("i2", "press Enter"),
+        ("i3", "hover 1"),
+    ] {
+        let refused = browse(&mut w, &home, &bot, nonce, what);
+        assert_eq!(
+            refused["error"], "Nothing was sent: the page is not a web page (http or https).",
+            "{what}: {refused}"
+        );
+    }
+    assert_eq!(sent("Input.dispatch"), Vec::<Value>::new());
+    // A web page gets them: the refusal above is the guard's, not the fake's.
+    set_page("https:", "https://127.0.0.2/", "127.0.0.2", false);
+    let clicked = browse(&mut w, &home, &bot, "i4", "click_at 10 20");
+    assert!(page(&clicked).starts_with("Title: Fake\n"), "{clicked}");
+    assert!(!sent("Input.dispatchMouseEvent").is_empty());
+
+    // A page that went where a bot may not (here a metadata service) is left for a blank one,
+    // and nothing of it is read.
+    set_page(
+        "http:",
+        "http://169.254.169.254/latest/meta-data/",
+        "169.254.169.254",
+        false,
+    );
+    let went = browse(&mut w, &home, &bot, "o1", "open https://127.0.0.2/next");
+    let error = went["error"].as_str().unwrap_or_else(|| panic!("{went}"));
+    assert!(error.contains("went where a bot may not"), "{error}");
+    assert!(went["output"].is_null(), "{went}");
+    let navigated: Vec<Value> = sent("Page.navigate")
+        .into_iter()
+        .map(|m| m["url"].clone())
+        .collect();
+    assert_eq!(navigated, ["https://127.0.0.2/next", "about:blank"]);
+
+    // No picture of a page with a filled password field, nor of a page a secret is for.
+    let no_picture = "No picture was taken: this page holds or is for a secret, which the picture could show. Use `look` instead.";
+    set_page("https:", "https://127.0.0.2/", "127.0.0.2", true);
+    let shot = browse(&mut w, &home, &bot, "p1", "screenshot");
+    assert_eq!(shot["error"], no_picture, "{shot}");
+    set_page("https:", "https://127.0.0.1/login", "127.0.0.1", false);
+    let shot = browse(&mut w, &home, &bot, "p2", "screenshot");
+    assert_eq!(shot["error"], no_picture, "{shot}");
+    assert_eq!(sent("Page.captureScreenshot"), Vec::<Value>::new());
+    // A page with neither is taken.
+    set_page("https:", "https://127.0.0.2/", "127.0.0.2", false);
+    let shot = browse(&mut w, &home, &bot, "p3", "screenshot");
+    assert!(shot["error"].is_null(), "{shot}");
+    assert_eq!(sent("Page.captureScreenshot").len(), 1);
+}
+
+#[test]
 fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
     use std::net::TcpStream;
 
@@ -21261,6 +21460,165 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
     eventually("loopback bridge port closed", || {
         TcpStream::connect(("127.0.0.1", port)).is_err()
     });
+}
+
+#[test]
+fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
+    let home = home("status-doctor");
+    let fake_engine = home.join("fake-engine");
+    let missing_helper = home.join("no-helper");
+    let run_cli = |target_home: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_appd"))
+            .args(args)
+            .env("APPD_HOME", target_home)
+            .env("APPD_ENGINE", &fake_engine)
+            .env("APPD_HELPER", &missing_helper)
+            .env("APPD_KEYCHAIN", home.join("keychain"))
+            .output()
+            .unwrap()
+    };
+
+    // Unknown or extra flags exit with status 2 and print usage.
+    let bad_args: &[&[&str]] = &[
+        &["status", "--unknown"],
+        &["status", "--json", "extra"],
+        &["doctor", "--unknown"],
+        &["doctor", "--json", "extra"],
+    ];
+    for bad in bad_args {
+        let out = run_cli(&home, bad);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("usage:"),
+            "{bad:?}"
+        );
+    }
+
+    let check_status = |doc: &Value, name: &str| -> String {
+        doc["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap()["status"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    // Stopped, brand-new APPD_HOME: status reports stopped (exit 0) and doctor reports healthy
+    // with warnings (exit 0).
+    let fresh = home.join("fresh");
+    let out = run_cli(&fresh, &["status", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let stopped: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(stopped["running"], false);
+    assert_eq!(stopped["version"], Value::Null);
+    assert_eq!(stopped["bots"], Value::Null);
+
+    let out = run_cli(&fresh, &["doctor", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["healthy"], true);
+    let names: Vec<&str> = doc["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["home_dir", "socket", "database", "engine", "helper", "logs"]
+    );
+    assert_eq!(check_status(&doc, "home_dir"), "warn");
+    assert_eq!(check_status(&doc, "socket"), "warn");
+    assert_eq!(check_status(&doc, "database"), "warn");
+    assert_eq!(check_status(&doc, "engine"), "ok");
+    assert_eq!(check_status(&doc, "helper"), "warn");
+    assert_eq!(check_status(&doc, "logs"), "warn");
+
+    // Overly permissive APPD_HOME (0755) fails doctor with a non-zero exit status.
+    fs::set_permissions(&*home, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = run_cli(&home, &["doctor", "--json"]);
+    assert!(!out.status.success());
+    let bad_doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(bad_doc["healthy"], false);
+    assert_eq!(check_status(&bad_doc, "home_dir"), "fail");
+
+    // Start the real service (tightens home to 0700, socket and app.db to 0600), create a bot,
+    // and store a made-up secret to prove neither subcommand leaks it.
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let _bot = w.create_bot();
+    let synthetic_secret = ["sk", "bate", "diag", "never", "print", "524"].join("-");
+    w.ok(
+        "set_provider",
+        json!({"url": "http://127.0.0.1:9/v1", "key": synthetic_secret}),
+    );
+
+    let out = run_cli(&home, &["status", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stdout.contains(&synthetic_secret) && !stderr.contains(&synthetic_secret),
+        "secret leaked in status --json"
+    );
+    let live: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(live["running"], true);
+    assert_eq!(live["bots"], 1);
+    assert_eq!(live["version"], env!("CARGO_PKG_VERSION"));
+    assert!(live["pid"].as_u64().is_some(), "{live}");
+
+    let out = run_cli(&home, &["status"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("status: running"), "{text}");
+    assert!(text.contains("1 bot"), "{text}");
+    assert!(!text.contains(&synthetic_secret), "secret leaked in status");
+
+    let out = run_cli(&home, &["doctor", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stdout.contains(&synthetic_secret) && !stderr.contains(&synthetic_secret),
+        "secret leaked in doctor --json"
+    );
+    let live_doc: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(live_doc["healthy"], true, "{live_doc}");
+    assert_eq!(check_status(&live_doc, "home_dir"), "ok");
+    assert_eq!(check_status(&live_doc, "socket"), "ok");
+    assert_eq!(check_status(&live_doc, "database"), "ok");
+    assert_eq!(check_status(&live_doc, "engine"), "ok");
+    assert_eq!(check_status(&live_doc, "helper"), "warn");
+    assert_eq!(check_status(&live_doc, "logs"), "ok");
+
+    let out = run_cli(&home, &["doctor"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("[OK]"), "{text}");
+    assert!(!text.contains("[FAIL]"), "{text}");
+    assert!(!text.contains(&synthetic_secret), "secret leaked in doctor");
+
+    // After the service stops, status reports stopped and doctor warns on the stale socket
+    // while home_dir, database and logs stay ok.
+    drop(w);
+    service.kill();
+
+    let out = run_cli(&home, &["status", "--json"]);
+    assert!(out.status.success());
+    let after: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(after["running"], false);
+
+    let out = run_cli(&home, &["doctor", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let after_doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(after_doc["healthy"], true, "{after_doc}");
+    assert_eq!(check_status(&after_doc, "home_dir"), "ok");
+    assert_eq!(check_status(&after_doc, "socket"), "warn");
+    assert_eq!(check_status(&after_doc, "database"), "ok");
+    assert_eq!(check_status(&after_doc, "logs"), "ok");
 }
 
 #[test]

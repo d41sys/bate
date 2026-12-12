@@ -268,3 +268,22 @@ test("the surface is drawn as text: nothing in it can run markup or script, and 
   const css = readFileSync(new URL("./style.css", import.meta.url), "utf8");
   assert.ok(!/\.surface-metrics\b[^}]*\d+px/.test(css), ".surface-metrics uses a design token rather than a hardcoded px value");
 });
+
+test("Surfaces attaches keyboard handlers whenever pickable, blocks tree toggle bubbling, guards unmounted act updates, and clamps depth", () => {
+  const source = readFileSync(new URL("./Surfaces.tsx", import.meta.url), "utf8");
+  // Keyboard handler attached for any pickable item (not only when part.open is set).
+  assert.match(source, /\.\.\.\(pickable\s*\?\s*\{\s*onKeyDown:/s);
+  assert.match(source, /e\.target !== e\.currentTarget/);
+  assert.match(source, /if \(key === " "\) return "select";/);
+  assert.match(source, /if \(key === "Enter"\) return canOpen \? "open" : "select";/);
+  // Tree expand/collapse toggle stops keydown propagation so Space/Enter does not activate the parent treeitem.
+  assert.match(source, /onKeyDown=\{\(e\) => e\.stopPropagation\(\)\}/);
+  // act() guards state updates against unmounted components.
+  assert.match(source, /const mounted = useRef\(true\);/);
+  assert.match(source, /if \(!mounted\.current\) return;/);
+  // Tree depth is clamped to 0..20.
+  assert.match(source, /export const MAX_DEPTH = 20;/);
+  assert.match(source, /Math\.max\(0, Math\.min\(MAX_DEPTH, Math\.trunc\(Number\.isFinite\(depth\) \? depth : 0\)\)\)/);
+  assert.match(source, /const depth = clampDepth\(n\.depth\);/);
+  assert.match(source, /style=\{\{ "--depth": depth \} as CSSProperties\}/);
+});

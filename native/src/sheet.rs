@@ -178,6 +178,18 @@ fn tick(app: &mut App, id: &str) {
     }
 }
 
+/// The ticked ids that are still present in `who` and enabled.
+fn active_ticked(who: Option<&Who>, ticked: &[String]) -> Vec<String> {
+    let Some(who) = who else {
+        return Vec::new();
+    };
+    ticked
+        .iter()
+        .filter(|id| who.items.iter().any(|i| !i.off && i.id == id.as_str()))
+        .cloned()
+        .collect()
+}
+
 fn select_all(app: &mut App) {
     let Some(open) = &app.addons.sheet else {
         return;
@@ -192,7 +204,7 @@ fn select_all(app: &mut App) {
         .map(|i| i.id.clone())
         .collect();
     if let Some(open) = &mut app.addons.sheet {
-        open.ticked = if open.ticked.len() == ids.len() {
+        open.ticked = if !ids.is_empty() && ids.iter().all(|id| open.ticked.contains(id)) {
             Vec::new()
         } else {
             ids
@@ -211,10 +223,11 @@ pub fn go(app: &mut App) {
     let Some(c) = doing(app, &open.ask) else {
         return;
     };
-    if !can_go(&c, &open.ticked) {
+    let ticked = active_ticked(c.who.as_ref(), &open.ticked);
+    if !can_go(&c, &ticked) {
         return;
     }
-    let steps = (c.steps)(&open.ticked, open.prepared);
+    let steps = (c.steps)(&ticked, open.prepared);
     if steps.iter().any(|s| s.who.is_empty()) {
         app.state.pages.progress = None;
     }
@@ -242,7 +255,7 @@ fn can_go(c: &Content, ticked: &[String]) -> bool {
         && c.ready
         && c.who
             .as_ref()
-            .is_none_or(|w| w.optional || !ticked.is_empty())
+            .is_none_or(|w| w.optional || !active_ticked(Some(w), ticked).is_empty())
 }
 
 /// Takes the sheet's job as far as it can go: a step that was answered is read, the next is sent;
@@ -325,7 +338,7 @@ fn finish(app: &mut App, failed: Vec<(String, String)>) {
         .collect();
     if let Some(open) = &mut app.addons.sheet {
         open.error = error;
-        if who.is_some() {
+        if who.is_some() && !again.is_empty() {
             open.ticked = again;
         }
     }
@@ -516,12 +529,19 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             list = list.child(addons::note(k, "None yet."));
         }
         for item in &who.items {
-            list = list.child(who_row(k, item, ticked.contains(&item.id)));
+            list = list.child(who_row(k, item, !item.off && ticked.contains(&item.id)));
         }
         set = set.child(list);
-        let ids = who.items.iter().filter(|i| !i.off).count();
-        if ids > 1 {
-            let all = ticked.len() == ids;
+        let ids: Vec<&str> = who
+            .items
+            .iter()
+            .filter(|i| !i.off)
+            .map(|i| i.id.as_str())
+            .collect();
+        if ids.len() > 1 {
+            let all = ids
+                .iter()
+                .all(|id| ticked.iter().any(|t| t.as_str() == *id));
             set = set.child(row().child(small_button(
                 k,
                 "sheet-all",
@@ -610,4 +630,141 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         })
         .child(panel);
     vec![overlay]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::Bridge;
+    use crate::state::Connection;
+    use crate::zone::Zone;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    fn bot(id: &str, name: &str) -> Bot {
+        Bot {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            ..Bot::default()
+        }
+    }
+
+    fn test_app(bots: Vec<Bot>) -> App {
+        let mut app = App::new(
+            Bridge::start(PathBuf::from("/nonexistent-bate-sheet-test.sock")),
+            Zone::Fixed(0),
+            None,
+            None,
+        );
+        app.state.connection = Connection::Connected;
+        app.state.bots = bots;
+        app
+    }
+
+    fn copy_ask(has: &[&str]) -> Ask {
+        let connector = connectors::Connector::from_value(&json!({
+            "name": "docs",
+            "transport": { "type": "http", "url": "https://example.com/mcp" }
+        }))
+        .expect("connector");
+        Ask::Connector(connectors::Ask::Copy {
+            connector: Box::new(connector),
+            from: "b1".to_owned(),
+            has: has.iter().map(|s| (*s).to_owned()).collect(),
+        })
+    }
+
+    #[test]
+    fn preparatory_failure_preserves_ticked_targets_and_keeps_retry_enabled() {
+        let mut app = test_app(vec![
+            bot("b1", "Maple"),
+            bot("b2", "Quill"),
+            bot("b3", "Bram"),
+        ]);
+        open(&mut app, copy_ask(&["b1"]));
+        app.addons.sheet.as_mut().expect("sheet").ticked = vec!["b2".to_owned(), "b3".to_owned()];
+
+        finish(
+            &mut app,
+            vec![(String::new(), "download failed".to_owned())],
+        );
+
+        let sheet = app.addons.sheet.as_ref().expect("sheet stays open");
+        assert_eq!(sheet.error, "download failed");
+        assert_eq!(sheet.ticked, vec!["b2", "b3"]);
+        let c = doing(&app, &sheet.ask).expect("content");
+        assert!(can_go(&c, &sheet.ticked));
+    }
+
+    #[test]
+    fn per_target_partial_failure_narrows_ticked_to_failed_targets() {
+        let mut app = test_app(vec![
+            bot("b1", "Maple"),
+            bot("b2", "Quill"),
+            bot("b3", "Bram"),
+        ]);
+        open(&mut app, copy_ask(&["b1"]));
+        app.addons.sheet.as_mut().expect("sheet").ticked = vec!["b2".to_owned(), "b3".to_owned()];
+
+        finish(&mut app, vec![("b3".to_owned(), "disk full".to_owned())]);
+
+        let sheet = app.addons.sheet.as_ref().expect("sheet stays open");
+        assert_eq!(sheet.error, "Bram: disk full");
+        assert_eq!(sheet.ticked, vec!["b3"]);
+        let c = doing(&app, &sheet.ask).expect("content");
+        assert!(can_go(&c, &sheet.ticked));
+    }
+
+    #[test]
+    fn stale_and_disabled_ids_are_ignored_by_can_go_go_and_select_all() {
+        let mut app = test_app(vec![
+            bot("b1", "Maple"),
+            bot("b2", "Quill"),
+            bot("b3", "Bram"),
+        ]);
+        open(&mut app, copy_ask(&["b1"]));
+
+        // Only a disabled id ("b1") and a stale/deleted id ("gone") are ticked.
+        app.addons.sheet.as_mut().expect("sheet").ticked = vec!["b1".to_owned(), "gone".to_owned()];
+        {
+            let sheet = app.addons.sheet.as_ref().expect("sheet");
+            let c = doing(&app, &sheet.ask).expect("content");
+            assert!(!can_go(&c, &sheet.ticked));
+        }
+        go(&mut app);
+        assert!(
+            app.addons.sheet.as_ref().expect("sheet").job.is_none(),
+            "go must not start when only stale or disabled ids are ticked"
+        );
+
+        // One disabled id + one enabled id has the same len (2) as the enabled items (b2, b3),
+        // so select_all must select all enabled items rather than clearing.
+        app.addons.sheet.as_mut().expect("sheet").ticked = vec!["b1".to_owned(), "b2".to_owned()];
+        select_all(&mut app);
+        assert_eq!(
+            app.addons.sheet.as_ref().expect("sheet").ticked,
+            vec!["b2", "b3"]
+        );
+        // Calling select_all again when all enabled ids are ticked clears them.
+        select_all(&mut app);
+        assert!(app.addons.sheet.as_ref().expect("sheet").ticked.is_empty());
+
+        // With mixed stale, disabled, and active ids, go() only schedules steps for active ids.
+        app.addons.sheet.as_mut().expect("sheet").ticked =
+            vec!["b1".to_owned(), "gone".to_owned(), "b2".to_owned()];
+        go(&mut app);
+        let job = app
+            .addons
+            .sheet
+            .as_ref()
+            .expect("sheet")
+            .job
+            .as_ref()
+            .expect("job started");
+        assert_eq!(
+            job.current.as_ref().map(|(_, who)| who.as_str()),
+            Some("b2")
+        );
+        assert!(job.queue.is_empty());
+    }
 }
