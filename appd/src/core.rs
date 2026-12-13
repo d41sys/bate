@@ -2814,12 +2814,29 @@ impl Core {
             "list_skills" => {
                 let bot = self.bot_of(f)?;
                 let off = self.store.skills_off(&bot).map_err(internal)?;
+                let enabled_connectors: Vec<String> = self
+                    .store
+                    .connectors_without_secrets(&bot)
+                    .map_err(internal)?
+                    .into_iter()
+                    .filter(|c| c.enabled)
+                    .map(|c| c.name)
+                    .collect();
+                let path_env = login_path::current_nonblocking();
                 let listed = skills::list(&bot).map_err(|e| ("internal", e.to_string()))?;
                 let listed: Vec<Value> = listed
                     .iter()
                     .map(|s| {
                         let mut shown = json!(s);
                         shown["enabled"] = json!(!off.contains(&s.name));
+                        let missing = skills::missing_requirements(
+                            &s.requires,
+                            Some(path_env.as_os_str()),
+                            &enabled_connectors,
+                        );
+                        if !missing.is_empty() {
+                            shown["missingRequirements"] = json!(missing);
+                        }
                         shown
                     })
                     .collect();

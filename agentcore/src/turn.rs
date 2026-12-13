@@ -984,7 +984,7 @@ impl Turn {
                 destructive,
             });
         }
-        let system = self.system_with_mcp(mcp);
+        let system = self.system_with_mcp(mcp, Some(&text));
         let mut check = Check {
             request: text.clone(),
             work: String::new(),
@@ -1402,7 +1402,7 @@ impl Turn {
     fn sub_agent(&self, mcp: &mut Servers, task: &str, depth: usize) -> Result<String, String> {
         static STARTED: AtomicU64 = AtomicU64::new(0);
         let n = STARTED.fetch_add(1, Ordering::Relaxed) + 1;
-        let system = self.system() + &connector_instructions(mcp) + SUB_AGENT;
+        let system = self.system_for(Some(task)) + &connector_instructions(mcp) + SUB_AGENT;
         let tools = self.tools(mcp, depth);
         let mut messages = vec![json!({"role": "user", "content": task})];
         let mut unnamed = 0;
@@ -1715,8 +1715,8 @@ impl Turn {
         }
     }
 
-    fn system_with_mcp(&self, mcp: &Servers) -> String {
-        let mut base = self.system();
+    fn system_with_mcp(&self, mcp: &Servers, user_prompt: Option<&str>) -> String {
+        let mut base = self.system_for(user_prompt);
         base.push_str(&connector_instructions(mcp));
         if should_defer_schemas(mcp, &self.blocked_tools) {
             let catalog = mcp.catalog(&self.blocked_tools);
@@ -1737,6 +1737,10 @@ impl Turn {
     }
 
     fn system(&self) -> String {
+        self.system_for(None)
+    }
+
+    fn system_for(&self, user_prompt: Option<&str>) -> String {
         let instructions = match self.instructions.trim() {
             "" => String::new(),
             text => format!("\n\nThe user's instructions for you:\n{text}"),
@@ -1771,7 +1775,14 @@ impl Turn {
             std::env::consts::ARCH,
             self.work.display(),
             self.peers_prompt(),
-            crate::skills::prompt(&self.dir, named, &self.skill_folders, &self.skills_off),
+            crate::skills::prompt_budgeted(
+                &self.dir,
+                named,
+                &self.skill_folders,
+                &self.skills_off,
+                user_prompt,
+                Some(crate::skills::DEFAULT_TOKEN_BUDGET),
+            ),
             crate::memory::prompt(&self.dir, named)
         )
     }

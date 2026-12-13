@@ -21528,7 +21528,9 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
         .collect();
     assert_eq!(
         names,
-        ["home_dir", "socket", "database", "engine", "helper", "logs"]
+        [
+            "home_dir", "socket", "database", "engine", "helper", "logs", "skills"
+        ]
     );
     assert_eq!(check_status(&doc, "home_dir"), "warn");
     assert_eq!(check_status(&doc, "socket"), "warn");
@@ -21536,6 +21538,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     assert_eq!(check_status(&doc, "engine"), "ok");
     assert_eq!(check_status(&doc, "helper"), "warn");
     assert_eq!(check_status(&doc, "logs"), "warn");
+    assert_eq!(check_status(&doc, "skills"), "ok");
 
     // Overly permissive APPD_HOME (0755) fails doctor with a non-zero exit status.
     fs::set_permissions(&*home, fs::Permissions::from_mode(0o755)).unwrap();
@@ -21593,6 +21596,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     assert_eq!(check_status(&live_doc, "engine"), "ok");
     assert_eq!(check_status(&live_doc, "helper"), "warn");
     assert_eq!(check_status(&live_doc, "logs"), "ok");
+    assert_eq!(check_status(&live_doc, "skills"), "ok");
 
     let out = run_cli(&home, &["doctor"]);
     assert!(out.status.success());
@@ -21619,6 +21623,169 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     assert_eq!(check_status(&after_doc, "socket"), "warn");
     assert_eq!(check_status(&after_doc, "database"), "ok");
     assert_eq!(check_status(&after_doc, "logs"), "ok");
+    assert_eq!(check_status(&after_doc, "skills"), "ok");
+}
+
+#[test]
+fn list_skills_reports_missing_requirements_without_leaking_paths_and_doctor_warns() {
+    let home = home("skills-requires-gate");
+    let fake_bin = home.join("fake-bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let present = fake_bin.join("bate-present-bin");
+    fs::write(&present, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&present, fs::Permissions::from_mode(0o755)).unwrap();
+    let non_exec = fake_bin.join("bate-nonexec-bin");
+    fs::write(&non_exec, "not executable").unwrap();
+    fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let path_value = format!("{}:/usr/bin:/bin", fake_bin.display());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("PATH", &path_value);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    let install = |w: &mut Window, name: &str, body: &str| {
+        let src = home.join("picked").join(name);
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("SKILL.md"), body).unwrap();
+        w.ok("install_skill", json!({"bot": bot, "path": &src}));
+    };
+    install(
+        &mut w,
+        "plain-skill",
+        "---\nname: plain-skill\ndescription: Plain skill with no requirements.\n---\nBody.\n",
+    );
+    install(
+        &mut w,
+        "gated-skill",
+        "---\nname: gated-skill\ndescription: Needs bins and connectors.\nrequires:\n  bins: [bate-present-bin, bate-nonexec-bin, bate-absent-bin]\n  connectors: [github, slack]\n---\nBody.\n",
+    );
+    install(
+        &mut w,
+        "met-skill",
+        "---\nname: met-skill\ndescription: All prerequisites met.\nrequires: { bins: [bate-present-bin], connectors: [github] }\n---\nBody.\n",
+    );
+
+    // Enable `github`, keep `slack` disabled.
+    w.ok(
+        "set_connector",
+        json!({
+            "bot": bot,
+            "connector": {
+                "name": "github",
+                "enabled": true,
+                "transport": {"type": "http", "url": "https://example.test/mcp"}
+            }
+        }),
+    );
+    w.ok(
+        "set_connector",
+        json!({
+            "bot": bot,
+            "connector": {
+                "name": "slack",
+                "enabled": false,
+                "transport": {"type": "http", "url": "https://example.test/slack"}
+            }
+        }),
+    );
+
+    let list_resp = w.ok("list_skills", json!({"bot": bot}));
+    let list_json = serde_json::to_string(&list_resp).unwrap();
+    assert!(
+        !list_json.contains(&fake_bin.display().to_string()),
+        "local PATH leaked in list_skills: {list_json}"
+    );
+    let skills = list_resp["skills"].as_array().unwrap();
+    let by_name = |n: &str| {
+        skills
+            .iter()
+            .find(|s| s["name"] == n)
+            .unwrap_or_else(|| panic!("missing skill {n} in {list_resp}"))
+    };
+    // Plain skill and satisfied skill omit `missingRequirements`.
+    assert!(by_name("plain-skill").get("missingRequirements").is_none());
+    assert!(by_name("met-skill").get("missingRequirements").is_none());
+    // Gated skill lists only missing bins and missing/disabled connectors.
+    assert_eq!(
+        by_name("gated-skill")["missingRequirements"],
+        json!({
+            "bins": ["bate-nonexec-bin", "bate-absent-bin"],
+            "connectors": ["slack"]
+        })
+    );
+
+    // Enabling `slack` drops `connectors` from `missingRequirements`.
+    w.ok(
+        "set_connector",
+        json!({
+            "bot": bot,
+            "connector": {
+                "name": "slack",
+                "enabled": true,
+                "transport": {"type": "http", "url": "https://example.test/slack"}
+            }
+        }),
+    );
+    let list_after = w.ok("list_skills", json!({"bot": bot}));
+    let gated_after = list_after["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "gated-skill")
+        .unwrap();
+    assert_eq!(
+        gated_after["missingRequirements"],
+        json!({"bins": ["bate-nonexec-bin", "bate-absent-bin"]})
+    );
+
+    // `appd doctor --json` reports `healthy: true` with `skills: warn` while `gated-skill` is enabled.
+    let run_doctor = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_appd"))
+            .args(["doctor", "--json"])
+            .env("APPD_HOME", &*home)
+            .env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", home.join("no-helper"))
+            .env("APPD_KEYCHAIN", home.join("keychain"))
+            .env("PATH", &path_value)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let doc = run_doctor();
+    assert_eq!(doc["healthy"], true, "{doc}");
+    let skills_check = doc["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "skills")
+        .unwrap();
+    assert_eq!(skills_check["status"], "warn", "{skills_check}");
+    let detail = skills_check["detail"].as_str().unwrap();
+    assert!(detail.contains("gated-skill"), "{detail}");
+    assert!(detail.contains("bate-absent-bin"), "{detail}");
+    assert!(
+        !detail.contains(&fake_bin.display().to_string()),
+        "{detail}"
+    );
+
+    // Switching `gated-skill` off clears the `skills` warning in `appd doctor`.
+    w.ok(
+        "set_skill_enabled",
+        json!({"bot": bot, "name": "gated-skill", "enabled": false}),
+    );
+    let doc_off = run_doctor();
+    assert_eq!(doc_off["healthy"], true, "{doc_off}");
+    let skills_check_off = doc_off["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "skills")
+        .unwrap();
+    assert_eq!(skills_check_off["status"], "ok", "{skills_check_off}");
 }
 
 #[test]
