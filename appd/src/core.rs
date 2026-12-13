@@ -2636,8 +2636,17 @@ impl Core {
                 let name = str_field(f, "name")?.to_owned();
                 self.reply_later(client, id, "preview_skill_catalog", move || {
                     let entry = catalog::skill_entry(&name)?;
-                    let (skill, entries, bytes) = catalog::skill_preview(&entry)?;
-                    Ok(json!({"entry": entry, "skill": skill, "entries": entries, "bytes": bytes}))
+                    let preview = catalog::skill_preview(&entry)?;
+                    let mut reply = json!({
+                        "entry": entry,
+                        "skill": preview.skill,
+                        "entries": preview.entries,
+                        "bytes": preview.bytes,
+                    });
+                    if !preview.safety_warnings.is_empty() {
+                        reply["safetyWarnings"] = json!(preview.safety_warnings);
+                    }
+                    Ok(reply)
                 });
                 Ok(None)
             }
@@ -2861,11 +2870,9 @@ impl Core {
                 Ok(Some(json!({"skill": skill})))
             }
             "preview_skill" => {
-                let (skill, entries, bytes) =
+                let preview =
                     skills::preview(&self.skill_source(f)?).map_err(|e| ("invalid_skill", e))?;
-                Ok(Some(
-                    json!({"skill": skill, "entries": entries, "bytes": bytes}),
-                ))
+                Ok(Some(json!(preview)))
             }
             "delete_skill" => {
                 let bot = self.bot_of(f)?;
