@@ -2641,8 +2641,8 @@ fn each_conversation_has_its_own_queue_and_the_busy_bot_goes_on_in_the_next_one(
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
     let first = conversations(&mut w, &bot)[0]["id"].clone();
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "work"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
     let second = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
 
     // The bot works in the first one: a prompt for the second waits there.
@@ -2673,7 +2673,10 @@ fn each_conversation_has_its_own_queue_and_the_busy_bot_goes_on_in_the_next_one(
     assert_eq!(refused["code"], "busy", "{refused}");
 
     // When the turn ends, the queued prompt goes by itself, into its own conversation.
-    w.ok("abort", json!({"bot": bot}));
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": "q1", "choice": "Approve"}),
+    );
     w.wait_for(|f| {
         f["type"] == "transcript"
             && f["conversation"] == second
@@ -10976,8 +10979,8 @@ fn a_prompt_for_a_busy_bot_waits_in_a_queue_the_window_can_edit() {
             .map(|p| p["nonce"].as_str().unwrap().to_owned())
             .collect()
     };
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "work"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
 
     // The turn runs: the service holds the next prompts, in order, and the engine sees none.
     for (nonce, text) in [("n2", "second"), ("n3", "third")] {
@@ -11006,7 +11009,10 @@ fn a_prompt_for_a_busy_bot_waits_in_a_queue_the_window_can_edit() {
     assert_eq!(refused["code"], "no_such_prompt", "{refused}");
 
     // When the turn ends the next prompt goes by itself, and only that one.
-    w.ok("abort", json!({"bot": bot}));
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": "q1", "choice": "Approve"}),
+    );
     w.wait_for(|f| {
         f["type"] == "transcript" && f["entry"]["type"] == "prompt" && f["entry"]["nonce"] == "n2"
     });
@@ -11171,8 +11177,8 @@ fn a_steer_is_kept_where_it_was_taken_and_one_that_misses_the_turn_is_the_next_p
     let _service = Service::start(&home);
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "work"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
 
     assert_eq!(
         w.ok("steer", json!({"bot": bot, "text": "go left"})),
@@ -11188,17 +11194,20 @@ fn a_steer_is_kept_where_it_was_taken_and_one_that_misses_the_turn_is_the_next_p
         .collect();
     assert_eq!(
         kinds,
-        ["session", "prompt", "turn_start", "text", "steered"]
+        ["session", "prompt", "turn_start", "question", "steered"]
     );
     assert_eq!(history[4]["entry"]["text"], "go left");
 
     // The engine answers this one and never takes it in: when the turn ends, it is a prompt.
     w.ok("steer", json!({"bot": bot, "text": "late go right"}));
-    w.ok("abort", json!({"bot": bot}));
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": "q1", "choice": "Approve"}),
+    );
     eventually("the missed steer to go as a prompt", || {
         prompts_log(&home, &bot).contains("\"text\":\"late go right\"")
     });
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["reason"] == "done");
+    turns_ended(&mut w, &bot, "done", 2);
 
     // With no turn there is nothing to steer: the words are a prompt.
     assert_eq!(
@@ -11238,6 +11247,8 @@ fn a_bot_on_an_installed_agent_refuses_steer_and_still_queues() {
     );
     assert_eq!(sent, json!({"queued": true}));
     w.ok("abort", json!({"bot": bot}));
+    turns_ended(&mut w, &bot, "aborted", 1);
+    w.ok("resume_queue", json!({"bot": bot}));
     eventually("the queued prompt to reach the agent", || {
         prompts_received(&home, &bot, "n2") == 1
     });
@@ -12856,8 +12867,13 @@ fn a_project_room_sends_by_name_to_the_lead_by_default_waits_for_a_busy_bot_and_
     assert_eq!(lines(&mut w), 6);
 
     // A busy bot: the message waits in its queue, and the reply comes when its turn is over.
-    w.ok("prompt", json!({"bot": bo, "nonce": "w1", "text": "work"}));
-    eventually("Bo at work", || prompts_received(&home, &bo, "w1") == 1);
+    w.ok("prompt", json!({"bot": bo, "nonce": "w1", "text": "ask"}));
+    eventually("Bo at work", || {
+        !w.ok("open_bot", json!({"bot": bo}))["questions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
     let sent = w.ok(
         "send_room",
         json!({"projectId": pid, "text": "@Bo Peep waiting"}),
@@ -12868,7 +12884,10 @@ fn a_project_room_sends_by_name_to_the_lead_by_default_waits_for_a_busy_bot_and_
         "waiting"
     );
     assert_eq!(lines(&mut w), 7);
-    w.ok("abort", json!({"bot": bo}));
+    w.ok(
+        "answer",
+        json!({"bot": bo, "question": "q1", "choice": "Approve"}),
+    );
     eventually("the reply of the waiting message", || lines(&mut w) == 8);
     let r = room(&mut w);
     assert_eq!(
@@ -22962,6 +22981,545 @@ fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() 
     let remaining: i64 = db
         .query_row(
             "SELECT count(*) FROM step_frames WHERE bot = ?1",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[test]
+fn abort_pauses_non_empty_queue_and_resume_queue_or_edit_clears_it() {
+    let home = home("abort-queue-pause");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // Start a turn, queue a follow-up prompt, and send an unabsorbed steer, then abort.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "work"}));
+    eventually("n1 busy", || bot_row(&mut w, &bot)["busy"] == true);
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n2", "text": "say queued"})
+        ),
+        json!({"queued": true})
+    );
+    assert_eq!(
+        w.ok("steer", json!({"bot": bot, "text": "late steer first"})),
+        json!({})
+    );
+
+    w.ok("abort", json!({"bot": bot}));
+    turns_ended(&mut w, &bot, "aborted", 1);
+
+    // Both `list_queue` and `open_bot` report `queuePaused: true`; the unabsorbed steer sits at
+    // the front ahead of `n2`, and neither prompt fired.
+    let listed = w.ok("list_queue", json!({"bot": bot}));
+    assert_eq!(listed["queuePaused"], true, "{listed}");
+    let q = listed["queue"].as_array().unwrap();
+    assert_eq!(q.len(), 2, "{listed}");
+    assert_eq!(q[0]["text"], "late steer first");
+    assert_eq!(q[1]["nonce"], "n2");
+    assert_eq!(w.ok("open_bot", json!({"bot": bot}))["queuePaused"], true);
+    assert_eq!(prompts_received(&home, &bot, "n2"), 0);
+    assert!(!prompts_log(&home, &bot).contains("late steer first"));
+
+    // Removing one item while another still waits keeps `queuePaused: true`.
+    let steer_nonce = q[0]["nonce"].as_str().unwrap().to_owned();
+    w.ok("remove_queued", json!({"bot": bot, "nonce": steer_nonce}));
+    let listed = w.ok("list_queue", json!({"bot": bot}));
+    assert_eq!(listed["queuePaused"], true, "{listed}");
+    assert_eq!(listed["queue"].as_array().unwrap().len(), 1);
+    assert_eq!(prompts_received(&home, &bot, "n2"), 0);
+
+    // `resume_queue` clears `queuePaused` and drains `n2`.
+    assert_eq!(
+        w.ok("resume_queue", json!({"bot": bot})),
+        json!({"queuePaused": false})
+    );
+    eventually("n2 to drain after resume_queue", || {
+        prompts_received(&home, &bot, "n2") == 1
+    });
+    turns_ended(&mut w, &bot, "done", 1);
+    assert_eq!(
+        w.ok("list_queue", json!({"bot": bot}))["queuePaused"],
+        false
+    );
+    assert_eq!(w.ok("open_bot", json!({"bot": bot}))["queuePaused"], false);
+
+    // Removing the last waiting prompt clears `queuePaused`.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n3", "text": "work"}));
+    eventually("n3 busy", || bot_row(&mut w, &bot)["busy"] == true);
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n4", "text": "say drop"})
+        ),
+        json!({"queued": true})
+    );
+    w.ok("abort", json!({"bot": bot}));
+    turns_ended(&mut w, &bot, "aborted", 2);
+    assert_eq!(w.ok("list_queue", json!({"bot": bot}))["queuePaused"], true);
+    w.ok("remove_queued", json!({"bot": bot, "nonce": "n4"}));
+    let listed = w.ok("list_queue", json!({"bot": bot}));
+    assert_eq!(listed["queue"], json!([]));
+    assert_eq!(listed["queuePaused"], false);
+    assert_eq!(w.ok("open_bot", json!({"bot": bot}))["queuePaused"], false);
+
+    // Sending a new prompt clears `queuePaused` and drains what waited.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n5", "text": "work"}));
+    eventually("n5 busy", || bot_row(&mut w, &bot)["busy"] == true);
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n6", "text": "say sixth"})
+        ),
+        json!({"queued": true})
+    );
+    w.ok("abort", json!({"bot": bot}));
+    turns_ended(&mut w, &bot, "aborted", 3);
+    assert_eq!(w.ok("list_queue", json!({"bot": bot}))["queuePaused"], true);
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n7", "text": "say seventh"})
+        ),
+        json!({"queued": true})
+    );
+    eventually("n6 and n7 to drain after new prompt", || {
+        prompts_received(&home, &bot, "n6") == 1 && prompts_received(&home, &bot, "n7") == 1
+    });
+    assert_eq!(
+        w.ok("list_queue", json!({"bot": bot}))["queuePaused"],
+        false
+    );
+
+    // `resume_queue` works over LAN and refuses with `paused` when the bot is paused via
+    // `set_paused`.
+    let bot2 = w.create_bot();
+    w.ok(
+        "prompt",
+        json!({"bot": bot2, "nonce": "m1", "text": "work"}),
+    );
+    eventually("m1 busy", || bot_row(&mut w, &bot2)["busy"] == true);
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot2, "nonce": "m2", "text": "say lan"})
+        ),
+        json!({"queued": true})
+    );
+    w.ok("abort", json!({"bot": bot2}));
+    turns_ended(&mut w, &bot2, "aborted", 1);
+    assert_eq!(
+        w.ok("list_queue", json!({"bot": bot2}))["queuePaused"],
+        true
+    );
+    assert_eq!(prompts_received(&home, &bot2, "m2"), 0);
+
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body) = device.post("/api/session", "");
+    assert_eq!(status, 200, "{sess_body}");
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recv = |dev: &Device| -> Vec<Value> {
+        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
+        for _ in 0..10 {
+            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
+                return found;
+            }
+        }
+        panic!("no matching LAN frame arrived");
+    };
+    let send = |dev: &Device, line: Value| {
+        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
+        assert_eq!(st, 200, "{body}");
+    };
+    until(&device, &|v| v["type"] == "hello");
+    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
+
+    send(
+        &device,
+        json!({"id": "rq1", "type": "resume_queue", "bot": bot2}),
+    );
+    let lan_resumed = until(&device, &|v| v["type"] == "response" && v["id"] == "rq1");
+    assert_eq!(lan_resumed["success"], true, "{lan_resumed}");
+    assert_eq!(lan_resumed["data"], json!({"queuePaused": false}));
+    eventually("m2 to drain via LAN resume_queue", || {
+        prompts_received(&home, &bot2, "m2") == 1
+    });
+    turns_ended(&mut w, &bot2, "done", 1);
+
+    // Pause `bot2` via `set_paused` after an abort: `resume_queue` must refuse with `paused`.
+    w.ok(
+        "prompt",
+        json!({"bot": bot2, "nonce": "m3", "text": "work"}),
+    );
+    eventually("m3 busy", || bot_row(&mut w, &bot2)["busy"] == true);
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot2, "nonce": "m4", "text": "say held"})
+        ),
+        json!({"queued": true})
+    );
+    w.ok("abort", json!({"bot": bot2}));
+    turns_ended(&mut w, &bot2, "aborted", 2);
+    w.ok("set_paused", json!({"bot": bot2, "paused": true}));
+    assert_eq!(
+        refusal(&mut w, "resume_queue", json!({"bot": bot2})),
+        "paused"
+    );
+    send(
+        &device,
+        json!({"id": "rq2", "type": "resume_queue", "bot": bot2}),
+    );
+    let lan_paused = until(&device, &|v| v["type"] == "response" && v["id"] == "rq2");
+    assert_eq!(lan_paused["success"], false, "{lan_paused}");
+    assert_eq!(lan_paused["code"], "paused");
+    assert_eq!(prompts_received(&home, &bot2, "m4"), 0);
+
+    // Unpausing via `set_paused(false)` clears `queuePaused` and drains `m4`.
+    w.ok("set_paused", json!({"bot": bot2, "paused": false}));
+    eventually("m4 to drain after unpause", || {
+        prompts_received(&home, &bot2, "m4") == 1
+    });
+    assert_eq!(
+        w.ok("list_queue", json!({"bot": bot2}))["queuePaused"],
+        false
+    );
+}
+
+#[test]
+fn conversation_drafts_persist_scrub_secrets_clear_on_prompt_cascade_and_allow_lan() {
+    let home = home("conversation-drafts");
+    let trash = home.join("trash");
+    fs::create_dir_all(&trash).unwrap();
+    let mut service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_TRASH", &trash)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let conv1 = w.ok("open_bot", json!({"bot": bot}))["conversation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let conv2 = w.ok("new_conversation", json!({"bot": bot}))["conversation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Initially empty; `open_bot` omits `draft`.
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": conv1})),
+        json!({"draft": ""})
+    );
+    assert!(
+        w.ok("open_bot", json!({"bot": bot, "conversation": conv1}))
+            .get("draft")
+            .is_none()
+    );
+
+    // 64 KiB cap is enforced; exactly 64 KiB succeeds.
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_draft",
+            json!({"bot": bot, "conversation": conv1, "text": "a".repeat(64 * 1024 + 1)}),
+        ),
+        "bad_request"
+    );
+    w.ok(
+        "set_draft",
+        json!({"bot": bot, "conversation": conv1, "text": "a".repeat(64 * 1024)}),
+    );
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": conv1}))["draft"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64 * 1024
+    );
+
+    // Store a synthetic secret on `bot` and verify `set_draft` scrubs it before persistence,
+    // broadcasts metadata-only `draft_changed`, and never returns it in `get_draft` / `open_bot`.
+    let secret = made_up("draft");
+    w.ok(
+        "prompt",
+        json!({
+            "bot": bot,
+            "conversation": conv1,
+            "nonce": "sec1",
+            "text": "secret shop shop.example.com"
+        }),
+    );
+    let question = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot.as_str() && f["entry"]["type"] == "question"
+    });
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": question["entry"]["question"], "value": secret}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot.as_str() && f["entry"]["type"] == "turn_end"
+    });
+
+    let set_id = w.send(
+        "set_draft",
+        json!({
+            "bot": bot,
+            "conversation": conv1,
+            "text": format!("Note containing {secret} for later")
+        }),
+    );
+    let changed =
+        w.wait_for(|f| f["type"] == "draft_changed" && f["conversation"] == conv1.as_str());
+    assert_eq!(changed["bot"], bot);
+    assert!(changed.get("text").is_none(), "{changed}");
+    assert!(changed.get("draft").is_none(), "{changed}");
+    assert!(!changed.to_string().contains(&secret), "{changed}");
+    w.wait_for(|f| f["type"] == "response" && f["id"] == set_id.as_str());
+
+    let got = w.ok("get_draft", json!({"bot": bot, "conversation": conv1}));
+    let scrubbed = got["draft"].as_str().unwrap().to_owned();
+    assert!(scrubbed.contains("Note containing "), "{got}");
+    assert!(!scrubbed.contains(&secret), "{got}");
+    assert!(got["updatedAt"].as_i64().is_some_and(|t| t > 0), "{got}");
+    assert!(!db_holds(&home, &secret), "secret leaked into app.db");
+    assert_eq!(
+        w.ok("open_bot", json!({"bot": bot, "conversation": conv1}))["draft"],
+        scrubbed
+    );
+
+    w.ok(
+        "set_draft",
+        json!({"bot": bot, "conversation": conv2, "text": "second conv draft"}),
+    );
+
+    // Drafts persist across a full service restart.
+    drop(w);
+    service.kill();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_TRASH", &trash)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": conv1}))["draft"],
+        scrubbed
+    );
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": conv2}))["draft"],
+        "second conv draft"
+    );
+    assert_eq!(
+        w.ok("open_bot", json!({"bot": bot, "conversation": conv1}))["draft"],
+        scrubbed
+    );
+
+    // A refused prompt (paused) does NOT clear the draft.
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    assert_eq!(
+        refusal(
+            &mut w,
+            "prompt",
+            json!({"bot": bot, "conversation": conv1, "nonce": "p-paused", "text": "say nope"})
+        ),
+        "paused"
+    );
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": conv1}))["draft"],
+        scrubbed
+    );
+    w.ok("set_paused", json!({"bot": bot, "paused": false}));
+
+    // An accepted prompt clears only that conversation's draft and leaves sibling drafts alone.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": conv1, "nonce": "d1", "text": "say hello"}),
+    );
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": conv1})),
+        json!({"draft": ""})
+    );
+    assert!(
+        w.ok("open_bot", json!({"bot": bot, "conversation": conv1}))
+            .get("draft")
+            .is_none()
+    );
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": conv2}))["draft"],
+        "second conv draft"
+    );
+    eventually("d1 turn to finish", || {
+        let history =
+            w.ok("open_bot", json!({"bot": bot, "conversation": conv1}))["history"].clone();
+        history
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["entry"]["type"] == "turn_end" && e["entry"]["reason"] == "done")
+            .count()
+            == 2
+    });
+
+    // Duplicate and nonce_conflict prompts leave the saved draft untouched.
+    w.ok(
+        "set_draft",
+        json!({"bot": bot, "conversation": conv1, "text": "keep on retry"}),
+    );
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "conversation": conv1, "nonce": "d1", "text": "say hello"})
+        ),
+        json!({"duplicate": true})
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "prompt",
+            json!({"bot": bot, "conversation": conv1, "nonce": "d1", "text": "different"})
+        ),
+        "nonce_conflict"
+    );
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": conv1}))["draft"],
+        "keep on retry"
+    );
+
+    // An accepted queued prompt also clears the conversation's draft.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": conv1, "nonce": "d2", "text": "work"}),
+    );
+    eventually("d2 busy", || bot_row(&mut w, &bot)["busy"] == true);
+    w.ok(
+        "set_draft",
+        json!({"bot": bot, "conversation": conv1, "text": "queued clear draft"}),
+    );
+    assert_eq!(
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "conversation": conv1, "nonce": "d3", "text": "say queued"})
+        ),
+        json!({"queued": true})
+    );
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": conv1})),
+        json!({"draft": ""})
+    );
+    w.ok("abort", json!({"bot": bot}));
+    turns_ended(&mut w, &bot, "aborted", 1);
+    w.ok("remove_queued", json!({"bot": bot, "nonce": "d3"}));
+
+    // Empty string clears the draft cleanly.
+    w.ok(
+        "set_draft",
+        json!({"bot": bot, "conversation": conv1, "text": "to clear"}),
+    );
+    w.ok(
+        "set_draft",
+        json!({"bot": bot, "conversation": conv1, "text": ""}),
+    );
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": conv1})),
+        json!({"draft": ""})
+    );
+
+    // Both `set_draft` and `get_draft` work over LAN.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body) = device.post("/api/session", "");
+    assert_eq!(status, 200, "{sess_body}");
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recv = |dev: &Device| -> Vec<Value> {
+        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
+        for _ in 0..10 {
+            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
+                return found;
+            }
+        }
+        panic!("no matching LAN frame arrived");
+    };
+    let send = |dev: &Device, line: Value| {
+        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
+        assert_eq!(st, 200, "{body}");
+    };
+    until(&device, &|v| v["type"] == "hello");
+    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
+
+    send(
+        &device,
+        json!({"id": "sd1", "type": "set_draft", "bot": bot, "conversation": conv1, "text": "lan draft"}),
+    );
+    let lan_set = until(&device, &|v| v["type"] == "response" && v["id"] == "sd1");
+    assert_eq!(lan_set["success"], true, "{lan_set}");
+
+    send(
+        &device,
+        json!({"id": "gd1", "type": "get_draft", "bot": bot, "conversation": conv1}),
+    );
+    let lan_get = until(&device, &|v| v["type"] == "response" && v["id"] == "gd1");
+    assert_eq!(lan_get["success"], true, "{lan_get}");
+    assert_eq!(lan_get["data"]["draft"], "lan draft");
+    assert!(lan_get["data"]["updatedAt"].as_i64().is_some());
+
+    // `delete_bot` cascades `conversation_drafts`.
+    w.ok("delete_bot", json!({"bot": bot}));
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let remaining: i64 = db
+        .query_row(
+            "SELECT count(*) FROM conversation_drafts WHERE bot = ?1",
             [&bot],
             |r| r.get(0),
         )

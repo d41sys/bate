@@ -330,6 +330,7 @@ const AFTER_PER_HOUR: usize = 20;
 const TICK: Duration = Duration::from_secs(30);
 /// Prompts that may wait for one bot.
 const QUEUE_MAX: usize = 20;
+const MAX_DRAFT_BYTES: usize = 64 * 1024;
 /// Messages from other bots that may wait for one bot.
 const MAIL_MAX: usize = 20;
 /// What a bot is shown of its project's room: at most this many lines, and this many characters.
@@ -1032,6 +1033,8 @@ pub struct Core {
     workplaces_off: HashMap<String, String>,
     /// Bots whose project change takes effect after the turn now running.
     project_restarts: HashSet<String>,
+    /// Bots whose waiting queue was paused by an explicit `abort` until resumed.
+    queue_paused: HashSet<String>,
     /// What each bot's engine last said of a connector, by bot and name: that it loaded, or why it
     /// did not. Cleared when the connector changes and when the bot's engine starts.
     connector_reports: HashMap<String, HashMap<String, ConnectorReport>>,
@@ -1133,6 +1136,7 @@ impl Core {
             servers: HashMap::new(),
             workplaces_off: HashMap::new(),
             project_restarts: HashSet::new(),
+            queue_paused: HashSet::new(),
             connector_reports: HashMap::new(),
             secret_cache: HashMap::new(),
             plugins: Arc::new(std::sync::Mutex::new(
@@ -1869,6 +1873,34 @@ impl Core {
         });
     }
 
+    /// Scrubs any known secret value of `bot` from `text` using the in-memory `secret_cache`.
+    fn scrub_text(&self, bot: &str, text: &str) -> String {
+        let Some(cached) = self.secret_cache.get(bot) else {
+            return text.to_owned();
+        };
+        if cached.is_empty() {
+            return text.to_owned();
+        }
+        let pairs: Vec<(&str, &str)> = cached
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.as_str()))
+            .collect();
+        proto::secrets::scrub(text, &pairs)
+    }
+
+    /// Removes any saved draft for `conversation` and announces `draft_changed` if one existed.
+    fn clear_draft(&mut self, bot: &str, conversation: &str) {
+        match self.store.delete_draft(conversation) {
+            Ok(true) => self.broadcast(&json!({
+                "type": "draft_changed",
+                "bot": bot,
+                "conversation": conversation,
+            })),
+            Ok(false) => {}
+            Err(e) => log!("bot {bot}: draft not cleared: {e}"),
+        }
+    }
+
     /// Appends an entry to the conversation's transcript and sends it to the windows.
     /// Every entry passes through the outbound secret scrubber so no known bot secret can ever
     /// appear in transcripts, logs, or window frames.
@@ -1948,14 +1980,22 @@ impl Core {
                     .store
                     .history(&conversation, before, limit)
                     .map_err(internal)?;
-                Ok(Some(json!({
+                let mut data = json!({
                     "bot": self.bot_info(&bot, serde_json::to_value(&row).expect("serializable")),
                     "conversation": conversation,
                     "history": history,
                     "more": more,
                     "questions": self.store.questions(&conversation).map_err(internal)?,
                     "queue": self.queue_of(&bot, &conversation)?,
-                })))
+                    "queuePaused": self.queue_paused.contains(&bot),
+                });
+                if let Some((text, _)) = self.store.draft(&conversation).map_err(internal)? {
+                    let scrubbed = self.scrub_text(&bot, &text);
+                    if !scrubbed.is_empty() {
+                        data["draft"] = json!(scrubbed);
+                    }
+                }
+                Ok(Some(data))
             }
             "prompt" => {
                 let bot = self.bot_of(f)?;
@@ -2007,6 +2047,8 @@ impl Core {
                             self.store
                                 .enqueue(&conversation, nonce, text, false)
                                 .map_err(internal)?;
+                            self.queue_paused.remove(&bot);
+                            self.clear_draft(&bot, &conversation);
                             self.broadcast(&json!({"type": "queue_changed", "bot": bot, "conversation": conversation}));
                             self.drain_queue(&bot);
                             return Ok(Some(json!({"queued": true})));
@@ -2023,6 +2065,8 @@ impl Core {
                                 settles: Settles::Prompt(p),
                             }
                         })?;
+                        self.queue_paused.remove(&bot);
+                        self.clear_draft(&bot, &conversation);
                         Ok(None)
                     }
                 }
@@ -2218,6 +2262,7 @@ impl Core {
                 {
                     // No turn to steer: the message is the conversation's next prompt.
                     self.requeue(&bot, &conversation, vec![text.to_owned()]);
+                    self.queue_paused.remove(&bot);
                     self.drain_queue(&bot);
                     return Ok(Some(json!({"queued": true})));
                 }
@@ -2401,7 +2446,10 @@ impl Core {
             "list_queue" => {
                 let bot = self.bot_of(f)?;
                 let conversation = self.conversation_of(f, &bot)?;
-                Ok(Some(json!({"queue": self.queue_of(&bot, &conversation)?})))
+                Ok(Some(json!({
+                    "queue": self.queue_of(&bot, &conversation)?,
+                    "queuePaused": self.queue_paused.contains(&bot),
+                })))
             }
             "remove_queued" => {
                 let bot = self.bot_of(f)?;
@@ -2414,8 +2462,58 @@ impl Core {
                 let Some(conversation) = waited else {
                     return Err(("no_such_prompt", "that prompt is not waiting".into()));
                 };
+                if self.store.queue(&bot).map_err(internal)?.is_empty() {
+                    self.queue_paused.remove(&bot);
+                }
                 self.broadcast(
                     &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
+                );
+                Ok(Some(json!({})))
+            }
+            "resume_queue" => {
+                let bot = self.bot_of(f)?;
+                if self.is_paused(&bot) {
+                    return Err(refuse_paused());
+                }
+                self.queue_paused.remove(&bot);
+                let conversation = self.current_conversation(&bot)?;
+                self.broadcast(
+                    &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
+                );
+                self.drain_queue(&bot);
+                Ok(Some(json!({"queuePaused": false})))
+            }
+            "get_draft" => {
+                let bot = self.bot_of(f)?;
+                let conversation = self.conversation_of(f, &bot)?;
+                match self.store.draft(&conversation).map_err(internal)? {
+                    Some((text, updated_at)) => Ok(Some(json!({
+                        "draft": self.scrub_text(&bot, &text),
+                        "updatedAt": updated_at,
+                    }))),
+                    None => Ok(Some(json!({"draft": ""}))),
+                }
+            }
+            "set_draft" => {
+                let bot = self.bot_of(f)?;
+                let conversation = self.conversation_of(f, &bot)?;
+                let text = str_field(f, "text")?;
+                if text.len() > MAX_DRAFT_BYTES {
+                    return Err(bad(format!(
+                        "`text` must be at most {MAX_DRAFT_BYTES} bytes"
+                    )));
+                }
+                if text.is_empty() {
+                    self.store.delete_draft(&conversation).map_err(internal)?;
+                } else {
+                    let scrubbed = self.scrub_text(&bot, text);
+                    let at = i64::try_from(now_ms()).unwrap_or(i64::MAX);
+                    self.store
+                        .set_draft(&bot, &conversation, &scrubbed, at)
+                        .map_err(internal)?;
+                }
+                self.broadcast(
+                    &json!({"type": "draft_changed", "bot": bot, "conversation": conversation}),
                 );
                 Ok(Some(json!({})))
             }
@@ -4936,6 +5034,7 @@ impl Core {
         self.profile_browsers.retain(|(b, _), _| b.as_str() != bot);
         self.secret_cache.remove(bot);
         self.chat_queue.remove(bot);
+        self.queue_paused.remove(bot);
         self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
         self.browser_proxies.remove(bot);
         let project = self.project_of(bot).map_err(internal)?;
@@ -6623,6 +6722,7 @@ impl Core {
         }
         self.store.set_paused(bot, paused).map_err(internal)?;
         if !paused {
+            self.queue_paused.remove(bot);
             self.drain_queue(bot);
         } else {
             // A routine that waits for its precheck does not start, and an acceptance command
@@ -6676,6 +6776,9 @@ impl Core {
     /// Sends the bot's first queued prompt if the bot is free; the next one goes when its
     /// turn ends.
     fn drain_queue(&mut self, bot: &str) {
+        if self.queue_paused.contains(bot) {
+            return;
+        }
         while !self.is_paused(bot) && self.free(bot) {
             let first = match self.store.queue(bot) {
                 Ok(queue) => queue.into_iter().next(),
@@ -10161,12 +10264,21 @@ impl Core {
         if let (Some((said, depth)), Event::TurnEnd { reason, error }) = (ended, &ev) {
             self.after_turn(bot, *reason, error.as_deref(), &said, depth);
         }
-        if matches!(ev, Event::TurnEnd { .. }) {
+        if let Event::TurnEnd { reason, .. } = &ev {
             if let Some(r) = self.engines.get_mut(bot) {
                 let steered = std::mem::take(&mut r.steered);
                 self.requeue(bot, &conversation, steered);
             }
-            self.drain_queue(bot);
+            if matches!(reason, proto::TurnEnd::Aborted)
+                && self.store.queue(bot).is_ok_and(|q| !q.is_empty())
+            {
+                self.queue_paused.insert(bot.to_owned());
+                self.broadcast(
+                    &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
+                );
+            } else {
+                self.drain_queue(bot);
+            }
         }
     }
 
