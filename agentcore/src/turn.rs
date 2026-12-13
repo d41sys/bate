@@ -14,7 +14,7 @@ use proto::permissions::{APPROVE, DENY, Kind};
 use proto::projects::Peer;
 use proto::{CheckResult, Event, TurnEnd};
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -93,6 +93,9 @@ pub struct Turn {
     /// From `answer` and `reply`, already checked against what the turn waits on.
     pub answers: AnswerBox,
     pub steer: Mutex<Receiver<String>>,
+    /// Static system prompt snapshot pinned once per turn so mid-turn `memory/*.md` edits do not
+    /// mutate message 0 and invalidate provider prompt prefix caches.
+    pub pinned_system: OnceLock<String>,
 }
 
 /// What the turn waited for: the id of the question or message, then the choice or the
@@ -124,6 +127,11 @@ const SUMMARISE_MERGE: &str = "Summarise and merge the existing summary at the s
     in this order: (1) Goal and user constraints/preferences; (2) Key decisions and why; (3) Modified \
     file paths, commands run, and findings; (4) Open errors, blockers, and what is in progress with the \
     next step. Answer with the merged summary only and do not call tools.";
+const DURABLE_NOTES_SUFFIX: &str = "\n\nOptionally, if the earlier messages contain durable long-term \
+    facts worth remembering across future conversations (user preferences, stable facts, key decisions, \
+    or named entities — never temporary task steps or secrets), append at most 5 atomic items at the \
+    very end inside <durable_notes>{\"facts\":[{\"kind\":\"preference|fact|decision|entity\",\"text\":\"...\"}]}</durable_notes>. \
+    Omit <durable_notes> if there are none.";
 /// How many times a reply with no text and no tool call is asked again.
 const EMPTY_TRIES: u32 = 2;
 /// Sent after the conversation, and not kept, when the model's reply was empty.
@@ -921,6 +929,80 @@ fn compact_cut(
     cut
 }
 
+/// Whether `messages` holds substantive non-empty turns worth durable note extraction
+/// (at least one non-empty user message and one non-empty assistant or tool message).
+fn has_substantive_turns(messages: &[Value]) -> bool {
+    let mut has_user = false;
+    let mut has_other = false;
+    for msg in messages {
+        let non_empty = msg["content"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+            || msg["tool_calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty());
+        if !non_empty {
+            continue;
+        }
+        match msg["role"].as_str() {
+            Some("user") => has_user = true,
+            Some("assistant" | "tool") => has_other = true,
+            _ => {}
+        }
+        if has_user && has_other {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns touched files tracked in `session`, falling back to `read`/`write`/`edit` tool calls
+/// recorded in `session.messages` when a conversation was reopened from disk before compaction.
+fn collect_touched_files(work: &Path, session: &Session) -> BTreeSet<PathBuf> {
+    if !session.touched_files.is_empty() {
+        return session.touched_files.clone();
+    }
+    let mut set = BTreeSet::new();
+    let mut order = VecDeque::new();
+    for msg in &session.messages {
+        let Some(calls) = msg["tool_calls"].as_array() else {
+            continue;
+        };
+        for call in calls {
+            let name = call["function"]["name"].as_str().unwrap_or("");
+            if !matches!(name, "read" | "write" | "edit") {
+                continue;
+            }
+            let Some(args_str) = call["function"]["arguments"].as_str() else {
+                continue;
+            };
+            let Ok(Value::Object(args)) = serde_json::from_str::<Value>(args_str) else {
+                continue;
+            };
+            let Some(raw) = args.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let path = work.join(raw);
+            if set.contains(&path) {
+                if let Some(pos) = order.iter().position(|p| p == &path) {
+                    order.remove(pos);
+                }
+                order.push_back(path);
+            } else {
+                while set.len() >= crate::outline::MAX_TOUCHED_FILES {
+                    let Some(oldest) = order.pop_front() else {
+                        break;
+                    };
+                    set.remove(&oldest);
+                }
+                order.push_back(path.clone());
+                set.insert(path);
+            }
+        }
+    }
+    set
+}
+
 impl Turn {
     /// Configures cross-provider failover and shares `breaker` across turns.
     pub fn set_fallback_policy(
@@ -1159,6 +1241,9 @@ impl Turn {
             // Every call gets a result, even after an abort or loop break: the conversation must stay well-formed.
             for call in &calls {
                 let (result, is_error) = self.run_call(mcp, call, 0, "", loop_break.as_deref());
+                for path in std::mem::take(&mut *lock(&self.control.touched)) {
+                    session.record_touched_file(path);
+                }
                 check.note(call, &result);
                 // The window got the whole result in `ToolEnd`; the model gets what fits.
                 let fitted = fit(result, window);
@@ -1736,7 +1821,16 @@ impl Turn {
         base
     }
 
+    /// Returns the static system prompt snapshot pinned once per turn so mid-turn edits to
+    /// `memory/*.md` or workspace docs never mutate message 0 and invalidate provider prompt
+    /// prefix caches. The next turn creates a fresh `Turn` and loads updated files.
     fn system(&self) -> String {
+        self.pinned_system
+            .get_or_init(|| self.build_system())
+            .clone()
+    }
+
+    fn build_system(&self) -> String {
         let instructions = match self.instructions.trim() {
             "" => String::new(),
             text => format!("\n\nThe user's instructions for you:\n{text}"),
@@ -1906,7 +2000,7 @@ impl Turn {
     pub fn compact_now(&self, work: &mut Work) -> Result<(), String> {
         self.compact(
             &mut work.session,
-            &(self.system() + &connector_instructions(&work.mcp)),
+            &self.system_with_mcp(&work.mcp),
             &self.tools(&work.mcp, 0),
             false,
         )
@@ -1962,10 +2056,17 @@ impl Turn {
         } else {
             &messages[..cut]
         };
-        let prompt = if session.starts_with_summary() {
+        let extract_notes =
+            has_substantive_turns(older) && crate::memory::is_writable_memory_dir(&self.dir);
+        let base_prompt = if session.starts_with_summary() {
             SUMMARISE_MERGE
         } else {
             SUMMARISE
+        };
+        let prompt = if extract_notes {
+            format!("{base_prompt}{DURABLE_NOTES_SUFFIX}")
+        } else {
+            base_prompt.to_owned()
         };
         let instruction = json!({"role": "user", "content": prompt});
         let compact_model = self.fast_model.as_deref().unwrap_or(&model);
@@ -1978,13 +2079,38 @@ impl Turn {
         if reply.aborted {
             return Err("aborted".into());
         }
-        let summary = reply.text.trim();
+        let (clean_summary, durable_facts) =
+            crate::memory::extract_durable_notes(reply.text.trim());
         // A tool call says the model went on working: its text is no summary.
-        if summary.is_empty() || !reply.calls.is_empty() {
+        if clean_summary.is_empty() || !reply.calls.is_empty() {
             return Err("the model returned no summary".into());
         }
+        if extract_notes
+            && !durable_facts.is_empty()
+            && let Err(e) =
+                crate::memory::append_compacted_notes(&self.dir, &durable_facts, |kept| {
+                    if let Ok(id) = crate::session::new_id() {
+                        self.out.send(&Event::Kept {
+                            id,
+                            path: kept.path,
+                            earlier: kept.earlier,
+                            after: kept.after,
+                            change: None,
+                            copies: None,
+                        });
+                    }
+                })
+        {
+            eprintln!("compacted notes were not saved: {e}");
+        }
+        let touched = collect_touched_files(&self.work, session);
+        let base_summary = crate::outline::strip_outline_section(&clean_summary);
+        let summary = match crate::outline::build_touched_outline(&self.work, &touched) {
+            Some(outline) => format!("{base_summary}\n\n{outline}"),
+            None => base_summary.to_owned(),
+        };
         let kept = messages.len() - cut;
-        session.compact(summary, kept).map_err(saved)?;
+        session.compact(&summary, kept).map_err(saved)?;
         // The conversation is shorter now, and what the person sees of its size follows.
         self.out.send(&Event::Context {
             used: session.tokens() as u64,
@@ -2079,7 +2205,14 @@ impl Turn {
                 self.allowed(Kind::Write, path.clone(), title)?;
             }
             // Planned again: written only if it still changes exactly the files approved.
-            return tools::apply_patch(&self.work, patch, &approved, &self.control);
+            let res = tools::apply_patch(&self.work, patch, &approved, &self.control);
+            if res.is_ok() {
+                let mut touched = lock(&self.control.touched);
+                for path in approved {
+                    touched.push(PathBuf::from(path));
+                }
+            }
+            return res;
         }
         // Every action is asked about: the service decides from the bot's permissions, and
         // asks the user where they say so. What is asked about is what then runs.
@@ -2104,7 +2237,16 @@ impl Turn {
         }
         match connector {
             Some(_) => mcp.call(tool, args, &self.control),
-            None => tools::run(tool, args, &self.work, &self.control),
+            None => {
+                let res = tools::run(tool, args, &self.work, &self.control);
+                if res.is_ok()
+                    && matches!(tool, "read" | "write" | "edit")
+                    && let Some(raw) = args.get("path").and_then(Value::as_str)
+                {
+                    lock(&self.control.touched).push(self.work.join(raw));
+                }
+                res
+            }
         }
     }
 

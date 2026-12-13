@@ -6869,3 +6869,189 @@ fn responses_failover_strips_foreign_reasoning_and_compaction_omits_effort() {
     assert!(reqs[4].get("reasoning").is_none());
     assert!(reqs[4].get("include").is_none());
 }
+
+#[test]
+fn within_turn_system_prompt_stays_pinned_after_memory_edit() {
+    let dir = workdir("prompt-pin-memory");
+    fs::create_dir_all(dir.join("memory")).unwrap();
+    fs::write(dir.join("memory/notes.md"), "Initial note.\n").unwrap();
+
+    let model = Model::serve(vec![
+        vec![call(
+            "w1",
+            "write",
+            json!({"path": "memory/notes.md", "content": "Updated note.\n"}),
+        )],
+        vec![text("Saved note.")],
+        vec![text("Next turn answer.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+
+    // Turn 1: bot edits `memory/notes.md` mid-turn.
+    engine.prompt_as("n1", "Update my note.");
+    let asked = engine.until(is_question);
+    let q = question(&asked);
+    assert_eq!(
+        engine.request(Op::Answer {
+            question: q,
+            choice: "Approve".into(),
+        }),
+        None
+    );
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+    assert_eq!(
+        fs::read_to_string(dir.join("memory/notes.md")).unwrap(),
+        "Updated note.\n"
+    );
+
+    // Turn 2: fresh turn loads the updated memory file.
+    engine.exchange("n2", "What is in my note?");
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 3);
+    let sys_step1 = reqs[0]["messages"][0]["content"].as_str().unwrap();
+    let sys_step2 = reqs[1]["messages"][0]["content"].as_str().unwrap();
+    let sys_turn2 = reqs[2]["messages"][0]["content"].as_str().unwrap();
+
+    // Step 1 and Step 2 within Turn 1 must send byte-for-byte identical message 0.
+    assert_eq!(sys_step1, sys_step2);
+    assert!(sys_step1.contains("Initial note."));
+    assert!(!sys_step1.contains("Updated note."));
+
+    // Next turn loads the fresh `memory/notes.md`.
+    assert!(sys_turn2.contains("Updated note."));
+    assert!(!sys_turn2.contains("Initial note."));
+}
+
+#[test]
+fn compaction_extracts_durable_notes_emits_kept_and_preserves_touched_file_outline() {
+    let dir = workdir("compact-durable-outline");
+    fs::create_dir_all(dir.join("memory")).unwrap();
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("src/demo.rs"),
+        "pub struct EngineConfig {\n    pub cap: usize,\n}\n\npub fn compute_score(n: usize) -> usize {\n    n * 2\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("README.md"),
+        "# Demo Project\n\n## Architecture\nDetails.\n",
+    )
+    .unwrap();
+
+    let compact_reply = "Summary of earlier work: read src/demo.rs and README.md.\n\
+        <durable_notes>\n\
+        {\"facts\": [\
+            {\"kind\": \"decision\", \"text\": \"Use SQLite WAL mode for local storage.\"},\
+            {\"kind\": \"preference\", \"text\": \"Keep helper modules zero-dependency.\"}\
+        ]}\n\
+        </durable_notes>";
+
+    let model = Model::serve(vec![
+        // Turn 1: read src/demo.rs and README.md, then reply.
+        vec![call("r1", "read", json!({"path": "src/demo.rs"}))],
+        vec![call("r2", "read", json!({"path": "README.md"}))],
+        vec![text("Read both files.")],
+        // Turn 2 & Turn 3: provide enough messages for compaction.
+        vec![text("A2")],
+        vec![text("A3")],
+        // Single compaction call returning summary + <durable_notes>.
+        vec![text(compact_reply)],
+        // Turn 4: after compaction.
+        vec![text("A4")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+
+    engine.prompt_as("n1", "Inspect src/demo.rs and README.md.");
+    let _ = answer(&mut engine, "Approve");
+    let _ = answer(&mut engine, "Approve");
+    let t1 = engine.until(is_turn_end);
+    assert_eq!(ended(&t1), &done());
+    engine.exchange("n2", "We decided to use SQLite WAL mode.");
+    engine.exchange("n3", "Continue.");
+
+    // Trigger compaction and collect all events up to `Event::Response`.
+    let compact_id = engine.send(Op::Compact);
+    let compact_events =
+        engine.until(|e| matches!(e, Event::Response { id, .. } if id == &compact_id));
+    assert!(
+        matches!(
+            compact_events.last(),
+            Some(Event::Response { id, error: None }) if id == &compact_id
+        ),
+        "{compact_events:?}"
+    );
+
+    // `Event::Kept` must be emitted for `memory/compacted-notes.md` with matching digest.
+    let notes_path = dir.join("memory/compacted-notes.md");
+    let notes_text = fs::read_to_string(&notes_path).unwrap();
+    assert!(notes_text.contains("- [decision] Use SQLite WAL mode for local storage.\n"));
+    assert!(notes_text.contains("- [preference] Keep helper modules zero-dependency.\n"));
+    let expected_digest = proto::undo::digest(notes_text.as_bytes());
+    let expected_real_path = fs::canonicalize(dir.join("memory"))
+        .unwrap()
+        .join("compacted-notes.md")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        compact_events.iter().any(|e| matches!(
+            e,
+            Event::Kept {
+                path,
+                earlier: None,
+                after: Some(after),
+                ..
+            } if path == &expected_real_path && after == &expected_digest
+        )),
+        "expected Event::Kept for compacted-notes.md, got {compact_events:?}"
+    );
+
+    // Turn 4: inspect what the model receives after compaction.
+    engine.exchange("n4", "What next?");
+    let reqs = model.requests();
+    // 3 requests for Turn 1 + 1 for Turn 2 + 1 for Turn 3 + 1 single compaction call + 1 for Turn 4.
+    assert_eq!(reqs.len(), 7, "compaction must use a single model call");
+
+    let compact_req = reqs[5].to_string();
+    assert!(compact_req.contains("<durable_notes>"), "{compact_req}");
+
+    let turn4_sys = reqs[6]["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        turn4_sys.contains("## memory/compacted-notes.md"),
+        "next turn must load compacted-notes.md: {turn4_sys}"
+    );
+    assert!(
+        turn4_sys.contains("- [decision] Use SQLite WAL mode for local storage."),
+        "{turn4_sys}"
+    );
+
+    let turn4_summary = reqs[6]["messages"][1]["content"].as_str().unwrap();
+    assert!(
+        turn4_summary.contains("Summary of earlier work: read src/demo.rs and README.md."),
+        "{turn4_summary}"
+    );
+    assert!(
+        !turn4_summary.contains("<durable_notes>") && !turn4_summary.contains("</durable_notes>"),
+        "durable_notes tags must be stripped from stored summary: {turn4_summary}"
+    );
+    assert!(
+        turn4_summary.contains("## Touched files outline (for navigation)"),
+        "touched-file outline must be preserved in compacted summary: {turn4_summary}"
+    );
+    assert!(
+        turn4_summary.contains("### src/demo.rs")
+            && turn4_summary.contains("L1: pub struct EngineConfig")
+            && turn4_summary.contains("L5: pub fn compute_score(n: usize) -> usize"),
+        "{turn4_summary}"
+    );
+    assert!(
+        turn4_summary.contains("### README.md")
+            && turn4_summary.contains("L1: # Demo Project")
+            && turn4_summary.contains("L3: ## Architecture"),
+        "{turn4_summary}"
+    );
+}

@@ -64,6 +64,8 @@ pub struct Control {
     pub kept: Mutex<Vec<Option<Kept>>>,
     /// An image loaded by `read` or an MCP tool, for the turn to attach as multimodal content for the model.
     pub image: Mutex<Option<ImageData>>,
+    /// Files read or modified by `read`, `write`, `edit`, or `apply_patch` during the current call.
+    pub touched: Mutex<Vec<PathBuf>>,
 }
 
 /// An image read from disk and base64-encoded for vision-capable models.
@@ -1071,23 +1073,21 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
     if body.len() <= max_bytes {
         return Ok(body);
     }
-    static FETCH_SPILL: AtomicU64 = AtomicU64::new(1);
     let head_cap = (max_bytes * 3) / 4;
     let tail_cap = max_bytes.saturating_sub(head_cap);
     let head_end = body.floor_char_boundary(head_cap);
     let tail_start = body.ceil_char_boundary(body.len().saturating_sub(tail_cap));
     let left = tail_start.saturating_sub(head_end);
-    let seq = FETCH_SPILL.fetch_add(1, Ordering::Relaxed);
-    let spill_path =
-        std::env::temp_dir().join(format!("bate-fetch-{}-{seq}.txt", std::process::id()));
-    let note = if fs::write(&spill_path, &body).is_ok() {
-        format!(
-            "\n[{left} bytes left out; full text saved to {} — use read/search to inspect]\n",
-            spill_path.display()
-        )
-    } else {
-        format!("\n[{left} bytes left out]\n")
-    };
+    let spilled_len = body.len().min(SPILL_CAP);
+    let note =
+        match write_content_addressed_spill(&std::env::temp_dir(), &body.as_bytes()[..spilled_len])
+        {
+            Some(spill_path) => format!(
+                "\n[{left} bytes left out; full text saved to {} — use read/search to inspect]\n",
+                spill_path.display()
+            ),
+            None => format!("\n[{left} bytes left out]\n"),
+        };
     Ok(format!(
         "{}{note}{}",
         &body[..head_end],
@@ -2453,10 +2453,247 @@ fn next_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<bool> {
     Ok(n > 0)
 }
 
+/// Streaming pure-Rust SHA-256 (FIPS 180-4) for content-addressed tool-output spill filenames
+/// without holding up to `SPILL_CAP` bytes in memory.
+struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_bytes: u64,
+}
+
+impl Sha256 {
+    const K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09_e667,
+                0xbb67_ae85,
+                0x3c6e_f372,
+                0xa54f_f53a,
+                0x510e_527f,
+                0x9b05_688c,
+                0x1f83_d9ab,
+                0x5be0_cd19,
+            ],
+            buf: [0; 64],
+            buf_len: 0,
+            total_bytes: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for (i, chunk) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for (&k, &wi) in Self::K.iter().zip(&w) {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (s, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *s = s.wrapping_add(v);
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_bytes = self.total_bytes.saturating_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.state, &block);
+                self.buf_len = 0;
+            }
+        }
+        let mut chunks = data.chunks_exact(64);
+        for chunk in &mut chunks {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(chunk);
+            Self::compress(&mut self.state, &block);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            self.buf[..rem.len()].copy_from_slice(rem);
+            self.buf_len = rem.len();
+        }
+    }
+
+    fn finish_hex(mut self) -> String {
+        let bit_len = self.total_bytes.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..64].fill(0);
+            let block = self.buf;
+            Self::compress(&mut self.state, &block);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        Self::compress(&mut self.state, &block);
+        self.state.iter().map(|w| format!("{w:08x}")).collect()
+    }
+}
+
+fn create_spill_tmp(spill_dir: &Path) -> io::Result<(PathBuf, fs::File)> {
+    static SPILL_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SPILL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = spill_dir.join(format!(".bate-spill-tmp-{}-{seq}.tmp", std::process::id()));
+    let file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    Ok((tmp, file))
+}
+
+/// Commits a staged `0o600` spill temp file to its deterministic content-addressed path
+/// `bate-spill-<16-hex-chars>.log`, deduplicating when an existing regular file matches in length.
+fn finalize_spill(
+    spill_dir: &Path,
+    tmp_path: PathBuf,
+    spilled_len: usize,
+    hash_hex: &str,
+) -> Option<PathBuf> {
+    let hash16 = &hash_hex[..16];
+    let final_path = spill_dir.join(format!("bate-spill-{hash16}.log"));
+    if let Ok(meta) = fs::symlink_metadata(&final_path)
+        && meta.is_file()
+        && meta.len() == spilled_len as u64
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Some(final_path);
+    }
+    match fs::rename(&tmp_path, &final_path) {
+        Ok(()) => Some(final_path),
+        Err(_) => {
+            let _ = fs::remove_file(&tmp_path);
+            None
+        }
+    }
+}
+
+fn write_content_addressed_spill(spill_dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let hash_hex = hasher.finish_hex();
+    let final_path = spill_dir.join(format!("bate-spill-{}.log", &hash_hex[..16]));
+    if let Ok(meta) = fs::symlink_metadata(&final_path)
+        && meta.is_file()
+        && meta.len() == bytes.len() as u64
+    {
+        return Some(final_path);
+    }
+    let (tmp_path, mut file) = create_spill_tmp(spill_dir).ok()?;
+    if file.write_all(bytes).is_err() {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return None;
+    }
+    drop(file);
+    finalize_spill(spill_dir, tmp_path, bytes.len(), &hash_hex)
+}
+
 /// Runs `cmd` in its own process group with stdout and stderr merged. Output over `OUTPUT_CAP`
 /// keeps its first `HEAD` and last `TAIL` bytes and says how many were left out. When `spill` is
-/// true, the full output (up to `SPILL_CAP`) is saved to a temp file so the model can inspect the
-/// omitted middle via `read`/`search`.
+/// true, the full output (up to `SPILL_CAP`) is saved to a content-addressed temp file so identical
+/// tool outputs produce identical truncation markers across turns and replays.
 /// Returns the output and the exit code (`None`: killed by a signal).
 fn capture(
     cmd: Command,
@@ -2491,9 +2728,11 @@ fn capture_with_spill_dir(
         head: Vec<u8>,
         tail: Vec<u8>,
         left: usize,
-        spill_path: Option<PathBuf>,
+        spill_tmp: Option<PathBuf>,
         spill_file: Option<fs::File>,
+        spill_hasher: Option<Sha256>,
         spilled: usize,
+        spill_closed: bool,
     }
     // Output collects in `captured`; `done` fires at end of file. A process that escaped the group
     // (its own session, a daemon) can hold the pipe open forever, so the turn never waits on the thread.
@@ -2501,15 +2740,16 @@ fn capture_with_spill_dir(
         head: Vec::new(),
         tail: Vec::new(),
         left: 0,
-        spill_path: None,
+        spill_tmp: None,
         spill_file: None,
+        spill_hasher: None,
         spilled: 0,
+        spill_closed: false,
     }));
     let (done, finished) = mpsc::channel();
     let sink = captured.clone();
-    let spill_dir = spill_dir.to_path_buf();
+    let spill_dir_bg = spill_dir.to_path_buf();
     std::thread::spawn(move || {
-        static SPILL_SEQ: AtomicU64 = AtomicU64::new(1);
         let mut chunk = [0u8; 8192];
         while let Ok(n @ 1..) = reader.read(&mut chunk) {
             let s = &mut *lock(&sink);
@@ -2521,27 +2761,48 @@ fn capture_with_spill_dir(
             s.tail.extend_from_slice(rest);
             if s.tail.len() > TAIL {
                 let extra = s.tail.len() - TAIL;
-                if spill && s.spill_file.is_none() {
-                    let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
-                    let p = spill_dir.join(format!("bate-run-{}-{seq}.log", std::process::id()));
-                    if let Ok(mut f) = fs::File::create(&p) {
-                        let _ = f.write_all(&s.head);
+                if spill && !s.spill_closed && s.spill_file.is_none() {
+                    if let Ok((tmp, mut f)) = create_spill_tmp(&spill_dir_bg) {
                         let tail_before = s.tail.len() - rest.len();
-                        let _ = f.write_all(&s.tail[..tail_before]);
-                        s.spilled = s.head.len() + tail_before;
-                        s.spill_path = Some(p);
-                        s.spill_file = Some(f);
+                        let ok = f.write_all(&s.head).is_ok()
+                            && f.write_all(&s.tail[..tail_before]).is_ok();
+                        if ok {
+                            let mut hasher = Sha256::new();
+                            hasher.update(&s.head);
+                            hasher.update(&s.tail[..tail_before]);
+                            s.spilled = s.head.len() + tail_before;
+                            s.spill_tmp = Some(tmp);
+                            s.spill_file = Some(f);
+                            s.spill_hasher = Some(hasher);
+                        } else {
+                            drop(f);
+                            let _ = fs::remove_file(&tmp);
+                            s.spill_closed = true;
+                        }
+                    } else {
+                        s.spill_closed = true;
                     }
                 }
                 s.tail.drain(..extra);
                 s.left += extra;
             }
-            if let Some(f) = &mut s.spill_file
+            if !s.spill_closed
                 && s.spilled < SPILL_CAP
+                && let Some(f) = &mut s.spill_file
             {
                 let room = (SPILL_CAP - s.spilled).min(rest.len());
                 if f.write_all(&rest[..room]).is_ok() {
+                    if let Some(h) = &mut s.spill_hasher {
+                        h.update(&rest[..room]);
+                    }
                     s.spilled += room;
+                } else {
+                    s.spill_file = None;
+                    s.spill_hasher = None;
+                    if let Some(tmp) = s.spill_tmp.take() {
+                        let _ = fs::remove_file(&tmp);
+                    }
+                    s.spill_closed = true;
                 }
             }
         }
@@ -2565,30 +2826,57 @@ fn capture_with_spill_dir(
     kill_group(group);
     *lock(&control.group) = None;
     let _ = finished.recv_timeout(Duration::from_secs(1));
-    let (mut head, tail, left, spill_path) = {
+    let (mut head, tail, left, spill_tmp, spill_hasher, spilled) = {
         let mut s = lock(&captured);
+        s.spill_closed = true;
         s.spill_file = None;
         (
             std::mem::take(&mut s.head),
             std::mem::take(&mut s.tail),
             s.left,
-            s.spill_path.take(),
+            s.spill_tmp.take(),
+            s.spill_hasher.take(),
+            s.spilled,
         )
     };
-    let status = status.map_err(failed)?;
+    let cleanup_tmp = |tmp: Option<PathBuf>| {
+        if let Some(p) = tmp {
+            let _ = fs::remove_file(p);
+        }
+    };
+    let status = match status {
+        Ok(status) => status,
+        Err(e) => {
+            cleanup_tmp(spill_tmp);
+            return Err(failed(e));
+        }
+    };
     if control.aborted() {
+        cleanup_tmp(spill_tmp);
         return Err("Aborted by the user".into());
     }
     if timed_out {
+        cleanup_tmp(spill_tmp);
         return Err(format!(
             "the command timed out after {} s",
             timeout.as_secs()
         ));
     }
     if left == 0 {
+        cleanup_tmp(spill_tmp);
         head.extend(tail);
         return Ok((String::from_utf8_lossy(&head).into_owned(), status.code()));
     }
+    let spill_path = match (spill_tmp, spill_hasher) {
+        (Some(tmp), Some(hasher)) => {
+            let hash_hex = hasher.finish_hex();
+            finalize_spill(spill_dir, tmp, spilled, &hash_hex)
+        }
+        (tmp, _) => {
+            cleanup_tmp(tmp);
+            None
+        }
+    };
     let saved_note = match spill_path {
         Some(p) => format!(
             "; full output saved to {} — use read/search to inspect",
@@ -3916,6 +4204,94 @@ deleted file mode 100644
         assert_eq!(code, Some(0));
         assert!(out.contains("[1 bytes left out; full output saved to "));
         assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn sha256_streaming_matches_proto_digest() {
+        for input in [
+            b"".as_slice(),
+            b"abc",
+            &[b'a'; 55],
+            &[b'b'; 56],
+            &[b'c'; 64],
+            &[b'd'; 1000],
+        ] {
+            let mut h = Sha256::new();
+            for chunk in input.chunks(13) {
+                h.update(chunk);
+            }
+            assert_eq!(h.finish_hex(), proto::undo::digest(input));
+        }
+    }
+
+    #[test]
+    fn content_addressed_spill_deduplicates_with_0600_perms() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let d = dir("ca-spill");
+        let spill_dir = d.join("spills");
+        fs::create_dir_all(&spill_dir).unwrap();
+
+        let file_a = d.join("a.txt");
+        let file_b = d.join("b.txt");
+        let data_a = "x".repeat(OUTPUT_CAP + 42);
+        let data_b = "y".repeat(OUTPUT_CAP + 42);
+        fs::write(&file_a, &data_a).unwrap();
+        fs::write(&file_b, &data_b).unwrap();
+
+        let run_cat = |path: &Path| {
+            let mut cmd = Command::new("cat");
+            cmd.arg(path);
+            capture_with_spill_dir(
+                cmd,
+                Duration::from_secs(10),
+                &Control::default(),
+                true,
+                &spill_dir,
+            )
+            .unwrap()
+            .0
+        };
+
+        let out_a1 = run_cat(&file_a);
+        let out_a2 = run_cat(&file_a);
+        // Identical outputs produce byte-identical truncation markers (prompt-cache stable).
+        assert_eq!(out_a1, out_a2);
+
+        let extract_path = |out: &str| -> PathBuf {
+            PathBuf::from(
+                out.split("full output saved to ")
+                    .nth(1)
+                    .unwrap()
+                    .split(" — ")
+                    .next()
+                    .unwrap(),
+            )
+        };
+        let path_a = extract_path(&out_a1);
+        let name_a = path_a.file_name().unwrap().to_str().unwrap();
+        let expected_hex = &proto::undo::digest(data_a.as_bytes())[..16];
+        assert_eq!(name_a, format!("bate-spill-{expected_hex}.log"));
+        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 1);
+        let mode_a = fs::metadata(&path_a).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_a, 0o600, "spill file must have 0600 permissions");
+
+        // Different content produces a distinct filename and keeps both deduplicated files.
+        let out_b = run_cat(&file_b);
+        let path_b = extract_path(&out_b);
+        assert_ne!(path_a, path_b);
+        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 2);
+        let mode_b = fs::metadata(&path_b).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_b, 0o600);
+        assert_eq!(fs::read_to_string(&path_a).unwrap(), data_a);
+        assert_eq!(fs::read_to_string(&path_b).unwrap(), data_b);
+
+        // `write_content_addressed_spill` reuses the exact same file.
+        let direct = write_content_addressed_spill(&spill_dir, data_a.as_bytes()).unwrap();
+        assert_eq!(direct, path_a);
+        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 2);
 
         fs::remove_dir_all(&d).unwrap();
     }

@@ -7,7 +7,7 @@
 //! The file keeps everything; `messages` is what the model sees.
 
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,9 @@ pub struct Session {
     measured: Option<(usize, usize)>,
     /// Calibrated EMA bytes-per-token estimate, clamped to `[1.5, 8.0]`.
     bytes_per_token: f64,
+    /// Recently touched files (`read`, `write`, `edit`, `apply_patch`), capped at 24 paths.
+    pub touched_files: BTreeSet<PathBuf>,
+    touched_order: VecDeque<PathBuf>,
 }
 
 pub fn new_id() -> io::Result<String> {
@@ -159,6 +162,8 @@ impl Session {
             bytes: 0,
             measured: None,
             bytes_per_token: DEFAULT_BYTES_PER_TOKEN,
+            touched_files: BTreeSet::new(),
+            touched_order: VecDeque::new(),
         })
     }
 
@@ -187,7 +192,29 @@ impl Session {
             bytes,
             measured: None,
             bytes_per_token: DEFAULT_BYTES_PER_TOKEN,
+            touched_files: BTreeSet::new(),
+            touched_order: VecDeque::new(),
         })
+    }
+
+    /// Records a file touched by `read`, `write`, `edit`, or `apply_patch`, keeping at most the
+    /// 24 most recently touched paths.
+    pub fn record_touched_file(&mut self, path: PathBuf) {
+        if self.touched_files.contains(&path) {
+            if let Some(pos) = self.touched_order.iter().position(|p| p == &path) {
+                self.touched_order.remove(pos);
+            }
+            self.touched_order.push_back(path);
+            return;
+        }
+        while self.touched_files.len() >= crate::outline::MAX_TOUCHED_FILES {
+            let Some(oldest) = self.touched_order.pop_front() else {
+                break;
+            };
+            self.touched_files.remove(&oldest);
+        }
+        self.touched_order.push_back(path.clone());
+        self.touched_files.insert(path);
     }
 
     fn write(&mut self, line: &Value) -> io::Result<usize> {
