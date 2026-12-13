@@ -11,14 +11,17 @@ use crate::{keychain, paths, sys};
 use proto::connectors::Transport;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const REMOVED: &str = "[removed]";
 const VAPID_KEYCHAIN_ACCOUNT: &str = "vapid.key";
+/// Cap each log file read so an oversized log cannot cause unbounded heap allocation.
+const MAX_LOG_READ: u64 = 16 * 1024 * 1024;
+const OMITTED_LOG_PREFIX: &str = "[earlier log lines omitted: file exceeded 16 MiB]\n";
 /// A stored value shorter than this is not searched for in logs: it would match ordinary text.
 const MIN_SECRET: usize = 4;
 /// A home path or hostname shorter than this is ignored so common short words are not mangled.
@@ -277,14 +280,11 @@ fn build_in(
         if !entry.file_type()?.is_file() {
             continue;
         }
-        let bytes = match fs::read(entry.path()) {
-            Ok(bytes) => bytes,
-            // Rotated away since the folder was listed.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
+        let Some(raw) = read_bounded_log(&entry.path())? else {
+            continue;
         };
         let name = entry.file_name().to_string_lossy().into_owned();
-        let scrubbed = scrub_report_text(&String::from_utf8_lossy(&bytes), secrets, pii);
+        let scrubbed = scrub_report_text(&raw, secrets, pii);
         // Record the scrubbed size so diagnostics reveal nothing about redacted secret lengths.
         log_files.push((name, scrubbed.len() as u64));
         fs::write(staging.join("logs").join(entry.file_name()), scrubbed)?;
@@ -325,6 +325,30 @@ fn build_in(
         let _ = fs::remove_file(archive);
     }
     result
+}
+
+fn read_bounded_log(path: &Path) -> io::Result<Option<String>> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        // Rotated away since the folder was listed.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let truncated = file.metadata()?.len() > MAX_LOG_READ;
+    if truncated {
+        file.seek(SeekFrom::End(-(MAX_LOG_READ as i64)))?;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_LOG_READ).read_to_end(&mut bytes)?;
+    let tail = String::from_utf8_lossy(&bytes);
+    if truncated {
+        let mut out = String::with_capacity(OMITTED_LOG_PREFIX.len() + tail.len());
+        out.push_str(OMITTED_LOG_PREFIX);
+        out.push_str(&tail);
+        Ok(Some(out))
+    } else {
+        Ok(Some(tail.into_owned()))
+    }
 }
 
 fn build_diagnostics(settings: &Value, log_files: &[(String, u64)]) -> Value {
@@ -1063,6 +1087,48 @@ mod tests {
                 {"name": "appd.log", "bytes": log_raw.len()}
             ])
         );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn oversized_log_file_read_is_bounded_and_preserves_tail_with_marker() {
+        use std::io::Write;
+
+        let root =
+            std::env::temp_dir().join(format!("appd-report-bounded-log-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let huge_path = root.join("huge.log");
+        let head_marker = "HEAD_SHOULD_BE_OMITTED_BEFORE_CAP\n";
+        let tail_marker = "TAIL_LINE_MUST_BE_PRESERVED\n";
+        {
+            let mut file = File::create(&huge_path).unwrap();
+            file.write_all(head_marker.as_bytes()).unwrap();
+            let filler = vec![b'.'; 64 * 1024];
+            let mut written = head_marker.len() as u64;
+            while written < MAX_LOG_READ + 4096 {
+                file.write_all(&filler).unwrap();
+                written += filler.len() as u64;
+            }
+            file.write_all(tail_marker.as_bytes()).unwrap();
+        }
+        assert!(fs::metadata(&huge_path).unwrap().len() > MAX_LOG_READ);
+
+        let raw = read_bounded_log(&huge_path).unwrap().unwrap();
+        assert_eq!(raw.len(), OMITTED_LOG_PREFIX.len() + MAX_LOG_READ as usize);
+        assert!(raw.starts_with(OMITTED_LOG_PREFIX));
+        assert!(!raw.contains(head_marker));
+        assert!(raw.ends_with(tail_marker));
+
+        let small_path = root.join("small.log");
+        fs::write(&small_path, "small line\n").unwrap();
+        assert_eq!(
+            read_bounded_log(&small_path).unwrap().as_deref(),
+            Some("small line\n")
+        );
+        assert_eq!(read_bounded_log(&root.join("missing.log")).unwrap(), None);
 
         fs::remove_dir_all(&root).unwrap();
     }

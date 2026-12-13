@@ -251,12 +251,14 @@ pub enum Msg {
     McpCliReplied {
         client: u64,
         id: Value,
+        bot: String,
         result: Result<String, String>,
     },
     /// Async completion of a Layer-1 plugin MCP tool call (`call_plugin_tool`).
     PluginToolDone {
         client: u64,
         id: Value,
+        bot: Option<String>,
         result: Result<Value, String>,
     },
     /// Async completion of an approved Actionable Brief plugin tool call (`act_brief`).
@@ -1315,14 +1317,39 @@ impl Core {
             Msg::McpBridgeCall(call) => self.on_mcp_bridge_call(call),
             Msg::McpBridgeEvent(event) => self.on_mcp_bridge_event(event),
             Msg::McpBridgeResolveSecret(req) => self.on_mcp_bridge_resolve_secret(req),
-            Msg::McpCliReplied { client, id, result } => {
+            Msg::McpCliReplied {
+                client,
+                id,
+                bot,
+                result,
+            } => {
                 let mapped = result
-                    .map(|output| json!({"output": output}))
-                    .map_err(|err| ("mcp_failed", err));
+                    .map(|output| json!({"output": self.scrub_text_for_bot(&bot, &output)}))
+                    .map_err(|err| ("mcp_failed", self.scrub_text_for_bot(&bot, &err)));
                 self.reply(client, &id, "mcp_call", mapped);
             }
-            Msg::PluginToolDone { client, id, result } => {
-                let mapped = result.map_err(|err| ("plugin_failed", err));
+            Msg::PluginToolDone {
+                client,
+                id,
+                bot,
+                result,
+            } => {
+                let mapped = match result {
+                    Ok(mut val) => {
+                        match bot.as_deref() {
+                            Some(b) => self.scrub_for_bot(b, &mut val),
+                            None => self.scrub_all_cached(&mut val),
+                        }
+                        Ok(val)
+                    }
+                    Err(err) => {
+                        let scrubbed = match bot.as_deref() {
+                            Some(b) => self.scrub_text_for_bot(b, &err),
+                            None => self.scrub_text_all_cached(&err),
+                        };
+                        Err(("plugin_failed", scrubbed))
+                    }
+                };
                 self.reply(client, &id, "call_plugin_tool", mapped);
             }
             Msg::BriefPluginDone {
@@ -1335,24 +1362,29 @@ impl Core {
                 result,
             } => {
                 let outcome: Result<Value, (&'static str, String)> = match result {
-                    Ok(val) if val.get("isError").and_then(Value::as_bool) != Some(true) => {
-                        match self.store.brief(&bot, &brief_id) {
-                            Ok(Some(card)) => Ok(json!({
-                                "card": card,
-                                "dispatched": true,
-                                "result": val,
-                            })),
-                            Ok(None) => Err(("no_such_brief", format!("no brief `{brief_id}`"))),
-                            Err(e) => Err(internal(e)),
+                    Ok(mut val) => {
+                        self.scrub_for_bot(&bot, &mut val);
+                        if val.get("isError").and_then(Value::as_bool) != Some(true) {
+                            match self.store.brief(&bot, &brief_id) {
+                                Ok(Some(card)) => Ok(json!({
+                                    "card": card,
+                                    "dispatched": true,
+                                    "result": val,
+                                })),
+                                Ok(None) => {
+                                    Err(("no_such_brief", format!("no brief `{brief_id}`")))
+                                }
+                                Err(e) => Err(internal(e)),
+                            }
+                        } else {
+                            let msg = val["content"][0]["text"]
+                                .as_str()
+                                .map_or_else(|| val.to_string(), str::to_owned);
+                            let scrubbed = self.scrub_text_for_bot(&bot, &msg);
+                            Err(("dispatch_failed", scrubbed))
                         }
                     }
-                    Ok(val) => {
-                        let msg = val["content"][0]["text"]
-                            .as_str()
-                            .map_or_else(|| val.to_string(), str::to_owned);
-                        Err(("dispatch_failed", msg))
-                    }
-                    Err(err) => Err(("dispatch_failed", err)),
+                    Err(err) => Err(("dispatch_failed", self.scrub_text_for_bot(&bot, &err))),
                 };
                 if outcome.is_err()
                     && let Ok(Some(mut card)) = self.store.brief(&bot, &brief_id)
@@ -1687,6 +1719,9 @@ impl Core {
                         };
                         self.broadcast(&json!({"type": "channels_changed", "bot": key.0}));
                     }
+                    Note::Stopped => {
+                        self.channels.remove(&key);
+                    }
                     Note::Message {
                         chat,
                         chat_kind,
@@ -1873,15 +1908,7 @@ impl Core {
     /// Every entry passes through the outbound secret scrubber so no known bot secret can ever
     /// appear in transcripts, logs, or window frames.
     fn record(&mut self, bot: &str, conversation: &str, mut entry: Value) {
-        if let Some(cached) = self.secret_cache.get(bot)
-            && !cached.is_empty()
-        {
-            let pairs: Vec<(&str, &str)> = cached
-                .iter()
-                .map(|(n, v)| (n.as_str(), v.as_str()))
-                .collect();
-            proto::secrets::scrub_value(&mut entry, &pairs);
-        }
+        self.scrub_for_bot(bot, &mut entry);
         let at = now_ms();
         match self.store.append(conversation, at, &entry) {
             Ok(seq) => self.broadcast(&json!({
@@ -4635,6 +4662,7 @@ impl Core {
                 let (reply_tx, reply_rx) = std::sync::mpsc::channel();
                 let tx = self.tx.clone();
                 let req_id = id.clone();
+                let reply_bot = bot.clone();
                 std::thread::spawn(move || {
                     let result = match reply_rx.recv_timeout(Duration::from_secs(180)) {
                         Ok(res) => res,
@@ -4645,6 +4673,7 @@ impl Core {
                     let _ = tx.send(Msg::McpCliReplied {
                         client,
                         id: req_id,
+                        bot: reply_bot,
                         result,
                     });
                 });
@@ -4723,8 +4752,8 @@ impl Core {
                     "BATE_APPD_SOCK".to_owned(),
                     paths::socket().to_string_lossy().into_owned(),
                 )];
-                if let Some(bot) = bot_opt {
-                    extra_env.push(("BATE_BOT_ID".to_owned(), bot));
+                if let Some(bot) = bot_opt.as_ref() {
+                    extra_env.push(("BATE_BOT_ID".to_owned(), bot.clone()));
                 }
                 let sup = self.plugins.clone();
                 let tx = self.tx.clone();
@@ -4739,6 +4768,7 @@ impl Core {
                     let _ = tx.send(Msg::PluginToolDone {
                         client,
                         id: req_id,
+                        bot: bot_opt,
                         result,
                     });
                 });
@@ -8531,7 +8561,7 @@ impl Core {
 
     /// Broadcasts a validated `notifications/bate/event` notification from an active bot's
     /// loopback MCP bridge to local windows without blocking `Core::run`.
-    fn on_mcp_bridge_event(&mut self, event: BridgeEvent) {
+    fn on_mcp_bridge_event(&mut self, mut event: BridgeEvent) {
         if self
             .engines
             .get(&event.bot)
@@ -8539,14 +8569,20 @@ impl Core {
         {
             return;
         }
+        self.scrub_for_bot(&event.bot, &mut event.payload);
+        let topic = self.scrub_text_for_bot(&event.bot, &event.topic);
+        let source = event
+            .source
+            .as_deref()
+            .map(|s| self.scrub_text_for_bot(&event.bot, s));
         let mut frame = json!({
             "type": "bate_event",
             "bot": event.bot,
-            "topic": event.topic,
+            "topic": topic,
             "payload": event.payload,
             "tsMs": event.ts_ms,
         });
-        if let Some(source) = event.source {
+        if let Some(source) = source {
             frame["source"] = json!(source);
         }
         // For the windows on this Mac only: a bot's events are not sent over the network.
@@ -8939,6 +8975,60 @@ impl Core {
         let cached = self.secret_cache.entry(bot.to_owned()).or_default();
         cached.retain(|(n, _)| n != name);
         cached.push((name.to_owned(), value.to_owned()));
+    }
+
+    /// Scrubs all cached secrets for `bot` from string values inside `value` in place.
+    fn scrub_for_bot(&self, bot: &str, value: &mut Value) {
+        if let Some(cached) = self.secret_cache.get(bot)
+            && !cached.is_empty()
+        {
+            let pairs: Vec<(&str, &str)> = cached
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_str()))
+                .collect();
+            proto::secrets::scrub_value(value, &pairs);
+        }
+    }
+
+    /// Scrubs all cached secrets for `bot` from `text`.
+    fn scrub_text_for_bot(&self, bot: &str, text: &str) -> String {
+        if let Some(cached) = self.secret_cache.get(bot)
+            && !cached.is_empty()
+        {
+            let pairs: Vec<(&str, &str)> = cached
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_str()))
+                .collect();
+            proto::secrets::scrub(text, &pairs)
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// Scrubs all cached secrets across every bot from string values inside `value` in place.
+    fn scrub_all_cached(&self, value: &mut Value) {
+        let pairs: Vec<(&str, &str)> = self
+            .secret_cache
+            .values()
+            .flat_map(|entries| entries.iter().map(|(n, v)| (n.as_str(), v.as_str())))
+            .collect();
+        if !pairs.is_empty() {
+            proto::secrets::scrub_value(value, &pairs);
+        }
+    }
+
+    /// Scrubs all cached secrets across every bot from `text`.
+    fn scrub_text_all_cached(&self, text: &str) -> String {
+        let pairs: Vec<(&str, &str)> = self
+            .secret_cache
+            .values()
+            .flat_map(|entries| entries.iter().map(|(n, v)| (n.as_str(), v.as_str())))
+            .collect();
+        if pairs.is_empty() {
+            text.to_owned()
+        } else {
+            proto::secrets::scrub(text, &pairs)
+        }
     }
 
     /// Best-effort pre-load of persisted bot secrets from Keychain into `secret_cache`
@@ -11548,8 +11638,17 @@ impl Core {
     /// Stores a routine whose `last_run` was just set, adds that run to its history (or puts it
     /// in the newest one's place) and tells the windows.
     fn record_run(&mut self, bot: &str, routine: &Routine, replace_last: bool) {
-        if let Err(e) = self.store.put_run(bot, routine, replace_last) {
-            let id = routine.id.as_deref().unwrap_or_default();
+        let mut scrubbed = routine.clone();
+        if let Some(run) = scrubbed.last_run.as_mut() {
+            if let Some(err) = run.error.as_deref() {
+                run.error = Some(self.scrub_text_for_bot(bot, err));
+            }
+            if let Some(detail) = run.detail.as_deref() {
+                run.detail = Some(self.scrub_text_for_bot(bot, detail));
+            }
+        }
+        if let Err(e) = self.store.put_run(bot, &scrubbed, replace_last) {
+            let id = scrubbed.id.as_deref().unwrap_or_default();
             log!("bot {bot}: routine {id} not stored: {e}");
         }
         self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
@@ -12701,9 +12800,21 @@ mod waits {
             .filter(|l| l.text.contains("Command::new("))
             .map(|l| &l.func)
             .collect();
+        // A `ureq::Agent`'s `.run(` waits on the network; other types' `.run(` do not.
+        let ureq_agents: BTreeSet<_> = (lines.iter())
+            .filter(|l| {
+                l.text.contains("ureq::Agent")
+                    || l.text.contains("ureq::get(")
+                    || l.text.contains("ureq::post(")
+            })
+            .map(|l| &l.func)
+            .collect();
         let direct = |l: &Line| {
             let status = commands.contains(&l.func) && l.text.contains(".status()");
-            (WAITS.iter().copied().find(|w| l.text.contains(w))).or(status.then_some(".status()"))
+            let ureq_run = ureq_agents.contains(&l.func) && l.text.contains(".run(");
+            (WAITS.iter().copied().find(|w| l.text.contains(w)))
+                .or(status.then_some(".status()"))
+                .or(ureq_run.then_some(".run("))
         };
         // On the core thread: a method of `core.rs`, outside a closure handed to another thread.
         let core = |l: &Line| l.func.0 == "core" && l.method;
@@ -12730,7 +12841,12 @@ mod waits {
             waiting.extend(more);
         }
         // The reader works: these wait, each found another way.
-        for (module, func) in [("precheck", "run"), ("catalog", "entry"), ("core", "trash")] {
+        for (module, func) in [
+            ("precheck", "run"),
+            ("catalog", "entry"),
+            ("core", "trash"),
+            ("core", "fetch_models"),
+        ] {
             let known = (module.to_owned(), func.to_owned());
             assert!(
                 waiting.contains(&known),
