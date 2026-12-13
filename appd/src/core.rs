@@ -10927,8 +10927,18 @@ impl Core {
             None => None,
         };
         // What the service runs by itself (precheck, watch), sends to a local-only channel, or
-        // uses to harden incoming webhooks is kept as it is for paired devices.
+        // uses to harden incoming webhooks is kept as it is for paired devices. A paired device
+        // also cannot disable `webhook` on a hardened routine to strip its secret, header, or limit.
         if keep_precheck {
+            if !r.webhook
+                && old.is_some_and(|o| {
+                    o.has_webhook_secret
+                        || o.webhook_hmac_header.is_some()
+                        || o.webhook_rate_limit.is_some()
+                })
+            {
+                return Err(("forbidden", "only Bate's own window can do this".into()));
+            }
             r.precheck = old.and_then(|o| o.precheck.clone());
             r.watch = old.and_then(|o| o.watch.clone());
             r.deliver_channel = old.and_then(|o| o.deliver_channel.clone());
@@ -11025,7 +11035,7 @@ impl Core {
                         .set_routine_webhook_secret(bot, &rid, &secret)
                         .map_err(internal)?;
                     r.has_webhook_secret = true;
-                    wrote_new_secret = old.is_none();
+                    wrote_new_secret = !old_had_secret;
                 }
             }
         }

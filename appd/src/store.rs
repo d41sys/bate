@@ -3250,6 +3250,7 @@ impl Store {
                 |r| parse_stored_routine(r.get(0)?, r.get(1)?, r.get(2)?),
             )
             .optional()?;
+        let old_hash = old.as_ref().and_then(|o| o.hook_token_hash.clone());
         let mut stored_routine = routine.clone();
         let hook_token_hash = if routine.webhook {
             if let Some(tok) = routine.hook_token.as_deref().filter(|t| !t.is_empty()) {
@@ -3259,7 +3260,7 @@ impl Store {
                 Some(hash)
             } else {
                 stored_routine.hook_token = old.as_ref().and_then(|o| o.routine.hook_token.clone());
-                old.and_then(|o| o.hook_token_hash)
+                old_hash.clone()
             }
         } else {
             if old
@@ -3277,6 +3278,14 @@ impl Store {
             stored_routine.webhook_rate_limit = None;
             None
         };
+        let clear_deliveries =
+            !routine.webhook || (old_hash.is_some() && old_hash != hook_token_hash);
+        if clear_deliveries {
+            self.0.execute(
+                "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2",
+                [bot, id],
+            )?;
+        }
         let hmac_header = stored_routine.webhook_hmac_header.clone();
         let rate_limit = stored_routine.webhook_rate_limit.map(i64::from);
         let stored = StoredRoutine {
@@ -5995,6 +6004,123 @@ mod tests {
         store.delete_bot("a").unwrap();
         assert_eq!(count(&store, "webhook_deliveries", "bot", "a"), 0);
         assert_eq!(count(&store, "webhook_deliveries", "bot", "b"), 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn disabling_or_rotating_webhook_deletes_keychain_secret_and_stale_deliveries() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-webhook-disable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+        let kc_path = dir.join("test.keychain");
+
+        keychain::with_test_keychain(kc_path, || {
+            let store = Store::open(&db_path).unwrap();
+            store.create_bot("a", "Ada", 1).unwrap();
+
+            let secret = format!("test-whsec-{}", std::process::id());
+            store
+                .set_routine_webhook_secret("a", "r1", &secret)
+                .unwrap();
+            let mut r1 = Routine {
+                id: Some("r1".into()),
+                name: "Hook 1".into(),
+                prompt: "Run.".into(),
+                enabled: true,
+                webhook: true,
+                chat: true,
+                hook_token: Some("tok-1".into()),
+                has_webhook_secret: true,
+                webhook_hmac_header: Some("X-Hub-Signature-256".into()),
+                webhook_rate_limit: Some(15),
+                ..Routine::default()
+            };
+            store.put_routine("a", &r1).unwrap();
+            let r2 = Routine {
+                id: Some("r2".into()),
+                name: "Hook 2".into(),
+                prompt: "Run.".into(),
+                enabled: true,
+                webhook: true,
+                hook_token: Some("tok-2".into()),
+                ..Routine::default()
+            };
+            store.put_routine("a", &r2).unwrap();
+
+            let now = 5_000_000_u64;
+            store.record_webhook_delivery("a", "r1", "d1", now).unwrap();
+            store.record_webhook_delivery("a", "r2", "d2", now).unwrap();
+            assert_eq!(
+                keychain::get_webhook_secret("a", "r1").unwrap().as_deref(),
+                Some(secret.as_str())
+            );
+            assert!(
+                store
+                    .has_webhook_delivery("a", "r1", "d1", now + 1)
+                    .unwrap()
+            );
+
+            // Same-token update preserves deliveries.
+            r1.name = "Hook 1 Renamed".into();
+            store.put_routine("a", &r1).unwrap();
+            assert!(
+                store
+                    .has_webhook_delivery("a", "r1", "d1", now + 2)
+                    .unwrap()
+            );
+
+            // Rotating the webhook token clears stale deliveries for `r1` only.
+            r1.hook_token = Some("tok-1-rotated".into());
+            store.put_routine("a", &r1).unwrap();
+            assert!(
+                !store
+                    .has_webhook_delivery("a", "r1", "d1", now + 3)
+                    .unwrap()
+            );
+            assert!(
+                store
+                    .has_webhook_delivery("a", "r2", "d2", now + 3)
+                    .unwrap()
+            );
+
+            // Record another delivery on `r1`, then disable `webhook: false`.
+            store
+                .record_webhook_delivery("a", "r1", "d-before-off", now + 4)
+                .unwrap();
+            assert!(
+                store
+                    .has_webhook_delivery("a", "r1", "d-before-off", now + 5)
+                    .unwrap()
+            );
+            r1.webhook = false;
+            store.put_routine("a", &r1).unwrap();
+
+            // Keychain signing secret AND `webhook_deliveries` for `r1` are both deleted,
+            // while `r2`'s deliveries remain untouched.
+            assert_eq!(keychain::get_webhook_secret("a", "r1").unwrap(), None);
+            assert!(
+                !store
+                    .has_webhook_delivery("a", "r1", "d-before-off", now + 6)
+                    .unwrap()
+            );
+            assert!(
+                store
+                    .has_webhook_delivery("a", "r2", "d2", now + 6)
+                    .unwrap()
+            );
+            let loaded = store
+                .routines_without_tokens("a")
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id.as_deref() == Some("r1"))
+                .unwrap();
+            assert!(!loaded.has_webhook_secret);
+            assert_eq!(loaded.webhook_hmac_header, None);
+            assert_eq!(loaded.webhook_rate_limit, None);
+        });
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

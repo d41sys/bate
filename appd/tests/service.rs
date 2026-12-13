@@ -22990,6 +22990,8 @@ fn webhook_hmac_replay_dedup_rate_limit_and_lan_policy() {
                 "prompt": "Handle signed deploy event.",
                 "enabled": true,
                 "webhook": true,
+                "chat": true,
+                "webhookHmacHeader": "X-Bate-Signature-256",
                 "webhookRateLimit": 2
             }
         }),
@@ -23196,25 +23198,61 @@ fn webhook_hmac_replay_dedup_rate_limit_and_lan_policy() {
                 "routine": {"id": rid, "name": "Hardened Hook", "prompt": "p", "enabled": true, "webhook": true, "webhookRateLimit": 600}
             }),
         ),
+        (
+            "lan-disable-webhook",
+            json!({
+                "id": "lan-disable-webhook",
+                "type": "set_routine",
+                "bot": bot,
+                "routine": {"id": rid, "name": "Hardened Hook", "prompt": "p", "enabled": true, "webhook": false, "chat": true}
+            }),
+        ),
+        (
+            "lan-omit-webhook",
+            json!({
+                "id": "lan-omit-webhook",
+                "type": "set_routine",
+                "bot": bot,
+                "routine": {"id": rid, "name": "Hardened Hook", "prompt": "p", "enabled": true, "chat": true}
+            }),
+        ),
     ] {
         send(&device, frame);
         let refused = until(&device, &|v| v["type"] == "response" && v["id"] == req_id);
         assert_eq!(refused["code"], "forbidden", "{refused}");
     }
 
-    // Plain LAN edit succeeds and preserves hasWebhookSecret and webhookRateLimit.
+    // Hardening settings and Keychain secret remain intact after refused LAN attempts.
+    assert!(
+        keychain_items(&home).contains(&kc_account),
+        "refused LAN attempts must not delete {kc_account}"
+    );
+    let after_refused = w.ok("list_routines", json!({"bot": bot}))["routines"][0].clone();
+    assert_eq!(after_refused["webhook"], true, "{after_refused}");
+    assert_eq!(after_refused["hasWebhookSecret"], true, "{after_refused}");
+    assert_eq!(
+        after_refused["webhookHmacHeader"], "X-Bate-Signature-256",
+        "{after_refused}"
+    );
+    assert_eq!(after_refused["webhookRateLimit"], 2, "{after_refused}");
+
+    // Plain LAN edit succeeds and preserves hasWebhookSecret, webhookHmacHeader, and webhookRateLimit.
     send(
         &device,
         json!({
             "id": "lan-ok",
             "type": "set_routine",
             "bot": bot,
-            "routine": {"id": rid, "name": "Renamed Hook", "prompt": "Handle signed deploy event.", "enabled": true, "webhook": true}
+            "routine": {"id": rid, "name": "Renamed Hook", "prompt": "Handle signed deploy event.", "enabled": true, "webhook": true, "chat": true}
         }),
     );
     let ok_lan = until(&device, &|v| v["type"] == "response" && v["id"] == "lan-ok");
     assert_eq!(ok_lan["success"], true, "{ok_lan}");
     assert_eq!(ok_lan["data"]["routine"]["hasWebhookSecret"], true);
+    assert_eq!(
+        ok_lan["data"]["routine"]["webhookHmacHeader"],
+        "X-Bate-Signature-256"
+    );
     assert_eq!(ok_lan["data"]["routine"]["webhookRateLimit"], 2);
 
     // Deleting the routine removes the Keychain signing secret and `webhook_deliveries` rows.
