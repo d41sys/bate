@@ -48,6 +48,43 @@ pub fn first_line(text: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Whether a note matches a live filter query (case-insensitive substring in file name or first
+/// preview line). An empty or whitespace-only query matches every note.
+pub fn matches_filter(name: &str, first: &str, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    q.is_empty() || name.to_lowercase().contains(&q) || first.to_lowercase().contains(&q)
+}
+
+/// Formats a concise summary of a `forget_memory` dry-run preview or completed run.
+pub fn forget_summary(
+    removed_notes: &[String],
+    redacted_transcripts: u64,
+    applied: bool,
+) -> String {
+    let notes = format!(
+        "{} {}",
+        removed_notes.len(),
+        if removed_notes.len() == 1 {
+            "note"
+        } else {
+            "notes"
+        }
+    );
+    let entries = format!(
+        "{redacted_transcripts} {}",
+        if redacted_transcripts == 1 {
+            "transcript entry"
+        } else {
+            "transcript entries"
+        }
+    );
+    if applied {
+        format!("Removed {notes} and redacted {entries}.")
+    } else {
+        format!("Would remove {notes} and redact {entries}.")
+    }
+}
+
 /// Whether the editor holds what the service does not have: `open` is the note's file name, `""`
 /// for a new note, none for no editor; `saved` is the text the service has.
 pub fn unsaved(open: Option<&str>, name: &str, text: &str, saved: &str) -> bool {
@@ -118,6 +155,20 @@ struct Moving {
     replies: u64,
 }
 
+#[derive(Debug, Clone)]
+struct ForgetPreview {
+    text: String,
+    removed_notes: Vec<String>,
+    redacted_transcripts: u64,
+}
+
+#[derive(Debug, Clone)]
+struct ForgetPending {
+    key: String,
+    text: String,
+    dry_run: bool,
+}
+
 #[derive(Debug, Default)]
 struct Target {
     /// The note open in the editor: its file name, `""` for a new one.
@@ -137,6 +188,10 @@ struct Target {
     reading: Option<String>,
     moving: Option<Moving>,
     pending: Vec<Pending>,
+    forget_preview: Option<ForgetPreview>,
+    forget_pending: Option<ForgetPending>,
+    forget_status: String,
+    forget_error: String,
     serial: u32,
 }
 
@@ -173,6 +228,14 @@ fn text_key(id: &str) -> String {
     format!("notes:{id}:text")
 }
 
+fn filter_key(id: &str) -> String {
+    format!("notes:{id}:filter")
+}
+
+fn forget_key(id: &str) -> String {
+    format!("notes:{id}:forget")
+}
+
 fn target<'a>(app: &'a mut App, id: &str) -> &'a mut Target {
     app.memory.targets.entry(id.to_owned()).or_default()
 }
@@ -205,6 +268,14 @@ fn typed_name<'a>(app: &'a App, id: &str) -> &'a str {
 
 fn typed_text<'a>(app: &'a App, id: &str) -> &'a str {
     app.forms.value(&text_key(id), "")
+}
+
+fn typed_filter<'a>(app: &'a App, id: &str) -> &'a str {
+    app.forms.value(&filter_key(id), "")
+}
+
+fn typed_forget<'a>(app: &'a App, id: &str) -> &'a str {
+    app.forms.value(&forget_key(id), "")
 }
 
 fn is_unsaved(app: &App, id: &str) -> bool {
@@ -255,6 +326,8 @@ pub fn enter(app: &mut App) -> Vec<String> {
         if !dirty {
             clear_editor(app, &id);
         }
+        app.forms.forget(&filter_key(&id));
+        app.forms.forget(&forget_key(&id));
         watch_lists(app, &which);
     }
     Vec::new()
@@ -287,6 +360,9 @@ pub fn sync(app: &mut App) {
         let notes = notes_of(app, &id);
         if let Some(notes) = &notes {
             for n in notes {
+                if n.first.is_some() {
+                    continue;
+                }
                 let key = first_key(&id, &n.name);
                 if !app.state.pages.is_watched(&key) {
                     app.watch(Resource::new(
@@ -298,10 +374,12 @@ pub fn sync(app: &mut App) {
                 }
             }
             let ready = notes.iter().all(|n| {
-                app.state
-                    .pages
-                    .fetched(&first_key(&id, &n.name))
-                    .is_some_and(|f| f.value.is_some() || f.error.is_some())
+                n.first.is_some()
+                    || app
+                        .state
+                        .pages
+                        .fetched(&first_key(&id, &n.name))
+                        .is_some_and(|f| f.value.is_some() || f.error.is_some())
             });
             if ready {
                 target(app, &id).listed = true;
@@ -310,6 +388,7 @@ pub fn sync(app: &mut App) {
         sync_read(app, &id);
         sync_pending(app, &id);
         sync_moving(app, &id);
+        sync_forget(app, &id);
     }
 }
 
@@ -379,6 +458,54 @@ fn sync_moving(app: &mut App, id: &str) {
     }
 }
 
+fn sync_forget(app: &mut App, id: &str) {
+    let Some(pending) = app
+        .memory
+        .targets
+        .get(id)
+        .and_then(|t| t.forget_pending.clone())
+    else {
+        return;
+    };
+    let saves = &app.state.pages.saves;
+    if let Some(why) = saves.error(&pending.key).map(str::to_owned) {
+        let t = target(app, id);
+        t.forget_pending = None;
+        t.forget_error = why;
+    } else if let Some(out) = saves.output(&pending.key).cloned() {
+        let removed_notes: Vec<String> = out["removedNotes"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let redacted_transcripts = out["redactedTranscripts"].as_u64().unwrap_or(0);
+        if pending.dry_run {
+            let t = target(app, id);
+            t.forget_pending = None;
+            t.forget_preview = Some(ForgetPreview {
+                text: pending.text,
+                removed_notes,
+                redacted_transcripts,
+            });
+        } else {
+            let open = app.memory.targets[id].open.clone();
+            if let Some(open) = open
+                && removed_notes.iter().any(|n| n == &open)
+            {
+                clear_editor(app, id);
+            }
+            app.forms.set(&forget_key(id), "");
+            let t = target(app, id);
+            t.forget_pending = None;
+            t.forget_preview = None;
+            t.forget_status = forget_summary(&removed_notes, redacted_transcripts, true);
+        }
+    }
+}
+
 fn which_of(id: &str) -> Which {
     match id.split_once(':') {
         Some(("project", rest)) => Which::Project(rest.to_owned()),
@@ -395,6 +522,8 @@ struct Note {
     name: String,
     bytes: u64,
     modified_ms: i64,
+    #[serde(default)]
+    first: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -444,17 +573,19 @@ fn read(app: &mut App, which: &Which, name: &str) {
     app.read_now(&key, "read_memory", which.about(name, &[]));
 }
 
-/// The lists and the first lines are asked for again (Reload).
+/// The lists and any legacy first lines are asked for again (Reload).
 fn reload(app: &mut App, which: &Which) {
     let id = which.id();
     watch_lists(app, which);
     for n in notes_of(app, &id).unwrap_or_default() {
-        app.watch(Resource::new(
-            first_key(&id, &n.name),
-            "read_memory",
-            which.about(&n.name, &[]),
-            EVENTS,
-        ));
+        if n.first.is_none() {
+            app.watch(Resource::new(
+                first_key(&id, &n.name),
+                "read_memory",
+                which.about(&n.name, &[]),
+                EVENTS,
+            ));
+        }
     }
     let t = target(app, &id);
     t.error = None;
@@ -571,6 +702,61 @@ fn show_history(app: &mut App, which: &Which, name: &str) {
     ));
 }
 
+fn forget_request(app: &mut App, which: &Which, dry_run: bool) {
+    let Which::Bot(bot) = which else {
+        return;
+    };
+    let id = which.id();
+    if app
+        .memory
+        .targets
+        .get(&id)
+        .is_some_and(|t| t.forget_pending.is_some())
+    {
+        return;
+    }
+    let text = if dry_run {
+        typed_forget(app, &id).trim().to_owned()
+    } else {
+        let Some(preview) = app
+            .memory
+            .targets
+            .get(&id)
+            .and_then(|t| t.forget_preview.as_ref())
+        else {
+            return;
+        };
+        if preview.removed_notes.is_empty() && preview.redacted_transcripts == 0 {
+            return;
+        }
+        preview.text.clone()
+    };
+    if text.is_empty() || text.len() > 200 {
+        return;
+    }
+    let t = target(app, &id);
+    t.serial += 1;
+    t.forget_error.clear();
+    t.forget_status.clear();
+    if dry_run {
+        t.forget_preview = None;
+    }
+    let key = format!("memory:{id}:forget:{}", t.serial);
+    t.forget_pending = Some(ForgetPending {
+        key: key.clone(),
+        text: text.clone(),
+        dry_run,
+    });
+    let fields = json!({"bot": bot, "text": text, "dryRun": dry_run});
+    if dry_run {
+        app.run(&key, "forget_memory", fields, &[]);
+    } else {
+        let then = stale(app, &id);
+        let then: Vec<&str> = then.iter().map(String::as_str).collect();
+        app.run(&key, "forget_memory", fields, &then);
+    }
+}
+
 // ---- Drawing ----
 
 struct Part<'a> {
@@ -680,6 +866,7 @@ fn section(
                 name: open.to_owned(),
                 bytes: 0,
                 modified_ms: 0,
+                first: Some(String::new()),
             });
         }
         n
@@ -762,6 +949,33 @@ fn section(
             );
         }
         Some(rows) => {
+            let filter = typed_filter(app, &id);
+            if !rows.is_empty() {
+                let mut bar =
+                    addons::find(app, k, &filter_key(&id), "Filter notes", "Filter notes…")
+                        .key(format!("{id}-filter-bar"));
+                if !filter.is_empty() {
+                    let clear_id = id.clone();
+                    bar = bar.child(
+                        forms::action(
+                            k,
+                            format!("{id}-filter-clear"),
+                            "Clear",
+                            Kind::Fill,
+                            true,
+                            true,
+                        )
+                        .on_press(move |app: &mut App| {
+                            app.forms.set(&filter_key(&clear_id), "");
+                        }),
+                    );
+                }
+                flow.push(0.0, SPACE_1, bar);
+            }
+            let visible: Vec<&Note> = rows
+                .iter()
+                .filter(|n| matches_filter(&n.name, &note_first(app, &id, n), filter))
+                .collect();
             let mut tiles = Vec::new();
             if open.as_deref() == Some("") {
                 tiles.push(addons::tile(
@@ -771,21 +985,32 @@ fn section(
                     Vec::new(),
                 ));
             }
-            for n in rows {
+            for n in &visible {
                 tiles.push(note_row(&part, n));
             }
-            flow.push(SPACE_2, SPACE_2, addons::rows(tiles));
+            if !tiles.is_empty() {
+                flow.push(SPACE_2, SPACE_2, addons::rows(tiles));
+            }
+            if visible.is_empty() && !filter.trim().is_empty() {
+                flow.p(addons::note(
+                    k,
+                    &format!("No notes match “{}”.", filter.trim()),
+                ));
+            }
         }
     }
     let gone = deleted_of(app, &id);
     if !gone.is_empty() {
         flow.push(SPACE_3, 0.0, deleted_list(&part, &gone));
     }
+    if matches!(which, Which::Bot(_)) {
+        flow.push(SPACE_3, 0.0, forget_section(&part));
+    }
 }
 
 fn note_row(part: &Part, n: &Note) -> V {
     let (k, id) = (part.k, &part.id);
-    let first = app_first(part.app, id, &n.name);
+    let first = note_first(part.app, id, n);
     let is_open = part.open() == Some(n.name.as_str());
     let title = if first.is_empty() { &n.name } else { &first };
     let mut small = String::new();
@@ -888,6 +1113,15 @@ fn note_row(part: &Part, n: &Note) -> V {
         ),
         more,
     )
+}
+
+/// The first line of a note: prefers `n.first` from `list_memory`, falling back to legacy
+/// `read_memory` watch when absent.
+fn note_first(app: &App, id: &str, n: &Note) -> String {
+    match &n.first {
+        Some(first) => first.clone(),
+        None => app_first(app, id, &n.name),
+    }
 }
 
 /// The first line of a note, as read; empty until it is, and when it cannot be.
@@ -1163,6 +1397,156 @@ fn deleted_list(part: &Part, gone: &[Deleted]) -> V {
     )
 }
 
+/// Two-step "Forget a topic…" disclosure for a bot: dry-run preview first, then explicit confirm.
+fn forget_section(part: &Part) -> V {
+    let (app, k, id) = (part.app, part.k, &part.id);
+    disclosure(
+        app,
+        k,
+        &format!("{id}-forget"),
+        "Forget a topic…",
+        SPACE_1,
+        vec![addons::summary_text(k, "Forget a topic…")],
+        || {
+            let mut items = vec![
+                addons::note(
+                    k,
+                    "Removes matching notes (keeping an earlier version) and redacts matching transcript entries for this bot.",
+                )
+                .pad_xy(0.0, SPACE_1),
+            ];
+            let topic = typed_forget(app, id);
+            let trimmed = topic.trim();
+            let t = part.target();
+            let busy = t.is_some_and(|t| t.forget_pending.is_some());
+            let has_preview = t.is_some_and(|t| t.forget_preview.is_some());
+            let can_preview = !busy && !trimmed.is_empty() && trimmed.len() <= 200;
+
+            let fkey = forget_key(id);
+            let tid = id.clone();
+            let w_submit = part.which.clone();
+            let field = forms::field(app, k, &fkey, "Topic to forget", "")
+                .placeholder("Topic to forget…")
+                .max_len(200)
+                .w(0.0)
+                .grow(1.0)
+                .on_change(move |app: &mut App, _, new| {
+                    app.forms.set(&fkey, new);
+                    let t = target(app, &tid);
+                    t.forget_preview = None;
+                    t.forget_error.clear();
+                    t.forget_status.clear();
+                })
+                .on_submit(move |app: &mut App, _| forget_request(app, &w_submit, true));
+
+            let w_prev = part.which.clone();
+            let preview_btn = forms::action(
+                k,
+                format!("{id}-forget-preview"),
+                if busy && !has_preview {
+                    "Previewing…"
+                } else {
+                    "Preview"
+                },
+                Kind::Fill,
+                true,
+                can_preview,
+            )
+            .on_press(move |app: &mut App| forget_request(app, &w_prev, true));
+
+            items.push(
+                row()
+                    .pad_xy(0.0, SPACE_1)
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .child(field)
+                    .child(preview_btn),
+            );
+
+            if let Some(t) = t {
+                if !t.forget_error.is_empty() {
+                    items.push(
+                        addons::error_line(k, &t.forget_error)
+                            .key(format!("{id}-forget-error"))
+                            .pad_xy(0.0, SPACE_1),
+                    );
+                }
+                if !t.forget_status.is_empty() {
+                    items.push(
+                        addons::note(k, &t.forget_status)
+                            .role(Role::Status)
+                            .key(format!("{id}-forget-status"))
+                            .pad_xy(0.0, SPACE_1),
+                    );
+                }
+                if let Some(preview) = &t.forget_preview {
+                    let nothing =
+                        preview.removed_notes.is_empty() && preview.redacted_transcripts == 0;
+                    let summary = if nothing {
+                        format!("Nothing matches “{}”.", preview.text)
+                    } else {
+                        forget_summary(&preview.removed_notes, preview.redacted_transcripts, false)
+                    };
+                    items.push(addons::note(k, &summary).pad_xy(0.0, SPACE_1));
+                    if !preview.removed_notes.is_empty() {
+                        let tiles = preview
+                            .removed_notes
+                            .iter()
+                            .map(|name| {
+                                addons::tile(
+                                    k,
+                                    format!("{id}-forget-hit-{name}"),
+                                    addons::tile_line(
+                                        addons::what(k, name, Vec::new()),
+                                        Vec::new(),
+                                    ),
+                                    Vec::new(),
+                                )
+                            })
+                            .collect();
+                        items.push(addons::rows(tiles).pad_xy(0.0, SPACE_1));
+                    }
+                    let w_go = part.which.clone();
+                    let cancel_id = id.clone();
+                    items.push(
+                        weft::wrap_row()
+                            .pad_xy(0.0, SPACE_1)
+                            .gap(SPACE_2)
+                            .line_gap(SPACE_2)
+                            .align(Align::Center)
+                            .child(
+                                forms::action(
+                                    k,
+                                    format!("{id}-forget-confirm"),
+                                    if busy { "Forgetting…" } else { "Forget" },
+                                    Kind::Danger,
+                                    true,
+                                    !busy && !nothing,
+                                )
+                                .on_press(move |app: &mut App| forget_request(app, &w_go, false)),
+                            )
+                            .child(
+                                forms::action(
+                                    k,
+                                    format!("{id}-forget-cancel"),
+                                    "Cancel",
+                                    Kind::Fill,
+                                    true,
+                                    !busy,
+                                )
+                                .on_press(move |app: &mut App| {
+                                    target(app, &cancel_id).forget_preview = None;
+                                }),
+                            ),
+                    );
+                }
+            }
+            items
+        },
+        |_| {},
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1202,5 +1586,30 @@ mod tests {
         let project = which_of("project:p1");
         assert_eq!(project, Which::Project("p1".into()));
         assert_eq!(project.fields(), json!({"projectId": "p1"}));
+    }
+
+    #[test]
+    fn filter_matches_name_or_preview_case_insensitively() {
+        assert!(matches_filter("layout.md", "Layout", ""));
+        assert!(matches_filter("layout.md", "Layout", "   "));
+        assert!(matches_filter("firmware-layout.md", "Layout", "FIRMWARE"));
+        assert!(matches_filter("update-check.md", "Update check", "check"));
+        assert!(!matches_filter(
+            "update-check.md",
+            "Update check",
+            "missing"
+        ));
+    }
+
+    #[test]
+    fn forget_summary_handles_singular_and_plural_counts() {
+        assert_eq!(
+            forget_summary(&["a.md".into()], 1, false),
+            "Would remove 1 note and redact 1 transcript entry."
+        );
+        assert_eq!(
+            forget_summary(&["a.md".into(), "b.md".into()], 3, true),
+            "Removed 2 notes and redacted 3 transcript entries."
+        );
     }
 }

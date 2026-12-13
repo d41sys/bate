@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { firstLine, keep, kept, size, unsaved } from "./memory.ts";
+import { filterNotes, firstLine, forgetSummary, keep, kept, size, unsaved } from "./memory.ts";
 
 test("sizes read in bytes, then KiB", () => {
   assert.equal(size(0), "0 B");
@@ -30,4 +30,28 @@ test("unsaved text is kept for the screen that comes back, and let go when saved
   assert.equal(kept("bot:b2"), undefined);
   keep("bot:b1", { ...dirty, saved: "xy" });
   assert.equal(kept("bot:b1"), undefined);
+});
+
+test("filterNotes matches case-insensitively on file name or preview line", () => {
+  const rows = [
+    { name: "firmware-layout.md", first: "Layout" },
+    { name: "update-check.md", first: "Update check" },
+    { name: "blank.md", first: "" },
+  ];
+  assert.deepEqual(filterNotes(rows, ""), rows);
+  assert.deepEqual(filterNotes(rows, "   "), rows);
+  assert.deepEqual(filterNotes(rows, "FIRMWARE").map((r) => r.name), ["firmware-layout.md"]);
+  assert.deepEqual(filterNotes(rows, "check").map((r) => r.name), ["update-check.md"]);
+  assert.deepEqual(filterNotes(rows, "missing"), []);
+});
+
+test("forgetSummary formats singular and plural counts for preview and completion", () => {
+  assert.equal(
+    forgetSummary(["a.md"], 1, false),
+    "Would remove 1 note and redact 1 transcript entry.",
+  );
+  assert.equal(
+    forgetSummary(["a.md", "b.md"], 3, true),
+    "Removed 2 notes and redacted 3 transcript entries.",
+  );
 });

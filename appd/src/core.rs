@@ -2881,10 +2881,21 @@ impl Core {
                 Ok(Some(json!({})))
             }
             "list_memory" => {
-                let (place, ..) = self.notes_of(f)?;
-                Ok(Some(
-                    json!({"notes": memory::list(&place).map_err(|e| ("internal", e.to_string()))?}),
-                ))
+                let (place, _, owner) = self.notes_of(f)?;
+                let mut notes = memory::list(&place).map_err(|e| ("internal", e.to_string()))?;
+                if let Owner::Bot(bot) = owner
+                    && let Some(cached) = self.secret_cache.get(bot)
+                    && !cached.is_empty()
+                {
+                    let pairs: Vec<(&str, &str)> = cached
+                        .iter()
+                        .map(|(n, v)| (n.as_str(), v.as_str()))
+                        .collect();
+                    for note in &mut notes {
+                        note.first = proto::secrets::scrub(&note.first, &pairs);
+                    }
+                }
+                Ok(Some(json!({"notes": notes})))
             }
             "read_memory" | "write_memory" | "delete_memory" => {
                 let (place, changed, owner) = self.notes_of(f)?;

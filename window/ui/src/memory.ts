@@ -26,3 +26,17 @@ export function keep(key: string, e: Editor): void {
 
 /** The unsaved editor kept for `key`, if any. */
 export const kept = (key: string): Editor | undefined => drafts.get(key);
+
+/** Filters notes case-insensitively on file name or first preview line. */
+export function filterNotes<T extends { name: string; first: string }>(notes: readonly T[], query: string): T[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...notes];
+  return notes.filter((n) => n.name.toLowerCase().includes(q) || n.first.toLowerCase().includes(q));
+}
+
+/** Formats a concise summary of a forget_memory dry-run preview or completed run. */
+export function forgetSummary(removedNotes: readonly string[], redactedTranscripts: number, applied: boolean): string {
+  const notes = `${removedNotes.length} ${removedNotes.length === 1 ? "note" : "notes"}`;
+  const entries = `${redactedTranscripts} ${redactedTranscripts === 1 ? "transcript entry" : "transcript entries"}`;
+  return applied ? `Removed ${notes} and redacted ${entries}.` : `Would remove ${notes} and redact ${entries}.`;
+}

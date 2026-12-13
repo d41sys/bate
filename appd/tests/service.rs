@@ -6134,6 +6134,72 @@ fn names_of(w: &mut Window, bot: &str) -> Vec<String> {
 }
 
 #[test]
+fn list_memory_returns_first_preview_and_scrubs_bot_secrets() {
+    let home = home("memory-first-preview");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let secret_val = made_up("mem-preview");
+
+    // Save a bot secret so `secret_cache` holds it for this bot.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "secret portal https://portal.example.com/login"}),
+    );
+    let card =
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+            .clone();
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": card["question"], "value": secret_val}),
+    );
+
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "heading.md", "text": "\n\n##  Build notes  \n\nDetails.\n"}),
+    );
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "leaked.md", "text": format!("# Token {secret_val} inside\n\nMore.\n")}),
+    );
+
+    let notes = w.ok("list_memory", json!({"bot": bot}))["notes"].clone();
+    let arr = notes.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["name"], "heading.md");
+    assert_eq!(arr[0]["first"], "Build notes");
+    assert_eq!(arr[1]["name"], "leaked.md");
+    let leaked_first = arr[1]["first"].as_str().unwrap();
+    assert!(
+        !leaked_first.contains(&secret_val),
+        "secret value leaked into list_memory preview: {leaked_first}"
+    );
+    assert!(
+        leaked_first.contains("[secret portal]"),
+        "expected scrubbed secret marker in preview: {leaked_first}"
+    );
+
+    // Dry-run forget_memory previews without removing; live forget removes and preserves version.
+    let dry = w.ok(
+        "forget_memory",
+        json!({"bot": bot, "text": "Build notes", "dryRun": true}),
+    );
+    assert_eq!(dry["dryRun"], true);
+    assert_eq!(dry["removedNotes"], json!(["heading.md"]));
+    assert_eq!(names_of(&mut w, &bot), ["heading.md", "leaked.md"]);
+
+    let applied = w.ok(
+        "forget_memory",
+        json!({"bot": bot, "text": "Build notes", "dryRun": false}),
+    );
+    assert_eq!(applied["dryRun"], false);
+    assert_eq!(applied["removedNotes"], json!(["heading.md"]));
+    assert_eq!(names_of(&mut w, &bot), ["leaked.md"]);
+    let deleted = w.ok("list_deleted_memory", json!({"bot": bot}))["notes"].clone();
+    assert_eq!(deleted[0]["name"], "heading.md");
+}
+
+#[test]
 fn a_skill_folder_is_installed_for_one_bot_listed_and_removed() {
     let home = home("skills");
     let _service = Service::start(&home);

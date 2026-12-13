@@ -8,6 +8,7 @@ use crate::store::Store;
 use crate::sys::Dir;
 use proto::memory::{DIR, PROJECT, is_note_name};
 use serde::Serialize;
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
@@ -16,6 +17,10 @@ use std::time::UNIX_EPOCH;
 const MAX_READ: u64 = 1024 * 1024;
 /// Most bytes in one note written through the panel.
 pub const MAX_NOTE: usize = 64 * 1024;
+/// Most bytes read from the head of a note for its list preview line.
+const PREVIEW_READ: u64 = 2048;
+/// Most characters kept in a note's list preview line before adding `…`.
+const MAX_PREVIEW_CHARS: usize = 140;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +28,32 @@ pub struct Note {
     pub name: String,
     pub bytes: u64,
     pub modified_ms: u64,
+    pub first: String,
+}
+
+/// Bounded first-line preview read from an already-opened plain note file: strips leading `#`
+/// and whitespace, skips blank lines, and cuts at [`MAX_PREVIEW_CHARS`] characters with `…`.
+fn first_preview(file: &File) -> String {
+    let mut buf = Vec::new();
+    if file.take(PREVIEW_READ).read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    first_preview_str(&String::from_utf8_lossy(&buf))
+}
+
+fn first_preview_str(text: &str) -> String {
+    let Some(line) = text.lines().find_map(|line| {
+        let trimmed = line
+            .trim_start_matches(|c: char| c == '#' || c.is_whitespace())
+            .trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    }) else {
+        return String::new();
+    };
+    match line.char_indices().nth(MAX_PREVIEW_CHARS) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_owned(),
+    }
 }
 
 /// A note's name: nothing that could leave the folder or hide the file.
@@ -141,10 +172,12 @@ pub fn list(place: &Place) -> io::Result<Vec<Note>> {
         };
         let meta = file.metadata()?;
         let modified = meta.modified()?.duration_since(UNIX_EPOCH);
+        let first = first_preview(&file);
         notes.push(Note {
             name,
             bytes: meta.len(),
             modified_ms: modified.map_or(0, |d| d.as_millis() as u64),
+            first,
         });
     }
     if let Ok(sites) = dir.subdir(proto::memory::SITES_DIR, false) {
@@ -158,10 +191,12 @@ pub fn list(place: &Place) -> io::Result<Vec<Note>> {
             };
             let meta = file.metadata()?;
             let modified = meta.modified()?.duration_since(UNIX_EPOCH);
+            let first = first_preview(&file);
             notes.push(Note {
                 name: full,
                 bytes: meta.len(),
                 modified_ms: modified.map_or(0, |d| d.as_millis() as u64),
+                first,
             });
         }
     }
@@ -278,4 +313,94 @@ pub fn matching(place: &Place, query: &str) -> io::Result<Vec<String>> {
         }
     }
     Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_place(tag: &str) -> (TempDir, Place) {
+        let root = std::env::temp_dir().join(format!(
+            "bate-memory-test-{tag}-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(6)
+        ));
+        fs::create_dir_all(root.join(PROJECT).join(DIR)).unwrap();
+        let place = Place::project(&root.to_string_lossy());
+        (TempDir(root), place)
+    }
+
+    #[test]
+    fn first_preview_strips_headings_and_blank_lines() {
+        assert_eq!(first_preview_str("# Build\n\nrun make"), "Build");
+        assert_eq!(
+            first_preview_str("\n\n  ###   Prefers tabs  \nmore"),
+            "Prefers tabs"
+        );
+        assert_eq!(first_preview_str("#\n   \n##  "), "");
+        assert_eq!(first_preview_str(""), "");
+    }
+
+    #[test]
+    fn first_preview_truncates_cleanly_at_char_limit() {
+        let exact = "é".repeat(MAX_PREVIEW_CHARS);
+        assert_eq!(first_preview_str(&exact), exact);
+
+        let over = format!("# {}x", "é".repeat(MAX_PREVIEW_CHARS));
+        assert_eq!(
+            first_preview_str(&over),
+            format!("{}…", "é".repeat(MAX_PREVIEW_CHARS))
+        );
+    }
+
+    #[test]
+    fn list_caps_preview_read_at_2_kib_and_skips_symlinks() {
+        let (root, place) = temp_place("cap-and-link");
+        let mem_dir = root.0.join(PROJECT).join(DIR);
+
+        // Blank prefix larger than PREVIEW_READ (2 KiB): text past 2 KiB is never read.
+        let delayed = format!("{}Late heading\n", "\n".repeat(PREVIEW_READ as usize + 16));
+        fs::write(mem_dir.join("delayed.md"), delayed).unwrap();
+
+        // Long first line larger than PREVIEW_READ: bounded read + 140-char truncation.
+        let huge = format!("# {}\n", "a".repeat(PREVIEW_READ as usize * 2));
+        fs::write(mem_dir.join("huge.md"), huge).unwrap();
+
+        // Site playbook preview is populated from the same handle too.
+        fs::create_dir_all(mem_dir.join(proto::memory::SITES_DIR)).unwrap();
+        fs::write(
+            mem_dir
+                .join(proto::memory::SITES_DIR)
+                .join("example.com.md"),
+            "## Site playbook\n\nClick Continue.\n",
+        )
+        .unwrap();
+
+        // Symlink pointing outside memory/ is skipped and never read.
+        let outside = root.0.join("outside.txt");
+        fs::write(&outside, "# Outside secret\n").unwrap();
+        symlink(&outside, mem_dir.join("link.md")).unwrap();
+
+        let notes = list(&place).unwrap();
+        let by_name: std::collections::HashMap<_, _> =
+            notes.into_iter().map(|n| (n.name.clone(), n)).collect();
+
+        assert!(!by_name.contains_key("link.md"));
+        assert_eq!(by_name["delayed.md"].first, "");
+        assert_eq!(
+            by_name["huge.md"].first,
+            format!("{}…", "a".repeat(MAX_PREVIEW_CHARS))
+        );
+        assert_eq!(by_name["sites/example.com.md"].first, "Site playbook");
+    }
 }
