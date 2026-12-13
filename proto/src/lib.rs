@@ -100,7 +100,14 @@ pub enum Op {
     /// workers; empty falls back to the bot's primary model.
     FastModel { model: String },
     /// Go back to `entry`: in place, or as a new conversation when `fork`.
-    Rewind { entry: String, fork: bool },
+    /// When `keep_lesson` is true, summarise the discarded branch into a short
+    /// untrusted note kept in the rewound or forked conversation.
+    Rewind {
+        entry: String,
+        fork: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_lesson: bool,
+    },
     /// Summarise the working context now.
     Compact,
     /// Call one tool of a connector (`tool` as the model names it, `<connector>__<tool>`) with `args`, with no model and no
@@ -396,6 +403,11 @@ pub enum Event {
         title: String,
         summary: String,
         actions: Vec<brief::BriefAction>,
+    },
+    /// Short summary of a discarded branch produced by `rewind` with `keepLesson: true`.
+    /// Sent before the rewind's `response`; recorded in the rewound or forked transcript by the service.
+    RewindLesson {
+        lesson: String,
     },
     /// Explicit silent no-op exit emitted by `nothing_to_report` during proactive routines/watches.
     Silent {

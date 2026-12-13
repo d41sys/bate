@@ -3,6 +3,8 @@
 //! - `{"mark":"prompt","nonce"}` comes before the user message of that prompt; `rewind` cuts there.
 //! - `{"mark":"compaction","summary","kept"}`: from here the model sees the summary, then the
 //!   `kept` messages before the marker, then what follows.
+//! - `{"mark":"rewind_lesson","content"}`: untrusted note from a rewound branch, replayed as a
+//!   `user` message so it survives restart and disappears if rewound earlier.
 //!
 //! The file keeps everything; `messages` is what the model sees.
 
@@ -54,6 +56,12 @@ fn replay(text: &str) -> Vec<Value> {
             Some("compaction") => {
                 let kept = line["kept"].as_u64().unwrap_or(0) as usize;
                 summarise(&mut messages, line["summary"].as_str().unwrap_or(""), kept);
+            }
+            Some("rewind_lesson") => {
+                messages.push(json!({
+                    "role": "user",
+                    "content": line["content"].as_str().unwrap_or("")
+                }));
             }
             Some(_) => {}
             None if line.is_object() && line["role"].is_string() => messages.push(line),
@@ -220,6 +228,16 @@ impl Session {
         Ok(())
     }
 
+    /// Appends a rewound-branch lesson marker so it survives restart and disappears if rewound earlier.
+    pub fn append_lesson(&mut self, content: &str) -> io::Result<()> {
+        self.write(&json!({"mark": "rewind_lesson", "content": content}))?;
+        let msg = json!({"role": "user", "content": content});
+        self.bytes += size_one(&msg);
+        self.messages.push(msg);
+        self.measured = None;
+        Ok(())
+    }
+
     /// Whether the first message is a compaction's summary.
     pub fn starts_with_summary(&self) -> bool {
         self.messages
@@ -281,26 +299,21 @@ impl Session {
         self.estimate(self.bytes)
     }
 
+    /// Returns the messages that would be discarded by rewinding to `nonce`, without mutating
+    /// the session. Returns `io::ErrorKind::NotFound` if `nonce` is not in the log.
+    pub fn discarded_from(&self, nonce: &str) -> io::Result<Vec<Value>> {
+        let log = fs::read(&self.path)?;
+        let text = String::from_utf8_lossy(&log);
+        let cut = find_prompt_cut(&text, nonce)?;
+        Ok(replay(&text[cut..]))
+    }
+
     /// Goes back to just before the prompt `nonce`: in this file, or in a new one when `fork`
     /// (`id` changes and the old file is left as it was).
     pub fn rewind(&mut self, nonce: &str, fork: bool) -> io::Result<()> {
         let log = fs::read(&self.path)?;
         let text = String::from_utf8_lossy(&log);
-        let mut end = 0;
-        let cut = text
-            .split_inclusive('\n')
-            .find_map(|line| {
-                let start = end;
-                end += line.len();
-                let line: Value = serde_json::from_str(line).ok()?;
-                (line["mark"] == "prompt" && line["nonce"] == nonce).then_some(start)
-            })
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("this conversation has no prompt {nonce}"),
-                )
-            })?;
+        let cut = find_prompt_cut(&text, nonce)?;
         let kept = &text[..cut];
         if fork {
             let id = new_id()?;
@@ -348,6 +361,23 @@ impl Session {
         }
         Ok(open)
     }
+}
+
+fn find_prompt_cut(text: &str, nonce: &str) -> io::Result<usize> {
+    let mut end = 0;
+    text.split_inclusive('\n')
+        .find_map(|line| {
+            let start = end;
+            end += line.len();
+            let line: Value = serde_json::from_str(line).ok()?;
+            (line["mark"] == "prompt" && line["nonce"] == nonce).then_some(start)
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("this conversation has no prompt {nonce}"),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -671,5 +701,57 @@ mod tests {
             "reasoning_model": "claude-sonnet-4-5"
         });
         assert_eq!(size_one(&only_model), size_one(&plain));
+    }
+
+    #[test]
+    fn rewind_lesson_survives_reopen_and_disappears_if_rewound_earlier() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentcore-session-rewind-lesson-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        s.mark_prompt("n1").unwrap();
+        s.push(json!({"role": "user", "content": "Q1"})).unwrap();
+        s.push(json!({"role": "assistant", "content": "A1"}))
+            .unwrap();
+        s.mark_prompt("n2").unwrap();
+        s.push(json!({"role": "user", "content": "Q2-branch"}))
+            .unwrap();
+        s.push(json!({"role": "assistant", "content": "A2-branch"}))
+            .unwrap();
+
+        let missing = s.discarded_from("missing").unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        let discarded = s.discarded_from("n2").unwrap();
+        assert_eq!(
+            discarded,
+            vec![
+                json!({"role": "user", "content": "Q2-branch"}),
+                json!({"role": "assistant", "content": "A2-branch"}),
+            ]
+        );
+
+        s.rewind("n2", false).unwrap();
+        s.append_lesson("Branch lesson note").unwrap();
+        let id = s.id.clone();
+        drop(s);
+
+        let mut reopened = Session::open(&dir, &id).unwrap();
+        assert_eq!(
+            reopened.messages,
+            vec![
+                json!({"role": "user", "content": "Q1"}),
+                json!({"role": "assistant", "content": "A1"}),
+                json!({"role": "user", "content": "Branch lesson note"}),
+            ]
+        );
+
+        // Rewinding earlier than where the lesson was appended drops it cleanly.
+        reopened.rewind("n1", false).unwrap();
+        assert!(reopened.messages.is_empty());
+        drop(reopened);
+        assert!(Session::open(&dir, &id).unwrap().messages.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

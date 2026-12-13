@@ -35,7 +35,34 @@ fn a_prompt_request_is_one_flat_json_object() {
         back.op,
         Op::Rewind {
             entry: "e3".into(),
-            fork: true
+            fork: true,
+            keep_lesson: false,
+        }
+    );
+    let with_lesson = Request {
+        id: "10".into(),
+        op: Op::Rewind {
+            entry: "e3".into(),
+            fork: false,
+            keep_lesson: true,
+        },
+    };
+    let encoded_lesson = serde_json::to_value(&with_lesson).unwrap();
+    assert_eq!(
+        encoded_lesson,
+        json!({"id": "10", "type": "rewind", "entry": "e3", "fork": false, "keepLesson": true})
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(encoded_lesson).unwrap(),
+        with_lesson
+    );
+    let ev: Event =
+        serde_json::from_value(json!({"type": "rewind_lesson", "lesson": "Tried A; use B."}))
+            .unwrap();
+    assert_eq!(
+        ev,
+        Event::RewindLesson {
+            lesson: "Tried A; use B.".into()
         }
     );
 }

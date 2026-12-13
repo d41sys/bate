@@ -58,9 +58,9 @@ const CALL_TOOL: std::time::Duration = std::time::Duration::from_secs(30);
 
 enum Input {
     Op(Request),
-    /// The worker thread is done (a turn, or `compact`) and hands its state back, with the
-    /// event that ends its work: `turn_end`, or the response to `compact`.
-    Idle(Work, Event),
+    /// The worker thread is done (a turn, `compact`, or `rewind` with `keepLesson`) and hands its
+    /// state back, with the events that end its work.
+    Idle(Work, Vec<Event>),
     /// A `call_tool` is over: the servers come back, with the events that end it.
     Called(mcp::Servers, Vec<Event>),
     Closed,
@@ -224,12 +224,12 @@ fn main() {
                 break;
             }
             Input::Op(Request { id, op }) => engine.handle(id, op),
-            Input::Idle(Work { session, mcp }, end) => {
+            Input::Idle(Work { session, mcp }, events) => {
                 // Sent here, not on the worker thread: a `prompt` that follows `turn_end` must find the engine idle.
                 engine.running = None;
                 engine.session = Some(session);
                 engine.mcp = mcp;
-                engine.out.send(&end);
+                events.iter().for_each(|e| engine.out.send(e));
             }
             Input::Closed => break,
             Input::Called(mcp, events) => {
@@ -328,7 +328,7 @@ impl Engine {
                     let inputs = self.inputs.clone();
                     thread::spawn(move || {
                         let end = turn.run(&mut work, nonce, text);
-                        let _ = inputs.send(Input::Idle(work, end));
+                        let _ = inputs.send(Input::Idle(work, vec![end]));
                     });
                 }
                 Err(e) => self.respond(id, Err(e)),
@@ -394,7 +394,11 @@ impl Engine {
                     .or_else(default_fast_model);
                 self.respond(id, Ok(()));
             }
-            Op::Rewind { entry, fork } => {
+            Op::Rewind {
+                entry,
+                fork,
+                keep_lesson: false,
+            } => {
                 let rewound = self.idle().and_then(|()| {
                     let session = self.session.as_mut().ok_or(NO_SESSION)?;
                     session.rewind(&entry, fork).map_err(|e| e.to_string())?;
@@ -410,13 +414,45 @@ impl Engine {
                     Err(e) => self.respond(id, Err(e)),
                 }
             }
+            // Summarising the discarded branch calls the model, so run off-thread like `compact`:
+            // `abort` and `stop` reach it, and events are emitted in exact order on completion.
+            Op::Rewind {
+                entry,
+                fork,
+                keep_lesson: true,
+            } => match self.begin_turn(false) {
+                Ok((turn, mut work)) => {
+                    let inputs = self.inputs.clone();
+                    thread::spawn(move || {
+                        let mut events = Vec::new();
+                        match turn.rewind_with_lesson(&mut work, &entry, fork) {
+                            Ok(lesson) => {
+                                if let Some(lesson) = lesson {
+                                    events.push(Event::RewindLesson { lesson });
+                                }
+                                events.push(Event::Response { id, error: None });
+                                if fork {
+                                    events.push(Event::Session {
+                                        session: work.session.id.clone(),
+                                    });
+                                }
+                            }
+                            Err(e) => {
+                                events.push(Event::Response { id, error: Some(e) });
+                            }
+                        }
+                        let _ = inputs.send(Input::Idle(work, events));
+                    });
+                }
+                Err(e) => self.respond(id, Err(e)),
+            },
             // A model call, so it runs like a turn: `abort` and `stop` reach it, and the response comes when it is done.
             Op::Compact => match self.begin_turn(false) {
                 Ok((turn, mut work)) => {
                     let inputs = self.inputs.clone();
                     thread::spawn(move || {
                         let error = turn.compact_now(&mut work).err();
-                        let _ = inputs.send(Input::Idle(work, Event::Response { id, error }));
+                        let _ = inputs.send(Input::Idle(work, vec![Event::Response { id, error }]));
                     });
                 }
                 Err(e) => self.respond(id, Err(e)),
@@ -641,7 +677,7 @@ impl Engine {
         r.control.abort();
         while let Ok(input) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
             match input {
-                Input::Idle(_, end) => return self.out.send(&end),
+                Input::Idle(_, events) => return events.iter().for_each(|e| self.out.send(e)),
                 Input::Called(_, events) => return events.iter().for_each(|e| self.out.send(e)),
                 Input::Op(Request { id, .. }) => {
                     self.respond(id, Err("the engine is stopping".into()))
