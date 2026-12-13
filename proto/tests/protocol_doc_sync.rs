@@ -81,6 +81,7 @@ impl OpKind {
                 text: String::new(),
                 check: false,
                 check_back: false,
+                ephemeral: false,
             },
             Self::Steer => Op::Steer {
                 text: String::new(),

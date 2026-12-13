@@ -1046,6 +1046,8 @@ pub struct Core {
     next_due: u64,
     /// Earliest due time of any waiting later turn; 0 forces a recheck.
     later_due: u64,
+    /// Earliest expiry of any off-the-record conversation; 0 forces a recheck.
+    next_ephemeral_due: u64,
 }
 
 /// A project's connector program, as the service keeps track of it.
@@ -1141,6 +1143,7 @@ impl Core {
             counter: 0,
             next_due: 0,
             later_due: 0,
+            next_ephemeral_due: 0,
         };
         core.start_channels();
         core.warm_secret_cache();
@@ -1185,6 +1188,8 @@ impl Core {
             let lost = "the service restarted before it answered".to_owned();
             self.answer_mail(mail.seq, Err(lost), None);
         }
+        // Sweep expired off-the-record conversations once on startup before draining queues.
+        let _ = self.sweep_expired_ephemeral();
         let mut bots = self.store.queued_bots().unwrap_or_default();
         let inboxes = self.store.mail_in("waiting", None).unwrap_or_default();
         bots.extend(inboxes.into_iter().map(|m| m.to));
@@ -1201,6 +1206,7 @@ impl Core {
             let wait = self
                 .run_due_routines()
                 .min(self.run_due_later())
+                .min(self.sweep_expired_ephemeral())
                 .min(crate::plugins::idle_duration());
             match rx.recv_timeout(wait) {
                 Ok(msg) => self.handle(msg),
@@ -2473,12 +2479,43 @@ impl Core {
             }
             "new_conversation" => {
                 let bot = self.bot_of(f)?;
+                let ephemeral = match f.get("ephemeral") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => v
+                        .as_bool()
+                        .ok_or_else(|| bad("`ephemeral` must be true or false"))?,
+                };
                 let conversation = self
                     .store
-                    .new_conversation(&bot, now_ms())
+                    .new_conversation_ephemeral(&bot, now_ms(), ephemeral)
                     .map_err(internal)?;
+                if let Some(exp) = conversation.expires_at {
+                    self.next_ephemeral_due = self.next_ephemeral_due.min(exp);
+                }
                 self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
-                Ok(Some(json!({"conversation": conversation.id})))
+                let mut out = json!({
+                    "conversation": conversation.id,
+                    "ephemeral": conversation.ephemeral,
+                });
+                if let Some(exp) = conversation.expires_at {
+                    out["expiresAt"] = json!(exp);
+                }
+                Ok(Some(out))
+            }
+            "promote_conversation" => {
+                let bot = self.bot_of(f)?;
+                if f.get("conversation").is_none_or(Value::is_null) {
+                    return Err(bad("`conversation` must be a conversation's id"));
+                }
+                let conversation = self.conversation_of(f, &bot)?;
+                let promoted = self
+                    .store
+                    .promote_conversation(&bot, &conversation)
+                    .map_err(internal)?;
+                if promoted {
+                    self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
+                }
+                Ok(Some(json!({"promoted": promoted})))
             }
             "set_conversation" => {
                 let bot = self.bot_of(f)?;
@@ -5091,11 +5128,18 @@ impl Core {
         let check = person_started(&waiter)
             && self.store.check(bot).unwrap_or(CheckWith::Off) != CheckWith::Off
             && self.store.agent(bot).ok().flatten().is_none();
+        let is_ephemeral = self
+            .store
+            .conversation(&conversation)
+            .map_err(internal)?
+            .is_some_and(|c| c.ephemeral);
         let op = Op::Prompt {
             nonce: nonce.clone(),
             text,
             check,
-            check_back: own_chat_chain(&waiter).is_some_and(|chain| chain < LATER_CHAIN),
+            check_back: !is_ephemeral
+                && own_chat_chain(&waiter).is_some_and(|chain| chain < LATER_CHAIN),
+            ephemeral: is_ephemeral,
         };
         let sent = self
             .focus(bot, &conversation)
@@ -11865,6 +11909,79 @@ impl Core {
             };
         }
         Duration::from_millis(self.later_due.saturating_sub(now)).min(TICK)
+    }
+
+    /// Sweeps expired off-the-record conversations that are not held by a busy or compacting
+    /// engine, stops idle engines whose open conversation was swept, and removes stale session
+    /// files on a background thread so `Core::run` never blocks.
+    fn sweep_expired_ephemeral(&mut self) -> Duration {
+        let now = now_ms();
+        if now < self.next_ephemeral_due {
+            return Duration::from_millis(self.next_ephemeral_due - now).min(TICK);
+        }
+        let active: Vec<String> = self
+            .engines
+            .values()
+            .filter(|r| (r.busy || r.compacting > 0) && !r.conversation.is_empty())
+            .map(|r| r.conversation.clone())
+            .collect();
+        let skip: Vec<&str> = active.iter().map(String::as_str).collect();
+        let swept = match self.store.sweep_expired_conversations(now, &skip) {
+            Ok(rows) => rows,
+            Err(e) => {
+                log!("expired off-the-record conversations not swept: {e}");
+                self.next_ephemeral_due = now.saturating_add(TICK.as_millis() as u64);
+                return TICK;
+            }
+        };
+        let mut stale_files: Vec<PathBuf> = Vec::new();
+        let mut changed_bots: HashSet<String> = HashSet::new();
+        for (bot, conv_id, session) in swept {
+            if let Some(r) = self.engines.get_mut(&bot)
+                && r.conversation == conv_id
+                && !r.busy
+                && r.compacting == 0
+            {
+                r.conversation.clear();
+                let _ = r.child.kill();
+            }
+            if let Some(sess) = session.filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            }) {
+                let bot_dir = paths::bot_dir(&bot);
+                let name = format!("{sess}.jsonl");
+                stale_files.push(bot_dir.join(".agentcore").join("sessions").join(&name));
+                stale_files.push(bot_dir.join("sessions").join(&name));
+            }
+            changed_bots.insert(bot);
+        }
+        if !stale_files.is_empty() {
+            thread::spawn(move || {
+                for path in stale_files {
+                    if let Err(e) = fs::remove_file(&path)
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        log!("stale session file {} not removed: {e}", path.display());
+                    }
+                }
+            });
+        }
+        for bot in changed_bots {
+            self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
+        }
+        self.next_ephemeral_due = if !active.is_empty() {
+            now.saturating_add(TICK.as_millis() as u64)
+        } else {
+            self.store
+                .next_ephemeral_expiry(now)
+                .ok()
+                .flatten()
+                .unwrap_or(u64::MAX)
+        };
+        Duration::from_millis(self.next_ephemeral_due.saturating_sub(now)).min(TICK)
     }
 
     /// Sends `bot` its first later turn that is due, if the bot is free and may start one.

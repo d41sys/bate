@@ -320,9 +320,11 @@ impl Engine {
                 text,
                 check,
                 check_back,
+                ephemeral,
             } => match self.begin_turn(check) {
                 Ok((mut turn, mut work)) => {
                     turn.check_back = check_back;
+                    turn.ephemeral = ephemeral;
                     // The response goes first: the service records the prompt before the turn's events.
                     self.respond(id, Ok(()));
                     let inputs = self.inputs.clone();
@@ -687,6 +689,7 @@ impl Engine {
             hydrated_tools: std::sync::Mutex::new(std::collections::HashSet::new()),
             context,
             check_back: false,
+            ephemeral: false,
             connectors: self.connectors.clone(),
             peers: self.peers.0.clone(),
             leads: self.peers.1,
