@@ -4,9 +4,16 @@
 //! - Credential-folder guard (`check_credential_path`): blocks `read`, `write`, `edit`,
 //!   `search`, `find_files`, and `apply_patch` from accessing sensitive credential stores
 //!   directly, via `..`, or via symlinks.
+//! - Workspace sensitive-file guard & `.bateignore` engine (`WorkspaceIgnore`,
+//!   `check_workspace_path`): blocks workspace-local secret files (`.env`, keys, local
+//!   credential dotfiles, `.git/config`, writes to `.bateignore`) and user-configured
+//!   `.bateignore` patterns across all built-in file tools.
 
+use std::borrow::Cow;
 use std::fs;
+use std::io::Read;
 use std::iter::Peekable;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::str::Chars;
 
@@ -996,15 +1003,19 @@ fn expand_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Resolves symlinks and `..` traversal, including for non-existent target paths by walking upward
-/// to the deepest existing ancestor, calling `fs::canonicalize`, and re-appending the tail.
+/// Resolves symlinks and `..` traversal, including for non-existent target paths and dangling
+/// symlinks, by walking upward to the deepest existing or symlinked ancestor and expanding it
+/// up to a fixed hop limit.
 fn resolve_path(path: &Path) -> PathBuf {
-    let first = resolve_path_once(path);
-    if first.as_path() != path {
-        resolve_path_once(&first)
-    } else {
-        first
+    let mut current = path.to_path_buf();
+    for _ in 0..16 {
+        let next = resolve_path_once(&current);
+        if next == current {
+            return next;
+        }
+        current = next;
     }
+    normalize_lexical(&current)
 }
 
 fn resolve_path_once(path: &Path) -> PathBuf {
@@ -1012,10 +1023,26 @@ fn resolve_path_once(path: &Path) -> PathBuf {
         return canon;
     }
     let components: Vec<Component<'_>> = path.components().collect();
-    for split in (1..components.len()).rev() {
+    for split in (1..=components.len()).rev() {
         let prefix: PathBuf = components[..split].iter().collect();
         if let Ok(canon_prefix) = fs::canonicalize(&prefix) {
             let mut combined = canon_prefix;
+            for comp in &components[split..] {
+                combined.push(comp.as_os_str());
+            }
+            return normalize_lexical(&combined);
+        }
+        if fs::symlink_metadata(&prefix).is_ok_and(|m| m.file_type().is_symlink())
+            && let Ok(target) = fs::read_link(&prefix)
+        {
+            let mut combined = if target.is_absolute() {
+                target
+            } else {
+                prefix
+                    .parent()
+                    .unwrap_or_else(|| Path::new(""))
+                    .join(target)
+            };
             for comp in &components[split..] {
                 combined.push(comp.as_os_str());
             }
@@ -1074,6 +1101,460 @@ fn component_eq(a: Component<'_>, b: Component<'_>) -> bool {
         return ta.eq_ignore_ascii_case(tb);
     }
     a == b
+}
+
+// ---------------------------------------------------------------------------
+// Workspace sensitive-file guard & `.bateignore` engine
+// ---------------------------------------------------------------------------
+
+/// Maximum bytes read from `<work_dir>/.bateignore`.
+const MAX_BATEIGNORE_BYTES: usize = 65_536;
+/// Maximum non-comment patterns parsed from `<work_dir>/.bateignore`.
+const MAX_BATEIGNORE_PATTERNS: usize = 512;
+
+/// Explicit `.env.*` template basenames that remain readable/editable/searchable.
+const SAFE_ENV_TEMPLATES: &[&str] = &[
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+    ".env.dist",
+    ".env.schema",
+];
+
+/// Private key and keystore filename suffixes blocked unconditionally (ASCII case-insensitive).
+const SENSITIVE_KEY_SUFFIXES: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".jks"];
+
+/// Exact sensitive basenames blocked unconditionally (ASCII case-insensitive).
+const SENSITIVE_EXACT_NAMES: &[&str] = &[
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    ".npmrc",
+    ".netrc",
+    ".pypirc",
+    ".git-credentials",
+];
+
+/// Compiled workspace ignore rules loaded from `<work_dir>/.bateignore`, paired with built-in
+/// non-overridable sensitive-file protection.
+#[derive(Debug, Clone)]
+pub struct WorkspaceIgnore {
+    work_dir: PathBuf,
+    norm_work: PathBuf,
+    resolved_work: PathBuf,
+    rules: Vec<IgnoreRule>,
+}
+
+#[derive(Debug, Clone)]
+struct IgnoreRule {
+    negated: bool,
+    dir_only: bool,
+    anchored: bool,
+    segments: Vec<String>,
+}
+
+/// Checks `path` against built-in non-overridable workspace secret-file rules and
+/// `<work_dir>/.bateignore`. Both the lexical path (before symlink resolution) and the resolved
+/// path are checked so symlinks named like secrets or pointing to secrets are both refused.
+pub fn check_workspace_path(path: &Path, work_dir: &Path, for_write: bool) -> Result<(), String> {
+    WorkspaceIgnore::load(work_dir).check_path(path, work_dir, for_write)
+}
+
+impl WorkspaceIgnore {
+    /// Loads `<work_dir>/.bateignore` safely (`O_NOFOLLOW | O_NONBLOCK`, regular file with
+    /// `nlink == 1`, bounded to 64 KiB and 512 non-comment patterns). Missing, symlinked,
+    /// non-regular, hardlinked, or unreadable files yield an empty `.bateignore` rule list while
+    /// built-in sensitive-file rules remain active.
+    pub fn load(work_dir: &Path) -> Self {
+        let norm_work = normalize_lexical(work_dir);
+        let resolved_work = resolve_path(work_dir);
+        let rules = load_bateignore_rules(work_dir);
+        Self {
+            work_dir: work_dir.to_path_buf(),
+            norm_work,
+            resolved_work,
+            rules,
+        }
+    }
+
+    /// Refuses access if either the lexical path or the symlink-resolved path matches a built-in
+    /// sensitive-file rule or (when inside `work_dir`) an active `.bateignore` rule.
+    pub fn check_path(&self, path: &Path, work_dir: &Path, for_write: bool) -> Result<(), String> {
+        let expanded = expand_tilde(path, env_home().as_deref());
+        let abs_raw = work_dir.join(&expanded);
+        let lexical = normalize_lexical(&abs_raw);
+        let resolved = resolve_path(&abs_raw);
+
+        check_builtin_sensitive_path(&lexical, for_write)?;
+        if resolved != lexical {
+            check_builtin_sensitive_path(&resolved, for_write)?;
+        }
+
+        if !self.rules.is_empty() {
+            let (norm_work, resolved_work) = self.work_roots(work_dir);
+            if let Some(rel) = relative_to_workspace(&lexical, &norm_work, &resolved_work) {
+                let is_dir = fs::metadata(&lexical).is_ok_and(|m| m.is_dir());
+                if self.matches_rel(&rel, is_dir) {
+                    return Err(format!(
+                        "Refused by .bateignore: access to {} is not allowed",
+                        rel.display()
+                    ));
+                }
+            }
+            if resolved != lexical
+                && let Some(rel) = relative_to_workspace(&resolved, &resolved_work, &norm_work)
+            {
+                let is_dir = fs::metadata(&resolved).is_ok_and(|m| m.is_dir());
+                if self.matches_rel(&rel, is_dir) {
+                    return Err(format!(
+                        "Refused by .bateignore: access to {} is not allowed",
+                        rel.display()
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Returns `true` when directory `dir_path` (checked both lexically and after symlink
+    /// resolution) is ignored by `<work_dir>/.bateignore`.
+    pub fn is_dir_ignored(&self, dir_path: &Path, work_dir: &Path) -> bool {
+        if self.rules.is_empty() {
+            return false;
+        }
+        let expanded = expand_tilde(dir_path, env_home().as_deref());
+        let abs_raw = work_dir.join(&expanded);
+        let lexical = normalize_lexical(&abs_raw);
+        let resolved = resolve_path(&abs_raw);
+        let (norm_work, resolved_work) = self.work_roots(work_dir);
+
+        if let Some(rel) = relative_to_workspace(&lexical, &norm_work, &resolved_work)
+            && self.matches_rel(&rel, true)
+        {
+            return true;
+        }
+        if resolved != lexical
+            && let Some(rel) = relative_to_workspace(&resolved, &resolved_work, &norm_work)
+            && self.matches_rel(&rel, true)
+        {
+            return true;
+        }
+        false
+    }
+
+    fn work_roots(&self, work_dir: &Path) -> (Cow<'_, Path>, Cow<'_, Path>) {
+        if work_dir == self.work_dir.as_path() {
+            (
+                Cow::Borrowed(self.norm_work.as_path()),
+                Cow::Borrowed(self.resolved_work.as_path()),
+            )
+        } else {
+            (
+                Cow::Owned(normalize_lexical(work_dir)),
+                Cow::Owned(resolve_path(work_dir)),
+            )
+        }
+    }
+
+    fn matches_rel(&self, rel: &Path, is_dir: bool) -> bool {
+        let owned: Vec<Cow<'_, str>> = rel
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(s.to_string_lossy()),
+                _ => None,
+            })
+            .collect();
+        if owned.is_empty() {
+            return false;
+        }
+        let segs: Vec<&str> = owned.iter().map(Cow::as_ref).collect();
+        let mut ignored = false;
+        for rule in &self.rules {
+            if rule.matches(&segs, is_dir) {
+                ignored = !rule.negated;
+            }
+        }
+        ignored
+    }
+}
+
+/// Checks built-in non-overridable sensitive-file rules against a normalized path (ASCII
+/// case-insensitive). Applies regardless of whether the path is inside or outside `work_dir`.
+fn check_builtin_sensitive_path(path: &Path, for_write: bool) -> Result<(), String> {
+    let mut rev_comps = path.components().rev();
+    if let (Some(Component::Normal(last)), Some(Component::Normal(prev))) =
+        (rev_comps.next(), rev_comps.next())
+        && prev.to_string_lossy().eq_ignore_ascii_case(".git")
+        && last.to_string_lossy().eq_ignore_ascii_case("config")
+    {
+        return Err(
+            "Refused by workspace secret-file guard: access to .git/config is not allowed".into(),
+        );
+    }
+
+    let Some(name_os) = path.file_name() else {
+        return Ok(());
+    };
+    let name = name_os.to_string_lossy();
+    let low = name.to_ascii_lowercase();
+
+    if for_write && low == ".bateignore" {
+        return Err(
+            "Refused by workspace secret-file guard: writing .bateignore is not allowed".into(),
+        );
+    }
+
+    if low == ".env" || (low.starts_with(".env.") && !SAFE_ENV_TEMPLATES.contains(&low.as_str())) {
+        return Err(format!(
+            "Refused by workspace secret-file guard: access to {name} is not allowed"
+        ));
+    }
+
+    if SENSITIVE_KEY_SUFFIXES.iter().any(|s| low.ends_with(s))
+        || SENSITIVE_EXACT_NAMES.contains(&low.as_str())
+    {
+        return Err(format!(
+            "Refused by workspace secret-file guard: access to {name} is not allowed"
+        ));
+    }
+
+    Ok(())
+}
+
+fn load_bateignore_rules(work_dir: &Path) -> Vec<IgnoreRule> {
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(work_dir.join(".bateignore"))
+    else {
+        return Vec::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if file
+        .take((MAX_BATEIGNORE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return Vec::new();
+    }
+    let slice = if buf.len() > MAX_BATEIGNORE_BYTES {
+        if buf[MAX_BATEIGNORE_BYTES] == b'\n' {
+            &buf[..MAX_BATEIGNORE_BYTES]
+        } else {
+            let capped = &buf[..MAX_BATEIGNORE_BYTES];
+            match capped.iter().rposition(|&b| b == b'\n') {
+                Some(pos) => &capped[..pos],
+                None => return Vec::new(),
+            }
+        }
+    } else {
+        buf.as_slice()
+    };
+    let text = String::from_utf8_lossy(slice);
+    parse_bateignore(&text)
+}
+
+fn parse_bateignore(text: &str) -> Vec<IgnoreRule> {
+    let mut rules = Vec::new();
+    for raw_line in text.split('\n') {
+        if rules.len() >= MAX_BATEIGNORE_PATTERNS {
+            break;
+        }
+        let line = raw_line.trim_end_matches('\r').trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (negated, rest) = match line.strip_prefix('!') {
+            Some(r) => (true, r),
+            None => (false, line),
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        let (anchored_lead, rest) = if let Some(r) = rest.strip_prefix('/') {
+            (true, r)
+        } else if let Some(r) = rest.strip_prefix("./") {
+            (true, r)
+        } else {
+            (false, rest)
+        };
+        let (dir_only, rest) = match rest.strip_suffix('/') {
+            Some(r) => (true, r),
+            None => (false, rest),
+        };
+        let rest = rest.trim_matches('/');
+        if rest.is_empty() {
+            continue;
+        }
+        let has_interior_slash = rest.contains('/');
+        let mut segments: Vec<String> = Vec::new();
+        for seg in rest.split('/') {
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+            if seg == "**" {
+                if segments.last().map(String::as_str) != Some("**") {
+                    segments.push("**".into());
+                }
+            } else {
+                let mut norm = String::with_capacity(seg.len());
+                let mut prev_star = false;
+                for c in seg.chars() {
+                    if c == '*' {
+                        if !prev_star {
+                            norm.push('*');
+                        }
+                        prev_star = true;
+                    } else {
+                        norm.push(c);
+                        prev_star = false;
+                    }
+                }
+                segments.push(norm);
+            }
+        }
+        if segments.is_empty() {
+            continue;
+        }
+        // `foo/**` matches everything inside `foo/`, not `foo` itself, so expand trailing `**`
+        // after a prefix into `["*", "**"]`.
+        if segments.len() > 1 && segments.last().map(String::as_str) == Some("**") {
+            let last = segments.len() - 1;
+            segments.insert(last, "*".into());
+        }
+        let anchored =
+            anchored_lead || has_interior_slash || segments.len() > 1 || segments[0] == "**";
+        rules.push(IgnoreRule {
+            negated,
+            dir_only,
+            anchored,
+            segments,
+        });
+    }
+    rules
+}
+
+impl IgnoreRule {
+    fn matches(&self, rel_segs: &[&str], is_dir: bool) -> bool {
+        if rel_segs.is_empty() {
+            return false;
+        }
+        for prefix_len in 1..rel_segs.len() {
+            if self.matches_exact(&rel_segs[..prefix_len]) {
+                return true;
+            }
+        }
+        if !self.dir_only || is_dir {
+            return self.matches_exact(rel_segs);
+        }
+        false
+    }
+
+    fn matches_exact(&self, segs: &[&str]) -> bool {
+        if self.anchored {
+            segs_match(&self.segments, segs)
+        } else {
+            debug_assert_eq!(self.segments.len(), 1);
+            segs.last()
+                .is_some_and(|name| glob_seg_match(&self.segments[0], name))
+        }
+    }
+}
+
+fn strip_workspace_prefix(candidate: &Path, base: &Path) -> Option<PathBuf> {
+    let mut cand = candidate.components();
+    for b_comp in base.components() {
+        let c_comp = cand.next()?;
+        if !component_eq(c_comp, b_comp) {
+            return None;
+        }
+    }
+    let rel: PathBuf = cand.collect();
+    if rel.as_os_str().is_empty() {
+        None
+    } else {
+        Some(rel)
+    }
+}
+
+fn relative_to_workspace(candidate: &Path, primary: &Path, fallback: &Path) -> Option<PathBuf> {
+    strip_workspace_prefix(candidate, primary)
+        .or_else(|| strip_workspace_prefix(candidate, fallback))
+}
+
+fn glob_char_eq(a: char, b: char) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        a.eq_ignore_ascii_case(&b)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        a == b
+    }
+}
+
+/// Linear/polynomial ReDoS-free matcher for a single path segment supporting `*` and `?`.
+fn glob_seg_match(pat: &str, text: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if pi < p.len() && (p[pi] == '?' || glob_char_eq(p[pi], t[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// ReDoS-free matcher across path segments supporting `*`, `?`, and `**`.
+fn segs_match(p_segs: &[String], t_segs: &[&str]) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < t_segs.len() {
+        if pi < p_segs.len() && p_segs[pi] == "**" {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if pi < p_segs.len() && glob_seg_match(&p_segs[pi], t_segs[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p_segs.len() && p_segs[pi] == "**" {
+        pi += 1;
+    }
+    pi == p_segs.len()
 }
 
 #[cfg(test)]
@@ -1457,5 +1938,367 @@ mod tests {
         }
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn workspace_guard_blocks_builtin_secret_files_and_allows_safe_env_templates() {
+        let work = temp_dir("ws-builtin");
+        fs::create_dir_all(work.join(".git")).unwrap();
+        fs::create_dir_all(work.join("sub")).unwrap();
+
+        let blocked = [
+            ".env",
+            ".ENV",
+            ".env.local",
+            ".env.production",
+            ".Env.Staging",
+            ".env.example.local",
+            "sub/.env",
+            "sub/.env.dev",
+            "cert.pem",
+            "CERT.PEM",
+            "server.key",
+            "Server.Key",
+            "bundle.p12",
+            "client.pfx",
+            "keystore.jks",
+            "id_rsa",
+            "ID_RSA",
+            "sub/id_ed25519",
+            "id_ecdsa",
+            "id_dsa",
+            ".npmrc",
+            ".netrc",
+            ".pypirc",
+            ".git-credentials",
+            ".git/config",
+            ".GIT/Config",
+            "sub/.git/config",
+        ];
+        for rel in blocked {
+            let p = work.join(rel);
+            for for_write in [false, true] {
+                let Err(err) = check_workspace_path(&p, &work, for_write) else {
+                    panic!("expected workspace guard to block {rel} (for_write={for_write})");
+                };
+                assert!(
+                    err.starts_with("Refused by workspace secret-file guard:"),
+                    "unexpected error for {rel}: {err}"
+                );
+            }
+        }
+
+        // Safe .env templates and benign lookalikes remain allowed for both read and write.
+        let allowed = [
+            ".env.example",
+            ".ENV.EXAMPLE",
+            ".env.sample",
+            ".env.template",
+            ".env.dist",
+            ".env.schema",
+            "sub/.env.example",
+            "id_rsa.pub",
+            "id_ed25519.pub",
+            "docs/pem_guide.md",
+            "config",
+            "sub/config.toml",
+            ".git/HEAD",
+            "readme.txt",
+        ];
+        for rel in allowed {
+            let p = work.join(rel);
+            for for_write in [false, true] {
+                assert!(
+                    check_workspace_path(&p, &work, for_write).is_ok(),
+                    "expected benign path {rel} (for_write={for_write}) to pass"
+                );
+            }
+        }
+
+        // Built-in secret-file rules also apply to paths outside `work_dir`.
+        let outside = temp_dir("ws-builtin-outside");
+        assert!(check_workspace_path(&outside.join(".env"), &work, false).is_err());
+        assert!(check_workspace_path(&outside.join("tls.key"), &work, false).is_err());
+        assert!(check_workspace_path(&outside.join(".env.example"), &work, false).is_ok());
+
+        fs::remove_dir_all(&work).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn workspace_guard_blocks_symlinks_both_ways_and_protects_bateignore_writes() {
+        let work = temp_dir("ws-symlinks");
+        fs::write(work.join("readme.txt"), "hello\n").unwrap();
+        fs::write(work.join(".env"), "MARKER_ENV=1\n").unwrap();
+        fs::write(work.join(".bateignore"), "secrets/\n").unwrap();
+        fs::create_dir_all(work.join(".git")).unwrap();
+        fs::write(work.join(".git/config"), "[core]\n").unwrap();
+
+        // Symlink named `innocent.txt` pointing to `.env` -> blocked.
+        let to_env = work.join("innocent.txt");
+        symlink(work.join(".env"), &to_env).unwrap();
+        assert!(check_workspace_path(&to_env, &work, false).is_err());
+        assert!(check_workspace_path(&to_env, &work, true).is_err());
+
+        // Symlink named `.env` in a subdir pointing to `readme.txt` -> blocked lexically.
+        fs::create_dir_all(work.join("dir")).unwrap();
+        let named_env = work.join("dir/.env");
+        symlink(work.join("readme.txt"), &named_env).unwrap();
+        assert!(check_workspace_path(&named_env, &work, false).is_err());
+        assert!(check_workspace_path(&named_env, &work, true).is_err());
+
+        // Dangling symlink pointing to non-existent `.env.local` -> blocked on write & read.
+        let dangling = work.join("dangling_link");
+        symlink(work.join(".env.local"), &dangling).unwrap();
+        assert!(check_workspace_path(&dangling, &work, false).is_err());
+        assert!(check_workspace_path(&dangling, &work, true).is_err());
+
+        // Symlink to `.git/config` and `..` traversal to `.git/config` -> blocked.
+        let to_git_cfg = work.join("gitcfg_link");
+        symlink(work.join(".git/config"), &to_git_cfg).unwrap();
+        assert!(check_workspace_path(&to_git_cfg, &work, false).is_err());
+        assert!(check_workspace_path(&work.join("dir/../.git/config"), &work, false).is_err());
+
+        // `.bateignore` is readable (`for_write == false`), but writes/edits are refused
+        // both directly and through symlinks.
+        let ignore_file = work.join(".bateignore");
+        assert!(check_workspace_path(&ignore_file, &work, false).is_ok());
+        assert!(check_workspace_path(&ignore_file, &work, true).is_err());
+        let to_ignore = work.join("rules_link");
+        symlink(&ignore_file, &to_ignore).unwrap();
+        assert!(check_workspace_path(&to_ignore, &work, false).is_ok());
+        assert!(check_workspace_path(&to_ignore, &work, true).is_err());
+        let named_ignore = work.join("dir/.bateignore");
+        symlink(work.join("readme.txt"), &named_ignore).unwrap();
+        assert!(check_workspace_path(&named_ignore, &work, true).is_err());
+
+        fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn bateignore_supports_globs_negation_anchoring_and_never_overrides_builtins() {
+        let work = temp_dir("ws-bateignore");
+        fs::create_dir_all(work.join("secrets")).unwrap();
+        fs::create_dir_all(work.join("nested/secrets")).unwrap();
+        fs::create_dir_all(work.join("root_only")).unwrap();
+        fs::create_dir_all(work.join("nested/root_only")).unwrap();
+        fs::create_dir_all(work.join("infra/a/b")).unwrap();
+        fs::write(work.join("secrets/token.txt"), "MARKER_SECRET\n").unwrap();
+        fs::write(work.join("public.txt"), "MARKER_PUBLIC\n").unwrap();
+
+        fs::write(
+            work.join(".bateignore"),
+            "# comment line\r\n\
+             \r\n\
+             secrets/\r\n\
+             /root_only/\r\n\
+             *.tfstate\r\n\
+             !public.tfstate\r\n\
+             infra/**/state?.json\r\n\
+             !.env\r\n\
+             !*.key\r\n\
+             !.git/config\r\n",
+        )
+        .unwrap();
+
+        let ignore = WorkspaceIgnore::load(&work);
+
+        // Directory prefix rules.
+        assert!(ignore.is_dir_ignored(&work.join("secrets"), &work));
+        assert!(ignore.is_dir_ignored(&work.join("nested/secrets"), &work));
+        assert!(ignore.is_dir_ignored(&work.join("root_only"), &work));
+        assert!(!ignore.is_dir_ignored(&work.join("nested/root_only"), &work));
+        assert!(!ignore.is_dir_ignored(&work.join("infra"), &work));
+
+        // Files inside ignored dirs are refused; anchored `/root_only/` does not ignore nested copy.
+        assert!(
+            ignore
+                .check_path(&work.join("secrets/token.txt"), &work, false)
+                .is_err()
+        );
+        assert!(
+            ignore
+                .check_path(&work.join("nested/secrets/x.txt"), &work, false)
+                .is_err()
+        );
+        assert!(
+            ignore
+                .check_path(&work.join("root_only/x.txt"), &work, false)
+                .is_err()
+        );
+        assert!(
+            ignore
+                .check_path(&work.join("nested/root_only/x.txt"), &work, false)
+                .is_ok()
+        );
+
+        // Globs (`*`, `?`, `**`) and `!` negation.
+        assert!(
+            ignore
+                .check_path(&work.join("prod.tfstate"), &work, false)
+                .is_err()
+        );
+        assert!(
+            ignore
+                .check_path(&work.join("infra/prod.tfstate"), &work, false)
+                .is_err()
+        );
+        assert!(
+            ignore
+                .check_path(&work.join("public.tfstate"), &work, false)
+                .is_ok()
+        );
+        assert!(
+            ignore
+                .check_path(&work.join("infra/public.tfstate"), &work, false)
+                .is_ok()
+        );
+        assert!(
+            ignore
+                .check_path(&work.join("infra/a/b/state1.json"), &work, false)
+                .is_err()
+        );
+        assert!(
+            ignore
+                .check_path(&work.join("infra/state2.json"), &work, false)
+                .is_err()
+        );
+        assert!(
+            ignore
+                .check_path(&work.join("infra/state10.json"), &work, false)
+                .is_ok()
+        );
+
+        // `!` in `.bateignore` NEVER overrides built-in sensitive-file rules.
+        assert!(ignore.check_path(&work.join(".env"), &work, false).is_err());
+        assert!(
+            ignore
+                .check_path(&work.join("tls.key"), &work, false)
+                .is_err()
+        );
+        assert!(
+            ignore
+                .check_path(&work.join(".git/config"), &work, false)
+                .is_err()
+        );
+
+        // Symlink to `.bateignore`-ignored file AND symlink inside ignored dir to public file.
+        let link_to_secret = work.join("escape_secret.txt");
+        symlink(work.join("secrets/token.txt"), &link_to_secret).unwrap();
+        assert!(ignore.check_path(&link_to_secret, &work, false).is_err());
+
+        let link_in_secret = work.join("secrets/alias_public.txt");
+        symlink(work.join("public.txt"), &link_in_secret).unwrap();
+        assert!(ignore.check_path(&link_in_secret, &work, false).is_err());
+
+        // Symlink named like an ignored directory pointing to a public directory is also refused.
+        fs::create_dir_all(work.join("public_dir")).unwrap();
+        let sym_dir_secret = work.join("dir_alias_test");
+        fs::create_dir_all(&sym_dir_secret).unwrap();
+        let sym_secrets = sym_dir_secret.join("secrets");
+        symlink(work.join("public_dir"), &sym_secrets).unwrap();
+        assert!(ignore.check_path(&sym_secrets, &work, false).is_err());
+
+        // Filenames containing literal `*` (e.g. `*prod.tfstate`) must still match `*.tfstate`.
+        assert!(glob_seg_match("*.tfstate", "*prod.tfstate"));
+        assert!(
+            ignore
+                .check_path(&work.join("*prod.tfstate"), &work, false)
+                .is_err()
+        );
+
+        // Adversarial ReDoS pattern completes immediately without exponential backtracking.
+        let long_input = format!("{}c", "a".repeat(2000));
+        assert!(!glob_seg_match("a*a*a*a*a*a*b", &long_input));
+
+        // `.bateignore` rules apply only to paths inside `work_dir`.
+        let outside = temp_dir("ws-bateignore-outside");
+        assert!(
+            ignore
+                .check_path(&outside.join("prod.tfstate"), &work, false)
+                .is_ok()
+        );
+
+        fs::remove_dir_all(&work).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn bateignore_ignores_symlinks_hardlinks_and_enforces_size_and_pattern_bounds() {
+        // 1. Symlinked `.bateignore` is ignored safely (built-ins remain active).
+        let work_sym = temp_dir("ws-ignore-sym");
+        fs::write(work_sym.join("real_rules"), "blocked.txt\n").unwrap();
+        symlink(work_sym.join("real_rules"), work_sym.join(".bateignore")).unwrap();
+        let ignore = WorkspaceIgnore::load(&work_sym);
+        assert!(
+            ignore
+                .check_path(&work_sym.join("blocked.txt"), &work_sym, false)
+                .is_ok()
+        );
+        assert!(
+            ignore
+                .check_path(&work_sym.join(".env"), &work_sym, false)
+                .is_err()
+        );
+        fs::remove_dir_all(&work_sym).unwrap();
+
+        // 2. Hardlinked `.bateignore` (`nlink > 1`) is ignored safely.
+        let work_hl = temp_dir("ws-ignore-hl");
+        fs::write(work_hl.join("other_rules"), "blocked.txt\n").unwrap();
+        fs::hard_link(work_hl.join("other_rules"), work_hl.join(".bateignore")).unwrap();
+        let ignore = WorkspaceIgnore::load(&work_hl);
+        assert!(
+            ignore
+                .check_path(&work_hl.join("blocked.txt"), &work_hl, false)
+                .is_ok()
+        );
+        fs::remove_dir_all(&work_hl).unwrap();
+
+        // 3. 512 non-comment pattern cap.
+        let work_512 = temp_dir("ws-ignore-512");
+        let mut content = String::new();
+        for i in 0..520 {
+            content.push_str(&format!("# comment {i}\npattern_{i}.dat\n"));
+        }
+        fs::write(work_512.join(".bateignore"), &content).unwrap();
+        let ignore = WorkspaceIgnore::load(&work_512);
+        assert!(
+            ignore
+                .check_path(&work_512.join("pattern_0.dat"), &work_512, false)
+                .is_err()
+        );
+        assert!(
+            ignore
+                .check_path(&work_512.join("pattern_511.dat"), &work_512, false)
+                .is_err()
+        );
+        assert!(
+            ignore
+                .check_path(&work_512.join("pattern_512.dat"), &work_512, false)
+                .is_ok()
+        );
+        fs::remove_dir_all(&work_512).unwrap();
+
+        // 4. 64 KiB (`65_536` byte) cap: rules before cap load, rules past cap are not parsed.
+        let work_64k = temp_dir("ws-ignore-64k");
+        let mut content = String::from("before_cap.dat\n");
+        let comment_line = format!("# {}\n", "x".repeat(120));
+        while content.len() < MAX_BATEIGNORE_BYTES {
+            content.push_str(&comment_line);
+        }
+        content.push_str("after_cap.dat\n");
+        fs::write(work_64k.join(".bateignore"), &content).unwrap();
+        let ignore = WorkspaceIgnore::load(&work_64k);
+        assert!(
+            ignore
+                .check_path(&work_64k.join("before_cap.dat"), &work_64k, false)
+                .is_err()
+        );
+        assert!(
+            ignore
+                .check_path(&work_64k.join("after_cap.dat"), &work_64k, false)
+                .is_ok()
+        );
+        fs::remove_dir_all(&work_64k).unwrap();
     }
 }
