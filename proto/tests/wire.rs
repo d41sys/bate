@@ -14,6 +14,7 @@ fn a_prompt_request_is_one_flat_json_object() {
             text: "hi".into(),
             check: false,
             check_back: false,
+            mode: proto::TurnMode::Act,
         },
     };
     assert_eq!(

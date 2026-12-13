@@ -327,11 +327,16 @@ impl Engine {
     }
 
     fn prompt_with(&mut self, nonce: &str, text: &str, check: bool) {
+        self.prompt_mode(nonce, text, check, proto::TurnMode::Act);
+    }
+
+    fn prompt_mode(&mut self, nonce: &str, text: &str, check: bool, mode: proto::TurnMode) {
         let op = Op::Prompt {
             nonce: nonce.into(),
             text: text.into(),
             check,
             check_back: false,
+            mode,
         };
         assert_eq!(self.request(op), None);
         assert_eq!(
@@ -771,6 +776,7 @@ fn a_conversation_that_cannot_be_opened_leaves_none_open() {
         text: "hello".into(),
         check: false,
         check_back: false,
+        mode: proto::TurnMode::Act,
     };
     let error = engine.request(prompt).unwrap();
     assert!(error.contains("no conversation is open"), "{error}");
@@ -3000,6 +3006,7 @@ fn check_back_is_offered_only_when_the_prompt_says_so_and_the_service_carries_it
         text: "set one".into(),
         check: false,
         check_back: true,
+        mode: proto::TurnMode::Act,
     };
     assert_eq!(engine.request(offered_prompt), None);
     let asked = engine.until(|e| matches!(e, Event::CheckBack { .. }));
@@ -6868,4 +6875,196 @@ fn responses_failover_strips_foreign_reasoning_and_compaction_omits_effort() {
     assert_eq!(reqs[4]["model"], "gpt-primary");
     assert!(reqs[4].get("reasoning").is_none());
     assert!(reqs[4].get("include").is_none());
+}
+
+#[test]
+fn plan_mode_restricts_tools_and_blocks_mutating_calls_while_allowing_reads() {
+    let dir = workdir("plan-mode");
+    fs::write(dir.join("README.md"), "hello plan mode\n").unwrap();
+    let model = Model::serve(vec![
+        // Turn 1 (Plan mode), Round 1: allowed read + plan, plus hallucinated mutating tools.
+        vec![
+            call("r1", "read", json!({"path": "README.md"})),
+            call(
+                "p1",
+                "plan",
+                json!({"steps": [{"step": "Inspect README", "status": "done"}]}),
+            ),
+            call(
+                "w1",
+                "write",
+                json!({"path": "pwned.txt", "content": "nope"}),
+            ),
+            call("x1", "run", json!({"command": "touch ran.txt"})),
+            call(
+                "e1",
+                "edit",
+                json!({"path": "README.md", "old": "hello", "new": "hacked"}),
+            ),
+            call(
+                "a1",
+                "apply_patch",
+                json!({"patch": "*** Begin Patch\n*** Add File: patched.txt\n+x\n*** End Patch\n"}),
+            ),
+        ],
+        // Turn 1 (Plan mode), Round 2: final plan text.
+        vec![text("Proposed plan: update README.md after approval.")],
+        // Turn 2 (Act mode): verify full toolset is restored.
+        vec![text("Ready to act.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    // Configure a peer bot so `message_bot` would normally be offered in Act mode.
+    assert_eq!(
+        engine.request(Op::Peers {
+            peers: vec![proto::projects::Peer {
+                id: "b2".into(),
+                name: "Helper".into(),
+                lead: false,
+            }],
+            leads: true,
+        }),
+        None
+    );
+
+    // Turn 1 in Plan mode (even with `check_back: true`, `check_back` must not be offered).
+    let plan_op = Op::Prompt {
+        nonce: "n-plan".into(),
+        text: "Inspect README.md and propose a plan.".into(),
+        check: false,
+        check_back: true,
+        mode: proto::TurnMode::Plan,
+    };
+    assert_eq!(engine.request(plan_op), None);
+    assert_eq!(
+        engine.next(),
+        Event::TurnStart {
+            nonce: "n-plan".into()
+        }
+    );
+
+    let mut events = Vec::new();
+    let mut asked_questions = Vec::new();
+    loop {
+        let ev = engine.next();
+        if let Event::Question {
+            ref question,
+            ref kind,
+            ref target,
+            ..
+        } = ev
+        {
+            asked_questions.push((*kind, target.clone()));
+            assert_eq!(
+                engine.request(Op::Answer {
+                    question: question.clone(),
+                    choice: "Approve".into(),
+                }),
+                None
+            );
+        }
+        let done_now = is_turn_end(&ev);
+        events.push(ev);
+        if done_now {
+            break;
+        }
+    }
+    assert_eq!(ended(&events), &done());
+
+    // Only `read` asked a permission question; blocked mutating calls never asked.
+    assert_eq!(
+        asked_questions,
+        vec![(Some(Kind::Read), Some("README.md".into()))]
+    );
+
+    let expected_block = "Blocked: this turn is in Plan mode (read-only). Ask the user before switching to Act mode to make changes.";
+    let tool_end = |id: &str| {
+        events
+            .iter()
+            .find_map(|e| match e {
+                Event::ToolEnd {
+                    call,
+                    output,
+                    is_error,
+                    ..
+                } if call == id => Some((output.as_str(), *is_error)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing ToolEnd for {id}: {events:?}"))
+    };
+    let (read_out, read_err) = tool_end("r1");
+    assert!(!read_err, "{read_out}");
+    assert!(read_out.contains("hello plan mode"), "{read_out}");
+    assert_eq!(tool_end("p1"), ("Plan updated.", false));
+    assert_eq!(tool_end("w1"), (expected_block, true));
+    assert_eq!(tool_end("x1"), (expected_block, true));
+    assert_eq!(tool_end("e1"), (expected_block, true));
+    assert_eq!(tool_end("a1"), (expected_block, true));
+
+    // Disk state remained completely untouched.
+    assert!(!dir.join("pwned.txt").exists());
+    assert!(!dir.join("ran.txt").exists());
+    assert!(!dir.join("patched.txt").exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("README.md")).unwrap(),
+        "hello plan mode\n"
+    );
+
+    // Turn 2 in Act mode restores the full toolset.
+    engine.prompt_mode("n-act", "Now act.", false, proto::TurnMode::Act);
+    let act_events = engine.until(is_turn_end);
+    assert_eq!(ended(&act_events), &done());
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 3);
+
+    // Inspect Request 0 (Plan mode) tools & system prompt.
+    let plan_tools: Vec<&str> = reqs[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    for allowed in ["read", "search", "find_files", "web_fetch", "plan"] {
+        assert!(
+            plan_tools.contains(&allowed),
+            "Plan mode must offer `{allowed}`: {plan_tools:?}"
+        );
+    }
+    for forbidden in [
+        "write",
+        "edit",
+        "apply_patch",
+        "run",
+        "browser",
+        "desktop",
+        "check_back",
+        "message_bot",
+        "fan_out",
+        "agent",
+    ] {
+        assert!(
+            !plan_tools.contains(&forbidden),
+            "Plan mode must omit `{forbidden}`: {plan_tools:?}"
+        );
+    }
+    let system_prompt = reqs[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        system_prompt.contains("Plan mode (read-only)"),
+        "{system_prompt}"
+    );
+
+    // Inspect Request 2 (Act mode): mutating tools are offered again.
+    let act_tools: Vec<&str> = reqs[2]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    for restored in ["write", "edit", "apply_patch", "run", "read", "plan"] {
+        assert!(
+            act_tools.contains(&restored),
+            "Act mode must offer `{restored}`: {act_tools:?}"
+        );
+    }
 }

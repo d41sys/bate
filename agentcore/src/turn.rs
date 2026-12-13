@@ -12,7 +12,7 @@ use crate::{Out, Work};
 use proto::connectors::Connector;
 use proto::permissions::{APPROVE, DENY, Kind};
 use proto::projects::Peer;
-use proto::{CheckResult, Event, TurnEnd};
+use proto::{CheckResult, Event, TurnEnd, TurnMode};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -90,6 +90,8 @@ pub struct Turn {
     /// The answer of this turn is checked before the turn ends (the person started it, and the
     /// bot's check is on).
     pub check: bool,
+    /// `Act` (default) allows normal tools; `Plan` restricts the turn to read-only inspection and planning.
+    pub mode: TurnMode,
     /// From `answer` and `reply`, already checked against what the turn waits on.
     pub answers: AnswerBox,
     pub steer: Mutex<Receiver<String>>,
@@ -229,6 +231,44 @@ const FAN_OUT_MAX_STEPS: u32 = 10;
 /// Maximum bytes returned by a single `fan_out` worker.
 const FAN_OUT_OUTPUT_CAP: usize = 8 * 1024;
 const FAN_OUT_SYSTEM: &str = "\n\nYou are a disposable read-only research worker. Only use read-only tools (`read`, `search`, `web_fetch`) to gather facts for your single assigned item, then return a concise factual summary.";
+/// Returned to the model when a disallowed tool is called during a read-only Plan-mode turn.
+const PLAN_MODE_BLOCKED: &str = "Blocked: this turn is in Plan mode (read-only). Ask the user before switching to Act mode to make changes.";
+/// Appended to the system prompt when a turn runs in read-only Plan mode.
+const PLAN_MODE_SYSTEM: &str = "\n\nPlan mode (read-only): this turn is strictly read-only. You may inspect files, search the codebase, fetch web pages, and outline steps with `plan`, but you cannot write or edit files, run commands, message other bots, or perform external actions. Inspect what you need and propose a concrete plan without making changes; ask the user before switching to Act mode to apply changes.";
+
+/// Whether `tool` is permitted during a read-only Plan-mode turn.
+fn is_plan_mode_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "read" | "search" | "find_files" | "web_fetch" | PLAN | "list_peers"
+    )
+}
+
+/// The JSON definition of the built-in `plan` checklist tool.
+fn plan_tool_definition() -> Value {
+    json!({"type": "function", "function": {"name": PLAN,
+        "description": "Track steps on large multi-phase tasks (5+ distinct steps). Skip for quick or simple tasks. Always call `plan` in the SAME turn alongside your next tool call—never spend a turn calling `plan` alone. Send the full list each time.",
+        "parameters": {"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "object",
+            "properties": {
+                "step": {"type": "string", "description": "A few words"},
+                "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}},
+            "required": ["step", "status"]}}},
+            "required": ["steps"]}}})
+}
+
+/// Strictly read-only subset of tools offered when a turn runs in `TurnMode::Plan`.
+fn plan_mode_tool_list() -> Value {
+    let mut tools = tools::definitions();
+    if let Value::Array(list) = &mut tools {
+        list.retain(|t| {
+            t["function"]["name"]
+                .as_str()
+                .is_some_and(is_plan_mode_tool)
+        });
+        list.push(plan_tool_definition());
+    }
+    tools
+}
 
 /// The JSON Schema for `browser`'s parameters.
 fn browser_schema() -> &'static Value {
@@ -374,14 +414,7 @@ fn tool_list(
                     "check": {"type": "string", "description": "One shell command, the acceptance test of the work: exit code 0 means it is done. It must end within 10 minutes. Runs as a command of that bot, so it may be asked about, or refused."}},
                     "required": ["bot", "text"]}}}));
         }
-        list.push(json!({"type": "function", "function": {"name": PLAN,
-            "description": "Track steps on large multi-phase tasks (5+ distinct steps). Skip for quick or simple tasks. Always call `plan` in the SAME turn alongside your next tool call—never spend a turn calling `plan` alone. Send the full list each time.",
-            "parameters": {"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "object",
-                "properties": {
-                    "step": {"type": "string", "description": "A few words"},
-                    "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}},
-                "required": ["step", "status"]}}},
-                "required": ["steps"]}}}));
+        list.push(plan_tool_definition());
         list.push(json!({"type": "function", "function": {"name": PROPOSE_ROUTINE,
             "description": "Draft a routine proposal card for the user to inspect and confirm before any routine is created. Read-only: never creates or modifies a routine by itself. Use `schedule.frequency: \"once\"` with `runAtMs` (Unix ms) for a one-shot run, or a recurring frequency (`minutes`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`) with `time` (`HH:MM`).",
             "parameters": {"type": "object", "properties": {
@@ -1346,6 +1379,8 @@ impl Turn {
             Err("Not run: the turn was aborted.".into())
         } else if let Some(why) = skip {
             Err(format!("Not run: {why}"))
+        } else if self.mode.is_plan() && !is_plan_mode_tool(&call.name) {
+            Err(PLAN_MODE_BLOCKED.into())
         } else {
             args.and_then(|args| self.call(mcp, &call.name, &args, depth))
         };
@@ -1693,6 +1728,9 @@ impl Turn {
     }
 
     fn tools(&self, mcp: &Servers, depth: usize) -> Value {
+        if self.mode.is_plan() {
+            return plan_mode_tool_list();
+        }
         if should_defer_schemas(mcp, &self.blocked_tools) {
             let hydrated = lock(&self.hydrated_tools).clone();
             tool_list(
@@ -1717,6 +1755,10 @@ impl Turn {
 
     fn system_with_mcp(&self, mcp: &Servers) -> String {
         let mut base = self.system();
+        if self.mode.is_plan() {
+            base.push_str(PLAN_MODE_SYSTEM);
+            return base;
+        }
         base.push_str(&connector_instructions(mcp));
         if should_defer_schemas(mcp, &self.blocked_tools) {
             let catalog = mcp.catalog(&self.blocked_tools);
@@ -1778,7 +1820,7 @@ impl Turn {
 
     /// The part of the system prompt about the other bots; empty when there are none.
     fn peers_prompt(&self) -> String {
-        if self.peers.is_empty() {
+        if self.peers.is_empty() || self.mode.is_plan() {
             return String::new();
         }
         let mut text = format!(
@@ -2000,6 +2042,9 @@ impl Turn {
         args: &Map<String, Value>,
         depth: usize,
     ) -> Result<String, String> {
+        if self.mode.is_plan() && !is_plan_mode_tool(tool) {
+            return Err(PLAN_MODE_BLOCKED.into());
+        }
         if tool == LOAD_TOOL_SCHEMA {
             return self.load_tool_schema(mcp, args);
         }

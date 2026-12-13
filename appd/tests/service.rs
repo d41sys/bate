@@ -22968,3 +22968,169 @@ fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() 
         .unwrap();
     assert_eq!(remaining, 0);
 }
+
+#[test]
+fn plan_mode_validates_forwards_through_queue_and_denies_mutating_questions_fail_closed() {
+    let home = home("plan-mode");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.ok("create_bot", json!({"name": "Planner"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Even when a bot has permissive `always` levels, Plan mode must still fail-closed on mutations.
+    for kind in ["write", "run", "connector", "desktop", "browser_act"] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": "always"}),
+        );
+    }
+
+    // Invalid mode values return `bad_request`.
+    let id = w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "n-bogus", "text": "hi", "mode": "bogus"}),
+    );
+    let bogus = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(bogus["success"], false, "{bogus}");
+    assert_eq!(bogus["code"], "bad_request", "{bogus}");
+
+    let id = w.send(
+        "prompt",
+        json!({"bot": bot, "nonce": "n-num", "text": "hi", "mode": 42}),
+    );
+    let non_str = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(non_str["success"], false, "{non_str}");
+    assert_eq!(non_str["code"], "bad_request", "{non_str}");
+
+    let run_choice = |w: &mut Window, nonce: &str, text: &str, mode: Option<&str>| -> String {
+        let mut req = json!({"bot": bot, "nonce": nonce, "text": text});
+        if let Some(m) = mode {
+            req["mode"] = json!(m);
+        }
+        w.ok("prompt", req);
+        let mut out = String::new();
+        loop {
+            let f = w.wait_for(|f| {
+                f["type"] == "transcript"
+                    && f["bot"] == bot
+                    && matches!(
+                        f["entry"]["type"].as_str(),
+                        Some("text" | "turn_end" | "question")
+                    )
+            });
+            match f["entry"]["type"].as_str() {
+                Some("question") => panic!("Plan mode must not surface approval prompt: {f}"),
+                Some("text") => out.push_str(f["entry"]["delta"].as_str().unwrap_or("")),
+                Some("turn_end") => break out,
+                _ => {}
+            }
+        }
+    };
+
+    // Read-only action succeeds in Plan mode.
+    assert_eq!(
+        run_choice(&mut w, "n-read", "do read notes.txt", Some("plan")),
+        "chose Approve"
+    );
+
+    // Mutating kinds and unconfirmed connector tools are auto-denied without prompting the user.
+    assert_eq!(
+        run_choice(&mut w, "n-write", "do write out.txt", Some("plan")),
+        "chose Deny"
+    );
+    assert_eq!(
+        run_choice(&mut w, "n-run", "do run echo hi", Some("plan")),
+        "chose Deny"
+    );
+    assert_eq!(
+        run_choice(
+            &mut w,
+            "n-conn",
+            "do connector unconfirmed__mutate",
+            Some("plan")
+        ),
+        "chose Deny"
+    );
+    assert_eq!(
+        run_choice(&mut w, "n-desk", "do desktop press 1", Some("plan")),
+        "chose Deny"
+    );
+    assert_eq!(
+        run_choice(&mut w, "n-bact", "do browser_act click", Some("plan")),
+        "chose Deny"
+    );
+    assert_eq!(
+        run_choice(&mut w, "n-hard", "do hard_stop checkout", Some("plan")),
+        "chose Deny"
+    );
+
+    // Default (omitted) mode resets to Act and allows `write` per the bot's `always` level.
+    assert_eq!(
+        run_choice(&mut w, "n-act", "do write ok.txt", None),
+        "chose Approve"
+    );
+
+    // Queueing a Plan-mode prompt while the bot is busy preserves `mode: "plan"`.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n-work", "text": "work"}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot
+            && f["entry"]["type"] == "turn_start"
+            && f["entry"]["nonce"] == "n-work"
+    });
+    let queued = w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n-qplan", "text": "do write queued.txt", "mode": "plan"}),
+    );
+    assert_eq!(queued, json!({"queued": true}));
+    let list = w.ok("list_queue", json!({"bot": bot}));
+    assert_eq!(
+        list["queue"],
+        json!([{"nonce": "n-qplan", "text": "do write queued.txt", "mode": "plan"}])
+    );
+
+    // Abort the busy turn; the queued Plan-mode prompt drains and still auto-denies `write`.
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot
+            && f["entry"]["type"] == "turn_start"
+            && f["entry"]["nonce"] == "n-qplan"
+    });
+    let mut queued_out = String::new();
+    loop {
+        let f = w.wait_for(|f| {
+            f["type"] == "transcript"
+                && f["bot"] == bot
+                && matches!(
+                    f["entry"]["type"].as_str(),
+                    Some("text" | "turn_end" | "question")
+                )
+        });
+        match f["entry"]["type"].as_str() {
+            Some("question") => panic!("Queued Plan mode must not surface approval prompt: {f}"),
+            Some("text") => queued_out.push_str(f["entry"]["delta"].as_str().unwrap_or("")),
+            Some("turn_end") => break,
+            _ => {}
+        }
+    }
+    assert_eq!(queued_out, "chose Deny");
+
+    // Confirm the engine received `"mode":"plan"` on the wire for both direct and queued prompts,
+    // and omitted `"mode"` for the default Act prompt.
+    let prompts_log = fs::read_to_string(home.join("bots").join(&bot).join("prompts.log")).unwrap();
+    let find_line = |nonce: &str| {
+        prompts_log
+            .lines()
+            .find(|l| l.contains(&format!("\"nonce\":\"{nonce}\"")))
+            .unwrap_or_else(|| panic!("missing `{nonce}` in prompts.log:\n{prompts_log}"))
+    };
+    assert!(find_line("n-read").contains("\"mode\":\"plan\""));
+    assert!(find_line("n-qplan").contains("\"mode\":\"plan\""));
+    assert!(!find_line("n-act").contains("\"mode\""));
+}

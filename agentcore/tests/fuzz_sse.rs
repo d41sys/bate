@@ -373,6 +373,7 @@ impl Engine {
             text: text.into(),
             check: false,
             check_back: false,
+            mode: proto::TurnMode::Act,
         };
         assert_eq!(self.request(op), None);
         assert_eq!(

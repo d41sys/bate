@@ -14,7 +14,7 @@ mod skills;
 mod tools;
 mod turn;
 
-use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request};
+use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request, TurnMode};
 use session::Session;
 use std::io::{self, BufReader};
 use std::path::PathBuf;
@@ -320,7 +320,8 @@ impl Engine {
                 text,
                 check,
                 check_back,
-            } => match self.begin_turn(check) {
+                mode,
+            } => match self.begin_turn(check, mode) {
                 Ok((mut turn, mut work)) => {
                     turn.check_back = check_back;
                     // The response goes first: the service records the prompt before the turn's events.
@@ -411,7 +412,7 @@ impl Engine {
                 }
             }
             // A model call, so it runs like a turn: `abort` and `stop` reach it, and the response comes when it is done.
-            Op::Compact => match self.begin_turn(false) {
+            Op::Compact => match self.begin_turn(false, TurnMode::Act) {
                 Ok((turn, mut work)) => {
                     let inputs = self.inputs.clone();
                     thread::spawn(move || {
@@ -651,7 +652,7 @@ impl Engine {
         }
     }
 
-    fn begin_turn(&mut self, check: bool) -> Result<(turn::Turn, Work), String> {
+    fn begin_turn(&mut self, check: bool, mode: TurnMode) -> Result<(turn::Turn, Work), String> {
         self.idle()?;
         let model = self.model.clone();
         let provider = model::Provider::new(self.refused.clone());
@@ -698,6 +699,7 @@ impl Engine {
             steps: self.steps,
             web_search: self.web_search,
             check,
+            mode,
             control,
             answers: turn::AnswerBox::new(answers_rx),
             steer: std::sync::Mutex::new(steer_rx),

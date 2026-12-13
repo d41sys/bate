@@ -81,6 +81,7 @@ impl OpKind {
                 text: String::new(),
                 check: false,
                 check_back: false,
+                mode: proto::TurnMode::Act,
             },
             Self::Steer => Op::Steer {
                 text: String::new(),

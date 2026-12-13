@@ -176,6 +176,7 @@ pub struct Queued {
     pub conversation: String,
     pub nonce: String,
     pub text: String,
+    pub mode: proto::TurnMode,
 }
 
 /// A later turn a bot set itself with `check_back`: one more turn in `conversation` that starts
@@ -391,7 +392,7 @@ CREATE INDEX IF NOT EXISTS conversations_bot ON conversations(bot, touched_at);
 CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
 CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, text_hash TEXT, PRIMARY KEY(bot, nonce));
-CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(conversation, nonce));
+CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'act', UNIQUE(conversation, nonce));
 CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS later_due ON later(due_ms);
 CREATE TABLE IF NOT EXISTS questions(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, question TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(conversation, question));
@@ -665,6 +666,13 @@ fn migrate(conn: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS file_copies_change ON file_copies(change)",
         [],
     )?;
+    // Queued prompts remember their turn mode (`act` or `plan`).
+    if !has_column(&tx, "queue", "mode")? {
+        tx.execute(
+            "ALTER TABLE queue ADD COLUMN mode TEXT NOT NULL DEFAULT 'act'",
+            [],
+        )?;
+    }
     if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
         let known = "IN (SELECT id FROM bots)";
@@ -2709,14 +2717,16 @@ impl Store {
     /// Prompts waiting for the bot, in the conversations of the bot, in the order they go.
     pub fn queue(&self, bot: &str) -> Result<Vec<Queued>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT q.conversation, q.nonce, q.text FROM queue q JOIN conversations c ON c.id = q.conversation \
+            "SELECT q.conversation, q.nonce, q.text, q.mode FROM queue q JOIN conversations c ON c.id = q.conversation \
              WHERE c.bot = ?1 ORDER BY q.seq",
         )?;
         stmt.query_map([bot], |r| {
+            let mode: String = r.get(3)?;
             Ok(Queued {
                 conversation: r.get(0)?,
                 nonce: r.get(1)?,
                 text: r.get(2)?,
+                mode: proto::TurnMode::parse(&mode).unwrap_or_default(),
             })
         })?
         .collect()
@@ -2731,7 +2741,14 @@ impl Store {
     }
 
     /// Adds a prompt to a conversation, at the back, or (`front`) as the next one to go.
-    pub fn enqueue(&self, conversation: &str, nonce: &str, text: &str, front: bool) -> Result<()> {
+    pub fn enqueue(
+        &self,
+        conversation: &str,
+        nonce: &str,
+        text: &str,
+        mode: proto::TurnMode,
+        front: bool,
+    ) -> Result<()> {
         let seq = if front {
             "(SELECT COALESCE(MIN(seq), 1) - 1 FROM queue)"
         } else {
@@ -2740,9 +2757,9 @@ impl Store {
         self.0
             .execute(
                 &format!(
-                    "INSERT INTO queue(seq, conversation, nonce, text) VALUES ({seq}, ?1, ?2, ?3)"
+                    "INSERT INTO queue(seq, conversation, nonce, text, mode) VALUES ({seq}, ?1, ?2, ?3, ?4)"
                 ),
-                [conversation, nonce, text],
+                [conversation, nonce, text, mode.as_str()],
             )
             .map(drop)
     }
@@ -4630,7 +4647,9 @@ mod tests {
                 .append(&c, 1, &serde_json::json!({"type": "prompt"}))
                 .unwrap();
             store.put_question(&c, "q", &serde_json::json!({})).unwrap();
-            store.enqueue(&c, "n", "text", false).unwrap();
+            store
+                .enqueue(&c, "n", "text", proto::TurnMode::Act, false)
+                .unwrap();
             store.add_later(id, &c, 5, "note", 1).unwrap();
             conversation.insert(id, c);
             store
