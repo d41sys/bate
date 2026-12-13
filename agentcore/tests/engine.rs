@@ -7039,8 +7039,10 @@ fn compaction_extracts_durable_notes_emits_kept_and_preserves_touched_file_outli
         "durable_notes tags must be stripped from stored summary: {turn4_summary}"
     );
     assert!(
-        turn4_summary.contains("## Touched files outline (for navigation)"),
-        "touched-file outline must be preserved in compacted summary: {turn4_summary}"
+        turn4_summary.contains("<untrusted_data source=\"touched_outline\" nonce=\"")
+            && turn4_summary.contains("## Touched files outline (for navigation)")
+            && turn4_summary.contains("</untrusted_data nonce=\""),
+        "touched-file outline must be framed as untrusted data in compacted summary: {turn4_summary}"
     );
     assert!(
         turn4_summary.contains("### src/demo.rs")
@@ -7053,5 +7055,67 @@ fn compaction_extracts_durable_notes_emits_kept_and_preserves_touched_file_outli
             && turn4_summary.contains("L1: # Demo Project")
             && turn4_summary.contains("L3: ## Architecture"),
         "{turn4_summary}"
+    );
+}
+
+#[test]
+fn denied_read_is_never_outlined_after_reopen_and_compaction() {
+    let dir = workdir("denied-read-reopen-outline");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("src/private.rs"),
+        "pub fn secret_private_fn() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/allowed.rs"),
+        "pub fn allowed_public_fn() {}\n",
+    )
+    .unwrap();
+
+    let model = Model::serve(vec![
+        // Turn 1: attempt read on private.rs (denied), then read allowed.rs (approved).
+        vec![call("r1", "read", json!({"path": "src/private.rs"}))],
+        vec![call("r2", "read", json!({"path": "src/allowed.rs"}))],
+        vec![text("Checked allowed.rs only.")],
+        // Turn 2 & Turn 3: enough messages to compact.
+        vec![text("A2")],
+        vec![text("A3")],
+        // Compaction summary after reopen.
+        vec![text("Compacted summary after reopen.")],
+        // Turn 4: inspect summary sent to model.
+        vec![text("A4")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    let session = engine.open_new();
+
+    engine.prompt_as("n1", "Inspect files.");
+    let _ = answer(&mut engine, "Deny");
+    let _ = answer(&mut engine, "Approve");
+    let t1 = engine.until(is_turn_end);
+    assert_eq!(ended(&t1), &done());
+    engine.exchange("n2", "Q2");
+    engine.exchange("n3", "Q3");
+
+    // Reopen the session from disk before compacting.
+    let mut engine = engine.reopen(&dir, &model, &session);
+    assert_eq!(engine.request(Op::Compact), None);
+    engine.exchange("n4", "Q4");
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 7);
+    let turn4_summary = reqs[6]["messages"][1]["content"].as_str().unwrap();
+    assert!(
+        turn4_summary.contains("<untrusted_data source=\"touched_outline\" nonce=\""),
+        "{turn4_summary}"
+    );
+    assert!(
+        turn4_summary.contains("### src/allowed.rs")
+            && turn4_summary.contains("L1: pub fn allowed_public_fn() {}"),
+        "authorized file must be outlined after reopen: {turn4_summary}"
+    );
+    assert!(
+        !turn4_summary.contains("private.rs") && !turn4_summary.contains("secret_private_fn"),
+        "denied file must NEVER be outlined after reopen: {turn4_summary}"
     );
 }

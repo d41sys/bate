@@ -45,9 +45,33 @@ pub fn new_id() -> io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// What the model sees after reading the log `text`.
-fn replay(text: &str) -> Vec<Value> {
+fn push_touched(
+    touched_files: &mut BTreeSet<PathBuf>,
+    touched_order: &mut VecDeque<PathBuf>,
+    path: PathBuf,
+) {
+    if touched_files.contains(&path) {
+        if let Some(pos) = touched_order.iter().position(|p| p == &path) {
+            touched_order.remove(pos);
+        }
+        touched_order.push_back(path);
+        return;
+    }
+    while touched_files.len() >= crate::outline::MAX_TOUCHED_FILES {
+        let Some(oldest) = touched_order.pop_front() else {
+            break;
+        };
+        touched_files.remove(&oldest);
+    }
+    touched_order.push_back(path.clone());
+    touched_files.insert(path);
+}
+
+/// What the model sees (and which authorized files were touched) after reading the log `text`.
+fn replay_full(text: &str) -> (Vec<Value>, BTreeSet<PathBuf>, VecDeque<PathBuf>) {
     let mut messages = Vec::new();
+    let mut touched_files = BTreeSet::new();
+    let mut touched_order = VecDeque::new();
     // A kill mid-write can leave a partial last line: it does not parse and is skipped.
     for line in text
         .lines()
@@ -58,12 +82,24 @@ fn replay(text: &str) -> Vec<Value> {
                 let kept = line["kept"].as_u64().unwrap_or(0) as usize;
                 summarise(&mut messages, line["summary"].as_str().unwrap_or(""), kept);
             }
+            Some("touched") => {
+                if let Some(path) = line["path"].as_str()
+                    && !path.is_empty()
+                {
+                    push_touched(&mut touched_files, &mut touched_order, PathBuf::from(path));
+                }
+            }
             Some(_) => {}
             None if line.is_object() && line["role"].is_string() => messages.push(line),
             None => {}
         }
     }
-    messages
+    (messages, touched_files, touched_order)
+}
+
+#[cfg(test)]
+fn replay(text: &str) -> Vec<Value> {
+    replay_full(text).0
 }
 
 /// Replaces all but the last `kept` messages with `summary`.
@@ -177,7 +213,7 @@ impl Session {
         }
         let path = dir.join(".agentcore/sessions").join(format!("{id}.jsonl"));
         let log = fs::read(&path)?;
-        let messages = replay(&String::from_utf8_lossy(&log));
+        let (messages, touched_files, touched_order) = replay_full(&String::from_utf8_lossy(&log));
         let mut file = OpenOptions::new().append(true).open(&path)?;
         // A line cut by a kill, even inside a character, is ended so the next line starts clean.
         if log.last().is_some_and(|&b| b != b'\n') {
@@ -192,29 +228,23 @@ impl Session {
             bytes,
             measured: None,
             bytes_per_token: DEFAULT_BYTES_PER_TOKEN,
-            touched_files: BTreeSet::new(),
-            touched_order: VecDeque::new(),
+            touched_files,
+            touched_order,
         })
     }
 
-    /// Records a file touched by `read`, `write`, `edit`, or `apply_patch`, keeping at most the
-    /// 24 most recently touched paths.
-    pub fn record_touched_file(&mut self, path: PathBuf) {
-        if self.touched_files.contains(&path) {
-            if let Some(pos) = self.touched_order.iter().position(|p| p == &path) {
-                self.touched_order.remove(pos);
-            }
-            self.touched_order.push_back(path);
-            return;
+    /// Records a file touched by an authorized, successful `read`, `write`, `edit`, or
+    /// `apply_patch` call, persisting a `{"mark":"touched","path"}` marker so reopened sessions
+    /// keep only authorized paths and `rewind` drops files from rewound turns.
+    pub fn record_touched_file(&mut self, path: PathBuf) -> io::Result<()> {
+        if self.touched_order.back() == Some(&path) {
+            return Ok(());
         }
-        while self.touched_files.len() >= crate::outline::MAX_TOUCHED_FILES {
-            let Some(oldest) = self.touched_order.pop_front() else {
-                break;
-            };
-            self.touched_files.remove(&oldest);
+        if let Some(path_str) = path.to_str() {
+            self.write(&json!({"mark": "touched", "path": path_str}))?;
         }
-        self.touched_order.push_back(path.clone());
-        self.touched_files.insert(path);
+        push_touched(&mut self.touched_files, &mut self.touched_order, path);
+        Ok(())
     }
 
     fn write(&mut self, line: &Value) -> io::Result<usize> {
@@ -347,7 +377,10 @@ impl Session {
             fs::rename(&tmp, &self.path)?;
             self.file = file;
         }
-        self.messages = replay(kept);
+        let (messages, touched_files, touched_order) = replay_full(kept);
+        self.messages = messages;
+        self.touched_files = touched_files;
+        self.touched_order = touched_order;
         self.bytes = size(&self.messages);
         self.measured = None;
         Ok(())
@@ -698,5 +731,32 @@ mod tests {
             "reasoning_model": "claude-sonnet-4-5"
         });
         assert_eq!(size_one(&only_model), size_one(&plain));
+    }
+
+    #[test]
+    fn touched_markers_survive_reopen_and_drop_on_rewind() {
+        let dir =
+            std::env::temp_dir().join(format!("agentcore-session-touched-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        s.mark_prompt("p1").unwrap();
+        s.push(json!({"role": "user", "content": "read a"}))
+            .unwrap();
+        s.record_touched_file(PathBuf::from("src/a.rs")).unwrap();
+        s.mark_prompt("p2").unwrap();
+        s.push(json!({"role": "user", "content": "read b"}))
+            .unwrap();
+        s.record_touched_file(PathBuf::from("src/b.rs")).unwrap();
+        let id = s.id.clone();
+        drop(s);
+
+        let mut reopened = Session::open(&dir, &id).unwrap();
+        assert!(reopened.touched_files.contains(&PathBuf::from("src/a.rs")));
+        assert!(reopened.touched_files.contains(&PathBuf::from("src/b.rs")));
+
+        reopened.rewind("p2", false).unwrap();
+        assert!(reopened.touched_files.contains(&PathBuf::from("src/a.rs")));
+        assert!(!reopened.touched_files.contains(&PathBuf::from("src/b.rs")));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

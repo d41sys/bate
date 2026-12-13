@@ -194,6 +194,128 @@ fn is_hidden_format_char(c: char) -> bool {
     )
 }
 
+fn has_token_boundary_before(bytes: &[u8], pos: usize) -> bool {
+    pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric()
+}
+
+fn contains_token_prefix(text: &str, prefix: &str, min_tail: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = text[start..].find(prefix) {
+        let pos = start + rel;
+        let after = pos + prefix.len();
+        if has_token_boundary_before(bytes, pos) {
+            let tail_ok = bytes[after..]
+                .iter()
+                .take(min_tail)
+                .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                .count()
+                >= min_tail;
+            if tail_ok {
+                return true;
+            }
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+fn contains_credentialed_url(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(pos) = rest.find("://") {
+        let after = &rest[pos + 3..];
+        let authority_end = after
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .unwrap_or(after.len());
+        let authority = &after[..authority_end];
+        if let Some(at) = authority.find('@') {
+            let userinfo = &authority[..at];
+            if let Some(colon) = userinfo.find(':')
+                && colon > 0
+                && colon + 1 < userinfo.len()
+            {
+                return true;
+            }
+        }
+        rest = after;
+    }
+    false
+}
+
+fn contains_secret_kv_assignment(lower: &str) -> bool {
+    const KEYS: [&str; 12] = [
+        "api_key",
+        "api-key",
+        "apikey",
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "access_key",
+        "access-key",
+        "private_key",
+        "client_secret",
+        "auth_token",
+    ];
+    let bytes = lower.as_bytes();
+    for key in KEYS {
+        let mut start = 0;
+        while let Some(rel) = lower[start..].find(key) {
+            let pos = start + rel;
+            let after = pos + key.len();
+            // Allow start of text or non-alphanumeric (including `_`, so `OPENAI_API_KEY=` matches).
+            let boundary_before = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+            if boundary_before {
+                let tail = lower[after..].trim_start_matches([' ', '\t']);
+                if let Some(val) = tail.strip_prefix('=')
+                    && !val.trim_start().is_empty()
+                {
+                    return true;
+                }
+            }
+            start = pos + 1;
+        }
+    }
+    false
+}
+
+/// Deterministically rejects secret-bearing text before it can be stored in `memory/compacted-notes.md`
+/// or emitted in `Event::Kept`.
+pub fn contains_secret_pattern(text: &str) -> bool {
+    if contains_token_prefix(text, "sk-ant-", 4)
+        || contains_token_prefix(text, "sk-", 6)
+        || contains_token_prefix(text, "ghp_", 6)
+        || contains_token_prefix(text, "gho_", 6)
+        || contains_token_prefix(text, "github_pat_", 6)
+        || contains_token_prefix(text, "AKIA", 8)
+        || contains_token_prefix(text, "xoxb-", 4)
+        || contains_token_prefix(text, "xoxp-", 4)
+        || contains_token_prefix(text, "AIza", 8)
+    {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("-----begin") || lower.contains("private key") {
+        return true;
+    }
+    // `Bearer <token>` at a token boundary with a non-empty following value.
+    let bytes = lower.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find("bearer ") {
+        let pos = start + rel;
+        if has_token_boundary_before(bytes, pos)
+            && !lower[pos + "bearer ".len()..].trim_start().is_empty()
+        {
+            return true;
+        }
+        start = pos + 1;
+    }
+    if contains_credentialed_url(text) || contains_secret_kv_assignment(&lower) {
+        return true;
+    }
+    false
+}
+
 fn sanitize_fact_text(raw: &str) -> Option<String> {
     let mut cleaned = raw.to_owned();
     for token in [
@@ -292,6 +414,9 @@ fn parse_durable_json(payload: &str) -> Vec<DurableFact> {
         else {
             continue;
         };
+        if contains_secret_pattern(&text) {
+            continue;
+        }
         let key = format!("{kind}:{}", text.to_ascii_lowercase());
         if seen.insert(key) {
             facts.push(DurableFact { kind, text });
@@ -335,7 +460,7 @@ pub fn extract_durable_notes(raw: &str) -> (String, Vec<DurableFact>) {
 
 /// Appends deduplicated durable facts to `dir/memory/compacted-notes.md` with `O_NOFOLLOW`,
 /// single-link regular-file checks, a 32 KiB file cap, atomic temp+rename write, and invokes
-/// `before_commit` with the `Kept` record right before modifying the target file.
+/// `before_commit` with the `Kept` record right before updating the target file.
 pub fn append_compacted_notes(
     dir: &Path,
     facts: &[DurableFact],
@@ -411,6 +536,9 @@ pub fn append_compacted_notes(
         let Some(clean) = sanitize_fact_text(&fact.text) else {
             continue;
         };
+        if contains_secret_pattern(&clean) {
+            continue;
+        }
         let bullet = format!("- [{}] {clean}", fact.kind);
         let key = bullet.to_ascii_lowercase();
         if !existing_lines.insert(key) {
@@ -694,6 +822,98 @@ mod tests {
         std::os::unix::fs::symlink(&real_mem, folder.join(DIR)).unwrap();
         assert!(!is_writable_memory_dir(&folder));
         assert!(append_compacted_notes(&folder, &more, |_| panic!("must not emit Kept")).is_err());
+
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn rejects_secret_patterns_and_keeps_benign_facts() {
+        let pad = "a".repeat(20);
+        let aws_tail = "B".repeat(16);
+        let secret_samples = vec![
+            format!("key is {}{}", "sk-", pad),
+            format!("key is {}{}", "sk-ant-", pad),
+            format!("gh {}{}", "ghp_", pad),
+            format!("gh {}{}", "gho_", pad),
+            format!("gh {}{}", "github_pat_", pad),
+            format!("aws {}{}", "AKIA", aws_tail),
+            format!("bot {}{}", "xoxb-", pad),
+            format!("usr {}{}", "xoxp-", pad),
+            format!("gcp {}{}", "AIza", pad),
+            format!("{}RSA {}-----", "-----BEGIN ", "PRIVATE KEY"),
+            format!("header: {} {}", "Bearer", pad),
+            format!(
+                "db: {}://{}:{}@example.invalid/db",
+                "https", "demo", "madeup"
+            ),
+            format!("set {}={}", "api_key", "madeup"),
+            format!("set {} = {}", "DB_PASSWORD", "madeup"),
+            format!("set {}={}", "CLIENT_SECRET", "madeup"),
+            format!("set {}={}", "AUTH_TOKEN", "madeup"),
+            format!("set {}={}", "AWS_ACCESS_KEY", "madeup"),
+        ];
+
+        for sample in &secret_samples {
+            assert!(
+                contains_secret_pattern(sample),
+                "expected secret pattern rejection for: {sample}"
+            );
+            let raw = format!(
+                "Summary.\n<durable_notes>{{\"facts\":[{{\"kind\":\"fact\",\"text\":\"{sample}\"}}]}}</durable_notes>"
+            );
+            let (summary, facts) = extract_durable_notes(&raw);
+            assert_eq!(summary, "Summary.");
+            assert!(
+                facts.is_empty(),
+                "extract_durable_notes must drop secret fact: {sample}"
+            );
+        }
+
+        // Defense-in-depth: `append_compacted_notes` also drops secret facts and emits no `Kept`.
+        let folder = std::env::temp_dir().join(format!(
+            "agentcore-memory-secret-filter-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join(DIR)).unwrap();
+
+        let direct_secret = vec![DurableFact {
+            kind: "fact",
+            text: format!("use {}={}", "password", pad),
+        }];
+        let added = append_compacted_notes(&folder, &direct_secret, |_| {
+            panic!("must not emit Kept for secret-only facts")
+        })
+        .unwrap();
+        assert_eq!(added, 0);
+        assert!(!folder.join(DIR).join(COMPACTED_NOTES).exists());
+
+        // Benign facts containing substrings like `disk-based` or `token` without `=` are kept.
+        let benign = vec![
+            DurableFact {
+                kind: "decision",
+                text: "Use disk-based SQLite WAL mode for local persistence.".into(),
+            },
+            DurableFact {
+                kind: "preference",
+                text: "Prefer token bucket rate limiting over fixed windows.".into(),
+            },
+            DurableFact {
+                kind: "fact",
+                text: "API docs live at https://docs.example.com/v1.".into(),
+            },
+        ];
+        for fact in &benign {
+            assert!(
+                !contains_secret_pattern(&fact.text),
+                "false positive secret rejection on benign fact: {}",
+                fact.text
+            );
+        }
+        let mut kept_count = 0usize;
+        let added_benign = append_compacted_notes(&folder, &benign, |_| kept_count += 1).unwrap();
+        assert_eq!(added_benign, 3);
+        assert_eq!(kept_count, 1);
 
         fs::remove_dir_all(&folder).unwrap();
     }

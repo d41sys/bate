@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -2631,10 +2631,46 @@ impl Sha256 {
     }
 }
 
-fn create_spill_tmp(spill_dir: &Path) -> io::Result<(PathBuf, fs::File)> {
+fn current_euid() -> u32 {
+    // SAFETY: `libc::geteuid` is a thread-safe POSIX syscall with no preconditions.
+    unsafe { libc::geteuid() }
+}
+
+/// Ensures a user-private `0o700` spill subdirectory (`bate-spills-<euid>`) under `base_dir`,
+/// rejecting symlinks, foreign owners, or group/world-accessible modes.
+fn ensure_private_spill_dir(base_dir: &Path) -> io::Result<PathBuf> {
+    let euid = current_euid();
+    let sub = base_dir.join(format!("bate-spills-{euid}"));
+    match fs::DirBuilder::new().mode(0o700).create(&sub) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let meta = fs::symlink_metadata(&sub)?;
+    if !meta.is_dir() || meta.uid() != euid || (meta.mode() & 0o777) != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "spill directory failed private ownership/mode check",
+        ));
+    }
+    Ok(sub)
+}
+
+fn is_safe_reusable_spill(path: &Path, expected_len: usize) -> bool {
+    let euid = current_euid();
+    fs::symlink_metadata(path).is_ok_and(|meta| {
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.len() == expected_len as u64
+            && (meta.mode() & 0o077) == 0
+            && meta.uid() == euid
+    })
+}
+
+fn create_spill_tmp(private_dir: &Path) -> io::Result<(PathBuf, fs::File)> {
     static SPILL_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
     let seq = SPILL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = spill_dir.join(format!(".bate-spill-tmp-{}-{seq}.tmp", std::process::id()));
+    let tmp = private_dir.join(format!(".bate-spill-tmp-{}-{seq}.tmp", std::process::id()));
     let file = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -2644,19 +2680,24 @@ fn create_spill_tmp(spill_dir: &Path) -> io::Result<(PathBuf, fs::File)> {
 }
 
 /// Commits a staged `0o600` spill temp file to its deterministic content-addressed path
-/// `bate-spill-<16-hex-chars>.log`, deduplicating when an existing regular file matches in length.
+/// `bate-spill-<16-hex-chars>.log` inside `private_dir`, deduplicating only when an existing
+/// target is a regular, single-link, `0o600`-masked file owned by the current effective UID.
 fn finalize_spill(
-    spill_dir: &Path,
+    private_dir: &Path,
     tmp_path: PathBuf,
     spilled_len: usize,
     hash_hex: &str,
 ) -> Option<PathBuf> {
-    let hash16 = &hash_hex[..16];
-    let final_path = spill_dir.join(format!("bate-spill-{hash16}.log"));
-    if let Ok(meta) = fs::symlink_metadata(&final_path)
-        && meta.is_file()
-        && meta.len() == spilled_len as u64
+    let euid = current_euid();
+    if !fs::symlink_metadata(private_dir)
+        .is_ok_and(|m| m.is_dir() && m.uid() == euid && (m.mode() & 0o777) == 0o700)
     {
+        let _ = fs::remove_file(&tmp_path);
+        return None;
+    }
+    let hash16 = &hash_hex[..16];
+    let final_path = private_dir.join(format!("bate-spill-{hash16}.log"));
+    if is_safe_reusable_spill(&final_path, spilled_len) {
         let _ = fs::remove_file(&tmp_path);
         return Some(final_path);
     }
@@ -2669,25 +2710,23 @@ fn finalize_spill(
     }
 }
 
-fn write_content_addressed_spill(spill_dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
+fn write_content_addressed_spill(base_dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    let private_dir = ensure_private_spill_dir(base_dir).ok()?;
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let hash_hex = hasher.finish_hex();
-    let final_path = spill_dir.join(format!("bate-spill-{}.log", &hash_hex[..16]));
-    if let Ok(meta) = fs::symlink_metadata(&final_path)
-        && meta.is_file()
-        && meta.len() == bytes.len() as u64
-    {
+    let final_path = private_dir.join(format!("bate-spill-{}.log", &hash_hex[..16]));
+    if is_safe_reusable_spill(&final_path, bytes.len()) {
         return Some(final_path);
     }
-    let (tmp_path, mut file) = create_spill_tmp(spill_dir).ok()?;
+    let (tmp_path, mut file) = create_spill_tmp(&private_dir).ok()?;
     if file.write_all(bytes).is_err() {
         drop(file);
         let _ = fs::remove_file(&tmp_path);
         return None;
     }
     drop(file);
-    finalize_spill(spill_dir, tmp_path, bytes.len(), &hash_hex)
+    finalize_spill(&private_dir, tmp_path, bytes.len(), &hash_hex)
 }
 
 /// Runs `cmd` in its own process group with stdout and stderr merged. Output over `OUTPUT_CAP`
@@ -2728,6 +2767,7 @@ fn capture_with_spill_dir(
         head: Vec<u8>,
         tail: Vec<u8>,
         left: usize,
+        spill_dir: Option<PathBuf>,
         spill_tmp: Option<PathBuf>,
         spill_file: Option<fs::File>,
         spill_hasher: Option<Sha256>,
@@ -2740,6 +2780,7 @@ fn capture_with_spill_dir(
         head: Vec::new(),
         tail: Vec::new(),
         left: 0,
+        spill_dir: None,
         spill_tmp: None,
         spill_file: None,
         spill_hasher: None,
@@ -2762,7 +2803,9 @@ fn capture_with_spill_dir(
             if s.tail.len() > TAIL {
                 let extra = s.tail.len() - TAIL;
                 if spill && !s.spill_closed && s.spill_file.is_none() {
-                    if let Ok((tmp, mut f)) = create_spill_tmp(&spill_dir_bg) {
+                    if let Ok(private_dir) = ensure_private_spill_dir(&spill_dir_bg)
+                        && let Ok((tmp, mut f)) = create_spill_tmp(&private_dir)
+                    {
                         let tail_before = s.tail.len() - rest.len();
                         let ok = f.write_all(&s.head).is_ok()
                             && f.write_all(&s.tail[..tail_before]).is_ok();
@@ -2771,6 +2814,7 @@ fn capture_with_spill_dir(
                             hasher.update(&s.head);
                             hasher.update(&s.tail[..tail_before]);
                             s.spilled = s.head.len() + tail_before;
+                            s.spill_dir = Some(private_dir);
                             s.spill_tmp = Some(tmp);
                             s.spill_file = Some(f);
                             s.spill_hasher = Some(hasher);
@@ -2799,6 +2843,7 @@ fn capture_with_spill_dir(
                 } else {
                     s.spill_file = None;
                     s.spill_hasher = None;
+                    s.spill_dir = None;
                     if let Some(tmp) = s.spill_tmp.take() {
                         let _ = fs::remove_file(&tmp);
                     }
@@ -2826,7 +2871,7 @@ fn capture_with_spill_dir(
     kill_group(group);
     *lock(&control.group) = None;
     let _ = finished.recv_timeout(Duration::from_secs(1));
-    let (mut head, tail, left, spill_tmp, spill_hasher, spilled) = {
+    let (mut head, tail, left, private_dir, spill_tmp, spill_hasher, spilled) = {
         let mut s = lock(&captured);
         s.spill_closed = true;
         s.spill_file = None;
@@ -2834,6 +2879,7 @@ fn capture_with_spill_dir(
             std::mem::take(&mut s.head),
             std::mem::take(&mut s.tail),
             s.left,
+            s.spill_dir.take(),
             s.spill_tmp.take(),
             s.spill_hasher.take(),
             s.spilled,
@@ -2867,12 +2913,12 @@ fn capture_with_spill_dir(
         head.extend(tail);
         return Ok((String::from_utf8_lossy(&head).into_owned(), status.code()));
     }
-    let spill_path = match (spill_tmp, spill_hasher) {
-        (Some(tmp), Some(hasher)) => {
+    let spill_path = match (private_dir, spill_tmp, spill_hasher) {
+        (Some(dir), Some(tmp), Some(hasher)) => {
             let hash_hex = hasher.finish_hex();
-            finalize_spill(spill_dir, tmp, spilled, &hash_hex)
+            finalize_spill(&dir, tmp, spilled, &hash_hex)
         }
-        (tmp, _) => {
+        (_, tmp, _) => {
             cleanup_tmp(tmp);
             None
         }
@@ -4271,10 +4317,13 @@ deleted file mode 100644
             )
         };
         let path_a = extract_path(&out_a1);
+        let private_dir = path_a.parent().unwrap();
+        let dir_mode = fs::symlink_metadata(private_dir).unwrap().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "spill subdirectory must be 0700");
         let name_a = path_a.file_name().unwrap().to_str().unwrap();
         let expected_hex = &proto::undo::digest(data_a.as_bytes())[..16];
         assert_eq!(name_a, format!("bate-spill-{expected_hex}.log"));
-        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(private_dir).unwrap().count(), 1);
         let mode_a = fs::metadata(&path_a).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode_a, 0o600, "spill file must have 0600 permissions");
 
@@ -4282,7 +4331,7 @@ deleted file mode 100644
         let out_b = run_cat(&file_b);
         let path_b = extract_path(&out_b);
         assert_ne!(path_a, path_b);
-        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(private_dir).unwrap().count(), 2);
         let mode_b = fs::metadata(&path_b).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode_b, 0o600);
         assert_eq!(fs::read_to_string(&path_a).unwrap(), data_a);
@@ -4291,7 +4340,76 @@ deleted file mode 100644
         // `write_content_addressed_spill` reuses the exact same file.
         let direct = write_content_addressed_spill(&spill_dir, data_a.as_bytes()).unwrap();
         assert_eq!(direct, path_a);
-        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(private_dir).unwrap().count(), 2);
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn spill_refuses_to_reuse_symlink_hardlink_0644_or_unsafe_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let d = dir("spill-hardening");
+        let base = d.join("spills");
+        fs::create_dir_all(&base).unwrap();
+        let private_dir = ensure_private_spill_dir(&base).unwrap();
+        let payload = b"deterministic-spill-payload-0123456789";
+        let hex16 = &proto::undo::digest(payload)[..16];
+        let target = private_dir.join(format!("bate-spill-{hex16}.log"));
+
+        // 1. Symlink at target path must NOT be reused or followed.
+        let victim = d.join("victim.log");
+        let victim_content = "v".repeat(payload.len());
+        fs::write(&victim, &victim_content).unwrap();
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+        assert!(!is_safe_reusable_spill(&target, payload.len()));
+        let written = write_content_addressed_spill(&base, payload).unwrap();
+        assert_eq!(written, target);
+        assert_eq!(fs::read_to_string(&victim).unwrap(), victim_content);
+        let m1 = fs::symlink_metadata(&target).unwrap();
+        assert!(m1.is_file() && m1.nlink() == 1 && (m1.mode() & 0o777) == 0o600);
+        assert_eq!(fs::read(&target).unwrap(), payload);
+
+        // 2. Hardlinked target (nlink == 2) must NOT be reused; replaced with a fresh single-link inode.
+        let alias = private_dir.join("alias.log");
+        fs::hard_link(&target, &alias).unwrap();
+        let old_ino = fs::symlink_metadata(&target).unwrap().ino();
+        assert!(!is_safe_reusable_spill(&target, payload.len()));
+        let written2 = write_content_addressed_spill(&base, payload).unwrap();
+        assert_eq!(written2, target);
+        let m2 = fs::symlink_metadata(&target).unwrap();
+        assert_ne!(
+            m2.ino(),
+            old_ino,
+            "hardlinked file must be replaced, not reused"
+        );
+        assert_eq!(m2.nlink(), 1);
+        assert_eq!(m2.mode() & 0o777, 0o600);
+        let _ = fs::remove_file(&alias);
+
+        // 3. World-readable 0o644 target must NOT be reused; replaced with a fresh 0o600 inode.
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        let ino_644 = fs::symlink_metadata(&target).unwrap().ino();
+        assert!(!is_safe_reusable_spill(&target, payload.len()));
+        let written3 = write_content_addressed_spill(&base, payload).unwrap();
+        assert_eq!(written3, target);
+        let m3 = fs::symlink_metadata(&target).unwrap();
+        assert_ne!(m3.ino(), ino_644, "0644 file must be replaced, not reused");
+        assert_eq!(m3.mode() & 0o777, 0o600);
+
+        // 4. Unsafe 0o755 spill subdirectory is rejected completely.
+        fs::set_permissions(&private_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(ensure_private_spill_dir(&base).is_err());
+        assert!(write_content_addressed_spill(&base, payload).is_none());
+
+        // 5. Symlinked spill subdirectory is rejected completely.
+        fs::remove_dir_all(&private_dir).unwrap();
+        let real_other = d.join("other-dir");
+        fs::create_dir_all(&real_other).unwrap();
+        fs::set_permissions(&real_other, fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&real_other, &private_dir).unwrap();
+        assert!(ensure_private_spill_dir(&base).is_err());
+        assert!(write_content_addressed_spill(&base, payload).is_none());
 
         fs::remove_dir_all(&d).unwrap();
     }

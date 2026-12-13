@@ -14,7 +14,7 @@ use proto::permissions::{APPROVE, DENY, Kind};
 use proto::projects::Peer;
 use proto::{CheckResult, Event, TurnEnd};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -956,53 +956,6 @@ fn has_substantive_turns(messages: &[Value]) -> bool {
     false
 }
 
-/// Returns touched files tracked in `session`, falling back to `read`/`write`/`edit` tool calls
-/// recorded in `session.messages` when a conversation was reopened from disk before compaction.
-fn collect_touched_files(work: &Path, session: &Session) -> BTreeSet<PathBuf> {
-    if !session.touched_files.is_empty() {
-        return session.touched_files.clone();
-    }
-    let mut set = BTreeSet::new();
-    let mut order = VecDeque::new();
-    for msg in &session.messages {
-        let Some(calls) = msg["tool_calls"].as_array() else {
-            continue;
-        };
-        for call in calls {
-            let name = call["function"]["name"].as_str().unwrap_or("");
-            if !matches!(name, "read" | "write" | "edit") {
-                continue;
-            }
-            let Some(args_str) = call["function"]["arguments"].as_str() else {
-                continue;
-            };
-            let Ok(Value::Object(args)) = serde_json::from_str::<Value>(args_str) else {
-                continue;
-            };
-            let Some(raw) = args.get("path").and_then(Value::as_str) else {
-                continue;
-            };
-            let path = work.join(raw);
-            if set.contains(&path) {
-                if let Some(pos) = order.iter().position(|p| p == &path) {
-                    order.remove(pos);
-                }
-                order.push_back(path);
-            } else {
-                while set.len() >= crate::outline::MAX_TOUCHED_FILES {
-                    let Some(oldest) = order.pop_front() else {
-                        break;
-                    };
-                    set.remove(&oldest);
-                }
-                order.push_back(path.clone());
-                set.insert(path);
-            }
-        }
-    }
-    set
-}
-
 impl Turn {
     /// Configures cross-provider failover and shares `breaker` across turns.
     pub fn set_fallback_policy(
@@ -1242,7 +1195,7 @@ impl Turn {
             for call in &calls {
                 let (result, is_error) = self.run_call(mcp, call, 0, "", loop_break.as_deref());
                 for path in std::mem::take(&mut *lock(&self.control.touched)) {
-                    session.record_touched_file(path);
+                    session.record_touched_file(path).map_err(saved)?;
                 }
                 check.note(call, &result);
                 // The window got the whole result in `ToolEnd`; the model gets what fits.
@@ -2103,12 +2056,20 @@ impl Turn {
         {
             eprintln!("compacted notes were not saved: {e}");
         }
-        let touched = collect_touched_files(&self.work, session);
-        let base_summary = crate::outline::strip_outline_section(&clean_summary);
-        let summary = match crate::outline::build_touched_outline(&self.work, &touched) {
-            Some(outline) => format!("{base_summary}\n\n{outline}"),
-            None => base_summary.to_owned(),
+        let stripped = crate::outline::strip_outline_section(&clean_summary);
+        let base_summary = if stripped.is_empty() {
+            "Earlier turns were compacted; see the touched-files outline below."
+        } else {
+            stripped
         };
+        let summary =
+            match crate::outline::build_touched_outline(&self.work, &session.touched_files) {
+                Some(outline) => {
+                    let framed = wrap_untrusted("touched_outline", &self.session_nonce, &outline);
+                    format!("{base_summary}\n\n{framed}")
+                }
+                None => base_summary.to_owned(),
+            };
         let kept = messages.len() - cut;
         session.compact(&summary, kept).map_err(saved)?;
         // The conversation is shorter now, and what the person sees of its size follows.
