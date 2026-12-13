@@ -196,6 +196,7 @@ impl Engine {
             .env_remove("BATE_FALLBACK_ON")
             .env_remove("BATE_FALLBACK_THRESHOLD")
             .env_remove("BATE_FALLBACK_COOLDOWN_MS")
+            .env_remove("BATE_MAX_TOOL_CALLS_PER_TURN")
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -6868,4 +6869,304 @@ fn responses_failover_strips_foreign_reasoning_and_compaction_omits_effort() {
     assert_eq!(reqs[4]["model"], "gpt-primary");
     assert!(reqs[4].get("reasoning").is_none());
     assert!(reqs[4].get("include").is_none());
+}
+
+#[test]
+fn truncated_multi_tool_batch_refuses_all_calls_without_approvals_and_recovers() {
+    let dir = workdir("truncated-multi-tool");
+    let model = Model::serve(vec![
+        // Round 1: call #1 has valid JSON for `write` (would otherwise ask permission and write),
+        // call #2 is cut off mid-arguments, and finish_reason is `length`.
+        vec![
+            delta(json!({"tool_calls": [{
+                "index": 0,
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "write", "arguments": "{\"path\":\"first.txt\",\"content\":\"nope\"}"}
+            }]})),
+            delta(json!({"tool_calls": [{
+                "index": 1,
+                "id": "c2",
+                "type": "function",
+                "function": {"name": "write", "arguments": "{\"path\":\"second.txt\",\"content\":\"cut"}
+            }]})),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}),
+        ],
+        // Round 2: model recovers with a normal text reply.
+        vec![text("Recovered with shorter output.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("Write two files.");
+
+    // Must complete with zero approval questions and zero writes to disk.
+    let events = engine.until(is_turn_end);
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Question { .. })),
+        "truncated batch must not prompt for approval: {events:?}"
+    );
+    assert!(!dir.join("first.txt").exists());
+    assert!(!dir.join("second.txt").exists());
+
+    let ends: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolEnd {
+                call,
+                output,
+                is_error,
+                ..
+            } => Some((call.as_str(), output.as_str(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    for (expected_id, (id, output, is_error)) in ["c1", "c2"].into_iter().zip(ends) {
+        assert_eq!(id, expected_id);
+        assert!(is_error, "{output}");
+        assert!(output.contains("output token limit"), "{output}");
+    }
+    assert!(
+        events.iter().any(
+            |e| matches!(e, Event::Text { delta } if delta == "Recovered with shorter output.")
+        ),
+        "{events:?}"
+    );
+    assert_eq!(ended(&events), &done());
+
+    // Round 2 request carried well-formed tool error results for both c1 and c2.
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 2);
+    let tool_msgs: Vec<_> = reqs[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .collect();
+    assert_eq!(tool_msgs.len(), 2, "{tool_msgs:?}");
+    assert_eq!(tool_msgs[0]["tool_call_id"], "c1");
+    assert_eq!(tool_msgs[1]["tool_call_id"], "c2");
+}
+
+#[test]
+fn anthropic_main_turn_caches_while_check_and_compact_emit_zero_cache_control() {
+    fn count_cache_controls(v: &Value) -> usize {
+        match v {
+            Value::Object(map) => {
+                usize::from(map.contains_key("cache_control"))
+                    + map.values().map(count_cache_controls).sum::<usize>()
+            }
+            Value::Array(arr) => arr.iter().map(count_cache_controls).sum(),
+            _ => 0,
+        }
+    }
+
+    let dir = workdir("anthropic-cache-skip");
+    let anthropic_sse = |events: &[Value]| -> Vec<u8> {
+        events
+            .iter()
+            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+            .collect::<String>()
+            .into_bytes()
+    };
+    let anthropic_text = |text: &str| {
+        anthropic_sse(&[
+            json!({"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+            json!({"type": "message_stop"}),
+        ])
+    };
+    let anthropic_plan_tool = anthropic_sse(&[
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_p1", "name": "plan", "input": {}}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"steps\":[{\"step\":\"check\",\"status\":\"done\"}]}"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 10}}),
+        json!({"type": "message_stop"}),
+    ]);
+
+    let model = Model::replay(vec![
+        // Turn 1 round 1 (main turn -> prompt_cache: true): calls `plan` so Check triggers.
+        anthropic_plan_tool,
+        // Turn 1 round 2 (main turn -> prompt_cache: true): final text.
+        anthropic_text("All checked."),
+        // Turn 1 Check request (one-shot -> prompt_cache: false): OK verdict.
+        anthropic_text("OK\nLooks good."),
+        // Turn 2 (main turn -> prompt_cache: true): second exchange so compaction has older messages.
+        anthropic_text("Second answer."),
+        // Turn 3 (main turn -> prompt_cache: true): third exchange so > KEEP messages exist.
+        anthropic_text("Third answer."),
+        // Compaction request (one-shot -> prompt_cache: false): summary.
+        anthropic_text("Compact summary."),
+    ]);
+    let mut engine = Engine::start_manual_token(&dir, &model, &[]);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::SetModel {
+            model: "claude-sonnet-4-5".into(),
+            effort: None,
+        }),
+        None
+    );
+
+    // Turn 1 with Check enabled: 2 main rounds + 1 Check request.
+    engine.prompt_checked("verify work");
+    for _ in 0..3 {
+        let evs = engine.until(|e| matches!(e, Event::Token { .. } | Event::TurnEnd { .. }));
+        let Some(Event::Token { request, .. }) = evs.last() else {
+            panic!("expected Token, got {evs:?}");
+        };
+        let op = Op::Token {
+            request: request.clone(),
+            url: Some(model.url.clone()),
+            key: Some("plan-token".into()),
+            api: Some("anthropic".into()),
+            model: None,
+            context: None,
+            checker: None,
+            error: None,
+        };
+        assert_eq!(engine.request(op), None);
+    }
+    let tail = engine.until(is_turn_end);
+    assert_eq!(checks(&tail), [(CheckResult::Passed, "Looks good.")]);
+    assert_eq!(ended(&tail), &done());
+
+    // Two more short turns so compaction has older messages to summarise.
+    for (nonce, prompt) in [("n2", "second"), ("n3", "third")] {
+        engine.prompt_as(nonce, prompt);
+        give_api_token(&mut engine, &model, "anthropic");
+        assert_eq!(ended(&engine.until(is_turn_end)), &done());
+    }
+
+    // Explicit compaction request.
+    let compact = engine.send(Op::Compact);
+    give_api_token(&mut engine, &model, "anthropic");
+    match engine.next() {
+        Event::Response { id, error } if id == compact => assert_eq!(error, None),
+        other => panic!("expected compact Response, got {other:?}"),
+    }
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 6);
+    // Main turn requests carry all 3 Anthropic cache_control breakpoints.
+    assert_eq!(count_cache_controls(&reqs[0]), 3, "{}", reqs[0]);
+    assert_eq!(count_cache_controls(&reqs[1]), 3, "{}", reqs[1]);
+    // Check request carries ZERO cache_control fields.
+    assert_eq!(count_cache_controls(&reqs[2]), 0, "{}", reqs[2]);
+    // Later main turns still cache normally.
+    assert_eq!(count_cache_controls(&reqs[3]), 3, "{}", reqs[3]);
+    assert_eq!(count_cache_controls(&reqs[4]), 3, "{}", reqs[4]);
+    // Compaction request carries ZERO cache_control fields.
+    assert_eq!(count_cache_controls(&reqs[5]), 0, "{}", reqs[5]);
+}
+
+#[test]
+fn per_turn_tool_call_ceiling_refuses_overflow_batch_and_keeps_session_well_formed() {
+    let dir = workdir("tool-call-ceiling");
+    fs::write(dir.join("a.txt"), "alpha\n").unwrap();
+    fs::write(dir.join("b.txt"), "beta\n").unwrap();
+
+    let model = Model::serve(vec![
+        // Round 1: 2 calls (2 <= 3) -> both execute after approval.
+        vec![
+            delta(json!({"tool_calls": [{
+                "index": 0,
+                "id": "r1",
+                "type": "function",
+                "function": {"name": "read", "arguments": "{\"path\":\"a.txt\"}"}
+            }]})),
+            delta(json!({"tool_calls": [{
+                "index": 1,
+                "id": "r2",
+                "type": "function",
+                "function": {"name": "read", "arguments": "{\"path\":\"b.txt\"}"}
+            }]})),
+        ],
+        // Round 2: 2 more calls (2 + 2 = 4 > 3) -> entire overflowing batch refused pre-batch.
+        vec![
+            delta(json!({"tool_calls": [{
+                "index": 0,
+                "id": "w1",
+                "type": "function",
+                "function": {"name": "write", "arguments": "{\"path\":\"out1.txt\",\"content\":\"x\"}"}
+            }]})),
+            delta(json!({"tool_calls": [{
+                "index": 1,
+                "id": "w2",
+                "type": "function",
+                "function": {"name": "write", "arguments": "{\"path\":\"out2.txt\",\"content\":\"y\"}"}
+            }]})),
+        ],
+        // Wrap-up call (no tools offered).
+        vec![text(
+            "Hit the tool call ceiling after reading a.txt and b.txt.",
+        )],
+        // Next turn in the same conversation proves transcript stayed well-formed and budget reset.
+        vec![text("Next turn works cleanly.")],
+    ]);
+
+    let mut engine = Engine::start_with(&dir, &model, &[("BATE_MAX_TOOL_CALLS_PER_TURN", "3")]);
+    engine.open_new();
+    engine.prompt_as("n1", "read and write");
+
+    // Approve r1 and r2; w1 and w2 must NEVER prompt for approval.
+    answer(&mut engine, "Approve");
+    answer(&mut engine, "Approve");
+    let events = engine.until(is_turn_end);
+
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Question { .. })),
+        "overflowing batch must not prompt for approval: {events:?}"
+    );
+    assert!(!dir.join("out1.txt").exists());
+    assert!(!dir.join("out2.txt").exists());
+
+    for id in ["w1", "w2"] {
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::ToolStart { call, .. } if call == id
+            )),
+            "missing ToolStart for {id}: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::ToolEnd { call, output, is_error: true, .. }
+                    if call == id && output.contains("per-turn tool call limit")
+            )),
+            "missing refused ToolEnd for {id}: {events:?}"
+        );
+    }
+    assert!(
+        matches!(
+            ended(&events),
+            Event::TurnEnd { reason: TurnEnd::Limit, error: Some(err) }
+                if err.contains("per-turn tool call limit (3")
+        ),
+        "expected TurnEnd::Limit, got {:?}",
+        ended(&events)
+    );
+
+    // Follow-up turn succeeds, proving the conversation transcript is well-formed.
+    engine.prompt_as("n2", "continue");
+    let turn2 = engine.until(is_turn_end);
+    assert_eq!(ended(&turn2), &done());
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 4);
+    // Wrap-up request has no tools and contains tool results for all 4 calls (r1, r2, w1, w2).
+    assert!(reqs[2].get("tools").is_none(), "{}", reqs[2]);
+    let tool_ids: Vec<&str> = reqs[2]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .filter_map(|m| m["tool_call_id"].as_str())
+        .collect();
+    assert_eq!(tool_ids, ["r1", "r2", "w1", "w2"]);
 }

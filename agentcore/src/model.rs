@@ -597,7 +597,8 @@ fn anthropic_body(ask: &Ask) -> Value {
     );
     // 3rd prompt cache breakpoint on the conversation tail (system + tools + latest message).
     // Anthropic forbids `cache_control` on thinking blocks, so mark the last non-thinking block.
-    if let Some(last_msg) = messages.last_mut()
+    if ask.prompt_cache
+        && let Some(last_msg) = messages.last_mut()
         && let Some(blocks) = last_msg["content"].as_array_mut()
         && let Some(block) = blocks
             .iter_mut()
@@ -613,11 +614,14 @@ fn anthropic_body(ask: &Ask) -> Value {
         "messages": messages,
     });
     if !ask.system.is_empty() {
-        body["system"] = json!([{
+        let mut sys_block = json!({
             "type": "text",
             "text": ask.system,
-            "cache_control": {"type": "ephemeral"},
-        }]);
+        });
+        if ask.prompt_cache {
+            sys_block["cache_control"] = json!({"type": "ephemeral"});
+        }
+        body["system"] = json!([sys_block]);
     }
     let mut tools: Vec<Value> = ask
         .tools
@@ -638,7 +642,9 @@ fn anthropic_body(ask: &Ask) -> Value {
             })
         })
         .collect();
-    if let Some(last) = tools.last_mut() {
+    if ask.prompt_cache
+        && let Some(last) = tools.last_mut()
+    {
         last["cache_control"] = json!({"type": "ephemeral"});
     }
     if !tools.is_empty() {
@@ -911,6 +917,8 @@ pub struct Reply {
     pub model: String,
     /// The turn was aborted mid-stream; `text` holds what arrived, `calls` is empty.
     pub aborted: bool,
+    /// The model hit its output token limit while emitting tool calls; none of `calls` may run.
+    pub truncated: bool,
     /// What the server said the request used; `None` when it said nothing.
     pub usage: Option<Tokens>,
 }
@@ -960,6 +968,8 @@ pub struct Ask<'a> {
     pub web_search: bool,
     /// The conversation's id, so a Responses provider sends its calls to the same prompt cache.
     pub cache_key: Option<&'a str>,
+    /// Attach Anthropic ephemeral `cache_control` breakpoints; disabled on one-shot auxiliary calls.
+    pub prompt_cache: bool,
 }
 
 /// `wait` give or take a fifth, so engines that failed together do not all ask again at once.
@@ -1549,9 +1559,13 @@ fn chat(
         }
     }
     // The server stopped the model at its output limit: this is half an answer, not a whole one.
-    // With tool calls the cut arguments already go back to the model as an error.
-    if length && reply.calls.is_empty() {
-        return Err(cut_off());
+    // When tool calls were emitted, mark the whole batch truncated so the caller refuses every
+    // call before execution or approval without burning transport retries.
+    if length {
+        if reply.calls.is_empty() {
+            return Err(cut_off());
+        }
+        reply.truncated = true;
     }
     Ok(reply)
 }
@@ -1734,8 +1748,11 @@ fn anthropic_stream(
                         output: out_tokens,
                     });
                 }
-                if max_tokens_hit && reply.calls.is_empty() {
-                    return Err(cut_off());
+                if max_tokens_hit {
+                    if reply.calls.is_empty() {
+                        return Err(cut_off());
+                    }
+                    reply.truncated = true;
                 }
                 return Ok(reply);
             }
@@ -1840,6 +1857,7 @@ mod tests {
             tools: &tools,
             web_search: true,
             cache_key: None,
+            prompt_cache: true,
         };
         let abort = AtomicBool::new(false);
         provider
@@ -2281,6 +2299,7 @@ mod tests {
             tools: &tools,
             web_search: false,
             cache_key: Some("sess-1"),
+            prompt_cache: true,
         };
         let body = responses_body(&ask, false);
         assert_eq!(body["truncation"], "disabled");
@@ -2417,6 +2436,7 @@ mod tests {
             tools: &tools,
             web_search: false,
             cache_key: None,
+            prompt_cache: true,
         };
 
         // Same model with active effort replays both same-model and legacy thinking blocks.
@@ -2487,6 +2507,7 @@ mod tests {
             tools: &tools,
             web_search: false,
             cache_key: None,
+            prompt_cache: true,
         });
         assert_eq!(stripped_only["messages"].as_array().unwrap().len(), 1);
         assert_eq!(stripped_only["messages"][0]["role"], "user");
@@ -2525,6 +2546,7 @@ mod tests {
                 tools: &tools,
                 web_search: false,
                 cache_key: None,
+                prompt_cache: true,
             });
             assert_eq!(
                 body["messages"][1]["content"],
@@ -2570,6 +2592,7 @@ mod tests {
                 tools: &tools,
                 web_search: false,
                 cache_key: None,
+                prompt_cache: true,
             },
             false,
         );
@@ -2588,6 +2611,7 @@ mod tests {
                 tools: &tools,
                 web_search: false,
                 cache_key: None,
+                prompt_cache: true,
             },
             false,
         );
@@ -2627,5 +2651,136 @@ mod tests {
         }
         assert_eq!(out[1]["content"], "hello");
         assert_eq!(out[2]["content"], "only model tag");
+    }
+
+    #[test]
+    fn truncated_tool_batches_mark_reply_truncated_while_text_only_cutoff_still_errors() {
+        let idle = Duration::from_secs(5);
+        let abort = AtomicBool::new(false);
+
+        // Chat Completions: finish_reason=length with tool calls returns Ok(reply) with truncated=true.
+        let chat_reply = read_chat(&[
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.txt\"}"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","type":"function","function":{"name":"write","arguments":"{\"path\":\"b.txt\",\"content\":\"cut"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+            "data: [DONE]",
+        ]);
+        assert!(chat_reply.truncated);
+        assert_eq!(chat_reply.calls.len(), 2);
+
+        // Chat Completions: finish_reason=length with no tool calls still returns cut_off Err.
+        let chat_text_cutoff = chat(
+            &stream(&[
+                r#"data: {"choices":[{"delta":{"content":"halfway"}}]}"#,
+                r#"data: {"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+                "data: [DONE]",
+            ]),
+            &abort,
+            idle,
+            |_| {},
+        );
+        assert!(chat_text_cutoff.is_err_and(|e| e.why.contains("cut off")));
+
+        // Anthropic Messages: stop_reason=max_tokens with tool_use blocks sets truncated=true,
+        // even though empty arguments normalize to `{}`.
+        let anth_reply = anthropic_stream(
+            &stream(&[
+                r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"read","input":{}}}"#,
+                r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}}"#,
+                r#"data: {"type":"content_block_stop","index":0}"#,
+                r#"data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t2","name":"write","input":{}}}"#,
+                r#"data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":64}}"#,
+                r#"data: {"type":"message_stop"}"#,
+            ]),
+            &abort,
+            idle,
+            |_| {},
+        )
+        .unwrap_or_else(|e| panic!("{}", e.why));
+        assert!(anth_reply.truncated);
+        assert_eq!(anth_reply.calls.len(), 2);
+        assert_eq!(anth_reply.calls[1].arguments, "{}");
+
+        // Anthropic Messages: stop_reason=max_tokens with no tool calls still returns cut_off Err.
+        let anth_text_cutoff = anthropic_stream(
+            &stream(&[
+                r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+                r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half"}}"#,
+                r#"data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":64}}"#,
+                r#"data: {"type":"message_stop"}"#,
+            ]),
+            &abort,
+            idle,
+            |_| {},
+        );
+        assert!(anth_text_cutoff.is_err_and(|e| e.why.contains("cut off")));
+    }
+
+    #[test]
+    fn responses_incomplete_after_function_call_returns_error_and_discards_batch() {
+        let idle = Duration::from_secs(5);
+        let abort = AtomicBool::new(false);
+        let res = responses(
+            &stream(&[
+                r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"fc_1","name":"write","arguments":"{\"path\":\"a.txt\",\"content\":\"ok\"}"}}"#,
+                r#"data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+            ]),
+            &abort,
+            idle,
+            |_| {},
+        );
+        assert!(res.is_err_and(|e| e.why.contains("max_output_tokens")));
+    }
+
+    #[test]
+    fn anthropic_body_toggles_all_cache_control_breakpoints_via_prompt_cache() {
+        fn count_cache_controls(v: &Value) -> usize {
+            match v {
+                Value::Object(map) => {
+                    usize::from(map.contains_key("cache_control"))
+                        + map.values().map(count_cache_controls).sum::<usize>()
+                }
+                Value::Array(arr) => arr.iter().map(count_cache_controls).sum(),
+                _ => 0,
+            }
+        }
+
+        let msgs = [json!({"role": "user", "content": "hello"})];
+        let tools = json!([
+            {"type": "function", "function": {"name": "read", "description": "Read", "parameters": {"type": "object", "properties": {}}}},
+            {"type": "function", "function": {"name": "write", "description": "Write", "parameters": {"type": "object", "properties": {}}}}
+        ]);
+        let make = |prompt_cache: bool| {
+            anthropic_body(&Ask {
+                model: "claude-sonnet-4-5",
+                effort: None,
+                system: "You are helpful.",
+                messages: &msgs,
+                last: None,
+                tools: &tools,
+                web_search: false,
+                cache_key: None,
+                prompt_cache,
+            })
+        };
+
+        let cached = make(true);
+        assert_eq!(count_cache_controls(&cached), 3, "{cached}");
+        assert_eq!(cached["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(cached["tools"][1]["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            cached["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+
+        let uncached = make(false);
+        assert_eq!(count_cache_controls(&uncached), 0, "{uncached}");
+        assert!(uncached["system"][0].get("cache_control").is_none());
+        assert!(uncached["tools"][1].get("cache_control").is_none());
+        assert!(
+            uncached["messages"][0]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
     }
 }
