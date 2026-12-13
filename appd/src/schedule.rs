@@ -11,7 +11,7 @@
 use jiff::civil::{Date, Time};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{SignedDuration, Span, Timestamp, Unit};
-use proto::routines::{Frequency, Schedule, Weekday};
+use proto::routines::{ActiveHours, Frequency, Schedule, Weekday};
 
 const MAX_INTERVAL: u32 = 99;
 /// `minutes` runs at most every 5 minutes (each run is a model call) and at least daily.
@@ -109,8 +109,8 @@ fn system_zone_name() -> Result<String, String> {
         .ok_or_else(|| "this Mac's time zone has no IANA name; set `schedule.timezone`".to_owned())
 }
 
-fn parse_time(text: &str) -> Result<Time, String> {
-    let bad = || "`schedule.time` must be 24 h `HH:MM`".to_owned();
+fn parse_hhmm(text: &str, field: &str) -> Result<Time, String> {
+    let bad = || format!("`{field}` must be 24 h `HH:MM`");
     let (h, m) = text.split_once(':').ok_or_else(bad)?;
     let digits = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit());
     if !digits(h) || !digits(m) {
@@ -118,6 +118,102 @@ fn parse_time(text: &str) -> Result<Time, String> {
     }
     let (h, m): (i8, i8) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
     Time::new(h, m, 0, 0).map_err(|_| bad())
+}
+
+fn parse_time(text: &str) -> Result<Time, String> {
+    parse_hhmm(text, "schedule.time")
+}
+
+/// Validates and trims `activeHours`: both `start` and `end` must be 24 h `HH:MM` and differ.
+pub fn validate_active_hours(hours: &ActiveHours) -> Result<ActiveHours, String> {
+    let start = hours.start.trim().to_owned();
+    let end = hours.end.trim().to_owned();
+    let start_t = parse_hhmm(&start, "activeHours.start")?;
+    let end_t = parse_hhmm(&end, "activeHours.end")?;
+    if start_t == end_t {
+        return Err("`activeHours.start` and `activeHours.end` must differ".to_owned());
+    }
+    Ok(ActiveHours { start, end })
+}
+
+/// Whether `time` lies in `[start, end)`. Handles midnight-wrapping ranges where `start > end`.
+pub fn in_active_hours(time: Time, hours: &ActiveHours) -> bool {
+    let (Ok(start), Ok(end)) = (
+        parse_hhmm(hours.start.trim(), "activeHours.start"),
+        parse_hhmm(hours.end.trim(), "activeHours.end"),
+    ) else {
+        return false;
+    };
+    if start == end {
+        return false;
+    }
+    if start < end {
+        time >= start && time < end
+    } else {
+        time >= start || time < end
+    }
+}
+
+/// Evaluates `activeHours` at `now_ms` in `schedule.timezone` if present, else local time.
+pub fn now_in_active_hours(schedule: Option<&Schedule>, hours: &ActiveHours, now_ms: u64) -> bool {
+    let zone = schedule
+        .and_then(|s| zone_of(s).ok())
+        .unwrap_or_else(TimeZone::system);
+    let Some(ts) = timestamp(now_ms) else {
+        return false;
+    };
+    in_active_hours(ts.to_zoned(zone).time(), hours)
+}
+
+/// Checks at save time that at least one scheduled slot can land inside `activeHours`.
+pub fn can_reach_active_hours(schedule: &Schedule, hours: &ActiveHours) -> Result<(), String> {
+    let hours = validate_active_hours(hours)?;
+    match schedule.frequency {
+        Frequency::Once => {
+            let run_at_ms = schedule
+                .run_at_ms
+                .filter(|&ms| ms > 0)
+                .ok_or_else(|| "`schedule.runAtMs` must be greater than 0 for `once`".to_owned())?;
+            let ts = timestamp(run_at_ms)
+                .ok_or_else(|| "`schedule.runAtMs` is out of range".to_owned())?;
+            let (_, zone) = resolve_zone(schedule.timezone.as_deref())?;
+            let local = ts.to_zoned(zone).time();
+            if !in_active_hours(local, &hours) {
+                return Err("`schedule` falls outside `activeHours`".to_owned());
+            }
+            Ok(())
+        }
+        Frequency::Daily | Frequency::Weekly | Frequency::Monthly | Frequency::Yearly => {
+            let time = parse_time(&schedule.time)?;
+            if !in_active_hours(time, &hours) {
+                return Err("`schedule.time` falls outside `activeHours`".to_owned());
+            }
+            Ok(())
+        }
+        Frequency::Minutes | Frequency::Hourly => {
+            let start = parse_time(&schedule.time)?;
+            let start_min = u32::from(start.hour() as u8) * 60 + u32::from(start.minute() as u8);
+            let factor = if schedule.frequency == Frequency::Hourly {
+                60
+            } else {
+                1
+            };
+            let step = (schedule.interval.max(1).saturating_mul(factor)) % 1440;
+            let mut cur = start_min;
+            for _ in 0..1440 {
+                let t = Time::new((cur / 60) as i8, (cur % 60) as i8, 0, 0)
+                    .expect("minute orbit stays within 0..1440");
+                if in_active_hours(t, &hours) {
+                    return Ok(());
+                }
+                cur = (cur + step) % 1440;
+                if cur == start_min {
+                    break;
+                }
+            }
+            Err("`schedule` can never fall inside `activeHours`".to_owned())
+        }
+    }
 }
 
 fn timestamp(ms: u64) -> Option<Timestamp> {
@@ -785,5 +881,132 @@ mod tests {
             assert!(newest >= first);
             assert_eq!(next, Some(u64::MAX));
         }
+    }
+
+    #[test]
+    fn active_hours_normal_wraparound_and_validation() {
+        let day = ActiveHours {
+            start: "09:00".into(),
+            end: "17:00".into(),
+        };
+        assert!(validate_active_hours(&day).is_ok());
+        assert!(!in_active_hours(Time::new(8, 59, 0, 0).unwrap(), &day));
+        assert!(in_active_hours(Time::new(9, 0, 0, 0).unwrap(), &day));
+        assert!(in_active_hours(Time::new(16, 59, 59, 0).unwrap(), &day));
+        assert!(!in_active_hours(Time::new(17, 0, 0, 0).unwrap(), &day));
+
+        // Wrap-around across midnight: 22:00..06:00.
+        let night = ActiveHours {
+            start: "22:00".into(),
+            end: "06:00".into(),
+        };
+        assert!(validate_active_hours(&night).is_ok());
+        assert!(in_active_hours(Time::new(22, 0, 0, 0).unwrap(), &night));
+        assert!(in_active_hours(Time::new(23, 45, 0, 0).unwrap(), &night));
+        assert!(in_active_hours(Time::new(0, 0, 0, 0).unwrap(), &night));
+        assert!(in_active_hours(Time::new(5, 59, 0, 0).unwrap(), &night));
+        assert!(!in_active_hours(Time::new(6, 0, 0, 0).unwrap(), &night));
+        assert!(!in_active_hours(Time::new(12, 0, 0, 0).unwrap(), &night));
+        assert!(!in_active_hours(Time::new(21, 59, 0, 0).unwrap(), &night));
+
+        // start == end is rejected, and malformed HH:MM is rejected.
+        let equal = ActiveHours {
+            start: "09:00".into(),
+            end: "09:00".into(),
+        };
+        assert!(
+            validate_active_hours(&equal)
+                .unwrap_err()
+                .contains("activeHours")
+        );
+        assert!(!in_active_hours(Time::new(9, 0, 0, 0).unwrap(), &equal));
+
+        let bad_start = ActiveHours {
+            start: "9:00".into(),
+            end: "17:00".into(),
+        };
+        assert!(
+            validate_active_hours(&bad_start)
+                .unwrap_err()
+                .contains("activeHours.start")
+        );
+        let bad_end = ActiveHours {
+            start: "09:00".into(),
+            end: "24:00".into(),
+        };
+        assert!(
+            validate_active_hours(&bad_end)
+                .unwrap_err()
+                .contains("activeHours.end")
+        );
+    }
+
+    #[test]
+    fn can_reach_active_hours_checks_all_frequencies() {
+        let work = ActiveHours {
+            start: "09:00".into(),
+            end: "17:00".into(),
+        };
+        let night = ActiveHours {
+            start: "22:00".into(),
+            end: "06:00".into(),
+        };
+
+        // Once: checked in schedule.timezone.
+        let mut once = schedule(Frequency::Once, "", "America/New_York");
+        // 2026-06-15T18:00:00Z = 14:00 EDT (inside 09:00..17:00, outside 22:00..06:00).
+        once.run_at_ms = Some(ms("2026-06-15T18:00:00Z"));
+        let once = normalize(&once).unwrap();
+        assert!(can_reach_active_hours(&once, &work).is_ok());
+        assert!(can_reach_active_hours(&once, &night).is_err());
+
+        // Daily & Weekly: O(1) check against schedule.time.
+        for freq in [
+            Frequency::Daily,
+            Frequency::Weekly,
+            Frequency::Monthly,
+            Frequency::Yearly,
+        ] {
+            let ok_sched = normalize(&schedule(freq, "10:00", "UTC")).unwrap();
+            assert!(can_reach_active_hours(&ok_sched, &work).is_ok());
+            assert!(can_reach_active_hours(&ok_sched, &night).is_err());
+            let night_sched = normalize(&schedule(freq, "23:30", "UTC")).unwrap();
+            assert!(can_reach_active_hours(&night_sched, &night).is_ok());
+            assert!(can_reach_active_hours(&night_sched, &work).is_err());
+        }
+
+        // Hourly: exact modular minute orbit.
+        let mut hourly_impossible = schedule(Frequency::Hourly, "02:00", "UTC");
+        hourly_impossible.interval = 6; // Orbit: 02:00, 08:00, 14:00, 20:00
+        let narrow = ActiveHours {
+            start: "09:00".into(),
+            end: "12:00".into(),
+        };
+        assert!(can_reach_active_hours(&hourly_impossible, &narrow).is_err());
+        assert!(can_reach_active_hours(&hourly_impossible, &work).is_ok()); // hits 14:00
+
+        let mut hourly_24 = schedule(Frequency::Hourly, "02:00", "UTC");
+        hourly_24.interval = 24; // Orbit: {02:00}
+        assert!(can_reach_active_hours(&hourly_24, &work).is_err());
+        assert!(can_reach_active_hours(&hourly_24, &night).is_ok());
+
+        // Minutes: exact modular minute orbit.
+        let mut mins_impossible = schedule(Frequency::Minutes, "00:05", "UTC");
+        mins_impossible.interval = 1440; // Orbit: {00:05}
+        assert!(can_reach_active_hours(&mins_impossible, &work).is_err());
+        assert!(can_reach_active_hours(&mins_impossible, &night).is_ok());
+
+        let mut mins_reachable = schedule(Frequency::Minutes, "00:05", "UTC");
+        mins_reachable.interval = 30; // Hits 09:05, 09:35, ...
+        assert!(can_reach_active_hours(&mins_reachable, &work).is_ok());
+
+        // Minutes orbit that skips over a narrow window.
+        let mut mins_skip = schedule(Frequency::Minutes, "00:00", "UTC");
+        mins_skip.interval = 120; // Even hours only: 00:00, 02:00, ...
+        let odd_window = ActiveHours {
+            start: "09:00".into(),
+            end: "09:30".into(),
+        };
+        assert!(can_reach_active_hours(&mins_skip, &odd_window).is_err());
     }
 }

@@ -137,6 +137,13 @@ pub enum Msg {
         routine: String,
         result: io::Result<precheck::Checked>,
     },
+    /// A routine dry-run's precheck ended (`test_routine`).
+    RoutineTested {
+        bot: String,
+        routine: String,
+        run: u64,
+        result: io::Result<precheck::Checked>,
+    },
     /// The acceptance command of a hand-off to `bot` ended, its run number `run` (1 or 2).
     HandoffChecked {
         bot: String,
@@ -303,6 +310,10 @@ const MAX_STDERR_LINE: u64 = 64 << 10;
 const MAX_ROUTINES: usize = 50;
 /// Most bytes of a watch's answer that are kept and put in front of the prompt.
 const MAX_WATCHED: usize = 4096;
+/// Most bytes of precheck output returned by `test_routine`.
+const MAX_DRY_RUN_PRECHECK: usize = 4096;
+/// Most bytes of rendered prompt returned by `test_routine`.
+const MAX_DRY_RUN_PROMPT: usize = 16 * 1024;
 /// Most bytes of a watch's arguments.
 const MAX_WATCH_ARGS: usize = 4096;
 /// How long until a watch is looked at again when its bot was busy.
@@ -726,6 +737,12 @@ enum Waiter {
         watch: Watch,
         output: Option<String>,
     },
+    /// The service's own `call_tool`, for a read-only dry-run of a watch (`test_routine`).
+    TestWatch {
+        routine: String,
+        run: u64,
+        output: Option<String>,
+    },
 }
 
 /// What a window's request changes in the store once the engine has accepted it.
@@ -988,6 +1005,8 @@ pub struct Core {
     net_keys: HashMap<String, (String, Option<Vec<String>>)>,
     /// The routines whose precheck runs, by bot and routine: their start goes on when it ends.
     starting: HashMap<(String, String), Starting>,
+    /// In-flight `test_routine` dry-runs, at most one per `(bot, routine)`.
+    testing: HashMap<(String, String), Testing>,
     /// Hand-offs whose acceptance command has not ended, by the worker: it takes no other prompt
     /// until it has.
     holds: HashMap<String, Hold>,
@@ -1107,6 +1126,7 @@ impl Core {
             egress,
             net_keys: HashMap::new(),
             starting: HashMap::new(),
+            testing: HashMap::new(),
             holds: HashMap::new(),
             mcp_pending: HashMap::new(),
             mcp_inflight: HashMap::new(),
@@ -1234,6 +1254,7 @@ impl Core {
             ),
             Msg::ClientGone { id } => {
                 self.clients.remove(&id);
+                self.cancel_tests(None, None, Some(id));
             }
             Msg::Hook(hit) => {
                 let answer = self.run_hook(&hit.token, &hit.data);
@@ -1244,6 +1265,12 @@ impl Core {
                 routine,
                 result,
             } => self.on_prechecked(&bot, &routine, result),
+            Msg::RoutineTested {
+                bot,
+                routine,
+                run,
+                result,
+            } => self.on_routine_tested(&bot, &routine, run, result),
             Msg::HandoffChecked {
                 bot,
                 mail,
@@ -2546,6 +2573,12 @@ impl Core {
                 // The answer is sent when the start is settled.
                 Ok(None)
             }
+            "test_routine" => {
+                let bot = self.bot_of(f)?;
+                let rid = str_field(f, "routineId")?;
+                self.test_routine(client, id.clone(), &bot, rid)?;
+                Ok(None)
+            }
             "list_routine_runs" => {
                 let bot = self.bot_of(f)?;
                 let id = str_field(f, "routineId")?;
@@ -2564,6 +2597,7 @@ impl Core {
                     return Err(("no_such_routine", "no such routine".into()));
                 }
                 self.cancel_starts(&bot, Some(id), None);
+                self.cancel_tests(Some(&bot), Some(id), None);
                 self.drain_queue(&bot);
                 self.next_due = 0;
                 self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
@@ -4927,6 +4961,7 @@ impl Core {
             self.reply_caller(bot, hold.caller, Err("the bot was deleted".into()));
         }
         self.cancel_starts(bot, None, None);
+        self.cancel_tests(Some(bot), None, None);
         // Its senders were told an answer would come: they hear why none will.
         for mail in self.store.mail_in("waiting", Some(bot)).map_err(internal)? {
             self.answer_mail(mail.seq, Err("the bot was deleted".into()), None);
@@ -6586,6 +6621,7 @@ impl Core {
                             waiter,
                             Waiter::Routine { .. }
                                 | Waiter::Watch { .. }
+                                | Waiter::TestWatch { .. }
                                 | Waiter::Peer { .. }
                                 | Waiter::Queued { .. }
                                 | Waiter::Later { .. }
@@ -9458,7 +9494,10 @@ impl Core {
                 .engines
                 .get_mut(bot)
                 .and_then(|r| r.waiting.get_mut(request));
-            if let Some(Waiter::Watch { output: slot, .. }) = waiting {
+            if let Some(
+                Waiter::Watch { output: slot, .. } | Waiter::TestWatch { output: slot, .. },
+            ) = waiting
+            {
                 *slot = Some(output.clone());
             }
             return;
@@ -10579,6 +10618,18 @@ impl Core {
                 // What waited in the queue while the call was out goes now.
                 self.drain_queue(bot);
             }
+            Waiter::TestWatch {
+                routine,
+                run,
+                output,
+            } => {
+                let result = match error {
+                    None => Ok(output.unwrap_or_default()),
+                    Some(e) => Err(e),
+                };
+                self.on_test_watched(bot, &routine, run, result);
+                self.drain_queue(bot);
+            }
             Waiter::Quiet => {}
             Waiter::Decision => {
                 if let Some(e) = error {
@@ -10824,6 +10875,24 @@ impl Core {
                 Waiter::Watch { routine, watch, .. } => {
                     self.on_watched(bot, &routine, &watch, Err("the engine stopped".into()))
                 }
+                Waiter::TestWatch { routine, run, .. } => {
+                    let key = (bot.to_owned(), routine);
+                    if self.testing.get(&key).is_some_and(|t| t.run == run)
+                        && let Some(testing) = self.testing.remove(&key)
+                    {
+                        self.reply_test_routine(
+                            testing.client,
+                            &testing.id,
+                            bot,
+                            json!({
+                                "wouldRun": false,
+                                "reason": "watch_error",
+                                "detail": "the engine stopped",
+                                "nextRunMs": testing.routine.next_run_ms,
+                            }),
+                        );
+                    }
+                }
                 Waiter::ChannelAnswer {
                     kind,
                     callback_id,
@@ -10888,13 +10957,16 @@ impl Core {
             }
             None => None,
         };
-        // What the service runs by itself (precheck, watch) or sends to a local-only channel is
-        // kept as it is for paired devices.
+        // What the service runs by itself (precheck, watch), sends to a local-only channel, or
+        // uses to gate unattended runs is kept as it is for paired devices.
         if keep_precheck {
             r.precheck = old.and_then(|o| o.precheck.clone());
             r.watch = old.and_then(|o| o.watch.clone());
             r.deliver_channel = old.and_then(|o| o.deliver_channel.clone());
             r.deliver_chat = old.and_then(|o| o.deliver_chat.clone());
+            r.active_hours = old.and_then(|o| o.active_hours.clone());
+            r.cooldown_secs = old.and_then(|o| o.cooldown_secs);
+            r.dedupe_history = old.and_then(|o| o.dedupe_history);
         }
         clean_routine(&mut r).map_err(invalid)?;
         let deliver_changed = r.deliver_channel != old.and_then(|o| o.deliver_channel.clone())
@@ -10956,6 +11028,10 @@ impl Core {
         });
         r.hook_url = None;
         r.backoff = None;
+        if watch_set || !r.enabled {
+            let rid = r.id.as_deref().unwrap_or_default();
+            self.store.clear_dedup(bot, rid).map_err(internal)?;
+        }
         self.store.put_routine(bot, &r).map_err(internal)?;
         self.decorate(bot, &mut r);
         Ok(r)
@@ -11005,9 +11081,23 @@ impl Core {
             .map(|c| c.name)
     }
 
+    /// Remaining cooldown milliseconds for `r` at `now`, if an actual (non-skipped, non-missed)
+    /// run happened within `cooldown_secs`.
+    fn cooldown_remaining_ms(&self, bot: &str, r: &Routine, now: u64) -> Option<u64> {
+        let cooldown_ms = u64::from(r.cooldown_secs?) * 1000;
+        let rid = r.id.as_deref()?;
+        let runs = self.store.runs(bot, rid).ok()?;
+        let last = runs
+            .iter()
+            .find(|run| !matches!(run.outcome, RunOutcome::Skipped | RunOutcome::Missed))?;
+        let elapsed = now.saturating_sub(last.at_ms);
+        (elapsed < cooldown_ms).then(|| cooldown_ms - elapsed)
+    }
+
     /// Whether a start of `r` goes on, and what the precheck printed; or why it does not.
-    /// `scheduled`: a slot of its schedule, the only start the back-off holds.
-    fn gate(&mut self, bot: &str, r: &Routine, scheduled: bool) -> Gate {
+    /// `scheduled`: a slot of its schedule (or watch/after), the starts the back-off holds.
+    /// `unattended`: true for everything except manual `run_routine` (`by == Some("user")`).
+    fn gate(&mut self, bot: &str, r: &Routine, scheduled: bool, unattended: bool) -> Gate {
         if let Some(name) = self.signed_out(bot) {
             return Gate::Skip("signed_out", Some(name));
         }
@@ -11021,6 +11111,25 @@ impl Core {
         // The routine is unattended work, so the limit always holds it.
         if let Some(why) = self.token_stop(bot, true) {
             return Gate::Skip("limit", Some(why));
+        }
+        if unattended
+            && let Some(hours) = &r.active_hours
+            && !schedule::now_in_active_hours(r.schedule.as_ref(), hours, now_ms())
+        {
+            return Gate::Skip(
+                "active_hours",
+                Some(format!(
+                    "outside active hours {}-{}",
+                    hours.start, hours.end
+                )),
+            );
+        }
+        if unattended && let Some(remaining_ms) = self.cooldown_remaining_ms(bot, r, now_ms()) {
+            let remaining_secs = remaining_ms.div_ceil(1000).max(1);
+            return Gate::Skip(
+                "cooldown",
+                Some(format!("{remaining_secs} s remaining in cooldown")),
+            );
         }
         let Some(command) = r.precheck.as_deref() else {
             return Gate::Go(None);
@@ -11127,7 +11236,8 @@ impl Core {
             // As for a routine whose run is under way: it is refused.
             Gate::Fail("an earlier start of this routine still waits for its precheck".into())
         } else {
-            self.gate(bot, &start.r, start.scheduled)
+            let unattended = start.by.as_deref() != Some("user");
+            self.gate(bot, &start.r, start.scheduled, unattended)
         };
         let Gate::Check(command) = gate else {
             return self.finish_start(bot, start, gate);
@@ -11604,7 +11714,7 @@ impl Core {
                 precheck: None,
                 ..r.clone()
             };
-            match self.gate(bot, &probe, true) {
+            match self.gate(bot, &probe, true, true) {
                 Gate::Skip(reason, detail) => Some((reason, detail)),
                 _ => None,
             }
@@ -11694,15 +11804,34 @@ impl Core {
             crate::download::hex(digest::digest(&digest::SHA256, answer.as_bytes()).as_ref());
         let cut = answer.len() > MAX_WATCHED;
         let seen = &answer[..answer.floor_char_boundary(MAX_WATCHED)];
+        let history = r.dedupe_history.unwrap_or(1) as usize;
         let before = r.last_check.take().unwrap_or_default();
-        let changed = !before.hash.is_empty() && before.hash != hash;
+        let diff_from_last = !before.hash.is_empty() && before.hash != hash;
+        let deduped = diff_from_last
+            && history > 1
+            && self
+                .store
+                .has_dedup_hash(bot, id, &hash, history)
+                .unwrap_or(false);
+        let changed = diff_from_last && !deduped;
+        let now = now_ms();
         r.last_check = Some(Check {
-            at_ms: now_ms(),
+            at_ms: now,
             changed,
             error: None,
-            hash,
+            hash: hash.clone(),
             last: seen.to_owned(),
         });
+        if deduped {
+            self.skip_run(bot, r, "dedup", None, Some("watch"));
+            return;
+        }
+        if history > 1
+            && (before.hash.is_empty() || changed)
+            && let Err(e) = self.store.record_dedup_hash(bot, id, &hash, now, history)
+        {
+            log!("bot {bot}: routine {id}: dedup hash not stored: {e}");
+        }
         if !changed {
             return self.store_routine(bot, &r);
         }
@@ -11732,12 +11861,507 @@ impl Core {
         // Slots held back one after another are one entry, or they would push the failed runs
         // the back-off is counted from out of the history.
         // A watch held back by the same rule time after time is one entry too.
-        let held = matches!(reason, "backoff" | "busy" | "rate")
-            || routine.watch.is_some() && matches!(reason, "paused" | "signed_out" | "limit");
+        let held = matches!(
+            reason,
+            "backoff" | "busy" | "rate" | "active_hours" | "cooldown" | "dedup"
+        ) || routine.watch.is_some()
+            && matches!(reason, "paused" | "signed_out" | "limit");
         let again = held
             && (routine.last_run.as_ref()).is_some_and(|l| l.reason.as_deref() == Some(reason));
         routine.last_run = Some(skipped_run(reason, detail, by));
         self.record_run(bot, &routine, again);
+    }
+
+    fn scrub_value_for_bot(&self, bot: &str, value: &mut Value) {
+        if let Some(cached) = self.secret_cache.get(bot)
+            && !cached.is_empty()
+        {
+            let pairs: Vec<(&str, &str)> = cached
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_str()))
+                .collect();
+            proto::secrets::scrub_value(value, &pairs);
+        }
+    }
+
+    fn scrub_str_for_bot(&self, bot: &str, text: &str) -> String {
+        if let Some(cached) = self.secret_cache.get(bot)
+            && !cached.is_empty()
+        {
+            let pairs: Vec<(&str, &str)> = cached
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_str()))
+                .collect();
+            proto::secrets::scrub(text, &pairs)
+        } else {
+            text.to_owned()
+        }
+    }
+
+    fn reply_test_routine(&mut self, client: u64, id: &Value, bot: &str, mut data: Value) {
+        self.scrub_value_for_bot(bot, &mut data);
+        self.reply(client, id, "test_routine", Ok(data));
+    }
+
+    /// Strictly non-blocking, zero-side-effect dry-run of a routine (`test_routine`).
+    fn test_routine(
+        &mut self,
+        client: u64,
+        id: Value,
+        bot: &str,
+        rid: &str,
+    ) -> Result<(), Refusal> {
+        let r = (self.store.routines_without_tokens(bot).map_err(internal)?)
+            .into_iter()
+            .find(|r| r.id.as_deref() == Some(rid))
+            .ok_or(("no_such_routine", "no such routine".into()))?;
+        let key = (bot.to_owned(), rid.to_owned());
+        if self.testing.contains_key(&key) {
+            return Err((
+                "busy",
+                "a dry-run of this routine is already running".into(),
+            ));
+        }
+        // 1. Paused
+        if self.is_paused(bot) {
+            self.reply_test_routine(
+                client,
+                &id,
+                bot,
+                json!({"wouldRun": false, "reason": "paused", "nextRunMs": r.next_run_ms}),
+            );
+            return Ok(());
+        }
+        // 2. Signed-out connector
+        if let Some(name) = self.signed_out(bot) {
+            self.reply_test_routine(
+                client,
+                &id,
+                bot,
+                json!({
+                    "wouldRun": false,
+                    "reason": "signed_out",
+                    "detail": name,
+                    "nextRunMs": r.next_run_ms,
+                }),
+            );
+            return Ok(());
+        }
+        // 3. Backoff
+        if r.schedule.is_some() || r.after.is_some() || r.watch.is_some() {
+            let runs = self.store.runs(bot, rid).unwrap_or_default();
+            let (failures, last) = health(&runs);
+            if now_ms() < last + hold_ms(failures) {
+                self.reply_test_routine(
+                    client,
+                    &id,
+                    bot,
+                    json!({"wouldRun": false, "reason": "backoff", "nextRunMs": r.next_run_ms}),
+                );
+                return Ok(());
+            }
+        }
+        // 4. Token limit
+        if let Some(why) = self.token_stop(bot, true) {
+            self.reply_test_routine(
+                client,
+                &id,
+                bot,
+                json!({
+                    "wouldRun": false,
+                    "reason": "limit",
+                    "detail": why,
+                    "nextRunMs": r.next_run_ms,
+                }),
+            );
+            return Ok(());
+        }
+        // 5. Active hours
+        if let Some(hours) = &r.active_hours
+            && !schedule::now_in_active_hours(r.schedule.as_ref(), hours, now_ms())
+        {
+            self.reply_test_routine(
+                client,
+                &id,
+                bot,
+                json!({
+                    "wouldRun": false,
+                    "reason": "active_hours",
+                    "detail": format!("outside active hours {}-{}", hours.start, hours.end),
+                    "nextRunMs": r.next_run_ms,
+                }),
+            );
+            return Ok(());
+        }
+        // 6. Cooldown
+        if let Some(remaining_ms) = self.cooldown_remaining_ms(bot, &r, now_ms()) {
+            let remaining_secs = remaining_ms.div_ceil(1000).max(1);
+            self.reply_test_routine(
+                client,
+                &id,
+                bot,
+                json!({
+                    "wouldRun": false,
+                    "reason": "cooldown",
+                    "detail": format!("{remaining_secs} s remaining in cooldown"),
+                    "nextRunMs": r.next_run_ms,
+                }),
+            );
+            return Ok(());
+        }
+        // 7. Watch (if configured)
+        if let Some(watch) = r.watch.clone() {
+            let tool = match self.watch_tool(bot, &watch) {
+                Ok(tool) => tool,
+                Err(why) => {
+                    self.reply_test_routine(
+                        client,
+                        &id,
+                        bot,
+                        json!({
+                            "wouldRun": false,
+                            "reason": "watch_error",
+                            "detail": why,
+                            "nextRunMs": r.next_run_ms,
+                        }),
+                    );
+                    return Ok(());
+                }
+            };
+            if !self.free(bot) {
+                self.reply_test_routine(
+                    client,
+                    &id,
+                    bot,
+                    json!({"wouldRun": false, "reason": "busy", "nextRunMs": r.next_run_ms}),
+                );
+                return Ok(());
+            }
+            self.counter += 1;
+            let run = self.counter;
+            let waiter = Waiter::TestWatch {
+                routine: rid.to_owned(),
+                run,
+                output: None,
+            };
+            let op = Op::CallTool {
+                tool,
+                args: watch.arguments,
+            };
+            match self.send_op(bot, op, waiter) {
+                Ok(()) => {
+                    self.testing.insert(
+                        key,
+                        Testing {
+                            run,
+                            client,
+                            id,
+                            routine: r,
+                            seen: None,
+                            cancel: None,
+                        },
+                    );
+                }
+                Err((_, e)) => {
+                    self.reply_test_routine(
+                        client,
+                        &id,
+                        bot,
+                        json!({
+                            "wouldRun": false,
+                            "reason": "watch_error",
+                            "detail": e,
+                            "nextRunMs": r.next_run_ms,
+                        }),
+                    );
+                }
+            }
+            return Ok(());
+        }
+        // 8. Precheck (if configured), else render prompt directly.
+        self.test_routine_precheck(client, id, bot, r, None);
+        Ok(())
+    }
+
+    fn on_test_watched(
+        &mut self,
+        bot: &str,
+        routine_id: &str,
+        run: u64,
+        result: Result<String, String>,
+    ) {
+        let key = (bot.to_owned(), routine_id.to_owned());
+        if self.testing.get(&key).is_none_or(|t| t.run != run) {
+            return;
+        }
+        let Some(testing) = self.testing.remove(&key) else {
+            return;
+        };
+        let (client, id) = (testing.client, testing.id);
+        let r = self
+            .store
+            .routines_without_tokens(bot)
+            .ok()
+            .and_then(|all| {
+                all.into_iter()
+                    .find(|r| r.id.as_deref() == Some(routine_id))
+            });
+        let Some(r) = r else {
+            self.reply(
+                client,
+                &id,
+                "test_routine",
+                Err(("no_such_routine", "no such routine".into())),
+            );
+            return;
+        };
+        let answer = match result {
+            Ok(answer) => answer,
+            Err(why) => {
+                self.reply_test_routine(
+                    client,
+                    &id,
+                    bot,
+                    json!({
+                        "wouldRun": false,
+                        "reason": "watch_error",
+                        "detail": why,
+                        "nextRunMs": r.next_run_ms,
+                    }),
+                );
+                return;
+            }
+        };
+        let hash =
+            crate::download::hex(digest::digest(&digest::SHA256, answer.as_bytes()).as_ref());
+        let cut = answer.len() > MAX_WATCHED;
+        let seen = &answer[..answer.floor_char_boundary(MAX_WATCHED)];
+        let scrubbed_watch = cap_utf8(&self.scrub_str_for_bot(bot, seen), MAX_WATCHED);
+        let before_hash = r.last_check.as_ref().map_or("", |c| c.hash.as_str());
+        let history = r.dedupe_history.unwrap_or(1) as usize;
+        if before_hash.is_empty() || before_hash == hash {
+            let mut data = json!({
+                "wouldRun": false,
+                "reason": "watch_unchanged",
+                "watchOutput": scrubbed_watch,
+                "nextRunMs": r.next_run_ms,
+            });
+            if before_hash.is_empty() {
+                data["detail"] = json!("initial watch baseline");
+            }
+            self.reply_test_routine(client, &id, bot, data);
+            return;
+        }
+        if history > 1
+            && self
+                .store
+                .has_dedup_hash(bot, routine_id, &hash, history)
+                .unwrap_or(false)
+        {
+            self.reply_test_routine(
+                client,
+                &id,
+                bot,
+                json!({
+                    "wouldRun": false,
+                    "reason": "dedup",
+                    "watchOutput": scrubbed_watch,
+                    "nextRunMs": r.next_run_ms,
+                }),
+            );
+            return;
+        }
+        let shown = if cut {
+            format!("{seen}\n[The answer is longer: it was cut here.]")
+        } else {
+            seen.to_owned()
+        };
+        self.test_routine_precheck(client, id, bot, r, Some(shown));
+    }
+
+    fn test_routine_precheck(
+        &mut self,
+        client: u64,
+        id: Value,
+        bot: &str,
+        r: Routine,
+        seen: Option<String>,
+    ) {
+        let Some(command) = r.precheck.as_deref() else {
+            let rendered = routine_text(&r, None, None, seen.as_deref());
+            let prompt = cap_utf8(&self.scrub_str_for_bot(bot, &rendered), MAX_DRY_RUN_PROMPT);
+            let mut data = json!({
+                "wouldRun": true,
+                "renderedPrompt": prompt,
+                "nextRunMs": r.next_run_ms,
+            });
+            if let Some(w) = seen.as_deref() {
+                data["watchOutput"] = json!(cap_utf8(&self.scrub_str_for_bot(bot, w), MAX_WATCHED));
+            }
+            self.reply_test_routine(client, &id, bot, data);
+            return;
+        };
+        if self
+            .store
+            .level(bot, Kind::Run)
+            .is_ok_and(|level| level == Level::Never)
+        {
+            let mut data = json!({
+                "wouldRun": false,
+                "reason": "precheck",
+                "detail": "this bot may not run commands",
+                "nextRunMs": r.next_run_ms,
+            });
+            if let Some(w) = seen.as_deref() {
+                data["watchOutput"] = json!(cap_utf8(&self.scrub_str_for_bot(bot, w), MAX_WATCHED));
+            }
+            self.reply_test_routine(client, &id, bot, data);
+            return;
+        }
+        let command = match self.precheck_command(bot, command) {
+            Ok(command) => command,
+            Err(e) => {
+                self.reply_test_routine(
+                    client,
+                    &id,
+                    bot,
+                    json!({
+                        "wouldRun": false,
+                        "reason": "precheck_error",
+                        "detail": format!("the precheck could not be started: {e}"),
+                        "nextRunMs": r.next_run_ms,
+                    }),
+                );
+                return;
+            }
+        };
+        let rid = r.id.clone().unwrap_or_default();
+        self.counter += 1;
+        let run = self.counter;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let key = (bot.to_owned(), rid);
+        let (tx, flag, bot_name, routine_id) = (
+            self.tx.clone(),
+            cancel.clone(),
+            key.0.clone(),
+            key.1.clone(),
+        );
+        self.testing.insert(
+            key,
+            Testing {
+                run,
+                client,
+                id,
+                routine: r,
+                seen,
+                cancel: Some(cancel),
+            },
+        );
+        thread::spawn(move || {
+            let result = precheck::run(command, &flag, precheck::WAIT);
+            let _ = tx.send(Msg::RoutineTested {
+                bot: bot_name,
+                routine: routine_id,
+                run,
+                result,
+            });
+        });
+    }
+
+    fn on_routine_tested(
+        &mut self,
+        bot: &str,
+        routine: &str,
+        run: u64,
+        result: io::Result<precheck::Checked>,
+    ) {
+        let key = (bot.to_owned(), routine.to_owned());
+        if self.testing.get(&key).is_none_or(|t| t.run != run) {
+            return;
+        }
+        let Some(testing) = self.testing.remove(&key) else {
+            return;
+        };
+        match result {
+            Ok(precheck::Checked::Passed(out)) => {
+                let scrubbed_out = self.scrub_str_for_bot(bot, &out);
+                let precheck_out = cap_utf8(&scrubbed_out, MAX_DRY_RUN_PRECHECK);
+                let rendered =
+                    routine_text(&testing.routine, Some(&out), None, testing.seen.as_deref());
+                let prompt = cap_utf8(&self.scrub_str_for_bot(bot, &rendered), MAX_DRY_RUN_PROMPT);
+                let mut data = json!({
+                    "wouldRun": true,
+                    "precheckOutput": precheck_out,
+                    "renderedPrompt": prompt,
+                    "nextRunMs": testing.routine.next_run_ms,
+                });
+                if let Some(w) = testing.seen.as_deref() {
+                    data["watchOutput"] =
+                        json!(cap_utf8(&self.scrub_str_for_bot(bot, w), MAX_WATCHED));
+                }
+                self.reply_test_routine(testing.client, &testing.id, bot, data);
+            }
+            Ok(precheck::Checked::Stopped { how, output }) => {
+                let scrubbed_out = self.scrub_str_for_bot(bot, &output);
+                let precheck_out = cap_utf8(&scrubbed_out, MAX_DRY_RUN_PRECHECK);
+                let detail = precheck::first_line(&scrubbed_out).unwrap_or(how);
+                let mut data = json!({
+                    "wouldRun": false,
+                    "reason": "precheck",
+                    "detail": detail,
+                    "precheckOutput": precheck_out,
+                    "nextRunMs": testing.routine.next_run_ms,
+                });
+                if let Some(w) = testing.seen.as_deref() {
+                    data["watchOutput"] =
+                        json!(cap_utf8(&self.scrub_str_for_bot(bot, w), MAX_WATCHED));
+                }
+                self.reply_test_routine(testing.client, &testing.id, bot, data);
+            }
+            Err(e) => {
+                self.reply_test_routine(
+                    testing.client,
+                    &testing.id,
+                    bot,
+                    json!({
+                        "wouldRun": false,
+                        "reason": "precheck_error",
+                        "detail": format!("the precheck could not be started: {e}"),
+                        "nextRunMs": testing.routine.next_run_ms,
+                    }),
+                );
+            }
+        }
+    }
+
+    /// Cancels in-flight `test_routine` dry-runs matching `bot`, `routine`, and/or `client`.
+    fn cancel_tests(&mut self, bot: Option<&str>, routine: Option<&str>, client: Option<u64>) {
+        let keys: Vec<(String, String)> = self
+            .testing
+            .iter()
+            .filter(|((b, r), t)| {
+                bot.is_none_or(|want| want == b)
+                    && routine.is_none_or(|want| want == r)
+                    && client.is_none_or(|want| want == t.client)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            let Some(testing) = self.testing.remove(&key) else {
+                continue;
+            };
+            if let Some(cancel) = testing.cancel {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            if client.is_none() {
+                let code = if routine.is_some() {
+                    ("no_such_routine", "no such routine".into())
+                } else {
+                    ("no_such_bot", "no such bot".into())
+                };
+                self.reply(testing.client, &testing.id, "test_routine", Err(code));
+            }
+        }
     }
 
     /// The turn `bot`'s engine has begun may call `check_back` if `chain` is given, as far as
@@ -11878,7 +12502,10 @@ impl Core {
         };
         let Some(row) = row else { return };
         // The checks every start has (a connector that needs a sign-in): the turn waits.
-        if !matches!(self.gate(bot, &Routine::default(), false), Gate::Go(_)) {
+        if !matches!(
+            self.gate(bot, &Routine::default(), false, true),
+            Gate::Go(_)
+        ) {
             return;
         }
         let nonce = format!("later-{}", row.id);
@@ -12130,6 +12757,24 @@ struct Starting {
     cancel: Arc<AtomicBool>,
 }
 
+/// An in-flight `test_routine` dry-run; `cancel` ends a running precheck command.
+struct Testing {
+    run: u64,
+    client: u64,
+    id: Value,
+    routine: Routine,
+    seen: Option<String>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+fn cap_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        text.to_owned()
+    } else {
+        text[..text.floor_char_boundary(max_bytes)].to_owned()
+    }
+}
+
 fn run_of(outcome: RunOutcome, error: Option<String>) -> RoutineRun {
     RoutineRun {
         at_ms: now_ms(),
@@ -12157,6 +12802,21 @@ fn skip_text(reason: &str, detail: Option<&str>) -> String {
     match reason {
         "signed_out" => format!("the connector {detail} needs a sign-in"),
         "limit" => detail.to_owned(),
+        "active_hours" => {
+            if detail.is_empty() {
+                "outside active hours".to_owned()
+            } else {
+                detail.to_owned()
+            }
+        }
+        "cooldown" => {
+            if detail.is_empty() {
+                "in cooldown".to_owned()
+            } else {
+                detail.to_owned()
+            }
+        }
+        "dedup" => "duplicate watch output".to_owned(),
         _ => format!("the precheck stopped it: {detail}"),
     }
 }
@@ -12369,6 +13029,20 @@ pub fn clean_routine(r: &mut Routine) -> Result<(), String> {
             );
         }
     }
+    r.active_hours = match &r.active_hours {
+        Some(hours) => Some(schedule::validate_active_hours(hours)?),
+        None => None,
+    };
+    if let Some(secs) = r.cooldown_secs
+        && !(1..=86_400).contains(&secs)
+    {
+        return Err("`cooldownSecs` must be 1 to 86400".into());
+    }
+    if let Some(n) = r.dedupe_history
+        && !(1..=50).contains(&n)
+    {
+        return Err("`dedupeHistory` must be 1 to 50".into());
+    }
     r.schedule = match &r.schedule {
         Some(_) if r.after.is_some() => {
             return Err("a routine has a `schedule` or `after`, not both".into());
@@ -12382,6 +13056,9 @@ pub fn clean_routine(r: &mut Routine) -> Result<(), String> {
             );
         }
     };
+    if let (Some(s), Some(hours)) = (&r.schedule, &r.active_hours) {
+        schedule::can_reach_active_hours(s, hours)?;
+    }
     Ok(())
 }
 

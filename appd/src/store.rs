@@ -408,6 +408,8 @@ CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON D
 CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, PRIMARY KEY(bot, id));
 CREATE TABLE IF NOT EXISTS routine_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, run TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_runs_of ON routine_runs(bot, routine, seq);
+CREATE TABLE IF NOT EXISTS routine_dedup(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, hash TEXT NOT NULL, at_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS routine_dedup_of ON routine_dedup(bot, routine, seq);
 CREATE TABLE IF NOT EXISTS oauth(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, tokens TEXT, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS secrets(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, site TEXT NOT NULL, profile TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, project TEXT NOT NULL, lead TEXT REFERENCES bots(id) ON DELETE SET NULL);
@@ -477,6 +479,7 @@ const BOT_TABLES: &[&str] = &[
     "read_tools",
     "routines",
     "routine_runs",
+    "routine_dedup",
     "oauth",
     "connectors",
     "skills_off",
@@ -930,6 +933,7 @@ fn copy_old_projects(tx: &Connection) -> Result<()> {
 
 /// Past runs kept per routine.
 const MAX_RUNS: u32 = 50;
+const MAX_DEDUP_HISTORY: usize = 50;
 
 /// A place `search` found the words.
 #[derive(Debug, Serialize)]
@@ -3194,6 +3198,10 @@ impl Store {
             "DELETE FROM routine_runs WHERE bot = ?1 AND routine = ?2",
             [bot, id],
         )?;
+        self.0.execute(
+            "DELETE FROM routine_dedup WHERE bot = ?1 AND routine = ?2",
+            [bot, id],
+        )?;
         Ok(self
             .0
             .execute("DELETE FROM routines WHERE bot = ?1 AND id = ?2", [bot, id])?
@@ -3248,6 +3256,77 @@ impl Store {
         )?;
         stmt.query_map([bot, routine], |r| parse(r.get(0)?))?
             .collect()
+    }
+
+    /// Whether `hash` (a SHA-256 hex digest) appears in the newest `keep` dedup entries for
+    /// `(bot, routine)`.
+    pub fn has_dedup_hash(
+        &self,
+        bot: &str,
+        routine: &str,
+        hash: &str,
+        keep: usize,
+    ) -> Result<bool> {
+        let keep = keep.min(MAX_DEDUP_HISTORY);
+        if keep == 0 {
+            return Ok(false);
+        }
+        let found: i64 = self.0.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM (
+                    SELECT hash FROM routine_dedup
+                    WHERE bot = ?1 AND routine = ?2
+                    ORDER BY seq DESC
+                    LIMIT ?3
+                ) WHERE hash = ?4
+            )",
+            params![bot, routine, keep as i64, hash],
+            |r| r.get(0),
+        )?;
+        Ok(found != 0)
+    }
+
+    /// Records a SHA-256 watch digest for `(bot, routine)` and prunes older rows to keep at most
+    /// `keep` (`1..=50`) newest entries.
+    pub fn record_dedup_hash(
+        &self,
+        bot: &str,
+        routine: &str,
+        hash: &str,
+        at_ms: u64,
+        keep: usize,
+    ) -> Result<()> {
+        let keep = keep.clamp(1, MAX_DEDUP_HISTORY) as i64;
+        self.0.execute(
+            "INSERT INTO routine_dedup(bot, routine, hash, at_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![bot, routine, hash, at_ms as i64],
+        )?;
+        self.0
+            .execute(
+                "DELETE FROM routine_dedup WHERE bot = ?1 AND routine = ?2 AND seq <=
+                 (SELECT seq FROM routine_dedup WHERE bot = ?1 AND routine = ?2 ORDER BY seq DESC LIMIT 1 OFFSET ?3)",
+                params![bot, routine, keep],
+            )
+            .map(drop)
+    }
+
+    /// Deletes all dedup digests recorded for `(bot, routine)`.
+    pub fn clear_dedup(&self, bot: &str, routine: &str) -> Result<()> {
+        self.0
+            .execute(
+                "DELETE FROM routine_dedup WHERE bot = ?1 AND routine = ?2",
+                [bot, routine],
+            )
+            .map(drop)
+    }
+
+    /// Dedup digests for `(bot, routine)`, newest first.
+    #[cfg(test)]
+    pub fn dedup_hashes(&self, bot: &str, routine: &str) -> Result<Vec<String>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT hash FROM routine_dedup WHERE bot = ?1 AND routine = ?2 ORDER BY seq DESC",
+        )?;
+        stmt.query_map([bot, routine], |r| r.get(0))?.collect()
     }
 
     /// Whether the bot may reach the whole disk. Unless the user said so, it is kept in its folder.
@@ -5745,6 +5824,61 @@ mod tests {
             store.list_step_frames("b", None, None, 50).unwrap().len(),
             1
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn routine_dedup_prunes_and_cleans_up_on_delete_routine_and_delete_bot() {
+        assert!(BOT_TABLES.contains(&"routine_dedup"));
+
+        let dir = std::env::temp_dir().join(format!("appd-store-dedup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bob", 1).unwrap();
+
+        let make_routine = |id: &str| Routine {
+            id: Some(id.into()),
+            name: format!("Watch {id}"),
+            prompt: "Look.".into(),
+            enabled: true,
+            chat: true,
+            ..Routine::default()
+        };
+        store.put_routine("a", &make_routine("r1")).unwrap();
+        store.put_routine("a", &make_routine("r2")).unwrap();
+        store.put_routine("b", &make_routine("r1")).unwrap();
+
+        // Ring pruning keeps at most N newest digests.
+        for (i, h) in ["h1", "h2", "h3", "h4", "h5"].iter().enumerate() {
+            store
+                .record_dedup_hash("a", "r1", h, (i as u64 + 1) * 100, 3)
+                .unwrap();
+        }
+        assert_eq!(
+            store.dedup_hashes("a", "r1").unwrap(),
+            vec!["h5", "h4", "h3"]
+        );
+        assert!(store.has_dedup_hash("a", "r1", "h3", 3).unwrap());
+        assert!(store.has_dedup_hash("a", "r1", "h5", 3).unwrap());
+        assert!(!store.has_dedup_hash("a", "r1", "h2", 3).unwrap());
+        assert!(!store.has_dedup_hash("a", "r1", "h3", 2).unwrap());
+
+        store.record_dedup_hash("a", "r2", "other", 10, 5).unwrap();
+        store.record_dedup_hash("b", "r1", "bob", 10, 5).unwrap();
+
+        // delete_routine deletes routine_dedup for (bot, id) only.
+        assert!(store.delete_routine("a", "r1").unwrap());
+        assert!(store.dedup_hashes("a", "r1").unwrap().is_empty());
+        assert_eq!(store.dedup_hashes("a", "r2").unwrap(), vec!["other"]);
+        assert_eq!(store.dedup_hashes("b", "r1").unwrap(), vec!["bob"]);
+
+        // delete_bot cascades routine_dedup rows for that bot.
+        store.delete_bot("a").unwrap();
+        assert!(store.dedup_hashes("a", "r2").unwrap().is_empty());
+        assert_eq!(store.dedup_hashes("b", "r1").unwrap(), vec!["bob"]);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
