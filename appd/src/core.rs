@@ -748,8 +748,9 @@ enum Settles {
     Rewind(String, bool),
     /// The bot stops counting as busy with this compaction.
     Compact,
-    /// A steer: if the engine refuses it (the turn has just ended), it is the bot's next prompt.
-    Steer(String),
+    /// A steer: if the engine refuses it (the turn has just ended), it is the bot's next prompt,
+    /// preserving the turn mode it was sent into so a Plan-mode steer never escalates to Act.
+    Steer(String, TurnMode),
 }
 
 /// Most pending one-shot user approvals retained per engine turn.
@@ -800,9 +801,10 @@ struct Running {
     /// The periodic typing indicator running for a channel-started turn: set when the turn ends
     /// or pauses on a question.
     typing: Option<Arc<AtomicBool>>,
-    /// Steers sent to the running turn that it has not taken in yet. One still here when the
-    /// turn ends never reached it, and goes to the bot as the next prompt.
-    steered: Vec<String>,
+    /// Steers sent to the running turn that it has not taken in yet, paired with the turn mode
+    /// they were sent into. One still here when the turn ends never reached it, and goes to the
+    /// bot as the next prompt in that same mode.
+    steered: Vec<(String, TurnMode)>,
     /// The conversation the engine has open, which its events belong to. It changes only
     /// between turns.
     conversation: String,
@@ -2222,25 +2224,26 @@ impl Core {
                 if self.is_paused(&bot) {
                     return Err(refuse_paused());
                 }
-                if !self
+                let active_mode = self
                     .engines
                     .get(&bot)
-                    .is_some_and(|r| r.busy && r.conversation == conversation)
-                {
+                    .filter(|r| r.busy && r.conversation == conversation)
+                    .map(|r| r.mode);
+                let Some(mode) = active_mode else {
                     // No turn to steer: the message is the conversation's next prompt.
-                    self.requeue(&bot, &conversation, vec![text.to_owned()]);
+                    self.requeue(&bot, &conversation, vec![(text.to_owned(), TurnMode::Act)]);
                     self.drain_queue(&bot);
                     return Ok(Some(json!({"queued": true})));
-                }
+                };
                 let waiter = Waiter::Window {
                     client,
                     id: id.clone(),
                     command: command.into(),
-                    settles: Settles::Steer(text.into()),
+                    settles: Settles::Steer(text.into(), mode),
                 };
                 self.send_op(&bot, Op::Steer { text: text.into() }, waiter)?;
                 if let Some(r) = self.engines.get_mut(&bot) {
-                    r.steered.push(text.into());
+                    r.steered.push((text.into(), mode));
                 }
                 Ok(None)
             }
@@ -6683,18 +6686,15 @@ impl Core {
     }
 
     /// Puts steers that never reached a turn first in the conversation's queue, in the order
-    /// they were sent.
-    fn requeue(&mut self, bot: &str, conversation: &str, texts: Vec<String>) {
-        for text in texts.iter().rev() {
+    /// they were sent, preserving each steer's turn mode.
+    fn requeue(&mut self, bot: &str, conversation: &str, entries: Vec<(String, TurnMode)>) {
+        for (text, mode) in entries.iter().rev() {
             let nonce = format!("steer-{}", sys::random_hex(4));
-            if let Err(e) = self
-                .store
-                .enqueue(conversation, &nonce, text, TurnMode::Act, true)
-            {
+            if let Err(e) = self.store.enqueue(conversation, &nonce, text, *mode, true) {
                 log!("bot {bot}: steer not queued: {e}");
             }
         }
-        if !texts.is_empty() {
+        if !entries.is_empty() {
             self.broadcast(
                 &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
             );
@@ -6923,6 +6923,9 @@ impl Core {
         }
         if self.is_paused(from) {
             return Err("you are paused, so your message was not sent".into());
+        }
+        if self.in_plan_mode(from) {
+            return Err("Blocked: this turn is in Plan mode (read-only).".into());
         }
         let (peers, _) = self.peers_of(from).map_err(|e| e.to_string())?;
         let Some(peer) = peers.iter().find(|p| p.id == to) else {
@@ -9799,6 +9802,23 @@ impl Core {
             };
             *options = choices.iter().map(|c| c.to_string()).collect();
         }
+        if let Event::Question {
+            question,
+            kind: None,
+            secret: None,
+            ..
+        } = &ev
+            && self.in_plan_mode(bot)
+        {
+            let op = Op::Answer {
+                question: question.clone(),
+                choice: DENY.into(),
+            };
+            if let Err((_, e)) = self.send_op(bot, op, Waiter::Decision) {
+                log!("bot {bot}: plan-mode refusal of unclassified question not sent: {e}");
+            }
+            return;
+        }
         if let Event::Apple {
             request,
             tool,
@@ -10097,7 +10117,7 @@ impl Core {
                 r.silent = Some(reason.clone());
             }
             Event::Steered { text } => {
-                if let Some(i) = r.steered.iter().position(|t| t == text) {
+                if let Some(i) = r.steered.iter().position(|(t, _)| t == text) {
                     r.steered.remove(i);
                 }
             }
@@ -10546,20 +10566,20 @@ impl Core {
                         }
                         self.drain_queue(bot);
                     }
-                    (Settles::Steer(text), Some(_)) => {
+                    (Settles::Steer(text, mode), Some(_)) => {
                         if let Some(r) = self.engines.get_mut(bot)
-                            && let Some(i) = r.steered.iter().position(|t| t == text)
+                            && let Some(i) = r.steered.iter().position(|(t, _)| t == text)
                         {
                             r.steered.remove(i);
                         }
-                        self.requeue(bot, &conversation, vec![text.clone()]);
+                        self.requeue(bot, &conversation, vec![(text.clone(), *mode)]);
                         self.drain_queue(bot);
                     }
                     _ => {}
                 }
                 let rewound = matches!(settles, Settles::Rewind(..));
                 let result = match (&settles, error) {
-                    (Settles::Steer(_), Some(_)) => Ok(json!({"queued": true})),
+                    (Settles::Steer(..), Some(_)) => Ok(json!({"queued": true})),
                     (_, Some(e)) => Err(("engine_error", e)),
                     (_, None) => Ok(forked.map_or(json!({}), |c| json!({"conversation": c.id}))),
                 };

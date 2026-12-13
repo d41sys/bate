@@ -238,10 +238,7 @@ const PLAN_MODE_SYSTEM: &str = "\n\nPlan mode (read-only): this turn is strictly
 
 /// Whether `tool` is permitted during a read-only Plan-mode turn.
 fn is_plan_mode_tool(tool: &str) -> bool {
-    matches!(
-        tool,
-        "read" | "search" | "find_files" | "web_fetch" | PLAN | "list_peers"
-    )
+    matches!(tool, "read" | "search" | "find_files" | "web_fetch" | PLAN)
 }
 
 /// The JSON definition of the built-in `plan` checklist tool.

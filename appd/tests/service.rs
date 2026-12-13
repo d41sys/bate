@@ -23134,3 +23134,150 @@ fn plan_mode_validates_forwards_through_queue_and_denies_mutating_questions_fail
     assert!(find_line("n-qplan").contains("\"mode\":\"plan\""));
     assert!(!find_line("n-act").contains("\"mode\""));
 }
+
+#[test]
+fn plan_mode_denies_unclassified_questions_peer_messages_and_preserves_mode_on_steer_requeue() {
+    let home = home("plan-mode-regressions");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+
+    // Set up two peer bots in the same project, with permissive `write: always` on the planner.
+    let bot = w.ok("create_bot", json!({"name": "Planner"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let peer = w.ok("create_bot", json!({"name": "Worker"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "PlanProj", "bots": [bot, peer], "lead": bot}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "always"}),
+    );
+
+    let run_plan_turn = |w: &mut Window, nonce: &str, text: &str| -> String {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": text, "mode": "plan"}),
+        );
+        let mut out = String::new();
+        loop {
+            let f = w.wait_for(|f| {
+                f["type"] == "transcript"
+                    && f["bot"] == bot
+                    && matches!(
+                        f["entry"]["type"].as_str(),
+                        Some("text" | "turn_end" | "question")
+                    )
+            });
+            match f["entry"]["type"].as_str() {
+                Some("question") => panic!("Plan mode must not surface approval prompt: {f}"),
+                Some("text") => out.push_str(f["entry"]["delta"].as_str().unwrap_or("")),
+                Some("turn_end") => break out,
+                _ => {}
+            }
+        }
+    };
+
+    // 1. Unclassified Event::Question { kind: None, secret: None } fails closed in Plan mode.
+    assert_eq!(run_plan_turn(&mut w, "n-unclassified", "ask"), "chose Deny");
+    assert_eq!(
+        w.ok("open_bot", json!({"bot": bot}))["questions"],
+        json!([])
+    );
+
+    // 2. Event::Message from a Plan-mode turn is rejected by `deliver_message` without sending mail.
+    let msg_reply = run_plan_turn(&mut w, "n-peer-msg", &format!("tell {peer} say hi"));
+    assert_eq!(
+        msg_reply,
+        "error: Blocked: this turn is in Plan mode (read-only)."
+    );
+    assert_eq!(w.ok("list_mail", json!({"bot": peer}))["mail"], json!([]));
+
+    // 3a. `steer` sent into a Plan-mode turn that never reaches it before TurnEnd requeues as Plan.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n-plan-work", "text": "work", "mode": "plan"}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot
+            && f["entry"]["type"] == "turn_start"
+            && f["entry"]["nonce"] == "n-plan-work"
+    });
+    w.ok(
+        "steer",
+        json!({"bot": bot, "text": "do write late-steer.txt"}),
+    );
+    w.ok("abort", json!({"bot": bot}));
+    // Wait for the aborted turn to finish and the requeued steer turn to run and finish.
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot
+            && f["entry"]["type"] == "turn_start"
+            && f["entry"]["nonce"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("steer-"))
+    });
+    let mut steer_out = String::new();
+    loop {
+        let f = w.wait_for(|f| {
+            f["type"] == "transcript"
+                && f["bot"] == bot
+                && matches!(
+                    f["entry"]["type"].as_str(),
+                    Some("text" | "turn_end" | "question")
+                )
+        });
+        match f["entry"]["type"].as_str() {
+            Some("question") => panic!("Requeued Plan steer must not prompt: {f}"),
+            Some("text") => steer_out.push_str(f["entry"]["delta"].as_str().unwrap_or("")),
+            Some("turn_end") => break,
+            _ => {}
+        }
+    }
+    assert_eq!(steer_out, "chose Deny");
+
+    // 3b. `steer` sent into a Plan-mode turn whose engine crashes (`on_engine_gone`) also requeues as Plan.
+    let bot_dir = home.join("bots").join(&bot);
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n-plan-crash", "text": "work", "mode": "plan"}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot
+            && f["entry"]["type"] == "turn_start"
+            && f["entry"]["nonce"] == "n-plan-crash"
+    });
+    w.ok(
+        "steer",
+        json!({"bot": bot, "text": "do write crash-late.txt"}),
+    );
+    fs::write(bot_dir.join("die"), "").unwrap();
+    let abort_id = w.send("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "response" && f["id"] == abort_id.as_str());
+    // Wait until the crashed engine is reaped and the unconsumed steer is in the queue with mode `plan`.
+    eventually("crashed steer requeued with plan mode", || {
+        let q = w.ok("list_queue", json!({"bot": bot}))["queue"].clone();
+        q.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|item| item["text"] == "do write crash-late.txt" && item["mode"] == "plan")
+        })
+    });
+    // Clean up `die` and confirm the persisted `prompts.log` carried `"mode":"plan"` for the first requeued steer.
+    let _ = fs::remove_file(bot_dir.join("die"));
+    let prompts_log = fs::read_to_string(bot_dir.join("prompts.log")).unwrap();
+    let steer_line = prompts_log
+        .lines()
+        .find(|l| l.contains("do write late-steer.txt"))
+        .unwrap_or_else(|| panic!("missing requeued steer in prompts.log:\n{prompts_log}"));
+    assert!(
+        steer_line.contains("\"mode\":\"plan\""),
+        "requeued steer must stay in plan mode: {steer_line}"
+    );
+}
