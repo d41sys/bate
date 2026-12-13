@@ -115,6 +115,10 @@ struct Engine {
     fallback_model: Option<String>,
     fallback: Option<(model::FallbackPolicy, Arc<Mutex<model::CircuitBreaker>>)>,
     fast_model: Option<String>,
+    /// Shared live context snapshot served immediately when `Op::ContextReport` arrives mid-turn.
+    context_snapshot: Arc<Mutex<Option<proto::ContextReport>>>,
+    /// Last model context window reported by a `token` answer.
+    last_context: Arc<Mutex<Option<usize>>>,
 }
 
 /// The model from the environment (`BATE_MODEL`), if any.
@@ -214,6 +218,8 @@ fn main() {
         fallback_model: None,
         fallback,
         fast_model: default_fast_model(),
+        context_snapshot: Arc::new(Mutex::new(None)),
+        last_context: Arc::new(Mutex::new(None)),
     };
     while let Ok(input) = rx.recv() {
         match input {
@@ -259,11 +265,49 @@ impl Engine {
         }
     }
 
+    fn env_context() -> Result<Option<usize>, String> {
+        match std::env::var("BATE_MODEL_CONTEXT") {
+            Ok(tokens) => tokens
+                .parse()
+                .map(Some)
+                .map_err(|_| "BATE_MODEL_CONTEXT is not a number of tokens".into()),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn current_context_limit(&self) -> usize {
+        Self::env_context()
+            .ok()
+            .flatten()
+            .or(*lock(&self.last_context))
+            .unwrap_or(turn::CONTEXT)
+    }
+
+    fn compute_context_report(&self) -> Option<proto::ContextReport> {
+        let session = self.session.as_ref()?;
+        let inputs = turn::ContextInputs {
+            dir: &self.dir,
+            work: &self.work,
+            instructions: &self.instructions,
+            session_nonce: &self.session_nonce,
+            peers: &self.peers.0,
+            leads: self.peers.1,
+            skill_folders: &self.skill_folders,
+            skills_off: &self.skills_off,
+            blocked_tools: &self.blocked_tools,
+            hydrated_tools: None,
+            effort: self.effort.as_deref(),
+            context_limit: self.current_context_limit(),
+        };
+        Some(turn::inspect_context(&inputs, session, &self.mcp))
+    }
+
     /// An `open` or `start` failed: the engine has no conversation open now, not the one it had,
     /// which a prompt for the one asked for would go into. A turn that runs keeps its own.
     fn opening_failed(&mut self, id: String, error: String) {
         if self.running.is_none() {
             self.session = None;
+            *lock(&self.context_snapshot) = None;
         }
         self.respond(id, Err(error));
     }
@@ -287,6 +331,7 @@ impl Engine {
             {
                 Ok(session) => {
                     self.session_nonce = turn::new_session_nonce();
+                    *lock(&self.context_snapshot) = None;
                     self.respond(id, Ok(()));
                     self.out.send(&Event::Session {
                         session: session.id.clone(),
@@ -305,6 +350,7 @@ impl Engine {
                 match opened {
                     Ok((session, interrupted)) => {
                         self.session_nonce = turn::new_session_nonce();
+                        *lock(&self.context_snapshot) = None;
                         self.respond(id, Ok(()));
                         self.out.send(&Event::Session {
                             session: session.id.clone(),
@@ -382,6 +428,7 @@ impl Engine {
                 // Empty: back to the default.
                 self.model = Some(model).filter(|m| !m.is_empty()).or_else(default_model);
                 self.effort = effort;
+                *lock(&self.last_context) = None;
                 self.respond(id, Ok(()));
             }
             Op::FallbackModel { model } => {
@@ -402,6 +449,7 @@ impl Engine {
                 });
                 match rewound {
                     Ok(session) => {
+                        *lock(&self.context_snapshot) = None;
                         self.respond(id, Ok(()));
                         if fork {
                             self.out.send(&Event::Session { session });
@@ -421,6 +469,25 @@ impl Engine {
                 }
                 Err(e) => self.respond(id, Err(e)),
             },
+            // Strictly non-blocking: answers immediately from the live snapshot while busy, or
+            // computes synchronously while idle.
+            Op::ContextReport => {
+                let report = if self.running.is_some() {
+                    lock(&self.context_snapshot).clone()
+                } else {
+                    self.compute_context_report()
+                };
+                match report {
+                    Some(report) => {
+                        self.out.send(&Event::ContextReport {
+                            request: id.clone(),
+                            report,
+                        });
+                        self.respond(id, Ok(()));
+                    }
+                    None => self.respond(id, Err(NO_SESSION.into())),
+                }
+            }
             // No model and no turn: the servers go to a thread, as in a turn, so `abort` and `stop` reach it.
             Op::CallTool { tool, args } => match self.idle() {
                 Ok(()) if self.blocked_tools.contains(&tool) => self.respond(
@@ -428,6 +495,7 @@ impl Engine {
                     Err("This tool is blocked: the user does not allow it.".into()),
                 ),
                 Ok(()) => {
+                    *lock(&self.context_snapshot) = self.compute_context_report();
                     let control = Arc::new(Control::default());
                     let (answers, _) = mpsc::channel();
                     let (steer, _) = mpsc::channel();
@@ -655,14 +723,11 @@ impl Engine {
         self.idle()?;
         let model = self.model.clone();
         let provider = model::Provider::new(self.refused.clone());
-        let context = match std::env::var("BATE_MODEL_CONTEXT") {
-            Ok(tokens) => Some(
-                tokens
-                    .parse()
-                    .map_err(|_| "BATE_MODEL_CONTEXT is not a number of tokens")?,
-            ),
-            Err(_) => None,
-        };
+        let context = Self::env_context()?;
+        if self.session.is_none() {
+            return Err(NO_SESSION.into());
+        }
+        *lock(&self.context_snapshot) = self.compute_context_report();
         let session = self.session.take().ok_or(NO_SESSION)?;
         let control = Arc::new(Control::default());
         let (answers, answers_rx) = mpsc::channel();
@@ -701,6 +766,8 @@ impl Engine {
             control,
             answers: turn::AnswerBox::new(answers_rx),
             steer: std::sync::Mutex::new(steer_rx),
+            context_snapshot: self.context_snapshot.clone(),
+            last_context: self.last_context.clone(),
         };
         if let Some((policy, breaker)) = &self.fallback {
             turn.set_fallback_policy(policy.clone(), breaker.clone());

@@ -438,7 +438,8 @@ fn eval_multi_cycle_compaction() {
     fs::write(dir.join("b.txt"), "beta").unwrap();
     fs::write(dir.join("c.txt"), "gamma").unwrap();
     fs::write(dir.join("d.txt"), "delta").unwrap();
-    // Context window 1000 tokens -> 80% threshold = 800 tokens; KEEP = 4 recent messages.
+    // Context window 4000 tokens with default 8192 output reservation -> 25% floor input_room = 1000,
+    // 70% threshold = 700 tokens; KEEP = 4 recent messages.
     // Round 1+2 build >4 messages, round 2 reports 900 tokens -> triggers compaction #1!
     // Round 3+4 build >4 more messages, round 4 reports 950 tokens -> triggers compaction #2!
     // Round 5 produces final answer with PINNED_KEY=9412 still in context.
@@ -469,7 +470,7 @@ fn eval_multi_cycle_compaction() {
         )],
         vec![text_chunk("Done with PINNED_KEY=9412")],
     ]);
-    let mut h = Harness::start(&dir, &model, Some(1000), &[]);
+    let mut h = Harness::start(&dir, &model, Some(4000), &[]);
     h.init("primary");
     let (end, _) = h.run_prompt("n1", "keep PINNED_KEY=9412", false, |_, _| APPROVE);
     assert_eq!(end, TurnEnd::Done);

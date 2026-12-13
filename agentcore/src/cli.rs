@@ -961,6 +961,10 @@ pub fn run(args: &[String]) -> i32 {
                     }
                     ok(id);
                 }
+                Op::ContextReport => err(
+                    id,
+                    "context inspection is only supported by Bate's own engine",
+                ),
                 // Operations handled by Bate's own engine that are no-ops for external CLIs.
                 Op::StepLimit { .. }
                 | Op::FallbackModel { .. }

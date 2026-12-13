@@ -1184,6 +1184,10 @@ impl Bridge {
                 id,
                 Err("this agent summarises its context by itself".into()),
             ),
+            Op::ContextReport => respond(
+                id,
+                Err("context inspection is only supported by Bate's own engine".into()),
+            ),
             Op::CallTool { .. } => respond(
                 id,
                 Err("this agent runs its connectors itself, so the service cannot call one".into()),

@@ -578,9 +578,9 @@ fn anthropic_messages<'a>(
     out
 }
 
-/// Build an Anthropic `/v1/messages` streaming request body for `ask`.
-fn anthropic_body(ask: &Ask) -> Value {
-    let budget: Option<u64> = match ask.effort {
+/// Thinking budget tokens for a given reasoning effort setting, when enabled.
+pub fn thinking_budget(effort: Option<&str>) -> Option<u64> {
+    match effort {
         Some("minimal") => Some(1024),
         Some("low") => Some(2048),
         Some("medium") => Some(4096),
@@ -588,8 +588,18 @@ fn anthropic_body(ask: &Ask) -> Value {
         Some("xhigh") => Some(16384),
         Some("max") => Some(32768),
         _ => None,
-    };
-    let max_tokens = budget.map_or(8192, |b| b + 8192);
+    }
+}
+
+/// Output tokens reserved for model replies (and thinking budget, when enabled).
+pub fn output_reservation(effort: Option<&str>) -> usize {
+    thinking_budget(effort).map_or(8192, |b| b + 8192) as usize
+}
+
+/// Build an Anthropic `/v1/messages` streaming request body for `ask`.
+fn anthropic_body(ask: &Ask) -> Value {
+    let budget = thinking_budget(ask.effort);
+    let max_tokens = output_reservation(ask.effort) as u64;
     let mut messages = anthropic_messages(
         ask.messages.iter().chain(ask.last),
         ask.model,
