@@ -2848,13 +2848,17 @@ impl Store {
 
     /// The bots that asked for the work the message `seq` is: its sender, then the sender of the
     /// message that sender was working on, and so on; nearest first. A bot that was deleted is
-    /// not in it (its messages went with it).
+    /// not in it (its messages went with it). Bounded at 32 hops so even a corrupted cycle ends.
     pub fn mail_askers(&self, seq: i64) -> Result<Vec<String>> {
         let mut stmt = self.0.prepare_cached(
-            "WITH RECURSIVE up(seq, bot, parent) AS (\
-                 SELECT seq, from_bot, parent FROM mail WHERE seq = ?1 \
-                 UNION ALL SELECT m.seq, m.from_bot, m.parent FROM mail m JOIN up ON m.seq = up.parent) \
-             SELECT bot FROM up ORDER BY seq DESC",
+            "WITH RECURSIVE up(seq, bot, parent, depth) AS (\
+                 SELECT seq, from_bot, parent, 1 FROM mail WHERE seq = ?1 \
+                 UNION ALL \
+                 SELECT m.seq, m.from_bot, m.parent, up.depth + 1 \
+                 FROM mail m JOIN up ON m.seq = up.parent \
+                 WHERE up.depth < 32\
+             ) \
+             SELECT bot FROM up ORDER BY depth ASC",
         )?;
         stmt.query_map([seq], |r| r.get(0))?.collect()
     }
@@ -3938,15 +3942,21 @@ impl Store {
             .collect()
     }
 
-    /// What `bot` has not seen of the project's room, newest first: lines since its own last
-    /// one, not its own and not addressed to it (those reach it as prompts).
-    pub fn room_unseen(&self, project: &str, bot: &str, limit: usize) -> Result<Vec<RoomEntry>> {
+    /// What `bot` has not seen of the project's room before `before_seq`, newest first: lines
+    /// since its own last one, not its own and not addressed to it (those reach it as prompts).
+    pub fn room_unseen(
+        &self,
+        project: &str,
+        bot: &str,
+        before_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<RoomEntry>> {
         let mut stmt = self.0.prepare_cached(&format!(
-            "{ROOM} WHERE project = ?1 AND author != ?2 AND to_bot != ?2 AND seq > \
+            "{ROOM} WHERE project = ?1 AND author != ?2 AND to_bot != ?2 AND seq < ?4 AND seq > \
              (SELECT COALESCE(MAX(seq), 0) FROM room WHERE project = ?1 AND author = ?2) \
              ORDER BY seq DESC LIMIT ?3"
         ))?;
-        stmt.query_map(params![project, bot, limit as i64], room_row)?
+        stmt.query_map(params![project, bot, limit as i64, before_seq], room_row)?
             .collect()
     }
 
@@ -5745,6 +5755,77 @@ mod tests {
             store.list_step_frames("b", None, None, 50).unwrap().len(),
             1
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mail_askers_bounds_cycles_and_deep_chains() {
+        let dir = std::env::temp_dir().join(format!(
+            "appd-store-mail-askers-bound-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        for id in ["a", "b"] {
+            store.create_bot(id, id, 1).unwrap();
+        }
+
+        // Synthetic 2-node parent cycle terminates cleanly at the 32-hop CTE bound.
+        let m1 = store
+            .put_mail(NewMail {
+                from: "a",
+                to: "b",
+                text: "one",
+                state: "working",
+                at: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        let m2 = store
+            .put_mail(NewMail {
+                from: "b",
+                to: "a",
+                text: "two",
+                state: "working",
+                at: 2,
+                parent: Some(m1),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .0
+            .execute(
+                "UPDATE mail SET parent = ?1 WHERE seq = ?2",
+                params![m2, m1],
+            )
+            .unwrap();
+        let cyclic = store.mail_askers(m2).unwrap();
+        assert_eq!(cyclic.len(), 32);
+        assert_eq!(&cyclic[..4], ["b", "a", "b", "a"]);
+
+        // Deep chain (>32) terminates cleanly at 32 rows, nearest first.
+        let mut prev = None;
+        for i in 0..40 {
+            let (from, to) = if i % 2 == 0 { ("a", "b") } else { ("b", "a") };
+            let seq = store
+                .put_mail(NewMail {
+                    from,
+                    to,
+                    text: "hop",
+                    state: "working",
+                    at: i as u64 + 10,
+                    parent: prev,
+                    ..Default::default()
+                })
+                .unwrap();
+            prev = Some(seq);
+        }
+        let deep = store.mail_askers(prev.unwrap()).unwrap();
+        assert_eq!(deep.len(), 32);
+        assert_eq!(deep[0], "b");
+        assert_eq!(deep[1], "a");
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
