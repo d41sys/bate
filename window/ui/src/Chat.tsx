@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { inShell, listen, request, startDictation, type Failure } from "./service.ts";
-import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, WORKING, type Entry, type Fullness, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
+import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, mergeOpenQuestions, upsertQuestion, WORKING, type Entry, type Fullness, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
 import { Avatar } from "./Avatar.tsx";
 import { KeychainNotice } from "./Keychain.tsx";
 import { CopyButton, Markdown } from "./Markdown.ts";
@@ -64,6 +64,50 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
   const { later } = useLater(bot.id, conversation);
   const [items, setItems] = useState<Item[]>([]);
   const [questions, setQuestions] = useState<Question[]>([]);
+  // One answer per question: ref guards synchronous duplicate triggers, state drives disabled/aria-busy UI.
+  const answering = useRef(new Set<string>());
+  const [pendingQuestions, setPendingQuestions] = useState<ReadonlySet<string>>(() => new Set());
+  const markPending = (id: string) => {
+    answering.current.add(id);
+    setPendingQuestions((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  };
+  const clearPending = (id: string) => {
+    answering.current.delete(id);
+    setPendingQuestions((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  };
+  const clearAllPending = () => {
+    answering.current.clear();
+    setPendingQuestions((prev) => (prev.size === 0 ? prev : new Set()));
+  };
+  const prunePending = (openQuestions: readonly Question[]) => {
+    const keep = new Set(openQuestions.map((q) => q.question));
+    for (const id of [...answering.current]) {
+      if (!keep.has(id)) answering.current.delete(id);
+    }
+    setPendingQuestions((prev) => {
+      let changed = false;
+      for (const id of prev) {
+        if (!keep.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = new Set<string>();
+      for (const id of prev) if (keep.has(id)) next.add(id);
+      return next;
+    });
+  };
   const [text, setText] = useState(start);
   // The first message is the box's start once: not again when another conversation is shown.
   useEffect(() => {
@@ -143,15 +187,31 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
   useEffect(() => {
     let gone = false;
     let loading = false;
+    let openSeq = 0;
     // What arrives while a page is asked for: the page may or may not hold it.
     let live: Row[] | undefined;
+    let liveQuestions: Question[] | undefined;
+    let closedQuestions: Set<string> | undefined;
+    let stoppedDuringOpen = false;
     const open = () => {
+      const mine = ++openSeq;
       live = [];
+      liveQuestions = [];
+      closedQuestions = new Set();
+      stoppedDuringOpen = false;
       return request<Opened>("open_bot", { bot: bot.id, conversation, limit: PAGE }).then((d) => {
-        if (gone) return;
+        if (gone || mine !== openSeq) return;
         const last = d.history[d.history.length - 1]?.seq ?? 0;
         entries.current = [...d.history, ...(live ?? []).filter((row) => row.seq > last)];
         live = undefined;
+        const openQuestions = mergeOpenQuestions(
+          stoppedDuringOpen ? [] : d.questions,
+          liveQuestions ?? [],
+          closedQuestions ?? new Set(),
+        );
+        liveQuestions = undefined;
+        closedQuestions = undefined;
+        stoppedDuringOpen = false;
         oldest.current = d.history[0]?.seq;
         atBottom.current = true;
         hasMore.current = d.more;
@@ -159,11 +219,16 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
         setItems(build(entries.current));
         setFilled(fullness(entries.current));
         setLoaded(conversation);
-        setQuestions(d.questions);
+        setQuestions(openQuestions);
+        prunePending(openQuestions);
         setWaiting(d.queue);
         looked();
       }, (e) => {
+        if (gone || mine !== openSeq) return;
         live = undefined;
+        liveQuestions = undefined;
+        closedQuestions = undefined;
+        stoppedDuringOpen = false;
         setError(e.message);
       });
     };
@@ -204,11 +269,23 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
         arrived.current.set(row.seq, Date.now());
         setItems((items) => add(items, row));
         // History holds every question ever asked; only one asked now is still open.
-        if (entry.type === "question") setQuestions((qs) => [...qs, entry]);
+        if (entry.type === "question") {
+          if (liveQuestions) liveQuestions = upsertQuestion(liveQuestions, entry);
+          closedQuestions?.delete(entry.question);
+          setQuestions((qs) => upsertQuestion(qs, entry));
+        }
         if (entry.type === "turn_end") looked();
       } else if (frame.type === "question_closed") {
+        const id = String(frame.question);
+        closedQuestions?.add(id);
+        clearPending(id);
         setQuestions((qs) => qs.filter((q) => q.question !== frame.question));
       } else if (frame.type === "engine_stopped") {
+        if (liveQuestions) {
+          stoppedDuringOpen = true;
+          liveQuestions = [];
+        }
+        clearAllPending();
         setQuestions([]);
       } else if (frame.type === "queue_changed") {
         request<{ queue: QueuedPrompt[] }>("list_queue", { bot: bot.id, conversation }).then(
@@ -221,6 +298,7 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
     });
     return () => {
       gone = true;
+      clearAllPending();
       stop();
     };
   }, [bot.id, conversation]);
@@ -291,6 +369,10 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
     setHit(next);
     void show(hits[next].seq);
   };
+  const closeFind = () => {
+    setFinding(false);
+    requestAnimationFrame(() => box.current?.focus());
+  };
 
   // A reply that grows keeps its end in view, unless the user scrolled up to read.
   useLayoutEffect(() => {
@@ -333,13 +415,11 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
 
   const run = (p: Promise<unknown>) => p.catch((e: Error) => setError(e.message));
   const stop = () => run(request("abort", { bot: bot.id }));
-  // One answer per question: a second click or Esc before the service closes it would be refused.
-  const answering = useRef(new Set<string>());
   const answer = (q: Question, choice: string, secret?: string) => {
     if (answering.current.has(q.question)) return Promise.resolve();
-    answering.current.add(q.question);
+    markPending(q.question);
     return request(...answerCommand(bot.id, conversation, q, choice, secret)).catch((e) => {
-      answering.current.delete(q.question);
+      clearPending(q.question);
       throw e;
     });
   };
@@ -468,7 +548,17 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
       }}
     >
       {finding && (
-        <div className="find" role="search">
+        <div
+          className="find"
+          role="search"
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.stopPropagation();
+              closeFind();
+            }
+          }}
+        >
           <input
             autoFocus
             aria-label="Find in this conversation"
@@ -476,10 +566,10 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
             value={needle}
             onChange={(e) => setNeedle(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") step(e.shiftKey ? -1 : 1);
-              else if (e.key === "Escape") setFinding(false);
-              else return;
-              e.preventDefault();
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                step(e.shiftKey ? -1 : 1);
+              }
             }}
           />
           <span className="note" aria-live="polite">
@@ -487,7 +577,7 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
           </span>
           <button type="button" aria-label="Newer" disabled={!hits?.length} onClick={() => step(-1)}><ArrowDown /></button>
           <button type="button" aria-label="Older" disabled={!hits?.length} onClick={() => step(1)}><ArrowUp /></button>
-          <button type="button" onClick={() => setFinding(false)}>Done</button>
+          <button type="button" onClick={closeFind}>Done</button>
         </div>
       )}
       <div
@@ -576,7 +666,7 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
         </div>
       )}
       {questions.map((q, i) => (
-        <QuestionCard key={q.question} q={q} keys={i === 0} answer={(choice, secret) => run(answer(q, choice, secret))} />
+        <QuestionCard key={q.question} q={q} keys={i === 0} pending={pendingQuestions.has(q.question)} answer={(choice, secret) => run(answer(q, choice, secret))} />
       ))}
       {error && <p className="error" role="alert">{error}</p>}
       <KeychainNotice />
@@ -681,10 +771,15 @@ export function Chat({ bot, conversation, onFork, jump, find = false, used = () 
         <span className="end">
           {filled && <Meter filled={filled} />}
           {model}
-          {bot.busy ? (
+          {bot.busy && message ? (
+            <>
+              <button type="button" className="round" aria-label="Stop the bot" data-tip={asked ? "Stop the bot" : "Stop the bot (Esc)"} onClick={stop}><Square /></button>
+              <button type="submit" className="round" aria-label={asked ? "Send instead" : "Queue message"} data-tip={asked ? "Send instead (Enter)" : "Queue message (Enter)"} disabled={uploading || sending || !!signIn || bot.paused || !!editing}><ArrowUp /></button>
+            </>
+          ) : bot.busy ? (
             <button type="button" className="round primary" aria-label="Stop the bot" data-tip={asked ? "Stop the bot" : "Stop the bot (Esc)"} onClick={stop}><Square /></button>
           ) : (
-            <button className="round" aria-label="Send" data-tip="Send (Enter)" disabled={!message || uploading || sending || !!signIn || bot.paused}><ArrowUp /></button>
+            <button type="submit" className="round" aria-label="Send" data-tip="Send (Enter)" disabled={!message || uploading || sending || !!signIn || bot.paused}><ArrowUp /></button>
           )}
         </span>
       </form>

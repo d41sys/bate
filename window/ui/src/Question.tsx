@@ -20,8 +20,8 @@ const COVERS: Record<string, string> = {
  * says the first card of a chat, whose Esc and ⌘Enter do the same as Deny and Allow once. The title and
  * the target are all of what will run, and what a person cannot see in them is marked.
  */
-export function QuestionCard({ q, keys, answer }: { q: Question; keys: boolean; answer: (choice: string, secret?: string) => void }) {
-  if (q.secret) return <SecretCard q={q} secret={q.secret} keys={keys} answer={answer} />;
+export function QuestionCard({ q, keys, pending = false, answer }: { q: Question; keys: boolean; pending?: boolean; answer: (choice: string, secret?: string) => void }) {
+  if (q.secret) return <SecretCard q={q} secret={q.secret} keys={keys} pending={pending} answer={answer} />;
   const covers = COVERS[q.kind ?? ""] ?? "this exact action";
   const tip = (choice: string) =>
     choice === "Approve" ? (keys ? "Allow once (⌘Enter)" : undefined)
@@ -30,7 +30,7 @@ export function QuestionCard({ q, keys, answer }: { q: Question; keys: boolean; 
     // The keys are tips; what Always covers is the tip of its button.
     : `Bate stops asking for ${covers}. The bot still asks again for anything else. Remove it in Settings.`;
   return (
-    <div className="question" role="group" aria-label={q.title}>
+    <div className="question" role="group" aria-label={q.title} aria-busy={pending || undefined}>
       <p><Revealed text={q.title} /></p>
       {q.target && <pre><Revealed text={q.target} /></pre>}
       {hasHidden(q.title, q.target, q.folder, ...(q.askedBy ?? [])) && <p className="warning">Some characters here cannot be seen or change the order of the text. They are marked, like <mark className="hidden-char">U+200B</mark>. Check what you allow.</p>}
@@ -40,8 +40,10 @@ export function QuestionCard({ q, keys, answer }: { q: Question; keys: boolean; 
         {q.options.map((choice) => (
           <button
             key={choice}
+            type="button"
             className={choice === "Approve" ? "primary" : choice === "Deny" ? "danger" : undefined}
             data-tip={tip(choice)}
+            disabled={pending}
             onClick={() => answer(choice)}
           >
             {choice === "Always" ? <>Always allow <code>{q.target ? <Revealed text={shortTarget(q.target)} /> : "this action"}</code></> : CHOICES[choice] ?? choice}
@@ -57,15 +59,15 @@ export function QuestionCard({ q, keys, answer }: { q: Question; keys: boolean; 
  * `answer_secret`; it is not kept in the page after that. Only Bate's own window takes it: a device on the
  * network can refuse, not type.
  */
-function SecretCard({ q, secret, keys, answer }: { q: Question; secret: { name: string; site: string }; keys: boolean; answer: (choice: string, secret?: string) => void }) {
+function SecretCard({ q, secret, keys, pending = false, answer }: { q: Question; secret: { name: string; site: string }; keys: boolean; pending?: boolean; answer: (choice: string, secret?: string) => void }) {
   const [value, setValue] = useState("");
   const save = () => {
-    if (!value) return;
+    if (pending || !value) return;
     answer("", value);
     setValue("");
   };
   return (
-    <div className="question" role="group" aria-label={q.title}>
+    <div className="question" role="group" aria-label={q.title} aria-busy={pending || undefined}>
       <p><Revealed text={q.title} /></p>
       {hasHidden(q.title, secret.site, secret.name) && <p className="warning">Some characters here cannot be seen or change the order of the text. They are marked, like <mark className="hidden-char">U+200B</mark>.</p>}
       <p className="note">For <strong><Revealed text={secret.site} /></strong>, saved as <code><Revealed text={secret.name} /></code>. The bot never sees it: Bate types it only on that site.</p>
@@ -74,6 +76,7 @@ function SecretCard({ q, secret, keys, answer }: { q: Question; secret: { name: 
           type="password"
           autoComplete="off"
           aria-label={`Secret for ${secret.site}`}
+          disabled={pending}
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && save()}
@@ -82,8 +85,8 @@ function SecretCard({ q, secret, keys, answer }: { q: Question; secret: { name: 
         <p className="note">Type it in Bate's own window on the Mac. Here you can only deny it.</p>
       )}
       <div className="actions">
-        {inShell && <button className="primary" disabled={!value} onClick={save}>Save</button>}
-        <button className="danger" data-tip={keys ? "Deny (Esc)" : undefined} onClick={() => answer("Deny")}>Deny</button>
+        {inShell && <button type="button" className="primary" disabled={pending || !value} onClick={save}>Save</button>}
+        <button type="button" className="danger" data-tip={keys ? "Deny (Esc)" : undefined} disabled={pending} onClick={() => answer("Deny")}>Deny</button>
       </div>
     </div>
   );
