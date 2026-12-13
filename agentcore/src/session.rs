@@ -34,6 +34,8 @@ pub struct Session {
     measured: Option<(usize, usize)>,
     /// Calibrated EMA bytes-per-token estimate, clamped to `[1.5, 8.0]`.
     bytes_per_token: f64,
+    /// Conditional memory notes already injected into this conversation (injected at most once).
+    pub injected_memory: HashSet<String>,
 }
 
 pub fn new_id() -> io::Result<String> {
@@ -42,9 +44,10 @@ pub fn new_id() -> io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// What the model sees after reading the log `text`.
-fn replay(text: &str) -> Vec<Value> {
+/// What the model sees after reading the log `text`, plus conditional memory keys already injected.
+fn replay_full(text: &str) -> (Vec<Value>, HashSet<String>) {
     let mut messages = Vec::new();
+    let mut injected_memory = HashSet::new();
     // A kill mid-write can leave a partial last line: it does not parse and is skipped.
     for line in text
         .lines()
@@ -55,12 +58,22 @@ fn replay(text: &str) -> Vec<Value> {
                 let kept = line["kept"].as_u64().unwrap_or(0) as usize;
                 summarise(&mut messages, line["summary"].as_str().unwrap_or(""), kept);
             }
+            Some("injected_memory") => {
+                if let Some(key) = line["key"].as_str().filter(|k| !k.is_empty()) {
+                    injected_memory.insert(key.to_owned());
+                }
+            }
             Some(_) => {}
             None if line.is_object() && line["role"].is_string() => messages.push(line),
             None => {}
         }
     }
-    messages
+    (messages, injected_memory)
+}
+
+#[cfg(test)]
+fn replay(text: &str) -> Vec<Value> {
+    replay_full(text).0
 }
 
 /// Replaces all but the last `kept` messages with `summary`.
@@ -159,6 +172,7 @@ impl Session {
             bytes: 0,
             measured: None,
             bytes_per_token: DEFAULT_BYTES_PER_TOKEN,
+            injected_memory: HashSet::new(),
         })
     }
 
@@ -172,7 +186,7 @@ impl Session {
         }
         let path = dir.join(".agentcore/sessions").join(format!("{id}.jsonl"));
         let log = fs::read(&path)?;
-        let messages = replay(&String::from_utf8_lossy(&log));
+        let (messages, injected_memory) = replay_full(&String::from_utf8_lossy(&log));
         let mut file = OpenOptions::new().append(true).open(&path)?;
         // A line cut by a kill, even inside a character, is ended so the next line starts clean.
         if log.last().is_some_and(|&b| b != b'\n') {
@@ -187,6 +201,7 @@ impl Session {
             bytes,
             measured: None,
             bytes_per_token: DEFAULT_BYTES_PER_TOKEN,
+            injected_memory,
         })
     }
 
@@ -208,6 +223,13 @@ impl Session {
     /// Marks where the prompt `nonce` begins, so `rewind` can return here.
     pub fn mark_prompt(&mut self, nonce: &str) -> io::Result<()> {
         self.write(&json!({"mark": "prompt", "nonce": nonce}))
+            .map(drop)
+    }
+
+    /// Records that conditional memory note `key` has been injected in this conversation.
+    pub fn mark_injected_memory(&mut self, key: &str) -> io::Result<()> {
+        self.injected_memory.insert(key.to_owned());
+        self.write(&json!({"mark": "injected_memory", "key": key}))
             .map(drop)
     }
 
@@ -320,7 +342,9 @@ impl Session {
             fs::rename(&tmp, &self.path)?;
             self.file = file;
         }
-        self.messages = replay(kept);
+        let (messages, injected_memory) = replay_full(kept);
+        self.messages = messages;
+        self.injected_memory = injected_memory;
         self.bytes = size(&self.messages);
         self.measured = None;
         Ok(())
