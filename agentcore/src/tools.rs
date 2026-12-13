@@ -1071,6 +1071,10 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
     if body.len() <= max_bytes {
         return Ok(body);
     }
+    let (body, _) = crate::safety::redact_tool_secrets(&body);
+    if body.len() <= max_bytes {
+        return Ok(body);
+    }
     static FETCH_SPILL: AtomicU64 = AtomicU64::new(1);
     let head_cap = (max_bytes * 3) / 4;
     let tail_cap = max_bytes.saturating_sub(head_cap);
@@ -1080,7 +1084,14 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
     let seq = FETCH_SPILL.fetch_add(1, Ordering::Relaxed);
     let spill_path =
         std::env::temp_dir().join(format!("bate-fetch-{}-{seq}.txt", std::process::id()));
-    let note = if fs::write(&spill_path, &body).is_ok() {
+    let wrote_spill = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&spill_path)
+        .and_then(|mut f| f.write_all(body.as_bytes()))
+        .is_ok();
+    let note = if wrote_spill {
         format!(
             "\n[{left} bytes left out; full text saved to {} — use read/search to inspect]\n",
             spill_path.display()
@@ -2453,6 +2464,28 @@ fn next_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<bool> {
     Ok(n > 0)
 }
 
+fn redact_spill_file(path: &Path) {
+    let Ok(file) = fs::File::open(path) else {
+        return;
+    };
+    let mut raw_bytes = Vec::new();
+    if file
+        .take(SPILL_CAP as u64)
+        .read_to_end(&mut raw_bytes)
+        .is_err()
+    {
+        return;
+    }
+    let raw = String::from_utf8_lossy(&raw_bytes);
+    let (redacted, kinds) = crate::safety::redact_tool_secrets(&raw);
+    if kinds.is_empty() {
+        return;
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().write(true).truncate(true).open(path) {
+        let _ = f.write_all(redacted.as_bytes());
+    }
+}
+
 /// Runs `cmd` in its own process group with stdout and stderr merged. Output over `OUTPUT_CAP`
 /// keeps its first `HEAD` and last `TAIL` bytes and says how many were left out. When `spill` is
 /// true, the full output (up to `SPILL_CAP`) is saved to a temp file so the model can inspect the
@@ -2524,7 +2557,12 @@ fn capture_with_spill_dir(
                 if spill && s.spill_file.is_none() {
                     let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
                     let p = spill_dir.join(format!("bate-run-{}-{seq}.log", std::process::id()));
-                    if let Ok(mut f) = fs::File::create(&p) {
+                    if let Ok(mut f) = fs::OpenOptions::new()
+                        .create_new(true)
+                        .write(true)
+                        .mode(0o600)
+                        .open(&p)
+                    {
                         let _ = f.write_all(&s.head);
                         let tail_before = s.tail.len() - rest.len();
                         let _ = f.write_all(&s.tail[..tail_before]);
@@ -2575,6 +2613,9 @@ fn capture_with_spill_dir(
             s.spill_path.take(),
         )
     };
+    if let Some(ref p) = spill_path {
+        redact_spill_file(p);
+    }
     let status = status.map_err(failed)?;
     if control.aborted() {
         return Err("Aborted by the user".into());
@@ -3916,6 +3957,56 @@ deleted file mode 100644
         assert_eq!(code, Some(0));
         assert!(out.contains("[1 bytes left out; full output saved to "));
         assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn capture_spill_file_redacts_secrets_in_omitted_middle_with_0600_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let d = dir("spill-redact");
+        let spill_dir = d.join("spills");
+        fs::create_dir_all(&spill_dir).unwrap();
+
+        let gh_tok = format!("ghp_{}", "a1B2c3".repeat(6));
+        let aws_tok = ["AK", "IA", "77665544", "33221100"].concat();
+        let mut payload = String::with_capacity(OUTPUT_CAP + 4096);
+        payload.push_str(&"H".repeat(HEAD + 512));
+        payload.push_str(&format!("\nMIDDLE_SECRET {gh_tok} {aws_tok}\n"));
+        payload.push_str(&"T".repeat(TAIL + 512));
+
+        let src = d.join("output.txt");
+        fs::write(&src, &payload).unwrap();
+        let mut cmd = Command::new("cat");
+        cmd.arg(&src);
+        let (out, code) = capture_with_spill_dir(
+            cmd,
+            Duration::from_secs(10),
+            &Control::default(),
+            true,
+            &spill_dir,
+        )
+        .unwrap();
+        assert_eq!(code, Some(0));
+        assert!(out.contains("full output saved to "), "{out}");
+        assert!(!out.contains(gh_tok.as_str()));
+        assert!(!out.contains(aws_tok.as_str()));
+
+        let spill_path = out
+            .split("full output saved to ")
+            .nth(1)
+            .unwrap()
+            .split(" — ")
+            .next()
+            .unwrap();
+        let mode = fs::metadata(spill_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "expected 0600 permissions on spill file");
+        let spilled = fs::read_to_string(spill_path).unwrap();
+        assert!(spilled.contains("MIDDLE_SECRET [redacted github_token] [redacted aws_key]"));
+        assert!(!spilled.contains(gh_tok.as_str()));
+        assert!(!spilled.contains(aws_tok.as_str()));
+        assert!(!spilled.contains("[secret redaction:"));
 
         fs::remove_dir_all(&d).unwrap();
     }

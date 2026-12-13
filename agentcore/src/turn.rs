@@ -1353,6 +1353,7 @@ impl Turn {
             Ok(out) => (out, false),
             Err(out) => (out, true),
         };
+        let output = crate::safety::redact_tool_output(output);
         let image = lock(&self.control.image).take();
         // The copies go before the result, which names the first; the others name it in
         // `change`, and the first says how many there are, so one undo puts back every file
@@ -2466,6 +2467,7 @@ impl Turn {
             Ok(out) => (out, false),
             Err(out) => (out, true),
         };
+        let output = crate::safety::redact_tool_output(output);
         self.out.send(&Event::ToolEnd {
             call: id,
             output: output.clone(),
