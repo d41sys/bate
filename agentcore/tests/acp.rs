@@ -527,6 +527,10 @@ fn what_the_agent_cannot_do_is_refused_or_ends_the_turn_with_the_reason() {
     );
     assert!(bridge.request(Op::Steer { text: "x".into() }).is_some());
     assert!(bridge.request(Op::Compact).is_some());
+    assert_eq!(
+        bridge.request(Op::SideAsk { text: "hi".into() }),
+        Some("Side questions (/btw) are only supported with Bate's built-in engine.".into())
+    );
     assert!(
         bridge
             .request(Op::Rewind {

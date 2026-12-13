@@ -421,6 +421,27 @@ impl Engine {
                 }
                 Err(e) => self.respond(id, Err(e)),
             },
+            // Ephemeral tool-free side question on a read-only snapshot of the current session.
+            Op::SideAsk { text } => match self.begin_turn(false) {
+                Ok((turn, work)) => {
+                    let inputs = self.inputs.clone();
+                    let out = self.out.clone();
+                    thread::spawn(move || {
+                        let error = match turn.side_ask(&work, &text) {
+                            Ok(answer) => {
+                                out.send(&Event::SideAnswer {
+                                    request: id.clone(),
+                                    text: answer,
+                                });
+                                None
+                            }
+                            Err(e) => Some(e),
+                        };
+                        let _ = inputs.send(Input::Idle(work, Event::Response { id, error }));
+                    });
+                }
+                Err(e) => self.respond(id, Err(e)),
+            },
             // No model and no turn: the servers go to a thread, as in a turn, so `abort` and `stop` reach it.
             Op::CallTool { tool, args } => match self.idle() {
                 Ok(()) if self.blocked_tools.contains(&tool) => self.respond(

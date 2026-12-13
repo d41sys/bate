@@ -263,6 +263,12 @@ while IFS= read -r line; do
       esac ;;
     *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; echo "$ok"; echo '{"type":"turn_end","reason":"aborted"}' ;;
     *'"type":"compact"'*) sleep 0.3; echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
+    *'"type":"side_ask"'*)
+      printf '%s\n' "$line" >> side_asks.log
+      text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/')
+      echo "{\"type\":\"side_answer\",\"request\":\"$id\",\"text\":\"side-reply: $text\"}"
+      echo '{"type":"usage","reported":true,"input":30,"cached":0,"output":12}'
+      echo "$ok" ;;
     *'"type":"connectors"'*)
       printf '%s\n' "$line" >> connectors.log
       case "$line" in *'"name":"broken","enabled":true'*) echo "connector broken: no such program" >&2 ;; esac
@@ -22967,4 +22973,214 @@ fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() 
         )
         .unwrap();
     assert_eq!(remaining, 0);
+}
+
+#[test]
+fn channel_slash_commands_work_for_paired_owner_and_are_blocked_for_untrusted_senders() {
+    let (home, telegram) = (home("channel-slash-commands"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "gpt-test"}));
+    let on = json!({"bot": bot, "kind": "telegram"});
+    let mut with_token = on.clone();
+    with_token["token"] = json!(Telegram::TOKEN);
+    w.ok("set_channel", with_token);
+    let code = w.ok("pair_channel", on)["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+
+    // Untrusted / unpaired sender (chat 8) cannot run any slash command.
+    for (idx, cmd) in [
+        "/help",
+        "/status",
+        "/usage",
+        "/new",
+        "/stop",
+        "/compact",
+        "/btw secret?",
+    ]
+    .iter()
+    .enumerate()
+    {
+        telegram.say(8, cmd);
+        let reply = telegram.heard(8, idx + 1);
+        assert!(
+            reply.contains("private"),
+            "unpaired sender got unexpected reply to {cmd}: {reply}"
+        );
+    }
+    assert!(!home.join("bots").join(&bot).join("side_asks.log").exists());
+    assert_eq!(
+        w.ok("list_conversations", json!({"bot": bot}))["conversations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Paired owner (chat 7): /help, /status, /btw (empty & non-empty), /usage, token limit.
+    telegram.say(7, "/help");
+    let help = telegram.heard(7, 2);
+    for expected in [
+        "/help", "/status", "/usage", "/compact", "/new", "/stop", "/btw",
+    ] {
+        assert!(help.contains(expected), "{help}");
+    }
+
+    telegram.say(7, "/status");
+    let status = telegram.heard(7, 3);
+    assert!(status.contains("State: Idle"), "{status}");
+    assert!(status.contains("Model: gpt-test"), "{status}");
+    assert!(status.contains("Open questions: 0"), "{status}");
+    assert!(status.contains("Queued messages: 0"), "{status}");
+
+    telegram.say(7, "/btw");
+    assert_eq!(telegram.heard(7, 4), "Usage: /btw <question>");
+
+    let history_before_btw = w.ok("open_bot", json!({"bot": bot}))["history"].clone();
+    telegram.say(7, "/btw what is the build status?");
+    assert_eq!(
+        telegram.heard(7, 5),
+        "side-reply: what is the build status?"
+    );
+    // /btw MUST NOT write to the conversation transcript.
+    let history_after_btw = w.ok("open_bot", json!({"bot": bot}))["history"].clone();
+    assert_eq!(history_after_btw, history_before_btw);
+
+    telegram.say(7, "/usage");
+    let usage = telegram.heard(7, 6);
+    assert!(
+        usage.contains("Today: 42 tokens (in 30, out 12)"),
+        "{usage}"
+    );
+    assert!(
+        usage.contains("This month: 42 tokens (in 30, out 12)"),
+        "{usage}"
+    );
+    assert!(usage.contains("Token limit: none"), "{usage}");
+
+    // Token limit applies to /btw (unattended channel work).
+    w.ok(
+        "set_token_limit",
+        json!({"bot": bot, "day": 42, "stops": "unattended"}),
+    );
+    telegram.say(7, "/usage");
+    let usage_limited = telegram.heard(7, 7);
+    assert!(
+        usage_limited.contains("Token limit: 42/day (unattended)"),
+        "{usage_limited}"
+    );
+    telegram.say(7, "/btw blocked by limit");
+    let refused = telegram.heard(7, 8);
+    assert!(refused.contains("limit of 42 tokens"), "{refused}");
+    w.ok("set_token_limit", json!({"bot": bot, "day": null}));
+
+    // /new creates a fresh conversation.
+    let before_conv = w.ok("list_conversations", json!({"bot": bot}))["current"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, "/new");
+    assert_eq!(telegram.heard(7, 9), "Started a new conversation.");
+    let convs = w.ok("list_conversations", json!({"bot": bot}));
+    assert_eq!(convs["conversations"].as_array().unwrap().len(), 2);
+    assert_ne!(convs["current"].as_str().unwrap(), before_conv);
+
+    // /compact triggers compaction and reports completion cleanly.
+    telegram.say(7, "/compact");
+    let compact_msgs = || -> Vec<String> {
+        telegram
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(to, _)| *to == 7)
+            .map(|(_, t)| t.clone())
+            .collect()
+    };
+    eventually("compact start and completion replies", || {
+        compact_msgs().len() >= 11
+    });
+    let all = compact_msgs();
+    assert_eq!(all.len(), 11, "{all:?}");
+    let compact_slice = &all[9..11];
+    assert!(
+        compact_slice
+            .iter()
+            .any(|m| m == "Compacting conversation...")
+            && compact_slice.iter().any(|m| m == "Conversation compacted."),
+        "{compact_slice:?}"
+    );
+
+    // Busy turn + queued chat message + /status, /new, /btw while busy + /stop cancellation.
+    telegram.say(7, "work");
+    eventually("bot becomes busy", || {
+        w.ok("list_bots", json!({}))["bots"][0]["busy"] == true
+    });
+    telegram.say(7, "queued-should-never-run");
+    assert!(telegram.heard(7, 12).contains("queued"));
+
+    // /status@my_bot bypasses the busy queue and reports Working + 1 queued message.
+    telegram.say(7, "/status@my_bot");
+    let busy_status = telegram.heard(7, 13);
+    assert!(busy_status.contains("State: Working"), "{busy_status}");
+    assert!(busy_status.contains("Queued messages: 1"), "{busy_status}");
+
+    telegram.say(7, "/new");
+    assert_eq!(telegram.heard(7, 14), "This bot is busy. Send /stop first.");
+    assert_eq!(
+        w.ok("list_conversations", json!({"bot": bot}))["conversations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    telegram.say(7, "/btw while busy");
+    assert_eq!(telegram.heard(7, 15), "This bot is busy. Send /stop first.");
+
+    // /stop aborts the running turn and clears the pending chat queue.
+    telegram.say(7, "/stop");
+    eventually("stop and abort replies", || compact_msgs().len() >= 17);
+    let after_stop = compact_msgs();
+    assert_eq!(after_stop.len(), 17, "{after_stop:?}");
+    let stop_slice = &after_stop[15..17];
+    assert!(
+        stop_slice.iter().any(|m| m == "Stopped.")
+            && stop_slice.iter().any(|m| m.contains("stopped it")),
+        "{stop_slice:?}"
+    );
+    eventually("bot becomes idle after /stop", || {
+        w.ok("list_bots", json!({}))["bots"][0]["busy"] == false
+    });
+
+    telegram.say(7, "/status");
+    let idle_status = telegram.heard(7, 18);
+    assert!(idle_status.contains("State: Idle"), "{idle_status}");
+    assert!(idle_status.contains("Queued messages: 0"), "{idle_status}");
+    let prompts_log =
+        fs::read_to_string(home.join("bots").join(&bot).join("prompts.log")).unwrap_or_default();
+    assert!(
+        !prompts_log.contains("queued-should-never-run"),
+        "queued message ran despite /stop: {prompts_log}"
+    );
+
+    // Paused bot: /status reports Paused, while /new, /compact, and /btw refuse cleanly.
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    telegram.say(7, "/status");
+    let paused_status = telegram.heard(7, 19);
+    assert!(paused_status.contains("State: Paused"), "{paused_status}");
+    telegram.say(7, "/new");
+    assert_eq!(telegram.heard(7, 20), "This bot is paused.");
+    telegram.say(7, "/compact");
+    assert_eq!(telegram.heard(7, 21), "This bot is paused.");
+    telegram.say(7, "/btw hello while paused");
+    assert_eq!(telegram.heard(7, 22), "This bot is paused.");
 }

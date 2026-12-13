@@ -1912,6 +1912,56 @@ impl Turn {
         )
     }
 
+    /// Ephemeral, tool-free, zero-history side question against a read-only snapshot of the
+    /// current conversation (`Op::SideAsk`). Never appends to `work.session` or disk, never
+    /// invokes tools, and never alters compaction state.
+    pub fn side_ask(&self, work: &Work, text: &str) -> Result<String, String> {
+        let question = text.trim();
+        if question.is_empty() {
+            return Err("side question is empty".into());
+        }
+        if self.control.aborted() {
+            return Err("aborted".into());
+        }
+        let (url, key, api, model, _) = self.get_token()?;
+        let system = format!(
+            "{}\n\nThis is a brief side question from the user. Answer directly from the \
+             current conversation context alone. You have no tools, and this exchange will \
+             not be added to the conversation history.",
+            self.system() + &connector_instructions(&work.mcp)
+        );
+        let last = json!({"role": "user", "content": question});
+        let none = json!([]);
+        let mut ask = self.ask_model(&model, &system, &work.session.messages, Some(&last), &none);
+        ask.web_search = false;
+        ask.cache_key = Some(&work.session.id);
+        let reply = self
+            .provider
+            .stream(
+                &url,
+                key.as_deref(),
+                api,
+                &ask,
+                self.control.aborted_flag(),
+                |_| {},
+            )
+            .map_err(|f| f.why)?;
+        if !reply.aborted {
+            self.out.send(&Event::Usage {
+                reported: reply.usage.is_some(),
+                tokens: reply.usage.unwrap_or_default(),
+            });
+        }
+        if reply.aborted {
+            return Err("aborted".into());
+        }
+        let answer = reply.text.trim();
+        if answer.is_empty() {
+            return Err("the model returned no answer".into());
+        }
+        Ok(answer.to_owned())
+    }
+
     /// Asks the model to summarise older messages (keeping a token-budgeted recent tail of at
     /// least `KEEP` messages) and puts the summary in their place. Does nothing when there is
     /// nothing old enough. With `clear`, the summariser gets each older tool result cut to
