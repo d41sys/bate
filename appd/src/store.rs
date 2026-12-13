@@ -2,7 +2,7 @@
 //! only by the service. Each change is its own committed transaction, so a
 //! row is on disk before the service acts on it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use crate::keychain;
@@ -456,6 +456,9 @@ CREATE TRIGGER IF NOT EXISTS memory_index_ad AFTER DELETE ON memory_index BEGIN 
 CREATE TRIGGER IF NOT EXISTS memory_index_au AFTER UPDATE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
 CREATE TABLE IF NOT EXISTS step_frames(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, routine_id TEXT, step_index INTEGER NOT NULL, label TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS step_frames_bot_at ON step_frames(bot, at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine_id TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS delivery_outbox_due ON delivery_outbox(dead_lettered, next_retry_ms, id);
+CREATE INDEX IF NOT EXISTS delivery_outbox_bot ON delivery_outbox(bot, dead_lettered, id);
 ";
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
@@ -497,6 +500,7 @@ const BOT_TABLES: &[&str] = &[
     "later",
     "bot_providers",
     "step_frames",
+    "delivery_outbox",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -4385,6 +4389,208 @@ impl Store {
         tx.commit()?;
         Ok(evicted)
     }
+
+    /// Enqueues a secret-scrubbed routine delivery for `bot` and enforces `MAX_OUTBOX_PER_BOT`
+    /// by pruning the oldest dead-lettered rows first.
+    pub fn enqueue_outbox(
+        &self,
+        bot: &str,
+        routine_id: &str,
+        kind: &str,
+        chat: &str,
+        text: &str,
+        now_ms: u64,
+    ) -> Result<i64> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, '', 0, ?6)",
+            params![bot, routine_id, kind, chat, text, now_ms],
+        )?;
+        let id = tx.last_insert_rowid();
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM delivery_outbox WHERE bot = ?1",
+            [bot],
+            |r| r.get(0),
+        )?;
+        let excess = (count as usize).saturating_sub(MAX_OUTBOX_PER_BOT);
+        if excess > 0 {
+            tx.execute(
+                "DELETE FROM delivery_outbox \
+                 WHERE id IN ( \
+                     SELECT id FROM delivery_outbox \
+                     WHERE bot = ?1 AND id != ?2 \
+                     ORDER BY dead_lettered DESC, id ASC \
+                     LIMIT ?3 \
+                 )",
+                params![bot, id, excess as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Reads one `delivery_outbox` row by id.
+    pub fn outbox_row(&self, id: i64) -> Result<Option<OutboxRow>> {
+        self.0
+            .query_row(
+                "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+                 FROM delivery_outbox WHERE id = ?1",
+                [id],
+                outbox_row_from,
+            )
+            .optional()
+    }
+
+    /// Non-dead-lettered outbox rows whose `next_retry_ms <= now_ms`, soonest first.
+    pub fn due_outbox(&self, now_ms: u64, limit: usize) -> Result<Vec<OutboxRow>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+             FROM delivery_outbox \
+             WHERE dead_lettered = 0 AND next_retry_ms <= ?1 \
+             ORDER BY next_retry_ms ASC, id ASC \
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![now_ms, limit as i64], outbox_row_from)?;
+        rows.collect()
+    }
+
+    /// Earliest `next_retry_ms` among non-dead-lettered outbox rows whose `id` is not in
+    /// `exclude_ids`.
+    pub fn next_outbox_due(&self, exclude_ids: &HashSet<i64>) -> Result<Option<u64>> {
+        let fetch = (exclude_ids.len() + 1) as i64;
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, next_retry_ms FROM delivery_outbox \
+             WHERE dead_lettered = 0 \
+             ORDER BY next_retry_ms ASC, id ASC \
+             LIMIT ?1",
+        )?;
+        let mut rows = stmt.query([fetch])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            if !exclude_ids.contains(&id) {
+                return Ok(Some(row.get(1)?));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Deletes a delivered outbox row.
+    pub fn delete_outbox(&self, id: i64) -> Result<()> {
+        self.0
+            .execute("DELETE FROM delivery_outbox WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Records a failed delivery attempt with scrubbed/truncated `error` and schedules the next
+    /// backoff delay from `backoff_ms`, or marks `dead_lettered = 1` once all retries are spent.
+    /// Returns `Ok(true)` when the row transitioned to dead-lettered.
+    pub fn record_outbox_failure(
+        &self,
+        id: i64,
+        error: &str,
+        now_ms: u64,
+        backoff_ms: &[u64; 3],
+    ) -> Result<bool> {
+        let tx = self.0.unchecked_transaction()?;
+        let current: Option<u32> = tx
+            .query_row(
+                "SELECT attempts FROM delivery_outbox WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(prev_attempts) = current else {
+            tx.commit()?;
+            return Ok(false);
+        };
+        let next_attempts = prev_attempts.saturating_add(1);
+        let dead = if let Some(&delay) = backoff_ms.get(prev_attempts as usize) {
+            let next_retry = now_ms.saturating_add(delay);
+            tx.execute(
+                "UPDATE delivery_outbox \
+                 SET attempts = ?2, next_retry_ms = ?3, last_error = ?4, dead_lettered = 0 \
+                 WHERE id = ?1",
+                params![id, next_attempts, next_retry, error],
+            )?;
+            false
+        } else {
+            tx.execute(
+                "UPDATE delivery_outbox \
+                 SET attempts = ?2, next_retry_ms = 0, last_error = ?3, dead_lettered = 1 \
+                 WHERE id = ?1",
+                params![id, next_attempts, error],
+            )?;
+            true
+        };
+        tx.commit()?;
+        Ok(dead)
+    }
+
+    /// Permanently marks an outbox row dead-lettered (e.g. missing channel token or unpaired chat).
+    pub fn dead_letter_outbox(&self, id: i64, error: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE delivery_outbox \
+             SET dead_lettered = 1, next_retry_ms = 0, last_error = ?2 \
+             WHERE id = ?1",
+            params![id, error],
+        )?;
+        Ok(())
+    }
+
+    /// All outbox rows belonging to `bot`, oldest first.
+    #[cfg(test)]
+    pub fn outbox_for_bot(&self, bot: &str) -> Result<Vec<OutboxRow>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+             FROM delivery_outbox WHERE bot = ?1 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([bot], outbox_row_from)?;
+        rows.collect()
+    }
+}
+
+/// Maximum number of `delivery_outbox` rows retained per bot.
+pub const MAX_OUTBOX_PER_BOT: usize = 100;
+
+/// One row of `delivery_outbox`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutboxRow {
+    pub id: i64,
+    pub bot: String,
+    pub routine_id: String,
+    pub kind: String,
+    pub chat: String,
+    pub text: String,
+    #[allow(dead_code)]
+    pub attempts: u32,
+    #[allow(dead_code)]
+    pub next_retry_ms: u64,
+    #[allow(dead_code)]
+    pub last_error: String,
+    #[allow(dead_code)]
+    pub dead_lettered: bool,
+    #[allow(dead_code)]
+    pub created_at: u64,
+}
+
+fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
+    Ok(OutboxRow {
+        id: r.get(0)?,
+        bot: r.get(1)?,
+        routine_id: r.get(2)?,
+        kind: r.get(3)?,
+        chat: r.get(4)?,
+        text: r.get(5)?,
+        attempts: r.get(6)?,
+        next_retry_ms: r.get(7)?,
+        last_error: r.get(8)?,
+        dead_lettered: r.get::<_, i64>(9)? != 0,
+        created_at: r.get(10)?,
+    })
 }
 
 #[cfg(test)]
@@ -4704,6 +4910,9 @@ mod tests {
                     &format!("sf_{id}.png"),
                 )
                 .unwrap();
+            store
+                .enqueue_outbox(id, "r1", "telegram", "7", "digest", 1)
+                .unwrap();
         }
         store
             .put_mail(NewMail {
@@ -4745,6 +4954,7 @@ mod tests {
         }
         assert_eq!(count(&store, "conversations", "bot", "a"), 0);
         assert_eq!(count(&store, "step_frames", "bot", "b"), 1);
+        assert_eq!(count(&store, "delivery_outbox", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
         // Made after version 1, so not among the tables a version 1 database moves.
@@ -5745,6 +5955,129 @@ mod tests {
             store.list_step_frames("b", None, None, 50).unwrap().len(),
             1
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn delivery_outbox_enqueue_retry_backoff_dead_letter_and_cap_pruning() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-delivery-outbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bo", 1).unwrap();
+
+        let backoff = [30_000, 120_000, 600_000];
+        let id = store
+            .enqueue_outbox("a", "r1", "telegram", "7", "daily summary", 1_000)
+            .unwrap();
+        let due = store.due_outbox(1_000, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, id);
+        assert_eq!(due[0].attempts, 0);
+        assert!(!due[0].dead_lettered);
+
+        // Excluded in-flight id is skipped by next_outbox_due.
+        let mut inflight = HashSet::new();
+        inflight.insert(id);
+        assert_eq!(store.next_outbox_due(&inflight).unwrap(), None);
+        assert_eq!(store.next_outbox_due(&HashSet::new()).unwrap(), Some(1_000));
+
+        // Initial send fails -> retry #1 scheduled +30_000 ms.
+        assert!(
+            !store
+                .record_outbox_failure(id, "err-1", 1_000, &backoff)
+                .unwrap()
+        );
+        let row = store.outbox_row(id).unwrap().unwrap();
+        assert_eq!(row.attempts, 1);
+        assert_eq!(row.next_retry_ms, 31_000);
+        assert_eq!(row.last_error, "err-1");
+        assert!(!row.dead_lettered);
+        assert!(store.due_outbox(30_999, 10).unwrap().is_empty());
+        assert_eq!(store.due_outbox(31_000, 10).unwrap().len(), 1);
+
+        // Retry #1 fails -> retry #2 scheduled +120_000 ms.
+        assert!(
+            !store
+                .record_outbox_failure(id, "err-2", 31_000, &backoff)
+                .unwrap()
+        );
+        let row = store.outbox_row(id).unwrap().unwrap();
+        assert_eq!(row.attempts, 2);
+        assert_eq!(row.next_retry_ms, 151_000);
+        assert!(!row.dead_lettered);
+
+        // Retry #2 fails -> retry #3 scheduled +600_000 ms.
+        assert!(
+            !store
+                .record_outbox_failure(id, "err-3", 151_000, &backoff)
+                .unwrap()
+        );
+        let row = store.outbox_row(id).unwrap().unwrap();
+        assert_eq!(row.attempts, 3);
+        assert_eq!(row.next_retry_ms, 751_000);
+        assert!(!row.dead_lettered);
+
+        // Retry #3 fails -> dead_lettered = true and no longer returned as due.
+        assert!(
+            store
+                .record_outbox_failure(id, "err-4", 751_000, &backoff)
+                .unwrap()
+        );
+        let row = store.outbox_row(id).unwrap().unwrap();
+        assert_eq!(row.attempts, 4);
+        assert!(row.dead_lettered);
+        assert_eq!(row.last_error, "err-4");
+        assert!(store.due_outbox(9_999_999, 10).unwrap().is_empty());
+        assert_eq!(store.next_outbox_due(&HashSet::new()).unwrap(), None);
+
+        // Successful delivery deletes its row.
+        let ok_id = store
+            .enqueue_outbox("a", "r1", "telegram", "7", "ok msg", 2_000)
+            .unwrap();
+        store.delete_outbox(ok_id).unwrap();
+        assert!(store.outbox_row(ok_id).unwrap().is_none());
+
+        // Cap enforcement: 100 rows max per bot, pruning oldest dead-lettered rows first
+        // without touching bot "b".
+        let b_id = store
+            .enqueue_outbox("b", "rb", "telegram", "9", "other bot", 2_000)
+            .unwrap();
+        // Currently bot "a" has 1 dead-lettered row (`id`). Add 2 more dead-lettered rows,
+        // then 100 live rows -> all 3 oldest dead-lettered rows must be pruned, keeping the
+        // 100 newest live rows.
+        let dl2 = store
+            .enqueue_outbox("a", "r1", "telegram", "7", "dl-2", 3_000)
+            .unwrap();
+        store.dead_letter_outbox(dl2, "missing token").unwrap();
+        let dl3 = store
+            .enqueue_outbox("a", "r1", "telegram", "7", "dl-3", 3_001)
+            .unwrap();
+        store.dead_letter_outbox(dl3, "unpaired chat").unwrap();
+        for i in 0..MAX_OUTBOX_PER_BOT {
+            store
+                .enqueue_outbox(
+                    "a",
+                    "r1",
+                    "telegram",
+                    "7",
+                    &format!("live-{i}"),
+                    4_000 + i as u64,
+                )
+                .unwrap();
+        }
+        let remaining = store.outbox_for_bot("a").unwrap();
+        assert_eq!(remaining.len(), MAX_OUTBOX_PER_BOT);
+        assert!(store.outbox_row(id).unwrap().is_none());
+        assert!(store.outbox_row(dl2).unwrap().is_none());
+        assert!(store.outbox_row(dl3).unwrap().is_none());
+        assert!(remaining.iter().all(|r| !r.dead_lettered));
+        assert_eq!(remaining[0].text, "live-0");
+        assert_eq!(remaining[MAX_OUTBOX_PER_BOT - 1].text, "live-99");
+        assert!(store.outbox_row(b_id).unwrap().is_some());
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

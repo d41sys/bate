@@ -283,6 +283,7 @@ fn collect_doctor(
         check_home_dir(home, run, logs),
         check_socket(socket),
         check_database(db),
+        check_delivery_outbox(db),
         check_engine(engine, allow_engine_path_fallback, path_env),
         check_helper(helper_exe),
         check_logs(logs),
@@ -480,6 +481,46 @@ fn quick_check_db(db: &Path) -> Result<(), String> {
     } else {
         Err(rows.into_iter().take(5).collect::<Vec<_>>().join("; "))
     }
+}
+
+/// Counts dead-lettered routine channel deliveries read-only. Never reads or prints
+/// message bodies, `last_error`, or any secret material; tolerates a missing DB or table.
+fn check_delivery_outbox(db: &Path) -> Check {
+    if !db.exists() {
+        return Check {
+            name: "delivery_outbox",
+            status: CheckStatus::Ok,
+            detail: "no dead-lettered deliveries".to_owned(),
+        };
+    }
+    let count = read_dead_letter_outbox_count(db).unwrap_or(0);
+    if count == 0 {
+        Check {
+            name: "delivery_outbox",
+            status: CheckStatus::Ok,
+            detail: "no dead-lettered deliveries".to_owned(),
+        }
+    } else {
+        let noun = if count == 1 { "delivery" } else { "deliveries" };
+        Check {
+            name: "delivery_outbox",
+            status: CheckStatus::Warn,
+            detail: format!("{count} dead-lettered routine {noun}"),
+        }
+    }
+}
+
+fn read_dead_letter_outbox_count(db: &Path) -> Option<u64> {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let _ = conn.busy_timeout(PROBE_TIMEOUT);
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM delivery_outbox WHERE dead_lettered = 1",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    u64::try_from(count).ok()
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -808,5 +849,84 @@ mod tests {
         let text = String::from_utf8(text).unwrap();
         assert!(text.contains("[OK]"), "{text}");
         assert!(text.contains("[FAIL]"), "{text}");
+    }
+
+    #[test]
+    fn delivery_outbox_check_reports_count_only_and_never_leaks_content() {
+        let dir = TempDir::new("outbox-check");
+        let missing = dir.path().join("missing.db");
+        let check = check_delivery_outbox(&missing);
+        assert_eq!(check.name, "delivery_outbox");
+        assert_eq!(check.status, CheckStatus::Ok);
+        assert!(
+            check.detail.contains("no dead-lettered"),
+            "{}",
+            check.detail
+        );
+
+        // Older database without delivery_outbox table tolerates missing table cleanly.
+        let legacy = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&legacy).unwrap();
+            conn.execute_batch("CREATE TABLE bots(id TEXT PRIMARY KEY);")
+                .unwrap();
+        }
+        assert_eq!(check_delivery_outbox(&legacy).status, CheckStatus::Ok);
+
+        // Database with pending (non-dead-lettered) rows stays Ok.
+        let db = dir.path().join("app.db");
+        let sentinel = ["dlq", "secret", "never", "emit", "8842"].join("-");
+        let err_sentinel = ["err", "payload", "never", "emit", "9917"].join("-");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE delivery_outbox(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    bot TEXT NOT NULL,
+                    routine_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    chat TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    next_retry_ms INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    dead_lettered INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at)
+                 VALUES ('b1', 'r1', 'telegram', '7', ?1, 1, 999, ?2, 0, 1)",
+                (&sentinel, &err_sentinel),
+            )
+            .unwrap();
+        }
+        assert_eq!(check_delivery_outbox(&db).status, CheckStatus::Ok);
+
+        // Dead-lettered rows emit Warn with ONLY the count (zero message bodies, errors, or secrets).
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute(
+                "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at)
+                 VALUES ('b1', 'r1', 'telegram', '7', ?1, 4, 0, ?2, 1, 2)",
+                (&sentinel, &err_sentinel),
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at)
+                 VALUES ('b1', 'r2', 'discord', '42', ?1, 4, 0, ?2, 1, 3)",
+                (&sentinel, &err_sentinel),
+            )
+            .unwrap();
+        }
+        let warn = check_delivery_outbox(&db);
+        assert_eq!(warn.name, "delivery_outbox");
+        assert_eq!(warn.status, CheckStatus::Warn);
+        assert_eq!(warn.detail, "2 dead-lettered routine deliveries");
+        assert!(!warn.detail.contains(&sentinel));
+        assert!(!warn.detail.contains(&err_sentinel));
+        assert!(!warn.detail.contains("b1"));
+        assert!(!warn.detail.contains("telegram"));
     }
 }
