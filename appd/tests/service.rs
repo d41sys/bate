@@ -23154,3 +23154,45 @@ fn preview_and_undo_turn_collapses_edits_checks_conflicts_and_reverts_atomically
         "bad_request"
     );
 }
+
+#[test]
+fn undo_turn_is_refused_with_busy_while_bot_is_occupied_in_a_turn() {
+    let home = home("turn-undo-busy");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let a = dir.join("a.txt");
+    fs::write(&a, "old").unwrap();
+
+    // Turn 1 writes a.txt and finishes.
+    let _id = change(&mut w, &bot, "turn-1", &a, "new");
+    assert_eq!(text_of(&a), "new");
+
+    // Start a second turn that deterministically pauses on an open question card.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "turn-2", "text": format!("do write {}", a.display())}),
+    );
+    let card = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let question = card["entry"]["question"].as_str().unwrap().to_owned();
+
+    // While the bot is not free, undo_turn must refuse with `busy` and leave disk untouched.
+    assert_eq!(
+        refused(&mut w, "undo_turn", json!({"bot": bot, "turnId": "turn-1"})),
+        "busy"
+    );
+    assert_eq!(text_of(&a), "new");
+
+    // Once the active turn finishes, undo_turn succeeds cleanly.
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Deny"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    let undone = w.ok("undo_turn", json!({"bot": bot, "turnId": "turn-1"}));
+    assert_eq!(undone["turnId"], "turn-1");
+    assert_eq!(undone["reverted"], 1);
+    assert_eq!(text_of(&a), "old");
+}

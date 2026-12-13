@@ -4219,13 +4219,28 @@ impl Store {
         stmt.query_map([bot, turn_id], kept_row)?.collect()
     }
 
-    /// Marks every not-yet-undone bot copy of `turn_id` for `bot` as undone.
+    /// Marks every not-yet-undone bot copy of `turn_id` for `bot` as undone, and marks later
+    /// touches of the same path within the turn as already told so `untold()` emits one accurate
+    /// notice per reverted file (using the earliest row's `earlier IS NULL`).
     pub fn set_turn_undone(&self, bot: &str, turn_id: &str, at: u64) -> Result<usize> {
-        self.0.execute(
+        let tx = self.0.unchecked_transaction()?;
+        let updated = tx.execute(
             "UPDATE file_copies SET undone_at = ?3 \
              WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 AND undone_at IS NULL",
             params![bot, turn_id, at],
-        )
+        )?;
+        tx.execute(
+            "UPDATE file_copies SET told = 1 \
+             WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 \
+               AND n NOT IN ( \
+                   SELECT MIN(n) FROM file_copies \
+                   WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 \
+                   GROUP BY path \
+               )",
+            params![bot, turn_id],
+        )?;
+        tx.commit()?;
+        Ok(updated)
     }
 
     /// The earlier versions of the file at `path` (those with content), newest first.
@@ -5829,48 +5844,79 @@ mod tests {
 
         store.create_bot("b1", "Ada", 1).unwrap();
         store.create_bot("b2", "Bo", 1).unwrap();
-        let make = |id: &str, path: &str, who: &'static str, turn: Option<&str>| Kept {
-            id: id.into(),
-            conversation: "c1".into(),
-            path: path.into(),
-            earlier: Some(b"old".to_vec()),
-            after: Some("sum".into()),
-            who,
-            at: 10,
-            change: None,
-            copies: 1,
-            turn_id: turn.map(str::to_owned),
-            bot: None,
-            undone: false,
+        let make = |id: &str,
+                    path: &str,
+                    who: &'static str,
+                    earlier: Option<&[u8]>,
+                    turn: Option<&str>| {
+            Kept {
+                id: id.into(),
+                conversation: "c1".into(),
+                path: path.into(),
+                earlier: earlier.map(|b| b.to_vec()),
+                after: Some("sum".into()),
+                who,
+                at: 10,
+                change: None,
+                copies: 1,
+                turn_id: turn.map(str::to_owned),
+                bot: None,
+                undone: false,
+            }
         };
+        // a.txt edited twice in t1; b.txt created then edited in t1.
         store
-            .keep(Owner::Bot("b1"), &make("k1", "/w/a.txt", "bot", Some("t1")))
+            .keep(
+                Owner::Bot("b1"),
+                &make("k1", "/w/a.txt", "bot", Some(b"v0"), Some("t1")),
+            )
             .unwrap();
         store
-            .keep(Owner::Bot("b1"), &make("k2", "/w/b.txt", "bot", Some("t1")))
+            .keep(
+                Owner::Bot("b1"),
+                &make("k2", "/w/b.txt", "bot", None, Some("t1")),
+            )
+            .unwrap();
+        store
+            .keep(
+                Owner::Bot("b1"),
+                &make("k2b", "/w/b.txt", "bot", Some(b"b1"), Some("t1")),
+            )
+            .unwrap();
+        store
+            .keep(
+                Owner::Bot("b1"),
+                &make("k1b", "/w/a.txt", "bot", Some(b"v1"), Some("t1")),
+            )
             .unwrap();
         // User version with the same turn_id must be excluded from turn_copies.
         store
             .keep(
                 Owner::Bot("b1"),
-                &make("k-user", "/w/a.txt", "user", Some("t1")),
+                &make("k-user", "/w/a.txt", "user", Some(b"u"), Some("t1")),
             )
             .unwrap();
         store
-            .keep(Owner::Bot("b1"), &make("k3", "/w/c.txt", "bot", Some("t2")))
+            .keep(
+                Owner::Bot("b1"),
+                &make("k3", "/w/c.txt", "bot", Some(b"old"), Some("t2")),
+            )
             .unwrap();
         store
-            .keep(Owner::Bot("b2"), &make("k4", "/w/a.txt", "bot", Some("t1")))
+            .keep(
+                Owner::Bot("b2"),
+                &make("k4", "/w/a.txt", "bot", Some(b"old"), Some("t1")),
+            )
             .unwrap();
 
         let t1 = store.turn_copies("b1", "t1").unwrap();
         assert_eq!(
             t1.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(),
-            ["k1", "k2"]
+            ["k1", "k2", "k2b", "k1b"]
         );
         assert!(t1.iter().all(|k| k.turn_id.as_deref() == Some("t1")));
 
-        assert_eq!(store.set_turn_undone("b1", "t1", 99).unwrap(), 2);
+        assert_eq!(store.set_turn_undone("b1", "t1", 99).unwrap(), 4);
         assert_eq!(store.set_turn_undone("b1", "t1", 100).unwrap(), 0);
         assert!(
             store
@@ -5878,6 +5924,14 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(|k| k.undone)
+        );
+        // untold() emits exactly one notice per distinct path using the earliest touch's `created` flag.
+        assert_eq!(
+            store.untold("b1").unwrap(),
+            vec![
+                ("k1".into(), "/w/a.txt".into(), false),
+                ("k2".into(), "/w/b.txt".into(), true),
+            ]
         );
         // Other turns and other bots stay untouched.
         assert!(!store.turn_copies("b1", "t2").unwrap()[0].undone);

@@ -6164,19 +6164,14 @@ impl Core {
         let bot = self.bot_of(f)?;
         let turn_id = str_field(f, "turnId")?.to_owned();
         let force = f.get("force").and_then(Value::as_bool).unwrap_or(false);
-        if self.checking(&bot)
-            || self
-                .engines
-                .get(&bot)
-                .is_some_and(|r| r.busy || r.compacting > 0)
-        {
-            return Err(("busy", "the bot is in a turn; stop it first".into()));
-        }
         if self.undoing.contains(&bot) {
             return Err((
                 "busy",
                 "another undo is already running for this bot".into(),
             ));
+        }
+        if !self.free(&bot) {
+            return Err(("busy", "the bot is in a turn; stop it first".into()));
         }
         let copies = self.store.turn_copies(&bot, &turn_id).map_err(internal)?;
         undo::validate_turn_copies(&copies).map_err(Self::turn_error_refusal)?;
