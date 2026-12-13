@@ -1,4 +1,4 @@
-use proto::{CheckResult, Event, Op, Tokens, TurnEnd};
+use proto::{CheckResult, ConnectorHealthState, Event, Op, Tokens, TurnEnd};
 use serde_json::Map;
 use std::collections::BTreeSet;
 use std::fs;
@@ -22,6 +22,7 @@ enum OpKind {
     Compact,
     CallTool,
     Connectors,
+    RetryConnector,
     Instructions,
     SkillFolders,
     SkillsOff,
@@ -53,6 +54,7 @@ impl OpKind {
         Self::Compact,
         Self::CallTool,
         Self::Connectors,
+        Self::RetryConnector,
         Self::Instructions,
         Self::SkillFolders,
         Self::SkillsOff,
@@ -111,6 +113,9 @@ impl OpKind {
             },
             Self::Connectors => Op::Connectors {
                 connectors: Vec::new(),
+            },
+            Self::RetryConnector => Op::RetryConnector {
+                name: String::new(),
             },
             Self::Instructions => Op::Instructions {
                 text: String::new(),
@@ -181,6 +186,7 @@ impl OpKind {
             Op::Compact => Self::Compact,
             Op::CallTool { .. } => Self::CallTool,
             Op::Connectors { .. } => Self::Connectors,
+            Op::RetryConnector { .. } => Self::RetryConnector,
             Op::Instructions { .. } => Self::Instructions,
             Op::SkillFolders { .. } => Self::SkillFolders,
             Op::SkillsOff { .. } => Self::SkillsOff,
@@ -218,6 +224,7 @@ enum EventKind {
     Apple,
     CheckBack,
     ConnectorLoaded,
+    ConnectorHealth,
     CallOutput,
     Usage,
     Context,
@@ -249,6 +256,7 @@ impl EventKind {
         Self::Apple,
         Self::CheckBack,
         Self::ConnectorLoaded,
+        Self::ConnectorHealth,
         Self::CallOutput,
         Self::Usage,
         Self::Context,
@@ -339,6 +347,13 @@ impl EventKind {
                 read_only: Vec::new(),
                 destructive: Vec::new(),
             },
+            Self::ConnectorHealth => Event::ConnectorHealth {
+                name: String::new(),
+                health: ConnectorHealthState::Degraded,
+                consecutive_failures: 1,
+                retry_after_ms: None,
+                error: None,
+            },
             Self::CallOutput => Event::CallOutput {
                 request: String::new(),
                 output: String::new(),
@@ -403,6 +418,7 @@ impl EventKind {
             Event::Apple { .. } => Self::Apple,
             Event::CheckBack { .. } => Self::CheckBack,
             Event::ConnectorLoaded { .. } => Self::ConnectorLoaded,
+            Event::ConnectorHealth { .. } => Self::ConnectorHealth,
             Event::CallOutput { .. } => Self::CallOutput,
             Event::Usage { .. } => Self::Usage,
             Event::Context { .. } => Self::Context,

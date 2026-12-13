@@ -271,7 +271,13 @@ while IFS= read -r line; do
         else
           # The file `works-marks` holds the JSON list of the tools its server marks read-only.
           [ -s works-marks ] && marks=",\"readOnly\":$(cat works-marks)" || marks=
-          echo "{\"type\":\"connector_loaded\",\"name\":\"works\",\"names\":[\"works__a\",\"works__b\"]$marks}"; fi ;; esac
+          [ -s works-destructive ] && dest=",\"destructive\":$(cat works-destructive)" || dest=
+          echo "{\"type\":\"connector_loaded\",\"name\":\"works\",\"names\":[\"works__a\",\"works__b\"]$marks$dest}"
+          if [ -s works-health ]; then cat works-health; fi
+        fi ;; esac
+      echo "$ok" ;;
+    *'"type":"retry_connector"'*)
+      printf '%s\n' "$line" >> retry_connector.log
       echo "$ok" ;;
     *'"type":"peers"'*) printf '%s\n' "$line" >> peers.log; echo "$ok" ;;
     *'"type":"skill_folders"'*) printf '%s\n' "$line" >> skills.log; echo "$ok" ;;
@@ -22967,4 +22973,164 @@ fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() 
         )
         .unwrap();
     assert_eq!(remaining, 0);
+}
+
+#[test]
+fn connector_health_surfaces_in_list_connectors_preserves_hard_stop_and_retry_connector_works_over_lan()
+ {
+    let home = home("connector-health-retry");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    let connector = |name: &str| {
+        json!({
+            "name": name,
+            "enabled": true,
+            "transport": {"type": "stdio", "command": "nowhere", "args": [], "env": {}}
+        })
+    };
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": connector("works")}),
+    );
+
+    let bot_dir = home.join("bots").join(&bot);
+    fs::write(bot_dir.join("works-destructive"), r#"["works__b"]"#).unwrap();
+    fs::write(
+        bot_dir.join("works-health"),
+        "{\"type\":\"connector_health\",\"name\":\"works\",\"health\":\"open\",\"consecutiveFailures\":3,\"retryAfterMs\":123456789,\"error\":\"no reply to tools/call in 120 s\"}\n",
+    )
+    .unwrap();
+
+    // `retry_connector` refuses unknown connectors with `no_such_connector`.
+    assert_eq!(
+        refused(
+            &mut w,
+            "retry_connector",
+            json!({"bot": bot, "name": "missing"})
+        ),
+        "no_such_connector"
+    );
+
+    // Start the engine so it reports `connector_loaded` followed by `connector_health` (open).
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    let shown =
+        |w: &mut Window| w.ok("list_connectors", json!({"bot": bot}))["connectors"][0].clone();
+    eventually("open connector health surfaced", || {
+        shown(&mut w)["health"] == "open"
+    });
+    let c = shown(&mut w);
+    assert_eq!(c["health"], "open", "{c}");
+    assert_eq!(c["consecutiveFailures"], 3, "{c}");
+    assert_eq!(c["retryAfterMs"], 123456789, "{c}");
+    assert_eq!(c["error"], "no reply to tools/call in 120 s", "{c}");
+    // Loaded tool metadata (including `destructive`) is preserved while open.
+    assert_eq!(c["tools"], 2, "{c}");
+    assert_eq!(c["toolNames"], json!(["works__a", "works__b"]), "{c}");
+    assert_eq!(c["destructive"], json!(["works__b"]), "{c}");
+
+    // `connector_health` is non-transcript.
+    let opened = w.ok("open_bot", json!({"bot": bot}));
+    assert!(
+        !opened["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["entry"]["type"] == "connector_health"),
+        "{opened}"
+    );
+
+    // Tier-3 destructive hard-stop still requires explicit per-call Approve/Deny while open.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n-hardstop", "text": "do connector works__b"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+        .clone();
+    assert_eq!(q["options"], json!(["Approve", "Deny"]), "{q}");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": q["question"], "choice": "Deny"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Local `retry_connector` clears the report and sends `Op::RetryConnector` to the engine.
+    let retried = w.ok("retry_connector", json!({"bot": bot, "name": "works"}));
+    assert_eq!(retried, json!({"name": "works", "queued": true}));
+    let cleared = shown(&mut w);
+    assert!(cleared.get("health").is_none(), "{cleared}");
+    assert!(cleared.get("error").is_none(), "{cleared}");
+    assert!(cleared.get("tools").is_none(), "{cleared}");
+    assert!(cleared.get("retryAfterMs").is_none(), "{cleared}");
+    eventually("engine received retry_connector", || {
+        last_logged(&home, &bot, "retry_connector.log")
+            .contains(r#""type":"retry_connector","name":"works""#)
+    });
+
+    // `retry_connector` is also allowed for a paired LAN device.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body) = device.post("/api/session", "");
+    assert_eq!(status, 200, "{sess_body}");
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recv = |dev: &Device| -> Vec<Value> {
+        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
+        for _ in 0..10 {
+            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
+                return found;
+            }
+        }
+        panic!("no matching LAN frame arrived");
+    };
+    let send = |dev: &Device, line: Value| {
+        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
+        assert_eq!(st, 200, "{body}");
+    };
+    until(&device, &|v| v["type"] == "hello");
+    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
+
+    send(
+        &device,
+        json!({"id": "rc1", "type": "retry_connector", "bot": bot, "name": "works"}),
+    );
+    let lan_retry = until(&device, &|v| v["type"] == "response" && v["id"] == "rc1");
+    assert_eq!(lan_retry["success"], true, "{lan_retry}");
+    assert_eq!(lan_retry["data"], json!({"name": "works", "queued": true}));
+
+    send(
+        &device,
+        json!({"id": "rc2", "type": "retry_connector", "bot": bot, "name": "missing"}),
+    );
+    let lan_missing = until(&device, &|v| v["type"] == "response" && v["id"] == "rc2");
+    assert_eq!(lan_missing["success"], false, "{lan_missing}");
+    assert_eq!(lan_missing["code"], "no_such_connector", "{lan_missing}");
 }

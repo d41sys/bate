@@ -22,8 +22,8 @@ use proto::routines::{
     After, AfterOutcome, Backoff, Check, Frequency, Routine, RoutineRun, RunOutcome, Watch,
 };
 use proto::{
-    Engine, EngineInput, Event, MAX_STEP_LIMIT, Op, PROTOCOL, STEP_LIMIT, WINDOW_PROTOCOL,
-    engine_program,
+    ConnectorHealthState, Engine, EngineInput, Event, MAX_STEP_LIMIT, Op, PROTOCOL, STEP_LIMIT,
+    WINDOW_PROTOCOL, engine_program,
 };
 use ring::digest;
 use serde_json::{Value, json};
@@ -1273,7 +1273,16 @@ impl Core {
                     .connectors_without_secrets(&bot)
                     .is_ok_and(|all| all.iter().any(|c| c.name == name));
                 if current && known {
-                    self.report_connector(&bot, name, ConnectorReport::Failed(why));
+                    self.report_connector(
+                        &bot,
+                        name,
+                        ConnectorReport::Failed {
+                            health: ConnectorHealthState::Failed,
+                            consecutive_failures: 1,
+                            retry_after_ms: None,
+                            error: Some(why),
+                        },
+                    );
                 }
             }
             Msg::Surface {
@@ -4178,11 +4187,31 @@ impl Core {
                     .map(|c| {
                         let mut shown = json!(c);
                         match reports.and_then(|m| m.get(&c.name)) {
-                            Some(ConnectorReport::Failed(why)) => shown["error"] = json!(why),
+                            Some(ConnectorReport::Failed {
+                                health,
+                                consecutive_failures,
+                                retry_after_ms,
+                                error,
+                            }) => {
+                                shown["health"] = json!(health);
+                                if *consecutive_failures > 0 {
+                                    shown["consecutiveFailures"] = json!(consecutive_failures);
+                                }
+                                if let Some(ms) = retry_after_ms {
+                                    shown["retryAfterMs"] = json!(ms);
+                                }
+                                if let Some(why) = error {
+                                    shown["error"] = json!(why);
+                                }
+                            }
                             Some(ConnectorReport::Loaded {
                                 names,
                                 read_only,
                                 destructive,
+                                health,
+                                consecutive_failures,
+                                retry_after_ms,
+                                last_error,
                             }) => {
                                 shown["tools"] = json!(names.len());
                                 shown["toolNames"] = json!(names);
@@ -4199,6 +4228,16 @@ impl Core {
                                     .collect();
                                 if level == Level::ReadOnly && !fresh.is_empty() {
                                     shown["toConfirm"] = json!(fresh);
+                                }
+                                shown["health"] = json!(health);
+                                if *consecutive_failures > 0 {
+                                    shown["consecutiveFailures"] = json!(consecutive_failures);
+                                }
+                                if let Some(ms) = retry_after_ms {
+                                    shown["retryAfterMs"] = json!(ms);
+                                }
+                                if let Some(why) = last_error {
+                                    shown["error"] = json!(why);
                                 }
                             }
                             None => {}
@@ -4408,6 +4447,35 @@ impl Core {
                 self.forget_connector_grants(&bot, name, true);
                 self.connectors_changed(&bot);
                 Ok(Some(json!({})))
+            }
+            "retry_connector" => {
+                let bot = self.bot_of(f)?;
+                let name = str_field(f, "name")?;
+                let exists = self
+                    .store
+                    .connectors_without_secrets(&bot)
+                    .map_err(internal)?
+                    .iter()
+                    .any(|c| c.name == name);
+                if !exists {
+                    return Err(("no_such_connector", "no such connector".into()));
+                }
+                if let Some(m) = self.connector_reports.get_mut(&bot) {
+                    m.remove(name);
+                }
+                if self.engines.contains_key(&bot)
+                    && let Err((_, e)) = self.send_op(
+                        &bot,
+                        Op::RetryConnector {
+                            name: name.to_owned(),
+                        },
+                        Waiter::Quiet,
+                    )
+                {
+                    log!("bot {bot}: retry_connector not sent: {e}");
+                }
+                self.broadcast(&json!({"type": "connectors_changed", "bot": bot}));
+                Ok(Some(json!({"name": name, "queued": true})))
             }
             "list_briefs" => {
                 let bot = self.bot_of(f)?;
@@ -9451,6 +9519,64 @@ impl Core {
         self.broadcast(&json!({"type": "connectors_changed", "bot": bot}));
     }
 
+    /// Updates connector health metadata for `name` of `bot`, preserving loaded tool metadata
+    /// (`names`, `read_only`, `destructive`) so Tier-3 destructive checks remain intact while a
+    /// connector is degraded or open.
+    fn update_connector_health(
+        &mut self,
+        bot: &str,
+        name: &str,
+        health: ConnectorHealthState,
+        consecutive_failures: u32,
+        retry_after_ms: Option<u64>,
+        error: Option<String>,
+    ) {
+        let error = error
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(500).collect());
+        let entry = self
+            .connector_reports
+            .entry(bot.to_owned())
+            .or_default()
+            .entry(name.to_owned());
+        match entry {
+            std::collections::hash_map::Entry::Occupied(mut occ) => match occ.get_mut() {
+                ConnectorReport::Loaded {
+                    health: h,
+                    consecutive_failures: cf,
+                    retry_after_ms: ra,
+                    last_error: le,
+                    ..
+                } => {
+                    *h = health;
+                    *cf = consecutive_failures;
+                    *ra = retry_after_ms;
+                    *le = error;
+                }
+                ConnectorReport::Failed {
+                    health: h,
+                    consecutive_failures: cf,
+                    retry_after_ms: ra,
+                    error: le,
+                } => {
+                    *h = health;
+                    *cf = consecutive_failures;
+                    *ra = retry_after_ms;
+                    *le = error;
+                }
+            },
+            std::collections::hash_map::Entry::Vacant(vac) => {
+                vac.insert(ConnectorReport::Failed {
+                    health,
+                    consecutive_failures,
+                    retry_after_ms,
+                    error,
+                });
+            }
+        }
+        self.broadcast(&json!({"type": "connectors_changed", "bot": bot}));
+    }
+
     fn on_event(&mut self, bot: &str, mut ev: Event) {
         if let Event::CallOutput { request, output } = &ev {
             // Not for the transcript: the request's response settles it.
@@ -9488,8 +9614,37 @@ impl Core {
                     names: names.clone(),
                     read_only: read_only.clone(),
                     destructive: destructive.clone(),
+                    health: ConnectorHealthState::Healthy,
+                    consecutive_failures: 0,
+                    retry_after_ms: None,
+                    last_error: None,
                 };
                 self.report_connector(bot, name.clone(), report);
+            }
+            return;
+        }
+        if let Event::ConnectorHealth {
+            name,
+            health,
+            consecutive_failures,
+            retry_after_ms,
+            error,
+        } = &ev
+        {
+            // Not for the transcript. Only a connector the bot still has is kept.
+            let known = self
+                .store
+                .connectors_without_secrets(bot)
+                .is_ok_and(|all| all.iter().any(|c| c.name == *name));
+            if known {
+                self.update_connector_health(
+                    bot,
+                    name,
+                    *health,
+                    *consecutive_failures,
+                    *retry_after_ms,
+                    error.clone(),
+                );
             }
             return;
         }
@@ -12285,29 +12440,40 @@ fn hold_ms(failures: u32) -> u64 {
     }
 }
 
-/// What a bot's engine said of a connector (`Event::ConnectorLoaded`, or a line on standard error).
+/// What a bot's engine said of a connector (`Event::ConnectorLoaded`, `Event::ConnectorHealth`,
+/// or a legacy line on standard error).
 enum ConnectorReport {
-    /// The tools it has, by the model's name, those marked read-only, and those marked destructive.
+    /// The tools it has, by the model's name, those marked read-only, and those marked destructive,
+    /// together with the latest health / circuit-breaker metadata.
     Loaded {
         names: Vec<String>,
         read_only: Vec<String>,
         destructive: Vec<String>,
+        health: ConnectorHealthState,
+        consecutive_failures: u32,
+        retry_after_ms: Option<u64>,
+        last_error: Option<String>,
     },
-    Failed(String),
+    Failed {
+        health: ConnectorHealthState,
+        consecutive_failures: u32,
+        retry_after_ms: Option<u64>,
+        error: Option<String>,
+    },
 }
 
 impl ConnectorReport {
     fn read_only(&self) -> &[String] {
         match self {
             ConnectorReport::Loaded { read_only, .. } => read_only,
-            ConnectorReport::Failed(_) => &[],
+            ConnectorReport::Failed { .. } => &[],
         }
     }
 
     fn destructive(&self) -> &[String] {
         match self {
             ConnectorReport::Loaded { destructive, .. } => destructive,
-            ConnectorReport::Failed(_) => &[],
+            ConnectorReport::Failed { .. } => &[],
         }
     }
 }

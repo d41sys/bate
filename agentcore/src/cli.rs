@@ -968,6 +968,7 @@ pub fn run(args: &[String]) -> i32 {
                 | Op::SkillFolders { .. }
                 | Op::SkillsOff { .. }
                 | Op::BlockedTools { .. }
+                | Op::RetryConnector { .. }
                 | Op::Peers { .. }
                 | Op::Answer { .. }
                 | Op::Token { .. }

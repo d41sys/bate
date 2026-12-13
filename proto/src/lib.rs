@@ -116,6 +116,8 @@ pub enum Op {
     Connectors {
         connectors: Vec<connectors::Connector>,
     },
+    /// Clear cached failure / open-circuit state for connector `name` so the next turn reconnects.
+    RetryConnector { name: String },
     /// What the user told the bot to be and do, put first in its system prompt; empty: nothing.
     Instructions { text: String },
     /// Folders, beside the bot's own, whose `skills/` the model is told about: the whole list each time, empty for none.
@@ -336,6 +338,16 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         destructive: Vec<String>,
     },
+    /// Health and circuit-breaker transition for connector `name`. Not part of the transcript.
+    ConnectorHealth {
+        name: String,
+        health: ConnectorHealthState,
+        consecutive_failures: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// What the open `call_tool` request got: the tool's answer, cut at 64 KiB. Sent before the
     /// request's response, and only when the call went through. Not part of the transcript.
     CallOutput {
@@ -407,6 +419,17 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+}
+
+/// Health and circuit-breaker state of a bot's MCP connector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectorHealthState {
+    Healthy,
+    Degraded,
+    Open,
+    HalfOpen,
+    Failed,
 }
 
 /// An inline base64-encoded image returned by a tool (e.g. a browser screenshot) for
