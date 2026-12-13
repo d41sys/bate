@@ -51,3 +51,21 @@ fn a_refused_request_is_an_alert() {
     w.rt.finish_rows();
     assert_eq!(role(&mut w, "error"), "alert");
 }
+
+#[test]
+fn the_error_banner_exposes_a_focusable_dismiss_button_that_clears_it() {
+    let mut w = opened("b1");
+    w.rt.update(|app, _| app.state.error = Some("the service said no".to_owned()));
+    w.rt.finish_rows();
+    assert_eq!(role(&mut w, "error"), "alert");
+    assert_eq!(role(&mut w, "error-dismiss"), "button");
+    assert!(w.rt.focus("error-dismiss"), "Dismiss is keyboard-focusable");
+    assert_eq!(
+        w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
+        Some("error-dismiss")
+    );
+    press(&mut w, "error-dismiss");
+    assert!(w.rt.state().state.error.is_none());
+    assert!(!has_key(&mut w.rt, "error"));
+    assert!(!has_key(&mut w.rt, "error-dismiss"));
+}

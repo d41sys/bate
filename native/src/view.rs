@@ -686,7 +686,13 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         }
         return s.child(crate::first_run::body(app, k));
     };
-    let mut s = s.child(header(app, bot, k, None));
+    let mut head = header(app, bot, k, None);
+    if let Some(find) = talk::find_bar(app, k) {
+        // Group the find bar with the header so opening or closing it does not shift the
+        // composer's sibling position in the sheet and drop its focus on reconcile.
+        head = col().shrink(0.0).child(head).child(find);
+    }
+    let mut s = s.child(head);
     s = s.children(crate::mail::banner(app, k, &bot.id));
     if let Some(path) = &app.state.saved {
         s = s.child(
@@ -697,7 +703,6 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .child(lists::saved(path, k)),
         );
     }
-    s = s.children(talk::find_bar(app, k));
     s = s.child(conversation(app, k));
     s = s.child(talk::jump_button(app, k));
     // What the bot asks, and what waits, is between the conversation and the message box, in the
@@ -769,23 +774,35 @@ pub(crate) fn note(words: &str, k: &Tokens) -> V {
     )
 }
 
-/// `.banner.error`: the service refused a request; a click puts it away.
+/// `.banner.error`: the service refused a request; its Dismiss button puts it away.
 fn banner(error: &str, k: &Tokens) -> V {
     col().pad_xy(SPACE_5, SPACE_2).shrink(0.0).child(
-        col()
+        row()
             .key("error")
             .role(Role::Alert)
             .label(error)
+            .gap(SPACE_3)
+            .align(Align::Center)
             .pad_xy(SPACE_4, SPACE_3)
             .radius(RADIUS_M)
             .fill(k.warn_soft)
-            .cursor(Cursor::Pointer)
-            .on_press(|app: &mut App| app.state.error = None)
             .child(
                 text(error)
                     .font_size(SIZE_UI)
                     .line_height(LEADING)
-                    .color(k.warn),
+                    .color(k.warn)
+                    .w(0.0)
+                    .grow(1.0),
+            )
+            .child(
+                controls::ghost(
+                    k,
+                    "error-dismiss".to_owned(),
+                    "Dismiss error",
+                    "Dismiss",
+                    false,
+                )
+                .on_press(|app: &mut App| app.state.error = None),
             ),
     )
 }
@@ -1645,34 +1662,63 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .line_height(LEADING_CHAT_HEAD)
         .color(k.fg)
         .focus_ring(Color::TRANSPARENT);
-    let button = if working {
+    let ready = !app.message().is_empty()
+        && !bot.paused
+        && !app.state.uploading()
+        && !app.state.changing()
+        && !crate::first_run::signs_in(app, bot);
+    let (queue_send, button) = if working {
         // Esc denies the question that waits first, so it stops the bot only with none.
         let tip = if app.state.questions.is_empty() {
             "Stop the bot (Esc)"
         } else {
             "Stop the bot"
         };
-        round(k, STOP, "Stop the bot", k.ink, Glyph::Stop, k.on_ink, false)
-            .tip(tip)
-            .on_press(|app: &mut App| app.stop())
+        let queue_send = ready.then(|| {
+            let (label, tip) = if !app.state.questions.is_empty() {
+                ("Send instead", "Send instead (Enter)")
+            } else {
+                ("Queue message", "Queue message (Enter)")
+            };
+            round(k, SEND, label, k.ink, Glyph::ArrowUp, k.on_ink, false)
+                .tip(tip)
+                .on_press_with(|app: &mut App, act| {
+                    if app.submit(false) {
+                        talk::to_end(app, act);
+                    }
+                })
+        });
+        let (stop_fill, stop_ink) = if ready {
+            (k.bg_soft_2, k.fg)
+        } else {
+            (k.ink, k.on_ink)
+        };
+        let stop = round(
+            k,
+            STOP,
+            "Stop the bot",
+            stop_fill,
+            Glyph::Stop,
+            stop_ink,
+            false,
+        )
+        .tip(tip)
+        .on_press(|app: &mut App| app.stop());
+        (queue_send, stop)
     } else {
-        let ready = !app.message().is_empty()
-            && !bot.paused
-            && !app.state.uploading()
-            && !app.state.changing()
-            && !crate::first_run::signs_in(app, bot);
         let (fill, ink) = if ready {
             (k.ink, k.on_ink)
         } else {
             (k.bg_soft_2, k.fg_muted)
         };
-        round(k, SEND, "Send", fill, Glyph::ArrowUp, ink, !ready)
+        let send = round(k, SEND, "Send", fill, Glyph::ArrowUp, ink, !ready)
             .tip("Send (Enter)")
             .on_press_with(|app: &mut App, act| {
                 if app.submit(false) {
                     talk::to_end(app, act);
                 }
-            })
+            });
+        (None, send)
     };
     let attach = round(
         k,
@@ -1729,6 +1775,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                         .child(el().grow(1.0))
                         .children(talk::meter(app, k))
                         .children(model)
+                        .children(queue_send)
                         .child(button),
                 ),
         ))
