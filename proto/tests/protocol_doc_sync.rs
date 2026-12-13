@@ -81,6 +81,7 @@ impl OpKind {
                 text: String::new(),
                 check: false,
                 check_back: false,
+                output_schema: None,
             },
             Self::Steer => Op::Steer {
                 text: String::new(),
@@ -227,6 +228,7 @@ enum EventKind {
     Checked,
     BriefCard,
     Silent,
+    StructuredOutput,
     TurnEnd,
 }
 
@@ -258,6 +260,7 @@ impl EventKind {
         Self::Checked,
         Self::BriefCard,
         Self::Silent,
+        Self::StructuredOutput,
         Self::TurnEnd,
     ];
 
@@ -377,6 +380,9 @@ impl EventKind {
             Self::Silent => Event::Silent {
                 reason: String::new(),
             },
+            Self::StructuredOutput => Event::StructuredOutput {
+                value: serde_json::Value::Null,
+            },
             Self::TurnEnd => Event::TurnEnd {
                 reason: TurnEnd::Done,
                 error: None,
@@ -412,6 +418,7 @@ impl EventKind {
             Event::Checked { .. } => Self::Checked,
             Event::BriefCard { .. } => Self::BriefCard,
             Event::Silent { .. } => Self::Silent,
+            Event::StructuredOutput { .. } => Self::StructuredOutput,
             Event::TurnEnd { .. } => Self::TurnEnd,
         }
     }

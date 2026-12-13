@@ -320,9 +320,11 @@ impl Engine {
                 text,
                 check,
                 check_back,
+                output_schema,
             } => match self.begin_turn(check) {
                 Ok((mut turn, mut work)) => {
                     turn.check_back = check_back;
+                    turn.output_schema = output_schema;
                     // The response goes first: the service records the prompt before the turn's events.
                     self.respond(id, Ok(()));
                     let inputs = self.inputs.clone();
@@ -687,6 +689,9 @@ impl Engine {
             hydrated_tools: std::sync::Mutex::new(std::collections::HashSet::new()),
             context,
             check_back: false,
+            output_schema: None,
+            structured_output: std::sync::Mutex::new(None),
+            called_silent: AtomicBool::new(false),
             connectors: self.connectors.clone(),
             peers: self.peers.0.clone(),
             leads: self.peers.1,

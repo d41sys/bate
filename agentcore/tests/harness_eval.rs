@@ -298,6 +298,7 @@ impl Harness {
             text: prompt.into(),
             check,
             check_back: false,
+            output_schema: None,
         });
         let mut seen = Vec::new();
         loop {
@@ -683,6 +684,7 @@ fn eval_abort_mid_batch_resume() {
         text: "run two commands".into(),
         check: false,
         check_back: false,
+        output_schema: None,
     });
     // Wait for first question, then abort instead of answering.
     loop {
@@ -728,6 +730,7 @@ fn eval_late_steer_intercept() {
         text: "read x".into(),
         check: false,
         check_back: false,
+        output_schema: None,
     });
     let mut steered = false;
     loop {

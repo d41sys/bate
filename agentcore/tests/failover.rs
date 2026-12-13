@@ -335,6 +335,7 @@ impl Harness {
             text: text.into(),
             check: false,
             check_back: false,
+            output_schema: None,
         };
         assert_eq!(self.request(op), None);
         assert_eq!(

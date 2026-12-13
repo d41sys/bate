@@ -67,6 +67,12 @@ pub struct Turn {
     pub context: Option<usize>,
     /// Whether the turn is offered `check_back`, which the service decides.
     pub check_back: bool,
+    /// Optional JSON Schema object for the routine's final structured output (`final_output` tool).
+    pub output_schema: Option<Value>,
+    /// Validated structured output accepted via `final_output` during this turn.
+    pub structured_output: Mutex<Option<Value>>,
+    /// Set once the top-level turn calls `nothing_to_report` (skips any `final_output` repair nudge).
+    pub called_silent: AtomicBool,
     /// The bot's MCP servers as last sent by the service.
     pub connectors: Vec<Connector>,
     pub control: Arc<Control>,
@@ -219,6 +225,10 @@ const FAN_OUT: &str = "fan_out";
 const EMIT_BRIEF_CARD: &str = "emit_brief_card";
 /// Explicitly exits a proactive routine/watch silently when there is nothing worth reporting.
 const NOTHING_TO_REPORT: &str = "nothing_to_report";
+/// Built-in structured output tool offered only when `Op::Prompt` carries `output_schema`.
+const FINAL_OUTPUT: &str = "final_output";
+/// Maximum serialized JSON byte length accepted by `final_output`.
+const MAX_STRUCTURED_OUTPUT_BYTES: usize = 16 * 1024;
 /// Deferred MCP tool-schema mode activates automatically above this tool count (or `BATE_DEFER_SCHEMAS=1`).
 const DEFER_SCHEMA_THRESHOLD: usize = 8;
 /// Maximum concurrent read-only workers allowed in a single `fan_out` call.
@@ -340,6 +350,7 @@ fn tool_list(
     depth: usize,
     peers: bool,
     check_back: bool,
+    output_schema: Option<&Value>,
 ) -> Value {
     let mut tools = tools::definitions();
     if let Value::Array(list) = &mut tools {
@@ -419,6 +430,12 @@ fn tool_list(
             "description": "Signal during a scheduled routine or watch run that nothing requires the user's attention, suppressing notifications and chat clutter.",
             "parameters": {"type": "object", "properties": {
                 "reason": {"type": "string", "description": "Brief internal note for the audit log"}}}}}));
+        if let Some(schema) = output_schema {
+            list.push(json!({"type": "function", "function": {"name": FINAL_OUTPUT,
+                "description": "Submit your final structured output matching the routine's required JSON Schema. Pass the validated value in `output`.",
+                "parameters": {"type": "object", "properties": {"output": schema},
+                    "required": ["output"], "additionalProperties": false}}}));
+        }
         if check_back {
             list.push(json!({"type": "function", "function": {"name": CHECK_BACK,
                 "description": "Set yourself one later turn in this conversation, to look at something again. It starts with your `note`, which tells your later self what to check and why. Say when with `minutes` (1 to 129600, which is 90 days) or `at` (a full date and time with its UTC offset, like 2026-11-23T09:00:00+01:00; run `date` to learn the time now), not both. It runs once, when you are free; the user sees it waiting and can cancel it. At most 10 wait in this conversation and 50 for you. A turn that began from your own note can set at most 3 in a row before the user writes again.",
@@ -974,6 +991,8 @@ impl Turn {
         let mut rounds = 0;
         // Whether the conversation was already summarised for the model call that comes next.
         let mut shrunk = false;
+        // At most one repair nudge asking the model to call `final_output` when `output_schema` is set.
+        let mut schema_nudged = false;
         for (name, names, read_only, destructive) in
             mcp.sync(&self.connectors, &self.dir, &self.control)
         {
@@ -1135,6 +1154,20 @@ impl Turn {
                 // A `steer` that came during the last reply was accepted: the model must see it.
                 let late: Vec<String> = lock(&self.steer).try_iter().collect();
                 if late.is_empty() {
+                    if self.output_schema.is_some()
+                        && lock(&self.structured_output).is_none()
+                        && !self.called_silent.load(Ordering::SeqCst)
+                        && !schema_nudged
+                    {
+                        schema_nudged = true;
+                        session
+                            .push(json!({
+                                "role": "user",
+                                "content": "This routine requires structured output. Call the `final_output` tool with `output` matching the required JSON schema, or call `nothing_to_report` if there is nothing to report."
+                            }))
+                            .map_err(saved)?;
+                        continue;
+                    }
                     match self.check_answer(&mut check, &text) {
                         After::End => return Ok((TurnEnd::Done, None)),
                         After::Aborted => return Ok((TurnEnd::Aborted, None)),
@@ -1693,6 +1726,7 @@ impl Turn {
     }
 
     fn tools(&self, mcp: &Servers, depth: usize) -> Value {
+        let output_schema = self.output_schema.as_ref().filter(|_| depth == 0);
         if should_defer_schemas(mcp, &self.blocked_tools) {
             let hydrated = lock(&self.hydrated_tools).clone();
             tool_list(
@@ -1702,6 +1736,7 @@ impl Turn {
                 depth,
                 !self.peers.is_empty(),
                 self.check_back,
+                output_schema,
             )
         } else {
             tool_list(
@@ -1711,6 +1746,7 @@ impl Turn {
                 depth,
                 !self.peers.is_empty(),
                 self.check_back,
+                output_schema,
             )
         }
     }
@@ -2015,7 +2051,13 @@ impl Turn {
             return self.emit_brief_card(args);
         }
         if tool == NOTHING_TO_REPORT {
+            if depth == 0 {
+                self.called_silent.store(true, Ordering::SeqCst);
+            }
             return self.nothing_to_report(args);
+        }
+        if tool == FINAL_OUTPUT && depth == 0 && self.output_schema.is_some() {
+            return self.final_output(args);
         }
         if tool == AGENT {
             if depth >= MAX_DEPTH {
@@ -2524,6 +2566,38 @@ impl Turn {
             .collect();
         self.out.send(&Event::Silent { reason });
         Ok("Marked silent: nothing to report.".into())
+    }
+
+    /// Validates and records structured output submitted via `final_output`.
+    fn final_output(&self, args: &Map<String, Value>) -> Result<String, String> {
+        let Some(schema) = self.output_schema.as_ref() else {
+            return Err(
+                "`final_output` is only available when an output schema is configured.".into(),
+            );
+        };
+        let Some(output) = args.get("output") else {
+            return Err("Missing required field `output`.".into());
+        };
+        let serialized_len = serde_json::to_vec(output)
+            .map_err(|e| format!("Could not serialize `output`: {e}"))?
+            .len();
+        if serialized_len > MAX_STRUCTURED_OUTPUT_BYTES {
+            return Err(format!(
+                "`output` exceeds maximum size of {MAX_STRUCTURED_OUTPUT_BYTES} bytes (got {serialized_len} bytes)."
+            ));
+        }
+        let errors = crate::schema::validate(schema, output);
+        if !errors.is_empty() {
+            return Err(format!(
+                "Structured output failed schema validation: {}",
+                errors.join("; ")
+            ));
+        }
+        *lock(&self.structured_output) = Some(output.clone());
+        self.out.send(&Event::StructuredOutput {
+            value: output.clone(),
+        });
+        Ok("Structured output accepted.".into())
     }
 
     /// Asks whether the action may run; an error is what the model is told when it may not.
