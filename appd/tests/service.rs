@@ -21528,7 +21528,18 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
         .collect();
     assert_eq!(
         names,
-        ["home_dir", "socket", "database", "engine", "helper", "logs"]
+        [
+            "home_dir",
+            "socket",
+            "database",
+            "engine",
+            "helper",
+            "logs",
+            "connectors",
+            "workspaces",
+            "routines",
+            "exports_perms",
+        ]
     );
     assert_eq!(check_status(&doc, "home_dir"), "warn");
     assert_eq!(check_status(&doc, "socket"), "warn");
@@ -21536,6 +21547,10 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     assert_eq!(check_status(&doc, "engine"), "ok");
     assert_eq!(check_status(&doc, "helper"), "warn");
     assert_eq!(check_status(&doc, "logs"), "warn");
+    assert_eq!(check_status(&doc, "connectors"), "ok");
+    assert_eq!(check_status(&doc, "workspaces"), "ok");
+    assert_eq!(check_status(&doc, "routines"), "ok");
+    assert_eq!(check_status(&doc, "exports_perms"), "ok");
 
     // Overly permissive APPD_HOME (0755) fails doctor with a non-zero exit status.
     fs::set_permissions(&*home, fs::Permissions::from_mode(0o755)).unwrap();
@@ -21593,6 +21608,10 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     assert_eq!(check_status(&live_doc, "engine"), "ok");
     assert_eq!(check_status(&live_doc, "helper"), "warn");
     assert_eq!(check_status(&live_doc, "logs"), "ok");
+    assert_eq!(check_status(&live_doc, "connectors"), "ok");
+    assert_eq!(check_status(&live_doc, "workspaces"), "ok");
+    assert_eq!(check_status(&live_doc, "routines"), "ok");
+    assert_eq!(check_status(&live_doc, "exports_perms"), "ok");
 
     let out = run_cli(&home, &["doctor"]);
     assert!(out.status.success());
@@ -21619,6 +21638,10 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     assert_eq!(check_status(&after_doc, "socket"), "warn");
     assert_eq!(check_status(&after_doc, "database"), "ok");
     assert_eq!(check_status(&after_doc, "logs"), "ok");
+    assert_eq!(check_status(&after_doc, "connectors"), "ok");
+    assert_eq!(check_status(&after_doc, "workspaces"), "ok");
+    assert_eq!(check_status(&after_doc, "routines"), "ok");
+    assert_eq!(check_status(&after_doc, "exports_perms"), "ok");
 }
 
 #[test]
