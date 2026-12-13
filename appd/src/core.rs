@@ -70,6 +70,10 @@ pub enum Msg {
     ClientGone {
         id: u64,
     },
+    HookLookup {
+        token: String,
+        answer: Sender<hooks::HookLookup>,
+    },
     Hook(Hit),
     Proxy(proxy::Ask),
     Egress(egress::Ask),
@@ -1235,8 +1239,12 @@ impl Core {
             Msg::ClientGone { id } => {
                 self.clients.remove(&id);
             }
+            Msg::HookLookup { token, answer } => {
+                let reply = self.lookup_hook(&token);
+                let _ = answer.send(reply);
+            }
             Msg::Hook(hit) => {
-                let answer = self.run_hook(&hit.token, &hit.data);
+                let answer = self.run_hook(&hit.token, &hit.data, hit.delivery_id.as_deref());
                 let _ = hit.answer.send(answer);
             }
             Msg::Prechecked {
@@ -2518,7 +2526,11 @@ impl Core {
                 // there is.
                 let keep = f.get("keepPrecheck").and_then(Value::as_bool) == Some(true);
                 let raw = f.get("routine").cloned().unwrap_or(Value::Null);
-                let routine = self.set_routine(&bot, raw, keep)?;
+                let webhook_secret = f
+                    .get("webhookSecret")
+                    .or_else(|| raw.get("webhookSecret"))
+                    .cloned();
+                let routine = self.set_routine(&bot, raw, keep, webhook_secret)?;
                 self.next_due = 0;
                 self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
                 Ok(Some(json!({"routine": routine})))
@@ -10869,8 +10881,34 @@ impl Core {
         bot: &str,
         raw: Value,
         keep_precheck: bool,
+        webhook_secret: Option<Value>,
     ) -> Result<Routine, Refusal> {
+        enum SecretAction {
+            Keep,
+            Clear,
+            Set(String),
+        }
+
         let invalid = |e: String| ("invalid_routine", e);
+        if keep_precheck && webhook_secret.is_some() {
+            return Err(("forbidden", "only Bate's own window can do this".into()));
+        }
+        let secret_action = match webhook_secret {
+            None => SecretAction::Keep,
+            Some(Value::Null) => SecretAction::Clear,
+            Some(Value::String(s)) if s.is_empty() => SecretAction::Clear,
+            Some(Value::String(s)) if s.chars().any(char::is_control) => {
+                return Err(invalid(
+                    "`webhookSecret` must be one line with no control characters".into(),
+                ));
+            }
+            Some(Value::String(s)) if s.len() > 512 => {
+                return Err(invalid("`webhookSecret` must be at most 512 bytes".into()));
+            }
+            Some(Value::String(s)) => SecretAction::Set(s),
+            Some(_) => return Err(invalid("`webhookSecret` must be a string or null".into())),
+        };
+
         let mut r: Routine = serde_json::from_value(raw).map_err(|e| invalid(e.to_string()))?;
 
         let existing = self.store.routines(bot).map_err(internal)?;
@@ -10888,15 +10926,22 @@ impl Core {
             }
             None => None,
         };
-        // What the service runs by itself (precheck, watch) or sends to a local-only channel is
-        // kept as it is for paired devices.
+        // What the service runs by itself (precheck, watch), sends to a local-only channel, or
+        // uses to harden incoming webhooks is kept as it is for paired devices.
         if keep_precheck {
             r.precheck = old.and_then(|o| o.precheck.clone());
             r.watch = old.and_then(|o| o.watch.clone());
             r.deliver_channel = old.and_then(|o| o.deliver_channel.clone());
             r.deliver_chat = old.and_then(|o| o.deliver_chat.clone());
+            r.webhook_hmac_header = old.and_then(|o| o.webhook_hmac_header.clone());
+            r.webhook_rate_limit = old.and_then(|o| o.webhook_rate_limit);
         }
+        // Output-only flag; always computed from authoritative Keychain state below.
+        r.has_webhook_secret = false;
         clean_routine(&mut r).map_err(invalid)?;
+        if !r.webhook && matches!(secret_action, SecretAction::Set(_)) {
+            return Err(invalid("`webhookSecret` requires `webhook: true`".into()));
+        }
         let deliver_changed = r.deliver_channel != old.and_then(|o| o.deliver_channel.clone())
             || r.deliver_chat != old.and_then(|o| o.deliver_chat.clone());
         if let (true, Some(kind), Some(chat)) = (
@@ -10954,9 +10999,44 @@ impl Core {
             old.and_then(|o| o.hook_token.clone())
                 .unwrap_or_else(|| sys::random_hex(16))
         });
+        let rid = r.id.clone().unwrap_or_default();
+        let old_had_secret = old.is_some_and(|o| o.has_webhook_secret);
+        let mut wrote_new_secret = false;
+        if !r.webhook {
+            // `put_routine` deletes any previous Keychain secret when `webhook` turns off.
+            r.has_webhook_secret = false;
+            r.webhook_hmac_header = None;
+            r.webhook_rate_limit = None;
+        } else {
+            match secret_action {
+                SecretAction::Keep => {
+                    r.has_webhook_secret = old_had_secret;
+                }
+                SecretAction::Clear => {
+                    if old_had_secret {
+                        self.store
+                            .delete_routine_webhook_secret(bot, &rid)
+                            .map_err(internal)?;
+                    }
+                    r.has_webhook_secret = false;
+                }
+                SecretAction::Set(secret) => {
+                    self.store
+                        .set_routine_webhook_secret(bot, &rid, &secret)
+                        .map_err(internal)?;
+                    r.has_webhook_secret = true;
+                    wrote_new_secret = old.is_none();
+                }
+            }
+        }
         r.hook_url = None;
         r.backoff = None;
-        self.store.put_routine(bot, &r).map_err(internal)?;
+        if let Err(e) = self.store.put_routine(bot, &r) {
+            if wrote_new_secret {
+                let _ = self.store.delete_routine_webhook_secret(bot, &rid);
+            }
+            return Err(internal(e));
+        }
         self.decorate(bot, &mut r);
         Ok(r)
     }
@@ -11085,36 +11165,81 @@ impl Core {
         Ok(run)
     }
 
-    /// A webhook was called: sends the routine with that token, with the request's data
-    /// below its prompt. The answer is for whoever called.
-    fn run_hook(&mut self, token: &str, data: &str) -> hooks::Answer {
+    /// Fast SQLite-only lookup of an enabled webhook routine by token (never reads the Keychain).
+    fn lookup_hook(&self, token: &str) -> hooks::HookLookup {
+        match self.store.routine_by_hook_token(token) {
+            Ok(Some((bot, r))) => hooks::HookLookup::Found(hooks::HookTarget {
+                bot,
+                routine_id: r.id.unwrap_or_default(),
+                has_webhook_secret: r.has_webhook_secret,
+                webhook_hmac_header: r.webhook_hmac_header,
+                webhook_rate_limit: r.webhook_rate_limit,
+            }),
+            Ok(None) => hooks::HookLookup::NotFound,
+            Err(e) => {
+                log!("routines not read: {e}");
+                hooks::HookLookup::Error("the service could not read its routines".into())
+            }
+        }
+    }
+
+    /// A webhook was called: deduplicates optional `delivery_id`, then sends the routine with that
+    /// token and the request's data below its prompt. The answer is for whoever called.
+    fn run_hook(&mut self, token: &str, data: &str, delivery_id: Option<&str>) -> hooks::HookReply {
         let found = self.store.routine_by_hook_token(token);
         let (bot, r) = match found {
             Ok(Some(found)) => found,
             // An unknown token and a routine that is off look the same from outside.
-            Ok(None) => return (404, "not found".into()),
+            Ok(None) => return hooks::HookReply::Answer((404, "not found".into())),
             Err(e) => {
                 log!("routines not read: {e}");
-                return (500, "the service could not read its routines".into());
+                return hooks::HookReply::Answer((
+                    500,
+                    "the service could not read its routines".into(),
+                ));
             }
         };
+        let rid = r.id.clone().unwrap_or_default();
+        let now = now_ms();
+        if let Some(did) = delivery_id {
+            match self.store.has_webhook_delivery(&bot, &rid, did, now) {
+                Ok(true) => return hooks::HookReply::Duplicate,
+                Ok(false) => {}
+                Err(e) => {
+                    log!("webhook deliveries not read: {e}");
+                    return hooks::HookReply::Answer((
+                        500,
+                        "the service could not check webhook deliveries".into(),
+                    ));
+                }
+            }
+        }
         if self.is_paused(&bot) {
             self.skip_run(&bot, r, "paused", None, None);
-            return (409, "the bot is paused".into());
+            return hooks::HookReply::Answer((409, "the bot is paused".into()));
         }
         // One at a time: a prompt the engine has not answered yet, or a turn that runs, would
         // have it refuse this one, and whoever called should hear that now.
         if !self.free(&bot) {
-            return (409, "the bot is busy".into());
+            return hooks::HookReply::Answer((409, "the bot is busy".into()));
         }
         let start = Start::new(r, None, "hook", "webhook request", data, None, Notify::None);
         match self.start_routine(&bot, start) {
             // Whether a precheck, then the engine, took it shows in the routine's runs.
-            Started::Run | Started::Waiting => (202, "accepted".into()),
-            Started::Skipped(why) => (409, format!("skipped: {why}")),
-            Started::Paused => (409, "the bot is paused".into()),
-            Started::Gone => (404, "not found".into()),
-            Started::Failed(_) => (503, "the bot could not be started".into()),
+            Started::Run | Started::Waiting => {
+                if let Some(did) = delivery_id
+                    && let Err(e) = self.store.record_webhook_delivery(&bot, &rid, did, now)
+                {
+                    log!("bot {bot}: webhook delivery {did} not recorded: {e}");
+                }
+                hooks::HookReply::Answer((202, "accepted".into()))
+            }
+            Started::Skipped(why) => hooks::HookReply::Answer((409, format!("skipped: {why}"))),
+            Started::Paused => hooks::HookReply::Answer((409, "the bot is paused".into())),
+            Started::Gone => hooks::HookReply::Answer((404, "not found".into())),
+            Started::Failed(_) => {
+                hooks::HookReply::Answer((503, "the bot could not be started".into()))
+            }
         }
     }
 
@@ -12346,6 +12471,24 @@ pub fn clean_routine(r: &mut Routine) -> Result<(), String> {
     r.precheck.take_if(|c| c.is_empty());
     if r.precheck.as_ref().is_some_and(|c| c.chars().count() > 500) {
         return Err("`precheck` must be at most 500 characters".into());
+    }
+    r.webhook_hmac_header = r.webhook_hmac_header.take().map(|h| h.trim().to_owned());
+    r.webhook_hmac_header.take_if(|h| h.is_empty());
+    if let Some(header) = r.webhook_hmac_header.as_deref()
+        && !proto::routines::is_valid_webhook_hmac_header(header)
+    {
+        return Err(format!(
+            "`webhookHmacHeader` must be 1 to {} ASCII HTTP header characters",
+            proto::routines::MAX_WEBHOOK_HMAC_HEADER_LEN
+        ));
+    }
+    if let Some(limit) = r.webhook_rate_limit
+        && !(1..=proto::routines::MAX_WEBHOOK_RATE_LIMIT).contains(&limit)
+    {
+        return Err(format!(
+            "`webhookRateLimit` must be 1 to {}",
+            proto::routines::MAX_WEBHOOK_RATE_LIMIT
+        ));
     }
     r.deliver_channel = r.deliver_channel.take().map(|c| c.trim().to_owned());
     r.deliver_channel.take_if(|c| c.is_empty());

@@ -405,9 +405,11 @@ CREATE TABLE IF NOT EXISTS usage(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE
 CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, day INTEGER, month INTEGER, everything INTEGER NOT NULL DEFAULT 0, daily_spend_cents INTEGER DEFAULT 200);
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
-CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, PRIMARY KEY(bot, id));
+CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, webhook_hmac_header TEXT, webhook_rate_limit INTEGER, PRIMARY KEY(bot, id));
 CREATE TABLE IF NOT EXISTS routine_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, run TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_runs_of ON routine_runs(bot, routine, seq);
+CREATE TABLE IF NOT EXISTS webhook_deliveries(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, delivery_id TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(bot, routine, delivery_id));
+CREATE INDEX IF NOT EXISTS webhook_deliveries_seen ON webhook_deliveries(bot, routine, seen_at);
 CREATE TABLE IF NOT EXISTS oauth(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, tokens TEXT, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS secrets(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, site TEXT NOT NULL, profile TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, project TEXT NOT NULL, lead TEXT REFERENCES bots(id) ON DELETE SET NULL);
@@ -477,6 +479,7 @@ const BOT_TABLES: &[&str] = &[
     "read_tools",
     "routines",
     "routine_runs",
+    "webhook_deliveries",
     "oauth",
     "connectors",
     "skills_off",
@@ -665,6 +668,18 @@ fn migrate(conn: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS file_copies_change ON file_copies(change)",
         [],
     )?;
+    if !has_column(&tx, "routines", "webhook_hmac_header")? {
+        tx.execute(
+            "ALTER TABLE routines ADD COLUMN webhook_hmac_header TEXT",
+            [],
+        )?;
+    }
+    if !has_column(&tx, "routines", "webhook_rate_limit")? {
+        tx.execute(
+            "ALTER TABLE routines ADD COLUMN webhook_rate_limit INTEGER",
+            [],
+        )?;
+    }
     if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
         let known = "IN (SELECT id FROM bots)";
@@ -930,6 +945,10 @@ fn copy_old_projects(tx: &Connection) -> Result<()> {
 
 /// Past runs kept per routine.
 const MAX_RUNS: u32 = 50;
+/// How long a webhook delivery ID is remembered for replay deduplication (24 hours).
+pub const WEBHOOK_DELIVERY_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+/// Maximum stored webhook delivery IDs per routine (oldest evicted first).
+pub const MAX_WEBHOOK_DELIVERIES_PER_ROUTINE: usize = 1000;
 
 /// A place `search` found the words.
 #[derive(Debug, Serialize)]
@@ -1085,6 +1104,21 @@ struct StoredRoutine {
     routine: Routine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hook_token_hash: Option<String>,
+}
+
+fn parse_stored_routine(
+    raw: String,
+    hmac_header: Option<String>,
+    rate_limit: Option<i64>,
+) -> Result<StoredRoutine> {
+    let mut stored: StoredRoutine = parse(raw)?;
+    if hmac_header.is_some() {
+        stored.routine.webhook_hmac_header = hmac_header;
+    }
+    if let Some(limit) = rate_limit.and_then(|v| u32::try_from(v).ok()) {
+        stored.routine.webhook_rate_limit = Some(limit);
+    }
+    Ok(stored)
 }
 
 fn connector_secret_account(bot: &str, name: &str, kind: ConnectorSecret) -> String {
@@ -2197,6 +2231,9 @@ impl Store {
                     bot, &id,
                 )))?;
             }
+            if stored.routine.has_webhook_secret {
+                kc(keychain::delete_webhook_secret(bot, &id))?;
+            }
         }
         self.0
             .execute("DELETE FROM bots WHERE id = ?1", [bot])
@@ -3035,11 +3072,13 @@ impl Store {
 
     pub fn routines(&self, bot: &str) -> Result<Vec<Routine>> {
         let rows: Vec<StoredRoutine> = {
-            let mut stmt = self
-                .0
-                .prepare_cached("SELECT routine FROM routines WHERE bot = ?1")?;
-            stmt.query_map([bot], |r| parse(r.get(0)?))?
-                .collect::<Result<_>>()?
+            let mut stmt = self.0.prepare_cached(
+                "SELECT routine, webhook_hmac_header, webhook_rate_limit FROM routines WHERE bot = ?1",
+            )?;
+            stmt.query_map([bot], |r| {
+                parse_stored_routine(r.get(0)?, r.get(1)?, r.get(2)?)
+            })?
+            .collect::<Result<_>>()?
         };
         let mut migrated = false;
         let mut out = Vec::with_capacity(rows.len());
@@ -3069,18 +3108,25 @@ impl Store {
 
     /// Like `routines`, without reading webhook tokens from the Keychain.
     pub fn routines_without_tokens(&self, bot: &str) -> Result<Vec<Routine>> {
-        let mut stmt = self
-            .0
-            .prepare_cached("SELECT routine FROM routines WHERE bot = ?1")?;
-        stmt.query_map([bot], |r| Ok(parse::<StoredRoutine>(r.get(0)?)?.routine))?
-            .collect()
+        let mut stmt = self.0.prepare_cached(
+            "SELECT routine, webhook_hmac_header, webhook_rate_limit FROM routines WHERE bot = ?1",
+        )?;
+        stmt.query_map([bot], |r| {
+            Ok(parse_stored_routine(r.get(0)?, r.get(1)?, r.get(2)?)?.routine)
+        })?
+        .collect()
     }
 
     /// Every routine across all bots, without reading webhook tokens from the Keychain.
     pub fn all_routines(&self) -> Result<Vec<(String, Routine)>> {
-        let mut stmt = self.0.prepare_cached("SELECT bot, routine FROM routines")?;
+        let mut stmt = self.0.prepare_cached(
+            "SELECT bot, routine, webhook_hmac_header, webhook_rate_limit FROM routines",
+        )?;
         stmt.query_map([], |r| {
-            Ok((r.get(0)?, parse::<StoredRoutine>(r.get(1)?)?.routine))
+            Ok((
+                r.get(0)?,
+                parse_stored_routine(r.get(1)?, r.get(2)?, r.get(3)?)?.routine,
+            ))
         })?
         .collect()
     }
@@ -3093,9 +3139,16 @@ impl Store {
         }
         let want = token_hash(token);
         let rows: Vec<(String, StoredRoutine)> = {
-            let mut stmt = self.0.prepare_cached("SELECT bot, routine FROM routines")?;
-            stmt.query_map([], |r| Ok((r.get(0)?, parse(r.get(1)?)?)))?
-                .collect::<Result<_>>()?
+            let mut stmt = self.0.prepare_cached(
+                "SELECT bot, routine, webhook_hmac_header, webhook_rate_limit FROM routines",
+            )?;
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    parse_stored_routine(r.get(1)?, r.get(2)?, r.get(3)?)?,
+                ))
+            })?
+            .collect::<Result<_>>()?
         };
         for (bot, mut stored) in rows {
             if !stored.routine.enabled || !stored.routine.webhook {
@@ -3126,15 +3179,75 @@ impl Store {
         Ok(None)
     }
 
+    /// Stores a routine's webhook HMAC signing secret strictly in the Keychain (never in `app.db`).
+    pub fn set_routine_webhook_secret(&self, bot: &str, id: &str, secret: &str) -> Result<()> {
+        kc(keychain::put_webhook_secret(bot, id, secret))
+    }
+
+    /// Deletes a routine's webhook HMAC signing secret from the Keychain.
+    pub fn delete_routine_webhook_secret(&self, bot: &str, id: &str) -> Result<()> {
+        kc(keychain::delete_webhook_secret(bot, id))
+    }
+
+    /// Whether `delivery_id` was already processed for `(bot, routine)` within the deduplication
+    /// TTL window (`WEBHOOK_DELIVERY_TTL_MS`).
+    pub fn has_webhook_delivery(
+        &self,
+        bot: &str,
+        routine: &str,
+        delivery_id: &str,
+        now_ms: u64,
+    ) -> Result<bool> {
+        let cutoff = now_ms.saturating_sub(WEBHOOK_DELIVERY_TTL_MS) as i64;
+        let seen: Option<i64> = self
+            .0
+            .query_row(
+                "SELECT 1 FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2 AND delivery_id = ?3 AND seen_at > ?4",
+                params![bot, routine, delivery_id, cutoff],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(seen.is_some())
+    }
+
+    /// Records `delivery_id` for `(bot, routine)` at `now_ms`, pruning entries older than
+    /// `WEBHOOK_DELIVERY_TTL_MS` and capping rows per routine at `MAX_WEBHOOK_DELIVERIES_PER_ROUTINE`.
+    pub fn record_webhook_delivery(
+        &self,
+        bot: &str,
+        routine: &str,
+        delivery_id: &str,
+        now_ms: u64,
+    ) -> Result<()> {
+        let cutoff = now_ms.saturating_sub(WEBHOOK_DELIVERY_TTL_MS) as i64;
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO webhook_deliveries(bot, routine, delivery_id, seen_at) VALUES (?1, ?2, ?3, ?4)",
+            params![bot, routine, delivery_id, now_ms as i64],
+        )?;
+        tx.execute(
+            "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2 AND seen_at <= ?3",
+            params![bot, routine, cutoff],
+        )?;
+        tx.execute(
+            "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2 AND rowid NOT IN (\
+                SELECT rowid FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2 \
+                ORDER BY seen_at DESC, rowid DESC LIMIT ?3\
+            )",
+            params![bot, routine, MAX_WEBHOOK_DELIVERIES_PER_ROUTINE as i64],
+        )?;
+        tx.commit()
+    }
+
     /// Creates or replaces by `routine.id`, which must be set.
     pub fn put_routine(&self, bot: &str, routine: &Routine) -> Result<()> {
         let id = routine.id.as_deref().expect("stored routines have an id");
         let old: Option<StoredRoutine> = self
             .0
             .query_row(
-                "SELECT routine FROM routines WHERE bot = ?1 AND id = ?2",
+                "SELECT routine, webhook_hmac_header, webhook_rate_limit FROM routines WHERE bot = ?1 AND id = ?2",
                 [bot, id],
-                |r| parse(r.get(0)?),
+                |r| parse_stored_routine(r.get(0)?, r.get(1)?, r.get(2)?),
             )
             .optional()?;
         let mut stored_routine = routine.clone();
@@ -3155,22 +3268,30 @@ impl Store {
             {
                 keep(&keychain::routine_hook_token_account(bot, id), "")?;
             }
+            if old.as_ref().is_some_and(|o| o.routine.has_webhook_secret) {
+                kc(keychain::delete_webhook_secret(bot, id))?;
+            }
             stored_routine.hook_token = None;
+            stored_routine.has_webhook_secret = false;
+            stored_routine.webhook_hmac_header = None;
+            stored_routine.webhook_rate_limit = None;
             None
         };
+        let hmac_header = stored_routine.webhook_hmac_header.clone();
+        let rate_limit = stored_routine.webhook_rate_limit.map(i64::from);
         let stored = StoredRoutine {
             routine: stored_routine,
             hook_token_hash,
         };
         self.0
             .execute(
-                "INSERT OR REPLACE INTO routines(bot, id, routine) VALUES (?1, ?2, ?3)",
-                params![bot, id, json(&stored)],
+                "INSERT OR REPLACE INTO routines(bot, id, routine, webhook_hmac_header, webhook_rate_limit) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![bot, id, json(&stored), hmac_header, rate_limit],
             )
             .map(drop)
     }
 
-    /// Deletes a routine and its past runs, and forgets any webhook token in the Keychain.
+    /// Deletes a routine, its past runs and webhook deliveries, and forgets its Keychain secrets.
     pub fn delete_routine(&self, bot: &str, id: &str) -> Result<bool> {
         let row: Option<String> = self
             .0
@@ -3183,15 +3304,22 @@ impl Store {
         let Some(raw) = row else {
             return Ok(false);
         };
-        if let Ok(stored) = parse::<StoredRoutine>(raw)
-            && (stored.hook_token_hash.is_some() || stored.routine.webhook)
-        {
-            kc(keychain::delete(&keychain::routine_hook_token_account(
-                bot, id,
-            )))?;
+        if let Ok(stored) = parse::<StoredRoutine>(raw) {
+            if stored.hook_token_hash.is_some() || stored.routine.webhook {
+                kc(keychain::delete(&keychain::routine_hook_token_account(
+                    bot, id,
+                )))?;
+            }
+            if stored.routine.has_webhook_secret {
+                kc(keychain::delete_webhook_secret(bot, id))?;
+            }
         }
         self.0.execute(
             "DELETE FROM routine_runs WHERE bot = ?1 AND routine = ?2",
+            [bot, id],
+        )?;
+        self.0.execute(
+            "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2",
             [bot, id],
         )?;
         Ok(self
@@ -4688,6 +4816,9 @@ mod tests {
                 )
                 .unwrap();
             store
+                .record_webhook_delivery(id, "r1", &format!("d_{id}"), 1_000)
+                .unwrap();
+            store
                 .insert_step_frame(
                     id,
                     &StepFrame {
@@ -4744,6 +4875,7 @@ mod tests {
             assert_eq!(count(&store, table, "bot", "a"), 0, "{table}");
         }
         assert_eq!(count(&store, "conversations", "bot", "a"), 0);
+        assert_eq!(count(&store, "webhook_deliveries", "bot", "b"), 1);
         assert_eq!(count(&store, "step_frames", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
@@ -5745,6 +5877,125 @@ mod tests {
             store.list_step_frames("b", None, None, 50).unwrap().len(),
             1
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn webhook_deliveries_dedup_prunes_by_ttl_cap_and_delete_bot() {
+        let dir = std::env::temp_dir().join(format!(
+            "appd-store-webhook-deliveries-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        // Verify idempotent migration adds webhook_hmac_header and webhook_rate_limit to an older
+        // `routines` table without losing rows.
+        {
+            let store = Store::open(&db_path).unwrap();
+            store.create_bot("legacy", "Legacy", 1).unwrap();
+            store
+                .0
+                .execute_batch(
+                    "DROP TABLE routines;
+                     CREATE TABLE routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, PRIMARY KEY(bot, id));",
+                )
+                .unwrap();
+        }
+        let store = Store::open(&db_path).unwrap();
+        assert!(has_column(&store.0, "routines", "webhook_hmac_header").unwrap());
+        assert!(has_column(&store.0, "routines", "webhook_rate_limit").unwrap());
+        store.delete_bot("legacy").unwrap();
+
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bob", 1).unwrap();
+
+        let base = 10_000_000_u64;
+        assert!(!store.has_webhook_delivery("a", "r1", "d1", base).unwrap());
+        store
+            .record_webhook_delivery("a", "r1", "d1", base)
+            .unwrap();
+        assert!(
+            store
+                .has_webhook_delivery("a", "r1", "d1", base + 1_000)
+                .unwrap()
+        );
+        // Different routine or bot does not collide.
+        assert!(
+            !store
+                .has_webhook_delivery("a", "r2", "d1", base + 1_000)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_webhook_delivery("b", "r1", "d1", base + 1_000)
+                .unwrap()
+        );
+
+        // After 24h TTL, `d1` is expired and pruned on next write.
+        let after_ttl = base + WEBHOOK_DELIVERY_TTL_MS;
+        assert!(
+            !store
+                .has_webhook_delivery("a", "r1", "d1", after_ttl)
+                .unwrap()
+        );
+        store
+            .record_webhook_delivery("a", "r1", "d2", after_ttl)
+            .unwrap();
+        assert_eq!(count(&store, "webhook_deliveries", "bot", "a"), 1);
+
+        // Per-routine cap at 1000 evicts oldest entries first.
+        let cap = MAX_WEBHOOK_DELIVERIES_PER_ROUTINE;
+        for i in 0..(cap + 5) {
+            store
+                .record_webhook_delivery("a", "r2", &format!("id-{i}"), after_ttl + i as u64)
+                .unwrap();
+        }
+        let r2_count: i64 = store
+            .0
+            .query_row(
+                "SELECT count(*) FROM webhook_deliveries WHERE bot = 'a' AND routine = 'r2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(r2_count as usize, cap);
+        // Oldest 5 evicted; newest retained.
+        assert!(
+            !store
+                .has_webhook_delivery("a", "r2", "id-0", after_ttl + cap as u64 + 10)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_webhook_delivery("a", "r2", "id-4", after_ttl + cap as u64 + 10)
+                .unwrap()
+        );
+        assert!(
+            store
+                .has_webhook_delivery("a", "r2", "id-5", after_ttl + cap as u64 + 10)
+                .unwrap()
+        );
+        assert!(
+            store
+                .has_webhook_delivery(
+                    "a",
+                    "r2",
+                    &format!("id-{}", cap + 4),
+                    after_ttl + cap as u64 + 10
+                )
+                .unwrap()
+        );
+
+        // `delete_bot` removes all webhook_deliveries rows for bot `a` and keeps bot `b`.
+        store
+            .record_webhook_delivery("b", "r1", "keep-b", after_ttl)
+            .unwrap();
+        store.delete_bot("a").unwrap();
+        assert_eq!(count(&store, "webhook_deliveries", "bot", "a"), 0);
+        assert_eq!(count(&store, "webhook_deliveries", "bot", "b"), 1);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

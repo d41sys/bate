@@ -22968,3 +22968,268 @@ fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() 
         .unwrap();
     assert_eq!(remaining, 0);
 }
+
+#[test]
+fn webhook_hmac_replay_dedup_rate_limit_and_lan_policy() {
+    let home = home("webhook-hardening");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    let secret = made_up("whsec");
+    let created = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "webhookSecret": secret,
+            "routine": {
+                "name": "Hardened Hook",
+                "prompt": "Handle signed deploy event.",
+                "enabled": true,
+                "webhook": true,
+                "webhookRateLimit": 2
+            }
+        }),
+    )["routine"]
+        .clone();
+    let rid = created["id"].as_str().unwrap().to_owned();
+    let hook_url = created["hookUrl"].as_str().unwrap().to_owned();
+    assert_eq!(created["hasWebhookSecret"], true, "{created}");
+    assert_eq!(created["webhookRateLimit"], 2, "{created}");
+    assert!(
+        !created.to_string().contains(&secret),
+        "set_routine reply leaked webhook secret"
+    );
+
+    // `list_routines` reports `hasWebhookSecret: true` and never exposes the secret.
+    let listed = w.ok("list_routines", json!({"bot": bot}));
+    assert_eq!(listed["routines"][0]["hasWebhookSecret"], true, "{listed}");
+    assert_eq!(listed["routines"][0]["webhookRateLimit"], 2, "{listed}");
+    assert!(
+        !listed.to_string().contains(&secret),
+        "list_routines leaked webhook secret"
+    );
+
+    // Secret lives strictly in the Keychain under `webhook:<bot>:<id>`, never in `app.db` or WAL.
+    assert!(
+        !db_holds(&home, &secret),
+        "webhook signing secret leaked into app.db"
+    );
+    let kc_account = format!("webhook:{bot}:{rid}");
+    assert!(
+        keychain_items(&home).contains(&kc_account),
+        "expected {kc_account} in Keychain"
+    );
+
+    let post_raw = |url: &str, extra_headers: &str, body: &str| -> (u16, String, String) {
+        let rest = url.strip_prefix("http://").unwrap();
+        let (host, hook) = rest.split_once('/').unwrap();
+        let mut stream = std::net::TcpStream::connect(host).unwrap();
+        write!(
+            stream,
+            "POST /{hook} HTTP/1.1\r\nhost: {host}\r\ncontent-length: {}\r\n{extra_headers}\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        stream.flush().unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (head, resp_body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split(' ').nth(1))
+            .unwrap_or("0")
+            .parse::<u16>()
+            .unwrap();
+        (status, head.to_owned(), resp_body.to_owned())
+    };
+    let sign = |key: &str, body: &str| -> String {
+        let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key.as_bytes());
+        let tag = ring::hmac::sign(&k, body.as_bytes());
+        let hex: String = tag.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        format!("sha256={hex}")
+    };
+
+    // Missing or bad HMAC signature -> 401 (does not consume per-routine rate-limit quota).
+    let (st, _, _) = post_raw(&hook_url, "", "payload-unsigned");
+    assert_eq!(st, 401);
+    let bad_sig = sign(&made_up("wrong"), "payload-bad");
+    let (st, _, _) = post_raw(
+        &hook_url,
+        &format!("X-Bate-Signature-256: {bad_sig}\r\n"),
+        "payload-bad",
+    );
+    assert_eq!(st, 401);
+
+    // Valid HMAC + X-Delivery-Id: d1 -> 202 accepted, triggers 1 run.
+    let body_1 = "deploy-build-101";
+    let sig_1 = sign(&secret, body_1);
+    let (st, _, resp_1) = post_raw(
+        &hook_url,
+        &format!("X-Bate-Signature-256: {sig_1}\r\nX-Delivery-Id: d1\r\n"),
+        body_1,
+    );
+    assert_eq!(st, 202, "{resp_1}");
+    let prompts_path = home.join("bots").join(&bot).join("prompts.log");
+    let prompt_count = || {
+        fs::read_to_string(&prompts_path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("deploy-build-101"))
+            .count()
+    };
+    eventually("first webhook run delivered to engine", || {
+        prompt_count() == 1
+    });
+    // Secret must never appear in prompts sent to the engine.
+    let prompts_text = fs::read_to_string(&prompts_path).unwrap_or_default();
+    assert!(
+        !prompts_text.contains(&secret),
+        "webhook secret leaked into prompt"
+    );
+
+    // Replay valid HMAC + X-Delivery-Id: d1 -> 200 with duplicate:true, no second run.
+    let (st, _, dup_body) = post_raw(
+        &hook_url,
+        &format!("X-Bate-Signature-256: {sig_1}\r\nX-Delivery-Id: d1\r\n"),
+        body_1,
+    );
+    assert_eq!(st, 200, "{dup_body}");
+    let dup_json: Value = serde_json::from_str(&dup_body).unwrap();
+    assert_eq!(dup_json["ok"], true, "{dup_json}");
+    assert_eq!(dup_json["duplicate"], true, "{dup_json}");
+    let runs = w.ok("list_routine_runs", json!({"bot": bot, "routineId": rid}))["runs"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(runs, 1, "duplicate delivery must not start a second run");
+    assert_eq!(prompt_count(), 1);
+
+    // Exceeding `webhookRateLimit: 2` -> 429 with `Retry-After: 60`.
+    let body_2 = "deploy-build-102";
+    let sig_2 = sign(&secret, body_2);
+    let (st, head_429, _) = post_raw(
+        &hook_url,
+        &format!("X-Bate-Signature-256: {sig_2}\r\nX-Delivery-Id: d2\r\n"),
+        body_2,
+    );
+    assert_eq!(st, 429, "{head_429}");
+    assert!(
+        head_429.to_ascii_lowercase().contains("retry-after: 60"),
+        "{head_429}"
+    );
+
+    // LAN policy: paired devices are refused (`forbidden`) when setting/clearing webhookSecret,
+    // webhookHmacHeader, or webhookRateLimit, while plain edits keep them intact.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let lan_code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": lan_code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body) = device.post("/api/session", "");
+    assert_eq!(status, 200, "{sess_body}");
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recv = |dev: &Device| -> Vec<Value> {
+        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
+        for _ in 0..10 {
+            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
+                return found;
+            }
+        }
+        panic!("no matching LAN frame arrived");
+    };
+    let send = |dev: &Device, line: Value| {
+        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
+        assert_eq!(st, 200, "{body}");
+    };
+    until(&device, &|v| v["type"] == "hello");
+    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
+
+    for (req_id, frame) in [
+        (
+            "lan-sec",
+            json!({
+                "id": "lan-sec",
+                "type": "set_routine",
+                "bot": bot,
+                "webhookSecret": made_up("lan"),
+                "routine": {"id": rid, "name": "Hardened Hook", "prompt": "p", "enabled": true, "webhook": true}
+            }),
+        ),
+        (
+            "lan-hdr",
+            json!({
+                "id": "lan-hdr",
+                "type": "set_routine",
+                "bot": bot,
+                "routine": {"id": rid, "name": "Hardened Hook", "prompt": "p", "enabled": true, "webhook": true, "webhookHmacHeader": "X-Other"}
+            }),
+        ),
+        (
+            "lan-rl",
+            json!({
+                "id": "lan-rl",
+                "type": "set_routine",
+                "bot": bot,
+                "routine": {"id": rid, "name": "Hardened Hook", "prompt": "p", "enabled": true, "webhook": true, "webhookRateLimit": 600}
+            }),
+        ),
+    ] {
+        send(&device, frame);
+        let refused = until(&device, &|v| v["type"] == "response" && v["id"] == req_id);
+        assert_eq!(refused["code"], "forbidden", "{refused}");
+    }
+
+    // Plain LAN edit succeeds and preserves hasWebhookSecret and webhookRateLimit.
+    send(
+        &device,
+        json!({
+            "id": "lan-ok",
+            "type": "set_routine",
+            "bot": bot,
+            "routine": {"id": rid, "name": "Renamed Hook", "prompt": "Handle signed deploy event.", "enabled": true, "webhook": true}
+        }),
+    );
+    let ok_lan = until(&device, &|v| v["type"] == "response" && v["id"] == "lan-ok");
+    assert_eq!(ok_lan["success"], true, "{ok_lan}");
+    assert_eq!(ok_lan["data"]["routine"]["hasWebhookSecret"], true);
+    assert_eq!(ok_lan["data"]["routine"]["webhookRateLimit"], 2);
+
+    // Deleting the routine removes the Keychain signing secret and `webhook_deliveries` rows.
+    w.ok("delete_routine", json!({"bot": bot, "routineId": rid}));
+    assert!(
+        !keychain_items(&home).contains(&kc_account),
+        "delete_routine should delete {kc_account} from Keychain"
+    );
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let remaining_deliveries: i64 = db
+        .query_row(
+            "SELECT count(*) FROM webhook_deliveries WHERE bot = ?1",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining_deliveries, 0);
+}

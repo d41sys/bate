@@ -73,6 +73,26 @@ pub fn routine_hook_token_account(bot: &str, id: &str) -> String {
     format!("routine:{bot}:{id}:hook_token")
 }
 
+/// Keychain account for a routine's webhook HMAC signing secret.
+pub fn webhook_secret_account(bot: &str, id: &str) -> String {
+    format!("webhook:{bot}:{id}")
+}
+
+/// Stores a routine's webhook HMAC signing secret in the Keychain (an empty value deletes it).
+pub fn put_webhook_secret(bot: &str, id: &str, secret: &str) -> Result<()> {
+    put(&webhook_secret_account(bot, id), secret)
+}
+
+/// Loads a routine's webhook HMAC signing secret from the Keychain, if present and non-empty.
+pub fn get_webhook_secret(bot: &str, id: &str) -> Result<Option<String>> {
+    get(&webhook_secret_account(bot, id)).map(|opt| opt.filter(|s| !s.is_empty()))
+}
+
+/// Deletes a routine's webhook HMAC signing secret from the Keychain.
+pub fn delete_webhook_secret(bot: &str, id: &str) -> Result<()> {
+    delete(&webhook_secret_account(bot, id))
+}
+
 /// Keychain account name for a named provider profile's API key.
 pub fn provider_profile_account(id: &str) -> String {
     format!("provider:{id}")
@@ -380,6 +400,10 @@ mod tests {
         assert_eq!(
             routine_hook_token_account("b1", "abcd1234"),
             "routine:b1:abcd1234:hook_token"
+        );
+        assert_eq!(
+            webhook_secret_account("b1", "abcd1234"),
+            "webhook:b1:abcd1234"
         );
     }
 

@@ -8,6 +8,46 @@ fn one() -> u32 {
     1
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Default HTTP header carrying the HMAC-SHA256 signature on incoming webhook requests.
+pub const DEFAULT_WEBHOOK_HMAC_HEADER: &str = "X-Bate-Signature-256";
+
+/// Maximum byte length of a custom webhook HMAC header name.
+pub const MAX_WEBHOOK_HMAC_HEADER_LEN: usize = 64;
+
+/// Maximum per-routine webhook requests allowed per 60-second sliding window.
+pub const MAX_WEBHOOK_RATE_LIMIT: u32 = 600;
+
+/// Whether `name` is a valid ASCII HTTP header name for webhook HMAC signatures (1 to 64
+/// RFC 9110 §5.6.2 token characters).
+pub fn is_valid_webhook_hmac_header(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_WEBHOOK_HMAC_HEADER_LEN
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Frequency {
@@ -192,6 +232,18 @@ pub struct Routine {
     /// Whether a request to `hook_url` starts it too.
     #[serde(default)]
     pub webhook: bool,
+    /// Optional HTTP header name carrying the HMAC-SHA256 signature on incoming webhooks (defaults
+    /// to `X-Bate-Signature-256` when a signing secret is set). Only Bate's own window sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_hmac_header: Option<String>,
+    /// Output only: whether a webhook HMAC signing secret is stored in the Keychain for this
+    /// routine. The secret itself is never returned.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_webhook_secret: bool,
+    /// Optional per-routine webhook limit: requests per 60-second sliding window (`1..=600`).
+    /// Only Bate's own window sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_rate_limit: Option<u32>,
     /// Whether `/run <name>` from a chat paired on one of the bot's channels starts it too.
     #[serde(default)]
     pub chat: bool,
@@ -538,5 +590,44 @@ mod tests {
                 .unwrap_err()
                 .contains("rationale")
         );
+    }
+
+    #[test]
+    fn webhook_hardening_fields_round_trip_and_stay_backward_compatible() {
+        let legacy: Routine = serde_json::from_str(
+            r#"{"name":"Deploys","prompt":"Check build.","enabled":true,"webhook":true}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.webhook_hmac_header, None);
+        assert!(!legacy.has_webhook_secret);
+        assert_eq!(legacy.webhook_rate_limit, None);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("webhookHmacHeader").is_none());
+        assert!(serialized.get("hasWebhookSecret").is_none());
+        assert!(serialized.get("webhookRateLimit").is_none());
+
+        let hardened = Routine {
+            name: "Deploys".into(),
+            prompt: "Check build.".into(),
+            enabled: true,
+            webhook: true,
+            webhook_hmac_header: Some("X-Hub-Signature-256".into()),
+            has_webhook_secret: true,
+            webhook_rate_limit: Some(30),
+            ..Routine::default()
+        };
+        let raw = serde_json::to_value(&hardened).unwrap();
+        assert_eq!(raw["webhookHmacHeader"], "X-Hub-Signature-256");
+        assert_eq!(raw["hasWebhookSecret"], true);
+        assert_eq!(raw["webhookRateLimit"], 30);
+        assert_eq!(serde_json::from_value::<Routine>(raw).unwrap(), hardened);
+
+        assert!(is_valid_webhook_hmac_header(DEFAULT_WEBHOOK_HMAC_HEADER));
+        assert!(is_valid_webhook_hmac_header("X-Hub-Signature-256"));
+        assert!(!is_valid_webhook_hmac_header(""));
+        assert!(!is_valid_webhook_hmac_header(&"x".repeat(65)));
+        assert!(!is_valid_webhook_hmac_header("X-Bad Header"));
+        assert!(!is_valid_webhook_hmac_header("X-Bad:Header"));
+        assert!(!is_valid_webhook_hmac_header("X-Bad\nHeader"));
     }
 }
