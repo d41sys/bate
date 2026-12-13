@@ -103,6 +103,12 @@ pub struct RoutineRun {
     /// What the run's model requests used, when the model server reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<crate::Tokens>,
+    /// How many missed slots were aggregated into this `missed` run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed_count: Option<u32>,
+    /// Unix milliseconds of the earliest missed slot in an aggregated `missed` run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_missed_at_ms: Option<u64>,
 }
 
 /// Output only: a scheduled routine whose last runs failed is held to fewer runs.
@@ -538,5 +544,35 @@ mod tests {
                 .unwrap_err()
                 .contains("rationale")
         );
+    }
+
+    #[test]
+    fn routine_run_missed_aggregation_fields_round_trip_and_stay_optional() {
+        let missed = RoutineRun {
+            at_ms: 1_767_265_200_000,
+            outcome: RunOutcome::Missed,
+            error: None,
+            reason: None,
+            detail: None,
+            by: None,
+            tokens: None,
+            missed_count: Some(4),
+            first_missed_at_ms: Some(1_767_250_800_000),
+        };
+        let encoded = serde_json::to_value(&missed).unwrap();
+        assert_eq!(encoded["missedCount"], 4);
+        assert_eq!(encoded["firstMissedAtMs"], 1_767_250_800_000_u64);
+        assert_eq!(
+            serde_json::from_value::<RoutineRun>(encoded).unwrap(),
+            missed
+        );
+
+        let legacy: RoutineRun =
+            serde_json::from_str(r#"{"atMs":1767261600000,"outcome":"sent"}"#).unwrap();
+        assert_eq!(legacy.missed_count, None);
+        assert_eq!(legacy.first_missed_at_ms, None);
+        let written = serde_json::to_value(&legacy).unwrap();
+        assert!(written.get("missedCount").is_none());
+        assert!(written.get("firstMissedAtMs").is_none());
     }
 }

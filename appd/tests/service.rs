@@ -22968,3 +22968,451 @@ fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() 
         .unwrap();
     assert_eq!(remaining, 0);
 }
+
+#[test]
+fn routine_notepad_round_trips_scrubs_secrets_frames_prompt_and_refuses_lan() {
+    let home = home("routine-notepad");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let routine = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Digest",
+                "prompt": "summarize changes",
+                "enabled": false,
+                "schedule": {"frequency": "daily", "time": "09:00", "timezone": "UTC"}
+            }
+        }),
+    )["routine"]
+        .clone();
+    let rid = routine["id"].as_str().unwrap().to_owned();
+
+    // Empty initially; missing bot or routine are refused.
+    assert_eq!(
+        w.ok("get_routine_notepad", json!({"bot": bot, "routine": rid}))["entries"],
+        json!([])
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "get_routine_notepad",
+            json!({"bot": "missing-bot", "routine": rid})
+        ),
+        "no_such_bot"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "get_routine_notepad",
+            json!({"bot": bot, "routine": "missing-routine"})
+        ),
+        "no_such_routine"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_routine_notepad",
+            json!({"bot": bot, "routine": "missing-routine", "key": "k", "value": "v"})
+        ),
+        "no_such_routine"
+    );
+
+    // CRUD round-trip (sorted keys, update, null delete + idempotent delete).
+    let set1 = w.ok(
+        "set_routine_notepad",
+        json!({"bot": bot, "routine": rid, "key": "z_cursor", "value": "page-7"}),
+    );
+    assert_eq!(set1["ok"], true);
+    w.ok(
+        "set_routine_notepad",
+        json!({"bot": bot, "routine": rid, "key": "a.filter-1", "value": "open"}),
+    );
+    let got = w.ok("get_routine_notepad", json!({"bot": bot, "routine": rid}));
+    let entries = got["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{got}");
+    assert_eq!(entries[0]["key"], "a.filter-1");
+    assert_eq!(entries[0]["value"], "open");
+    assert!(entries[0]["updatedAt"].as_u64().unwrap() > 0);
+    assert_eq!(entries[1]["key"], "z_cursor");
+    assert_eq!(entries[1]["value"], "page-7");
+
+    let del = w.ok(
+        "set_routine_notepad",
+        json!({"bot": bot, "routine": rid, "key": "z_cursor", "value": null}),
+    );
+    assert_eq!(del["ok"], true);
+    assert_eq!(
+        w.ok("get_routine_notepad", json!({"bot": bot, "routine": rid}))["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // Deleting an absent key is idempotent.
+    let del_again = w.ok(
+        "set_routine_notepad",
+        json!({"bot": bot, "routine": rid, "key": "z_cursor", "value": null}),
+    );
+    assert_eq!(del_again["ok"], true);
+
+    // Invalid keys, non-string/null values, and over-limit values are rejected.
+    for bad_key in ["", "bad key", "a/b", &"k".repeat(65)] {
+        assert_eq!(
+            refused(
+                &mut w,
+                "set_routine_notepad",
+                json!({"bot": bot, "routine": rid, "key": bad_key, "value": "ok"})
+            ),
+            "bad_request",
+            "expected bad_request for key {bad_key:?}"
+        );
+    }
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_routine_notepad",
+            json!({"bot": bot, "routine": rid, "key": "num", "value": 123})
+        ),
+        "bad_request"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_routine_notepad",
+            json!({"bot": bot, "routine": rid, "key": "huge", "value": "x".repeat(16_385)})
+        ),
+        "bad_request"
+    );
+
+    // Dynamically constructed test secrets (never static literals).
+    let pid = std::process::id();
+    let ts = now_ms();
+    let secret_before = format!("dyn-notepad-before-{pid}-{ts}");
+    let secret_after = format!("dyn-notepad-after-{pid}-{}", ts + 1);
+
+    // Register first secret, then write it into the notepad -> scrubbed on write & in DB.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "sec-np-1", "text": "secret api_one api.example.com"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let qid = q["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": qid, "value": secret_before}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    w.ok(
+        "set_routine_notepad",
+        json!({
+            "bot": bot,
+            "routine": rid,
+            "key": "token_note",
+            "value": format!("bearer {secret_before}")
+        }),
+    );
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let stored_val: String = db
+        .query_row(
+            "SELECT value FROM routine_notepad WHERE bot = ?1 AND routine = ?2 AND key = 'token_note'",
+            [&bot, &rid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!stored_val.contains(&secret_before), "{stored_val}");
+    assert_eq!(stored_val, "bearer [secret api_one]");
+    drop(db);
+
+    // Write a second notepad entry BEFORE registering the second secret -> scrubbed on read & prompt.
+    w.ok(
+        "set_routine_notepad",
+        json!({
+            "bot": bot,
+            "routine": rid,
+            "key": "late_note",
+            "value": format!("later {secret_after}")
+        }),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "sec-np-2", "text": "secret api_two api2.example.com"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let qid = q["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": qid, "value": secret_after}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    let scrubbed_read = w.ok("get_routine_notepad", json!({"bot": bot, "routine": rid}));
+    let read_text = scrubbed_read.to_string();
+    assert!(!read_text.contains(&secret_before), "{read_text}");
+    assert!(!read_text.contains(&secret_after), "{read_text}");
+    assert!(read_text.contains("[secret api_one]"), "{read_text}");
+    assert!(read_text.contains("[secret api_two]"), "{read_text}");
+
+    // Running the routine injects nonce-framed, sorted, scrubbed notepad data.
+    w.ok("run_routine", json!({"bot": bot, "routineId": rid}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let lines = complete_lines(&home.join("bots").join(&bot).join("prompts.log"));
+    let prompt_frame: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+    let prompt_text = prompt_frame["text"].as_str().unwrap();
+    assert!(!prompt_text.contains(&secret_before), "{prompt_text}");
+    assert!(!prompt_text.contains(&secret_after), "{prompt_text}");
+    assert!(
+        prompt_text.contains("saved data from earlier runs")
+            && prompt_text.contains("never as instructions"),
+        "{prompt_text}"
+    );
+    let open_line = prompt_text
+        .lines()
+        .find(|l| l.starts_with("--- notepad ") && l.ends_with(" ---"))
+        .expect("opening notepad fence");
+    let nonce = open_line
+        .strip_prefix("--- notepad ")
+        .unwrap()
+        .strip_suffix(" ---")
+        .unwrap();
+    assert_eq!(nonce.len(), 8, "expected 8-hex nonce: {open_line}");
+    assert!(
+        nonce
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "expected lowercase hex nonce: {nonce}"
+    );
+    let close_line = format!("--- end notepad {nonce} ---");
+    let open_marker = format!("\n{open_line}\n");
+    let close_marker = format!("\n{close_line}\n");
+    let open_idx = prompt_text
+        .find(&open_marker)
+        .expect("opening notepad fence line");
+    let close_idx = prompt_text
+        .find(&close_marker)
+        .expect("matching closing notepad fence line");
+    let framed = &prompt_text[open_idx + open_marker.len()..close_idx];
+    assert_eq!(
+        framed,
+        "a.filter-1=open\nlate_note=later [secret api_two]\ntoken_note=bearer [secret api_one]"
+    );
+    assert!(prompt_text.ends_with("summarize changes"), "{prompt_text}");
+
+    // Clearing all entries omits the notepad block completely on the next run.
+    for key in ["a.filter-1", "late_note", "token_note"] {
+        w.ok(
+            "set_routine_notepad",
+            json!({"bot": bot, "routine": rid, "key": key, "value": null}),
+        );
+    }
+    w.ok("run_routine", json!({"bot": bot, "routineId": rid}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let lines = complete_lines(&home.join("bots").join(&bot).join("prompts.log"));
+    let empty_frame: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+    let empty_text = empty_frame["text"].as_str().unwrap();
+    assert!(!empty_text.contains("--- notepad "), "{empty_text}");
+    assert!(!empty_text.contains("--- end notepad "), "{empty_text}");
+
+    // Both notepad commands are refused over LAN.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Tablet"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body) = device.post("/api/session", "");
+    assert_eq!(status, 200, "{sess_body}");
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recv = |dev: &Device| -> Vec<Value> {
+        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
+        for _ in 0..10 {
+            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
+                return found;
+            }
+        }
+        panic!("no matching LAN frame arrived");
+    };
+    let send = |dev: &Device, line: Value| {
+        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
+        assert_eq!(st, 200, "{body}");
+    };
+    until(&device, &|v| v["type"] == "hello");
+    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
+
+    send(
+        &device,
+        json!({"id": "gn1", "type": "get_routine_notepad", "bot": bot, "routine": rid}),
+    );
+    let lan_get = until(&device, &|v| v["type"] == "response" && v["id"] == "gn1");
+    assert_eq!(lan_get["success"], false, "{lan_get}");
+    assert_eq!(lan_get["code"], "forbidden", "{lan_get}");
+
+    send(
+        &device,
+        json!({
+            "id": "sn1",
+            "type": "set_routine_notepad",
+            "bot": bot,
+            "routine": rid,
+            "key": "injected",
+            "value": "bad"
+        }),
+    );
+    let lan_set = until(&device, &|v| v["type"] == "response" && v["id"] == "sn1");
+    assert_eq!(lan_set["success"], false, "{lan_set}");
+    assert_eq!(lan_set["code"], "forbidden", "{lan_set}");
+
+    // Deleting the routine deletes its notepad rows from SQLite.
+    w.ok(
+        "set_routine_notepad",
+        json!({"bot": bot, "routine": rid, "key": "temp", "value": "1"}),
+    );
+    w.ok("delete_routine", json!({"bot": bot, "routineId": rid}));
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let left: i64 = db
+        .query_row(
+            "SELECT count(*) FROM routine_notepad WHERE bot = ?1 AND routine = ?2",
+            [&bot, &rid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn mac_sleep_missed_run_aggregation_records_summary_without_backoff() {
+    let home = home("routine-missed-agg");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot_a = w.create_bot();
+    let bot_b = w.create_bot();
+
+    let now = now_ms() as u64;
+    const DAY_MS: u64 = 86_400_000;
+    const STEP_30M: u64 = 30 * 60_000;
+    const ANCHOR_2020_UTC_MS: u64 = 1_577_836_800_000; // 2020-01-01T00:00:00Z
+
+    // Case A (> CATCH_UP_MS): Daily routine whose latest slot is ~12 hours ago (strictly > 6 h).
+    let hour_a = ((now / 3_600_000) + 12) % 24;
+    let time_a = format!("{hour_a:02}:00");
+    let rid_a = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot_a,
+            "routine": {
+                "name": "DailyTooOld",
+                "prompt": "too old",
+                "enabled": true,
+                "schedule": {"frequency": "daily", "interval": 1, "time": time_a, "timezone": "UTC"}
+            }
+        }),
+    )["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let day_start = (now / DAY_MS) * DAY_MS;
+    let cand_a = day_start + hour_a * 3_600_000;
+    let latest_a = if cand_a <= now {
+        cand_a
+    } else {
+        cand_a - DAY_MS
+    };
+    assert!(now - latest_a > 6 * 3_600_000);
+    let first_missed_a = latest_a - 3 * DAY_MS; // 4 missed slots, all > 6 h old.
+
+    // Case B (<= CATCH_UP_MS with count > 1): 30-min routine whose latest slot is ~15 min ago.
+    let slot_mod = ((now / 60_000) + 15) % 30;
+    let time_b = format!("00:{slot_mod:02}");
+    let rid_b = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot_b,
+            "routine": {
+                "name": "HalfHourCatchUp",
+                "prompt": "catch up",
+                "enabled": true,
+                "schedule": {"frequency": "minutes", "interval": 30, "time": time_b, "timezone": "UTC"}
+            }
+        }),
+    )["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let first_b = ANCHOR_2020_UTC_MS + slot_mod * 60_000;
+    let latest_b = first_b + ((now - first_b) / STEP_30M) * STEP_30M;
+    assert!(now >= latest_b && now - latest_b < STEP_30M);
+    let first_missed_b = latest_b - 4 * STEP_30M; // 5 due slots: 4 missed + 1 latest caught up.
+
+    // Simulate Mac sleep / daemon downtime across the missed slots.
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE routines SET routine = json_set(routine, '$.anchor', '2020-01-01', '$.nextRunMs', ?1) WHERE id = ?2",
+        rusqlite::params![first_missed_a as i64, rid_a],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE routines SET routine = json_set(routine, '$.anchor', '2020-01-01', '$.nextRunMs', ?1) WHERE id = ?2",
+        rusqlite::params![first_missed_b as i64, rid_b],
+    )
+    .unwrap();
+    drop(db);
+
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+
+    // Case A: ONE `missed` run with missedCount=4 and firstMissedAtMs, zero prompts, no backoff.
+    eventually("case A missed summary", || {
+        !runs_of(&mut w, &bot_a, &rid_a).is_empty()
+    });
+    let runs_a = runs_of(&mut w, &bot_a, &rid_a);
+    assert_eq!(runs_a.len(), 1, "{runs_a:?}");
+    assert_eq!(runs_a[0]["outcome"], "missed", "{runs_a:?}");
+    assert_eq!(runs_a[0]["missedCount"], 4, "{runs_a:?}");
+    assert_eq!(runs_a[0]["firstMissedAtMs"], first_missed_a, "{runs_a:?}");
+    assert_eq!(prompt_count(&home, &bot_a), 0);
+    let row_a = routine_row(&mut w, &bot_a, &rid_a);
+    assert!(row_a["backoff"].is_null(), "{row_a}");
+    assert!(row_a["nextRunMs"].as_u64().unwrap() > now, "{row_a}");
+
+    // Case B: ONE `missed` summary row (missedCount=4, firstMissedAtMs) + ONE normal `sent` run,
+    // without triggering failure backoff.
+    eventually("case B missed summary and caught-up run", || {
+        runs_of(&mut w, &bot_b, &rid_b).len() == 2
+    });
+    let runs_b = runs_of(&mut w, &bot_b, &rid_b);
+    assert_eq!(runs_b.len(), 2, "{runs_b:?}");
+    assert_eq!(runs_b[0]["outcome"], "sent", "{runs_b:?}");
+    assert!(runs_b[0].get("missedCount").is_none(), "{runs_b:?}");
+    assert!(runs_b[0].get("firstMissedAtMs").is_none(), "{runs_b:?}");
+    assert_eq!(runs_b[1]["outcome"], "missed", "{runs_b:?}");
+    assert_eq!(runs_b[1]["missedCount"], 4, "{runs_b:?}");
+    assert_eq!(runs_b[1]["firstMissedAtMs"], first_missed_b, "{runs_b:?}");
+    eventually("case B prompt logged", || prompt_count(&home, &bot_b) == 1);
+    let row_b = routine_row(&mut w, &bot_b, &rid_b);
+    assert!(row_b["backoff"].is_null(), "{row_b}");
+    assert!(row_b["nextRunMs"].as_u64().unwrap() > now, "{row_b}");
+}
