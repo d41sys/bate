@@ -1104,6 +1104,7 @@ impl Turn {
             &self.dir,
             &self.work,
             &text,
+            &self.session_nonce,
             &mut session.injected_memory,
             &mut turn_injected_bytes,
         );
@@ -1313,6 +1314,7 @@ impl Turn {
                         &self.dir,
                         &self.work,
                         &rel_paths,
+                        &self.session_nonce,
                         &mut session.injected_memory,
                         &mut turn_injected_bytes,
                     );
@@ -1458,6 +1460,7 @@ impl Turn {
             &self.dir,
             &self.work,
             &text,
+            &self.session_nonce,
             &mut session.injected_memory,
             turn_injected_bytes,
         );

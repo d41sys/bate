@@ -366,7 +366,7 @@ pub fn run(
                     vec![(old, new, all)]
                 };
             // Refuse read-only notes, symlinks, and hardlinks before reading or matching hunks.
-            check_memory_write_policy(bot_dir, dir, &p, None)?;
+            check_memory_write_policy_op(bot_dir, dir, &p, MemoryOp::PreEdit)?;
             let before = earlier(&p);
             let mut content = fs::read_to_string(&p).map_err(at(&p))?;
             let crlf = content.contains("\r\n");
@@ -499,24 +499,72 @@ fn clean_lexical(path: &Path) -> PathBuf {
     out
 }
 
-/// Canonicalizes the deepest existing ancestor of `path` and appends the remaining non-existent
-/// tail segments (collapsing `.` and `..`).
-fn canonicalize_existing_ancestor(path: &Path) -> Option<PathBuf> {
-    let cleaned = clean_lexical(path);
-    let mut ancestor = cleaned.as_path();
-    while fs::symlink_metadata(ancestor).is_err() {
-        match ancestor.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => ancestor = parent,
-            _ => return None,
+/// Resolves `path` component-by-component following OS symlink semantics (never collapsing `..`
+/// lexically across a symlink before canonicalizing it). Only non-existent tail components after
+/// the deepest existing prefix are collapsed lexically.
+fn resolve_kernel_path(path: &Path, follow_leaf_symlink: bool) -> Option<PathBuf> {
+    let comps: Vec<Component<'_>> = path.components().collect();
+    if comps.is_empty() {
+        return None;
+    }
+    let mut cur = PathBuf::new();
+    let mut in_missing_tail = false;
+    for (idx, comp) in comps.iter().enumerate() {
+        let is_last = idx + 1 == comps.len();
+        match comp {
+            Component::RootDir | Component::Prefix(_) => {
+                cur.push(comp.as_os_str());
+            }
+            Component::CurDir => {
+                if cur.as_os_str().is_empty() {
+                    cur.push(".");
+                    if let Ok(real) = fs::canonicalize(&cur) {
+                        cur = real;
+                    }
+                }
+            }
+            Component::Normal(seg) => {
+                cur.push(seg);
+                if !in_missing_tail {
+                    if fs::symlink_metadata(&cur).is_ok() {
+                        if (!is_last || follow_leaf_symlink)
+                            && let Ok(real) = fs::canonicalize(&cur)
+                        {
+                            cur = real;
+                        }
+                    } else {
+                        in_missing_tail = true;
+                    }
+                }
+            }
+            Component::ParentDir => {
+                if !in_missing_tail {
+                    cur.push("..");
+                    if let Ok(real) = fs::canonicalize(&cur) {
+                        cur = real;
+                    } else {
+                        return None;
+                    }
+                } else {
+                    cur.pop();
+                    if fs::symlink_metadata(&cur).is_ok() {
+                        if let Ok(real) = fs::canonicalize(&cur) {
+                            cur = real;
+                        }
+                        in_missing_tail = false;
+                    }
+                }
+            }
         }
     }
-    let anc_canon = fs::canonicalize(ancestor).ok()?;
-    let rest = cleaned.strip_prefix(ancestor).ok()?;
-    if rest.as_os_str().is_empty() {
-        Some(anc_canon)
-    } else {
-        Some(anc_canon.join(rest))
-    }
+    (!cur.as_os_str().is_empty()).then_some(cur)
+}
+
+#[derive(Clone, Copy)]
+enum MemoryOp<'a> {
+    Write(&'a str),
+    Delete,
+    PreEdit,
 }
 
 /// Enforces bot memory note policies (`read_only`, `limit`, and symlink/hardlink safety) across
@@ -528,6 +576,19 @@ pub fn check_memory_write_policy(
     target_path: &Path,
     new_content: Option<&str>,
 ) -> Result<(), String> {
+    let op = match new_content {
+        Some(content) => MemoryOp::Write(content),
+        None => MemoryOp::Delete,
+    };
+    check_memory_write_policy_op(bot_dir, work_dir, target_path, op)
+}
+
+fn check_memory_write_policy_op(
+    bot_dir: &Path,
+    work_dir: &Path,
+    target_path: &Path,
+    op: MemoryOp<'_>,
+) -> Result<(), String> {
     use proto::memory::{DIR, PROJECT, parse_frontmatter};
 
     let mut roots: Vec<(PathBuf, Option<PathBuf>, bool)> = Vec::new();
@@ -536,7 +597,7 @@ pub fn check_memory_write_policy(
         fs::symlink_metadata(&bot_raw).is_ok_and(|m| m.file_type().is_symlink());
     roots.push((
         clean_lexical(&bot_raw),
-        canonicalize_existing_ancestor(&bot_raw),
+        resolve_kernel_path(&bot_raw, true),
         bot_root_is_symlink,
     ));
 
@@ -547,29 +608,19 @@ pub fn check_memory_write_policy(
         || fs::symlink_metadata(&proj_raw).is_ok_and(|m| m.file_type().is_symlink());
     roots.push((
         clean_lexical(&proj_raw),
-        canonicalize_existing_ancestor(&proj_raw),
+        resolve_kernel_path(&proj_raw, true),
         proj_root_is_symlink,
     ));
 
     let target_clean = clean_lexical(target_path);
+    // Resolve using kernel symlink semantics BEFORE any lexical `..` collapse.
+    let parent_resolved = resolve_kernel_path(target_path, false);
+    let resolved_target = resolve_kernel_path(target_path, true);
     let target_is_symlink = fs::symlink_metadata(target_path)
         .is_ok_and(|m| m.file_type().is_symlink())
-        || fs::symlink_metadata(&target_clean).is_ok_and(|m| m.file_type().is_symlink());
-
-    // Resolve parent without following a leaf symlink, plus canonical target if it exists.
-    let parent_resolved = target_clean.parent().and_then(|parent| {
-        let p = canonicalize_existing_ancestor(parent)?;
-        let name = target_clean.file_name()?;
-        Some(p.join(name))
-    });
-    let resolved_target = if target_is_symlink {
-        fs::canonicalize(target_path)
-            .or_else(|_| fs::canonicalize(&target_clean))
-            .ok()
-    } else {
-        canonicalize_existing_ancestor(target_path)
-            .or_else(|| canonicalize_existing_ancestor(&target_clean))
-    };
+        || parent_resolved
+            .as_ref()
+            .is_some_and(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
 
     // Match against each memory root, catching both inbound symlinks into memory and outbound
     // symlink escapes from inside memory.
@@ -654,40 +705,50 @@ pub fn check_memory_write_policy(
                 return Err(format!("memory note {name} is read-only"));
             }
 
-            if let Some(new_text) = new_content {
-                let new_parsed = parse_frontmatter(new_text);
-                if let Some(existing_limit) = existing.meta.limit {
-                    let effective_limit = match new_parsed.meta.limit {
-                        None => {
-                            return Err(format!(
-                                "cannot remove limit on memory note {name} (limit is {existing_limit} chars)"
-                            ));
-                        }
-                        Some(new_limit) if new_limit > existing_limit => {
-                            return Err(format!(
-                                "cannot raise limit on memory note {name} above {existing_limit} chars"
-                            ));
-                        }
-                        Some(new_limit) => existing_limit.min(new_limit),
-                    };
-                    let body_chars = new_parsed.body.chars().count();
-                    if body_chars > effective_limit {
+            match op {
+                MemoryOp::PreEdit => {}
+                MemoryOp::Delete => {
+                    if let Some(existing_limit) = existing.meta.limit {
                         return Err(format!(
-                            "memory note {name} exceeds note limit ({body_chars}/{effective_limit} chars)"
+                            "cannot delete bounded memory note {name} (limit is {existing_limit} chars)"
                         ));
                     }
-                } else if let Some(cap) = new_parsed.meta.limit {
-                    let body_chars = new_parsed.body.chars().count();
-                    if body_chars > cap {
-                        return Err(format!(
-                            "memory note {name} exceeds note limit ({body_chars}/{cap} chars)"
-                        ));
+                }
+                MemoryOp::Write(new_text) => {
+                    let new_parsed = parse_frontmatter(new_text);
+                    if let Some(existing_limit) = existing.meta.limit {
+                        let effective_limit = match new_parsed.meta.limit {
+                            None => {
+                                return Err(format!(
+                                    "cannot remove limit on memory note {name} (limit is {existing_limit} chars)"
+                                ));
+                            }
+                            Some(new_limit) if new_limit > existing_limit => {
+                                return Err(format!(
+                                    "cannot raise limit on memory note {name} above {existing_limit} chars"
+                                ));
+                            }
+                            Some(new_limit) => existing_limit.min(new_limit),
+                        };
+                        let body_chars = new_parsed.body.chars().count();
+                        if body_chars > effective_limit {
+                            return Err(format!(
+                                "memory note {name} exceeds note limit ({body_chars}/{effective_limit} chars)"
+                            ));
+                        }
+                    } else if let Some(cap) = new_parsed.meta.limit {
+                        let body_chars = new_parsed.body.chars().count();
+                        if body_chars > cap {
+                            return Err(format!(
+                                "memory note {name} exceeds note limit ({body_chars}/{cap} chars)"
+                            ));
+                        }
                     }
                 }
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if let Some(new_text) = new_content {
+            if let MemoryOp::Write(new_text) = op {
                 let new_parsed = parse_frontmatter(new_text);
                 if let Some(cap) = new_parsed.meta.limit {
                     let body_chars = new_parsed.body.chars().count();
@@ -4194,10 +4255,43 @@ deleted file mode 100644
                 .is_ok()
         );
 
+        // Regression: symlink + `..` traversal (`work_dir/s/../prefs.md` where `s -> bot/memory/sites`)
+        // must NOT collapse lexically to `work_dir/prefs.md` and bypass `read_only: true`.
+        fs::create_dir_all(bot.join("memory/sites")).unwrap();
+        let sym_sub = work.join("s");
+        std::os::unix::fs::symlink(bot.join("memory/sites"), &sym_sub).unwrap();
+        let err = check_memory_write_policy(&bot, &work, &sym_sub.join("../prefs.md"), Some("x"))
+            .unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+        let write_err = run(
+            "write",
+            json!({"path": "s/../prefs.md", "content": "hacked"})
+                .as_object()
+                .unwrap(),
+            &work,
+            &bot,
+            &Control::default(),
+        )
+        .unwrap_err();
+        assert!(write_err.contains("is read-only"), "{write_err}");
+        assert_eq!(
+            fs::read_to_string(&ro_note).unwrap(),
+            "---\nread_only: true\n---\nimmutable"
+        );
+
         // apply_patch Delete on read_only note in project `.bate/memory/` is refused before approval.
         let del_patch = "*** Begin Patch\n*** Delete File: .bate/memory/arch.md\n*** End Patch\n";
         let err = patch_targets(&work, &bot, del_patch).unwrap_err();
         assert!(err.contains("is read-only"), "{err}");
+
+        // Regression: bot cannot delete a `limit: N` note via `apply_patch` to bypass `limit`.
+        let proj_bounded = work.join(".bate/memory/capped.md");
+        fs::write(&proj_bounded, "---\nlimit: 10\n---\nhello").unwrap();
+        let del_bounded =
+            "*** Begin Patch\n*** Delete File: .bate/memory/capped.md\n*** End Patch\n";
+        let err = patch_targets(&work, &bot, del_bounded).unwrap_err();
+        assert!(err.contains("cannot delete bounded memory note"), "{err}");
+        assert!(proj_bounded.exists());
 
         fs::remove_dir_all(&root).unwrap();
     }

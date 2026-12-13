@@ -1085,7 +1085,7 @@ fn tokenize_query(raw: &str) -> Vec<RawToken> {
             }
             continue;
         }
-        if raw[i..].len() >= 6 && raw[i..i + 6].eq_ignore_ascii_case("file:\"") {
+        if bytes.len().saturating_sub(i) >= 6 && bytes[i..i + 6].eq_ignore_ascii_case(b"file:\"") {
             let start = i + 6;
             i += 6;
             while i < bytes.len() && bytes[i] != b'"' {
@@ -6216,6 +6216,38 @@ mod tests {
             .unwrap();
         assert_eq!(file_hits.len(), 1);
         assert_eq!(file_hits[0].name, "arch.md");
+
+        // Regression tests for UTF-8 char-boundary safety in `tokenize_query`, NUL bytes,
+        // empty quotes, malformed dates, and short (<3 char) non-ASCII queries.
+        let p_utf8 = store
+            .append(
+                &conv,
+                mar10,
+                &serde_json::json!({
+                    "type": "prompt",
+                    "nonce": "n_utf8",
+                    "text": "Tokens: 12345é a日本語 test 😀 café 日本"
+                }),
+            )
+            .unwrap();
+        for q in ["12345é", "a日本語", "test 😀", "é", "日本"] {
+            let hits = store.search(None, None, q, 10).unwrap();
+            assert_eq!(hits.len(), 1, "query `{q}`");
+            assert_eq!(hits[0].seq, p_utf8);
+        }
+        for safe_empty in ["", "\"\"", "foo\0bar", "after:9999-99-99", "after:notadate"] {
+            assert!(
+                store.search(None, None, safe_empty, 10).unwrap().is_empty(),
+                "query `{safe_empty}` should not panic or error"
+            );
+            assert!(
+                store
+                    .search_memory_at(Some("a"), None, safe_empty, 10, mar20)
+                    .unwrap()
+                    .is_empty(),
+                "memory query `{safe_empty}` should not panic or error"
+            );
+        }
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

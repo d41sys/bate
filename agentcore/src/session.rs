@@ -696,4 +696,33 @@ mod tests {
         });
         assert_eq!(size_one(&only_model), size_one(&plain));
     }
+
+    #[test]
+    fn injected_memory_persists_across_open_and_resets_on_rewind() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentcore-session-injected-mem-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        s.mark_prompt("p1").unwrap();
+        s.mark_injected_memory("memory/first.md").unwrap();
+        s.push(json!({"role": "user", "content": "turn 1"}))
+            .unwrap();
+        s.mark_prompt("p2").unwrap();
+        s.mark_injected_memory("memory/second.md").unwrap();
+        s.push(json!({"role": "user", "content": "turn 2"}))
+            .unwrap();
+        let id = s.id.clone();
+        drop(s);
+
+        let mut reopened = Session::open(&dir, &id).unwrap();
+        assert!(reopened.injected_memory.contains("memory/first.md"));
+        assert!(reopened.injected_memory.contains("memory/second.md"));
+
+        reopened.rewind("p2", false).unwrap();
+        assert!(reopened.injected_memory.contains("memory/first.md"));
+        assert!(!reopened.injected_memory.contains("memory/second.md"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
