@@ -6410,6 +6410,7 @@ fn auto_compaction_triggers_at_70_percent_and_uses_fast_slot() {
     assert_eq!(
         engine.request(Op::FastModel {
             model: "fast-mini".into(),
+            auto_route: false,
         }),
         None
     );
@@ -6501,6 +6502,7 @@ fn read_only_fan_out_runs_workers_with_fast_slot_and_blocks_writes() {
     assert_eq!(
         engine.request(Op::FastModel {
             model: "fast-worker".into(),
+            auto_route: false,
         }),
         None
     );
@@ -6868,4 +6870,220 @@ fn responses_failover_strips_foreign_reasoning_and_compaction_omits_effort() {
     assert_eq!(reqs[4]["model"], "gpt-primary");
     assert!(reqs[4].get("reasoning").is_none());
     assert!(reqs[4].get("include").is_none());
+}
+
+#[test]
+fn auto_route_fast_off_by_default_always_calls_primary() {
+    let dir = workdir("auto-route-default-off");
+    let model = Model::serve(vec![vec![text("Primary reply.")]]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::SetModel {
+            model: "primary-m".into(),
+            effort: None,
+        }),
+        None
+    );
+    assert_eq!(
+        engine.request(Op::FastModel {
+            model: "fast-m".into(),
+            auto_route: false,
+        }),
+        None
+    );
+
+    engine.prompt("Hello!");
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+    assert_eq!(said(&events), "Primary reply.");
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0]["model"], "primary-m");
+}
+
+#[test]
+fn auto_route_fast_routes_simple_prompts_to_fast_and_complex_to_primary() {
+    let dir = workdir("auto-route-simple-fast");
+    let model = Model::serve(vec![
+        vec![text("Hi from fast!")],
+        vec![text("Complex handled by primary.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::SetModel {
+            model: "primary-m".into(),
+            effort: Some("high".into()),
+        }),
+        None
+    );
+    assert_eq!(
+        engine.request(Op::FastModel {
+            model: "fast-m".into(),
+            auto_route: true,
+        }),
+        None
+    );
+
+    engine.prompt_as("n1", "Hello!");
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+    assert_eq!(said(&events), "Hi from fast!");
+
+    engine.prompt_as("n2", "Edit ./src/main.rs to fix the parser");
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+    assert_eq!(said(&events), "Complex handled by primary.");
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0]["model"], "fast-m");
+    assert!(reqs[0].get("reasoning_effort").is_none());
+    assert_eq!(reqs[1]["model"], "primary-m");
+}
+
+#[test]
+fn auto_route_fast_tool_intent_discards_buffered_text_and_escalates_cleanly() {
+    let dir = workdir("auto-route-tool-escalate");
+    fs::write(dir.join("note.txt"), "SECRET_LINE").unwrap();
+    let model = Model::serve(vec![
+        // Attempt 1 (fast-m): streams partial preamble text + tool call -> must be discarded!
+        vec![
+            text("FAST_LEAK_MUST_NOT_APPEAR "),
+            call("fc1", "read", json!({"path": "note.txt"})),
+        ],
+        // Escalated Attempt 1 (primary-m): calls read tool itself.
+        vec![call("pc1", "read", json!({"path": "note.txt"}))],
+        // Round 2 (primary-m): finishes with the real answer.
+        vec![text("Primary read SECRET_LINE.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::SetModel {
+            model: "primary-m".into(),
+            effort: None,
+        }),
+        None
+    );
+    assert_eq!(
+        engine.request(Op::FastModel {
+            model: "fast-m".into(),
+            auto_route: true,
+        }),
+        None
+    );
+
+    engine.prompt("What is in note.txt?");
+    let mut events = answer(&mut engine, "Approve");
+    events.extend(engine.until(is_turn_end));
+    assert_eq!(ended(&events), &done());
+
+    let text_events: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Text { delta } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        text_events,
+        vec!["Primary read SECRET_LINE."],
+        "buffered fast preamble must be discarded with zero duplicate text: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Fallback { .. })),
+        "transparent escalation must not emit Event::Fallback: {events:?}"
+    );
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(reqs[0]["model"], "fast-m");
+    assert_eq!(reqs[1]["model"], "primary-m");
+    assert_eq!(reqs[2]["model"], "primary-m");
+    // Escalated primary request sees unchanged session (no leaked fast assistant message).
+    let msgs1 = reqs[1]["messages"].as_array().unwrap();
+    assert!(
+        !msgs1.iter().any(|m| m["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("FAST_LEAK"))),
+        "{msgs1:?}"
+    );
+}
+
+#[test]
+fn auto_route_fast_429_and_500_escalate_to_primary_without_fallback_or_breaker_trip() {
+    let dir = workdir("auto-route-error-escalate");
+    let primary = Model::replay(vec![
+        // Turn 1: fast-m hits quota 429 -> escalates to primary-m immediately.
+        quota_exhausted(),
+        whole("Primary after 429."),
+        // Turn 2: fast-m hits 500 (initial + 5 retries) -> escalates to primary-m.
+        refusal("500 Internal Server Error", ""),
+        refusal("500 Internal Server Error", ""),
+        refusal("500 Internal Server Error", ""),
+        refusal("500 Internal Server Error", ""),
+        refusal("500 Internal Server Error", ""),
+        refusal("500 Internal Server Error", ""),
+        whole("Primary after 500."),
+        // Turn 3: complex prompt goes straight to primary-m, proving breaker stayed closed.
+        whole("Primary breaker still closed."),
+    ]);
+    let fallback = Model::replay(vec![whole("FALLBACK_MUST_NOT_RUN")]);
+    let mut engine = Engine::start_with(
+        &dir,
+        &primary,
+        &[
+            ("BATE_MODEL_RETRY_MS", "1"),
+            ("BATE_FALLBACK_URL", &fallback.url),
+            ("BATE_FALLBACK_MODEL", "backup-m"),
+            ("BATE_FALLBACK_THRESHOLD", "1"),
+        ],
+    );
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::SetModel {
+            model: "primary-m".into(),
+            effort: None,
+        }),
+        None
+    );
+    assert_eq!(
+        engine.request(Op::FastModel {
+            model: "fast-m".into(),
+            auto_route: true,
+        }),
+        None
+    );
+
+    for (nonce, prompt, expected) in [
+        ("n1", "Hello!", "Primary after 429."),
+        ("n2", "What is 2 + 2?", "Primary after 500."),
+        ("n3", "Edit ./src/main.rs", "Primary breaker still closed."),
+    ] {
+        engine.prompt_as(nonce, prompt);
+        let events = engine.until(is_turn_end);
+        assert_eq!(ended(&events), &done(), "{events:?}");
+        assert_eq!(said(&events), expected, "{events:?}");
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::Fallback { .. })),
+            "fast errors must never emit Event::Fallback: {events:?}"
+        );
+    }
+
+    assert!(
+        fallback.requests().is_empty(),
+        "fast failures must never trip the primary circuit breaker"
+    );
+    let reqs = primary.requests();
+    assert_eq!(reqs.len(), 10);
+    assert_eq!(reqs[0]["model"], "fast-m");
+    assert_eq!(reqs[1]["model"], "primary-m");
+    for req in &reqs[2..8] {
+        assert_eq!(req["model"], "fast-m");
+    }
+    assert_eq!(reqs[8]["model"], "primary-m");
+    assert_eq!(reqs[9]["model"], "primary-m");
 }

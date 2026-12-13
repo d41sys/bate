@@ -52,8 +52,11 @@ pub struct Turn {
     /// Backup model used for the rest of this turn if the primary model fails due to rate limits,
     /// quota, or server/network errors.
     pub fallback_model: Option<String>,
-    /// Optional Fast-slot model used for auto-compaction, summaries, and read-only `fan_out`.
+    /// Optional Fast-slot model used for auto-compaction, summaries, read-only `fan_out`,
+    /// and opt-in round-0 simple-turn routing.
     pub fast_model: Option<String>,
+    /// Opt-in zero-latency complexity router for simple round-0 turns.
+    pub auto_route_fast: bool,
     /// Latched once this turn switches to `fallback_model` so later rounds do not re-hit a dead primary.
     pub used_fallback: AtomicBool,
     /// Optional cross-provider failover policy and shared cooldown circuit breaker.
@@ -972,6 +975,8 @@ impl Turn {
         let empty = json!({"role": "user", "content": EMPTY});
         // Model replies that called tools, run so far.
         let mut rounds = 0;
+        // Latched once round 0 has attempted the Fast slot or escalated to Primary.
+        let mut escalated = false;
         // Whether the conversation was already summarised for the model call that comes next.
         let mut shrunk = false;
         for (name, names, read_only, destructive) in
@@ -995,6 +1000,7 @@ impl Turn {
         };
         let mut user_msg = json!({"role": "user", "content": text});
         let imgs = attached_images(&self.work, user_msg["content"].as_str().unwrap_or(""));
+        let has_attachments = !imgs.is_empty() || check.request.contains("Attached:\n- ");
         if !imgs.is_empty() {
             user_msg["images"] = Value::Array(imgs);
         }
@@ -1053,34 +1059,97 @@ impl Turn {
             } else {
                 &session.messages[..]
             };
-            let mut ask = self.ask_model(
-                &model,
-                &system,
-                view,
-                (empties > 0).then_some(&empty),
-                &tools,
-            );
-            ask.cache_key = Some(&session.id);
-            let reply = match self.stream(&url, key.as_deref(), api, &ask, |d| {
-                self.out.send(&event(d))
-            }) {
-                // More than the model holds, whatever size was taken for it: the older part
-                // becomes a summary and the model is asked once more.
-                Err(e)
-                    if !shrunk && OVERFLOW.iter().any(|part| e.to_lowercase().contains(part)) =>
-                {
-                    let before = session.guessed();
-                    if let Err(summary) = self.compact(session, &system, &tools, true) {
-                        return Err(format!("{e} (and the summary failed: {summary})"));
-                    }
-                    // Nothing was old enough to summarise.
-                    if session.guessed() >= before {
-                        return Err(e);
-                    }
-                    shrunk = true;
-                    continue;
+            let route_fast = crate::router::should_use_fast(&crate::router::RouteContext {
+                auto_route_fast: self.auto_route_fast,
+                primary_model: &model,
+                fast_model: self.fast_model.as_deref(),
+                prompt: &check.request,
+                has_attachments,
+                rounds,
+                already_escalated: escalated,
+                used_fallback: self.used_fallback.load(Ordering::Relaxed),
+                session_tokens: session.tokens(),
+                recent_messages: &session.messages,
+            });
+            let fast_reply = if route_fast
+                && let Some(fast_model) = self.fast_model.as_deref().filter(|m| !m.is_empty())
+            {
+                let mut fast_ask = self.ask_model(
+                    fast_model,
+                    &system,
+                    view,
+                    (empties > 0).then_some(&empty),
+                    &tools,
+                );
+                fast_ask.effort = None;
+                fast_ask.web_search = false;
+                fast_ask.cache_key = Some(&session.id);
+                let mut buffered = Vec::new();
+                let attempt = self.stream_until(
+                    self.control.aborted_flag(),
+                    &url,
+                    key.as_deref(),
+                    api,
+                    &fast_ask,
+                    false,
+                    |d| buffered.push(event(d)),
+                );
+                if self.control.aborted() {
+                    return Ok((TurnEnd::Aborted, None));
                 }
-                reply => reply?,
+                escalated = true;
+                match attempt {
+                    Ok(reply)
+                        if !reply.aborted
+                            && reply.calls.is_empty()
+                            && !reply.text.trim().is_empty() =>
+                    {
+                        for ev in buffered {
+                            self.out.send(&ev);
+                        }
+                        Some(reply)
+                    }
+                    _ => {
+                        drop(buffered);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let reply = if let Some(reply) = fast_reply {
+                reply
+            } else {
+                let mut ask = self.ask_model(
+                    &model,
+                    &system,
+                    view,
+                    (empties > 0).then_some(&empty),
+                    &tools,
+                );
+                ask.cache_key = Some(&session.id);
+                match self.stream(&url, key.as_deref(), api, &ask, |d| {
+                    self.out.send(&event(d))
+                }) {
+                    // More than the model holds, whatever size was taken for it: the older part
+                    // becomes a summary and the model is asked once more.
+                    Err(e)
+                        if !shrunk
+                            && OVERFLOW.iter().any(|part| e.to_lowercase().contains(part)) =>
+                    {
+                        let before = session.guessed();
+                        if let Err(summary) = self.compact(session, &system, &tools, true) {
+                            return Err(format!("{e} (and the summary failed: {summary})"));
+                        }
+                        // Nothing was old enough to summarise.
+                        if session.guessed() >= before {
+                            return Err(e);
+                        }
+                        shrunk = true;
+                        continue;
+                    }
+                    reply => reply?,
+                }
             };
             shrunk = false;
             let Reply {

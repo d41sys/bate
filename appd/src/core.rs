@@ -3627,6 +3627,13 @@ impl Core {
                         Some(m)
                     }
                 };
+                let auto_route_fast = match f.get("autoRouteFast").filter(|v| !v.is_null()) {
+                    None => None,
+                    Some(v) => Some(
+                        v.as_bool()
+                            .ok_or_else(|| bad("`autoRouteFast` must be true or false"))?,
+                    ),
+                };
                 let check = match f.get("check").filter(|v| !v.is_null()) {
                     None => None,
                     Some(v) => Some(match v.as_str() {
@@ -3720,15 +3727,20 @@ impl Core {
                 }
                 if let Some(fast) = fast_model {
                     self.store.set_fast_model(&bot, fast).map_err(internal)?;
-                    if self.engines.contains_key(&bot) {
-                        self.send_op(
-                            &bot,
-                            Op::FastModel {
-                                model: fast.to_owned(),
-                            },
-                            Waiter::Quiet,
-                        )?;
-                    }
+                }
+                if let Some(on) = auto_route_fast {
+                    self.store.set_auto_route_fast(&bot, on).map_err(internal)?;
+                }
+                if (fast_model.is_some() || auto_route_fast.is_some())
+                    && self.engines.contains_key(&bot)
+                {
+                    let model = self
+                        .store
+                        .fast_model(&bot)
+                        .map_err(internal)?
+                        .unwrap_or_default();
+                    let auto_route = self.store.auto_route_fast(&bot).map_err(internal)?;
+                    self.send_op(&bot, Op::FastModel { model, auto_route }, Waiter::Quiet)?;
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
@@ -5022,6 +5034,7 @@ impl Core {
         if let Ok(Some(fast)) = self.store.fast_model(bot) {
             row["fastModel"] = json!(fast);
         }
+        row["autoRouteFast"] = json!(self.store.auto_route_fast(bot).unwrap_or(false));
         if let Ok(Some(provider_id)) = self.store.bot_provider(bot) {
             row["providerId"] = json!(provider_id);
         }
@@ -5281,6 +5294,7 @@ impl Core {
         let model = self.store.model(bot).map_err(internal)?;
         let fallback_model = self.store.fallback_model(bot).map_err(internal)?;
         let fast_model = self.store.fast_model(bot).map_err(internal)?;
+        let auto_route_fast = self.store.auto_route_fast(bot).map_err(internal)?;
         let whole_disk = self.store.whole_disk(bot).map_err(internal)?;
         let agent = self.store.agent(bot).map_err(internal)?;
         if agent.is_some() && !whole_disk {
@@ -5463,8 +5477,15 @@ impl Core {
         if let Some(model) = fallback_model {
             self.send_op(bot, Op::FallbackModel { model }, Waiter::Quiet)?;
         }
-        if let Some(model) = fast_model {
-            self.send_op(bot, Op::FastModel { model }, Waiter::Quiet)?;
+        if fast_model.is_some() || auto_route_fast {
+            self.send_op(
+                bot,
+                Op::FastModel {
+                    model: fast_model.unwrap_or_default(),
+                    auto_route: auto_route_fast,
+                },
+                Waiter::Quiet,
+            )?;
         }
         if !skill_folders.is_empty() {
             self.send_op(
