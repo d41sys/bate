@@ -87,6 +87,14 @@ pub struct Version {
     pub by: String,
 }
 
+/// Recorded provenance for one bot memory note (`memory_provenance`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryProvenance {
+    pub sha256: String,
+    pub origin: String,
+    pub updated_at: u64,
+}
+
 /// One recorded thumbnail frame in a bot's visual step audit filmstrip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -456,6 +464,7 @@ CREATE TRIGGER IF NOT EXISTS memory_index_ad AFTER DELETE ON memory_index BEGIN 
 CREATE TRIGGER IF NOT EXISTS memory_index_au AFTER UPDATE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
 CREATE TABLE IF NOT EXISTS step_frames(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, routine_id TEXT, step_index INTEGER NOT NULL, label TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS step_frames_bot_at ON step_frames(bot, at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS memory_provenance(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, name));
 ";
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
@@ -497,6 +506,7 @@ const BOT_TABLES: &[&str] = &[
     "later",
     "bot_providers",
     "step_frames",
+    "memory_provenance",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -4385,6 +4395,75 @@ impl Store {
         tx.commit()?;
         Ok(evicted)
     }
+
+    /// Inserts or updates provenance metadata for one bot memory note.
+    pub fn upsert_memory_provenance(
+        &self,
+        bot: &str,
+        name: &str,
+        sha256: &str,
+        origin: &str,
+        updated_at: u64,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO memory_provenance(bot, name, sha256, origin, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(bot, name) DO UPDATE SET \
+                 sha256 = excluded.sha256, \
+                 origin = excluded.origin, \
+                 updated_at = excluded.updated_at",
+            params![bot, name, sha256, origin, updated_at],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the recorded provenance row for one bot memory note, if any.
+    #[cfg(test)]
+    pub fn memory_provenance(&self, bot: &str, name: &str) -> Result<Option<MemoryProvenance>> {
+        self.0
+            .query_row(
+                "SELECT sha256, origin, updated_at FROM memory_provenance \
+                 WHERE bot = ?1 AND name = ?2",
+                params![bot, name],
+                |r| {
+                    Ok(MemoryProvenance {
+                        sha256: r.get(0)?,
+                        origin: r.get(1)?,
+                        updated_at: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// Returns all recorded memory provenance rows for `bot`, keyed by note name.
+    pub fn all_memory_provenance(&self, bot: &str) -> Result<BTreeMap<String, MemoryProvenance>> {
+        let mut stmt = self.0.prepare(
+            "SELECT name, sha256, origin, updated_at FROM memory_provenance WHERE bot = ?1",
+        )?;
+        let rows = stmt
+            .query_map([bot], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    MemoryProvenance {
+                        sha256: r.get(1)?,
+                        origin: r.get(2)?,
+                        updated_at: r.get(3)?,
+                    },
+                ))
+            })?
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        Ok(rows)
+    }
+
+    /// Removes the provenance row for one bot memory note.
+    pub fn delete_memory_provenance(&self, bot: &str, name: &str) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM memory_provenance WHERE bot = ?1 AND name = ?2",
+            params![bot, name],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -4704,6 +4783,9 @@ mod tests {
                     &format!("sf_{id}.png"),
                 )
                 .unwrap();
+            store
+                .upsert_memory_provenance(id, "notes.md", &"a".repeat(64), "user", 1)
+                .unwrap();
         }
         store
             .put_mail(NewMail {
@@ -4745,6 +4827,7 @@ mod tests {
         }
         assert_eq!(count(&store, "conversations", "bot", "a"), 0);
         assert_eq!(count(&store, "step_frames", "bot", "b"), 1);
+        assert_eq!(count(&store, "memory_provenance", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
         // Made after version 1, so not among the tables a version 1 database moves.
@@ -5745,6 +5828,68 @@ mod tests {
             store.list_step_frames("b", None, None, 50).unwrap().len(),
             1
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn memory_provenance_upsert_get_delete_and_cascade() {
+        let dir = std::env::temp_dir().join(format!("appd-store-mem-prov-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bo", 1).unwrap();
+
+        assert_eq!(store.memory_provenance("a", "prefs.md").unwrap(), None);
+
+        let sha1 = "1".repeat(64);
+        let sha2 = "2".repeat(64);
+        store
+            .upsert_memory_provenance("a", "prefs.md", &sha1, "user", 100)
+            .unwrap();
+        assert_eq!(
+            store.memory_provenance("a", "prefs.md").unwrap(),
+            Some(MemoryProvenance {
+                sha256: sha1.clone(),
+                origin: "user".into(),
+                updated_at: 100,
+            })
+        );
+
+        // Upsert replaces sha256, origin, and updated_at.
+        store
+            .upsert_memory_provenance("a", "prefs.md", &sha2, "untrusted_turn", 200)
+            .unwrap();
+        assert_eq!(
+            store.memory_provenance("a", "prefs.md").unwrap(),
+            Some(MemoryProvenance {
+                sha256: sha2.clone(),
+                origin: "untrusted_turn".into(),
+                updated_at: 200,
+            })
+        );
+
+        store
+            .upsert_memory_provenance("a", "other.md", &sha1, "bot", 150)
+            .unwrap();
+        store
+            .upsert_memory_provenance("b", "prefs.md", &sha1, "user", 120)
+            .unwrap();
+
+        let all_a = store.all_memory_provenance("a").unwrap();
+        assert_eq!(all_a.len(), 2);
+        assert_eq!(all_a["prefs.md"].origin, "untrusted_turn");
+        assert_eq!(all_a["other.md"].origin, "bot");
+
+        store.delete_memory_provenance("a", "other.md").unwrap();
+        assert_eq!(store.memory_provenance("a", "other.md").unwrap(), None);
+        assert_eq!(store.all_memory_provenance("a").unwrap().len(), 1);
+
+        // Deleting bot "a" cascades only its own rows.
+        store.delete_bot("a").unwrap();
+        assert!(store.all_memory_provenance("a").unwrap().is_empty());
+        assert_eq!(store.all_memory_provenance("b").unwrap().len(), 1);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

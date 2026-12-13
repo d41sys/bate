@@ -9,7 +9,7 @@ use crate::sys::Dir;
 use proto::memory::{DIR, PROJECT, is_note_name};
 use serde::Serialize;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// Most bytes of a note the panel is given: the bot may have written more.
@@ -23,6 +23,10 @@ pub struct Note {
     pub name: String,
     pub bytes: u64,
     pub modified_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tampered: Option<bool>,
 }
 
 /// A note's name: nothing that could leave the folder or hide the file.
@@ -87,6 +91,23 @@ impl Place {
         self.folder().join(name).to_string_lossy().into_owned()
     }
 
+    /// If `path` names a plain `.md` note inside this place (`memory/<name>` or
+    /// `memory/sites/<host>.md`), returns its note name.
+    pub fn note_name_of(&self, path: &str) -> Option<String> {
+        let candidate = Path::new(path);
+        let canonical = self.folder();
+        let raw = self
+            .1
+            .iter()
+            .fold(self.0.clone(), |dir, part| dir.join(part));
+        let rel = candidate
+            .strip_prefix(&canonical)
+            .or_else(|_| candidate.strip_prefix(&raw))
+            .ok()?;
+        let name = rel.to_str()?;
+        is_note_name(name).then(|| name.to_owned())
+    }
+
     /// The notes' folder held open, made first if `create`; `None`: there is none.
     fn dir(&self, create: bool) -> io::Result<Option<Dir>> {
         let mut dir = Dir::open(&self.0)?;
@@ -145,6 +166,8 @@ pub fn list(place: &Place) -> io::Result<Vec<Note>> {
             name,
             bytes: meta.len(),
             modified_ms: modified.map_or(0, |d| d.as_millis() as u64),
+            origin: None,
+            tampered: None,
         });
     }
     if let Ok(sites) = dir.subdir(proto::memory::SITES_DIR, false) {
@@ -162,6 +185,8 @@ pub fn list(place: &Place) -> io::Result<Vec<Note>> {
                 name: full,
                 bytes: meta.len(),
                 modified_ms: modified.map_or(0, |d| d.as_millis() as u64),
+                origin: None,
+                tampered: None,
             });
         }
     }
@@ -182,6 +207,35 @@ pub fn read(place: &Place, name: &str) -> io::Result<Option<String>> {
     let mut bytes = Vec::new();
     file.take(MAX_READ).read_to_end(&mut bytes)?;
     Ok(Some(String::from_utf8_lossy(&bytes).into()))
+}
+
+/// Streams the SHA-256 hex digest of a plain note file in `place` without following symlinks.
+/// Returns `None` if no such plain file exists or if the file exceeds `MAX_READ` bytes.
+pub fn sha256(place: &Place, name: &str) -> io::Result<Option<String>> {
+    let (_, leaf) = split_note(name);
+    let Some(file) = note_dir(place, name, false)?
+        .map(|dir| dir.read(leaf))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    let mut limited = file.take(MAX_READ + 1);
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = [0u8; 8192];
+    let mut total: u64 = 0;
+    loop {
+        let n = limited.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > MAX_READ {
+            return Ok(None);
+        }
+        ctx.update(&buf[..n]);
+    }
+    Ok(Some(proto::undo::hex(ctx.finish().as_ref())))
 }
 
 /// Creates or replaces the note. The new file takes the name's place, so a link the bot left
@@ -278,4 +332,47 @@ pub fn matching(place: &Place, query: &str) -> io::Result<Vec<String>> {
         }
     }
     Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn sha256_hashes_plain_file_refuses_symlinks_and_caps_at_max_read() {
+        let root = std::env::temp_dir().join(format!("appd-mem-sha256-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mem_dir = root.join(DIR);
+        std::fs::create_dir_all(&mem_dir).unwrap();
+        let place = Place(root.clone(), &[DIR]);
+
+        // Plain file hashes cleanly.
+        let body = b"hello provenance";
+        std::fs::write(mem_dir.join("ok.md"), body).unwrap();
+        assert_eq!(
+            sha256(&place, "ok.md").unwrap(),
+            Some(proto::undo::digest(body))
+        );
+
+        // Symlink inside memory/ is refused and returns Ok(None).
+        let outside = root.join("outside.md");
+        std::fs::write(&outside, b"outside secret").unwrap();
+        symlink(&outside, mem_dir.join("link.md")).unwrap();
+        assert_eq!(sha256(&place, "link.md").unwrap(), None);
+
+        // Exact MAX_READ bytes hashes cleanly; MAX_READ + 1 bytes returns Ok(None).
+        let exact = vec![b'a'; MAX_READ as usize];
+        std::fs::write(mem_dir.join("exact.md"), &exact).unwrap();
+        assert_eq!(
+            sha256(&place, "exact.md").unwrap(),
+            Some(proto::undo::digest(&exact))
+        );
+
+        let over = vec![b'b'; MAX_READ as usize + 1];
+        std::fs::write(mem_dir.join("over.md"), &over).unwrap();
+        assert_eq!(sha256(&place, "over.md").unwrap(), None);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

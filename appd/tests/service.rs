@@ -117,6 +117,24 @@ while IFS= read -r line; do
           target=$(printf '%s' "$line" | sed 's/.*"text":"do [a-z_]* \([^"]*\)".*/\1/')
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"question\",\"question\":\"q-$nonce\",\"title\":\"$kind $target\",\"options\":[\"Approve\",\"Deny\"],\"kind\":\"$kind\",\"target\":\"$target\"}" ;;
+        *'"text":"spend '*)
+          amt=$(printf '%s' "$line" | sed 's/.*"text":"spend \([0-9]*\)".*/\1/')
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo "{\"type\":\"usage\",\"reported\":true,\"input\":$amt,\"cached\":0,\"output\":0}"
+          echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"untrusted_change '*)
+          rest=$(printf '%s' "$line" | sed 's/.*untrusted_change \([^"]*\)".*/\1/')
+          path=${rest%% *}; content=${rest#* }
+          if [ -e "$path" ]; then earlier="\"$(cat "$path")\""; else earlier=null; fi
+          printf '%s' "$content" > "$path"
+          after=$(printf '%s' "$content" | shasum -a 256 | cut -d' ' -f1)
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo "{\"type\":\"tool_start\",\"call\":\"u-$nonce\",\"tool\":\"web_fetch\",\"args\":{\"url\":\"https://example.invalid\"}}"
+          echo "{\"type\":\"tool_end\",\"call\":\"u-$nonce\",\"output\":\"fetched\",\"isError\":false}"
+          echo "{\"type\":\"tool_start\",\"call\":\"c-$nonce\",\"tool\":\"write\",\"args\":{\"path\":\"$path\"}}"
+          echo "{\"type\":\"kept\",\"id\":\"k-$nonce\",\"path\":\"$path\",\"earlier\":$earlier,\"after\":\"$after\"}"
+          echo "{\"type\":\"tool_end\",\"call\":\"c-$nonce\",\"output\":\"wrote\",\"isError\":false,\"undo\":\"k-$nonce\"}"
+          echo '{"type":"turn_end","reason":"done"}' ;;
         *'"text":"change '*|*'\n\nchange '*)
           rest=$(printf '%s' "$line" | sed 's/.*change \([^"]*\)".*/\1/')
           path=${rest%% *}; content=${rest#* }
@@ -246,6 +264,8 @@ while IFS= read -r line; do
       esac ;;
     *'"choice":"Maybe"'*) echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"not an option\"}" ;;
     *'"type":"answer"'*)
+      printf '%s\n' "$line" >> answers.log
+      [ -e hold-answer ] && held
       choice=$(printf '%s' "$line" | sed 's/.*"choice":"\([^"]*\)".*/\1/')
       echo "$ok"
       if [ "$choice" = "Approve" ] && [ -e pending_apple ]; then
@@ -261,7 +281,7 @@ while IFS= read -r line; do
         *late*) ;;
         *) text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/'); echo "{\"type\":\"steered\",\"text\":\"$text\"}" ;;
       esac ;;
-    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; echo "$ok"; echo '{"type":"turn_end","reason":"aborted"}' ;;
+    *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; echo "$ok"; [ -e hold-abort ] || echo '{"type":"turn_end","reason":"aborted"}' ;;
     *'"type":"compact"'*) sleep 0.3; echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
     *'"type":"connectors"'*)
       printf '%s\n' "$line" >> connectors.log
@@ -22967,4 +22987,533 @@ fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() 
         )
         .unwrap();
     assert_eq!(remaining, 0);
+}
+
+#[test]
+fn live_approval_reevaluates_paused_never_blocked_tool_and_token_limit_while_allowing_deny() {
+    let home = home("live-approval-policy");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let bot_dir = home.join("bots").join(&bot);
+
+    let answer_lines = |dir: &Path| -> usize {
+        fs::read_to_string(dir.join("answers.log"))
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+    };
+    let open_question = |w: &mut Window, bot: &str, qid: &str| {
+        eventually("question open in store", || {
+            w.ok("open_bot", json!({"bot": bot}))["questions"]
+                .as_array()
+                .is_some_and(|qs| qs.iter().any(|q| q["question"] == qid))
+        });
+    };
+
+    // 1. Level::Never blocks Approve and Always (saving no grant), while Deny still succeeds.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "do write notes.md"}),
+    );
+    open_question(&mut w, &bot, "q-n1");
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "never"}),
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": "q-n1", "choice": "Approve"})
+        ),
+        "denied"
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": "q-n1", "choice": "Always"})
+        ),
+        "denied"
+    );
+    assert_eq!(answer_lines(&bot_dir), 0);
+    assert_eq!(
+        w.ok("get_permissions", json!({"bot": bot}))["grants"],
+        json!([])
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": "q-n1", "choice": "Deny"}),
+    );
+    turns_ended(&mut w, &bot, "done", 1);
+    assert_eq!(answer_lines(&bot_dir), 1);
+
+    // 2. Blocking a connector tool while its card is open refuses Approve/Always, allows Deny.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "ask"}),
+    );
+    let connector = json!({
+        "name": "works",
+        "enabled": true,
+        "transport": {"type": "stdio", "command": "true", "args": [], "env": {}}
+    });
+    w.ok("set_connector", json!({"bot": bot, "connector": connector}));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "text": "do connector works__a"}),
+    );
+    open_question(&mut w, &bot, "q-n2");
+    w.ok(
+        "block_tool",
+        json!({"bot": bot, "tool": "works__a", "blocked": true}),
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": "q-n2", "choice": "Approve"})
+        ),
+        "denied"
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": "q-n2", "choice": "Always"})
+        ),
+        "denied"
+    );
+    assert_eq!(answer_lines(&bot_dir), 1);
+    assert_eq!(
+        w.ok("get_permissions", json!({"bot": bot}))["grants"],
+        json!([])
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": "q-n2", "choice": "Deny"}),
+    );
+    turns_ended(&mut w, &bot, "done", 2);
+    assert_eq!(answer_lines(&bot_dir), 2);
+
+    // 3. Paused refuses Approve/Always before engine aborts, while Deny still succeeds.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    fs::write(bot_dir.join("hold-abort"), b"").unwrap();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n3", "text": "do write notes.md"}),
+    );
+    open_question(&mut w, &bot, "q-n3");
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": "q-n3", "choice": "Approve"})
+        ),
+        "paused"
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": "q-n3", "choice": "Always"})
+        ),
+        "paused"
+    );
+    assert_eq!(answer_lines(&bot_dir), 2);
+    assert_eq!(
+        w.ok("get_permissions", json!({"bot": bot}))["grants"],
+        json!([])
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": "q-n3", "choice": "Deny"}),
+    );
+    turns_ended(&mut w, &bot, "done", 3);
+    assert_eq!(answer_lines(&bot_dir), 3);
+    fs::remove_file(bot_dir.join("hold-abort")).unwrap();
+    w.ok("set_paused", json!({"bot": bot, "paused": false}));
+
+    // 4. Token limit uses `self.unattended(bot)`: an unattended-only limit does not block the
+    //    person's interactive turn, whereas `stops: "everything"` refuses Approve/Always with
+    //    `token_limit` while still allowing Deny.
+    w.ok(
+        "set_token_limit",
+        json!({"bot": bot, "day": 100, "stops": "unattended"}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n4", "text": "spend 150"}),
+    );
+    turns_ended(&mut w, &bot, "done", 4);
+
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n5", "text": "do write ok.md"}),
+    );
+    open_question(&mut w, &bot, "q-n5");
+    // Unattended-only limit does NOT block the person's interactive approval.
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": "q-n5", "choice": "Approve"}),
+    );
+    turns_ended(&mut w, &bot, "done", 5);
+    assert_eq!(answer_lines(&bot_dir), 4);
+
+    // With `stops: "everything"`, Approve/Always are refused with `token_limit`, Deny succeeds.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n6", "text": "do write blocked.md"}),
+    );
+    open_question(&mut w, &bot, "q-n6");
+    w.ok(
+        "set_token_limit",
+        json!({"bot": bot, "day": 100, "stops": "everything"}),
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": "q-n6", "choice": "Approve"})
+        ),
+        "token_limit"
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "question": "q-n6", "choice": "Always"})
+        ),
+        "token_limit"
+    );
+    assert_eq!(answer_lines(&bot_dir), 4);
+    assert_eq!(
+        w.ok("get_permissions", json!({"bot": bot}))["grants"],
+        json!([])
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": "q-n6", "choice": "Deny"}),
+    );
+    turns_ended(&mut w, &bot, "done", 6);
+    assert_eq!(answer_lines(&bot_dir), 5);
+}
+
+#[test]
+fn double_click_answer_replay_executes_strictly_once() {
+    let home = home("double-click-answer");
+    let _service = Service::start(&home);
+    let mut w1 = Window::connect(&home);
+    let mut w2 = Window::connect(&home);
+    let bot = w1.create_bot();
+    let bot_dir = home.join("bots").join(&bot);
+
+    w1.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    w1.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "do write once.md"}),
+    );
+    eventually("question open in store", || {
+        w1.ok("open_bot", json!({"bot": bot}))["questions"]
+            .as_array()
+            .is_some_and(|qs| qs.iter().any(|q| q["question"] == "q-n1"))
+    });
+
+    // Gate the fake engine's response to `answer` so the first call stays in flight deterministically.
+    fs::write(bot_dir.join("hold-answer"), b"").unwrap();
+    let req1 = w1.send(
+        "answer",
+        json!({"bot": bot, "question": "q-n1", "choice": "Approve"}),
+    );
+    eventually("first answer reached engine", || {
+        bot_dir.join("holding").exists()
+    });
+
+    // Simultaneous second approval from another client is refused at once with `no_such_question`.
+    assert_eq!(
+        refusal(
+            &mut w2,
+            "answer",
+            json!({"bot": bot, "question": "q-n1", "choice": "Approve"})
+        ),
+        "no_such_question"
+    );
+
+    // Release the engine gate: first answer completes and the engine saw strictly one `answer`.
+    fs::write(bot_dir.join("go"), b"").unwrap();
+    let resp1 = w1.wait_for(|f| f["type"] == "response" && f["id"] == req1);
+    assert_eq!(resp1["success"], true, "{resp1}");
+    turns_ended(&mut w1, &bot, "done", 1);
+
+    let answers = fs::read_to_string(bot_dir.join("answers.log")).unwrap();
+    assert_eq!(answers.lines().count(), 1, "{answers}");
+}
+
+#[test]
+fn remote_code_approval_reevaluates_live_policy_and_allows_deny_while_paused() {
+    let (home, telegram) = (home("remote-code-live-policy"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let bot_dir = home.join("bots").join(&bot);
+
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let pair_code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &pair_code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+
+    // Ask via Telegram so Bate generates a remote short-code (`approve <code>` / `deny <code>`).
+    telegram.say(7, "do write notes.md");
+    let card = telegram.heard(7, 2);
+    let marker = "Reply \"approve ";
+    let start = card
+        .find(marker)
+        .unwrap_or_else(|| panic!("expected remote code in card: {card}"))
+        + marker.len();
+    let short_code: String = card[start..].chars().take_while(|c| *c != '"').collect();
+    assert!(!short_code.is_empty(), "{card}");
+
+    // 1. Tighten permission to Level::Never -> `approve <code>` is refused, question stays open.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "never"}),
+    );
+    telegram.say(7, &format!("approve {short_code}"));
+    let refused_never = telegram.heard(7, 3);
+    assert!(
+        refused_never.contains("Could not approve"),
+        "{refused_never}"
+    );
+    assert!(
+        !bot_dir.join("answers.log").exists(),
+        "engine must not receive answer when Level::Never refuses"
+    );
+
+    // 2. Restore write to `ask`, pause bot (holding abort so question stays open) -> `approve <code>` refused.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "ask"}),
+    );
+    fs::write(bot_dir.join("hold-abort"), b"").unwrap();
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    telegram.say(7, &format!("approve {short_code}"));
+    let refused_paused = telegram.heard(7, 4);
+    assert!(
+        refused_paused.contains("Could not approve") && refused_paused.contains("paused"),
+        "{refused_paused}"
+    );
+    assert!(!bot_dir.join("answers.log").exists());
+
+    // 3. `deny <code>` is NEVER blocked even while paused; closes question and purges short code.
+    telegram.say(7, &format!("deny {short_code}"));
+    let _ = telegram.heard(7, 6);
+    let recent: Vec<String> = telegram
+        .sent_raw
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .take(2)
+        .filter_map(|m| m["text"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        recent.iter().any(|t| t.contains("Denied remotely")),
+        "expected remote deny confirmation in {recent:?}"
+    );
+    assert!(
+        recent.iter().any(|t| t.contains("chose Deny")),
+        "expected turn completion reply in {recent:?}"
+    );
+    eventually("question closed after remote deny", || {
+        w.ok("open_bot", json!({"bot": bot}))["questions"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    });
+    let answers = fs::read_to_string(bot_dir.join("answers.log")).unwrap();
+    assert_eq!(answers.lines().count(), 1, "{answers}");
+    fs::remove_file(bot_dir.join("hold-abort")).unwrap();
+}
+
+#[test]
+fn memory_provenance_tracks_user_bot_untrusted_turn_and_detects_disk_tampering() {
+    let home = home("memory-provenance");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let bot_mem = home.join("bots").join(&bot).join("memory");
+    fs::create_dir_all(&bot_mem).unwrap();
+
+    let note_entry = |w: &mut Window, query: Value, name: &str| -> Value {
+        w.ok("list_memory", query)["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("note `{name}` not found"))
+    };
+
+    // 1. Legacy note without a provenance row omits both `origin` and `tampered`.
+    fs::write(bot_mem.join("legacy.md"), "before provenance").unwrap();
+    let legacy = note_entry(&mut w, json!({"bot": bot}), "legacy.md");
+    assert!(legacy.get("origin").is_none(), "{legacy}");
+    assert!(legacy.get("tampered").is_none(), "{legacy}");
+
+    // 2. `write_memory` records `origin: "user"` and omits `tampered`.
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "prefs.md", "text": "v1"}),
+    );
+    let user_note = note_entry(&mut w, json!({"bot": bot}), "prefs.md");
+    assert_eq!(user_note["origin"], "user");
+    assert!(user_note.get("tampered").is_none(), "{user_note}");
+
+    // 3. Direct disk edit triggers `tampered: true`.
+    fs::write(bot_mem.join("prefs.md"), "tampered on disk").unwrap();
+    let tampered = note_entry(&mut w, json!({"bot": bot}), "prefs.md");
+    assert_eq!(tampered["origin"], "user");
+    assert_eq!(tampered["tampered"], true);
+
+    // 4. Bot write in a normal turn records `origin: "bot"`, no `tampered`.
+    let bot_note_path = bot_mem.join("bot-note.md");
+    w.ok(
+        "prompt",
+        json!({
+            "bot": bot,
+            "nonce": "n1",
+            "text": format!("change {} clean-content", bot_note_path.display())
+        }),
+    );
+    turns_ended(&mut w, &bot, "done", 1);
+    let bot_note = note_entry(&mut w, json!({"bot": bot}), "bot-note.md");
+    assert_eq!(bot_note["origin"], "bot");
+    assert!(bot_note.get("tampered").is_none(), "{bot_note}");
+
+    // 5. Bot write in a turn that called an untrusted tool records `origin: "untrusted_turn"`.
+    let untrusted_path = bot_mem.join("untrusted.md");
+    w.ok(
+        "prompt",
+        json!({
+            "bot": bot,
+            "nonce": "n2",
+            "text": format!("untrusted_change {} from-web", untrusted_path.display())
+        }),
+    );
+    turns_ended(&mut w, &bot, "done", 2);
+    let untrusted = note_entry(&mut w, json!({"bot": bot}), "untrusted.md");
+    assert_eq!(untrusted["origin"], "untrusted_turn");
+    assert!(untrusted.get("tampered").is_none(), "{untrusted}");
+
+    // 6. User editing the note via `write_memory` resets origin to "user" and clears tampered.
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "untrusted.md", "text": "reviewed by user"}),
+    );
+    let cleaned = note_entry(&mut w, json!({"bot": bot}), "untrusted.md");
+    assert_eq!(cleaned["origin"], "user");
+    assert!(cleaned.get("tampered").is_none(), "{cleaned}");
+
+    // 7. Restoring a version also records `origin: "user"` and clears tampered.
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "prefs.md", "text": "v2"}),
+    );
+    let versions = w.ok(
+        "list_memory_versions",
+        json!({"bot": bot, "name": "prefs.md"}),
+    )["versions"]
+        .clone();
+    let ver_id = versions[0]["id"].as_str().unwrap().to_owned();
+    w.ok(
+        "restore_memory_version",
+        json!({"bot": bot, "name": "prefs.md", "version": ver_id}),
+    );
+    let restored = note_entry(&mut w, json!({"bot": bot}), "prefs.md");
+    assert_eq!(restored["origin"], "user");
+    assert!(restored.get("tampered").is_none(), "{restored}");
+
+    // 8. `delete_memory` removes the provenance row from SQLite.
+    w.ok("delete_memory", json!({"bot": bot, "name": "prefs.md"}));
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM memory_provenance WHERE bot = ?1 AND name = 'prefs.md'",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+
+    // 9. `forget_memory` removes the provenance row so a recreated untracked file does not
+    //    inherit the old origin or report false tampering.
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "ephemeral.md", "text": "forget-me-provenance-token"}),
+    );
+    let before_forget = note_entry(&mut w, json!({"bot": bot}), "ephemeral.md");
+    assert_eq!(before_forget["origin"], "user");
+    let forgotten = w.ok(
+        "forget_memory",
+        json!({"bot": bot, "text": "forget-me-provenance-token", "dryRun": false}),
+    );
+    assert!(
+        forgotten["removedNotes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n == "ephemeral.md"),
+        "{forgotten}"
+    );
+    let forget_count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM memory_provenance WHERE bot = ?1 AND name = 'ephemeral.md'",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(forget_count, 0);
+    fs::write(bot_mem.join("ephemeral.md"), "fresh untracked note").unwrap();
+    let recreated = note_entry(&mut w, json!({"bot": bot}), "ephemeral.md");
+    assert!(recreated.get("origin").is_none(), "{recreated}");
+    assert!(recreated.get("tampered").is_none(), "{recreated}");
+
+    // 10. Project notes (`Owner::Project`) omit both `origin` and `tampered`.
+    let proj_id = w.ok(
+        "set_project",
+        json!({"project": {"name": "P", "bots": [bot]}}),
+    )["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok(
+        "write_memory",
+        json!({"projectId": proj_id, "name": "shared.md", "text": "project note"}),
+    );
+    let proj_note = note_entry(&mut w, json!({"projectId": proj_id}), "shared.md");
+    assert!(proj_note.get("origin").is_none(), "{proj_note}");
+    assert!(proj_note.get("tampered").is_none(), "{proj_note}");
 }
