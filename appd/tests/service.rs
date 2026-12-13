@@ -3944,6 +3944,8 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "watch_surfaces",
         // It changes files on this Mac, maybe outside the bot's folder.
         "undo_change",
+        "preview_undo_turn",
+        "undo_turn",
         // So are the files a bot is made from.
         "preview_bot_file",
         "import_bot",
@@ -22967,4 +22969,188 @@ fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() 
         )
         .unwrap();
     assert_eq!(remaining, 0);
+}
+
+#[test]
+fn preview_and_undo_turn_collapses_edits_checks_conflicts_and_reverts_atomically() {
+    build_engine();
+    let call = |id: &str, tool: &str, args: Value| {
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": id, "type": "function",
+            "function": {"name": tool, "arguments": args.to_string()}}]}}]})
+    };
+    let (url, _requests) = scripted_model(vec![
+        // Turn 1: write a.txt (v0 -> v1), create b.txt ("fresh"), edit a.txt (v1 -> v2).
+        call("c1", "write", json!({"path": "a.txt", "content": "v1"})),
+        call("c2", "write", json!({"path": "b.txt", "content": "fresh"})),
+        call(
+            "c3",
+            "edit",
+            json!({"path": "a.txt", "old": "v1", "new": "v2"}),
+        ),
+        json!({"choices": [{"index": 0, "delta": {"content": "Done 1."}}]}),
+        // Turn 2: write a.txt ("t2-a"), create b.txt ("t2-b").
+        call("c4", "write", json!({"path": "a.txt", "content": "t2-a"})),
+        call("c5", "write", json!({"path": "b.txt", "content": "t2-b"})),
+        json!({"choices": [{"index": 0, "delta": {"content": "Done 2."}}]}),
+        // Turn 3: write a.txt ("t3-a"), create b.txt ("t3-b") for partial-undo refusal check.
+        call("c6", "write", json!({"path": "a.txt", "content": "t3-a"})),
+        call("c7", "write", json!({"path": "b.txt", "content": "t3-b"})),
+        json!({"choices": [{"index": 0, "delta": {"content": "Done 3."}}]}),
+    ]);
+    let home = home("turn-batch-undo");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "always"}),
+    );
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let a = dir.join("a.txt");
+    let b = dir.join("b.txt");
+    fs::write(&a, "v0").unwrap();
+
+    // Unknown turn is refused cleanly.
+    assert_eq!(
+        refused(
+            &mut w,
+            "preview_undo_turn",
+            json!({"bot": bot, "turnId": "missing"})
+        ),
+        "no_such_change"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "undo_turn",
+            json!({"bot": bot, "turnId": "missing"})
+        ),
+        "no_such_change"
+    );
+
+    // Turn 1: writes 2 files and edits a.txt twice.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "turn-1", "text": "go 1"}),
+    );
+    let end1 = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end1["entry"]["reason"], "done", "{end1}");
+    assert_eq!(text_of(&a), "v2");
+    assert_eq!(text_of(&b), "fresh");
+
+    let preview1 = w.ok("preview_undo_turn", json!({"bot": bot, "turnId": "turn-1"}));
+    assert_eq!(preview1["turnId"], "turn-1");
+    assert_eq!(preview1["canUndo"], true, "{preview1}");
+    let files1 = preview1["files"].as_array().unwrap();
+    assert_eq!(files1.len(), 2, "{preview1}");
+    // Ordered by last touch newest first: a.txt (edited last), then b.txt.
+    assert_eq!(files1[0]["path"], a.to_str().unwrap());
+    assert_eq!(files1[0]["action"], "restore");
+    assert_eq!(files1[0]["conflict"], false);
+    assert!(files1[0].get("reason").is_none());
+    assert_eq!(files1[1]["path"], b.to_str().unwrap());
+    assert_eq!(files1[1]["action"], "delete");
+    assert_eq!(files1[1]["conflict"], false);
+    assert!(files1[1].get("reason").is_none());
+
+    let undone1 = w.ok("undo_turn", json!({"bot": bot, "turnId": "turn-1"}));
+    assert_eq!(undone1["turnId"], "turn-1");
+    assert_eq!(undone1["reverted"], 2);
+    assert_eq!(text_of(&a), "v0");
+    assert!(!b.exists());
+
+    // Every tool call in turn-1 was recorded as undone in the transcript.
+    let undone_entries: Vec<Value> = history(&mut w, &bot)
+        .into_iter()
+        .filter(|e| e["type"] == "undone")
+        .collect();
+    assert_eq!(undone_entries.len(), 3, "{undone_entries:?}");
+
+    // Repeat undo_turn and preview_undo_turn on turn-1 are refused.
+    assert_eq!(
+        refused(&mut w, "undo_turn", json!({"bot": bot, "turnId": "turn-1"})),
+        "bad_request"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "preview_undo_turn",
+            json!({"bot": bot, "turnId": "turn-1"})
+        ),
+        "bad_request"
+    );
+
+    // Turn 2: external conflict on b.txt blocks non-forced undo_turn with ZERO files touched.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "turn-2", "text": "go 2"}),
+    );
+    let end2 = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end2["entry"]["reason"], "done", "{end2}");
+    assert_eq!(text_of(&a), "t2-a");
+    assert_eq!(text_of(&b), "t2-b");
+
+    fs::write(&b, "external").unwrap();
+    let preview2 = w.ok("preview_undo_turn", json!({"bot": bot, "turnId": "turn-2"}));
+    assert_eq!(preview2["canUndo"], false, "{preview2}");
+    let files2 = preview2["files"].as_array().unwrap();
+    assert_eq!(files2.len(), 2);
+    assert_eq!(files2[0]["path"], b.to_str().unwrap());
+    assert_eq!(files2[0]["conflict"], true);
+    assert!(files2[0]["reason"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(files2[1]["path"], a.to_str().unwrap());
+    assert_eq!(files2[1]["conflict"], false);
+
+    assert_eq!(
+        refused(
+            &mut w,
+            "undo_turn",
+            json!({"bot": bot, "turnId": "turn-2", "force": false})
+        ),
+        "changed"
+    );
+    // Atomicity: a.txt was NOT reverted while b.txt conflicted.
+    assert_eq!(text_of(&a), "t2-a");
+    assert_eq!(text_of(&b), "external");
+
+    // Forced undo_turn succeeds and reverts both files.
+    let undone2 = w.ok(
+        "undo_turn",
+        json!({"bot": bot, "turnId": "turn-2", "force": true}),
+    );
+    assert_eq!(undone2["turnId"], "turn-2");
+    assert_eq!(undone2["reverted"], 2);
+    assert_eq!(text_of(&a), "v0");
+    assert!(!b.exists());
+
+    // Turn 3: undoing one call via undo_change causes undo_turn / preview_undo_turn to refuse.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "turn-3", "text": "go 3"}),
+    );
+    let end3 = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end3["entry"]["reason"], "done", "{end3}");
+    let c6_undo = history(&mut w, &bot)
+        .into_iter()
+        .find(|e| e["type"] == "tool_end" && e["call"] == "c6")
+        .and_then(|e| e["undo"].as_str().map(str::to_owned))
+        .expect("c6 undo id");
+    w.ok("undo_change", json!({"bot": bot, "change": c6_undo}));
+    assert_eq!(
+        refused(
+            &mut w,
+            "preview_undo_turn",
+            json!({"bot": bot, "turnId": "turn-3"})
+        ),
+        "bad_request"
+    );
+    assert_eq!(
+        refused(&mut w, "undo_turn", json!({"bot": bot, "turnId": "turn-3"})),
+        "bad_request"
+    );
 }

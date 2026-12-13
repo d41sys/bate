@@ -48,6 +48,8 @@ pub struct Kept {
     /// On a call's first copy: how many copies the call kept, this one included (1 for a
     /// call that kept one). An undo of the call needs every one of them.
     pub copies: u32,
+    /// The turn nonce during which a bot made this copy (`None` for user versions or legacy rows).
+    pub turn_id: Option<String>,
     /// Output only: the bot whose copy it is, and whether the change was undone.
     pub bot: Option<String>,
     pub undone: bool,
@@ -55,7 +57,7 @@ pub struct Kept {
 
 /// The columns `kept_row` reads.
 const KEPT_COLUMNS: &str =
-    "id, bot, conversation, path, earlier, after_sum, who, at, undone_at, change, copies";
+    "id, bot, conversation, path, earlier, after_sum, who, at, undone_at, change, copies, turn_id";
 
 fn kept_row(r: &rusqlite::Row) -> Result<Kept> {
     Ok(Kept {
@@ -74,6 +76,7 @@ fn kept_row(r: &rusqlite::Row) -> Result<Kept> {
         undone: r.get::<_, Option<u64>>(8)?.is_some(),
         change: r.get(9)?,
         copies: r.get(10)?,
+        turn_id: r.get(11)?,
     })
 }
 
@@ -438,7 +441,7 @@ CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project T
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
 CREATE INDEX IF NOT EXISTS mail_to ON mail(to_bot, state, seq);
 CREATE INDEX IF NOT EXISTS mail_from ON mail(from_bot);
-CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1, turn_id TEXT);
 CREATE INDEX IF NOT EXISTS file_copies_path ON file_copies(path);
 CREATE TABLE IF NOT EXISTS seen(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS search_items(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
@@ -663,6 +666,13 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     tx.execute(
         "CREATE INDEX IF NOT EXISTS file_copies_change ON file_copies(change)",
+        [],
+    )?;
+    if !has_column(&tx, "file_copies", "turn_id")? {
+        tx.execute("ALTER TABLE file_copies ADD COLUMN turn_id TEXT", [])?;
+    }
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS file_copies_turn ON file_copies(bot, turn_id, n)",
         [],
     )?;
     if let Some(version) = rebuild {
@@ -4126,9 +4136,22 @@ impl Store {
         };
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO file_copies(id, bot, project, conversation, path, earlier, after_sum, who, at, change, copies) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![k.id, bot, project, k.conversation, k.path, k.earlier, k.after, k.who, k.at, k.change, k.copies],
+            "INSERT INTO file_copies(id, bot, project, conversation, path, earlier, after_sum, who, at, change, copies, turn_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                k.id,
+                bot,
+                project,
+                k.conversation,
+                k.path,
+                k.earlier,
+                k.after,
+                k.who,
+                k.at,
+                k.change,
+                k.copies,
+                k.turn_id
+            ],
         )?;
         tx.execute(
             "DELETE FROM file_copies WHERE n IN (SELECT n FROM (SELECT n, \
@@ -4185,6 +4208,24 @@ impl Store {
                 params![id, at],
             )
             .map(drop)
+    }
+
+    /// Every bot copy kept during `turn_id` for `bot`, oldest first (`n ASC`).
+    pub fn turn_copies(&self, bot: &str, turn_id: &str) -> Result<Vec<Kept>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "SELECT {KEPT_COLUMNS} FROM file_copies \
+             WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 ORDER BY n ASC"
+        ))?;
+        stmt.query_map([bot, turn_id], kept_row)?.collect()
+    }
+
+    /// Marks every not-yet-undone bot copy of `turn_id` for `bot` as undone.
+    pub fn set_turn_undone(&self, bot: &str, turn_id: &str, at: u64) -> Result<usize> {
+        self.0.execute(
+            "UPDATE file_copies SET undone_at = ?3 \
+             WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 AND undone_at IS NULL",
+            params![bot, turn_id, at],
+        )
     }
 
     /// The earlier versions of the file at `path` (those with content), newest first.
@@ -4482,6 +4523,7 @@ mod tests {
             bot: None,
             change: None,
             copies: 1,
+            turn_id: None,
             undone: false,
         };
         store.keep(Owner::Bot("b2"), &copy("other", 1)).unwrap();
@@ -5745,6 +5787,107 @@ mod tests {
             store.list_step_frames("b", None, None, 50).unwrap().len(),
             1
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_copies_turn_id_migrates_scopes_and_cascades_on_bot_delete() {
+        let dir = std::env::temp_dir().join(format!("appd-store-turn-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        // Create a real database, then downgrade `file_copies` to pre-`turn_id` schema to exercise
+        // the additive migration path on reopen.
+        drop(Store::open(&db_path).unwrap());
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "DROP INDEX IF EXISTS file_copies_turn;
+                 DROP TABLE file_copies;
+                 CREATE TABLE file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, \
+                 bot TEXT REFERENCES bots(id) ON DELETE CASCADE, \
+                 project TEXT REFERENCES projects(id) ON DELETE CASCADE, \
+                 conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, \
+                 who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, \
+                 told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1);",
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(&db_path).unwrap();
+        assert!(has_column(&store.0, "file_copies", "turn_id").unwrap());
+        let has_turn_index: i64 = store
+            .0
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'file_copies_turn'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_turn_index, 1);
+
+        store.create_bot("b1", "Ada", 1).unwrap();
+        store.create_bot("b2", "Bo", 1).unwrap();
+        let make = |id: &str, path: &str, who: &'static str, turn: Option<&str>| Kept {
+            id: id.into(),
+            conversation: "c1".into(),
+            path: path.into(),
+            earlier: Some(b"old".to_vec()),
+            after: Some("sum".into()),
+            who,
+            at: 10,
+            change: None,
+            copies: 1,
+            turn_id: turn.map(str::to_owned),
+            bot: None,
+            undone: false,
+        };
+        store
+            .keep(Owner::Bot("b1"), &make("k1", "/w/a.txt", "bot", Some("t1")))
+            .unwrap();
+        store
+            .keep(Owner::Bot("b1"), &make("k2", "/w/b.txt", "bot", Some("t1")))
+            .unwrap();
+        // User version with the same turn_id must be excluded from turn_copies.
+        store
+            .keep(
+                Owner::Bot("b1"),
+                &make("k-user", "/w/a.txt", "user", Some("t1")),
+            )
+            .unwrap();
+        store
+            .keep(Owner::Bot("b1"), &make("k3", "/w/c.txt", "bot", Some("t2")))
+            .unwrap();
+        store
+            .keep(Owner::Bot("b2"), &make("k4", "/w/a.txt", "bot", Some("t1")))
+            .unwrap();
+
+        let t1 = store.turn_copies("b1", "t1").unwrap();
+        assert_eq!(
+            t1.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(),
+            ["k1", "k2"]
+        );
+        assert!(t1.iter().all(|k| k.turn_id.as_deref() == Some("t1")));
+
+        assert_eq!(store.set_turn_undone("b1", "t1", 99).unwrap(), 2);
+        assert_eq!(store.set_turn_undone("b1", "t1", 100).unwrap(), 0);
+        assert!(
+            store
+                .turn_copies("b1", "t1")
+                .unwrap()
+                .iter()
+                .all(|k| k.undone)
+        );
+        // Other turns and other bots stay untouched.
+        assert!(!store.turn_copies("b1", "t2").unwrap()[0].undone);
+        assert!(!store.turn_copies("b2", "t1").unwrap()[0].undone);
+
+        // Deleting b1 cascades its file_copies rows while leaving b2's intact.
+        store.delete_bot("b1").unwrap();
+        assert!(store.turn_copies("b1", "t1").unwrap().is_empty());
+        assert!(store.turn_copies("b1", "t2").unwrap().is_empty());
+        assert_eq!(store.turn_copies("b2", "t1").unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

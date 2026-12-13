@@ -278,6 +278,17 @@ pub enum Msg {
         result: Result<String, String>,
         reply: Sender<Result<String, String>>,
     },
+    /// A turn undo finished off the core thread.
+    TurnUndone {
+        client: u64,
+        id: Value,
+        bot: String,
+        turn_id: String,
+        /// Distinct root copies (`change.is_none()`) as `(conversation, root_id)`, to record
+        /// `{"type": "undone", "undo": root_id}` in the transcript on success.
+        roots: Vec<(String, String)>,
+        outcome: undo::TurnUndoOutcome,
+    },
     /// The service was asked to stop.
     Shutdown,
     /// `event: None`: the engine closed its output (it exited or broke the protocol).
@@ -764,6 +775,8 @@ struct Running {
     waiting: HashMap<String, Waiter>,
     /// Between `turn_start` and `turn_end`.
     busy: bool,
+    /// The active turn's nonce (`Event::TurnStart { nonce }`), cleared on `TurnEnd` or engine exit.
+    turn_id: Option<String>,
     /// `compact` requests the engine has not answered yet.
     compacting: u32,
     /// The message from another bot, or from a chat, that the running turn answers.
@@ -997,6 +1010,8 @@ pub struct Core {
     mcp_inflight: HashMap<String, McpInflight>,
     /// Bots whose folder is on its way to the Trash: they take no command and start no engine.
     deleting: HashSet<String>,
+    /// Bots currently running an off-thread `undo_turn`.
+    undoing: HashSet<String>,
     /// The proxy that holds each limited bot's browser to its hosts. Chrome cannot send a key, so
     /// each such bot has a listener of its own, shut down when the bot is deleted or the service
     /// stops.
@@ -1111,6 +1126,7 @@ impl Core {
             mcp_pending: HashMap::new(),
             mcp_inflight: HashMap::new(),
             deleting: HashSet::new(),
+            undoing: HashSet::new(),
             browser_proxies: HashMap::new(),
             lan,
             channels: HashMap::new(),
@@ -1595,6 +1611,54 @@ impl Core {
                 command,
                 result,
             } => self.reply(client, &id, command, result),
+            Msg::TurnUndone {
+                client,
+                id,
+                bot,
+                turn_id,
+                roots,
+                outcome,
+            } => {
+                self.undoing.remove(&bot);
+                for b in &outcome.backups {
+                    if let Err(e) = self.store.keep(Owner::Bot(&bot), b) {
+                        log!("bot {bot}: undo version not kept: {e}");
+                    }
+                }
+                let reply = match outcome.result {
+                    Ok(()) => match self.store.set_turn_undone(&bot, &turn_id, now_ms()) {
+                        Ok(_) => {
+                            for (conversation, root_id) in roots {
+                                self.record(
+                                    &bot,
+                                    &conversation,
+                                    json!({"type": "undone", "undo": root_id}),
+                                );
+                            }
+                            self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
+                            if let Ok(Some(Project {
+                                id: Some(project), ..
+                            })) = self.project_of(&bot)
+                            {
+                                self.broadcast(
+                                    &json!({"type": "memory_changed", "projectId": project}),
+                                );
+                            }
+                            Ok(json!({
+                                "turnId": turn_id,
+                                "reverted": outcome.reverted,
+                            }))
+                        }
+                        Err(e) => Err(internal(e)),
+                    },
+                    Err(undo::Failure::Changed(path)) => {
+                        Err(("changed", format!("{path} is no longer as the bot left it")))
+                    }
+                    Err(undo::Failure::Other(e)) => Err(("internal", e)),
+                };
+                self.reply(client, &id, "undo_turn", reply);
+                self.drain_queue(&bot);
+            }
             Msg::BotTrashed {
                 client,
                 id,
@@ -2952,6 +3016,8 @@ impl Core {
                 Ok(Some(json!({"notes": notes})))
             }
             "undo_change" => self.undo_change(f),
+            "preview_undo_turn" => self.preview_undo_turn(client, id, f),
+            "undo_turn" => self.undo_turn(client, id, f),
             "list_changes" => {
                 let bot = self.bot_of(f)?;
                 let conversation = f.get("conversation").and_then(Value::as_str);
@@ -3754,6 +3820,12 @@ impl Core {
             }
             "delete_bot" => {
                 let bot = self.bot_of(f)?;
+                if self.undoing.contains(&bot) {
+                    return Err((
+                        "busy",
+                        "an undo is running for this bot; wait for it to finish".into(),
+                    ));
+                }
                 let name = self
                     .store
                     .bot(&bot)
@@ -4565,6 +4637,7 @@ impl Core {
                                 at: now_ms(),
                                 change: None,
                                 copies: 1,
+                                turn_id: None,
                                 undone: false,
                             };
                             let _ = self.store.keep(Owner::Bot(&bot), &copy);
@@ -5421,6 +5494,7 @@ impl Core {
                 queued: Vec::new(),
                 waiting: HashMap::new(),
                 busy: false,
+                turn_id: None,
                 compacting: 0,
                 call: None,
                 routine: None,
@@ -6044,12 +6118,105 @@ impl Core {
         })
     }
 
+    fn undo_roots(&self, bot: &str) -> Vec<PathBuf> {
+        [paths::bot_dir(bot), PathBuf::from(self.work_folder(bot))]
+            .iter()
+            .filter_map(|dir| dir.canonicalize().ok())
+            .collect()
+    }
+
+    fn turn_error_refusal(e: undo::TurnError) -> Refusal {
+        match e {
+            undo::TurnError::Missing(msg) => ("no_such_change", msg.into()),
+            undo::TurnError::AlreadyUndone(msg) => bad(msg),
+        }
+    }
+
+    /// `preview_undo_turn`: pre-flight conflict check for undoing every kept file change of a
+    /// turn, run off the core thread.
+    fn preview_undo_turn(&mut self, client: u64, id: &Value, f: &Value) -> Reply {
+        let bot = self.bot_of(f)?;
+        let turn_id = str_field(f, "turnId")?.to_owned();
+        let copies = self.store.turn_copies(&bot, &turn_id).map_err(internal)?;
+        undo::validate_turn_copies(&copies).map_err(Self::turn_error_refusal)?;
+        let roots = self.undo_roots(&bot);
+        let whole = self.store.whole_disk(&bot).map_err(internal)?;
+        self.reply_later(client, id, "preview_undo_turn", move || {
+            let files = undo::preview_turn(&copies, &roots, whole).map_err(|e| match e {
+                undo::Failure::Changed(path) => {
+                    ("changed", format!("{path} is no longer as the bot left it"))
+                }
+                undo::Failure::Other(msg) => ("internal", msg),
+            })?;
+            let can_undo = !files.iter().any(|file| file.conflict);
+            Ok(json!({
+                "turnId": turn_id,
+                "files": files,
+                "canUndo": can_undo,
+            }))
+        });
+        Ok(None)
+    }
+
+    /// `undo_turn`: reverts every kept file change of a turn on a worker thread, after pre-flight
+    /// conflict verification across all collapsed paths.
+    fn undo_turn(&mut self, client: u64, id: &Value, f: &Value) -> Reply {
+        let bot = self.bot_of(f)?;
+        let turn_id = str_field(f, "turnId")?.to_owned();
+        let force = f.get("force").and_then(Value::as_bool).unwrap_or(false);
+        if self.checking(&bot)
+            || self
+                .engines
+                .get(&bot)
+                .is_some_and(|r| r.busy || r.compacting > 0)
+        {
+            return Err(("busy", "the bot is in a turn; stop it first".into()));
+        }
+        if self.undoing.contains(&bot) {
+            return Err((
+                "busy",
+                "another undo is already running for this bot".into(),
+            ));
+        }
+        let copies = self.store.turn_copies(&bot, &turn_id).map_err(internal)?;
+        undo::validate_turn_copies(&copies).map_err(Self::turn_error_refusal)?;
+        let mut seen_roots = HashSet::new();
+        let mut root_ids = Vec::new();
+        for k in copies.iter().filter(|k| k.change.is_none()) {
+            if seen_roots.insert(k.id.clone()) {
+                root_ids.push((k.conversation.clone(), k.id.clone()));
+            }
+        }
+        let roots = self.undo_roots(&bot);
+        let whole = self.store.whole_disk(&bot).map_err(internal)?;
+        self.undoing.insert(bot.clone());
+        let (tx, id) = (self.tx.clone(), id.clone());
+        thread::spawn(move || {
+            let outcome = undo::undo_turn(&copies, &roots, whole, force);
+            let _ = tx.send(Msg::TurnUndone {
+                client,
+                id,
+                bot,
+                turn_id,
+                roots: root_ids,
+                outcome,
+            });
+        });
+        Ok(None)
+    }
+
     /// Where a memory command works: the notes of the project `projectId` if given, else the
     /// bot's own. Also the frame that tells the windows of a change there.
     /// `undo_change`: puts back every file a bot's `write`, `edit` or `apply_patch` changed (see
     /// "Undo" in PROTOCOL.md).
     fn undo_change(&mut self, f: &Value) -> Reply {
         let bot = self.bot_of(f)?;
+        if self.undoing.contains(&bot) {
+            return Err((
+                "busy",
+                "another undo is already running for this bot".into(),
+            ));
+        }
         let id = str_field(f, "change")?;
         let force = f.get("force").and_then(Value::as_bool).unwrap_or(false);
         let copies = self.store.change(&bot, id).map_err(internal)?;
@@ -6063,10 +6230,7 @@ impl Core {
             return Err(bad("that change was undone already"));
         }
         // The folders the bot may change; a link in them is looked through now, and never again.
-        let roots: Vec<PathBuf> = [paths::bot_dir(&bot), PathBuf::from(self.work_folder(&bot))]
-            .iter()
-            .filter_map(|dir| dir.canonicalize().ok())
-            .collect();
+        let roots = self.undo_roots(&bot);
         let whole = self.store.whole_disk(&bot).map_err(internal)?;
         match undo::undo(&self.store, &bot, &copies, &roots, whole, force) {
             Ok(()) => {}
@@ -6129,6 +6293,7 @@ impl Core {
             bot: None,
             change: None,
             copies: 1,
+            turn_id: None,
             undone: false,
         };
         self.store.keep(owner, &copy).map_err(internal)
@@ -6607,6 +6772,7 @@ impl Core {
     fn free(&self, bot: &str) -> bool {
         !self.occupied(bot)
             && !self.holds.contains_key(bot)
+            && !self.undoing.contains(bot)
             && self.engines.get(bot).is_none_or(|r| r.compacting == 0)
     }
 
@@ -9762,10 +9928,10 @@ impl Core {
         } = &ev
         {
             // Not for the transcript: the `undo` of the call's `tool_end` names it, or its `change`.
-            let conversation = self
-                .engines
-                .get(bot)
-                .map_or_else(String::new, |r| r.conversation.clone());
+            let (conversation, turn_id) = self.engines.get(bot).map_or_else(
+                || (String::new(), None),
+                |r| (r.conversation.clone(), r.turn_id.clone()),
+            );
             let copy = Kept {
                 id: id.clone(),
                 conversation,
@@ -9777,6 +9943,7 @@ impl Core {
                 bot: None,
                 change: change.clone(),
                 copies: copies.unwrap_or(1),
+                turn_id,
                 undone: false,
             };
             let too_long = copy
@@ -9890,6 +10057,10 @@ impl Core {
             }
             Event::TurnStart { .. } | Event::TurnEnd { .. } => {
                 r.busy = matches!(ev, Event::TurnStart { .. });
+                r.turn_id = match &ev {
+                    Event::TurnStart { nonce } => Some(nonce.clone()),
+                    _ => None,
+                };
                 r.approved_once.clear();
                 if r.busy {
                     r.limited = None;

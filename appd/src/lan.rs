@@ -1538,6 +1538,8 @@ mod tests {
         "install_update",
         "set_disk_access",
         "undo_change",
+        "preview_undo_turn",
+        "undo_turn",
         "list_changes",
         "read_change",
         "set_network",
