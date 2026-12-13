@@ -234,11 +234,14 @@ fn scan_text_file(
     }
     let Ok(file) = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
     else {
         return;
     };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return;
+    }
     let cap = MAX_SCAN_FILE_BYTES.min(*remaining_bytes);
     let mut buf = Vec::new();
     if file.take(cap).read_to_end(&mut buf).is_err() {
