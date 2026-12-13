@@ -487,6 +487,16 @@ fn validate_grant_for_question(
     Ok((grant_target.to_owned(), scope))
 }
 
+/// Attaches plain-English approval warnings to a serialized `question` entry when any inspected
+/// text contains hidden/reordering characters, Punycode labels (`xn--`), or mixed-script
+/// lookalikes. Omits `"warnings"` when empty for backward compatibility.
+fn attach_question_warnings(entry: &mut Value, texts: &[&str]) {
+    let warnings = proto::reveal::detect_approval_warnings_all(texts.iter().copied());
+    if !warnings.is_empty() {
+        entry["warnings"] = json!(warnings);
+    }
+}
+
 /// The rules of a bot's name and look, for `create_bot` and `set_bot` and for a bot file.
 pub fn check_bot_name(name: &str) -> Result<(), &'static str> {
     if name.is_empty() || name.chars().count() > 80 {
@@ -7789,21 +7799,23 @@ impl Core {
             }
         };
         let question = format!("check-{}", sys::random_hex(6));
+        let title = format!(
+            "{} wants to run a command to check its work",
+            self.name_of(bot)
+        );
         let ev = Event::Question {
             question: question.clone(),
-            title: format!(
-                "{} wants to run a command to check its work",
-                self.name_of(bot)
-            ),
+            title: title.clone(),
             options: vec![APPROVE.into(), DENY.into()],
             kind: Some(Kind::Run),
-            target: Some(command),
+            target: Some(command.clone()),
             secret: None,
         };
         let mut entry = serde_json::to_value(&ev).expect("serializable");
         entry["folder"] = json!(self.work_folder(bot));
         entry["askedBy"] = json!(askers.iter().map(|id| self.name_of(id)).collect::<Vec<_>>());
         entry["handoff"] = json!(mail);
+        attach_question_warnings(&mut entry, &[&title, &command]);
         if let Err(e) = self.store.put_question(&conversation, &question, &entry) {
             let why = format!("the person could not be asked: {e}");
             return self.end_check(bot, "not_run", &why, "");
@@ -8066,6 +8078,11 @@ impl Core {
                 })
                 .expect("serializable");
                 entry["mcpBridge"] = json!(true);
+                let mut inspect = vec![title.as_str(), target.as_str(), call.tool.as_str()];
+                if let Some(url) = call.arguments.get("url").and_then(Value::as_str) {
+                    inspect.push(url);
+                }
+                attach_question_warnings(&mut entry, &inspect);
                 if let Err(e) = self.store.put_question(&conversation, &qid, &entry) {
                     log!("bot {}: mcp question not stored: {e}", call.bot);
                     let _ = call.reply.send(Err("could not open approval card".into()));
@@ -9830,6 +9847,22 @@ impl Core {
             if !asked_by.is_empty() {
                 entry["askedBy"] = json!(asked_by);
             }
+            if let Event::Question {
+                title,
+                target,
+                secret,
+                ..
+            } = ev
+            {
+                let mut inspect = vec![title.as_str()];
+                if let Some(target) = target.as_deref() {
+                    inspect.push(target);
+                }
+                if let Some(wanted) = secret.as_ref() {
+                    inspect.push(wanted.site.as_str());
+                }
+                attach_question_warnings(&mut entry, &inspect);
+            }
             entry
         };
         // A turn whose next model request was refused for the limit ends with `limit`, not as
@@ -10103,6 +10136,12 @@ impl Core {
                                 "\n(Hidden or reordering characters are shown in brackets.)",
                             );
                         }
+                        if let Some(warnings) = entry.get("warnings").and_then(Value::as_array) {
+                            for warning in warnings.iter().filter_map(Value::as_str) {
+                                card.push_str("\nWarning: ");
+                                card.push_str(warning);
+                            }
+                        }
                         let is_tier3 = kind_opt.is_some_and(|k| {
                             self.is_hard_stop_action(bot, k, target.as_deref().unwrap_or(""), title)
                         });
@@ -10121,10 +10160,16 @@ impl Core {
                             self.ask_chat(bot, kind, &chat, question, &card);
                         }
                     } else {
-                        let note = format!(
+                        let mut note = format!(
                             "The bot waits for your answer in Bate: {}",
                             proto::reveal::mark_plain(title)
                         );
+                        if let Some(warnings) = entry.get("warnings").and_then(Value::as_array) {
+                            for warning in warnings.iter().filter_map(Value::as_str) {
+                                note.push_str("\nWarning: ");
+                                note.push_str(warning);
+                            }
+                        }
                         self.say(bot, kind, &chat, &note);
                     }
                 }
