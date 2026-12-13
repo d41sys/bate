@@ -402,6 +402,8 @@ CREATE TABLE IF NOT EXISTS permissions(bot TEXT NOT NULL REFERENCES bots(id) ON 
 CREATE TABLE IF NOT EXISTS grants(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'exact', PRIMARY KEY(bot, kind, target));
 CREATE TABLE IF NOT EXISTS conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'exact', PRIMARY KEY(conversation, kind, target));
 CREATE TABLE IF NOT EXISTS usage(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, day TEXT NOT NULL, conversation TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, day, conversation));
+CREATE TABLE IF NOT EXISTS token_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, source TEXT NOT NULL, model TEXT NOT NULL, input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_token_events_bot_at ON token_events(bot, at);
 CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, day INTEGER, month INTEGER, everything INTEGER NOT NULL DEFAULT 0, daily_spend_cents INTEGER DEFAULT 200);
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
@@ -492,6 +494,7 @@ const BOT_TABLES: &[&str] = &[
     "channels",
     "chats",
     "usage",
+    "token_events",
     "token_limits",
     "secrets",
     "later",
@@ -1006,6 +1009,18 @@ fn snippet(text: &str, needle: &str) -> Option<String> {
         shown.push('…');
     }
     Some(shown.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Retention window for per-call `token_events` rows (90 days in milliseconds).
+pub const TOKEN_EVENTS_RETENTION_MS: u64 = 90 * 24 * 60 * 60 * 1000;
+
+/// Aggregated token counts for one attribution key (`source` or `model`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TokenBreakdownRow {
+    pub key: String,
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
 }
 
 /// What a bot may use, in tokens and daily USD cents; a missing number is no limit.
@@ -1703,6 +1718,90 @@ impl Store {
                 Ok((used, r.get(3)?))
             },
         )
+    }
+
+    /// Records one attributed model-call usage delta in `token_events` and prunes events for
+    /// `bot` older than `TOKEN_EVENTS_RETENTION_MS` (90 days).
+    pub fn add_token_event(
+        &self,
+        bot: &str,
+        source: &str,
+        model: &str,
+        used: proto::Tokens,
+        at_ms: u64,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO token_events(bot, source, model, input, cached, output, at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                bot,
+                source,
+                model,
+                used.input,
+                used.cached,
+                used.output,
+                at_ms
+            ],
+        )?;
+        if let Some(cutoff) = at_ms.checked_sub(TOKEN_EVENTS_RETENTION_MS) {
+            self.0.execute(
+                "DELETE FROM token_events WHERE bot = ?1 AND at < ?2",
+                params![bot, cutoff],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Deletes all `token_events` rows older than `cutoff_ms` across all bots.
+    pub fn prune_token_events(&self, cutoff_ms: u64) -> Result<usize> {
+        self.0
+            .execute("DELETE FROM token_events WHERE at < ?1", params![cutoff_ms])
+    }
+
+    /// Per-source and per-model token usage totals for `bot` from `since_ms` onward, ordered by
+    /// total (`input + output`) descending, then key ascending.
+    pub fn token_breakdown(
+        &self,
+        bot: &str,
+        since_ms: u64,
+    ) -> Result<(Vec<TokenBreakdownRow>, Vec<TokenBreakdownRow>)> {
+        let mut by_source_stmt = self.0.prepare_cached(
+            "SELECT source, COALESCE(SUM(input), 0), COALESCE(SUM(cached), 0), COALESCE(SUM(output), 0) \
+             FROM token_events \
+             WHERE bot = ?1 AND at >= ?2 \
+             GROUP BY source \
+             ORDER BY (SUM(input) + SUM(output)) DESC, source ASC",
+        )?;
+        let by_source = by_source_stmt
+            .query_map(params![bot, since_ms], |r| {
+                Ok(TokenBreakdownRow {
+                    key: r.get(0)?,
+                    input: r.get(1)?,
+                    cached: r.get(2)?,
+                    output: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+
+        let mut by_model_stmt = self.0.prepare_cached(
+            "SELECT model, COALESCE(SUM(input), 0), COALESCE(SUM(cached), 0), COALESCE(SUM(output), 0) \
+             FROM token_events \
+             WHERE bot = ?1 AND at >= ?2 \
+             GROUP BY model \
+             ORDER BY (SUM(input) + SUM(output)) DESC, model ASC",
+        )?;
+        let by_model = by_model_stmt
+            .query_map(params![bot, since_ms], |r| {
+                Ok(TokenBreakdownRow {
+                    key: r.get(0)?,
+                    input: r.get(1)?,
+                    cached: r.get(2)?,
+                    output: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+
+        Ok((by_source, by_model))
     }
 
     /// The token and daily spend limit of `bot`; defaults to $2.00/day spend cap unless changed.
@@ -4660,6 +4759,7 @@ mod tests {
             store
                 .add_usage(id, "2026-01-01", &conversation[id], true, used)
                 .unwrap();
+            store.add_token_event(id, "chat", "m", used, 1).unwrap();
             let limit = TokenLimit {
                 day: Some(1),
                 ..TokenLimit::default()
@@ -4744,6 +4844,7 @@ mod tests {
             assert_eq!(count(&store, table, "bot", "a"), 0, "{table}");
         }
         assert_eq!(count(&store, "conversations", "bot", "a"), 0);
+        assert_eq!(count(&store, "token_events", "bot", "b"), 1);
         assert_eq!(count(&store, "step_frames", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
@@ -5745,6 +5846,102 @@ mod tests {
             store.list_step_frames("b", None, None, 50).unwrap().len(),
             1
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn token_events_insert_aggregate_prune_and_cascade() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-token-events-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bea", 1).unwrap();
+
+        assert!(BOT_TABLES.contains(&"token_events"));
+
+        let now = 200 * 24 * 60 * 60 * 1000u64;
+        let old = now - TOKEN_EVENTS_RETENTION_MS - 1_000;
+        let recent = now - 1_000;
+        let tok = |input, cached, output| proto::Tokens {
+            input,
+            cached,
+            cache_write: 0,
+            output,
+        };
+
+        // Insert an expired row first, then recent rows; inserting at `now` auto-prunes the old row.
+        store
+            .add_token_event("a", "chat", "m-old", tok(500, 0, 500), old)
+            .unwrap();
+        store
+            .add_token_event("a", "chat", "m1", tok(100, 40, 20), recent)
+            .unwrap();
+        store
+            .add_token_event("a", "routine:r1", "m1", tok(200, 100, 50), now)
+            .unwrap();
+        store
+            .add_token_event("a", "check", "m2", tok(50, 0, 10), now)
+            .unwrap();
+        store
+            .add_token_event("b", "chat", "m1", tok(30, 10, 5), old)
+            .unwrap();
+
+        let (by_source, by_model) = store
+            .token_breakdown("a", now - TOKEN_EVENTS_RETENTION_MS)
+            .unwrap();
+        assert_eq!(
+            by_source,
+            vec![
+                TokenBreakdownRow {
+                    key: "routine:r1".into(),
+                    input: 200,
+                    cached: 100,
+                    output: 50,
+                },
+                TokenBreakdownRow {
+                    key: "chat".into(),
+                    input: 100,
+                    cached: 40,
+                    output: 20,
+                },
+                TokenBreakdownRow {
+                    key: "check".into(),
+                    input: 50,
+                    cached: 0,
+                    output: 10,
+                },
+            ]
+        );
+        assert_eq!(
+            by_model,
+            vec![
+                TokenBreakdownRow {
+                    key: "m1".into(),
+                    input: 300,
+                    cached: 140,
+                    output: 70,
+                },
+                TokenBreakdownRow {
+                    key: "m2".into(),
+                    input: 50,
+                    cached: 0,
+                    output: 10,
+                },
+            ]
+        );
+
+        // Explicit prune removes expired rows for other bots too.
+        let pruned = store
+            .prune_token_events(now - TOKEN_EVENTS_RETENTION_MS)
+            .unwrap();
+        assert_eq!(pruned, 1);
+        assert_eq!(count(&store, "token_events", "bot", "b"), 0);
+
+        // Deleting a bot cascades its token_events rows.
+        store.delete_bot("a").unwrap();
+        assert_eq!(count(&store, "token_events", "bot", "a"), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
