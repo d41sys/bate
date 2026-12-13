@@ -142,6 +142,12 @@ pub fn start(app: &mut App) {
         json!({}),
         &["keychain_changed"],
     ));
+    app.watch(Resource::new(
+        notify::POLICY,
+        "get_notifications",
+        json!({}),
+        &["notifications_changed"],
+    ));
     let Some(proxy) = app.proxy().cloned() else {
         return;
     };

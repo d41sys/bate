@@ -4592,24 +4592,46 @@ impl Core {
             }
             "set_notifications" => {
                 let mut policy = self.store.notification_policy().map_err(internal)?;
-                if let Some(level) = f.get("level").and_then(Value::as_str) {
+                if let Some(level_val) = f.get("level") {
+                    let level = level_val
+                        .as_str()
+                        .ok_or_else(|| bad("`level` must be a string"))?;
                     policy.level = crate::notify::NotificationLevel::parse(level).map_err(bad)?;
                 }
-                if let Some(start) = f.get("quietStart").and_then(Value::as_str) {
+                if let Some(start_val) = f.get("quietStart") {
+                    let start = start_val
+                        .as_str()
+                        .ok_or_else(|| bad("`quietStart` must be a string"))?;
                     if !start.is_empty() {
                         crate::notify::parse_hhmm(start).map_err(bad)?;
                     }
                     policy.quiet_start = start.to_owned();
                 }
-                if let Some(end) = f.get("quietEnd").and_then(Value::as_str) {
+                if let Some(end_val) = f.get("quietEnd") {
+                    let end = end_val
+                        .as_str()
+                        .ok_or_else(|| bad("`quietEnd` must be a string"))?;
                     if !end.is_empty() {
                         crate::notify::parse_hhmm(end).map_err(bad)?;
                     }
                     policy.quiet_end = end.to_owned();
                 }
+                if let Some(snooze_val) = f.get("snoozeUntilMs") {
+                    let snooze = snooze_val.as_u64().ok_or_else(|| {
+                        bad("`snoozeUntilMs` must be a non-negative integer (0 to clear)")
+                    })?;
+                    if snooze > 0 {
+                        let max_until = now_ms().saturating_add(crate::notify::MAX_SNOOZE_MS);
+                        if snooze > max_until {
+                            return Err(bad("`snoozeUntilMs` cannot be more than 7 days from now"));
+                        }
+                    }
+                    policy.snooze_until_ms = snooze;
+                }
                 self.store
                     .set_notification_policy(&policy)
                     .map_err(internal)?;
+                self.broadcast(&json!({"type": "notifications_changed"}));
                 Ok(Some(json!(policy)))
             }
             "mcp_tools" => {
@@ -8073,11 +8095,9 @@ impl Core {
                 }
                 self.record(&call.bot, &conversation, entry);
                 self.broadcast(&json!({"type": "bots_changed"}));
-                self.lan.notify_push(crate::push::payload_for_question(
-                    &self.name_of(&call.bot),
-                    &title,
-                    false,
-                ));
+                self.maybe_notify_push(crate::notify::EventKind::Approval, || {
+                    crate::push::payload_for_question(&self.name_of(&call.bot), &title, false)
+                });
                 self.mcp_pending.insert(
                     qid,
                     McpPending {
@@ -9965,18 +9985,9 @@ impl Core {
                             self.routine_ended(bot, id, RunOutcome::Silent, reason);
                         } else {
                             let summary = ended.as_ref().map(|(s, _)| s.as_str()).unwrap_or("");
-                            let policy = self.store.notification_policy().unwrap_or_default();
-                            if crate::notify::should_notify(
-                                &policy,
-                                crate::notify::EventKind::Brief,
-                                false,
-                                crate::notify::local_minutes_now(now_ms()),
-                            ) {
-                                self.lan.notify_push(crate::push::payload_for_done(
-                                    &self.name_of(bot),
-                                    summary,
-                                ));
-                            }
+                            self.maybe_notify_push(crate::notify::EventKind::Brief, || {
+                                crate::push::payload_for_done(&self.name_of(bot), summary)
+                            });
                             self.deliver_routine_reply(
                                 bot,
                                 id,
@@ -10137,11 +10148,9 @@ impl Core {
         self.record(bot, &conversation, with_context(&ev));
         if let Event::Question { title, secret, .. } = &ev {
             self.broadcast(&json!({"type": "bots_changed"}));
-            self.lan.notify_push(crate::push::payload_for_question(
-                &self.name_of(bot),
-                title,
-                secret.is_some(),
-            ));
+            self.maybe_notify_push(crate::notify::EventKind::Approval, || {
+                crate::push::payload_for_question(&self.name_of(bot), title, secret.is_some())
+            });
         }
         // The bot has replied: the conversation is titled, if it has no title yet.
         if let Event::TurnEnd {
@@ -10167,6 +10176,22 @@ impl Core {
                 self.requeue(bot, &conversation, steered);
             }
             self.drain_queue(bot);
+        }
+    }
+
+    /// Sends a Web Push notification only when the stored notification policy allows `kind` right now
+    /// (obeying `silent`, quiet hours, and temporary snooze).
+    fn maybe_notify_push(&self, kind: crate::notify::EventKind, payload: impl FnOnce() -> Value) {
+        let now = now_ms();
+        let policy = self.store.notification_policy().unwrap_or_default();
+        if crate::notify::should_notify(
+            &policy,
+            kind,
+            false,
+            crate::notify::local_minutes_now(now),
+            now,
+        ) {
+            self.lan.notify_push(payload());
         }
     }
 

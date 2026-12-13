@@ -43,6 +43,7 @@ fn open(w: &mut World) {
             settings::HELPER,
             settings::QUICK,
             settings::UPDATE,
+            settings::NOTIFICATIONS,
         ]
         .iter()
         .all(|k| a.state.pages.get(k).is_some())
@@ -206,7 +207,8 @@ fn a_group_has_the_heading_the_space_and_the_rows_of_the_stylesheet() {
         ("group-paired", "group-helper"),
         ("group-helper", "group-quick"),
         ("group-quick", "group-updates"),
-        ("group-updates", "group-report"),
+        ("group-updates", "group-notifications"),
+        ("group-notifications", "group-report"),
     ] {
         let (a, b) = (by_key(&mut w.rt, above), by_key(&mut w.rt, below));
         close(

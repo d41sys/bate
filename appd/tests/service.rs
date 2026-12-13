@@ -22968,3 +22968,163 @@ fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() 
         .unwrap();
     assert_eq!(remaining, 0);
 }
+
+#[test]
+fn notifications_policy_validates_snooze_bounds_broadcasts_persists_and_allows_lan() {
+    let home = home("notifications-snooze");
+    let service = Service::start_with(&home, |c| {
+        c.env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let mut other = Window::connect(&home);
+
+    // Defaults: approvals_only, 22:00..08:00 quiet hours, snooze off (0).
+    let initial = w.ok("get_notifications", json!({}));
+    assert_eq!(
+        initial,
+        json!({
+            "level": "approvals_only",
+            "quietStart": "22:00",
+            "quietEnd": "08:00",
+            "snoozeUntilMs": 0,
+        })
+    );
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let seven_days_ms: u64 = 7 * 24 * 60 * 60 * 1000;
+
+    // Invalid `snoozeUntilMs` values (negative, float, string, null, > 7 days) are rejected.
+    for bad_snooze in [
+        json!(-1),
+        json!(1.5),
+        json!("tomorrow"),
+        Value::Null,
+        json!(now_ms + seven_days_ms + 60_000),
+    ] {
+        assert_eq!(
+            refused(
+                &mut w,
+                "set_notifications",
+                json!({"snoozeUntilMs": bad_snooze})
+            ),
+            "bad_request",
+            "expected bad_request for {bad_snooze}"
+        );
+    }
+    assert_eq!(
+        refused(&mut w, "set_notifications", json!({"quietStart": "25:00"})),
+        "bad_request"
+    );
+    assert_eq!(
+        refused(&mut w, "set_notifications", json!({"level": "loud"})),
+        "bad_request"
+    );
+
+    // Valid update persists and broadcasts `notifications_changed` to other connected windows.
+    let snooze_until = now_ms + 3_600_000;
+    let updated = w.ok(
+        "set_notifications",
+        json!({
+            "level": "briefs_and_approvals",
+            "quietStart": "23:15",
+            "quietEnd": "07:30",
+            "snoozeUntilMs": snooze_until,
+        }),
+    );
+    assert_eq!(
+        updated,
+        json!({
+            "level": "briefs_and_approvals",
+            "quietStart": "23:15",
+            "quietEnd": "07:30",
+            "snoozeUntilMs": snooze_until,
+        })
+    );
+    other.wait_for(|f| f["type"] == "notifications_changed");
+    assert_eq!(w.ok("get_notifications", json!({})), updated);
+
+    // Paired LAN device can read and update notification policy and receives `notifications_changed`.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body) = device.post("/api/session", "");
+    assert_eq!(status, 200, "{sess_body}");
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recv = |dev: &Device| -> Vec<Value> {
+        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
+        for _ in 0..10 {
+            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
+                return found;
+            }
+        }
+        panic!("no matching LAN frame arrived");
+    };
+    let send = |dev: &Device, line: Value| {
+        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
+        assert_eq!(st, 200, "{body}");
+    };
+    until(&device, &|v| v["type"] == "hello");
+    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
+
+    send(&device, json!({"id": "gn1", "type": "get_notifications"}));
+    let lan_get = until(&device, &|v| v["type"] == "response" && v["id"] == "gn1");
+    assert_eq!(lan_get["success"], true, "{lan_get}");
+    assert_eq!(lan_get["data"], updated);
+
+    let lan_snooze = now_ms + 2 * 3_600_000;
+    send(
+        &device,
+        json!({"id": "sn1", "type": "set_notifications", "snoozeUntilMs": lan_snooze, "level": "silent"}),
+    );
+    let lan_set = until(&device, &|v| v["type"] == "response" && v["id"] == "sn1");
+    assert_eq!(lan_set["success"], true, "{lan_set}");
+    assert_eq!(lan_set["data"]["level"], "silent");
+    assert_eq!(lan_set["data"]["snoozeUntilMs"], lan_snooze);
+    other.wait_for(|f| f["type"] == "notifications_changed");
+
+    // Persistence across service restart.
+    drop(w);
+    drop(other);
+    drop(service);
+    let _restarted = Service::start_with(&home, |c| {
+        c.env("APPD_LAN_PORT", "0");
+    });
+    let mut w2 = Window::connect(&home);
+    assert_eq!(
+        w2.ok("get_notifications", json!({})),
+        json!({
+            "level": "silent",
+            "quietStart": "23:15",
+            "quietEnd": "07:30",
+            "snoozeUntilMs": lan_snooze,
+        })
+    );
+
+    // Clearing snooze (`0`) persists too.
+    let cleared = w2.ok("set_notifications", json!({"snoozeUntilMs": 0}));
+    assert_eq!(cleared["snoozeUntilMs"], 0);
+    assert_eq!(w2.ok("get_notifications", json!({}))["snoozeUntilMs"], 0);
+}

@@ -421,7 +421,7 @@ CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(
 CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS brief_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
-CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL, snooze_until_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
@@ -640,6 +640,13 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !has_column(&tx, "channels", "allow_groups")? {
         tx.execute(
             "ALTER TABLE channels ADD COLUMN allow_groups INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    // Notification preferences gained temporary snooze expiry (`snooze_until_ms`, 0 = off).
+    if !has_column(&tx, "notification_prefs", "snooze_until_ms")? {
+        tx.execute(
+            "ALTER TABLE notification_prefs ADD COLUMN snooze_until_ms INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
@@ -1486,33 +1493,36 @@ impl Store {
 
     /// Notification policy (`approvals_only` + quiet hours `22:00-08:00` by default).
     pub fn notification_policy(&self) -> Result<crate::notify::Policy> {
-        let row: Option<(String, String, String)> = self
+        let row: Option<(String, String, String, i64)> = self
             .0
             .query_row(
-                "SELECT level, quiet_start, quiet_end FROM notification_prefs WHERE id = 1",
+                "SELECT level, quiet_start, quiet_end, snooze_until_ms FROM notification_prefs WHERE id = 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         Ok(match row {
-            Some((level, quiet_start, quiet_end)) => crate::notify::Policy {
+            Some((level, quiet_start, quiet_end, snooze_until_ms)) => crate::notify::Policy {
                 level: crate::notify::NotificationLevel::parse(&level).unwrap_or_default(),
                 quiet_start,
                 quiet_end,
+                snooze_until_ms: u64::try_from(snooze_until_ms).unwrap_or(0),
             },
             None => crate::notify::Policy::default(),
         })
     }
 
     pub fn set_notification_policy(&self, policy: &crate::notify::Policy) -> Result<()> {
+        let snooze = i64::try_from(policy.snooze_until_ms).unwrap_or(i64::MAX);
         self.0
             .execute(
-                "INSERT INTO notification_prefs(id, level, quiet_start, quiet_end) VALUES (1, ?1, ?2, ?3) \
-                 ON CONFLICT(id) DO UPDATE SET level = ?1, quiet_start = ?2, quiet_end = ?3",
+                "INSERT INTO notification_prefs(id, level, quiet_start, quiet_end, snooze_until_ms) VALUES (1, ?1, ?2, ?3, ?4) \
+                 ON CONFLICT(id) DO UPDATE SET level = ?1, quiet_start = ?2, quiet_end = ?3, snooze_until_ms = ?4",
                 params![
                     policy.level.as_str(),
                     policy.quiet_start,
-                    policy.quiet_end
+                    policy.quiet_end,
+                    snooze,
                 ],
             )
             .map(drop)
@@ -5745,6 +5755,58 @@ mod tests {
             store.list_step_frames("b", None, None, 50).unwrap().len(),
             1
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn notification_policy_migrates_v3_table_without_snooze_column_and_persists_snooze() {
+        let dir = std::env::temp_dir().join(format!(
+            "appd-store-notify-snooze-migrate-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.db");
+
+        // Simulate an existing schema-v3 database created before `snooze_until_ms` existed.
+        drop(Store::open(&path).unwrap());
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE notification_prefs;
+                 CREATE TABLE notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL);
+                 INSERT INTO notification_prefs(id, level, quiet_start, quiet_end) VALUES (1, 'briefs_and_approvals', '21:30', '07:15');",
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(&path).unwrap();
+        assert!(has_column(&store.0, "notification_prefs", "snooze_until_ms").unwrap());
+        let loaded = store.notification_policy().unwrap();
+        assert_eq!(
+            loaded,
+            crate::notify::Policy {
+                level: crate::notify::NotificationLevel::BriefsAndApprovals,
+                quiet_start: "21:30".to_owned(),
+                quiet_end: "07:15".to_owned(),
+                snooze_until_ms: 0,
+            }
+        );
+
+        let updated = crate::notify::Policy {
+            level: crate::notify::NotificationLevel::Silent,
+            quiet_start: String::new(),
+            quiet_end: String::new(),
+            snooze_until_ms: 1_765_432_100_000,
+        };
+        store.set_notification_policy(&updated).unwrap();
+        assert_eq!(store.notification_policy().unwrap(), updated);
+
+        // Re-opening is idempotent and preserves `snooze_until_ms`.
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.notification_policy().unwrap(), updated);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

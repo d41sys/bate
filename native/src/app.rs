@@ -336,9 +336,22 @@ impl App {
         self.voice = voice;
     }
 
+    /// Current window clock in Unix milliseconds: live system time when following the clock,
+    /// or the fixed clock for tests and snapshots.
+    pub fn now_ms(&self) -> i64 {
+        if self.follow_clock {
+            system_ms()
+        } else {
+            self.now
+        }
+    }
+
     /// Takes in every line that has come, and scrolls the conversation to its end if it was just
     /// shown.
     pub fn take_in(&mut self, act: &mut Act) {
+        if self.follow_clock {
+            self.now = system_ms();
+        }
         while let Some(line) = self.bridge.try_recv() {
             crate::shell::observe(self, &line);
             let requests = self.state.line(&line);
@@ -353,9 +366,6 @@ impl App {
         crate::routines::sync(self);
         crate::memory::sync(self);
         crate::channels::sync(self);
-        if self.follow_clock {
-            self.now = system_ms();
-        }
         self.refold();
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);

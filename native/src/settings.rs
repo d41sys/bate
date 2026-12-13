@@ -10,12 +10,15 @@
 use crate::app::{App, Screen};
 use crate::controls::{self, words};
 use crate::forms::{self, Kind};
+use crate::notify::{self, Policy as NotificationPolicy};
 use crate::resource::Resource;
 use crate::settings_devices as devices;
 use crate::settings_helper as helper;
 use crate::settings_quick as quick;
 use crate::settings_updates as updates;
+use crate::times::{self, Calendar};
 use crate::tokens::*;
+use crate::zone::Zone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -37,6 +40,7 @@ pub const LAN: &str = "settings:lan";
 pub const HELPER: &str = "settings:helper";
 pub const QUICK: &str = "settings:quick";
 pub const UPDATE: &str = "settings:update";
+pub const NOTIFICATIONS: &str = "settings:notifications";
 
 /// The key a change is run under, where its "Saved" and its error are kept: `settings:run:<what>`.
 pub fn run_key(what: &str) -> String {
@@ -45,10 +49,15 @@ pub fn run_key(what: &str) -> String {
 
 const URL: &str = "settings:url";
 const KEY: &str = "settings:key";
+const QUIET_START: &str = "settings:quiet-start";
+const QUIET_END: &str = "settings:quiet-end";
 const SAVE: &str = "settings:run:save";
 const REMOVE: &str = "settings:run:remove";
 const LOOK: &str = "settings:run:look";
 const SIGN: &str = "settings:run:chatgpt";
+const NOTIFY_LEVEL: &str = "settings:run:notify-level";
+const NOTIFY_QUIET: &str = "settings:run:notify-quiet";
+const NOTIFY_SNOOZE: &str = "settings:run:notify-snooze";
 const REPORT: &str = "settings:run:report";
 
 /// A section of Settings, in the order they are shown.
@@ -61,11 +70,12 @@ pub enum Section {
     Helper,
     Quick,
     Updates,
+    Notifications,
     Report,
 }
 
 impl Section {
-    pub const ALL: [Section; 8] = [
+    pub const ALL: [Section; 9] = [
         Section::Appearance,
         Section::ChatGpt,
         Section::Model,
@@ -73,6 +83,7 @@ impl Section {
         Section::Helper,
         Section::Quick,
         Section::Updates,
+        Section::Notifications,
         Section::Report,
     ];
 
@@ -86,6 +97,7 @@ impl Section {
             Section::Helper => "helper",
             Section::Quick => "quick",
             Section::Updates => "updates",
+            Section::Notifications => "notifications",
             Section::Report => "report",
         }
     }
@@ -99,6 +111,7 @@ impl Section {
             Section::Helper => "Bate Helper",
             Section::Quick => "Quick Ask",
             Section::Updates => "Updates",
+            Section::Notifications => "Notifications",
             Section::Report => "Bug report",
         }
     }
@@ -212,6 +225,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
     watch(app, HELPER, "get_helper", &["helper_changed"]);
     watch(app, QUICK, "get_quick_ask", &["quick_ask_changed"]);
     watch(app, UPDATE, "get_update", &["update_changed"]);
+    watch(
+        app,
+        NOTIFICATIONS,
+        "get_notifications",
+        &["notifications_changed"],
+    );
     schedule(app);
     Vec::new()
 }
@@ -308,6 +327,10 @@ pub fn after_lines(app: &mut App) {
     if saves.saved(SAVE) || saves.saved(REMOVE) {
         app.forms.forget(URL);
         app.forms.forget(KEY);
+    }
+    if saves.saved(NOTIFY_QUIET) {
+        app.forms.forget(QUIET_START);
+        app.forms.forget(QUIET_END);
     }
 }
 
@@ -442,6 +465,11 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     sections.push(anchored(cx, Section::Helper, helper::group(app, k)));
     sections.push(anchored(cx, Section::Quick, quick::group(app, cx, k)));
     sections.push(anchored(cx, Section::Updates, updates::group(app, k)));
+    sections.push(anchored(
+        cx,
+        Section::Notifications,
+        notifications(app, cx, k),
+    ));
     sections.push(anchored(cx, Section::Report, report(app, k)));
     // The list starts `--space-2` left of the content, so that the words of its rows start at its
     // edge; the content starts `--space-2` lower, which is the page's own offset.
@@ -875,6 +903,236 @@ fn model(app: &App, k: &Tokens) -> V {
     forms::group(k, Section::Model.id(), Section::Model.title(), rows)
 }
 
+// ---- Notifications ----
+
+const NOTIFICATION_LEVELS: [(&str, &str); 3] = [
+    ("approvals_only", "Approvals only"),
+    ("briefs_and_approvals", "Briefs and approvals"),
+    ("silent", "Silent"),
+];
+
+/// Local 08:00 on the calendar day after `now_ms`, computed deterministically from `zone`.
+pub fn until_tomorrow_ms(zone: Zone, now_ms: i64) -> u64 {
+    let today_midnight = zone.midnight(now_ms);
+    let tomorrow_midnight = zone.midnight(today_midnight + 26 * 3_600_000);
+    u64::try_from(tomorrow_midnight + 8 * 3_600_000).unwrap_or(0)
+}
+
+fn edit_quiet_field(app: &mut App, key: &str, new: &str) {
+    app.state.pages.saves.edit(NOTIFY_QUIET);
+    app.forms.set(key, new);
+}
+
+fn save_quiet(app: &mut App) {
+    let Some(policy) = app.state.pages.value::<NotificationPolicy>(NOTIFICATIONS) else {
+        return;
+    };
+    let start = app
+        .forms
+        .value(QUIET_START, &policy.quiet_start)
+        .trim()
+        .to_owned();
+    let end = app
+        .forms
+        .value(QUIET_END, &policy.quiet_end)
+        .trim()
+        .to_owned();
+    app.run(
+        NOTIFY_QUIET,
+        "set_notifications",
+        json!({"quietStart": start, "quietEnd": end}),
+        &[NOTIFICATIONS, notify::POLICY],
+    );
+}
+
+fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
+    let mut rows = Vec::new();
+    rows.extend(loading(app, k, NOTIFICATIONS));
+    rows.extend(load_problem(app, k, NOTIFICATIONS));
+    if let Some(policy) = app.state.pages.value::<NotificationPolicy>(NOTIFICATIONS) {
+        let level_select = forms::row_select(
+            app,
+            cx,
+            "settings-notify-level",
+            "Level",
+            &NOTIFICATION_LEVELS,
+            &policy.level,
+            |app, next| {
+                app.run(
+                    NOTIFY_LEVEL,
+                    "set_notifications",
+                    json!({"level": next}),
+                    &[NOTIFICATIONS, notify::POLICY],
+                );
+            },
+        )
+        .min_w(CONTROL_W);
+        rows.push(with_error(
+            app,
+            k,
+            forms::setting(
+                k,
+                "Level",
+                Some("When Bate alerts you while the window is not in front."),
+                controls_of(app, k, NOTIFY_LEVEL, vec![level_select]),
+            ),
+            NOTIFY_LEVEL,
+        ));
+
+        let start_field = forms::field(
+            app,
+            k,
+            QUIET_START,
+            "Quiet hours start",
+            &policy.quiet_start,
+        )
+        .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
+        .w(CONTROL_W_SHORT)
+        .placeholder("22:00")
+        .on_change(|app: &mut App, _, new| edit_quiet_field(app, QUIET_START, new))
+        .on_submit(|app: &mut App, _| save_quiet(app));
+        let end_field = forms::field(app, k, QUIET_END, "Quiet hours end", &policy.quiet_end)
+            .pad_xy(SPACE_3 - CARET_ROOM, 0.0)
+            .w(CONTROL_W_SHORT)
+            .placeholder("08:00")
+            .on_change(|app: &mut App, _, new| edit_quiet_field(app, QUIET_END, new))
+            .on_submit(|app: &mut App, _| save_quiet(app));
+        rows.push(with_error(
+            app,
+            k,
+            forms::setting(
+                k,
+                "Quiet hours start",
+                Some("Local 24-hour HH:MM (empty turns quiet hours off)."),
+                start_field,
+            ),
+            NOTIFY_QUIET,
+        ));
+        rows.push(forms::setting(
+            k,
+            "Quiet hours end",
+            Some("Local 24-hour HH:MM."),
+            end_field,
+        ));
+
+        let mut quiet_buttons = vec![
+            forms::action(
+                k,
+                "settings-notify-quiet-save",
+                "Save",
+                Kind::Primary,
+                false,
+                true,
+            )
+            .on_press(|app: &mut App| save_quiet(app)),
+        ];
+        let has_quiet = !policy.quiet_start.is_empty()
+            || !policy.quiet_end.is_empty()
+            || !app.forms.value(QUIET_START, &policy.quiet_start).is_empty()
+            || !app.forms.value(QUIET_END, &policy.quiet_end).is_empty();
+        if has_quiet {
+            quiet_buttons.push(
+                forms::action(
+                    k,
+                    "settings-notify-quiet-clear",
+                    "Clear",
+                    Kind::Fill,
+                    false,
+                    true,
+                )
+                .on_press(|app: &mut App| {
+                    app.run(
+                        NOTIFY_QUIET,
+                        "set_notifications",
+                        json!({"quietStart": "", "quietEnd": ""}),
+                        &[NOTIFICATIONS, notify::POLICY],
+                    );
+                }),
+            );
+        }
+        quiet_buttons.extend(forms::saved(app, k, NOTIFY_QUIET));
+        rows.push(forms::actions(quiet_buttons).pad_xy(0.0, SPACE_2));
+
+        let now = app.now_ms();
+        let now_u64 = u64::try_from(now.max(0)).unwrap_or(0);
+        let snoozed = policy.snooze_until_ms > now_u64;
+        let snooze_hint = if snoozed {
+            format!(
+                "Snoozed until {}.",
+                times::day_time(&app.zone, policy.snooze_until_ms as i64, now)
+            )
+        } else {
+            "Pause all notifications for a while.".to_owned()
+        };
+        let one_hour = small(k, "settings-notify-snooze-1h", "1 hour", Kind::Fill, true).on_press(
+            |app: &mut App| {
+                let until = u64::try_from(app.now_ms().max(0))
+                    .unwrap_or(0)
+                    .saturating_add(3_600_000);
+                app.run(
+                    NOTIFY_SNOOZE,
+                    "set_notifications",
+                    json!({"snoozeUntilMs": until}),
+                    &[NOTIFICATIONS, notify::POLICY],
+                );
+            },
+        );
+        let until_tomorrow = small(
+            k,
+            "settings-notify-snooze-tomorrow",
+            "Until tomorrow",
+            Kind::Fill,
+            true,
+        )
+        .on_press(|app: &mut App| {
+            let until = until_tomorrow_ms(app.zone, app.now_ms());
+            app.run(
+                NOTIFY_SNOOZE,
+                "set_notifications",
+                json!({"snoozeUntilMs": until}),
+                &[NOTIFICATIONS, notify::POLICY],
+            );
+        });
+        let clear_snooze = small(
+            k,
+            "settings-notify-snooze-clear",
+            "Clear",
+            Kind::Fill,
+            snoozed,
+        )
+        .on_press(|app: &mut App| {
+            app.run(
+                NOTIFY_SNOOZE,
+                "set_notifications",
+                json!({"snoozeUntilMs": 0}),
+                &[NOTIFICATIONS, notify::POLICY],
+            );
+        });
+        rows.push(with_error(
+            app,
+            k,
+            forms::setting(
+                k,
+                "Snooze",
+                Some(&snooze_hint),
+                controls_of(
+                    app,
+                    k,
+                    NOTIFY_SNOOZE,
+                    vec![one_hour, until_tomorrow, clear_snooze],
+                ),
+            ),
+            NOTIFY_SNOOZE,
+        ));
+    }
+    forms::group(
+        k,
+        Section::Notifications.id(),
+        Section::Notifications.title(),
+        rows,
+    )
+}
+
 // ---- Bug report ----
 
 fn report(app: &App, k: &Tokens) -> V {
@@ -919,7 +1177,6 @@ mod tests {
     use super::*;
     use crate::bridge::Bridge;
     use crate::resource::Failure;
-    use crate::zone::Zone;
     use std::path::PathBuf;
     use weft::Scheme;
 
@@ -1060,5 +1317,19 @@ mod tests {
         ];
         assert!(provider_profiles_section(&k, &profiles).is_some());
         assert!(provider_profiles_section(&Tokens::of(Scheme::Dark), &profiles).is_some());
+    }
+
+    #[test]
+    fn until_tomorrow_ms_targets_08_00_next_local_day() {
+        let now = crate::times::Fixed(0).ms(2026, 11, 30, 21, 45);
+        assert_eq!(
+            until_tomorrow_ms(Zone::Fixed(0), now),
+            crate::times::Fixed(0).ms(2026, 12, 1, 8, 0) as u64
+        );
+        let early = crate::times::Fixed(60).ms(2026, 11, 30, 0, 15);
+        assert_eq!(
+            until_tomorrow_ms(Zone::Fixed(60), early),
+            crate::times::Fixed(60).ms(2026, 12, 1, 8, 0) as u64
+        );
     }
 }

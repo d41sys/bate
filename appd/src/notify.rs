@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_QUIET_START: &str = "22:00";
 pub const DEFAULT_QUIET_END: &str = "08:00";
+/// Maximum temporary snooze horizon ahead of now (7 days).
+pub const MAX_SNOOZE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +56,9 @@ pub struct Policy {
     pub quiet_start: String,
     /// Local 24h `HH:MM` when quiet hours end (default `"08:00"`).
     pub quiet_end: String,
+    /// Unix milliseconds until which notifications are temporarily snoozed (`0` means not snoozed).
+    #[serde(default)]
+    pub snooze_until_ms: u64,
 }
 
 impl Default for Policy {
@@ -62,6 +67,7 @@ impl Default for Policy {
             level: NotificationLevel::ApprovalsOnly,
             quiet_start: DEFAULT_QUIET_START.to_owned(),
             quiet_end: DEFAULT_QUIET_END.to_owned(),
+            snooze_until_ms: 0,
         }
     }
 }
@@ -108,14 +114,20 @@ pub fn in_quiet_hours(policy: &Policy, now_minutes: u16) -> bool {
     }
 }
 
+/// True while temporary snooze is active at `now_ms`.
+pub fn is_snoozed(policy: &Policy, now_ms: u64) -> bool {
+    policy.snooze_until_ms > now_ms
+}
+
 /// Decides whether an OS/push notification should fire for `kind`.
 pub fn should_notify(
     policy: &Policy,
     kind: EventKind,
     window_focused: bool,
     now_minutes: u16,
+    now_ms: u64,
 ) -> bool {
-    if window_focused || in_quiet_hours(policy, now_minutes) {
+    if window_focused || is_snoozed(policy, now_ms) || in_quiet_hours(policy, now_minutes) {
         return false;
     }
     match policy.level {
@@ -145,25 +157,61 @@ mod tests {
         assert_eq!(p.level, NotificationLevel::ApprovalsOnly);
         assert_eq!(p.quiet_start, "22:00");
         assert_eq!(p.quiet_end, "08:00");
+        assert_eq!(p.snooze_until_ms, 0);
 
+        let now_ms = 1_700_000_000_000;
         let midday = 12 * 60;
         let late_night = 23 * 60 + 15;
         let early_morning = 6 * 60 + 30;
 
         // Focused window never notifies.
-        assert!(!should_notify(&p, EventKind::Approval, true, midday));
+        assert!(!should_notify(
+            &p,
+            EventKind::Approval,
+            true,
+            midday,
+            now_ms
+        ));
         // Unfocused at midday: approvals notify, briefs & info stay quiet under approvals_only.
-        assert!(should_notify(&p, EventKind::Approval, false, midday));
-        assert!(!should_notify(&p, EventKind::Brief, false, midday));
-        assert!(!should_notify(&p, EventKind::Info, false, midday));
+        assert!(should_notify(
+            &p,
+            EventKind::Approval,
+            false,
+            midday,
+            now_ms
+        ));
+        assert!(!should_notify(&p, EventKind::Brief, false, midday, now_ms));
+        assert!(!should_notify(&p, EventKind::Info, false, midday, now_ms));
 
         // Quiet hours suppress notifications across midnight.
-        assert!(!should_notify(&p, EventKind::Approval, false, late_night));
         assert!(!should_notify(
             &p,
             EventKind::Approval,
             false,
-            early_morning
+            late_night,
+            now_ms
+        ));
+        assert!(!should_notify(
+            &p,
+            EventKind::Approval,
+            false,
+            early_morning,
+            now_ms
+        ));
+        // Boundary: 22:00 is quiet, 08:00 is outside quiet hours.
+        assert!(!should_notify(
+            &p,
+            EventKind::Approval,
+            false,
+            22 * 60,
+            now_ms
+        ));
+        assert!(should_notify(
+            &p,
+            EventKind::Approval,
+            false,
+            8 * 60,
+            now_ms
         ));
 
         // briefs_and_approvals lets briefs through outside quiet hours.
@@ -171,7 +219,80 @@ mod tests {
             level: NotificationLevel::BriefsAndApprovals,
             ..p.clone()
         };
-        assert!(should_notify(&p2, EventKind::Brief, false, midday));
-        assert!(!should_notify(&p2, EventKind::Info, false, midday));
+        assert!(should_notify(&p2, EventKind::Brief, false, midday, now_ms));
+        assert!(!should_notify(&p2, EventKind::Info, false, midday, now_ms));
+
+        // silent suppresses everything even outside quiet hours.
+        let silent = Policy {
+            level: NotificationLevel::Silent,
+            ..p
+        };
+        assert!(!should_notify(
+            &silent,
+            EventKind::Approval,
+            false,
+            midday,
+            now_ms
+        ));
+        assert!(!should_notify(
+            &silent,
+            EventKind::Brief,
+            false,
+            midday,
+            now_ms
+        ));
+    }
+
+    #[test]
+    fn snooze_suppresses_notifications_until_expiry_and_serde_defaults_missing_field() {
+        let now_ms = 1_700_000_000_000;
+        let midday = 12 * 60;
+        let snoozed = Policy {
+            level: NotificationLevel::BriefsAndApprovals,
+            quiet_start: String::new(),
+            quiet_end: String::new(),
+            snooze_until_ms: now_ms + 60_000,
+        };
+        assert!(is_snoozed(&snoozed, now_ms));
+        assert!(is_snoozed(&snoozed, now_ms + 59_999));
+        assert!(!is_snoozed(&snoozed, now_ms + 60_000));
+
+        assert!(!should_notify(
+            &snoozed,
+            EventKind::Approval,
+            false,
+            midday,
+            now_ms
+        ));
+        assert!(!should_notify(
+            &snoozed,
+            EventKind::Brief,
+            false,
+            midday,
+            now_ms + 59_999
+        ));
+        assert!(should_notify(
+            &snoozed,
+            EventKind::Approval,
+            false,
+            midday,
+            now_ms + 60_000
+        ));
+        assert!(should_notify(
+            &snoozed,
+            EventKind::Brief,
+            false,
+            midday,
+            now_ms + 60_000
+        ));
+
+        // JSON field name is camelCase `snoozeUntilMs`, and older JSON without it defaults to 0.
+        let encoded = serde_json::to_value(&snoozed).unwrap();
+        assert_eq!(encoded["snoozeUntilMs"], now_ms + 60_000);
+        let legacy: Policy = serde_json::from_str(
+            r#"{"level":"approvals_only","quietStart":"22:00","quietEnd":"08:00"}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.snooze_until_ms, 0);
     }
 }

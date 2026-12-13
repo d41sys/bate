@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use support::*;
 use weft::{KeyEvent, SchemeChoice};
 
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 8] = [
     settings::CHATGPT,
     settings::KEYCHAIN,
     settings::PROVIDER,
@@ -24,6 +24,7 @@ const KEYS: [&str; 7] = [
     settings::HELPER,
     settings::QUICK,
     settings::UPDATE,
+    settings::NOTIFICATIONS,
 ];
 
 /// Settings, shown, with everything it asks for in.
@@ -125,6 +126,7 @@ fn settings_has_every_section_in_the_pages_order_and_asks_for_what_each_shows() 
         "get_helper",
         "get_quick_ask",
         "get_update",
+        "get_notifications",
     ] {
         assert_eq!(requests_of(&w.service, command).len(), 1, "{command}");
     }
@@ -145,6 +147,7 @@ fn the_list_of_sections_marks_the_one_shown_and_jumps_to_a_group() {
     let top = page.y;
     for section in [
         Section::Updates,
+        Section::Notifications,
         Section::Model,
         Section::Report,
         Section::Appearance,
@@ -1187,6 +1190,162 @@ fn the_update_is_read_again_when_the_service_says_it_changed() {
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "It is up to date."));
+}
+
+// ---- Notifications ----
+
+#[test]
+fn notifications_section_changes_level_saves_quiet_hours_and_snoozes_deterministically() {
+    let mut w = world();
+    let state = Arc::new(Mutex::new(json!({
+        "level": "approvals_only",
+        "quietStart": "22:00",
+        "quietEnd": "08:00",
+        "snoozeUntilMs": 0
+    })));
+    keeps(&w, "get_notifications", &state);
+    let kept = Arc::clone(&state);
+    w.service
+        .answer_with("set_notifications", move |_, request| {
+            let mut now = kept.lock().expect("lock");
+            for field in ["level", "quietStart", "quietEnd", "snoozeUntilMs"] {
+                if let Some(value) = request.get(field) {
+                    now[field] = value.clone();
+                }
+            }
+            Reply {
+                data: now.clone(),
+                then: vec![json!({"type": "notifications_changed"})],
+            }
+        });
+    open(&mut w);
+
+    assert_eq!(chosen(&mut w.rt, "settings-notify-level"), "Approvals only");
+    assert_eq!(node(&mut w, "settings:quiet-start")["value"], "22:00");
+    assert_eq!(node(&mut w, "settings:quiet-end")["value"], "08:00");
+    assert!(shows(&mut w.rt, "Pause all notifications for a while."));
+    assert_eq!(
+        node(&mut w, "settings-notify-snooze-clear")["disabled"],
+        true
+    );
+
+    // Change level.
+    choose(&mut w, "settings-notify-level", "Silent");
+    settle(&mut w.rt, |a| {
+        a.state
+            .pages
+            .get(settings::NOTIFICATIONS)
+            .is_some_and(|p| p["level"] == "silent")
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+    assert_eq!(
+        fields_of(&requests_of(&w.service, "set_notifications")[0]),
+        json!({"level": "silent"})
+    );
+    assert_eq!(chosen(&mut w.rt, "settings-notify-level"), "Silent");
+    assert!(shows(&mut w.rt, "✓ Saved"));
+
+    // Clear quiet hours.
+    press(&mut w, "settings-notify-quiet-clear");
+    settle(&mut w.rt, |a| {
+        a.state
+            .pages
+            .get(settings::NOTIFICATIONS)
+            .is_some_and(|p| p["quietStart"] == "" && p["quietEnd"] == "")
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+    assert_eq!(
+        fields_of(&requests_of(&w.service, "set_notifications")[1]),
+        json!({"quietStart": "", "quietEnd": ""})
+    );
+
+    // Save new quiet hours.
+    type_into(&mut w, "settings:quiet-start", "23:15");
+    type_into(&mut w, "settings:quiet-end", "07:30");
+    press(&mut w, "settings-notify-quiet-save");
+    settle(&mut w.rt, |a| {
+        a.state
+            .pages
+            .get(settings::NOTIFICATIONS)
+            .is_some_and(|p| p["quietStart"] == "23:15" && p["quietEnd"] == "07:30")
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+    assert_eq!(
+        fields_of(&requests_of(&w.service, "set_notifications")[2]),
+        json!({"quietStart": "23:15", "quietEnd": "07:30"})
+    );
+
+    // Snooze 1 hour (deterministic from `picture_now()` 21:45 -> Today 22:45).
+    let expected_1h = native::app::picture_now() as u64 + 3_600_000;
+    press(&mut w, "settings-notify-snooze-1h");
+    settle(&mut w.rt, |a| {
+        a.state
+            .pages
+            .get(settings::NOTIFICATIONS)
+            .is_some_and(|p| p["snoozeUntilMs"] == expected_1h)
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+    assert_eq!(
+        fields_of(&requests_of(&w.service, "set_notifications")[3]),
+        json!({"snoozeUntilMs": expected_1h})
+    );
+    assert!(shows(&mut w.rt, "Snoozed until Today 22:45."));
+    assert_ne!(
+        node(&mut w, "settings-notify-snooze-clear")["disabled"],
+        true
+    );
+
+    // Snooze until tomorrow (Tomorrow 08:00).
+    let expected_tomorrow =
+        settings::until_tomorrow_ms(native::zone::Zone::Fixed(0), native::app::picture_now());
+    press(&mut w, "settings-notify-snooze-tomorrow");
+    settle(&mut w.rt, |a| {
+        a.state
+            .pages
+            .get(settings::NOTIFICATIONS)
+            .is_some_and(|p| p["snoozeUntilMs"] == expected_tomorrow)
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "Snoozed until Tomorrow 08:00."));
+
+    // Clear snooze.
+    press(&mut w, "settings-notify-snooze-clear");
+    settle(&mut w.rt, |a| {
+        a.state
+            .pages
+            .get(settings::NOTIFICATIONS)
+            .is_some_and(|p| p["snoozeUntilMs"] == 0)
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+    assert_eq!(
+        fields_of(&requests_of(&w.service, "set_notifications")[5]),
+        json!({"snoozeUntilMs": 0})
+    );
+    assert!(shows(&mut w.rt, "Pause all notifications for a while."));
+    assert_eq!(
+        node(&mut w, "settings-notify-snooze-clear")["disabled"],
+        true
+    );
+}
+
+#[test]
+fn a_refused_notifications_change_shows_by_its_row() {
+    let mut w = shown();
+    w.service.refuse(
+        "set_notifications",
+        "bad_request",
+        "`99:00` is outside 00:00..23:59",
+    );
+    press(&mut w, "settings-notify-quiet-save");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "`99:00` is outside 00:00..23:59"));
+    assert_eq!(error_banner(&w), None);
 }
 
 // ---- Bug report ----
