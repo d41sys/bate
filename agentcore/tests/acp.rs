@@ -250,6 +250,7 @@ impl Bridge {
                 check_back: false,
                 mode: proto::TurnMode::Act,
                 ephemeral: false,
+                output_schema: None,
             }),
             None
         );
@@ -456,6 +457,7 @@ fn abort_cancels_the_agents_turn_and_what_it_asked() {
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     };
     assert!(bridge.request(busy).is_some());
     assert_eq!(bridge.request(Op::Abort), None);
@@ -577,6 +579,7 @@ fn an_agent_that_is_not_signed_in_says_how_to() {
                 check_back: false,
                 mode: proto::TurnMode::Act,
                 ephemeral: false,
+                output_schema: None,
             })
             .is_some()
     );
@@ -656,6 +659,7 @@ fn a_prompt_that_comes_before_the_agent_has_opened_the_conversation_is_refused()
             check_back: false,
             mode: proto::TurnMode::Act,
             ephemeral: false,
+            output_schema: None,
         },
     );
     // The agent still holds the first conversation: the prompt is not run in it.
@@ -715,6 +719,7 @@ fn a_conversation_the_agent_cannot_reopen_leaves_no_conversation_open() {
             check_back: false,
             mode: proto::TurnMode::Act,
             ephemeral: false,
+            output_schema: None,
         })
         .unwrap();
     assert!(error.contains("no conversation is open"), "{error}");

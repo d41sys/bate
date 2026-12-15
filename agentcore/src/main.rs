@@ -322,10 +322,12 @@ impl Engine {
                 check_back,
                 mode,
                 ephemeral,
+                output_schema,
             } => match self.begin_turn(check, mode) {
                 Ok((mut turn, mut work)) => {
                     turn.check_back = check_back;
                     turn.ephemeral = ephemeral;
+                    turn.output_schema = output_schema;
                     // The response goes first: the service records the prompt before the turn's events.
                     self.respond(id, Ok(()));
                     let inputs = self.inputs.clone();
@@ -691,6 +693,9 @@ impl Engine {
             context,
             check_back: false,
             ephemeral: false,
+            output_schema: None,
+            structured_output: std::sync::Mutex::new(None),
+            called_silent: AtomicBool::new(false),
             connectors: self.connectors.clone(),
             peers: self.peers.0.clone(),
             leads: self.peers.1,

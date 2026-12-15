@@ -103,6 +103,9 @@ pub struct RoutineRun {
     /// What the run's model requests used, when the model server reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<crate::Tokens>,
+    /// Validated structured output emitted via `final_output`, with the bot's secrets scrubbed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<Value>,
 }
 
 /// Output only: a scheduled routine whose last runs failed is held to fewer runs.
@@ -211,6 +214,10 @@ pub struct Routine {
     /// Paired chat id on `deliver_channel` to post the routine's final reply to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver_chat: Option<String>,
+    /// Optional JSON Schema object that the routine's final structured output must match.
+    /// Only Bate's own window sets it, as it does a precheck, watch, or channel delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
     /// Daemon-made secret, kept while `webhook` stays on; turn it off and on for a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_token: Option<String>,

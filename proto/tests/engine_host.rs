@@ -137,6 +137,7 @@ fn the_service_runs_the_engine_named_by_appd_engine_over_stdio() {
                 check_back: false,
                 mode: proto::TurnMode::Act,
                 ephemeral: false,
+                output_schema: None,
             },
         )
         .unwrap();

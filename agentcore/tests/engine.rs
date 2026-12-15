@@ -338,6 +338,7 @@ impl Engine {
             check_back: false,
             mode,
             ephemeral: false,
+            output_schema: None,
         };
         assert_eq!(self.request(op), None);
         assert_eq!(
@@ -779,6 +780,7 @@ fn a_conversation_that_cannot_be_opened_leaves_none_open() {
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     };
     let error = engine.request(prompt).unwrap();
     assert!(error.contains("no conversation is open"), "{error}");
@@ -3010,6 +3012,7 @@ fn check_back_is_offered_only_when_the_prompt_says_so_and_the_service_carries_it
         check_back: true,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     };
     assert_eq!(engine.request(offered_prompt), None);
     let asked = engine.until(|e| matches!(e, Event::CheckBack { .. }));
@@ -6938,6 +6941,7 @@ fn plan_mode_restricts_tools_and_blocks_mutating_calls_while_allowing_reads() {
         check_back: true,
         mode: proto::TurnMode::Plan,
         ephemeral: false,
+        output_schema: None,
     };
     assert_eq!(engine.request(plan_op), None);
     assert_eq!(
@@ -7161,6 +7165,7 @@ fn ephemeral_prompt_blocks_memory_writes_edits_patches_symlinks_and_subagents() 
             check_back: false,
             mode: proto::TurnMode::Act,
             ephemeral: true,
+            output_schema: None,
         }),
         None
     );
@@ -7221,6 +7226,7 @@ fn ephemeral_prompt_blocks_memory_writes_edits_patches_symlinks_and_subagents() 
             check_back: false,
             mode: proto::TurnMode::Act,
             ephemeral: false,
+            output_schema: None,
         }),
         None
     );
@@ -7286,6 +7292,7 @@ fn ephemeral_prompt_blocks_memory_write_when_work_equals_dir() {
             check_back: false,
             mode: proto::TurnMode::Act,
             ephemeral: true,
+            output_schema: None,
         }),
         None
     );
@@ -7298,4 +7305,243 @@ fn ephemeral_prompt_blocks_memory_write_when_work_equals_dir() {
             if call == "c1" && output == "Off-the-record conversation: saving or editing memory notes is disabled until this conversation is saved."
     )));
     assert!(!dir.join("memory/notes.md").exists());
+}
+
+#[test]
+fn final_output_validates_schema_accepts_repaired_call_and_emits_structured_output() {
+    let dir = workdir("final-output-repair");
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "status": {"type": "string", "enum": ["ok", "alert"]},
+            "count": {"type": "integer", "minimum": 0}
+        },
+        "required": ["status", "count"],
+        "additionalProperties": false
+    });
+    let model = Model::serve(vec![
+        // Turn 1: normal prompt without output_schema must not expose `final_output`.
+        vec![text("Normal reply.")],
+        // Turn 2, round 1: invalid structured output (bad type & missing required field).
+        vec![call(
+            "c1",
+            "final_output",
+            json!({"output": {"status": "unknown"}}),
+        )],
+        // Turn 2, round 2: repaired call matching schema.
+        vec![call(
+            "c2",
+            "final_output",
+            json!({"output": {"status": "ok", "count": 3}}),
+        )],
+        // Turn 2, round 3: final assistant text.
+        vec![text("Reported.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+
+    // Normal turn has no `final_output` tool.
+    engine.exchange("n0", "normal chat");
+    let reqs0 = model.requests();
+    let req0_tools = reqs0[0]["tools"].as_array().unwrap();
+    assert!(
+        !req0_tools
+            .iter()
+            .any(|t| t["function"]["name"] == "final_output"),
+        "normal turns must not expose final_output: {req0_tools:?}"
+    );
+
+    // Schema-constrained turn exposes wrapped `final_output`, rejects invalid, accepts repaired.
+    let op = Op::Prompt {
+        nonce: "n1".into(),
+        text: "check status".into(),
+        check: false,
+        check_back: false,
+        mode: proto::TurnMode::Act,
+        ephemeral: false,
+        output_schema: Some(schema.clone()),
+    };
+    assert_eq!(engine.request(op), None);
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+
+    let reqs = model.requests();
+    let req1_tools = reqs[1]["tools"].as_array().unwrap();
+    let final_tool = req1_tools
+        .iter()
+        .find(|t| t["function"]["name"] == "final_output")
+        .expect("final_output tool must be exposed when output_schema is set");
+    assert_eq!(
+        final_tool["function"]["parameters"],
+        json!({
+            "type": "object",
+            "properties": {"output": schema},
+            "required": ["output"],
+            "additionalProperties": false
+        })
+    );
+
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ToolEnd { call, output, is_error: true, .. }
+                if call == "c1" && output.contains("schema validation")
+        )),
+        "expected validation error for c1: {events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ToolEnd { call, output, is_error: false, .. }
+                if call == "c2" && output == "Structured output accepted."
+        )),
+        "expected acceptance for c2: {events:?}"
+    );
+    let emitted: Vec<&Value> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::StructuredOutput { value } => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(emitted, vec![&json!({"status": "ok", "count": 3})]);
+}
+
+#[test]
+fn output_schema_sends_one_repair_nudge_when_model_ends_with_plain_text() {
+    let dir = workdir("final-output-nudge-recover");
+    let schema = json!({
+        "type": "array",
+        "items": {"type": "string"}
+    });
+    let model = Model::serve(vec![
+        // Round 1: model responds with plain text instead of calling `final_output`.
+        vec![text("Just plain text.")],
+        // Round 2 (after 1 repair nudge): model calls `final_output` with valid array.
+        vec![call("c1", "final_output", json!({"output": ["a", "b"]}))],
+        // Round 3: finish cleanly.
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    let op = Op::Prompt {
+        nonce: "n1".into(),
+        text: "list items".into(),
+        check: false,
+        check_back: false,
+        mode: proto::TurnMode::Act,
+        ephemeral: false,
+        output_schema: Some(schema),
+    };
+    assert_eq!(engine.request(op), None);
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+
+    let reqs = model.requests();
+    assert_eq!(
+        reqs.len(),
+        3,
+        "expected initial + nudged call + final reply"
+    );
+    let nudged = reqs[1]["messages"].to_string();
+    assert!(nudged.contains("final_output"), "{nudged}");
+
+    let emitted: Vec<&Value> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::StructuredOutput { value } => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(emitted, vec![&json!(["a", "b"])]);
+}
+
+#[test]
+fn output_schema_stops_cleanly_after_one_ignored_repair_nudge() {
+    let dir = workdir("final-output-nudge-cap");
+    let schema = json!({
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}},
+        "required": ["ok"]
+    });
+    let model = Model::serve(vec![
+        vec![text("Plain text first.")],
+        vec![text("Still plain text after nudge.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    let op = Op::Prompt {
+        nonce: "n1".into(),
+        text: "produce status".into(),
+        check: false,
+        check_back: false,
+        mode: proto::TurnMode::Act,
+        ephemeral: false,
+        output_schema: Some(schema),
+    };
+    assert_eq!(engine.request(op), None);
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+
+    assert_eq!(
+        model.requests().len(),
+        2,
+        "must stop after exactly one repair nudge"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::StructuredOutput { .. })),
+        "must never fabricate structured output: {events:?}"
+    );
+}
+
+#[test]
+fn output_schema_skips_repair_nudge_after_nothing_to_report() {
+    let dir = workdir("final-output-silent");
+    let schema = json!({
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}},
+        "required": ["ok"]
+    });
+    let model = Model::serve(vec![
+        vec![call(
+            "c1",
+            "nothing_to_report",
+            json!({"reason": "no updates"}),
+        )],
+        vec![text("Nothing to report.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    let op = Op::Prompt {
+        nonce: "n1".into(),
+        text: "check for updates".into(),
+        check: false,
+        check_back: false,
+        mode: proto::TurnMode::Act,
+        ephemeral: false,
+        output_schema: Some(schema),
+    };
+    assert_eq!(engine.request(op), None);
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+
+    assert_eq!(
+        model.requests().len(),
+        2,
+        "nothing_to_report must skip the repair nudge"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Silent { reason } if reason == "no updates")),
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::StructuredOutput { .. })),
+        "{events:?}"
+    );
 }

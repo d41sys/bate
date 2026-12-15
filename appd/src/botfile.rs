@@ -495,6 +495,7 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             watch: None,
             deliver_channel: None,
             deliver_chat: None,
+            output_schema: None,
             backoff: None,
             after: None,
             until_ms: None,

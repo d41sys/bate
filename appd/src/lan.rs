@@ -1022,13 +1022,20 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
     if let Some(f) = &frame
         && let Some(cmd) = f.get("type").and_then(Value::as_str)
         // A routine's precheck is a command that runs on this computer, its watch calls a
-        // connector by itself, and its delivery chat sends replies to a local-only channel: only
-        // the person at its own window sets them, so a device may not add, change or clear one.
+        // connector by itself, its delivery chat sends replies to a local-only channel, and its
+        // output schema changes what the routine validates and chains: only the person at its own
+        // window sets them, so a device may not add, change or clear one.
         && (!ALLOWED_OVER_LAN.contains(&cmd)
             || cmd == "set_routine"
-                && ["precheck", "watch", "deliverChannel", "deliverChat"]
-                    .iter()
-                    .any(|k| f.pointer(&format!("/routine/{k}")).is_some())
+                && [
+                    "precheck",
+                    "watch",
+                    "deliverChannel",
+                    "deliverChat",
+                    "outputSchema",
+                ]
+                .iter()
+                .any(|k| f.pointer(&format!("/routine/{k}")).is_some())
             // The person at the window decides whether answers are checked: a device cannot turn it off.
             || cmd == "set_bot"
                 && ["check", "checkModel", "checkBot"]
@@ -2412,5 +2419,64 @@ mod tests {
         // A device's page over /ws is marked as one, so the service never sends it `bate_event`.
         let hello: Value = serde_json::from_str(&forwarded[0]).unwrap();
         assert_eq!(hello["device"], true);
+    }
+
+    #[test]
+    fn filter_lan_frame_refuses_output_schema_and_marks_keep_precheck_on_other_edits() {
+        for payload in [
+            json!({
+                "id": "r1",
+                "type": "set_routine",
+                "bot": "b1",
+                "routine": {
+                    "name": "Check",
+                    "prompt": "Report status",
+                    "enabled": true,
+                    "outputSchema": {"type": "object"}
+                }
+            }),
+            json!({
+                "id": "r2",
+                "type": "set_routine",
+                "bot": "b1",
+                "routine": {
+                    "id": "abcd1234",
+                    "name": "Check",
+                    "prompt": "Report status",
+                    "enabled": true,
+                    "outputSchema": null
+                }
+            }),
+        ] {
+            match filter_lan_frame(payload.to_string().as_bytes()) {
+                LanFrame::Refused(raw) => {
+                    let err: Value = serde_json::from_str(&raw).unwrap();
+                    assert_eq!(err["success"], false);
+                    assert_eq!(err["code"], "forbidden");
+                    assert_eq!(err["command"], "set_routine");
+                }
+                _ => panic!("expected LAN refusal for set_routine with outputSchema"),
+            }
+        }
+
+        let edit = json!({
+            "id": "r3",
+            "type": "set_routine",
+            "bot": "b1",
+            "routine": {
+                "id": "abcd1234",
+                "name": "Renamed",
+                "prompt": "Report status",
+                "enabled": true
+            }
+        });
+        match filter_lan_frame(edit.to_string().as_bytes()) {
+            LanFrame::Forward(bytes) => {
+                let forwarded: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(forwarded["keepPrecheck"], true);
+                assert!(forwarded.pointer("/routine/outputSchema").is_none());
+            }
+            _ => panic!("expected LAN forward with keepPrecheck: true"),
+        }
     }
 }

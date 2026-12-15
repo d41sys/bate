@@ -204,6 +204,7 @@ fn anthropic_native_tool_loop_and_headers() {
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     });
 
     let mut final_text = String::new();
@@ -331,6 +332,7 @@ echo '{{"type":"result","is_error":false,"session_id":"sess-test-1","usage":{{"i
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     });
     let mut got_text = String::new();
     let mut got_tool = false;
@@ -368,6 +370,7 @@ echo '{{"type":"result","is_error":false,"session_id":"sess-test-1","usage":{{"i
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     });
     loop {
         match eng.next_event() {
@@ -430,6 +433,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_token
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     });
     let mut text = String::new();
     let mut tool_ok = false;
@@ -459,6 +463,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":300,"cached_input_token
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     });
     loop {
         match eng.next_event() {
@@ -528,6 +533,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     });
     let mut got_thinking = String::new();
     let mut got_text = String::new();
@@ -582,6 +588,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     });
     loop {
         match eng.next_event() {
@@ -650,6 +657,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     });
 
     let mut got_thinking = String::new();
@@ -702,6 +710,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     });
     let mut saw_reopened = false;
     loop {
@@ -782,6 +791,7 @@ printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens"
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     });
     let mut got_text = String::new();
     let mut tool_starts = 0;
@@ -837,6 +847,7 @@ printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens"
         check_back: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
+        output_schema: None,
     });
     loop {
         match eng.next_event() {

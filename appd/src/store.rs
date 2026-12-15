@@ -4667,6 +4667,7 @@ mod tests {
             detail: None,
             by: None,
             tokens: None,
+            structured_output: None,
         };
         for at in 1..=MAX_RUNS as u64 + 5 {
             store

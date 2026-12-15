@@ -305,6 +305,14 @@ const MAX_ROUTINES: usize = 50;
 const MAX_WATCHED: usize = 4096;
 /// Most bytes of a watch's arguments.
 const MAX_WATCH_ARGS: usize = 4096;
+/// Most serialized bytes of a routine's `outputSchema`.
+const MAX_OUTPUT_SCHEMA_BYTES: usize = 16 * 1024;
+/// Maximum JSON container nesting depth of a routine's `outputSchema` (strictly below engine's 32).
+const MAX_OUTPUT_SCHEMA_DEPTH: usize = 16;
+/// Most serialized bytes of an engine's `structured_output` value accepted by the service.
+const MAX_STRUCTURED_OUTPUT_BYTES: usize = 16 * 1024;
+/// Most UTF-8 bytes of compact `structured_output` JSON injected into a downstream `after` routine.
+const MAX_AFTER_STRUCTURED_BYTES: usize = 4096;
 /// How long until a watch is looked at again when its bot was busy.
 const WATCH_RETRY_MS: u64 = 15_000;
 const MAX_PROJECTS: usize = 50;
@@ -781,6 +789,8 @@ struct Running {
     limited: Option<String>,
     /// Set when the bot explicitly exited a proactive run via `nothing_to_report`.
     silent: Option<String>,
+    /// Secret-scrubbed structured output emitted via `final_output` during the running turn.
+    structured_output: Option<Value>,
     /// Who checks the running turn's answer, as set by the last `token` request that was for a
     /// check; taken by the answer to it.
     checking: Option<Checking>,
@@ -5091,7 +5101,17 @@ impl Core {
         prompt: Outgoing,
         waiter: impl FnOnce(Outgoing) -> Waiter,
     ) -> Result<(), Refusal> {
-        self.send_prompt_to(bot, None, prompt, waiter)
+        self.send_prompt_to_with_schema(bot, None, prompt, None, waiter)
+    }
+
+    fn send_prompt_with_schema(
+        &mut self,
+        bot: &str,
+        prompt: Outgoing,
+        output_schema: Option<Value>,
+        waiter: impl FnOnce(Outgoing) -> Waiter,
+    ) -> Result<(), Refusal> {
+        self.send_prompt_to_with_schema(bot, None, prompt, output_schema, waiter)
     }
 
     /// `send_prompt` to `conversation`, else the current one.
@@ -5100,6 +5120,18 @@ impl Core {
         bot: &str,
         conversation: Option<&str>,
         prompt: Outgoing,
+        waiter: impl FnOnce(Outgoing) -> Waiter,
+    ) -> Result<(), Refusal> {
+        self.send_prompt_to_with_schema(bot, conversation, prompt, None, waiter)
+    }
+
+    /// `send_prompt_to` with an optional routine `output_schema`.
+    fn send_prompt_to_with_schema(
+        &mut self,
+        bot: &str,
+        conversation: Option<&str>,
+        prompt: Outgoing,
+        output_schema: Option<Value>,
         waiter: impl FnOnce(Outgoing) -> Waiter,
     ) -> Result<(), Refusal> {
         let conversation = match conversation {
@@ -5157,6 +5189,7 @@ impl Core {
                 && !mode.is_plan(),
             mode,
             ephemeral: is_ephemeral,
+            output_schema,
         };
         let sent = self
             .focus(bot, &conversation)
@@ -5493,6 +5526,7 @@ impl Core {
                 filmstrip_step: 0,
                 limited: None,
                 silent: None,
+                structured_output: None,
                 checking: None,
                 used: None,
                 later: None,
@@ -9960,6 +9994,26 @@ impl Core {
             }
             entry
         };
+        // Defensively bound and scrub `structured_output` before storing or recording in transcript.
+        if let Event::StructuredOutput { value } = &mut ev {
+            let within_limit =
+                serde_json::to_vec(value).is_ok_and(|b| b.len() <= MAX_STRUCTURED_OUTPUT_BYTES);
+            if !within_limit {
+                log!(
+                    "bot {bot}: structured output over {MAX_STRUCTURED_OUTPUT_BYTES} bytes was dropped"
+                );
+                return;
+            }
+            if let Some(cached) = self.secret_cache.get(bot)
+                && !cached.is_empty()
+            {
+                let pairs: Vec<(&str, &str)> = cached
+                    .iter()
+                    .map(|(n, v)| (n.as_str(), v.as_str()))
+                    .collect();
+                proto::secrets::scrub_value(value, &pairs);
+            }
+        }
         // A turn whose next model request was refused for the limit ends with `limit`, not as
         // a failure: its error is the reason the service gave.
         if let Event::TurnEnd { reason, error } = &mut ev
@@ -10022,6 +10076,7 @@ impl Core {
                 if r.busy {
                     r.limited = None;
                     r.silent = None;
+                    r.structured_output = None;
                     r.used = None;
                     r.filmstrip_step = 0;
                 } else {
@@ -10038,10 +10093,20 @@ impl Core {
                 let answered = if r.busy { None } else { r.call.take() };
                 let routine = if r.busy { None } else { r.routine.take() };
                 let silent = if r.busy { None } else { r.silent.take() };
+                let raw_structured = if r.busy {
+                    None
+                } else {
+                    r.structured_output.take()
+                };
+                let structured = raw_structured.filter(|_| silent.is_none());
                 let used = if r.busy { None } else { r.used.take() };
                 if !r.busy {
                     r.later = None;
-                    ended = Some((std::mem::take(&mut r.said), std::mem::take(&mut r.depth)));
+                    ended = Some((
+                        std::mem::take(&mut r.said),
+                        std::mem::take(&mut r.depth),
+                        structured.clone(),
+                    ));
                 }
                 if !r.busy {
                     // A question the turn asked cannot outlive it (an aborted turn leaves it unanswered).
@@ -10094,7 +10159,10 @@ impl Core {
                         if let Some(reason) = silent {
                             self.routine_ended(bot, id, RunOutcome::Silent, reason);
                         } else {
-                            let summary = ended.as_ref().map(|(s, _)| s.as_str()).unwrap_or("");
+                            if let Some(output) = structured.clone() {
+                                self.routine_structured_output(bot, id, output);
+                            }
+                            let summary = ended.as_ref().map(|(s, ..)| s.as_str()).unwrap_or("");
                             let policy = self.store.notification_policy().unwrap_or_default();
                             if crate::notify::should_notify(
                                 &policy,
@@ -10159,6 +10227,9 @@ impl Core {
             }
             Event::Silent { reason } => {
                 r.silent = Some(reason.clone());
+            }
+            Event::StructuredOutput { value } => {
+                r.structured_output = Some(value.clone());
             }
             Event::Steered { text } => {
                 if let Some(i) = r.steered.iter().position(|(t, _)| t == text) {
@@ -10288,8 +10359,15 @@ impl Core {
         if matches!(ev, Event::TurnEnd { .. }) && self.project_restarts.contains(bot) {
             self.on_engine_gone(bot);
         }
-        if let (Some((said, depth)), Event::TurnEnd { reason, error }) = (ended, &ev) {
-            self.after_turn(bot, *reason, error.as_deref(), &said, depth);
+        if let (Some((said, depth, structured)), Event::TurnEnd { reason, error }) = (ended, &ev) {
+            self.after_turn(
+                bot,
+                *reason,
+                error.as_deref(),
+                &said,
+                structured.as_ref(),
+                depth,
+            );
         }
         if matches!(ev, Event::TurnEnd { .. }) {
             if let Some(r) = self.engines.get_mut(bot) {
@@ -11013,6 +11091,7 @@ impl Core {
                 proto::TurnEnd::Error,
                 Some("the engine stopped"),
                 &said,
+                None,
                 depth,
             );
         }
@@ -11045,13 +11124,14 @@ impl Core {
             }
             None => None,
         };
-        // What the service runs by itself (precheck, watch) or sends to a local-only channel is
-        // kept as it is for paired devices.
+        // What the service runs by itself (precheck, watch), sends to a local-only channel, or
+        // validates/chains as structured output is kept as it is for paired devices.
         if keep_precheck {
             r.precheck = old.and_then(|o| o.precheck.clone());
             r.watch = old.and_then(|o| o.watch.clone());
             r.deliver_channel = old.and_then(|o| o.deliver_channel.clone());
             r.deliver_chat = old.and_then(|o| o.deliver_chat.clone());
+            r.output_schema = old.and_then(|o| o.output_schema.clone());
         }
         clean_routine(&mut r).map_err(invalid)?;
         let deliver_changed = r.deliver_channel != old.and_then(|o| o.deliver_channel.clone())
@@ -11400,13 +11480,15 @@ impl Core {
                         depth,
                     },
                 };
-                self.send_prompt(
+                let output_schema = r.output_schema.clone();
+                self.send_prompt_with_schema(
                     bot,
                     Outgoing {
                         nonce,
                         text,
                         mode: TurnMode::Act,
                     },
+                    output_schema,
                     waiter,
                 )
                 .map_err(|(_, e)| e)
@@ -11642,6 +11724,22 @@ impl Core {
             return;
         };
         run.tokens = Some(used);
+        self.record_run(bot, &r, true);
+    }
+
+    /// Persists the secret-scrubbed structured output of the turn that just ended on the newest
+    /// run of routine `id`, preserving `tokens` and any other recorded fields.
+    fn routine_structured_output(&mut self, bot: &str, id: &str, output: Value) {
+        let Ok(routines) = self.store.routines_without_tokens(bot) else {
+            return;
+        };
+        let Some(mut r) = routines.into_iter().find(|r| r.id.as_deref() == Some(id)) else {
+            return;
+        };
+        let Some(run) = r.last_run.as_mut() else {
+            return;
+        };
+        run.structured_output = Some(output);
         self.record_run(bot, &r, true);
     }
 
@@ -12157,6 +12255,7 @@ impl Core {
         reason: proto::TurnEnd,
         error: Option<&str>,
         said: &str,
+        structured: Option<&Value>,
         depth: u32,
     ) {
         if depth >= AFTER_DEPTH {
@@ -12185,9 +12284,20 @@ impl Core {
             proto::TurnEnd::Aborted => "It was stopped.".to_owned(),
             _ => format!("It failed: {}", error.unwrap_or("no reason given")),
         };
-        let line = (said.lines().rev().map(str::trim).find(|l| !l.is_empty()))
-            .map(|l| l.chars().take(1000).collect::<String>())
-            .unwrap_or_default();
+        let line = match structured {
+            Some(val) => {
+                let compact = serde_json::to_string(val).unwrap_or_default();
+                if compact.len() > MAX_AFTER_STRUCTURED_BYTES {
+                    let end = compact.floor_char_boundary(MAX_AFTER_STRUCTURED_BYTES);
+                    compact[..end].to_owned()
+                } else {
+                    compact
+                }
+            }
+            None => (said.lines().rev().map(str::trim).find(|l| !l.is_empty()))
+                .map(|l| l.chars().take(1000).collect::<String>())
+                .unwrap_or_default(),
+        };
         for (target, r) in all {
             if !r.enabled || !r.after.as_ref().is_some_and(hit) {
                 continue;
@@ -12381,6 +12491,7 @@ fn run_of(outcome: RunOutcome, error: Option<String>) -> RoutineRun {
         detail: None,
         by: None,
         tokens: None,
+        structured_output: None,
     }
 }
 
@@ -12603,6 +12714,9 @@ pub fn clean_routine(r: &mut Routine) -> Result<(), String> {
             return Err("`deliverChannel` and `deliverChat` must both be set".into());
         }
     }
+    if let Some(schema) = &r.output_schema {
+        clean_output_schema(schema)?;
+    }
     if let Some(w) = &mut r.watch {
         clean_watch(w)?;
         if r.schedule.is_some() || r.after.is_some() {
@@ -12646,6 +12760,65 @@ fn clean_watch(w: &mut Watch) -> Result<(), String> {
     }
     if !(5..=1440).contains(&w.every) {
         return Err("`watch.every` must be 5 to 1440 minutes".into());
+    }
+    Ok(())
+}
+
+fn valid_json_schema_type(s: &str) -> bool {
+    matches!(
+        s,
+        "object" | "array" | "string" | "number" | "integer" | "boolean" | "null"
+    )
+}
+
+fn exceeds_json_depth(v: &Value, current: usize, max: usize) -> bool {
+    match v {
+        Value::Array(items) => {
+            let next = current + 1;
+            next > max || items.iter().any(|item| exceeds_json_depth(item, next, max))
+        }
+        Value::Object(map) => {
+            let next = current + 1;
+            next > max || map.values().any(|val| exceeds_json_depth(val, next, max))
+        }
+        _ => false,
+    }
+}
+
+/// Validates a routine's optional `outputSchema` JSON Schema object.
+fn clean_output_schema(schema: &Value) -> Result<(), String> {
+    let Some(obj) = schema.as_object() else {
+        return Err("`outputSchema` must be a JSON object".into());
+    };
+    let bytes = serde_json::to_vec(schema)
+        .map_err(|e| format!("`outputSchema` could not be serialized: {e}"))?;
+    if bytes.len() > MAX_OUTPUT_SCHEMA_BYTES {
+        return Err(format!(
+            "`outputSchema` must be at most {MAX_OUTPUT_SCHEMA_BYTES} bytes"
+        ));
+    }
+    if exceeds_json_depth(schema, 0, MAX_OUTPUT_SCHEMA_DEPTH) {
+        return Err(format!(
+            "`outputSchema` nesting depth must be at most {MAX_OUTPUT_SCHEMA_DEPTH}"
+        ));
+    }
+    if let Some(ty) = obj.get("type") {
+        let valid = match ty {
+            Value::String(s) => valid_json_schema_type(s),
+            Value::Array(items) => {
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|v| v.as_str().is_some_and(valid_json_schema_type))
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(
+                "`outputSchema.type` must be a valid JSON Schema type or non-empty array of types"
+                    .into(),
+            );
+        }
     }
     Ok(())
 }

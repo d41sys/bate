@@ -125,6 +125,8 @@ pub enum Op {
         mode: TurnMode,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ephemeral: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_schema: Option<Value>,
     },
     /// Add a message to the turn that is running.
     Steer { text: String },
@@ -445,6 +447,10 @@ pub enum Event {
     Silent {
         #[serde(default)]
         reason: String,
+    },
+    /// Validated structured output emitted by `final_output` when `Op::Prompt` carries `output_schema`.
+    StructuredOutput {
+        value: Value,
     },
     TurnEnd {
         reason: TurnEnd,

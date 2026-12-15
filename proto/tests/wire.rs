@@ -16,6 +16,7 @@ fn a_prompt_request_is_one_flat_json_object() {
             check_back: false,
             mode: proto::TurnMode::Act,
             ephemeral: false,
+            output_schema: None,
         },
     };
     assert_eq!(
