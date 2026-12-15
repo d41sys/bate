@@ -1,4 +1,4 @@
-use proto::{CheckResult, Event, Op, Tokens, TurnEnd};
+use proto::{CheckResult, ContextReport, Event, Op, Tokens, TurnEnd};
 use serde_json::Map;
 use std::collections::BTreeSet;
 use std::fs;
@@ -20,6 +20,7 @@ enum OpKind {
     FastModel,
     Rewind,
     Compact,
+    ContextReport,
     CallTool,
     Connectors,
     Instructions,
@@ -51,6 +52,7 @@ impl OpKind {
         Self::FastModel,
         Self::Rewind,
         Self::Compact,
+        Self::ContextReport,
         Self::CallTool,
         Self::Connectors,
         Self::Instructions,
@@ -108,6 +110,7 @@ impl OpKind {
                 fork: false,
             },
             Self::Compact => Op::Compact,
+            Self::ContextReport => Op::ContextReport,
             Self::CallTool => Op::CallTool {
                 tool: String::new(),
                 args: Map::new(),
@@ -182,6 +185,7 @@ impl OpKind {
             Op::FastModel { .. } => Self::FastModel,
             Op::Rewind { .. } => Self::Rewind,
             Op::Compact => Self::Compact,
+            Op::ContextReport => Self::ContextReport,
             Op::CallTool { .. } => Self::CallTool,
             Op::Connectors { .. } => Self::Connectors,
             Op::Instructions { .. } => Self::Instructions,
@@ -224,6 +228,7 @@ enum EventKind {
     CallOutput,
     Usage,
     Context,
+    ContextReport,
     Token,
     Retry,
     Fallback,
@@ -256,6 +261,7 @@ impl EventKind {
         Self::CallOutput,
         Self::Usage,
         Self::Context,
+        Self::ContextReport,
         Self::Token,
         Self::Retry,
         Self::Fallback,
@@ -353,6 +359,19 @@ impl EventKind {
                 tokens: Tokens::default(),
             },
             Self::Context => Event::Context { used: 0, size: 0 },
+            Self::ContextReport => Event::ContextReport {
+                request: String::new(),
+                report: ContextReport {
+                    segments: Vec::new(),
+                    total_tokens: 0,
+                    context_limit: 0,
+                    output_reservation: 0,
+                    input_room: 0,
+                    compaction_threshold: 0,
+                    auto_compaction_pending: false,
+                    bytes_per_token: 4.0,
+                },
+            },
             Self::Token => Event::Token {
                 request: String::new(),
                 check: false,
@@ -414,6 +433,7 @@ impl EventKind {
             Event::CallOutput { .. } => Self::CallOutput,
             Event::Usage { .. } => Self::Usage,
             Event::Context { .. } => Self::Context,
+            Event::ContextReport { .. } => Self::ContextReport,
             Event::Token { .. } => Self::Token,
             Event::Retry { .. } => Self::Retry,
             Event::Fallback { .. } => Self::Fallback,

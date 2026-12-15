@@ -150,6 +150,8 @@ pub enum Op {
     Rewind { entry: String, fork: bool },
     /// Summarise the working context now.
     Compact,
+    /// Inspect the open conversation's context breakdown without calling a model or mutating state.
+    ContextReport,
     /// Call one tool of a connector (`tool` as the model names it, `<connector>__<tool>`) with `args`, with no model and no
     /// turn, and give up after 30 s. The response comes when the call is over: an error if it failed,
     /// the tool refused it, the connector's tool is blocked, or the engine is busy with a turn. The
@@ -405,6 +407,12 @@ pub enum Event {
         used: u64,
         size: u64,
     },
+    /// Context window breakdown for the open `context_report` request (`request` is the op's `id`).
+    /// Sent before that request's response. Not part of the transcript.
+    ContextReport {
+        request: String,
+        report: ContextReport,
+    },
     /// The engine asks the service for the endpoint and token before a model call.
     /// The engine waits until the service sends `token` for `request`.
     Token {
@@ -458,6 +466,50 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+}
+
+/// Category of tokens contributing to a bot's model context window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextCategory {
+    Instructions,
+    Memory,
+    Skills,
+    Connectors,
+    History,
+    ToolOutputs,
+}
+
+/// Byte and estimated token count for one category of a bot's context window.
+/// Carries only aggregate counts — never raw file names, note text, connector URLs, or outputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextSegment {
+    pub kind: ContextCategory,
+    pub bytes: usize,
+    pub tokens: usize,
+}
+
+/// Breakdown of a bot's model context window and output-aware input room.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextReport {
+    /// Fixed 6-item list, one per `ContextCategory`.
+    pub segments: Vec<ContextSegment>,
+    /// Exact sum of `segments.iter().map(|s| s.tokens)`.
+    pub total_tokens: usize,
+    /// Model's total context window in tokens.
+    pub context_limit: usize,
+    /// Tokens reserved for model output and thinking budget.
+    pub output_reservation: usize,
+    /// Effective input room after reserving output tokens (floored at 25% of `context_limit`).
+    pub input_room: usize,
+    /// Auto-compaction threshold (`input_room * 7 / 10`).
+    pub compaction_threshold: usize,
+    /// True when `total_tokens > compaction_threshold`.
+    pub auto_compaction_pending: bool,
+    /// Calibrated EMA bytes-per-token rate from the session, clamped to `[1.5, 8.0]`.
+    pub bytes_per_token: f64,
 }
 
 /// An inline base64-encoded image returned by a tool (e.g. a browser screenshot) for
@@ -778,5 +830,63 @@ mod tests {
             .is_err()
         );
         assert!(serde_json::from_str::<TurnMode>("\"invalid\"").is_err());
+    }
+
+    #[test]
+    fn context_report_serializes_with_camel_case_fields_and_snake_case_categories() {
+        let report = ContextReport {
+            segments: vec![
+                ContextSegment {
+                    kind: ContextCategory::Instructions,
+                    bytes: 400,
+                    tokens: 100,
+                },
+                ContextSegment {
+                    kind: ContextCategory::Memory,
+                    bytes: 200,
+                    tokens: 50,
+                },
+                ContextSegment {
+                    kind: ContextCategory::Skills,
+                    bytes: 0,
+                    tokens: 0,
+                },
+                ContextSegment {
+                    kind: ContextCategory::Connectors,
+                    bytes: 0,
+                    tokens: 0,
+                },
+                ContextSegment {
+                    kind: ContextCategory::History,
+                    bytes: 800,
+                    tokens: 200,
+                },
+                ContextSegment {
+                    kind: ContextCategory::ToolOutputs,
+                    bytes: 1200,
+                    tokens: 300,
+                },
+            ],
+            total_tokens: 650,
+            context_limit: 32_000,
+            output_reservation: 8_192,
+            input_room: 23_808,
+            compaction_threshold: 16_665,
+            auto_compaction_pending: false,
+            bytes_per_token: 4.0,
+        };
+        let encoded = serde_json::to_value(&report).unwrap();
+        assert_eq!(encoded["totalTokens"], 650);
+        assert_eq!(encoded["contextLimit"], 32_000);
+        assert_eq!(encoded["outputReservation"], 8_192);
+        assert_eq!(encoded["inputRoom"], 23_808);
+        assert_eq!(encoded["compactionThreshold"], 16_665);
+        assert_eq!(encoded["autoCompactionPending"], false);
+        assert_eq!(encoded["bytesPerToken"], 4.0);
+        assert_eq!(encoded["segments"][5]["kind"], "tool_outputs");
+        assert_eq!(
+            serde_json::from_value::<ContextReport>(encoded).unwrap(),
+            report
+        );
     }
 }

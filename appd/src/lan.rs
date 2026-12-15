@@ -940,6 +940,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "set_model",
     "rewind",
     "compact",
+    "context_report",
     "list_later",
     "cancel_later",
     "list_queue",

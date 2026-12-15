@@ -6279,9 +6279,10 @@ fn tier1_observation_masking_omits_older_tool_outputs_at_sixty_percent_without_t
         vec![call("c3", "read", json!({"path": "new.txt"}))],
         vec![text("All three read.")],
     ]);
-    // 2000-token context: 60% = 1200 tokens (~4800 bytes), 80% = 1600 tokens (~6400 bytes).
+    // 8000-token context with default 8192 output reservation -> 25% floor input_room = 2000 tokens:
+    // 60% = 1200 tokens (~4800 bytes), 70% = 1400 tokens (~5600 bytes).
     // Three ~1600-byte tool results put the 4th request at ~1350 tokens: masked, not compacted.
-    let mut engine = Engine::start_with_context(&dir, &model, 2000);
+    let mut engine = Engine::start_with_context(&dir, &model, 8000);
     let session = engine.open_new();
     engine.prompt("read all three files");
     answer(&mut engine, "Approve");
@@ -7603,4 +7604,148 @@ fn untrusted_tool_output_strips_special_tokens_before_reaching_model() {
         "{tool_content}"
     );
     assert!(!tool_content.contains('\u{E0049}'), "{tool_content}");
+}
+
+#[test]
+fn context_report_tracks_segments_threshold_and_answers_while_paused_on_question() {
+    let dir = workdir("context-report");
+    let note_canary = format!("private-memory-canary-{}", std::process::id());
+    let skill_canary = format!("private-skill-canary-{}", std::process::id());
+    let instr_canary = format!("private-instr-canary-{}", std::process::id());
+    let file_canary = format!("private-file-canary-{}", std::process::id());
+
+    fs::create_dir_all(dir.join("memory")).unwrap();
+    fs::write(
+        dir.join("memory/prefs.md"),
+        format!("User note: {note_canary}\n"),
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("skills/demo-skill")).unwrap();
+    fs::write(
+        dir.join("skills/demo-skill/SKILL.md"),
+        format!("---\nname: demo-skill\ndescription: Skill {skill_canary}\n---\nBody.\n"),
+    )
+    .unwrap();
+    let big_body = format!(
+        "{file_canary}\n{}",
+        format!("{}\n", "X".repeat(70)).repeat(40)
+    );
+    fs::write(dir.join("big.txt"), &big_body).unwrap();
+
+    let model = Model::serve(vec![
+        vec![call("c1", "read", json!({"path": "big.txt"}))],
+        vec![text("Done reading.")],
+    ]);
+    // 4096 context with default 8192 output reservation -> 25% floor inputRoom = 1024,
+    // compactionThreshold = 716 tokens.
+    let mut engine = Engine::start_with(&dir, &model, &[("BATE_MODEL_CONTEXT", "4096")]);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::Instructions {
+            text: format!("Always remember {instr_canary}"),
+        }),
+        None
+    );
+
+    let fetch_report = |engine: &mut Engine| -> proto::ContextReport {
+        let req_id = engine.send(Op::ContextReport);
+        let mut got = None;
+        loop {
+            match engine.next() {
+                Event::ContextReport { request, report } if request == req_id => {
+                    got = Some(report);
+                }
+                Event::Response { id, error } if id == req_id => {
+                    assert_eq!(error, None, "context_report must not fail");
+                    return got.expect("ContextReport event must precede Response");
+                }
+                other => panic!("unexpected event while awaiting context_report: {other:?}"),
+            }
+        }
+    };
+
+    // 1. Idle report before any turn: exact segment sum, below compaction threshold, zero leaks.
+    let idle = fetch_report(&mut engine);
+    assert_eq!(idle.segments.len(), 6);
+    assert_eq!(
+        idle.segments.iter().map(|s| s.tokens).sum::<usize>(),
+        idle.total_tokens
+    );
+    assert_eq!(idle.context_limit, 4_096);
+    assert_eq!(idle.output_reservation, 8_192);
+    assert_eq!(idle.input_room, 1_024);
+    assert_eq!(idle.compaction_threshold, 716);
+    assert!(!idle.auto_compaction_pending, "{idle:?}");
+    let seg_of = |r: &proto::ContextReport, k: proto::ContextCategory| -> proto::ContextSegment {
+        *r.segments.iter().find(|s| s.kind == k).unwrap()
+    };
+    assert!(seg_of(&idle, proto::ContextCategory::Instructions).bytes > 0);
+    assert!(seg_of(&idle, proto::ContextCategory::Memory).bytes > 0);
+    assert!(seg_of(&idle, proto::ContextCategory::Skills).bytes > 0);
+    assert_eq!(seg_of(&idle, proto::ContextCategory::History).bytes, 0);
+    assert_eq!(seg_of(&idle, proto::ContextCategory::ToolOutputs).bytes, 0);
+    let idle_json = serde_json::to_value(&idle).unwrap();
+    assert_eq!(idle_json["inputRoom"], 1_024);
+    assert_eq!(idle_json["autoCompactionPending"], false);
+    let idle_text = idle_json.to_string();
+    for secret in [&note_canary, &skill_canary, &instr_canary, &file_canary] {
+        assert!(!idle_text.contains(secret), "leaked {secret}: {idle_text}");
+    }
+
+    // 2. Start a turn that pauses on an approval question, then call `Op::ContextReport` mid-turn:
+    //    must answer immediately from the live snapshot without deadlocking or failing `busy`.
+    engine.prompt("Please read big.txt");
+    let question_id = loop {
+        match engine.next() {
+            Event::Question { question, .. } => break question,
+            Event::TurnStart { .. } | Event::ToolStart { .. } => {}
+            other => panic!("unexpected event before Question: {other:?}"),
+        }
+    };
+    let busy = fetch_report(&mut engine);
+    assert_eq!(busy.segments.len(), 6);
+    assert_eq!(
+        busy.segments.iter().map(|s| s.tokens).sum::<usize>(),
+        busy.total_tokens
+    );
+    assert!(
+        seg_of(&busy, proto::ContextCategory::History).bytes > 0,
+        "live snapshot must include prompt + assistant tool call: {busy:?}"
+    );
+
+    // Approve the paused question and finish the turn.
+    assert_eq!(
+        engine.request(Op::Answer {
+            question: question_id,
+            choice: "Approve".into(),
+        }),
+        None
+    );
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+
+    // 3. After the large tool output is in the conversation, `totalTokens` exceeds 70% of
+    //    `inputRoom` (716) and `autoCompactionPending` flips to `true`.
+    let after = fetch_report(&mut engine);
+    assert_eq!(after.segments.len(), 6);
+    assert_eq!(
+        after.segments.iter().map(|s| s.tokens).sum::<usize>(),
+        after.total_tokens
+    );
+    assert!(
+        seg_of(&after, proto::ContextCategory::ToolOutputs).bytes > 2_500,
+        "{after:?}"
+    );
+    assert!(after.total_tokens > after.compaction_threshold, "{after:?}");
+    assert!(after.auto_compaction_pending, "{after:?}");
+    let after_json = serde_json::to_value(&after).unwrap();
+    assert_eq!(after_json["autoCompactionPending"], true);
+    assert_eq!(after_json["inputRoom"], 1_024);
+    let after_text = after_json.to_string();
+    for secret in [&note_canary, &skill_canary, &instr_canary, &file_canary] {
+        assert!(
+            !after_text.contains(secret),
+            "leaked {secret}: {after_text}"
+        );
+    }
 }

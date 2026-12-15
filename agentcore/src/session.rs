@@ -81,7 +81,7 @@ fn summarise(messages: &mut Vec<Value>, summary: &str, kept: usize) {
 /// Approximate byte weight of one message for context-size estimation.
 /// Attached images are counted at ~1,024 tokens (4,096 bytes) each rather than their raw base64
 /// payload length, and opaque reasoning/signature blobs are excluded from the text estimate.
-fn size_one(m: &Value) -> usize {
+pub(crate) fn size_one(m: &Value) -> usize {
     let has_heavy = m.get("images").is_some()
         || m.get("reasoning_items").is_some()
         || m.get("thinking_blocks").is_some()

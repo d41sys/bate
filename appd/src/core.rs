@@ -735,6 +735,13 @@ enum Waiter {
         watch: Watch,
         output: Option<String>,
     },
+    /// A window's `context_report` request; the report arrives in `Event::ContextReport` before
+    /// `Event::Response`.
+    ContextReport {
+        client: u64,
+        id: Value,
+        report: Option<proto::ContextReport>,
+    },
 }
 
 /// What a window's request changes in the store once the engine has accepted it.
@@ -2409,6 +2416,27 @@ impl Core {
                     r.compacting += 1;
                     self.broadcast(&json!({"type": "bots_changed"}));
                 }
+                Ok(None)
+            }
+            "context_report" => {
+                let bot = self.bot_of(f)?;
+                if self.store.agent(&bot).map_err(internal)?.is_some() {
+                    return Err((
+                        "not_supported",
+                        "context inspection is only supported by Bate's own engine".into(),
+                    ));
+                }
+                let conversation = self.conversation_of(f, &bot)?;
+                self.focus(&bot, &conversation)?;
+                self.send_op(
+                    &bot,
+                    Op::ContextReport,
+                    Waiter::ContextReport {
+                        client,
+                        id: id.clone(),
+                        report: None,
+                    },
+                )?;
                 Ok(None)
             }
             "list_later" => {
@@ -9595,6 +9623,17 @@ impl Core {
             }
             return;
         }
+        if let Event::ContextReport { request, report } = &ev {
+            // Not for the transcript: the request's response settles it.
+            let waiting = self
+                .engines
+                .get_mut(bot)
+                .and_then(|r| r.waiting.get_mut(request));
+            if let Some(Waiter::ContextReport { report: slot, .. }) = waiting {
+                *slot = Some(report.clone());
+            }
+            return;
+        }
         if let Event::ConnectorLoaded {
             name,
             names,
@@ -10821,6 +10860,18 @@ impl Core {
                 // What waited in the queue while the call was out goes now.
                 self.drain_queue(bot);
             }
+            Waiter::ContextReport { client, id, report } => {
+                let answer = match (error, report) {
+                    (None, Some(report)) => serde_json::to_value(&report)
+                        .map_err(|e| ("internal", format!("cannot encode context report: {e}"))),
+                    (None, None) => Err((
+                        "engine_error",
+                        "the engine answered without a context report".into(),
+                    )),
+                    (Some(e), _) => Err(("engine_error", e)),
+                };
+                self.reply(client, &id, "context_report", answer);
+            }
             Waiter::Quiet => {}
             Waiter::Decision => {
                 if let Some(e) = error {
@@ -11066,6 +11117,15 @@ impl Core {
                 Waiter::Watch { routine, watch, .. } => {
                     self.on_watched(bot, &routine, &watch, Err("the engine stopped".into()))
                 }
+                Waiter::ContextReport { client, id, .. } => self.reply(
+                    client,
+                    &id,
+                    "context_report",
+                    Err((
+                        "engine_stopped",
+                        "the engine stopped before answering".into(),
+                    )),
+                ),
                 Waiter::ChannelAnswer {
                     kind,
                     callback_id,
@@ -12346,7 +12406,7 @@ impl Core {
 fn dispatch(bot: &str, r: &mut Running, id: String, op: Op) {
     // An `abort` goes after what it is meant to stop, as when everything waited for `ready`.
     let hold = match op {
-        Op::Prompt { .. } | Op::Rewind { .. } | Op::Compact => true,
+        Op::Prompt { .. } | Op::Rewind { .. } | Op::Compact | Op::ContextReport => true,
         Op::Abort => !r.held.is_empty(),
         _ => false,
     };

@@ -19229,6 +19229,7 @@ const ANSWERS_LATER: &[&str] = &[
     "set_model",
     "rewind",
     "compact",
+    "context_report",
     "run_routine",
     "install_workplace",
     "list_catalog",
@@ -23926,5 +23927,131 @@ fn preview_skill_reports_safety_warnings_only_when_suspicious() {
             .any(|v| v.as_str().unwrap_or("").contains("notes/extra.txt")
                 && v.as_str().unwrap_or("").contains("special_token")),
         "{warnings:?}"
+    );
+}
+
+#[test]
+fn context_report_over_socket_and_lan_and_refused_for_installed_agent() {
+    build_engine();
+    let (url, _requests) = mock_model();
+    let home = home("context-report");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("APPD_LAN_PORT", "0");
+    });
+
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let instr_canary = format!("instr-secret-{}", std::process::id());
+    let note_canary = format!("memory-secret-{}", std::process::id());
+    let prompt_canary = format!("prompt-secret-{}", std::process::id());
+
+    w.ok(
+        "set_bot",
+        json!({"bot": bot, "instructions": format!("Follow {instr_canary}")}),
+    );
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "notes.md", "text": format!("Keep {note_canary}\n")}),
+    );
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": format!("Hello {prompt_canary}")}),
+    );
+    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+
+    // 1. Live Unix socket `context_report` returns 6 segments with exact sum and zero raw text.
+    let report = w.ok("context_report", json!({"bot": bot}));
+    let segments = report["segments"].as_array().unwrap();
+    assert_eq!(segments.len(), 6, "{report}");
+    let sum: u64 = segments.iter().map(|s| s["tokens"].as_u64().unwrap()).sum();
+    assert_eq!(sum, report["totalTokens"].as_u64().unwrap(), "{report}");
+    let by_kind = |k: &str| {
+        segments
+            .iter()
+            .find(|s| s["kind"].as_str() == Some(k))
+            .unwrap()
+    };
+    assert!(by_kind("instructions")["bytes"].as_u64().unwrap() > 0);
+    assert!(by_kind("memory")["bytes"].as_u64().unwrap() > 0);
+    assert!(by_kind("history")["bytes"].as_u64().unwrap() > 0);
+    assert_eq!(report["contextLimit"], 32_000);
+    assert_eq!(report["outputReservation"], 8_192);
+    assert_eq!(report["inputRoom"], 23_808);
+    assert_eq!(report["compactionThreshold"], 23_808 * 7 / 10);
+    assert_eq!(report["autoCompactionPending"], false);
+    let report_text = report.to_string();
+    for secret in [&instr_canary, &note_canary, &prompt_canary, "notes.md"] {
+        assert!(
+            !report_text.contains(secret),
+            "context_report leaked {secret}: {report_text}"
+        );
+    }
+
+    // 2. Paired LAN device can call `context_report` (read-only allowlisted command).
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body) = device.post("/api/session", "");
+    assert_eq!(status, 200, "{sess_body}");
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recv = |dev: &Device| -> Vec<Value> {
+        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
+        for _ in 0..10 {
+            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
+                return found;
+            }
+        }
+        panic!("no matching LAN frame arrived");
+    };
+    let send = |dev: &Device, line: Value| {
+        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
+        assert_eq!(st, 200, "{body}");
+    };
+    until(&device, &|v| v["type"] == "hello");
+    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
+
+    send(
+        &device,
+        json!({"id": "cr1", "type": "context_report", "bot": bot}),
+    );
+    let lan_resp = until(&device, &|v| v["type"] == "response" && v["id"] == "cr1");
+    assert_eq!(lan_resp["success"], true, "{lan_resp}");
+    assert_eq!(lan_resp["data"]["totalTokens"], report["totalTokens"]);
+    assert_eq!(lan_resp["data"]["segments"].as_array().unwrap().len(), 6);
+
+    // 3. Installed-agent bot returns `"not_supported"`.
+    let agent_bot = w.create_bot();
+    w.ok(
+        "set_agent",
+        json!({"bot": agent_bot, "command": ["some-agent"]}),
+    );
+    assert_eq!(
+        refused(&mut w, "context_report", json!({"bot": agent_bot})),
+        "not_supported"
     );
 }
