@@ -5,6 +5,9 @@
 //!   `search`, `find_files`, and `apply_patch` from accessing sensitive credential stores
 //!   directly, via `..`, or via symlinks.
 //! - Special-token stripping & prompt-injection scanning (re-exported from `proto::safety`).
+//! - Tool-output secret redaction (`redact_tool_secrets`, `redact_tool_output`): scans tool
+//!   outputs in linear `O(n)` time and removes high-confidence secrets and private keys before
+//!   they reach events, spill files, or the model.
 
 #[allow(unused_imports)]
 pub use proto::safety::{
@@ -1083,6 +1086,691 @@ fn component_eq(a: Component<'_>, b: Component<'_>) -> bool {
     a == b
 }
 
+// ---------------------------------------------------------------------------
+// Tool-output secret and private-key redaction
+// ---------------------------------------------------------------------------
+
+const PEM_BEGIN_PREFIX: &[u8] = b"-----BEGIN ";
+const PEM_END_PREFIX: &[u8] = b"-----END ";
+const PEM_DASHES: &[u8] = b"-----";
+const PEM_OPTIONAL_WORDS: &[&[u8]] = &[
+    b"RSA ",
+    b"EC ",
+    b"OPENSSH ",
+    b"DSA ",
+    b"ENCRYPTED ",
+    b"PGP ",
+];
+const PEM_HEADER_NAMES: &[&[u8]] = &[
+    b"Proc-Type:",
+    b"DEK-Info:",
+    b"Version:",
+    b"Comment:",
+    b"Hash:",
+    b"Charset:",
+    b"MessageID:",
+];
+
+const URL_SCHEMES: &[&[u8]] = &[
+    b"https://",
+    b"http://",
+    b"postgresql://",
+    b"postgres://",
+    b"mysql://",
+    b"rediss://",
+    b"redis://",
+    b"mongodb+srv://",
+    b"mongodb://",
+    b"amqps://",
+    b"amqp://",
+];
+
+struct SecretMatch {
+    /// Optional byte range immediately before `replace_start` (such as a URL username) to scan
+    /// for embedded secrets before flushing. Guaranteed free of `/` so recursion depth is at most
+    /// 1 and total scanning remains linear `O(n)`.
+    rescan_prefix: Option<(usize, usize)>,
+    replace_start: usize,
+    replace_end: usize,
+    next_i: usize,
+    kind: &'static str,
+    placeholder: &'static str,
+}
+
+/// Redacts high-confidence secrets and private keys from tool output in a single linear `O(n)`
+/// pass over ASCII anchor prefixes, returning `(redacted_text, distinct_kinds_in_order)`.
+/// Returns the original text untouched and an empty list when nothing matches.
+pub fn redact_tool_secrets(text: &str) -> (String, Vec<&'static str>) {
+    scan_tool_secrets(text).unwrap_or_else(|| (text.to_owned(), Vec::new()))
+}
+
+/// Redacts secrets from a tool output string and, when any were removed, appends a single-line
+/// notice listing the distinct redacted kinds in order of first appearance.
+pub fn redact_tool_output(raw: String) -> String {
+    match scan_tool_secrets(&raw) {
+        None => raw,
+        Some((redacted, kinds)) => format!(
+            "{redacted}\n[secret redaction: removed {} before sending to the model]",
+            kinds.join(", ")
+        ),
+    }
+}
+
+fn scan_tool_secrets(text: &str) -> Option<(String, Vec<&'static str>)> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut out: Option<String> = None;
+    let mut kinds: Vec<&'static str> = Vec::new();
+    let mut last_flushed = 0usize;
+    let mut xox_bad_until = 0usize;
+    let mut i = 0usize;
+
+    while i < len {
+        let matched = match bytes[i] {
+            b'-' => match_pem_private_key(bytes, i),
+            b'A' => match_aws_key(bytes, i)
+                .or_else(|| match_cloud_api_key(bytes, i))
+                .or_else(|| match_url_credential(bytes, i)),
+            b'g' => match_hosting_token(bytes, i),
+            b's' => match_sk_api_key(bytes, i),
+            b'r' => match_rk_api_key(bytes, i).or_else(|| match_url_credential(bytes, i)),
+            b'x' => match_xox_api_key(bytes, i, &mut xox_bad_until),
+            b'h' | b'H' | b'p' | b'P' | b'm' | b'M' | b'R' | b'a' => match_url_credential(bytes, i),
+            _ => None,
+        };
+
+        if let Some(m) = matched {
+            let buf = out.get_or_insert_with(|| String::with_capacity(len));
+            if let Some((user_start, user_end)) = m.rescan_prefix
+                && user_start < user_end
+                && let Some((redacted_user, user_kinds)) =
+                    scan_tool_secrets(&text[user_start..user_end])
+            {
+                buf.push_str(&text[last_flushed..user_start]);
+                buf.push_str(&redacted_user);
+                buf.push_str(&text[user_end..m.replace_start]);
+                for k in user_kinds {
+                    if !kinds.contains(&k) {
+                        kinds.push(k);
+                    }
+                }
+            } else {
+                buf.push_str(&text[last_flushed..m.replace_start]);
+            }
+            buf.push_str(m.placeholder);
+            if !kinds.contains(&m.kind) {
+                kinds.push(m.kind);
+            }
+            last_flushed = m.replace_end;
+            i = m.next_i;
+        } else {
+            i += 1;
+        }
+    }
+
+    out.map(|mut buf| {
+        buf.push_str(&text[last_flushed..]);
+        (buf, kinds)
+    })
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_dash_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
+
+fn has_word_boundary_before(bytes: &[u8], i: usize) -> bool {
+    i == 0 || !is_word_byte(bytes[i - 1])
+}
+
+fn pem_match(start: usize, end: usize) -> SecretMatch {
+    SecretMatch {
+        rescan_prefix: None,
+        replace_start: start,
+        replace_end: end,
+        next_i: end,
+        kind: "private_key",
+        placeholder: "[redacted private_key]",
+    }
+}
+
+fn api_key_match(start: usize, end: usize) -> SecretMatch {
+    SecretMatch {
+        rescan_prefix: None,
+        replace_start: start,
+        replace_end: end,
+        next_i: end,
+        kind: "api_key",
+        placeholder: "[redacted api_key]",
+    }
+}
+
+fn match_pem_private_key(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !bytes[i..].starts_with(PEM_BEGIN_PREFIX) {
+        return None;
+    }
+    let label_start = i + PEM_BEGIN_PREFIX.len();
+    let mut p = label_start;
+    loop {
+        let mut matched_word = false;
+        for &word in PEM_OPTIONAL_WORDS {
+            if bytes[p..].starts_with(word) {
+                p += word.len();
+                matched_word = true;
+                break;
+            }
+        }
+        if !matched_word {
+            break;
+        }
+    }
+    let label_end = if bytes[p..].starts_with(b"PRIVATE KEY-----") {
+        p + b"PRIVATE KEY".len()
+    } else if &bytes[label_start..p] == b"PGP " && bytes[p..].starts_with(b"PRIVATE KEY BLOCK-----")
+    {
+        p + b"PRIVATE KEY BLOCK".len()
+    } else {
+        return None;
+    };
+    let label = &bytes[label_start..label_end];
+    let header_end = label_end + PEM_DASHES.len();
+
+    // Detect `read`-style line-number prefixes (`     1\t`) immediately before `-----BEGIN `.
+    let scan_back = i.saturating_sub(32);
+    let begin_line_start = bytes[scan_back..i]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(scan_back, |nl| scan_back + nl + 1);
+    let line_numbered = (begin_line_start == 0 || bytes[begin_line_start - 1] == b'\n')
+        && is_line_number_prefix(&bytes[begin_line_start..i]);
+
+    // Check trailing bytes on the BEGIN line.
+    let mut q = header_end;
+    while q < bytes.len() && matches!(bytes[q], b' ' | b'\t') {
+        q += 1;
+    }
+    let mut cursor = if q == bytes.len() {
+        return Some(pem_match(i, header_end));
+    } else if bytes[q] == b'\n' {
+        q + 1
+    } else if bytes[q] == b'\r' && q + 1 < bytes.len() && bytes[q + 1] == b'\n' {
+        q + 2
+    } else if bytes[q] == b'\r' && q + 1 == bytes.len() {
+        return Some(pem_match(i, header_end));
+    } else if bytes[q..].starts_with(b"\\n") || bytes[q..].starts_with(b"\\r\\n") {
+        // JSON-escaped PEM block (e.g. service-account JSON or `kubectl get secret -o json`).
+        let start = if bytes[q..].starts_with(b"\\r\\n") {
+            q + 4
+        } else {
+            q + 2
+        };
+        let end = scan_escaped_pem_body(bytes, start, header_end, label);
+        return Some(pem_match(i, end));
+    } else {
+        // Non-whitespace on the same line: accept single-line PEM only when valid
+        // base64/spaces lead directly into the matching END marker.
+        while q < bytes.len()
+            && (bytes[q].is_ascii_alphanumeric()
+                || matches!(bytes[q], b'+' | b'/' | b'=' | b' ' | b'\t'))
+        {
+            q += 1;
+        }
+        let end_len = PEM_END_PREFIX.len() + label.len() + PEM_DASHES.len();
+        if q + end_len <= bytes.len() && is_pem_end_marker(&bytes[q..q + end_len], label) {
+            return Some(pem_match(i, q + end_len));
+        }
+        return Some(pem_match(i, header_end));
+    };
+
+    let mut block_end = header_end;
+    let mut saw_header = false;
+    let mut saw_body = false;
+
+    while cursor < bytes.len() {
+        let (line_end, next_cursor) = next_line_bounds(bytes, cursor);
+        let Some((trimmed, trimmed_abs_end)) =
+            pem_line_slice(bytes, cursor, line_end, line_numbered)
+        else {
+            break;
+        };
+
+        if is_pem_end_marker(trimmed, label) {
+            block_end = trimmed_abs_end;
+            break;
+        }
+        if trimmed.is_empty() {
+            if saw_header && !saw_body && next_cursor < bytes.len() {
+                let (peek_end, _) = next_line_bounds(bytes, next_cursor);
+                if let Some((peek_trimmed, _)) =
+                    pem_line_slice(bytes, next_cursor, peek_end, line_numbered)
+                    && (is_pem_end_marker(peek_trimmed, label) || is_pem_base64_line(peek_trimmed))
+                {
+                    cursor = next_cursor;
+                    continue;
+                }
+            }
+            break;
+        }
+        if !saw_body && is_pem_header_line(trimmed) {
+            saw_header = true;
+            block_end = trimmed_abs_end;
+            cursor = next_cursor;
+            continue;
+        }
+        if is_pem_base64_line(trimmed) {
+            saw_body = true;
+            block_end = trimmed_abs_end;
+            cursor = next_cursor;
+            continue;
+        }
+        break;
+    }
+
+    Some(pem_match(i, block_end))
+}
+
+fn next_line_bounds(bytes: &[u8], start: usize) -> (usize, usize) {
+    match bytes[start..].iter().position(|&b| b == b'\n') {
+        Some(rel) => (start + rel, start + rel + 1),
+        None => (bytes.len(), bytes.len()),
+    }
+}
+
+fn scan_escaped_pem_body(
+    bytes: &[u8],
+    mut cursor: usize,
+    mut block_end: usize,
+    label: &[u8],
+) -> usize {
+    let mut saw_header = false;
+    let mut saw_body = false;
+
+    while cursor < bytes.len() {
+        let (seg_end, next_cursor, has_nl) = next_escaped_pem_segment(bytes, cursor);
+        let (trimmed, trimmed_abs_end) = trim_hspace_slice(bytes, cursor, seg_end);
+
+        if is_pem_end_marker(trimmed, label) {
+            return trimmed_abs_end;
+        }
+        if trimmed.is_empty() {
+            if saw_header && !saw_body && has_nl && next_cursor < bytes.len() {
+                let (peek_end, _, _) = next_escaped_pem_segment(bytes, next_cursor);
+                let (peek_trimmed, _) = trim_hspace_slice(bytes, next_cursor, peek_end);
+                if is_pem_end_marker(peek_trimmed, label) || is_pem_base64_line(peek_trimmed) {
+                    cursor = next_cursor;
+                    continue;
+                }
+            }
+            break;
+        }
+        if !saw_body && is_pem_header_line(trimmed) {
+            saw_header = true;
+            block_end = trimmed_abs_end;
+            if !has_nl {
+                break;
+            }
+            cursor = next_cursor;
+            continue;
+        }
+        if is_pem_base64_line(trimmed) {
+            saw_body = true;
+            block_end = trimmed_abs_end;
+            if !has_nl {
+                break;
+            }
+            cursor = next_cursor;
+            continue;
+        }
+        break;
+    }
+
+    block_end
+}
+
+fn next_escaped_pem_segment(bytes: &[u8], start: usize) -> (usize, usize, bool) {
+    let mut p = start;
+    while p < bytes.len() {
+        if bytes[p..].starts_with(b"\\r\\n") {
+            return (p, p + 4, true);
+        }
+        if bytes[p..].starts_with(b"\\n") {
+            return (p, p + 2, true);
+        }
+        if matches!(bytes[p], b'"' | b'\n' | b'\r') || bytes[p..].starts_with(b"\\\"") {
+            return (p, p, false);
+        }
+        p += 1;
+    }
+    (bytes.len(), bytes.len(), false)
+}
+
+fn trim_hspace_slice(bytes: &[u8], mut start: usize, mut end: usize) -> (&[u8], usize) {
+    while start < end && matches!(bytes[start], b' ' | b'\t') {
+        start += 1;
+    }
+    while end > start && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    (&bytes[start..end], end)
+}
+
+fn is_line_number_prefix(prefix: &[u8]) -> bool {
+    let mut p = 0;
+    while p < prefix.len() && prefix[p] == b' ' {
+        p += 1;
+    }
+    let digits_start = p;
+    while p < prefix.len() && prefix[p].is_ascii_digit() {
+        p += 1;
+    }
+    p > digits_start && p + 1 == prefix.len() && prefix[p] == b'\t'
+}
+
+fn pem_line_slice(
+    bytes: &[u8],
+    line_start: usize,
+    line_end: usize,
+    line_numbered: bool,
+) -> Option<(&[u8], usize)> {
+    let mut end = line_end;
+    if end > line_start && bytes[end - 1] == b'\r' {
+        end -= 1;
+    }
+    let mut start = line_start;
+    if line_numbered {
+        let mut p = start;
+        while p < end && bytes[p] == b' ' {
+            p += 1;
+        }
+        let digits_start = p;
+        while p < end && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p == digits_start || p >= end || bytes[p] != b'\t' {
+            return None;
+        }
+        start = p + 1;
+    }
+    while start < end && matches!(bytes[start], b' ' | b'\t') {
+        start += 1;
+    }
+    while end > start && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    Some((&bytes[start..end], end))
+}
+
+fn is_pem_end_marker(trimmed: &[u8], label: &[u8]) -> bool {
+    trimmed.len() == PEM_END_PREFIX.len() + label.len() + PEM_DASHES.len()
+        && trimmed.starts_with(PEM_END_PREFIX)
+        && trimmed.ends_with(PEM_DASHES)
+        && &trimmed[PEM_END_PREFIX.len()..trimmed.len() - PEM_DASHES.len()] == label
+}
+
+fn is_pem_header_line(trimmed: &[u8]) -> bool {
+    PEM_HEADER_NAMES.iter().any(|&name| {
+        trimmed.len() >= name.len()
+            && trimmed[..name.len()].eq_ignore_ascii_case(name)
+            && trimmed[name.len()..]
+                .iter()
+                .all(|&b| matches!(b, b'\t' | 0x20..=0x7E))
+    })
+}
+
+fn is_pem_base64_line(trimmed: &[u8]) -> bool {
+    !trimmed.is_empty()
+        && trimmed
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
+fn is_aws_doc_placeholder(token: &[u8]) -> bool {
+    let prefix = &token[..4];
+    let middle = &token[4..13];
+    let suffix = &token[13..];
+    suffix == b"EXAMPLE"
+        && ((middle == b"IOSFODNN7" && (prefix == b"AKIA" || prefix == b"ASIA"))
+            || (middle == b"I44QH8DHB" && prefix == b"AKIA"))
+}
+
+fn match_aws_key(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !has_word_boundary_before(bytes, i) || i + 20 > bytes.len() {
+        return None;
+    }
+    let slice = &bytes[i..i + 20];
+    if !slice.starts_with(b"AKIA") && !slice.starts_with(b"ASIA") {
+        return None;
+    }
+    if !slice[4..]
+        .iter()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return None;
+    }
+    if i + 20 < bytes.len() && is_word_byte(bytes[i + 20]) {
+        return None;
+    }
+    if is_aws_doc_placeholder(slice) {
+        return None;
+    }
+    Some(SecretMatch {
+        rescan_prefix: None,
+        replace_start: i,
+        replace_end: i + 20,
+        next_i: i + 20,
+        kind: "aws_key",
+        placeholder: "[redacted aws_key]",
+    })
+}
+
+fn match_hosting_token(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !has_word_boundary_before(bytes, i) {
+        return None;
+    }
+    let rest = &bytes[i..];
+    let prefix_len = if rest.starts_with(b"ghp_")
+        || rest.starts_with(b"gho_")
+        || rest.starts_with(b"ghu_")
+        || rest.starts_with(b"ghs_")
+        || rest.starts_with(b"ghr_")
+    {
+        4
+    } else if rest.starts_with(b"github_pat_") {
+        11
+    } else {
+        return None;
+    };
+    let body_start = i + prefix_len;
+    let mut end = body_start;
+    while end < bytes.len() && is_word_byte(bytes[end]) {
+        end += 1;
+    }
+    if end - body_start < 30 {
+        return None;
+    }
+    Some(SecretMatch {
+        rescan_prefix: None,
+        replace_start: i,
+        replace_end: end,
+        next_i: end,
+        kind: "github_token",
+        placeholder: "[redacted github_token]",
+    })
+}
+
+fn match_sk_api_key(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !has_word_boundary_before(bytes, i) {
+        return None;
+    }
+    let rest = &bytes[i..];
+    if rest.starts_with(b"sk-ant-api") {
+        let body_start = i + 10;
+        let mut end = body_start;
+        while end < bytes.len() && is_dash_token_byte(bytes[end]) {
+            end += 1;
+        }
+        if end - body_start >= 20 {
+            return Some(api_key_match(i, end));
+        }
+    } else if rest.starts_with(b"sk-proj-") {
+        let body_start = i + 8;
+        let mut end = body_start;
+        while end < bytes.len() && is_dash_token_byte(bytes[end]) {
+            end += 1;
+        }
+        if end - body_start >= 20 {
+            return Some(api_key_match(i, end));
+        }
+    } else if rest.starts_with(b"sk_live_") {
+        return match_alnum_prefixed_api_key(bytes, i, 8, 16);
+    }
+    None
+}
+
+fn match_rk_api_key(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !has_word_boundary_before(bytes, i) || !bytes[i..].starts_with(b"rk_live_") {
+        return None;
+    }
+    match_alnum_prefixed_api_key(bytes, i, 8, 16)
+}
+
+fn match_alnum_prefixed_api_key(
+    bytes: &[u8],
+    i: usize,
+    prefix_len: usize,
+    min_body: usize,
+) -> Option<SecretMatch> {
+    let body_start = i + prefix_len;
+    let mut end = body_start;
+    while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+        end += 1;
+    }
+    if end - body_start < min_body {
+        return None;
+    }
+    if end < bytes.len() && is_word_byte(bytes[end]) {
+        return None;
+    }
+    Some(api_key_match(i, end))
+}
+
+fn match_xox_api_key(bytes: &[u8], i: usize, xox_bad_until: &mut usize) -> Option<SecretMatch> {
+    if i < *xox_bad_until || !has_word_boundary_before(bytes, i) {
+        return None;
+    }
+    let rest = &bytes[i..];
+    if !(rest.starts_with(b"xoxb-")
+        || rest.starts_with(b"xoxp-")
+        || rest.starts_with(b"xoxa-")
+        || rest.starts_with(b"xoxr-"))
+    {
+        return None;
+    }
+    let body_start = i + 5;
+    let mut end = body_start;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-') {
+        end += 1;
+    }
+    if end < bytes.len() && is_word_byte(bytes[end]) {
+        *xox_bad_until = end;
+        return None;
+    }
+    if end - body_start < 20 {
+        return None;
+    }
+    Some(api_key_match(i, end))
+}
+
+fn match_cloud_api_key(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !has_word_boundary_before(bytes, i) || i + 39 > bytes.len() {
+        return None;
+    }
+    if !bytes[i..].starts_with(b"AIza") {
+        return None;
+    }
+    let end = i + 39;
+    if !bytes[i + 4..end].iter().all(|&b| is_dash_token_byte(b)) {
+        return None;
+    }
+    if end < bytes.len() && is_dash_token_byte(bytes[end]) {
+        return None;
+    }
+    Some(api_key_match(i, end))
+}
+
+fn match_url_credential(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+        return None;
+    }
+    let rest = &bytes[i..];
+    let scheme_len = URL_SCHEMES
+        .iter()
+        .copied()
+        .find(|&s| rest.len() >= s.len() && rest[..s.len()].eq_ignore_ascii_case(s))?
+        .len();
+    let auth_start = i + scheme_len;
+    let mut p = auth_start;
+    let mut first_colon: Option<usize> = None;
+    let mut at_pos: Option<usize> = None;
+
+    while p < bytes.len() {
+        let b = bytes[p];
+        if b == b'@' {
+            at_pos = Some(p);
+            break;
+        }
+        if b.is_ascii_whitespace() || matches!(b, b'/' | b'?' | b'#' | b'"' | b'\'' | b'`' | b'\\')
+        {
+            return None;
+        }
+        if first_colon.is_none() {
+            if b == b':' {
+                first_colon = Some(p);
+            } else if matches!(
+                b,
+                b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'<' | b'>' | b',' | b';'
+            ) {
+                return None;
+            }
+        }
+        p += 1;
+    }
+
+    let colon = first_colon?;
+    let at = at_pos?;
+    let host_start = at + 1;
+    if host_start >= bytes.len()
+        || !(bytes[host_start].is_ascii_alphanumeric() || bytes[host_start] == b'[')
+    {
+        return None;
+    }
+    let pass_start = colon + 1;
+    let pass_str = std::str::from_utf8(&bytes[pass_start..at]).ok()?;
+    if pass_str.chars().count() < 3 || is_url_password_placeholder(pass_str) {
+        return None;
+    }
+    Some(SecretMatch {
+        rescan_prefix: Some((auth_start, colon)),
+        replace_start: pass_start,
+        replace_end: at,
+        next_i: host_start,
+        kind: "url_credential",
+        placeholder: "[redacted url_credential]",
+    })
+}
+
+fn is_url_password_placeholder(pass: &str) -> bool {
+    pass.eq_ignore_ascii_case("pass")
+        || pass.eq_ignore_ascii_case("password")
+        || pass.eq_ignore_ascii_case("changeme")
+        || pass.eq_ignore_ascii_case("<password>")
+        || pass.bytes().all(|b| b == b'*')
+        || (pass.starts_with("${") && pass.ends_with('}') && pass.len() >= 3)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1464,5 +2152,362 @@ mod tests {
         }
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn synth_pem(label: &str, body_lines: &[&str], closed: bool) -> String {
+        let mut s = format!("-----BEGIN {label}-----\n");
+        for line in body_lines {
+            s.push_str(line);
+            s.push('\n');
+        }
+        if closed {
+            s.push_str(&format!("-----END {label}-----"));
+        }
+        s
+    }
+
+    #[test]
+    fn redacts_pem_private_keys_including_truncated_and_ignores_public_keys_and_certs() {
+        let body = "MIIEowIBAAKCAQEA".repeat(4);
+        for label in [
+            "PRIVATE KEY",
+            "RSA PRIVATE KEY",
+            "EC PRIVATE KEY",
+            "OPENSSH PRIVATE KEY",
+            "DSA PRIVATE KEY",
+            "ENCRYPTED PRIVATE KEY",
+            "PGP PRIVATE KEY",
+        ] {
+            let block = synth_pem(label, &[body.as_str(), "AQAB=="], true);
+            let input = format!("prefix\n{block}\nsuffix");
+            let (redacted, kinds) = redact_tool_secrets(&input);
+            assert_eq!(kinds, vec!["private_key"], "label={label}");
+            assert_eq!(redacted, "prefix\n[redacted private_key]\nsuffix");
+            assert!(!redacted.contains(body.as_str()));
+        }
+
+        // Encrypted PEM with headers and blank line before base64 body.
+        let begin_rsa = ["-----BEGIN ", "RSA PRIVATE KEY-----"].concat();
+        let end_rsa = ["-----END ", "RSA PRIVATE KEY-----"].concat();
+        let enc_pem = format!(
+            "{begin_rsa}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00112233\n\n{body}\n{end_rsa}\ntrail"
+        );
+        let (redacted, kinds) = redact_tool_secrets(&enc_pem);
+        assert_eq!(kinds, vec!["private_key"]);
+        assert_eq!(redacted, "[redacted private_key]\ntrail");
+        assert!(!redacted.contains(body.as_str()));
+
+        // `read`-style line-numbered PEM block redacts the entire key body.
+        let numbered =
+            format!("     1\t{begin_rsa}\n     2\t{body}\n     3\t{end_rsa}\n     4\tkeep me\n");
+        let (redacted, kinds) = redact_tool_secrets(&numbered);
+        assert_eq!(kinds, vec!["private_key"]);
+        assert_eq!(
+            redacted,
+            "     1\t[redacted private_key]\n     4\tkeep me\n"
+        );
+        assert!(!redacted.contains(body.as_str()));
+
+        // Truncated PEM block stops at blank line and does not eat trailing prose.
+        let trunc_blank = format!(
+            "before\n{}\nUnrelated trailing prose stays intact.",
+            synth_pem("RSA PRIVATE KEY", &[body.as_str()], false)
+        );
+        let (redacted, kinds) = redact_tool_secrets(&trunc_blank);
+        assert_eq!(kinds, vec!["private_key"]);
+        assert_eq!(
+            redacted,
+            "before\n[redacted private_key]\n\nUnrelated trailing prose stays intact."
+        );
+
+        // Truncated PEM block stops at non-base64 prose line immediately following.
+        let trunc_prose = format!(
+            "{}Unrelated prose line with spaces.",
+            synth_pem("PRIVATE KEY", &[body.as_str()], false)
+        );
+        let (redacted, kinds) = redact_tool_secrets(&trunc_prose);
+        assert_eq!(kinds, vec!["private_key"]);
+        assert_eq!(
+            redacted,
+            "[redacted private_key]\nUnrelated prose line with spaces."
+        );
+
+        // Public keys and certificates are never redacted.
+        for benign_label in ["PUBLIC KEY", "RSA PUBLIC KEY", "CERTIFICATE"] {
+            let block = synth_pem(benign_label, &[body.as_str()], true);
+            let (redacted, kinds) = redact_tool_secrets(&block);
+            assert!(kinds.is_empty(), "unexpected redaction for {benign_label}");
+            assert_eq!(redacted, block);
+        }
+
+        // JSON-escaped PEM private key (e.g. service-account JSON) redacts the full key block
+        // without eating trailing JSON fields.
+        let begin_pk = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+        let end_pk = ["-----END ", "PRIVATE KEY-----"].concat();
+        let json_pem = format!(
+            r#"{{"type":"service_account","private_key":"{begin_pk}\n{body}\nAQAB==\n{end_pk}\n","client_email":"svc@example.test"}}"#
+        );
+        let (redacted, kinds) = redact_tool_secrets(&json_pem);
+        assert_eq!(kinds, vec!["private_key"]);
+        assert_eq!(
+            redacted,
+            r#"{"type":"service_account","private_key":"[redacted private_key]\n","client_email":"svc@example.test"}"#
+        );
+        assert!(!redacted.contains(body.as_str()));
+
+        // JSON-escaped PEM with `\r\n` and headers plus truncated JSON-escaped PEM.
+        let json_crlf = format!(
+            r#"{{"key":"{begin_rsa}\r\nProc-Type: 4,ENCRYPTED\r\nDEK-Info: AES-128-CBC,00112233\r\n\r\n{body}\r\n{end_rsa}","ok":true}}"#
+        );
+        let (redacted, kinds) = redact_tool_secrets(&json_crlf);
+        assert_eq!(kinds, vec!["private_key"]);
+        assert_eq!(redacted, r#"{"key":"[redacted private_key]","ok":true}"#);
+        assert!(!redacted.contains(body.as_str()));
+
+        let json_trunc = format!(r#"{{"key":"{begin_pk}\n{body}\n","keep":"yes"}}"#);
+        let (redacted, kinds) = redact_tool_secrets(&json_trunc);
+        assert_eq!(kinds, vec!["private_key"]);
+        assert_eq!(
+            redacted,
+            r#"{"key":"[redacted private_key]\n","keep":"yes"}"#
+        );
+        assert!(!redacted.contains(body.as_str()));
+    }
+
+    #[test]
+    fn redacts_aws_access_keys_and_skips_doc_placeholders() {
+        let akia = ["AK", "IA", "99887766", "55443322"].concat();
+        let asia = ["AS", "IA", "AABBCCDD", "11223344"].concat();
+        let input = format!("primary={akia} temp={asia}");
+        let (redacted, kinds) = redact_tool_secrets(&input);
+        assert_eq!(kinds, vec!["aws_key"]);
+        assert_eq!(
+            redacted,
+            "primary=[redacted aws_key] temp=[redacted aws_key]"
+        );
+        assert!(!redacted.contains(akia.as_str()) && !redacted.contains(asia.as_str()));
+
+        // Word-boundary enforcement: adjacent word chars prevent matching.
+        let non_boundary = format!("X{akia} {akia}Z {akia}_1");
+        let (redacted, kinds) = redact_tool_secrets(&non_boundary);
+        assert!(kinds.is_empty());
+        assert_eq!(redacted, non_boundary);
+
+        // Well-known documentation placeholders are skipped.
+        let placeholders = [
+            ["AK", "IA", "IOSFODNN7", "EXAMPLE"].concat(),
+            ["AK", "IA", "I44QH8DHB", "EXAMPLE"].concat(),
+            ["AS", "IA", "IOSFODNN7", "EXAMPLE"].concat(),
+        ];
+        for ph in placeholders {
+            let (redacted, kinds) = redact_tool_secrets(&ph);
+            assert!(kinds.is_empty(), "should skip placeholder");
+            assert_eq!(redacted, ph);
+        }
+    }
+
+    #[test]
+    fn redacts_hosting_tokens_and_provider_api_keys() {
+        let gh_body = "a1B2c3".repeat(6);
+        let gh_tokens: Vec<String> = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]
+            .into_iter()
+            .map(|p| [p, gh_body.as_str()].concat())
+            .collect();
+        for tok in &gh_tokens {
+            let line = format!("Authorization: Bearer {tok}\n");
+            let (redacted, kinds) = redact_tool_secrets(&line);
+            assert_eq!(kinds, vec!["github_token"]);
+            assert_eq!(redacted, "Authorization: Bearer [redacted github_token]\n");
+            assert!(!redacted.contains(tok.as_str()));
+        }
+
+        // Short hosting-like prefixes (< 30 body chars) are untouched.
+        let short_gh = format!("ghp_{}", "a1B2".repeat(5));
+        assert!(redact_tool_secrets(&short_gh).1.is_empty());
+
+        // Provider / SaaS live keys.
+        let api_keys = vec![
+            format!("sk-ant-api03-{}", "Ab12_".repeat(5)),
+            format!("sk-proj-{}", "Xy98-".repeat(5)),
+            format!("sk_live_{}", "1234abcd".repeat(3)),
+            format!("rk_live_{}", "5678efgh".repeat(3)),
+            format!("xoxb-{}", "123456-".repeat(4)),
+            format!("xoxp-{}", "654321-".repeat(4)),
+            format!("xoxa-{}", "abcdef-".repeat(4)),
+            format!("xoxr-{}", "fedcba-".repeat(4)),
+            format!("AIza{}", "Ab12_-c".repeat(5)),
+        ];
+        for key in &api_keys {
+            let line = format!("KEY={key}, done");
+            let (redacted, kinds) = redact_tool_secrets(&line);
+            assert_eq!(kinds, vec!["api_key"]);
+            assert_eq!(redacted, "KEY=[redacted api_key], done");
+            assert!(!redacted.contains(key.as_str()));
+        }
+
+        // Exact 35-char length enforcement for AIza keys.
+        let aiza_short = format!("AIza{}", "a".repeat(34));
+        let aiza_long = format!("AIza{}", "a".repeat(36));
+        assert!(redact_tool_secrets(&aiza_short).1.is_empty());
+        assert!(redact_tool_secrets(&aiza_long).1.is_empty());
+
+        // Pathological repeated `xoxb-` ending in `_` must finish in linear time (no O(n^2)).
+        let mut xox_dos = "xoxb-".repeat(50_000);
+        xox_dos.push('_');
+        let started = std::time::Instant::now();
+        let (redacted, kinds) = redact_tool_secrets(&xox_dos);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "repeated xoxb- scan took too long: {:?}",
+            started.elapsed()
+        );
+        assert!(kinds.is_empty());
+        assert_eq!(redacted, xox_dos);
+
+        // An embedded secret inside a rejected `xoxb-..._` run must still be redacted.
+        let embedded_akia = ["AK", "IA", "44332211", "88776655"].concat();
+        let embedded_input = format!("xoxb-111111-{embedded_akia}-222222_");
+        let (redacted, kinds) = redact_tool_secrets(&embedded_input);
+        assert_eq!(kinds, vec!["aws_key"]);
+        assert_eq!(redacted, "xoxb-111111-[redacted aws_key]-222222_");
+        assert!(!redacted.contains(embedded_akia.as_str()));
+    }
+
+    #[test]
+    fn redacts_inline_url_credentials_preserving_host_and_path_and_skipping_placeholders() {
+        let secret = ["s3cr", "3tP", "ass99"].concat();
+        for scheme in [
+            "http://",
+            "https://",
+            "postgres://",
+            "postgresql://",
+            "mysql://",
+            "redis://",
+            "rediss://",
+            "mongodb://",
+            "mongodb+srv://",
+            "amqp://",
+            "amqps://",
+        ] {
+            let url = format!("{scheme}svc_user:{secret}@db.example.internal:5432/app?ok=1");
+            let (redacted, kinds) = redact_tool_secrets(&url);
+            assert_eq!(kinds, vec!["url_credential"], "scheme={scheme}");
+            assert_eq!(
+                redacted,
+                format!(
+                    "{scheme}svc_user:[redacted url_credential]@db.example.internal:5432/app?ok=1"
+                )
+            );
+            assert!(!redacted.contains(secret.as_str()));
+        }
+
+        // IPv6 host bracket form.
+        let ipv6 = format!("http://admin:{secret}@[::1]:8080/health");
+        let (redacted, kinds) = redact_tool_secrets(&ipv6);
+        assert_eq!(kinds, vec!["url_credential"]);
+        assert_eq!(
+            redacted,
+            "http://admin:[redacted url_credential]@[::1]:8080/health"
+        );
+
+        // Secrets placed in the URL username slot must also be redacted alongside the password.
+        let gh_user = format!("ghp_{}", "a1B2c3".repeat(6));
+        let gh_url = format!("https://{gh_user}:x-oauth-basic@github.com/org/repo.git");
+        let (redacted, kinds) = redact_tool_secrets(&gh_url);
+        assert_eq!(kinds, vec!["github_token", "url_credential"]);
+        assert_eq!(
+            redacted,
+            "https://[redacted github_token]:[redacted url_credential]@github.com/org/repo.git"
+        );
+        assert!(!redacted.contains(gh_user.as_str()));
+
+        let akia_user = ["AK", "IA", "99887766", "55443322"].concat();
+        let s3_url = format!("https://{akia_user}:{secret}@s3.example.com/");
+        let (redacted, kinds) = redact_tool_secrets(&s3_url);
+        assert_eq!(kinds, vec!["aws_key", "url_credential"]);
+        assert_eq!(
+            redacted,
+            "https://[redacted aws_key]:[redacted url_credential]@s3.example.com/"
+        );
+        assert!(!redacted.contains(akia_user.as_str()));
+        assert!(!redacted.contains(secret.as_str()));
+
+        // Placeholders and < 3-char passwords are left intact.
+        for benign_url in [
+            "postgres://user:pass@db.local/app",
+            "postgres://user:password@db.local/app",
+            "postgres://user:***@db.local/app",
+            "postgres://user:<password>@db.local/app",
+            "postgres://user:${DB_PASS}@db.local/app",
+            "postgres://user:changeme@db.local/app",
+            "postgres://user:ab@db.local/app",
+            "https://example.com/users/@alice",
+            "https://example.com:8080/path?email=a@b.com",
+            r#"{"url":"https://example.com","email":"alice@example.com"}"#,
+        ] {
+            let (redacted, kinds) = redact_tool_secrets(benign_url);
+            assert!(kinds.is_empty(), "unexpected redaction for {benign_url}");
+            assert_eq!(redacted, benign_url);
+        }
+    }
+
+    #[test]
+    fn handles_benign_text_utf8_boundaries_multiple_kinds_and_large_input() {
+        let benign = concat!(
+            "commit 0123456789abcdef0123456789abcdef01234567\n",
+            "sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
+            "uuid 550e8400-e29b-41d4-a716-446655440000\n",
+            "json {\"ok\": true, \"msg\": \"你好世界🔐\", \"url\": \"https://example.com/v1\"}\n",
+        );
+        let (redacted, kinds) = redact_tool_secrets(benign);
+        assert!(kinds.is_empty());
+        assert_eq!(redacted, benign);
+        assert_eq!(redact_tool_output(benign.to_owned()), benign);
+
+        // UTF-8 CJK and emoji immediately surrounding tokens must never panic and must stay intact.
+        let tok_gh = format!("ghp_{}", "Z9y8X7".repeat(6));
+        let tok_aws = ["AK", "IA", "11223344", "55667788"].concat();
+        let tok_pw = ["myS", "ecret", "Val"].concat();
+        let mixed = format!(
+            "密钥🔐{tok_gh}中文\n🌍{tok_aws}🚀\n连接 postgres://u:{tok_pw}@db.local/x 结束\n重复 {tok_gh}"
+        );
+        let out = redact_tool_output(mixed);
+        assert!(!out.contains(tok_gh.as_str()));
+        assert!(!out.contains(tok_aws.as_str()));
+        assert!(!out.contains(tok_pw.as_str()));
+        assert!(out.contains("密钥🔐[redacted github_token]中文"));
+        assert!(out.contains("🌍[redacted aws_key]🚀"));
+        assert!(out.contains("连接 postgres://u:[redacted url_credential]@db.local/x 结束"));
+        assert!(out.ends_with(
+            "\n[secret redaction: removed github_token, aws_key, url_credential before sending to the model]"
+        ));
+
+        // Linear O(n) check on ~1 MiB input with decoy prefixes and real secrets at start/middle/end.
+        let chunk =
+            "plain log line https://example.com/path -----BEGIN PUBLIC KEY----- ghp_short\n";
+        let mut big = String::with_capacity(1_100_000);
+        big.push_str(&tok_aws);
+        big.push('\n');
+        while big.len() < 500_000 {
+            big.push_str(chunk);
+        }
+        big.push_str(&tok_gh);
+        big.push('\n');
+        while big.len() < 1_048_576 {
+            big.push_str(chunk);
+        }
+        big.push_str(&format!("https://bob:{tok_pw}@host.test/api"));
+
+        let started = std::time::Instant::now();
+        let (redacted, kinds) = redact_tool_secrets(&big);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "1 MiB scan took too long: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(kinds, vec!["aws_key", "github_token", "url_credential"]);
+        assert!(!redacted.contains(tok_aws.as_str()));
+        assert!(!redacted.contains(tok_gh.as_str()));
+        assert!(!redacted.contains(tok_pw.as_str()));
     }
 }

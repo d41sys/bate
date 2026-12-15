@@ -1370,6 +1370,10 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
     if body.len() <= max_bytes {
         return Ok(body);
     }
+    let (body, _) = crate::safety::redact_tool_secrets(&body);
+    if body.len() <= max_bytes {
+        return Ok(body);
+    }
     let head_cap = (max_bytes * 3) / 4;
     let tail_cap = max_bytes.saturating_sub(head_cap);
     let head_end = body.floor_char_boundary(head_cap);
@@ -2976,6 +2980,24 @@ fn write_content_addressed_spill(base_dir: &Path, bytes: &[u8]) -> Option<PathBu
     finalize_spill(&private_dir, tmp_path, bytes.len(), &hash_hex)
 }
 
+/// Redacts high-confidence secrets in a temp spill file in place before content-addressed
+/// finalization. Returns `Some((redacted_len, sha256_hex))` when secrets were replaced so the
+/// content-addressed hash and length reflect the redacted bytes; `None` when unchanged.
+fn redact_spill_file(path: &Path) -> Option<(usize, String)> {
+    let file = fs::File::open(path).ok()?;
+    let mut raw_bytes = Vec::new();
+    file.take(SPILL_CAP as u64).read_to_end(&mut raw_bytes).ok()?;
+    let raw = String::from_utf8_lossy(&raw_bytes);
+    let (redacted, kinds) = crate::safety::redact_tool_secrets(&raw);
+    if kinds.is_empty() {
+        return None;
+    }
+    let mut f = fs::OpenOptions::new().write(true).truncate(true).open(path).ok()?;
+    f.write_all(redacted.as_bytes()).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(redacted.as_bytes());
+    Some((redacted.len(), hasher.finish_hex()))
+}
 /// Runs `cmd` in its own process group with stdout and stderr merged. Output over `OUTPUT_CAP`
 /// keeps its first `HEAD` and last `TAIL` bytes and says how many were left out. When `spill` is
 /// true, the full output (up to `SPILL_CAP`) is saved to a content-addressed temp file so identical
@@ -3162,8 +3184,11 @@ fn capture_with_spill_dir(
     }
     let spill_path = match (private_dir, spill_tmp, spill_hasher) {
         (Some(dir), Some(tmp), Some(hasher)) => {
-            let hash_hex = hasher.finish_hex();
-            finalize_spill(&dir, tmp, spilled, &hash_hex)
+            let (final_len, hash_hex) = match redact_spill_file(&tmp) {
+                Some(redacted) => redacted,
+                None => (spilled, hasher.finish_hex()),
+            };
+            finalize_spill(&dir, tmp, final_len, &hash_hex)
         }
         (_, tmp, _) => {
             cleanup_tmp(tmp);
@@ -4788,5 +4813,55 @@ deleted file mode 100644
         assert!(proj_bounded.exists());
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn capture_spill_file_redacts_secrets_in_omitted_middle_with_0600_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let d = dir("spill-redact");
+        let spill_dir = d.join("spills");
+        fs::create_dir_all(&spill_dir).unwrap();
+
+        let gh_tok = format!("ghp_{}", "a1B2c3".repeat(6));
+        let aws_tok = ["AK", "IA", "77665544", "33221100"].concat();
+        let mut payload = String::with_capacity(OUTPUT_CAP + 4096);
+        payload.push_str(&"H".repeat(HEAD + 512));
+        payload.push_str(&format!("\nMIDDLE_SECRET {gh_tok} {aws_tok}\n"));
+        payload.push_str(&"T".repeat(TAIL + 512));
+
+        let src = d.join("output.txt");
+        fs::write(&src, &payload).unwrap();
+        let mut cmd = Command::new("cat");
+        cmd.arg(&src);
+        let (out, code) = capture_with_spill_dir(
+            cmd,
+            Duration::from_secs(10),
+            &Control::default(),
+            true,
+            &spill_dir,
+        )
+        .unwrap();
+        assert_eq!(code, Some(0));
+        assert!(out.contains("full output saved to "), "{out}");
+        assert!(!out.contains(gh_tok.as_str()));
+        assert!(!out.contains(aws_tok.as_str()));
+
+        let spill_path = out
+            .split("full output saved to ")
+            .nth(1)
+            .unwrap()
+            .split(" — ")
+            .next()
+            .unwrap();
+        let mode = fs::metadata(spill_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "expected 0600 permissions on spill file");
+        let spilled = fs::read_to_string(spill_path).unwrap();
+        assert!(spilled.contains("MIDDLE_SECRET [redacted github_token] [redacted aws_key]"));
+        assert!(!spilled.contains(gh_tok.as_str()));
+        assert!(!spilled.contains(aws_tok.as_str()));
+        assert!(!spilled.contains("[secret redaction:"));
+
+        fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -9078,3 +9078,80 @@ fn per_turn_tool_call_ceiling_refuses_overflow_batch_and_keeps_session_well_form
         .collect();
     assert_eq!(tool_ids, ["r1", "r2", "w1", "w2"]);
 }
+
+#[test]
+fn tool_output_secrets_are_redacted_before_tool_end_and_model_requests() {
+    let dir = workdir("secret-redaction");
+    let pem_body = "MIIEowIBAAKCAQEA".repeat(4);
+    let pem_begin = ["-----BEGIN ", "RSA PRIVATE KEY-----"].concat();
+    let pem_end = ["-----END ", "RSA PRIVATE KEY-----"].concat();
+    let aws_key = ["AK", "IA", "99887766", "55443322"].concat();
+    let gh_tok = format!("ghp_{}", "a1B2c3".repeat(6));
+    let api_key = format!("sk-proj-{}", "Xy98-".repeat(5));
+    let url_pw = ["myS", "ecret", "Pass99"].concat();
+    let contents = format!(
+        "keep_header=yes\n{pem_begin}\n{pem_body}\n{pem_end}\naws={aws_key}\ngh={gh_tok}\napi={api_key}\ndb=postgres://app:{url_pw}@db.internal:5432/prod\nkeep_footer=yes\n"
+    );
+    fs::write(dir.join("secrets.env"), &contents).unwrap();
+
+    let model = Model::serve(vec![
+        vec![call("c1", "read", json!({"path": "secrets.env"}))],
+        vec![text("Reviewed.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("inspect secrets.env");
+    answer(&mut engine, "Approve");
+    let events = engine.until(is_turn_end);
+
+    let tool_end_output = events
+        .iter()
+        .find_map(|e| match e {
+            Event::ToolEnd {
+                call,
+                output,
+                is_error: false,
+                ..
+            } if call == "c1" => Some(output.as_str()),
+            _ => None,
+        })
+        .expect("expected ToolEnd for read call");
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 2);
+    let second_req = reqs[1].to_string();
+
+    for (label, text) in [
+        ("ToolEnd", tool_end_output),
+        ("model request", second_req.as_str()),
+    ] {
+        assert!(text.contains("keep_header=yes"), "{label}: {text}");
+        assert!(text.contains("keep_footer=yes"), "{label}: {text}");
+        assert!(text.contains("[redacted private_key]"), "{label}: {text}");
+        assert!(text.contains("[redacted aws_key]"), "{label}: {text}");
+        assert!(text.contains("[redacted github_token]"), "{label}: {text}");
+        assert!(text.contains("[redacted api_key]"), "{label}: {text}");
+        assert!(
+            text.contains("postgres://app:[redacted url_credential]@db.internal:5432/prod"),
+            "{label}: {text}"
+        );
+        assert!(
+            text.contains("[secret redaction: removed private_key, aws_key, github_token, api_key, url_credential before sending to the model]"),
+            "{label}: {text}"
+        );
+        for raw in [
+            pem_body.as_str(),
+            pem_begin.as_str(),
+            pem_end.as_str(),
+            aws_key.as_str(),
+            gh_tok.as_str(),
+            api_key.as_str(),
+            url_pw.as_str(),
+        ] {
+            assert!(
+                !text.contains(raw),
+                "{label} leaked raw secret `{raw}`: {text}"
+            );
+        }
+    }
+}
