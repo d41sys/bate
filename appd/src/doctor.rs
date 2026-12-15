@@ -2,6 +2,7 @@
 //!
 //! Never spawns the service, modifies state, reads the Keychain, or prints any secret value.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufReader, Write};
@@ -21,6 +22,12 @@ use crate::{desktop, paths};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Upper bound on interleaved frames skipped while waiting for one response.
 const MAX_PROBE_FRAMES: usize = 64;
+/// Minimum input tokens required before evaluating prompt-cache hit rates.
+const CACHE_MIN_INPUT: u64 = 20_000;
+/// Percentage-point drop from prior baseline days to recent day(s) that warns.
+const CACHE_DROP_PP: u64 = 25;
+/// Overall cache-hit percentage below which a bot warns.
+const CACHE_LOW_PCT: u64 = 20;
 
 /// Information gathered from a live `appd` instance over its Unix socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,6 +293,7 @@ fn collect_doctor(
         check_engine(engine, allow_engine_path_fallback, path_env),
         check_helper(helper_exe),
         check_logs(logs),
+        check_prompt_cache(db),
     ];
     let healthy = !checks.iter().any(|c| c.status == CheckStatus::Fail);
     DoctorReport { healthy, checks }
@@ -612,6 +620,129 @@ fn check_logs(logs_dir: &Path) -> Check {
     }
 }
 
+fn check_prompt_cache(db: &Path) -> Check {
+    let ok = |detail: String| Check {
+        name: "prompt_cache",
+        status: CheckStatus::Ok,
+        detail,
+    };
+    let warn = |detail: String| Check {
+        name: "prompt_cache",
+        status: CheckStatus::Warn,
+        detail,
+    };
+    if !fs::metadata(db).is_ok_and(|m| m.is_file()) {
+        return ok("insufficient usage data yet".to_owned());
+    }
+    let conn = match Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(c) => c,
+        Err(_) => return warn("could not open usage data read-only".to_owned()),
+    };
+    if conn.busy_timeout(PROBE_TIMEOUT).is_err() {
+        return warn("could not configure usage query timeout".to_owned());
+    }
+    let has_usage = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'usage'")
+        .and_then(|mut s| s.exists([]))
+        .unwrap_or(false);
+    if !has_usage {
+        return ok("insufficient usage data yet".to_owned());
+    }
+
+    let mut by_bot: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+    let mut total_input: u64 = 0;
+    let mut total_cached: u64 = 0;
+    let query_ok = (|| -> rusqlite::Result<()> {
+        let mut stmt = conn.prepare(
+            "SELECT bot, day, COALESCE(SUM(input), 0), COALESCE(SUM(cached), 0) \
+             FROM usage GROUP BY bot, day ORDER BY bot ASC, day ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let bot: String = row.get(0)?;
+            let _day: String = row.get(1)?;
+            let input = row.get::<_, i64>(2)?.max(0) as u64;
+            let cached = (row.get::<_, i64>(3)?.max(0) as u64).min(input);
+            total_input = total_input.saturating_add(input);
+            total_cached = total_cached.saturating_add(cached);
+            by_bot.entry(bot).or_default().push((input, cached));
+        }
+        Ok(())
+    })();
+    if query_ok.is_err() {
+        return warn("could not read usage data".to_owned());
+    }
+    if total_input < CACHE_MIN_INPUT {
+        return ok("insufficient usage data yet".to_owned());
+    }
+
+    let pct = |cached: u64, input: u64| -> u64 {
+        if input == 0 {
+            0
+        } else {
+            cached.saturating_mul(100) / input
+        }
+    };
+
+    let mut warnings = Vec::new();
+    let mut evaluated_bots = 0usize;
+    for (bot, days) in &by_bot {
+        let bot_input: u64 = days.iter().map(|&(i, _)| i).sum();
+        let bot_cached: u64 = days.iter().map(|&(_, c)| c).sum();
+        if bot_input < CACHE_MIN_INPUT {
+            continue;
+        }
+        evaluated_bots += 1;
+        // Compare recent day(s) (>= CACHE_MIN_INPUT) against prior baseline days (>= CACHE_MIN_INPUT).
+        let mut recent_in: u64 = 0;
+        let mut recent_cached: u64 = 0;
+        let mut dropped = None;
+        for split in (1..days.len()).rev() {
+            recent_in = recent_in.saturating_add(days[split].0);
+            recent_cached = recent_cached.saturating_add(days[split].1);
+            if recent_in < CACHE_MIN_INPUT {
+                continue;
+            }
+            let base_in = bot_input.saturating_sub(recent_in);
+            let base_cached = bot_cached.saturating_sub(recent_cached);
+            if base_in >= CACHE_MIN_INPUT {
+                let base_pct = pct(base_cached, base_in);
+                let recent_pct = pct(recent_cached, recent_in);
+                if base_pct.saturating_sub(recent_pct) >= CACHE_DROP_PP {
+                    dropped = Some((base_pct, recent_pct));
+                }
+            }
+            break;
+        }
+        if let Some((base_pct, recent_pct)) = dropped {
+            warnings.push(format!(
+                "bot {bot}: cache hit dropped {base_pct}% -> {recent_pct}%"
+            ));
+        } else {
+            let overall_pct = pct(bot_cached, bot_input);
+            if overall_pct < CACHE_LOW_PCT {
+                warnings.push(format!("bot {bot}: low cache hit rate {overall_pct}%"));
+            }
+        }
+    }
+
+    if !warnings.is_empty() {
+        return warn(warnings.join("; "));
+    }
+    let overall_pct = pct(total_cached, total_input);
+    if evaluated_bots == 0 && overall_pct < CACHE_LOW_PCT {
+        return warn(format!("low overall cache hit rate {overall_pct}%"));
+    }
+    if evaluated_bots == 0 {
+        ok(format!("{overall_pct}% cache hit overall"))
+    } else {
+        let noun = if evaluated_bots == 1 { "bot" } else { "bots" };
+        ok(format!(
+            "{overall_pct}% cache hit across {evaluated_bots} {noun}"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -808,5 +939,109 @@ mod tests {
         let text = String::from_utf8(text).unwrap();
         assert!(text.contains("[OK]"), "{text}");
         assert!(text.contains("[FAIL]"), "{text}");
+    }
+
+    #[test]
+    fn prompt_cache_check_handles_missing_db_healthy_hits_and_cross_day_drop() {
+        let dir = TempDir::new("prompt-cache");
+        let missing = dir.path().join("missing.db");
+
+        // Missing DB -> Ok ("insufficient usage data yet") and never creates the file.
+        let c_missing = check_prompt_cache(&missing);
+        assert_eq!(c_missing.name, "prompt_cache");
+        assert_eq!(c_missing.status, CheckStatus::Ok);
+        assert!(
+            c_missing.detail.contains("insufficient usage data"),
+            "{}",
+            c_missing.detail
+        );
+        assert!(!missing.exists(), "read-only check must not create the DB");
+
+        // Healthy 80% cache hit across two days -> Ok.
+        let healthy_db = dir.path().join("healthy.db");
+        {
+            let conn = Connection::open(&healthy_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE usage(bot TEXT NOT NULL, day TEXT NOT NULL, conversation TEXT NOT NULL, \
+                 input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, unreported INTEGER NOT NULL); \
+                 INSERT INTO usage VALUES ('bot-a', '2026-05-01', 'c1', 40000, 32000, 500, 0); \
+                 INSERT INTO usage VALUES ('bot-a', '2026-05-02', 'c2', 40000, 32000, 500, 0);",
+            )
+            .unwrap();
+        }
+        let c_healthy = check_prompt_cache(&healthy_db);
+        assert_eq!(c_healthy.status, CheckStatus::Ok, "{}", c_healthy.detail);
+        assert!(c_healthy.detail.contains("80%"), "{}", c_healthy.detail);
+
+        // Low overall hit rate (<20% on >=20_000 tokens) -> Warn.
+        let low_db = dir.path().join("low.db");
+        {
+            let conn = Connection::open(&low_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE usage(bot TEXT NOT NULL, day TEXT NOT NULL, conversation TEXT NOT NULL, \
+                 input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, unreported INTEGER NOT NULL); \
+                 INSERT INTO usage VALUES ('bot-low', '2026-05-01', 'c1', 30000, 3000, 500, 0);",
+            )
+            .unwrap();
+        }
+        let c_low = check_prompt_cache(&low_db);
+        assert_eq!(c_low.status, CheckStatus::Warn, "{}", c_low.detail);
+        assert!(
+            c_low.detail.contains("bot-low") && c_low.detail.contains("10%"),
+            "{}",
+            c_low.detail
+        );
+
+        // Cross-day drop (80% -> 10%) -> Warn, and collect_doctor stays healthy: true.
+        let home = dir.path().join("home");
+        let run = home.join("run");
+        let logs = home.join("logs");
+        fs::create_dir_all(&run).unwrap();
+        fs::create_dir_all(&logs).unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&logs, fs::Permissions::from_mode(0o700)).unwrap();
+        let drop_db = home.join("app.db");
+        {
+            let conn = Connection::open(&drop_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE usage(bot TEXT NOT NULL, day TEXT NOT NULL, conversation TEXT NOT NULL, \
+                 input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, unreported INTEGER NOT NULL); \
+                 INSERT INTO usage VALUES ('bot-drop', '2026-05-01', 'c1', 50000, 40000, 500, 0); \
+                 INSERT INTO usage VALUES ('bot-drop', '2026-05-02', 'c2', 50000, 5000, 500, 0);",
+            )
+            .unwrap();
+        }
+        fs::set_permissions(&drop_db, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let report = collect_doctor(
+            &home,
+            &run,
+            &logs,
+            &run.join("appd.sock"),
+            &drop_db,
+            &dir.path().join("agentcore"),
+            false,
+            None,
+            &dir.path().join("helper"),
+        );
+        assert!(
+            report.healthy,
+            "prompt_cache warning must not fail doctor: {:?}",
+            report.checks
+        );
+        let cache_check = report
+            .checks
+            .iter()
+            .find(|c| c.name == "prompt_cache")
+            .expect("prompt_cache check present");
+        assert_eq!(cache_check.status, CheckStatus::Warn);
+        assert!(
+            cache_check.detail.contains("bot-drop")
+                && cache_check.detail.contains("80%")
+                && cache_check.detail.contains("10%"),
+            "{}",
+            cache_check.detail
+        );
     }
 }

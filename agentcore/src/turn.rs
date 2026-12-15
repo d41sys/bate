@@ -323,6 +323,30 @@ const EMPTY: &str = "Your last reply was empty. Answer now: say what you found o
 const LIMIT: &str = "You have used all the tool rounds you may use for this request. Do not call \
     tools: answer now with what you found and did, and what is left to do.";
 
+/// Default ceiling on total tool calls executed in a single turn across all rounds.
+const MAX_TOOL_CALLS_PER_TURN: usize = 256;
+
+/// Reads the per-turn tool-call ceiling, honoring `BATE_MAX_TOOL_CALLS_PER_TURN` when `>= 1`.
+fn max_tool_calls_per_turn() -> usize {
+    std::env::var("BATE_MAX_TOOL_CALLS_PER_TURN")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(MAX_TOOL_CALLS_PER_TURN)
+}
+
+/// Reason returned for every call in a batch when the reply hit its output token limit.
+const TRUNCATED_TOOL_BATCH: &str = "your reply hit the output token limit before finishing; \
+    no tools in this batch ran. Retry with shorter output or fewer tool calls.";
+
+/// Sent after the conversation, and not kept, when the turn reaches its tool-call ceiling.
+fn tool_call_limit_wrap_up(cap: usize) -> String {
+    format!(
+        "You have reached the per-turn tool call limit ({cap}). Do not call tools: \
+         answer now with what you found and did, and what is left to do."
+    )
+}
+
 /// Sent after the conversation, and not kept, when `LoopGuard` breaks a stuck tool loop.
 fn loop_wrap_up(reason: &str) -> String {
     format!(
@@ -1593,6 +1617,9 @@ impl Turn {
         let mut rounds = 0;
         // Latched once round 0 has attempted the Fast slot or escalated to Primary.
         let mut escalated = false;
+        // Total tool calls admitted across rounds in this turn.
+        let tool_call_cap = max_tool_calls_per_turn();
+        let mut tool_calls_in_turn: usize = 0;
         // Whether the conversation was already summarised for the model call that comes next.
         let mut shrunk = false;
         // At most one repair nudge asking the model to call `final_output` when `output_schema` is set.
@@ -1726,6 +1753,7 @@ impl Turn {
                 );
                 fast_ask.effort = None;
                 fast_ask.web_search = false;
+                fast_ask.prompt_cache = false;
                 fast_ask.cache_key = Some(&session.id);
                 let mut buffered = Vec::new();
                 let attempt = self.stream_until(
@@ -1744,6 +1772,7 @@ impl Turn {
                 match attempt {
                     Ok(reply)
                         if !reply.aborted
+                            && !reply.truncated
                             && reply.calls.is_empty()
                             && !reply.text.trim().is_empty() =>
                     {
@@ -1803,6 +1832,7 @@ impl Turn {
                 thinking_blocks,
                 model: reply_model,
                 aborted,
+                truncated,
                 usage,
             } = reply;
             for call in calls.iter_mut().filter(|c| c.id.is_empty()) {
@@ -1883,6 +1913,36 @@ impl Turn {
                 }
             }
             rounds += u32::from(!calls.is_empty());
+            if !calls.is_empty() && truncated {
+                for call in &calls {
+                    let (result, _) = self.run_call(mcp, call, 0, "", Some(TRUNCATED_TOOL_BATCH));
+                    check.note(call, &result);
+                    session.push(fit(result, window)).map_err(saved)?;
+                }
+                continue;
+            }
+            if !calls.is_empty() && tool_calls_in_turn.saturating_add(calls.len()) > tool_call_cap {
+                let reason = format!(
+                    "stopped at per-turn tool call limit ({tool_call_cap}; {tool_calls_in_turn} used, {} requested)",
+                    calls.len()
+                );
+                for call in &calls {
+                    let (result, _) = self.run_call(mcp, call, 0, "", Some(&reason));
+                    check.note(call, &result);
+                    session.push(fit(result, window)).map_err(saved)?;
+                }
+                let note = tool_call_limit_wrap_up(tool_call_cap);
+                if let Some(text) = self.wrap_up(&system, &session.messages, &note, |d| {
+                    self.out.send(&event(d))
+                }) {
+                    session.push(assistant(&text, &[])).map_err(saved)?;
+                }
+                return Ok(match self.control.aborted() {
+                    true => (TurnEnd::Aborted, None),
+                    false => (TurnEnd::Limit, Some(reason)),
+                });
+            }
+            tool_calls_in_turn = tool_calls_in_turn.saturating_add(calls.len());
             let mut loop_break: Option<String> = None;
             // Every call gets a result, even after an abort or loop break: the conversation must stay well-formed.
             for call in &calls {
@@ -2033,6 +2093,7 @@ impl Turn {
         let none = json!([]);
         let mut ask = self.ask_model(&model, &system, std::slice::from_ref(&message), None, &none);
         ask.web_search = false;
+        ask.prompt_cache = false;
         // The bot's effort is for the bot's model: another one may refuse it.
         if self.model.as_deref() != Some(&model) {
             ask.effort = None;
@@ -2157,7 +2218,7 @@ impl Turn {
             is_error,
             undo,
         });
-        let content = if is_untrusted_tool(mcp, &call.name) {
+        let content = if skip.is_none() && is_untrusted_tool(mcp, &call.name) {
             wrap_untrusted(&call.name, &self.session_nonce, &output)
         } else {
             output
@@ -2218,6 +2279,7 @@ impl Turn {
                 thinking_blocks,
                 model: reply_model,
                 aborted,
+                truncated,
                 ..
             } = self.stream(&url, key.as_deref(), api, &ask, |_| {})?;
             if aborted {
@@ -2241,6 +2303,19 @@ impl Turn {
                 &thinking_blocks,
                 &reply_model,
             ));
+            if truncated {
+                for call in &calls {
+                    let (result, _) = self.run_call(
+                        mcp,
+                        call,
+                        depth,
+                        &format!("agent{n}/"),
+                        Some(TRUNCATED_TOOL_BATCH),
+                    );
+                    messages.push(fit(result, window));
+                }
+                continue;
+            }
             let mut loop_break: Option<String> = None;
             for call in &calls {
                 let (result, is_error) = self.run_call(
@@ -2295,7 +2370,8 @@ impl Turn {
         let (url, key, api, model, _) = self.get_token().ok()?;
         let note = json!({"role": "user", "content": note});
         let none = json!([]);
-        let ask = self.ask_model(&model, system, messages, Some(&note), &none);
+        let mut ask = self.ask_model(&model, system, messages, Some(&note), &none);
+        ask.prompt_cache = false;
         let reply = self.stream(&url, key.as_deref(), api, &ask, on).ok()?;
         let text = reply.text.trim();
         (!reply.aborted && !text.is_empty()).then(|| text.to_owned())
@@ -2682,6 +2758,7 @@ impl Turn {
             tools,
             web_search: self.web_search,
             cache_key: None,
+            prompt_cache: true,
         }
     }
 
@@ -2751,6 +2828,7 @@ impl Turn {
                             tools: &none,
                             web_search: false,
                             cache_key: None,
+                            prompt_cache: false,
                         };
                         match self.stream_until(
                             self.control.aborted_flag(),
@@ -2875,9 +2953,10 @@ impl Turn {
         let instruction = json!({"role": "user", "content": prompt});
         let compact_model = self.fast_model.as_deref().unwrap_or(&model);
         let mut ask = self.ask_model(compact_model, system, older, Some(&instruction), tools);
-        // The summary is no place for a search or extended thinking.
+        // The summary is no place for a search, extended thinking, or new prompt-cache writes.
         ask.effort = None;
         ask.web_search = false;
+        ask.prompt_cache = false;
         ask.cache_key = Some(&session.id);
         let reply = self.stream(&url, key.as_deref(), api, &ask, |_| {})?;
         if reply.aborted {
@@ -3381,6 +3460,7 @@ impl Turn {
                 thinking_blocks,
                 model: reply_model,
                 aborted,
+                truncated,
                 ..
             } = self.stream(url, key, api, &ask, |_| {})?;
             if aborted {
@@ -3404,14 +3484,15 @@ impl Turn {
                 &thinking_blocks,
                 &reply_model,
             ));
+            let skip = truncated.then_some(TRUNCATED_TOOL_BATCH);
             for call in &calls {
-                let res = self.run_fan_out_call(idx, call);
+                let res = self.run_fan_out_call(idx, call, skip);
                 messages.push(fit(res, self.window(holds)));
             }
         }
     }
 
-    fn run_fan_out_call(&self, idx: usize, call: &crate::model::Call) -> Value {
+    fn run_fan_out_call(&self, idx: usize, call: &crate::model::Call, skip: Option<&str>) -> Value {
         let args = match serde_json::from_str::<Value>(&call.arguments) {
             Ok(Value::Object(args)) => Ok(args),
             _ => Err(format!(
@@ -3427,6 +3508,8 @@ impl Turn {
         });
         let result = if self.control.aborted() {
             Err("Not run: the turn was aborted.".into())
+        } else if let Some(why) = skip {
+            Err(format!("Not run: {why}"))
         } else if !matches!(call.name.as_str(), "read" | "search" | "web_fetch") {
             Err(format!(
                 "fan_out workers are strictly read-only; tool `{}` is not permitted",
@@ -3450,7 +3533,7 @@ impl Turn {
             is_error,
             undo: None,
         });
-        let content = if call.name == "web_fetch" {
+        let content = if skip.is_none() && call.name == "web_fetch" {
             wrap_untrusted(&call.name, &self.session_nonce, &output)
         } else {
             output
