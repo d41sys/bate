@@ -921,6 +921,11 @@ struct Running {
     /// Carried from an admitted untrusted routine prompt into `Event::TurnStart` so `TurnStart`
     /// resets `untrusted_turn` cleanly without losing webhook/watch origin.
     pending_untrusted_turn: bool,
+    /// Model id last resolved for an answered `token` request or fallback in this turn.
+    last_model: Option<String>,
+    /// Attribution source for the in-flight `token` request (`chat`, `routine:<id>`,
+    /// `channel:<kind>`, `compact`, or `check`).
+    last_token_source: Option<String>,
 }
 
 /// A loopback MCP tool call waiting for the person to answer its `Needs you` approval card.
@@ -981,6 +986,26 @@ fn person_started(waiter: &Waiter) -> bool {
             Caller::Room { .. } | Caller::Chat { routine: None, .. }
         ),
         _ => false,
+    }
+}
+
+/// Attribution source label for a model request on `r`: `check`, `compact`, `routine:<id>`,
+/// `channel:<kind>`, or `chat`.
+fn token_source_for(r: &Running, check: bool) -> String {
+    if check {
+        "check".to_owned()
+    } else if r.compacting > 0 {
+        "compact".to_owned()
+    } else if let Some(routine) = &r.routine {
+        format!("routine:{routine}")
+    } else if let Some(Call {
+        caller: Caller::Chat { kind, .. },
+        ..
+    }) = &r.call
+    {
+        format!("channel:{kind}")
+    } else {
+        "chat".to_owned()
     }
 }
 
@@ -1148,6 +1173,9 @@ pub struct Core {
     /// In-memory cache of known bot secrets `(name, value)` used by the outbound secret scrubber
     /// without touching the Keychain synchronously on `Core::run`.
     secret_cache: HashMap<String, Vec<(String, String)>>,
+    /// Local day (`YYYY-MM-DD`) on which an 80% daily `Token limit` soft warning was last emitted
+    /// per bot, so the warning fires at most once per day per bot.
+    warned_token_day: HashMap<String, String>,
     /// Lazy-activating, idle-hibernating Layer-1 `.mcpb` plugin supervisor (`0` processes at boot).
     plugins: Arc<std::sync::Mutex<crate::plugins::PluginSupervisor>>,
     /// Engine request ids and engine generations.
@@ -1267,6 +1295,7 @@ impl Core {
             project_restarts: HashSet::new(),
             connector_reports: HashMap::new(),
             secret_cache: HashMap::new(),
+            warned_token_day: HashMap::new(),
             plugins: Arc::new(std::sync::Mutex::new(
                 crate::plugins::PluginSupervisor::new(),
             )),
@@ -1276,6 +1305,11 @@ impl Core {
             next_ephemeral_due: 0,
             outbox_due: 0,
         };
+        if let Some(cutoff) = now_ms().checked_sub(store::TOKEN_EVENTS_RETENTION_MS)
+            && let Err(e) = core.store.prune_token_events(cutoff)
+        {
+            log!("token_events not pruned: {e}");
+        }
         core.start_channels();
         core.warm_secret_cache();
         core
@@ -2529,7 +2563,8 @@ impl Core {
             }
             "get_usage" => {
                 let bot = self.bot_of(f)?;
-                let (today, first) = tokens::days(now_ms(), &TimeZone::system());
+                let now = now_ms();
+                let (today, first) = tokens::days(now, &TimeZone::system());
                 // Each period's tokens, and how many of its requests the server said nothing of.
                 let tally = |from: &str, to: &str, conversation: Option<&str>| {
                     let (used, unreported) = self
@@ -2562,6 +2597,43 @@ impl Core {
                         "exceeded": exceeded,
                     },
                 });
+                let (by_source, by_model) = self
+                    .store
+                    .token_breakdown(&bot, now.saturating_sub(store::TOKEN_EVENTS_RETENTION_MS))
+                    .map_err(internal)?;
+                if !by_source.is_empty() || !by_model.is_empty() {
+                    let by_source: Vec<Value> = by_source
+                        .into_iter()
+                        .map(|row| {
+                            json!({
+                                "source": row.key,
+                                "input": row.input,
+                                "cached": row.cached,
+                                "output": row.output,
+                                "cacheHitPct": tokens::cache_hit_pct(row.input, row.cached),
+                            })
+                        })
+                        .collect();
+                    let by_model: Vec<Value> = by_model
+                        .into_iter()
+                        .map(|row| {
+                            json!({
+                                "model": row.key,
+                                "input": row.input,
+                                "cached": row.cached,
+                                "output": row.output,
+                                "cacheHitPct": tokens::cache_hit_pct(row.input, row.cached),
+                            })
+                        })
+                        .collect();
+                    data["breakdown"] = json!({
+                        "bySource": by_source,
+                        "byModel": by_model,
+                    });
+                }
+                if let Some(warning) = tokens::daily_warning(&limit, today_tokens.total()) {
+                    data["warning"] = json!(warning);
+                }
                 if matches!(f.get("conversation"), Some(v) if !v.is_null()) {
                     let conversation = self.conversation_of(f, &bot)?;
                     data["conversation"] = tally("0000-00-00", "9999-12-31", Some(&conversation))?;
@@ -2571,6 +2643,7 @@ impl Core {
             "set_token_limit" => {
                 let bot = self.bot_of(f)?;
                 let mut limit = self.store.token_limit(&bot).map_err(internal)?;
+                let prev_day = limit.day;
                 let number = |key: &str, now: Option<u64>| match f.get(key) {
                     None => Ok(now),
                     Some(Value::Null) => Ok(None),
@@ -2604,6 +2677,9 @@ impl Core {
                     _ => return Err(bad("`stops` must be `unattended` or `everything`")),
                 };
                 self.store.set_token_limit(&bot, &limit).map_err(internal)?;
+                if limit.day != prev_day {
+                    self.warned_token_day.remove(&bot);
+                }
                 Ok(Some(json!({})))
             }
             "abort" | "set_model" | "rewind" | "compact" => {
@@ -3981,6 +4057,27 @@ impl Core {
             "export_chat" => {
                 let bot = self.bot_of(f)?;
                 let conversation = self.conversation_of(f, &bot)?;
+                let format = match f.get("format") {
+                    None | Some(Value::Null) => attach::ExportFormat::Markdown,
+                    Some(Value::String(s)) if s == "markdown" => attach::ExportFormat::Markdown,
+                    Some(Value::String(s)) if s == "json" => attach::ExportFormat::Json,
+                    Some(_) => return Err(bad("`format` must be `markdown` or `json`")),
+                };
+                let include_tools = match f.get("includeTools") {
+                    None | Some(Value::Null) => true,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(bad("`includeTools` must be a boolean")),
+                };
+                let include_thinking = match f.get("includeThinking") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(bad("`includeThinking` must be a boolean")),
+                };
+                let opts = attach::ExportOptions {
+                    format,
+                    include_tools,
+                    include_thinking,
+                };
                 let name = self
                     .store
                     .bot(&bot)
@@ -3991,8 +4088,21 @@ impl Core {
                     .store
                     .history(&conversation, i64::MAX, i64::MAX)
                     .map_err(internal)?;
-                let path = attach::export(&bot, &name, &history, now_ms())
-                    .map_err(|e| ("export_failed", e.to_string()))?;
+                let secrets: Vec<(&str, &str)> = self
+                    .secret_cache
+                    .values()
+                    .flat_map(|entries| entries.iter().map(|(n, v)| (n.as_str(), v.as_str())))
+                    .collect();
+                let path = attach::export_with(
+                    &bot,
+                    &name,
+                    &conversation,
+                    &history,
+                    opts,
+                    &secrets,
+                    now_ms(),
+                )
+                .map_err(|e| ("export_failed", e.to_string()))?;
                 Ok(Some(json!({"path": path})))
             }
             "export_bot" => {
@@ -5469,6 +5579,7 @@ impl Core {
         self.secret_cache.remove(bot);
         self.coalescer.remove_bot(bot);
         self.outbox_due = 0;
+        self.warned_token_day.remove(bot);
         self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
         self.browser_proxies.remove(bot);
         let project = self.project_of(bot).map_err(internal)?;
@@ -6021,6 +6132,8 @@ impl Core {
                 answering_questions: HashSet::new(),
                 untrusted_turn: false,
                 pending_untrusted_turn: false,
+                last_model: None,
+                last_token_source: None,
             },
         );
         // Send connectors before start/open so installed ACP agents receive `mcpServers`
@@ -10689,6 +10802,11 @@ impl Core {
             .and_then(|r| r.checking.take())
             .unwrap_or_default();
         let model = checking.model.or(model);
+        if key.is_ok()
+            && let Some(r) = self.engines.get_mut(bot)
+        {
+            r.last_model = model.clone();
+        }
         let context = (self.plan_models.iter().flatten())
             .find(|(listed, _)| Some(listed) == model.as_ref())
             .and_then(|(_, context)| *context);
@@ -10997,6 +11115,9 @@ impl Core {
             return;
         }
         if let Event::Token { request, check } = &ev {
+            if let Some(r) = self.engines.get_mut(bot) {
+                r.last_token_source = Some(token_source_for(r, *check));
+            }
             // A check may be made by another model or bot; that is settled for this request alone.
             let checking = match *check {
                 false => Ok(Checking::default()),
@@ -11029,6 +11150,11 @@ impl Core {
             match self.bot_provider_profile(bot) {
                 Ok(Some((profile, key))) => {
                     let bot_model = self.model_of(bot);
+                    let resolved_model = checking
+                        .model
+                        .clone()
+                        .or_else(|| bot_model.clone())
+                        .or_else(|| profile.default_model.clone());
                     let missing_model = checking.model.is_none()
                         && bot_model.is_none()
                         && profile.default_model.is_none();
@@ -11053,6 +11179,11 @@ impl Core {
                         });
                         (Some(profile.url), key, model, None)
                     };
+                    if error.is_none()
+                        && let Some(r) = self.engines.get_mut(bot)
+                    {
+                        r.last_model = resolved_model;
+                    }
                     let op = Op::Token {
                         request: request.clone(),
                         url,
@@ -11127,6 +11258,11 @@ impl Core {
                 Err(e) => (None, None, Some(internal(e).1)),
             };
             let active_model = checking.model.clone().or_else(|| self.model_of(bot));
+            if error.is_none()
+                && let Some(r) = self.engines.get_mut(bot)
+            {
+                r.last_model = active_model.clone();
+            }
             let context = (self.server_models.iter().flatten())
                 .find(|(listed, _)| Some(listed) == active_model.as_ref())
                 .and_then(|(_, ctx)| *ctx);
@@ -11428,6 +11564,7 @@ impl Core {
                 }
             }
             Event::Text { delta } => r.said.push_str(delta),
+            Event::Fallback { to, .. } => r.last_model = Some(to.clone()),
             _ => {}
         }
         match (&ev, &mut r.call) {
@@ -11510,6 +11647,8 @@ impl Core {
                 let used = if r.busy { None } else { r.used.take() };
                 if !r.busy {
                     r.later = None;
+                    r.last_model = None;
+                    r.last_token_source = None;
                     ended = Some((
                         std::mem::take(&mut r.said),
                         std::mem::take(&mut r.depth),
@@ -13612,21 +13751,69 @@ impl Core {
     }
 
     /// Counts one answered model request of `bot` into today, in the conversation its engine
-    /// has open, and into the turn's total.
+    /// has open, into `token_events` attribution, and into the turn's total. Also emits the
+    /// once-per-day 80% daily `Token limit` soft warning notice if crossed.
     fn count_usage(&mut self, bot: &str, reported: bool, used: proto::Tokens) {
-        let Some(r) = self.engines.get_mut(bot) else {
-            return;
+        let (conversation, source, recorded_model) = {
+            let Some(r) = self.engines.get_mut(bot) else {
+                return;
+            };
+            if reported {
+                *r.used.get_or_insert_default() += used;
+            }
+            let source = r
+                .last_token_source
+                .take()
+                .unwrap_or_else(|| token_source_for(r, false));
+            (r.conversation.clone(), source, r.last_model.clone())
         };
-        if reported {
-            *r.used.get_or_insert_default() += used;
-        }
-        let (day, _) = tokens::days(now_ms(), &TimeZone::system());
+        let now = now_ms();
+        let (day, _) = tokens::days(now, &TimeZone::system());
         if let Err(e) = self
             .store
-            .add_usage(bot, &day, &r.conversation, reported, used)
+            .add_usage(bot, &day, &conversation, reported, used)
         {
             log!("bot {bot}: tokens not counted: {e}");
         }
+        if reported && (used.input > 0 || used.cached > 0 || used.output > 0) {
+            let model = recorded_model
+                .or_else(|| self.model_of(bot))
+                .unwrap_or_else(|| "unknown".to_owned());
+            if let Err(e) = self.store.add_token_event(bot, &source, &model, used, now) {
+                log!("bot {bot}: token event not recorded: {e}");
+            }
+        }
+        self.maybe_warn_daily_token_limit(bot, &day);
+    }
+
+    /// Emits a non-blocking `notice` event at most once per local day when `bot` reaches `>= 80%`
+    /// of its configured daily `Token limit`.
+    fn maybe_warn_daily_token_limit(&mut self, bot: &str, day: &str) {
+        if self.warned_token_day.get(bot).map(String::as_str) == Some(day) {
+            return;
+        }
+        let Ok(limit) = self.store.token_limit(bot) else {
+            return;
+        };
+        if limit.day.is_none_or(|m| m == 0) {
+            return;
+        }
+        let Ok((today_usage, _)) = self.store.usage(bot, day, day, None) else {
+            return;
+        };
+        let Some(warning) = tokens::daily_warning(&limit, today_usage.total()) else {
+            return;
+        };
+        self.warned_token_day.insert(bot.to_owned(), day.to_owned());
+        self.broadcast(&json!({
+            "type": "notice",
+            "bot": bot,
+            "kind": warning.kind,
+            "message": warning.message,
+            "used": warning.used,
+            "limit": warning.limit,
+            "percent": warning.percent,
+        }));
     }
 
     /// Whether the turn `bot`'s engine runs was not started by the person at a window: a

@@ -27709,3 +27709,357 @@ fn question_events_emit_warnings_for_bidi_and_confusables_and_omit_when_clean() 
         w.wait_for(|f| f["entry"]["type"] == "turn_end");
     }
 }
+
+#[test]
+fn export_chat_supports_json_filters_0600_mode_and_scrubs_secrets_and_credentials() {
+    let home = home("export-scrubbed");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let conv = w.ok("open_bot", json!({"bot": bot}))["conversation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Dynamically construct synthetic secrets so no realistic static literal exists in source.
+    let kc_secret = made_up("export-kc");
+    let fake_sk = format!("{}{}", "sk-ant-test-", "x".repeat(28));
+    let fake_gh = format!("{}{}", "ghp_", "B".repeat(24));
+    let fake_slack = format!("{}{}", "xoxb-", "1111-2222-abcdef123456");
+    let fake_aws = format!("{}{}", "AKIA", "Q7".repeat(8));
+    let fake_bearer = format!("{}{}", "tok_", "c3d4".repeat(6));
+    let fake_pem = [
+        "-----BEGIN ",
+        "PRIVATE KEY-----\n",
+        &"M".repeat(32),
+        "\n-----END ",
+        "PRIVATE KEY-----",
+    ]
+    .concat();
+
+    // Send a prompt containing the Keychain value BEFORE saving it in Keychain, plus raw
+    // credential shapes, so export_chat itself must scrub them from stored transcript rows.
+    let prompt_text = format!(
+        "Check {kc_secret} Authorization: Bearer {fake_bearer} {fake_sk} {fake_gh} {fake_slack} {fake_aws}\n{fake_pem}"
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": prompt_text}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Seed thinking + tool_start + tool_end entries in the conversation transcript.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let extra = [
+        json!({"type": "thinking", "delta": format!("plan\n## Spoofed Heading\n```sh\n{fake_sk}\n```")}),
+        json!({"type": "tool_start", "call": "c1", "tool": "read", "args": {"header": format!("Authorization: Bearer {fake_bearer}")}}),
+        json!({"type": "tool_end", "call": "c1", "output": format!("found {kc_secret} and {fake_gh}"), "isError": false}),
+    ];
+    for (idx, entry) in extra.iter().enumerate() {
+        db.execute(
+            "INSERT INTO transcript(conversation, at, entry) VALUES (?1, ?2, ?3)",
+            rusqlite::params![&conv, (1000 + idx) as i64, entry.to_string()],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    // Store kc_secret in Keychain via the real secret card flow so Core::secret_cache holds it.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "text": "secret api api.example.com"}),
+    );
+    let card = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": card["entry"]["question"], "value": kc_secret}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Unknown format or bad flag types are refused cleanly.
+    assert_eq!(
+        refusal(&mut w, "export_chat", json!({"bot": bot, "format": "xml"})),
+        "bad_request"
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "export_chat",
+            json!({"bot": bot, "includeTools": "yes"})
+        ),
+        "bad_request"
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "export_chat",
+            json!({"bot": bot, "includeThinking": 1})
+        ),
+        "bad_request"
+    );
+
+    let all_secrets = [
+        &kc_secret,
+        &fake_sk,
+        &fake_gh,
+        &fake_slack,
+        &fake_aws,
+        &fake_bearer,
+        &fake_pem,
+    ];
+    let assert_scrubbed = |body: &str| {
+        for s in all_secrets {
+            assert!(
+                !body.contains(s.as_str()),
+                "secret leaked in export: {body}"
+            );
+        }
+        assert!(
+            body.contains("[redacted]"),
+            "expected [redacted] in: {body}"
+        );
+        assert!(
+            !body.contains("[secret api]"),
+            "secret name leaked in export: {body}"
+        );
+    };
+
+    // 1. Default Markdown: includes tools, omits thinking, mode 0600, all secrets scrubbed.
+    let md_path = w.ok("export_chat", json!({"bot": bot}))["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(md_path.ends_with(".md"), "{md_path}");
+    assert_eq!(
+        fs::metadata(&md_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let md_default = fs::read_to_string(&md_path).unwrap();
+    assert_scrubbed(&md_default);
+    assert!(md_default.contains("_Used `read`_"), "{md_default}");
+    assert!(!md_default.contains("### Thinking"), "{md_default}");
+
+    // 2. Markdown with includeTools: false, includeThinking: true quotes every thinking line.
+    let md_think_path = w.ok(
+        "export_chat",
+        json!({"bot": bot, "format": "markdown", "includeTools": false, "includeThinking": true}),
+    )["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        fs::metadata(&md_think_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let md_think = fs::read_to_string(&md_think_path).unwrap();
+    assert_scrubbed(&md_think);
+    assert!(!md_think.contains("_Used `read`_"), "{md_think}");
+    assert!(md_think.contains("### Thinking"), "{md_think}");
+    assert!(
+        md_think.contains("> plan\n> ## Spoofed Heading\n> ```sh\n> [redacted]\n> ```\n"),
+        "{md_think}"
+    );
+
+    // 3. JSON with includeTools: false, includeThinking: true.
+    let json_path = w.ok(
+        "export_chat",
+        json!({"bot": bot, "format": "json", "includeTools": false, "includeThinking": true}),
+    )["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(json_path.ends_with(".json"), "{json_path}");
+    assert_eq!(
+        fs::metadata(&json_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let json_raw = fs::read_to_string(&json_path).unwrap();
+    assert_scrubbed(&json_raw);
+    let doc: Value = serde_json::from_str(&json_raw).unwrap();
+    assert_eq!(doc["bot"], bot);
+    assert_eq!(doc["conversation"], conv);
+    let entries = doc["entries"].as_array().unwrap();
+    assert!(
+        !entries
+            .iter()
+            .any(|e| e["type"] == "tool_start" || e["type"] == "tool_end"),
+        "{doc}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["type"] == "reply" && e["thinking"].is_string()),
+        "{doc}"
+    );
+
+    // 4. JSON with includeTools: true, includeThinking: false includes scrubbed tool blocks.
+    let json_tools_path = w.ok(
+        "export_chat",
+        json!({"bot": bot, "format": "json", "includeTools": true, "includeThinking": false}),
+    )["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let json_tools_raw = fs::read_to_string(&json_tools_path).unwrap();
+    assert_scrubbed(&json_tools_raw);
+    let doc_tools: Value = serde_json::from_str(&json_tools_raw).unwrap();
+    let entries_tools = doc_tools["entries"].as_array().unwrap();
+    assert!(entries_tools.iter().any(|e| e["type"] == "tool_start"));
+    assert!(entries_tools.iter().any(|e| e["type"] == "tool_end"));
+    assert!(
+        !entries_tools.iter().any(|e| e.get("thinking").is_some()),
+        "{doc_tools}"
+    );
+}
+
+#[test]
+fn get_usage_reports_per_source_and_per_model_breakdown_and_omits_when_empty() {
+    build_engine();
+    let model = usage_model(true);
+    let home = home("usage-breakdown");
+    let _service = start_with_usage_model(&home, &model);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+
+    // Before any usage events, `breakdown` and `warning` are omitted for backward compatibility.
+    let empty = w.ok("get_usage", json!({"bot": bot}));
+    assert!(empty.get("breakdown").is_none(), "{empty}");
+    assert!(empty.get("warning").is_none(), "{empty}");
+
+    // One interactive chat turn on m1.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+    turns_ended(&mut w, &bot, "done", 1);
+
+    // Switch to m2 and trigger a webhook routine run.
+    w.ok("set_model", json!({"bot": bot, "model": "m2"}));
+    let (routine_id, url) = webhook_routine(&mut w, &bot, "run check");
+    assert_eq!(post(&url), 202);
+    turns_ended(&mut w, &bot, "done", 2);
+
+    let used = w.ok("get_usage", json!({"bot": bot}));
+    let breakdown = used.get("breakdown").expect("breakdown present");
+    let by_source = breakdown["bySource"].as_array().unwrap();
+    let by_model = breakdown["byModel"].as_array().unwrap();
+    let routine_key = format!("routine:{routine_id}");
+
+    let chat_row = by_source.iter().find(|r| r["source"] == "chat").unwrap();
+    assert_eq!(chat_row["input"], 100);
+    assert_eq!(chat_row["cached"], 40);
+    assert_eq!(chat_row["output"], 20);
+    assert_eq!(chat_row["cacheHitPct"], 40.0);
+
+    let routine_row = by_source
+        .iter()
+        .find(|r| r["source"] == routine_key.as_str())
+        .unwrap();
+    assert_eq!(routine_row["input"], 100);
+    assert_eq!(routine_row["cached"], 40);
+    assert_eq!(routine_row["output"], 20);
+    assert_eq!(routine_row["cacheHitPct"], 40.0);
+
+    for m in ["m1", "m2"] {
+        let row = by_model.iter().find(|r| r["model"] == m).unwrap();
+        assert_eq!(row["input"], 100);
+        assert_eq!(row["cached"], 40);
+        assert_eq!(row["output"], 20);
+        assert_eq!(row["cacheHitPct"], 40.0);
+    }
+}
+
+#[test]
+fn daily_token_limit_warns_once_per_day_at_80_percent_without_blocking() {
+    build_engine();
+    let model = usage_model(true);
+    let home = home("usage-soft-warning");
+    let _service = start_with_usage_model(&home, &model);
+    let mut w = Window::connect(&home);
+    let mut observer = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    // Each turn consumes 120 tokens. At limit 250, 80% is 200 tokens:
+    // Turn 1 -> 120 (48%, no warning)
+    // Turn 2 -> 240 (96%, emits warning ONCE, still < 250 so Turn 3 is NOT blocked!)
+    // Turn 3 -> 360 (144%, no duplicate warning that day).
+    w.ok(
+        "set_token_limit",
+        json!({"bot": bot, "day": 250, "stops": "everything"}),
+    );
+
+    // Turn 1: under 80% -> no warning in get_usage.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "one"}));
+    turns_ended(&mut w, &bot, "done", 1);
+    let after_1 = w.ok("get_usage", json!({"bot": bot}));
+    assert!(after_1.get("warning").is_none(), "{after_1}");
+
+    // Turn 2: crosses 80% (240 / 250 = 96%) -> populates get_usage.warning and broadcasts notice.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n2", "text": "two"}));
+    turns_ended(&mut w, &bot, "done", 2);
+    let after_2 = w.ok("get_usage", json!({"bot": bot}));
+    let warning = after_2.get("warning").expect("warning at >= 80%");
+    assert_eq!(warning["kind"], "token_limit_warning");
+    assert_eq!(warning["used"], 240);
+    assert_eq!(warning["limit"], 250);
+    assert_eq!(warning["percent"], 96);
+    assert!(
+        warning["message"].as_str().unwrap().contains("Token limit"),
+        "{warning}"
+    );
+
+    // Turn 3: soft warning MUST NOT block sending another turn (240 < 250).
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n3", "text": "three"}),
+    );
+    turns_ended(&mut w, &bot, "done", 3);
+
+    // Drain observer frames up to Turn 3's turn_end and verify exactly ONE warning notice fired.
+    let mut done_seen = 0usize;
+    let mut notices = Vec::new();
+    while done_seen < 3 {
+        let f = observer.frame();
+        if f["type"] == "notice" && f["bot"] == bot && f["kind"] == "token_limit_warning" {
+            notices.push(f);
+        } else if f["type"] == "transcript"
+            && f["bot"] == bot
+            && f["entry"]["type"] == "turn_end"
+            && f["entry"]["reason"] == "done"
+        {
+            done_seen += 1;
+        }
+    }
+    assert_eq!(notices.len(), 1, "expected exactly one notice: {notices:?}");
+    assert_eq!(notices[0]["used"], 240);
+    assert_eq!(notices[0]["limit"], 250);
+    assert_eq!(notices[0]["percent"], 96);
+    assert!(
+        notices[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Token limit"),
+        "{}",
+        notices[0]
+    );
+
+    // Raising the daily limit resets the once-per-day gate so crossing 80% of the new limit warns.
+    w.ok("set_token_limit", json!({"bot": bot, "day": 400}));
+    w.ok("prompt", json!({"bot": bot, "nonce": "n4", "text": "four"}));
+    turns_ended(&mut w, &bot, "done", 4);
+    let mut after_raise = Vec::new();
+    loop {
+        let f = observer.frame();
+        if f["type"] == "notice" && f["bot"] == bot && f["kind"] == "token_limit_warning" {
+            after_raise.push(f);
+        } else if f["type"] == "transcript"
+            && f["bot"] == bot
+            && f["entry"]["type"] == "turn_end"
+            && f["entry"]["reason"] == "done"
+        {
+            break;
+        }
+    }
+    assert_eq!(after_raise.len(), 1, "{after_raise:?}");
+    assert_eq!(after_raise[0]["used"], 480);
+    assert_eq!(after_raise[0]["limit"], 400);
+    assert_eq!(after_raise[0]["percent"], 120);
+}
