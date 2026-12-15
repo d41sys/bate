@@ -252,6 +252,11 @@ pub enum Msg {
         saved: Vec<SavedAttachment>,
         skipped: Vec<String>,
     },
+    /// Outcome of a tracked routine delivery sent off `Core::run`.
+    OutboxResult {
+        id: i64,
+        result: Result<(), String>,
+    },
     /// A tool call arriving over a bot's per-session loopback MCP bridge.
     McpBridgeCall(BridgeCall),
     /// A validated `notifications/bate/event` notification arriving over a bot's loopback bridge.
@@ -1066,8 +1071,10 @@ pub struct Core {
     browsers: HashMap<String, browser::Handle>,
     /// Named browser sub-profiles (`work`, `ephemeral`, etc.) keyed by `(bot, profile_name)`.
     profile_browsers: HashMap<(String, String), browser::Handle>,
-    /// Queued incoming channel messages waiting for a busy bot to finish its active turn.
-    chat_queue: HashMap<String, std::collections::VecDeque<(&'static str, String, String)>>,
+    /// Coalescer for busy-turn queued channel bursts and optional idle debounce.
+    coalescer: channels::ChannelCoalescer,
+    /// `delivery_outbox` row ids currently being sent off `Core::run`.
+    outbox_inflight: HashSet<i64>,
     /// Short approval codes for remote Tier-2 channel approvals (`code -> (bot, conversation, question)`).
     /// Tier-3 hard-stops and Secrets NEVER receive remote codes (Mac-only).
     remote_codes: HashMap<String, (String, String, String)>,
@@ -1099,6 +1106,8 @@ pub struct Core {
     later_due: u64,
     /// Earliest expiry of any off-the-record conversation; 0 forces a recheck.
     next_ephemeral_due: u64,
+    /// Earliest `next_retry_ms` of any non-inflight `delivery_outbox` row; 0 forces a recheck.
+    outbox_due: u64,
 }
 
 /// A project's connector program, as the service keeps track of it.
@@ -1121,6 +1130,21 @@ struct ProjectServer {
 
 /// A program that ran this long is not one that dies at once: its next death restarts quickly.
 const STABLE: Duration = Duration::from_secs(30);
+/// Maximum concurrent tracked routine deliveries dispatched from `delivery_outbox`.
+const MAX_OUTBOX_INFLIGHT: usize = 4;
+/// Maximum UTF-8 byte length persisted in `delivery_outbox.last_error`.
+const MAX_OUTBOX_ERROR_BYTES: usize = 512;
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
 
 impl Core {
     pub fn new(
@@ -1177,7 +1201,8 @@ impl Core {
             chatgpt_signing: None,
             browsers: HashMap::new(),
             profile_browsers: HashMap::new(),
-            chat_queue: HashMap::new(),
+            coalescer: channels::ChannelCoalescer::new(channels::channel_debounce_ms()),
+            outbox_inflight: HashSet::new(),
             remote_codes: HashMap::new(),
             desktop: desktop::Link::start(tx.clone()),
             store,
@@ -1196,6 +1221,7 @@ impl Core {
             next_due: 0,
             later_due: 0,
             next_ephemeral_due: 0,
+            outbox_due: 0,
         };
         core.start_channels();
         core.warm_secret_cache();
@@ -1259,6 +1285,8 @@ impl Core {
                 .run_due_routines()
                 .min(self.run_due_later())
                 .min(self.sweep_expired_ephemeral())
+                .min(self.flush_due_coalesced())
+                .min(self.run_due_outbox())
                 .min(crate::plugins::idle_duration());
             match rx.recv_timeout(wait) {
                 Ok(msg) => self.handle(msg),
@@ -1811,6 +1839,7 @@ impl Core {
                 saved,
                 skipped,
             } => self.on_chat_attachments(&bot, kind, &chat, &text, saved, skipped),
+            Msg::OutboxResult { id, result } => self.on_outbox_result(id, result),
             Msg::SignIn { client, id, result } => {
                 let reply = match result {
                     Ok((url, state, pending)) => {
@@ -5236,7 +5265,8 @@ impl Core {
         self.browsers.remove(bot);
         self.profile_browsers.retain(|(b, _), _| b.as_str() != bot);
         self.secret_cache.remove(bot);
-        self.chat_queue.remove(bot);
+        self.coalescer.remove_bot(bot);
+        self.outbox_due = 0;
         self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
         self.browser_proxies.remove(bot);
         let project = self.project_of(bot).map_err(internal)?;
@@ -7045,9 +7075,7 @@ impl Core {
                 mode,
             }) = first
             else {
-                if let Some((kind, chat, text)) =
-                    self.chat_queue.get_mut(bot).and_then(|q| q.pop_front())
-                {
+                if let Some((kind, chat, text)) = self.coalescer.drain_busy(bot) {
                     self.send_chat_prompt(bot, kind, &chat, text);
                     return;
                 }
@@ -7491,10 +7519,10 @@ impl Core {
         paired.then_some((kind, chat))
     }
 
-    /// Posts a finished routine's final reply to its paired delivery chat (capped and redacted;
-    /// never includes secrets).
+    /// Posts a finished routine's final reply to its paired delivery chat via the durable
+    /// `delivery_outbox` (secret-scrubbed before persisting or sending; retried off-thread).
     fn deliver_routine_reply(
-        &self,
+        &mut self,
         bot: &str,
         routine_id: &str,
         summary: &str,
@@ -7510,12 +7538,229 @@ impl Core {
         if body.is_empty() {
             return;
         }
-        let marked = proto::reveal::mark_plain(body);
+        // Scrub secrets BEFORE formatting, persisting, or sending.
+        let scrubbed = self.scrub_bot_secrets(bot, body);
+        let marked = proto::reveal::mark_plain(&scrubbed);
         let mut out: String = marked.chars().take(3500).collect();
         if marked.chars().count() > 3500 {
             out.push('…');
         }
-        self.say(bot, kind, &chat, &out);
+        let mut out = self.scrub_bot_secrets(bot, &out);
+        if let Ok(Some(token)) = self.store.channel(bot, kind) {
+            out = channels::scrub_token(out, &token);
+        }
+        if let Err(e) = self
+            .store
+            .enqueue_outbox(bot, routine_id, kind, &chat, &out, now_ms())
+        {
+            log!("bot {bot}: delivery outbox not stored: {e}");
+            return;
+        }
+        self.outbox_due = 0;
+        let _ = self.run_due_outbox();
+    }
+
+    fn scrub_bot_secrets(&self, bot: &str, text: &str) -> String {
+        if let Some(cached) = self.secret_cache.get(bot)
+            && !cached.is_empty()
+        {
+            let pairs: Vec<(&str, &str)> = cached
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_str()))
+                .collect();
+            proto::secrets::scrub(text, &pairs)
+        } else {
+            text.to_owned()
+        }
+    }
+
+    fn scrub_outbox_error(&self, bot: &str, kind: &str, raw_error: String) -> String {
+        let token_scrubbed = match self.store.channel(bot, kind) {
+            Ok(Some(token)) => channels::scrub_token(raw_error, &token),
+            _ => raw_error,
+        };
+        let secret_scrubbed = self.scrub_bot_secrets(bot, &token_scrubbed);
+        truncate_utf8_bytes(&secret_scrubbed, MAX_OUTBOX_ERROR_BYTES)
+    }
+
+    /// Flushes any due idle-debounced channel batches non-blockingly and returns how long
+    /// `Core::run` may sleep before the next flush.
+    fn flush_due_coalesced(&mut self) -> Duration {
+        let now = now_ms();
+        for batch in self.coalescer.take_due_idle(now) {
+            if self.deleting.contains(&batch.bot)
+                || self.store.bot(&batch.bot).ok().flatten().is_none()
+            {
+                continue;
+            }
+            if self.is_paused(&batch.bot) {
+                self.say(
+                    &batch.bot,
+                    batch.kind,
+                    &batch.chat,
+                    "The bot is paused. Write again when it is resumed.",
+                );
+                continue;
+            }
+            if !self.free(&batch.bot) {
+                match self.coalescer.enqueue_busy_messages(
+                    &batch.bot,
+                    batch.kind,
+                    &batch.chat,
+                    batch.messages,
+                ) {
+                    channels::BusyEnqueue::Queued { send_ack: true } => {
+                        self.say(
+                            &batch.bot,
+                            batch.kind,
+                            &batch.chat,
+                            "The bot is busy; queued your message and will reply when done.",
+                        );
+                    }
+                    channels::BusyEnqueue::Queued { send_ack: false } => {}
+                    channels::BusyEnqueue::QueueFull => {
+                        self.say(
+                            &batch.bot,
+                            batch.kind,
+                            &batch.chat,
+                            "The bot is busy and its queue is full. Write again when it is done.",
+                        );
+                    }
+                }
+                continue;
+            }
+            self.send_chat_prompt(
+                &batch.bot,
+                batch.kind,
+                &batch.chat,
+                batch.messages.join("\n"),
+            );
+        }
+        match self.coalescer.next_flush_ms() {
+            Some(at) => Duration::from_millis(at.saturating_sub(now)).min(TICK),
+            None => TICK,
+        }
+    }
+
+    /// Dispatches due `delivery_outbox` rows off `Core::run` (up to `MAX_OUTBOX_INFLIGHT`
+    /// concurrently) and returns how long the loop may sleep before the next retry is due.
+    fn run_due_outbox(&mut self) -> Duration {
+        if self.outbox_inflight.len() >= MAX_OUTBOX_INFLIGHT {
+            return TICK;
+        }
+        let now = now_ms();
+        if now < self.outbox_due {
+            return Duration::from_millis(self.outbox_due - now).min(TICK);
+        }
+        let limit = MAX_OUTBOX_INFLIGHT + self.outbox_inflight.len() + 8;
+        let due = match self.store.due_outbox(now, limit) {
+            Ok(rows) => rows,
+            Err(e) => {
+                log!("delivery outbox not read: {e}");
+                return TICK;
+            }
+        };
+        let delays = channels::outbox_retry_delays_ms();
+        for row in due {
+            if self.outbox_inflight.contains(&row.id) {
+                continue;
+            }
+            if self.outbox_inflight.len() >= MAX_OUTBOX_INFLIGHT {
+                break;
+            }
+            let Some(kind) = channels::KINDS.into_iter().find(|k| *k == row.kind) else {
+                let _ = self
+                    .store
+                    .dead_letter_outbox(row.id, "unknown channel kind");
+                continue;
+            };
+            match self.store.chats(&row.bot, kind) {
+                Ok(chats) if chats.iter().any(|(known, _)| known == &row.chat) => {}
+                Ok(_) => {
+                    let _ = self
+                        .store
+                        .dead_letter_outbox(row.id, "chat is no longer paired");
+                    continue;
+                }
+                Err(e) => {
+                    let err = self.scrub_outbox_error(&row.bot, kind, e.to_string());
+                    let _ = self.store.record_outbox_failure(row.id, &err, now, &delays);
+                    continue;
+                }
+            }
+            match self.store.channel(&row.bot, kind) {
+                Ok(Some(token)) => {
+                    self.outbox_inflight.insert(row.id);
+                    channels::send_tracked(
+                        row.id,
+                        kind,
+                        &token,
+                        &row.chat,
+                        &row.text,
+                        self.tx.clone(),
+                    );
+                }
+                Ok(None) => {
+                    let _ = self
+                        .store
+                        .dead_letter_outbox(row.id, "channel token is missing");
+                }
+                Err(e) => {
+                    let err = self.scrub_outbox_error(&row.bot, kind, e.to_string());
+                    let _ = self.store.record_outbox_failure(row.id, &err, now, &delays);
+                }
+            }
+        }
+        if self.outbox_inflight.len() >= MAX_OUTBOX_INFLIGHT {
+            self.outbox_due = 0;
+            return TICK;
+        }
+        self.outbox_due = self
+            .store
+            .next_outbox_due(&self.outbox_inflight)
+            .ok()
+            .flatten()
+            .unwrap_or(u64::MAX);
+        Duration::from_millis(self.outbox_due.saturating_sub(now)).min(TICK)
+    }
+
+    fn on_outbox_result(&mut self, id: i64, result: Result<(), String>) {
+        self.outbox_inflight.remove(&id);
+        self.outbox_due = 0;
+        let row = match self.store.outbox_row(id) {
+            Ok(Some(row)) => row,
+            Ok(None) => return,
+            Err(e) => return log!("delivery outbox {id} not read: {e}"),
+        };
+        match result {
+            Ok(()) => {
+                if let Err(e) = self.store.delete_outbox(id) {
+                    log!("bot {}: delivery outbox {id} not deleted: {e}", row.bot);
+                }
+            }
+            Err(raw_err) => {
+                let err = self.scrub_outbox_error(&row.bot, &row.kind, raw_err);
+                let delays = channels::outbox_retry_delays_ms();
+                match self
+                    .store
+                    .record_outbox_failure(id, &err, now_ms(), &delays)
+                {
+                    Ok(true) => log!(
+                        "bot {}: routine {} delivery to {} dead-lettered: {err}",
+                        row.bot,
+                        row.routine_id,
+                        row.kind
+                    ),
+                    Ok(false) => log!(
+                        "bot {}: routine {} delivery to {} failed (will retry): {err}",
+                        row.bot,
+                        row.routine_id,
+                        row.kind
+                    ),
+                    Err(e) => log!("bot {}: delivery outbox {id} not updated: {e}", row.bot),
+                }
+            }
+        }
     }
 
     /// Someone wrote to the bot on a channel. Every inbound message passes through the central
@@ -7734,22 +7979,28 @@ impl Core {
                     "The bot is busy. Write again when it is done.",
                 );
             }
-            let q = self.chat_queue.entry(bot.to_owned()).or_default();
-            if q.len() >= 20 {
-                return self.say(
-                    bot,
-                    kind,
-                    chat,
-                    "The bot is busy and its queue is full. Write again when it is done.",
-                );
+            match self
+                .coalescer
+                .enqueue_busy(bot, kind, chat, text.to_owned())
+            {
+                channels::BusyEnqueue::Queued { send_ack: true } => {
+                    return self.say(
+                        bot,
+                        kind,
+                        chat,
+                        "The bot is busy; queued your message and will reply when done.",
+                    );
+                }
+                channels::BusyEnqueue::Queued { send_ack: false } => return,
+                channels::BusyEnqueue::QueueFull => {
+                    return self.say(
+                        bot,
+                        kind,
+                        chat,
+                        "The bot is busy and its queue is full. Write again when it is done.",
+                    );
+                }
             }
-            q.push_back((kind, chat.to_owned(), text.to_owned()));
-            return self.say(
-                bot,
-                kind,
-                chat,
-                "The bot is busy; queued your message and will reply when done.",
-            );
         }
         if let Some(name) = run {
             return self.run_from_chat(bot, kind, chat, name.trim(), data);
@@ -7771,7 +8022,12 @@ impl Core {
             );
             return;
         }
-        self.send_chat_prompt(bot, kind, chat, text.to_owned());
+        if let channels::IdleEnqueue::Ready(prompt_text) =
+            self.coalescer
+                .push_idle(bot, kind, chat, text.to_owned(), now_ms())
+        {
+            self.send_chat_prompt(bot, kind, chat, prompt_text);
+        }
     }
 
     fn send_chat_prompt(&mut self, bot: &str, kind: &'static str, chat: &str, text: String) {

@@ -8854,6 +8854,8 @@ struct Telegram {
     typing: std::sync::Arc<std::sync::Mutex<Vec<i64>>>,
     callbacks_answered: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
     files: TelegramFiles,
+    /// When `true`, `sendMessage` returns HTTP 500 with an error description echoing the bot token.
+    fail_send: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The id of the next update.
     next: std::sync::atomic::AtomicI64,
 }
@@ -8865,7 +8867,7 @@ impl Telegram {
         use std::sync::{Arc, Mutex};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let (updates, sent, sent_raw, typing, callbacks_answered, files) = (
+        let (updates, sent, sent_raw, typing, callbacks_answered, files, fail_send) = (
             Arc::new(Mutex::new(Vec::<Value>::new())),
             Arc::new(Mutex::new(Vec::new())),
             Arc::new(Mutex::new(Vec::new())),
@@ -8875,14 +8877,16 @@ impl Telegram {
                 String,
                 (String, Vec<u8>),
             >::new())),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );
-        let (queue, log, log_raw, typing_log, cb_log, file_map) = (
+        let (queue, log, log_raw, typing_log, cb_log, file_map, fail_send_flag) = (
             updates.clone(),
             sent.clone(),
             sent_raw.clone(),
             typing.clone(),
             callbacks_answered.clone(),
             files.clone(),
+            fail_send.clone(),
         );
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
@@ -8959,13 +8963,23 @@ impl Telegram {
                         (200, json!({"ok": true, "result": pending(&queue)}))
                     }
                     Some("sendMessage") => {
-                        let message: Value = serde_json::from_slice(&body).unwrap();
-                        let text = message["text"].as_str().unwrap().to_owned();
-                        log.lock()
-                            .unwrap()
-                            .push((message["chat_id"].as_i64().unwrap(), text));
-                        log_raw.lock().unwrap().push(message);
-                        (200, json!({"ok": true, "result": {}}))
+                        if fail_send_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                            (
+                                500,
+                                json!({
+                                    "ok": false,
+                                    "description": format!("upstream 500 for bot {}", Telegram::TOKEN),
+                                }),
+                            )
+                        } else {
+                            let message: Value = serde_json::from_slice(&body).unwrap();
+                            let text = message["text"].as_str().unwrap().to_owned();
+                            log.lock()
+                                .unwrap()
+                                .push((message["chat_id"].as_i64().unwrap(), text));
+                            log_raw.lock().unwrap().push(message);
+                            (200, json!({"ok": true, "result": {}}))
+                        }
                     }
                     Some("sendChatAction") => {
                         let payload: Value = serde_json::from_slice(&body).unwrap();
@@ -9018,6 +9032,7 @@ impl Telegram {
             typing,
             callbacks_answered,
             files,
+            fail_send,
             next: std::sync::atomic::AtomicI64::new(1000),
         }
     }
@@ -21557,6 +21572,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
             "home_dir",
             "socket",
             "database",
+            "delivery_outbox",
             "engine",
             "helper",
             "logs",
@@ -21567,6 +21583,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     assert_eq!(check_status(&doc, "home_dir"), "warn");
     assert_eq!(check_status(&doc, "socket"), "warn");
     assert_eq!(check_status(&doc, "database"), "warn");
+    assert_eq!(check_status(&doc, "delivery_outbox"), "ok");
     assert_eq!(check_status(&doc, "engine"), "ok");
     assert_eq!(check_status(&doc, "helper"), "warn");
     assert_eq!(check_status(&doc, "logs"), "warn");
@@ -26108,4 +26125,287 @@ fn mac_sleep_missed_run_aggregation_records_summary_without_backoff() {
     let row_b = routine_row(&mut w, &bot_b, &rid_b);
     assert!(row_b["backoff"].is_null(), "{row_b}");
     assert!(row_b["nextRunMs"].as_u64().unwrap() > now, "{row_b}");
+}
+
+#[test]
+fn routine_delivery_outbox_scrubs_retries_and_dead_letters() {
+    let (home, telegram) = (home("outbox-retry-dlq"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base)
+            .env("BATE_OUTBOX_RETRY_MS", "200,100,100")
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // Configure Telegram channel and pair chat 7.
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+
+    // Store a dynamically built bot secret so we can verify scrubbing before DB persist & send.
+    let test_secret = ["sec", "outbox", "scrub", "73915"].join("-");
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "sec-setup", "text": "secret demo_secret demo.example.com"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let qid = q["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": qid, "value": test_secret}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Create a routine whose reply embeds the secret and delivers to paired Telegram chat 7.
+    let created = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "OutboxDigest",
+                "prompt": format!("say Digest with {test_secret} ready"),
+                "enabled": true,
+                "webhook": true,
+                "chat": false,
+                "deliverChannel": "telegram",
+                "deliverChat": "7",
+            }
+        }),
+    );
+    let routine_id = created["routine"]["id"].as_str().unwrap().to_owned();
+
+    // 1. Flip mock Telegram sendMessage to HTTP 500 (echoing bot token in error body).
+    telegram
+        .fail_send
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    w.ok("run_routine", json!({"bot": bot, "routineId": routine_id}));
+
+    let read_outbox = || -> Vec<(String, u32, String, i64)> {
+        let conn = rusqlite::Connection::open_with_flags(
+            home.join("app.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT text, attempts, last_error, dead_lettered \
+                 FROM delivery_outbox WHERE bot = ?1 ORDER BY id ASC",
+            )
+            .unwrap();
+        stmt.query_map([&bot], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+
+    // Wait for initial failure to be recorded in delivery_outbox with secrets & token scrubbed.
+    eventually("outbox failure persisted", || {
+        read_outbox()
+            .iter()
+            .any(|(_, attempts, _, dead)| *attempts >= 1 && *dead == 0)
+    });
+    let rows = read_outbox();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (stored_text, _attempts, stored_err, dead) = &rows[0];
+    assert_eq!(*dead, 0);
+    assert!(
+        stored_text.contains("Digest with") && stored_text.contains("[secret demo_secret]"),
+        "expected scrubbed text in outbox: {stored_text}"
+    );
+    assert!(
+        !stored_text.contains(&test_secret),
+        "raw test secret leaked into delivery_outbox.text: {stored_text}"
+    );
+    assert!(
+        !stored_text.contains(Telegram::TOKEN),
+        "bot token leaked into delivery_outbox.text: {stored_text}"
+    );
+    assert!(
+        !stored_err.is_empty() && stored_err.len() <= 512,
+        "unexpected last_error: {stored_err}"
+    );
+    assert!(
+        !stored_err.contains(Telegram::TOKEN),
+        "bot token leaked into delivery_outbox.last_error: {stored_err}"
+    );
+    assert!(
+        !stored_err.contains(&test_secret),
+        "test secret leaked into delivery_outbox.last_error: {stored_err}"
+    );
+
+    // 2. Flip mock Telegram back to HTTP 200 -> retry delivers scrubbed text and deletes the row.
+    telegram
+        .fail_send
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let delivered = telegram.heard(7, 2);
+    assert!(
+        delivered.contains("Digest with") && delivered.contains("[secret demo_secret]"),
+        "{delivered}"
+    );
+    assert!(!delivered.contains(&test_secret), "{delivered}");
+    eventually("outbox row deleted after successful retry", || {
+        read_outbox().is_empty()
+    });
+
+    // 3. Permanent HTTP 500 -> initial attempt + 3 retries fail -> dead_lettered = 1 + doctor warn.
+    telegram
+        .fail_send
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    w.ok("run_routine", json!({"bot": bot, "routineId": routine_id}));
+    eventually("outbox row dead-lettered after 3 retries", || {
+        read_outbox()
+            .iter()
+            .any(|(_, attempts, _, dead)| *dead == 1 && *attempts == 4)
+    });
+    let dead_rows = read_outbox();
+    assert_eq!(dead_rows.len(), 1, "{dead_rows:?}");
+    assert!(!dead_rows[0].0.contains(&test_secret));
+    assert!(!dead_rows[0].2.contains(Telegram::TOKEN));
+
+    let out = Command::new(env!("CARGO_BIN_EXE_appd"))
+        .args(["doctor", "--json"])
+        .env("APPD_HOME", &*home)
+        .env("APPD_ENGINE", home.join("fake-engine"))
+        .env("APPD_HELPER", home.join("no-helper"))
+        .env("APPD_KEYCHAIN", home.join("keychain"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stdout.contains(&test_secret) && !stderr.contains(&test_secret));
+    assert!(!stdout.contains(Telegram::TOKEN) && !stderr.contains(Telegram::TOKEN));
+    assert!(!stdout.contains("Digest with"));
+    assert!(!stdout.contains("upstream 500"));
+    let doc: Value = serde_json::from_str(&stdout).unwrap();
+    let outbox_check = doc["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "delivery_outbox")
+        .expect("delivery_outbox check present");
+    assert_eq!(outbox_check["status"], "warn", "{outbox_check}");
+    assert_eq!(
+        outbox_check["detail"], "1 dead-lettered routine delivery",
+        "{outbox_check}"
+    );
+}
+
+#[test]
+fn inbound_channel_busy_burst_coalesces_with_single_ack() {
+    let (home, telegram) = (home("channel-busy-burst"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+
+    // Start a blocking turn on chat 7 (`ask` pauses on question `q1`).
+    telegram.say(7, "ask");
+    assert!(telegram.heard(7, 2).contains("Needs you"));
+
+    // Send 3 rapid plain-text messages while busy, followed by `/run probe` as a FIFO barrier.
+    // The 3 plain messages must produce exactly ONE queued acknowledgement, while `/run` is
+    // immediately refused as busy once all 3 have been processed by Core::on_chat.
+    telegram.say(7, "first part");
+    telegram.say(7, "second part");
+    telegram.say(7, "third part");
+    telegram.say(7, "/run probe");
+
+    // Outbound `sendMessage` runs on background threads, so wait for all 4 replies to chat 7
+    // (Paired, Needs you, the single queued ack, and the `/run` busy refusal) without assuming
+    // thread arrival order between #3 and #4.
+    let to_chat_7 = || -> Vec<String> {
+        telegram
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(chat, _)| *chat == 7)
+            .map(|(_, text)| text.clone())
+            .collect()
+    };
+    eventually("queued ack and /run busy refusal", || {
+        to_chat_7().len() >= 4
+    });
+    let sent_before_answer = to_chat_7();
+    assert_eq!(sent_before_answer.len(), 4, "{sent_before_answer:?}");
+    let ack_count = sent_before_answer
+        .iter()
+        .filter(|m| m.contains("queued your message"))
+        .count();
+    let run_refusal_count = sent_before_answer
+        .iter()
+        .filter(|m| m.as_str() == "The bot is busy. Write again when it is done.")
+        .count();
+    assert_eq!(
+        ack_count, 1,
+        "expected exactly 1 queued ack for 3 busy messages, got: {sent_before_answer:?}"
+    );
+    assert_eq!(
+        run_refusal_count, 1,
+        "expected /run busy refusal, got: {sent_before_answer:?}"
+    );
+
+    // Finish the first turn; the 3 queued messages must drain into ONE coalesced follow-up turn.
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": "q1", "choice": "Approve"}),
+    );
+    // Replies #5 and #6 are "chose Approve" (turn 1) and "hello" (the single coalesced turn).
+    eventually("turn 1 and coalesced turn replies", || {
+        to_chat_7().len() >= 6
+    });
+    let sent_after_answer = to_chat_7();
+    assert_eq!(sent_after_answer.len(), 6, "{sent_after_answer:?}");
+    assert!(
+        sent_after_answer[4..].iter().any(|m| m == "chose Approve"),
+        "{sent_after_answer:?}"
+    );
+    assert!(
+        sent_after_answer[4..].iter().any(|m| m == "hello"),
+        "{sent_after_answer:?}"
+    );
+
+    let prompts_raw = fs::read_to_string(home.join("bots").join(&bot).join("prompts.log")).unwrap();
+    let prompts: Vec<Value> = prompts_raw
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        prompts.len(),
+        2,
+        "expected ask + 1 coalesced turn: {prompts:?}"
+    );
+    assert_eq!(prompts[0]["text"], "ask");
+    assert_eq!(prompts[1]["text"], "first part\nsecond part\nthird part");
 }
