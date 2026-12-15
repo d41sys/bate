@@ -86,6 +86,10 @@ while IFS= read -r line; do
           words=$(printf '%s' "$line" | sed 's/.*"text":"say \([^"]*\)".*/\1/')
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"text\",\"delta\":\"$words\"}"; echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"limit_with '*)
+          err=$(printf '%s' "$line" | sed 's/.*"text":"limit_with \([^"]*\)".*/\1/')
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo "{\"type\":\"turn_end\",\"reason\":\"limit\",\"error\":\"$err\"}" ;;
         *'"text":"hang"'*|*'\nhang"'*) ;;
         *'"text":"probe '*)
           what=$(printf '%s' "$line" | sed 's/.*"text":"probe \([a-z]*\) .*/\1/')
@@ -530,11 +534,6 @@ fn no_test_sleeps_for_a_fixed_time_outside_the_listed_places() {
             "the Telegram stand-in holds a poll that has nothing to say, as the real one does",
         ),
         ("connect", 1, "polls for the helper's socket"),
-        (
-            "a_discord_token_that_is_refused_says_so",
-            1,
-            "a clock: the pause before another try is a second; that none comes shows only past it",
-        ),
     ];
     let call = concat!("sleep", "(");
     let mut found = std::collections::BTreeMap::new();
@@ -9557,9 +9556,10 @@ fn a_discord_token_that_is_refused_says_so() {
         let error = channel(&channels, "discord")["error"].as_str();
         error.is_some_and(|e| e.contains("4004"))
     });
-    // A clock: the pause before another try is a second after the first failure; no try can
-    // be seen but by waiting past it.
-    std::thread::sleep(Duration::from_millis(2500));
+    let expected_log = format!("bot {bot}: discord: fatal gateway close 4004; stopping reader");
+    eventually("the reader stops on fatal gateway close", || {
+        fs::read_to_string(home.join("logs/appd.log")).is_ok_and(|log| log.contains(&expected_log))
+    });
     assert_eq!(discord.identified.lock().unwrap().len(), 1);
 }
 
@@ -26624,4 +26624,135 @@ fn channel_slash_commands_work_for_paired_owner_and_are_blocked_for_untrusted_se
     assert_eq!(telegram.heard(7, 21), "This bot is paused.");
     telegram.say(7, "/btw hello while paused");
     assert_eq!(telegram.heard(7, 22), "This bot is paused.");
+}
+
+#[test]
+fn outbound_bridge_events_and_routine_runs_scrub_cached_bot_secrets() {
+    let home = home("outbound-scrub");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let secret = format!("tok-test-{}", "k".repeat(24));
+
+    // Seed a bot secret through the normal socket flow so `secret_cache` holds it.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "ask-secret", "text": "secret shop shop.example.com"}),
+    );
+    let question = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "question"
+    });
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": question["entry"]["question"], "value": secret}),
+    );
+    w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+    });
+
+    let head = "content-length: 0\r\n";
+
+    // 1. Routine `record_run` scrubs `last_run.detail` (e.g. skipped precheck output).
+    let precheck_routine = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Scrub precheck",
+                "prompt": "Check it.",
+                "enabled": true,
+                "webhook": true,
+                "precheck": format!("echo precheck leaked {secret}; exit 3"),
+            }
+        }),
+    )["routine"]
+        .clone();
+    let precheck_id = precheck_routine["id"].as_str().unwrap().to_owned();
+    let precheck_url = precheck_routine["hookUrl"].as_str().unwrap().to_owned();
+    assert_eq!(http(&precheck_url, "POST", None, head, ""), 202);
+    eventually("precheck skip recorded", || {
+        !runs_of(&mut w, &bot, &precheck_id).is_empty()
+    });
+    let skip_run = runs_of(&mut w, &bot, &precheck_id)[0].clone();
+    let skip_last_run = routine_row(&mut w, &bot, &precheck_id)["lastRun"].clone();
+    assert_eq!(skip_run["outcome"], "skipped");
+    assert_eq!(skip_run["reason"], "precheck");
+    assert_eq!(skip_run["detail"], "precheck leaked [secret shop]");
+    assert_eq!(skip_last_run["detail"], "precheck leaked [secret shop]");
+    assert!(!skip_run.to_string().contains(&secret), "{skip_run}");
+    assert!(
+        !skip_last_run.to_string().contains(&secret),
+        "{skip_last_run}"
+    );
+
+    // 2. Routine `record_run` scrubs `last_run.error` (e.g. turn limit/error message).
+    let limit_routine = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Scrub error",
+                "prompt": format!("limit_with stopped using {secret}"),
+                "enabled": true,
+                "webhook": true,
+            }
+        }),
+    )["routine"]
+        .clone();
+    let limit_id = limit_routine["id"].as_str().unwrap().to_owned();
+    let limit_url = limit_routine["hookUrl"].as_str().unwrap().to_owned();
+    assert_eq!(http(&limit_url, "POST", None, head, ""), 202);
+    eventually("limited routine run recorded", || {
+        runs_of(&mut w, &bot, &limit_id)
+            .first()
+            .is_some_and(|r| r["outcome"] == "limit")
+    });
+    let limit_run = runs_of(&mut w, &bot, &limit_id)[0].clone();
+    let limit_last_run = routine_row(&mut w, &bot, &limit_id)["lastRun"].clone();
+    assert_eq!(limit_run["error"], "stopped using [secret shop]");
+    assert_eq!(limit_last_run["error"], "stopped using [secret shop]");
+    assert!(!limit_run.to_string().contains(&secret), "{limit_run}");
+    assert!(
+        !limit_last_run.to_string().contains(&secret),
+        "{limit_last_run}"
+    );
+
+    // 3. `on_mcp_bridge_event` scrubs `topic`, `source`, and `payload` before broadcasting.
+    let bridge = installed_agent_bridge(&mut w, &home, &bot);
+    let (status, _) = call_agent_bridge(
+        &bridge,
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/bate/event",
+            "params": {
+                "topic": format!("deploy.{secret}"),
+                "source": format!("worker:{secret}"),
+                "payload": {
+                    "note": format!("leaked {secret}"),
+                    "nested": [format!("again {secret}")]
+                },
+                "ts_ms": 77
+            }
+        }),
+    );
+    assert_eq!(status, 202);
+    let event = w.wait_for(|f| f["type"] == "bate_event");
+    assert!(!event.to_string().contains(&secret), "{event}");
+    assert_eq!(
+        event,
+        json!({
+            "type": "bate_event",
+            "bot": bot,
+            "topic": "deploy.[secret shop]",
+            "source": "worker:[secret shop]",
+            "payload": {
+                "note": "leaked [secret shop]",
+                "nested": ["again [secret shop]"]
+            },
+            "tsMs": 77
+        })
+    );
+
+    let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
+    assert!(!log.contains(&secret), "secret leaked to appd.log");
 }

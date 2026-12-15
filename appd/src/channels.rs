@@ -771,6 +771,8 @@ pub enum Note {
     },
     /// The channel works (`None`), or why it does not.
     State(Option<String>),
+    /// The reader exited permanently (for example on a fatal gateway close) and will not reconnect.
+    Stopped,
 }
 
 /// Reads one bot's channel until `stop` is set.
@@ -1271,8 +1273,11 @@ fn connect_gateway(
     Ok(socket)
 }
 
-fn discord(mut r: Reader) {
-    let api = api(DISCORD);
+fn discord(r: Reader) {
+    discord_with_api(r, api(DISCORD));
+}
+
+fn discord_with_api(mut r: Reader, api: String) {
     let agent = agent(Duration::from_secs(30));
     let mut resume: Option<DiscordResumeState> = None;
     while !r.stopped() {
@@ -1361,7 +1366,13 @@ fn discord_session(
                 // the tries: none until the token is set anew.
                 if matches!(code, 4004 | 4010..=4014) {
                     r.state(Some(why));
-                    r.wait_for_stop();
+                    r.stop.store(true, Ordering::SeqCst);
+                    log!(
+                        "bot {}: discord: fatal gateway close {}; stopping reader",
+                        r.bot,
+                        code
+                    );
+                    r.note(Note::Stopped);
                     return Ok(());
                 }
                 return Err(why);
@@ -3576,5 +3587,98 @@ mod tests {
                 "expected None for {ignored:?}"
             );
         }
+    }
+
+
+    #[test]
+    fn discord_reader_exits_cleanly_without_reconnecting_on_fatal_close_4004() {
+        let token = synthetic_token();
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", api_listener.local_addr().unwrap());
+        let ws_url = format!("ws://{}", ws_listener.local_addr().unwrap());
+
+        let api_hits = Arc::new(AtomicUsize::new(0));
+        let api_hits_srv = api_hits.clone();
+        let ws_url_for_api = ws_url.clone();
+        let api_server = thread::spawn(move || {
+            let (mut stream, _) = api_listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            if first.starts_with("GET /gateway/bot ") {
+                api_hits_srv.fetch_add(1, Ordering::SeqCst);
+            }
+            let body = json!({"url": ws_url_for_api, "shards": 1}).to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            stream.flush().unwrap();
+        });
+
+        let ws_hits = Arc::new(AtomicUsize::new(0));
+        let ws_hits_srv = ws_hits.clone();
+        let ws_server = thread::spawn(move || {
+            let (stream, _) = ws_listener.accept().unwrap();
+            ws_hits_srv.fetch_add(1, Ordering::SeqCst);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            ws_send(
+                &mut ws,
+                &json!({"op": 10, "d": {"heartbeat_interval": 60_000}}),
+            );
+            let identify = ws_read_json(&mut ws);
+            let _ = ws.close(Some(CloseFrame {
+                code: 4004u16.into(),
+                reason: "Authentication failed".into(),
+            }));
+            let _ = ws.flush();
+            while ws.read().is_ok() {}
+            identify
+        });
+
+        let (reader, rx) = test_reader(&token);
+        let stop = reader.stop.clone();
+        let reader_thread = thread::spawn(move || discord_with_api(reader, api_base));
+
+        reader_thread.join().unwrap();
+        let identify = ws_server.join().unwrap();
+        api_server.join().unwrap();
+
+        assert!(stop.load(Ordering::SeqCst));
+        assert_eq!(identify["op"], 2);
+        assert_eq!(api_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(ws_hits.load(Ordering::SeqCst), 1);
+
+        let notes: Vec<Note> = rx
+            .try_iter()
+            .filter_map(|msg| match msg {
+                Msg::Channel { note, .. } => Some(note),
+                _ => None,
+            })
+            .collect();
+        let state_pos = notes.iter().position(|n| {
+            matches!(n, Note::State(Some(err)) if err.contains("4004") && !err.contains(&token))
+        });
+        let stopped_pos = notes.iter().position(|n| matches!(n, Note::Stopped));
+        assert!(
+            matches!((state_pos, stopped_pos), (Some(s), Some(e)) if s < e),
+            "expected State(4004) before Stopped"
+        );
     }
 }

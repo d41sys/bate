@@ -13,7 +13,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Longer than any card used to show.
 macro_rules! long {
@@ -713,8 +713,11 @@ fn abort_ends_the_turn_aborted_and_kills_the_running_command() {
             error: None
         }
     );
-    thread::sleep(Duration::from_millis(100));
-    assert!(!alive(pid), "the command still runs");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) {
+        assert!(Instant::now() < deadline, "the command still runs");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
