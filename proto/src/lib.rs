@@ -164,6 +164,10 @@ pub enum Op {
     Compact,
     /// Inspect the open conversation's context breakdown without calling a model or mutating state.
     ContextReport,
+    /// Ask one tool-free, zero-history side question against a read-only snapshot of the current
+    /// conversation. Never modifies session history or runs tools. The answer is sent as
+    /// `side_answer` before the request's `response`.
+    SideAsk { text: String },
     /// Call one tool of a connector (`tool` as the model names it, `<connector>__<tool>`) with `args`, with no model and no
     /// turn, and give up after 30 s. The response comes when the call is over: an error if it failed,
     /// the tool refused it, the connector's tool is blocked, or the engine is busy with a turn. The
@@ -414,6 +418,12 @@ pub enum Event {
     CallOutput {
         request: String,
         output: String,
+    },
+    /// What the open `side_ask` request answered, sent before the request's response, and only
+    /// when it succeeded. Not part of the transcript.
+    SideAnswer {
+        request: String,
+        text: String,
     },
     /// What one model request used, as the model server reported it. Sent after each request
     /// that was answered, also when the server reported nothing (`reported` false, the numbers

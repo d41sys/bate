@@ -57,6 +57,55 @@ pub struct ChannelTrustPolicy {
     pub allow_groups: bool,
 }
 
+/// Built-in slash commands recognised in paired channel chats.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChannelCommand {
+    Help,
+    Status,
+    Usage,
+    Compact,
+    New,
+    Stop,
+    Btw(String),
+}
+
+/// Parses a built-in channel slash command from `text`.
+///
+/// Trims surrounding whitespace, strips an optional `@bot_username` suffix on the command token,
+/// and matches known commands case-insensitively. Filesystem paths (e.g. `/usr/bin/ls`),
+/// unknown commands, and argument-less commands followed by extra arguments return `None` so
+/// ordinary text passes through to the bot.
+pub fn parse_channel_command(text: &str) -> Option<ChannelCommand> {
+    let trimmed = text.trim();
+    let after_slash = trimmed.strip_prefix('/')?;
+    let (token, rest) = match after_slash.find(char::is_whitespace) {
+        Some(i) => (&after_slash[..i], after_slash[i..].trim()),
+        None => (after_slash, ""),
+    };
+    if token.is_empty() || token.contains('/') {
+        return None;
+    }
+    let name = match token.split_once('@') {
+        Some((cmd, mention)) => {
+            if cmd.is_empty() || mention.is_empty() || mention.contains('@') {
+                return None;
+            }
+            cmd
+        }
+        None => token,
+    };
+    match name.to_ascii_lowercase().as_str() {
+        "btw" => Some(ChannelCommand::Btw(rest.to_owned())),
+        "help" if rest.is_empty() => Some(ChannelCommand::Help),
+        "status" if rest.is_empty() => Some(ChannelCommand::Status),
+        "usage" if rest.is_empty() => Some(ChannelCommand::Usage),
+        "compact" if rest.is_empty() => Some(ChannelCommand::Compact),
+        "new" if rest.is_empty() => Some(ChannelCommand::New),
+        "stop" if rest.is_empty() => Some(ChannelCommand::Stop),
+        _ => None,
+    }
+}
+
 /// Sender and chat context evaluated by the central owner-only trust guardrail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboundContext<'a> {
@@ -631,6 +680,26 @@ impl ChannelCoalescer {
     pub fn remove_bot(&mut self, bot: &str) {
         self.busy.remove(bot);
         self.idle.retain(|(b, _, _), _| b != bot);
+    }
+
+    /// Counts pending coalesced batches (busy + idle-debounce) waiting for `bot`.
+    pub fn pending_count(&self, bot: &str) -> usize {
+        let busy = self.busy.get(bot).map_or(0, |q| q.batches.len());
+        let idle = self.idle.keys().filter(|(b, _, _)| b == bot).count();
+        busy + idle
+    }
+
+    /// Clears pending busy and idle-debounce batches for `(bot, kind, chat)`.
+    pub fn clear_chat(&mut self, bot: &str, kind: &'static str, chat: &str) {
+        if let Some(q) = self.busy.get_mut(bot) {
+            let chat_key = (kind, chat.to_owned());
+            q.batches.remove(&chat_key);
+            q.order.retain(|k| k != &chat_key);
+            if q.order.is_empty() {
+                self.busy.remove(bot);
+            }
+        }
+        self.idle.remove(&(bot.to_owned(), kind, chat.to_owned()));
     }
 }
 
@@ -3421,5 +3490,91 @@ mod tests {
         assert_eq!(parse_outbox_retry_delays(""), None);
         assert_eq!(parse_outbox_retry_delays("10,20"), None);
         assert_eq!(parse_outbox_retry_delays("abc"), None);
+    }
+
+
+    #[test]
+    fn parse_channel_command_covers_all_commands_mentions_case_and_ignores_paths_or_extra_args() {
+        assert_eq!(parse_channel_command("/help"), Some(ChannelCommand::Help));
+        assert_eq!(
+            parse_channel_command("/status"),
+            Some(ChannelCommand::Status)
+        );
+        assert_eq!(parse_channel_command("/usage"), Some(ChannelCommand::Usage));
+        assert_eq!(
+            parse_channel_command("/compact"),
+            Some(ChannelCommand::Compact)
+        );
+        assert_eq!(parse_channel_command("/new"), Some(ChannelCommand::New));
+        assert_eq!(parse_channel_command("/stop"), Some(ChannelCommand::Stop));
+        assert_eq!(
+            parse_channel_command("/btw what is the port?"),
+            Some(ChannelCommand::Btw("what is the port?".to_owned()))
+        );
+
+        // Case-insensitivity and surrounding whitespace.
+        assert_eq!(
+            parse_channel_command("  /STATUS \n"),
+            Some(ChannelCommand::Status)
+        );
+        assert_eq!(parse_channel_command("\t/Help"), Some(ChannelCommand::Help));
+        assert_eq!(parse_channel_command("/USAGE"), Some(ChannelCommand::Usage));
+        assert_eq!(
+            parse_channel_command("/CoMpAcT"),
+            Some(ChannelCommand::Compact)
+        );
+        assert_eq!(parse_channel_command("/NEW"), Some(ChannelCommand::New));
+        assert_eq!(parse_channel_command("/STOP"), Some(ChannelCommand::Stop));
+
+        // Telegram-style @bot_username suffix stripping.
+        assert_eq!(
+            parse_channel_command("/status@my_bot"),
+            Some(ChannelCommand::Status)
+        );
+        assert_eq!(
+            parse_channel_command("/Usage@BateBot  "),
+            Some(ChannelCommand::Usage)
+        );
+        assert_eq!(
+            parse_channel_command("/btw@my_bot   keep  inner\nspacing  "),
+            Some(ChannelCommand::Btw("keep  inner\nspacing".to_owned()))
+        );
+        assert_eq!(
+            parse_channel_command("/btw"),
+            Some(ChannelCommand::Btw(String::new()))
+        );
+        assert_eq!(
+            parse_channel_command("/BTW@my_bot   "),
+            Some(ChannelCommand::Btw(String::new()))
+        );
+
+        // Paths, unknown commands, extra args on argument-less commands, and malformed tokens pass through.
+        for ignored in [
+            "",
+            "hello",
+            "status",
+            "/",
+            "/foo",
+            "/run daily",
+            "/usr/bin/ls",
+            "/etc/hosts",
+            "/status/sub",
+            "/new project plan",
+            "/status extra",
+            "/usage today",
+            "/compact now",
+            "/stop everything",
+            "/help me",
+            "/@bot",
+            "/status@",
+            "/status@a@b",
+            "/btw@a/b question",
+        ] {
+            assert_eq!(
+                parse_channel_command(ignored),
+                None,
+                "expected None for {ignored:?}"
+            );
+        }
     }
 }

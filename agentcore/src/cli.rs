@@ -977,6 +977,10 @@ pub fn run(args: &[String]) -> i32 {
                 | Op::Answer { .. }
                 | Op::Token { .. }
                 | Op::Steer { .. } => ok(id),
+                Op::SideAsk { .. } => err(
+                    id,
+                    "Side questions (/btw) are only supported with Bate's built-in engine.",
+                ),
                 _ => err(id, "not supported by the cli engine"),
             },
         }

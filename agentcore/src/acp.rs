@@ -1535,6 +1535,10 @@ impl Bridge {
                 id,
                 Err("context inspection is only supported by Bate's own engine".into()),
             ),
+            Op::SideAsk { .. } => respond(
+                id,
+                Err("Side questions (/btw) are only supported with Bate's built-in engine.".into()),
+            ),
             Op::CallTool { .. } => respond(
                 id,
                 Err("this agent runs its connectors itself, so the service cannot call one".into()),

@@ -525,6 +525,27 @@ impl Engine {
                 }
                 Err(e) => self.respond(id, Err(e)),
             },
+            // Ephemeral tool-free side question on a read-only snapshot of the current session.
+            Op::SideAsk { text } => match self.begin_turn(false, TurnMode::Act) {
+                Ok((turn, work)) => {
+                    let inputs = self.inputs.clone();
+                    let out = self.out.clone();
+                    thread::spawn(move || {
+                        let error = match turn.side_ask(&work, &text) {
+                            Ok(answer) => {
+                                out.send(&Event::SideAnswer {
+                                    request: id.clone(),
+                                    text: answer,
+                                });
+                                None
+                            }
+                            Err(e) => Some(e),
+                        };
+                        let _ = inputs.send(Input::Idle(work, vec![Event::Response { id, error }]));
+                    });
+                }
+                Err(e) => self.respond(id, Err(e)),
+            },
             // Strictly non-blocking: answers immediately from the live snapshot while busy, or
             // computes synchronously while idle.
             Op::ContextReport => {

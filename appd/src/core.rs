@@ -30,8 +30,8 @@ use serde_json::{Value, json};
 
 use crate::attach;
 use crate::channels::{
-    self, Attachment, ChannelTrustPolicy, ChatKind, InboundContext, Note, SavedAttachment,
-    TrustDecision,
+    self, Attachment, ChannelCommand, ChannelTrustPolicy, ChatKind, InboundContext, Note,
+    SavedAttachment, TrustDecision,
 };
 use crate::chatgpt;
 use crate::clients::ClientHandle;
@@ -767,6 +767,15 @@ enum Waiter {
         routine: String,
         run: u64,
         output: Option<String>,
+    },
+    /// A `/compact` triggered from a paired channel chat.
+    ChannelCompact { kind: &'static str, chat: String },
+    /// An ephemeral `/btw <question>` side ask from a paired channel chat.
+    ChannelSideAsk {
+        kind: &'static str,
+        chat: String,
+        answer: Option<String>,
+        typing: Option<Arc<AtomicBool>>,
     },
 }
 
@@ -6967,6 +6976,7 @@ impl Core {
                             Waiter::Routine { .. }
                                 | Waiter::Watch { .. }
                                 | Waiter::TestWatch { .. }
+                                | Waiter::ChannelSideAsk { .. }
                                 | Waiter::Peer { .. }
                                 | Waiter::Queued { .. }
                                 | Waiter::Later { .. }
@@ -7447,10 +7457,23 @@ impl Core {
         self.chat_codes.remove(key);
     }
 
-    /// Sends `text` to a chat on the bot's channel.
+    /// Sends `text` to a chat on the bot's channel, scrubbing any known bot secrets first.
     fn say(&self, bot: &str, kind: &'static str, chat: &str, text: &str) {
+        let scrubbed;
+        let out = if let Some(cached) = self.secret_cache.get(bot)
+            && !cached.is_empty()
+        {
+            let pairs: Vec<(&str, &str)> = cached
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_str()))
+                .collect();
+            scrubbed = proto::secrets::scrub(text, &pairs);
+            scrubbed.as_str()
+        } else {
+            text
+        };
         match self.store.channel(bot, kind) {
-            Ok(Some(token)) => channels::send(kind, &token, chat, text),
+            Ok(Some(token)) => channels::send(kind, &token, chat, out),
             Ok(None) => {}
             Err(e) => log!("bot {bot}: {kind} token not read: {e}"),
         }
@@ -7888,6 +7911,13 @@ impl Core {
                 "Only text, files, or voice notes are read here.",
             );
         }
+        // Built-in channel slash commands (strictly after owner-only trust acceptance, and before
+        // paused/busy queuing so /help, /status, /usage, and /stop always respond immediately).
+        if attachments.is_empty()
+            && let Some(command) = channels::parse_channel_command(text)
+        {
+            return self.on_channel_command(bot, kind, chat, command);
+        }
         // `/run <routine>`: the lines after the first go along as data.
         let (first, data) = text.split_once('\n').unwrap_or((text, ""));
         let run = first
@@ -8048,6 +8078,258 @@ impl Core {
                 chat,
                 &format!("The bot could not be started: {e}"),
             );
+        }
+    }
+
+    /// Handles a built-in slash command from a trusted, paired channel chat without blocking
+    /// `Core::run`.
+    fn on_channel_command(
+        &mut self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        command: ChannelCommand,
+    ) {
+        let paused = self.is_paused(bot);
+        match command {
+            ChannelCommand::Help => {
+                self.say(
+                    bot,
+                    kind,
+                    chat,
+                    "Commands:\n\
+                     /help - Show this list\n\
+                     /status - Show bot state, conversation, model, questions, and queue\n\
+                     /usage - Show today's and this month's token usage and limit\n\
+                     /compact - Summarise the current conversation context\n\
+                     /new - Start a new conversation\n\
+                     /stop - Stop the running turn and clear queued messages\n\
+                     /btw <question> - Ask a quick side question without adding to history\n\
+                     /run <routine> - Run a chat-enabled routine",
+                );
+            }
+            ChannelCommand::Status => {
+                let name = self.name_of(bot);
+                let state = if paused {
+                    "Paused"
+                } else if !self.free(bot) {
+                    "Working"
+                } else {
+                    "Idle"
+                };
+                let active_conv = self
+                    .engines
+                    .get(bot)
+                    .filter(|r| (r.busy || r.compacting > 0) && !r.conversation.is_empty())
+                    .map(|r| r.conversation.clone())
+                    .or_else(|| self.store.current_conversation(bot).ok());
+                let conv_title = active_conv
+                    .as_deref()
+                    .and_then(|id| self.store.conversation(id).ok().flatten())
+                    .map(|c| {
+                        if !c.name.is_empty() {
+                            c.name
+                        } else if !c.title.is_empty() {
+                            c.title
+                        } else {
+                            "Untitled".to_owned()
+                        }
+                    })
+                    .unwrap_or_else(|| "Untitled".to_owned());
+                let model = self.model_of(bot).unwrap_or_else(|| "default".to_owned());
+                let open_questions: usize = self
+                    .store
+                    .conversations(bot)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|c| self.store.questions(&c.id).map_or(0, |q| q.len()))
+                    .sum();
+                let queued = self.coalescer.pending_count(bot)
+                    + self.store.queue(bot).map_or(0, |q| q.len());
+                let reply = format!(
+                    "{name}\nState: {state}\nConversation: {conv_title}\nModel: {model}\nOpen questions: {open_questions}\nQueued messages: {queued}"
+                );
+                self.say(bot, kind, chat, &reply);
+            }
+            ChannelCommand::Usage => {
+                let (today, first) = tokens::days(now_ms(), &TimeZone::system());
+                let today_used = self
+                    .store
+                    .usage(bot, &today, &today, None)
+                    .map(|(u, _)| u)
+                    .unwrap_or_default();
+                let month_used = self
+                    .store
+                    .usage(bot, &first, &today, None)
+                    .map(|(u, _)| u)
+                    .unwrap_or_default();
+                let limit = self.store.token_limit(bot).unwrap_or_default();
+                let limit_line = match (limit.day, limit.month) {
+                    (None, None) => "Token limit: none".to_owned(),
+                    (day, month) => {
+                        let mut parts = Vec::new();
+                        if let Some(d) = day {
+                            parts.push(format!("{d}/day"));
+                        }
+                        if let Some(m) = month {
+                            parts.push(format!("{m}/month"));
+                        }
+                        let scope = if limit.everything {
+                            "everything"
+                        } else {
+                            "unattended"
+                        };
+                        format!("Token limit: {} ({scope})", parts.join(", "))
+                    }
+                };
+                let reply = format!(
+                    "Usage for {}\nToday: {} tokens (in {}, out {})\nThis month: {} tokens (in {}, out {})\n{limit_line}",
+                    self.name_of(bot),
+                    today_used.total(),
+                    today_used.input,
+                    today_used.output,
+                    month_used.total(),
+                    month_used.input,
+                    month_used.output,
+                );
+                self.say(bot, kind, chat, &reply);
+            }
+            ChannelCommand::Stop => {
+                self.coalescer.clear_chat(bot, kind, chat);
+                let active_conv = self
+                    .engines
+                    .get(bot)
+                    .map(|r| r.conversation.clone())
+                    .filter(|c| !c.is_empty())
+                    .or_else(|| self.store.current_conversation(bot).ok());
+                if let Some(conv) = active_conv
+                    && let Ok(queued) = self.store.queue(bot)
+                {
+                    let mut removed = false;
+                    for item in queued {
+                        if item.conversation == conv
+                            && matches!(self.store.ledger(bot, &item.nonce), Ok(None))
+                            && self
+                                .store
+                                .dequeue(bot, &item.nonce)
+                                .ok()
+                                .flatten()
+                                .is_some()
+                        {
+                            removed = true;
+                        }
+                    }
+                    if removed {
+                        self.broadcast(&json!({
+                            "type": "queue_changed",
+                            "bot": bot,
+                            "conversation": conv,
+                        }));
+                    }
+                }
+                self.stop_check(bot);
+                let running_busy =
+                    self.occupied(bot) || self.engines.get(bot).is_some_and(|r| r.compacting > 0);
+                if running_busy && let Err((_, e)) = self.send_op(bot, Op::Abort, Waiter::Quiet) {
+                    log!("bot {bot}: /stop abort not sent: {e}");
+                }
+                self.say(bot, kind, chat, "Stopped.");
+            }
+            ChannelCommand::New => {
+                if paused {
+                    return self.say(bot, kind, chat, "This bot is paused.");
+                }
+                if !self.free(bot) {
+                    return self.say(bot, kind, chat, "This bot is busy. Send /stop first.");
+                }
+                match self.store.new_conversation(bot, now_ms()) {
+                    Ok(_) => {
+                        self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
+                        self.say(bot, kind, chat, "Started a new conversation.");
+                    }
+                    Err(e) => {
+                        log!("bot {bot}: /new conversation not created: {e}");
+                        self.say(bot, kind, chat, "Could not start a new conversation.");
+                    }
+                }
+            }
+            ChannelCommand::Compact => {
+                if paused {
+                    return self.say(bot, kind, chat, "This bot is paused.");
+                }
+                if !self.free(bot) {
+                    return self.say(bot, kind, chat, "This bot is busy. Send /stop first.");
+                }
+                if let Some(why) = self.token_stop(bot, true) {
+                    return self.say(bot, kind, chat, &format!("Cannot compact: {why}."));
+                }
+                let conversation = match self.current_conversation(bot) {
+                    Ok(c) => c,
+                    Err((_, e)) => {
+                        return self.say(bot, kind, chat, &format!("Could not compact: {e}"));
+                    }
+                };
+                if let Err((_, e)) = self.focus(bot, &conversation) {
+                    return self.say(bot, kind, chat, &format!("Could not compact: {e}"));
+                }
+                match self.send_op(
+                    bot,
+                    Op::Compact,
+                    Waiter::ChannelCompact {
+                        kind,
+                        chat: chat.to_owned(),
+                    },
+                ) {
+                    Ok(()) => {
+                        if let Some(r) = self.engines.get_mut(bot) {
+                            r.compacting += 1;
+                            self.broadcast(&json!({"type": "bots_changed"}));
+                        }
+                        self.say(bot, kind, chat, "Compacting conversation...");
+                    }
+                    Err((_, e)) => {
+                        self.say(bot, kind, chat, &format!("Could not compact: {e}"));
+                    }
+                }
+            }
+            ChannelCommand::Btw(question) => {
+                if question.trim().is_empty() {
+                    return self.say(bot, kind, chat, "Usage: /btw <question>");
+                }
+                if paused {
+                    return self.say(bot, kind, chat, "This bot is paused.");
+                }
+                if !self.free(bot) {
+                    return self.say(bot, kind, chat, "This bot is busy. Send /stop first.");
+                }
+                if let Some(why) = self.token_stop(bot, true) {
+                    return self.say(bot, kind, chat, &format!("No reply: {why}."));
+                }
+                let conversation = match self.current_conversation(bot) {
+                    Ok(c) => c,
+                    Err((_, e)) => return self.say(bot, kind, chat, &format!("No reply: {e}")),
+                };
+                if let Err((_, e)) = self.focus(bot, &conversation) {
+                    return self.say(bot, kind, chat, &format!("No reply: {e}"));
+                }
+                let typing = self.start_typing(bot, kind, chat);
+                if let Err((_, e)) = self.send_op(
+                    bot,
+                    Op::SideAsk { text: question },
+                    Waiter::ChannelSideAsk {
+                        kind,
+                        chat: chat.to_owned(),
+                        answer: None,
+                        typing: typing.clone(),
+                    },
+                ) {
+                    if let Some(t) = typing {
+                        t.store(true, Ordering::SeqCst);
+                    }
+                    let clean = e.trim_end_matches('.');
+                    self.say(bot, kind, chat, &format!("No reply: {clean}."));
+                }
+            }
         }
     }
 
@@ -10200,6 +10482,17 @@ impl Core {
             }
             return;
         }
+        if let Event::SideAnswer { request, text } = &ev {
+            // Not for the transcript: the request's response settles it.
+            let waiting = self
+                .engines
+                .get_mut(bot)
+                .and_then(|r| r.waiting.get_mut(request));
+            if let Some(Waiter::ChannelSideAsk { answer: slot, .. }) = waiting {
+                *slot = Some(text.clone());
+            }
+            return;
+        }
         if let Event::ConnectorLoaded {
             name,
             names,
@@ -11517,6 +11810,40 @@ impl Core {
                 self.on_test_watched(bot, &routine, run, result);
                 self.drain_queue(bot);
             }
+            Waiter::ChannelCompact { kind, chat } => {
+                if let Some(r) = self.engines.get_mut(bot) {
+                    r.compacting = r.compacting.saturating_sub(1);
+                    self.broadcast(&json!({"type": "bots_changed"}));
+                }
+                match error {
+                    None => self.say(bot, kind, &chat, "Conversation compacted."),
+                    Some(e) => self.say(bot, kind, &chat, &format!("Could not compact: {e}")),
+                }
+                self.drain_queue(bot);
+            }
+            Waiter::ChannelSideAsk {
+                kind,
+                chat,
+                answer,
+                typing,
+            } => {
+                if let Some(t) = typing {
+                    t.store(true, Ordering::SeqCst);
+                }
+                match (error, answer) {
+                    (None, Some(text)) if !text.trim().is_empty() => {
+                        self.say(bot, kind, &chat, text.trim());
+                    }
+                    (None, _) => {
+                        self.say(bot, kind, &chat, "No reply: the model returned no answer.");
+                    }
+                    (Some(e), _) => {
+                        let clean = e.trim_end_matches('.');
+                        self.say(bot, kind, &chat, &format!("No reply: {clean}."));
+                    }
+                }
+                self.drain_queue(bot);
+            }
             Waiter::Quiet => {}
             Waiter::Decision => {
                 if let Some(e) = error {
@@ -11797,6 +12124,22 @@ impl Core {
                             }),
                         );
                     }
+                }
+                Waiter::ChannelCompact { kind, chat } => {
+                    self.say(bot, kind, &chat, "The bot stopped before compacting.");
+                }
+                Waiter::ChannelSideAsk {
+                    kind, chat, typing, ..
+                } => {
+                    if let Some(t) = typing {
+                        t.store(true, Ordering::SeqCst);
+                    }
+                    self.say(
+                        bot,
+                        kind,
+                        &chat,
+                        "No reply: the bot stopped before answering.",
+                    );
                 }
                 Waiter::ChannelAnswer {
                     kind,
@@ -12707,6 +13050,12 @@ impl Core {
                 || r.call
                     .as_ref()
                     .is_some_and(|c| !matches!(c.caller, Caller::Room { .. }))
+                || r.waiting.values().any(|w| {
+                    matches!(
+                        w,
+                        Waiter::ChannelCompact { .. } | Waiter::ChannelSideAsk { .. }
+                    )
+                })
         })
     }
 
@@ -13813,7 +14162,11 @@ impl Core {
 fn dispatch(bot: &str, r: &mut Running, id: String, op: Op) {
     // An `abort` goes after what it is meant to stop, as when everything waited for `ready`.
     let hold = match op {
-        Op::Prompt { .. } | Op::Rewind { .. } | Op::Compact | Op::ContextReport => true,
+        Op::Prompt { .. }
+        | Op::Rewind { .. }
+        | Op::Compact
+        | Op::ContextReport
+        | Op::SideAsk { .. } => true,
         Op::Abort => !r.held.is_empty(),
         _ => false,
     };

@@ -9350,3 +9350,85 @@ fn workspace_secret_guard_and_bateignore_enforce_across_all_file_tools() {
         "ENGINE_NEEDLE=FILE_ONLY_VAULT_MARKER\nONLY_BLOCKED_HIT\n"
     );
 }
+
+#[test]
+fn side_ask_is_tool_free_reads_session_snapshot_and_leaves_history_unchanged() {
+    let dir = workdir("side-ask");
+    let model = Model::serve(replies(&[
+        "Remembered ALPHA-42.",
+        "The code is ALPHA-42.",
+        "Follow-up reply.",
+    ]));
+    let mut engine = Engine::start(&dir, &model);
+    let session = engine.open_new();
+    engine.exchange("n1", "Remember the secret code ALPHA-42.");
+
+    let session_file = dir
+        .join(".agentcore")
+        .join("sessions")
+        .join(format!("{session}.jsonl"));
+    let before_jsonl = fs::read_to_string(&session_file).unwrap();
+
+    let req_id = engine.send(Op::SideAsk {
+        text: "What code did I mention?".into(),
+    });
+    let mut side_answer = None;
+    let mut saw_transcript_event = false;
+    loop {
+        match engine.next() {
+            Event::SideAnswer { request, text } if request == req_id => {
+                side_answer = Some(text);
+            }
+            Event::Response { id, error } if id == req_id => {
+                assert_eq!(error, None);
+                break;
+            }
+            Event::Text { .. }
+            | Event::Thinking { .. }
+            | Event::TurnStart { .. }
+            | Event::TurnEnd { .. }
+            | Event::ToolStart { .. }
+            | Event::ToolEnd { .. }
+            | Event::Context { .. } => {
+                saw_transcript_event = true;
+            }
+            other => panic!("unexpected event during SideAsk: {other:?}"),
+        }
+    }
+    assert_eq!(side_answer.as_deref(), Some("The code is ALPHA-42."));
+    assert!(!saw_transcript_event);
+
+    // Session JSONL file on disk is completely unchanged.
+    let after_jsonl = fs::read_to_string(&session_file).unwrap();
+    assert_eq!(after_jsonl, before_jsonl);
+
+    // Model request for SideAsk had no tools and saw the read-only snapshot + temporary question.
+    let side_req = &model.requests()[1];
+    assert!(
+        side_req.get("tools").is_none(),
+        "SideAsk must not send tools: {side_req}"
+    );
+    let side_messages = side_req["messages"].to_string();
+    assert!(side_messages.contains("ALPHA-42"), "{side_messages}");
+    assert!(
+        side_messages.contains("What code did I mention?"),
+        "{side_messages}"
+    );
+
+    // Subsequent regular turn sees prior history, but neither the side question nor the side answer.
+    engine.exchange("n2", "Next regular turn");
+    let next_messages = sent(&model, 2);
+    assert!(next_messages.contains("ALPHA-42"), "{next_messages}");
+    assert!(
+        next_messages.contains("Next regular turn"),
+        "{next_messages}"
+    );
+    assert!(
+        !next_messages.contains("What code did I mention?"),
+        "{next_messages}"
+    );
+    assert!(
+        !next_messages.contains("The code is ALPHA-42."),
+        "{next_messages}"
+    );
+}
