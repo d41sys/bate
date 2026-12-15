@@ -1637,7 +1637,7 @@ impl Turn {
         for ev in mcp.drain_health_events() {
             self.out.send(&ev);
         }
-        let system = self.system_with_mcp(mcp);
+        let system = self.system_with_mcp(mcp, Some(&text));
         let mut check = Check {
             request: text.clone(),
             work: String::new(),
@@ -2242,7 +2242,7 @@ impl Turn {
     fn sub_agent(&self, mcp: &mut Servers, task: &str, depth: usize) -> Result<String, String> {
         static STARTED: AtomicU64 = AtomicU64::new(0);
         let n = STARTED.fetch_add(1, Ordering::Relaxed) + 1;
-        let system = self.system() + &connector_instructions(mcp) + SUB_AGENT;
+        let system = self.system_for(Some(task)) + &connector_instructions(mcp) + SUB_AGENT;
         let tools = self.tools(mcp, depth);
         let mut messages = vec![json!({"role": "user", "content": task})];
         let mut unnamed = 0;
@@ -2583,8 +2583,8 @@ impl Turn {
         }
     }
 
-    fn system_with_mcp(&self, mcp: &Servers) -> String {
-        let mut base = self.system();
+    fn system_with_mcp(&self, mcp: &Servers, user_prompt: Option<&str>) -> String {
+        let mut base = self.system_for(user_prompt);
         if self.mode.is_plan() {
             base.push_str(PLAN_MODE_SYSTEM);
             return base;
@@ -2598,12 +2598,16 @@ impl Turn {
     /// `memory/*.md` or workspace docs never mutate message 0 and invalidate provider prompt
     /// prefix caches. The next turn creates a fresh `Turn` and loads updated files.
     fn system(&self) -> String {
+        self.system_for(None)
+    }
+
+    fn system_for(&self, user_prompt: Option<&str>) -> String {
         self.pinned_system
-            .get_or_init(|| self.build_system())
+            .get_or_init(|| self.build_system(user_prompt))
             .clone()
     }
 
-    fn build_system(&self) -> String {
+    fn build_system(&self, user_prompt: Option<&str>) -> String {
         let (named, project) = if self.work == self.dir {
             (Path::new(""), String::new())
         } else {
@@ -2632,7 +2636,14 @@ impl Turn {
                 peers,
                 self.leads,
             ),
-            crate::skills::prompt(&self.dir, named, &self.skill_folders, &self.skills_off),
+            crate::skills::prompt_budgeted(
+                &self.dir,
+                named,
+                &self.skill_folders,
+                &self.skills_off,
+                user_prompt,
+                Some(crate::skills::DEFAULT_TOKEN_BUDGET),
+            ),
             crate::memory::prompt_with(&self.dir, named, self.ephemeral)
         )
     }
@@ -2770,7 +2781,7 @@ impl Turn {
     pub fn compact_now(&self, work: &mut Work) -> Result<(), String> {
         let res = self.compact(
             &mut work.session,
-            &self.system_with_mcp(&work.mcp),
+            &self.system_with_mcp(&work.mcp, None),
             &self.tools(&work.mcp, 0),
             false,
         );

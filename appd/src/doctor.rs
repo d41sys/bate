@@ -2,7 +2,7 @@
 //!
 //! Never spawns the service, modifies state, reads the Keychain, or prints any secret value.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufReader, Write};
@@ -16,7 +16,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{desktop, paths};
+use crate::{desktop, paths, skills, sys};
 
 /// Read and write timeout for probing the live service socket.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -294,6 +294,7 @@ fn collect_doctor(
         check_helper(helper_exe),
         check_logs(logs),
         check_prompt_cache(db),
+        check_skills(home, db, path_env),
     ];
     let healthy = !checks.iter().any(|c| c.status == CheckStatus::Fail);
     DoctorReport { healthy, checks }
@@ -743,6 +744,144 @@ fn check_prompt_cache(db: &Path) -> Check {
     }
 }
 
+#[derive(Default)]
+struct SkillState {
+    off: HashSet<(String, String)>,
+    enabled_connectors: HashMap<String, Vec<String>>,
+}
+
+/// Read-only lookup of per-bot disabled skills and enabled connector names from `app.db`.
+/// Tolerates missing databases, missing tables, or unreadable files without writing anything
+/// or touching the Keychain.
+fn read_skill_state(db: &Path) -> SkillState {
+    let mut state = SkillState::default();
+    let Ok(conn) = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return state;
+    };
+    let _ = conn.busy_timeout(PROBE_TIMEOUT);
+    if let Ok(mut stmt) = conn.prepare("SELECT bot, name FROM skills_off")
+        && let Ok(rows) =
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+    {
+        for pair in rows.flatten() {
+            state.off.insert(pair);
+        }
+    }
+    if let Ok(mut stmt) = conn.prepare("SELECT bot, name, connector FROM connectors")
+        && let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+    {
+        for (bot, name, raw) in rows.flatten() {
+            if serde_json::from_str::<Value>(&raw)
+                .ok()
+                .and_then(|v| v.get("enabled").and_then(Value::as_bool))
+                == Some(true)
+            {
+                state.enabled_connectors.entry(bot).or_default().push(name);
+            }
+        }
+    }
+    state
+}
+
+/// Checks enabled skills across all bots for missing binary or connector prerequisites.
+/// Always read-only (`O_NOFOLLOW` plain-file reads and `SQLITE_OPEN_READ_ONLY`), never
+/// returns `CheckStatus::Fail` (so `healthy` stays true), and reports only declared names.
+fn check_skills(home: &Path, db: &Path, path_env: Option<&OsStr>) -> Check {
+    const MAX_SHOWN: usize = 5;
+    let Ok(bots_dir) = sys::Dir::open(&home.join("bots")) else {
+        return Check {
+            name: "skills",
+            status: CheckStatus::Ok,
+            detail: "0 enabled skills checked".to_owned(),
+        };
+    };
+    let SkillState {
+        off: skills_off,
+        enabled_connectors,
+    } = read_skill_state(db);
+    let mut bot_names = bots_dir.names().unwrap_or_default();
+    bot_names.sort();
+
+    let mut checked = 0usize;
+    let mut warnings: Vec<String> = Vec::new();
+    for bot in bot_names {
+        let Ok(bot_dir) = bots_dir.subdir(&bot, false) else {
+            continue;
+        };
+        let Ok(skills_dir) = bot_dir.subdir(proto::skills::DIR, false) else {
+            continue;
+        };
+        let Ok(listed) = skills::list_in(&skills_dir) else {
+            continue;
+        };
+        let bot_conns = enabled_connectors
+            .get(&bot)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        for skill in listed {
+            if skills_off.contains(&(bot.clone(), skill.name.clone())) {
+                continue;
+            }
+            checked += 1;
+            let missing = skills::missing_requirements(&skill.requires, path_env, bot_conns);
+            if !missing.is_empty() {
+                let mut parts = Vec::new();
+                if !missing.bins.is_empty() {
+                    parts.push(format!("bins: {}", missing.bins.join(", ")));
+                }
+                if !missing.connectors.is_empty() {
+                    parts.push(format!("connectors: {}", missing.connectors.join(", ")));
+                }
+                warnings.push(format!(
+                    "{bot}/{} (missing {})",
+                    skill.name,
+                    parts.join("; ")
+                ));
+            }
+        }
+    }
+
+    if warnings.is_empty() {
+        let word = if checked == 1 { "skill" } else { "skills" };
+        Check {
+            name: "skills",
+            status: CheckStatus::Ok,
+            detail: format!("{checked} enabled {word} checked, all prerequisites met"),
+        }
+    } else {
+        let shown: Vec<&str> = warnings
+            .iter()
+            .take(MAX_SHOWN)
+            .map(String::as_str)
+            .collect();
+        let extra = warnings.len().saturating_sub(MAX_SHOWN);
+        let summary = if extra > 0 {
+            format!("{}; +{extra} more", shown.join(", "))
+        } else {
+            shown.join(", ")
+        };
+        let word = if warnings.len() == 1 {
+            "skill"
+        } else {
+            "skills"
+        };
+        Check {
+            name: "skills",
+            status: CheckStatus::Warn,
+            detail: format!(
+                "{} enabled {word} missing prerequisites: {summary}",
+                warnings.len()
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1042,6 +1181,94 @@ mod tests {
                 && cache_check.detail.contains("10%"),
             "{}",
             cache_check.detail
+        );
+    }
+
+    #[test]
+    fn skills_check_warns_only_for_enabled_skills_with_missing_prerequisites() {
+        let dir = TempDir::new("skills-check");
+        let home = dir.path().join("home");
+        let db = home.join("app.db");
+        let fake_bin = dir.path().join("bin");
+        fs::create_dir_all(&fake_bin).unwrap();
+
+        // Missing home/db is tolerated cleanly and reports Ok.
+        let empty = check_skills(&home, &db, Some(fake_bin.as_os_str()));
+        assert_eq!(empty.name, "skills");
+        assert_eq!(empty.status, CheckStatus::Ok);
+
+        // Create executable binary and one non-executable file.
+        let present = fake_bin.join("present-cli");
+        fs::write(&present, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&present, fs::Permissions::from_mode(0o755)).unwrap();
+        let non_exec = fake_bin.join("nonexec-cli");
+        fs::write(&non_exec, "not runnable").unwrap();
+        fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644)).unwrap();
+
+        // Install an enabled skill requiring `present-cli`, `nonexec-cli`, and connector `github`.
+        let skill_dir = home.join("bots/bot-1/skills/gated");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: gated\ndescription: Needs tools.\nrequires:\n  bins: [present-cli, nonexec-cli]\n  connectors: [github]\n---\n",
+        )
+        .unwrap();
+
+        // Even without app.db, check_skills reports Warn (never Fail) with missing bin & connector.
+        let warn_no_db = check_skills(&home, &db, Some(fake_bin.as_os_str()));
+        assert_eq!(warn_no_db.status, CheckStatus::Warn);
+        assert!(
+            warn_no_db.detail.contains("nonexec-cli"),
+            "{}",
+            warn_no_db.detail
+        );
+        assert!(
+            warn_no_db.detail.contains("github"),
+            "{}",
+            warn_no_db.detail
+        );
+        assert!(
+            !warn_no_db.detail.contains("present-cli"),
+            "{}",
+            warn_no_db.detail
+        );
+        assert!(
+            !warn_no_db.detail.contains(&fake_bin.display().to_string()),
+            "local PATH leaked: {}",
+            warn_no_db.detail
+        );
+
+        // Create read-only app.db with `github` enabled and make `nonexec-cli` executable -> Ok!
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE skills_off(bot TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(bot, name));
+                 CREATE TABLE connectors(bot TEXT NOT NULL, name TEXT NOT NULL, connector TEXT NOT NULL, PRIMARY KEY(bot, name));
+                 INSERT INTO connectors(bot, name, connector) VALUES ('bot-1', 'github', '{\"name\":\"github\",\"enabled\":true,\"transport\":{\"type\":\"http\",\"url\":\"https://example.test\"}}');",
+            )
+            .unwrap();
+        }
+        fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o755)).unwrap();
+        let ok = check_skills(&home, &db, Some(fake_bin.as_os_str()));
+        assert_eq!(ok.status, CheckStatus::Ok, "{}", ok.detail);
+
+        // If the binary becomes missing again, disabling the skill in `skills_off` keeps check Ok.
+        fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            check_skills(&home, &db, Some(fake_bin.as_os_str())).status,
+            CheckStatus::Warn
+        );
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute(
+                "INSERT INTO skills_off(bot, name) VALUES ('bot-1', 'gated')",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            check_skills(&home, &db, Some(fake_bin.as_os_str())).status,
+            CheckStatus::Ok
         );
     }
 }

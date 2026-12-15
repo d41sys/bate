@@ -6,8 +6,8 @@
 use crate::memory::{folder, made};
 use crate::sys::Dir;
 use crate::sys::log;
-use crate::{download, paths, sys, workplaces};
-use proto::skills::{self, DIR, FILE, Skill};
+use crate::{download, login_path, paths, sys, workplaces};
+use proto::skills::{self, DIR, FILE, Skill, SkillRequires};
 use ring::digest::{Context, SHA256};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -157,6 +157,34 @@ fn parse_strict(file: fs::File) -> Result<Skill, String> {
         return Err(format!("{FILE} must be at most {MAX_FILE} bytes"));
     }
     skills::parse(&text)
+}
+
+/// Computes which declared binary and connector prerequisites in `requires` are currently
+/// missing given `path_env` and a bot's `enabled_connectors` names.
+///
+/// Pure and side-effect-free: returns only declared prerequisite names, never local paths or
+/// environment values.
+pub fn missing_requirements(
+    requires: &SkillRequires,
+    path_env: Option<&OsStr>,
+    enabled_connectors: &[String],
+) -> SkillRequires {
+    if requires.is_empty() {
+        return SkillRequires::default();
+    }
+    let bins = requires
+        .bins
+        .iter()
+        .filter(|bin| !login_path::is_executable_on_path(bin, path_env))
+        .cloned()
+        .collect();
+    let connectors = requires
+        .connectors
+        .iter()
+        .filter(|conn| !enabled_connectors.iter().any(|enabled| enabled == *conn))
+        .cloned()
+        .collect();
+    SkillRequires { bins, connectors }
 }
 
 /// The installed skills, by name. A folder that is not a skill is left out.
@@ -1886,6 +1914,61 @@ mod tests {
                 .any(|w| w.contains("nested/note.txt") && w.contains("system_prompt_extraction")),
             "{warnings:?}"
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn missing_requirements_checks_executable_bit_and_enabled_connectors() {
+        let root = test_root("skill-requires");
+        let bin_dir = root.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+
+        let runnable = bin_dir.join("runnable-tool");
+        fs::write(&runnable, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&runnable, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let non_exec = bin_dir.join("plain-file");
+        fs::write(&non_exec, "not executable").unwrap();
+        fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644)).unwrap();
+
+        // A directory with execute bits set must NOT count as an executable binary.
+        let subdir = bin_dir.join("dir-not-bin");
+        fs::create_dir(&subdir).unwrap();
+        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let req = SkillRequires {
+            bins: vec![
+                "runnable-tool".into(),
+                "plain-file".into(),
+                "dir-not-bin".into(),
+                "absent-tool".into(),
+                "../escape".into(),
+            ],
+            connectors: vec!["github".into(), "slack".into()],
+        };
+        let enabled_connectors = vec!["github".to_owned()];
+
+        let missing = missing_requirements(&req, Some(bin_dir.as_os_str()), &enabled_connectors);
+        assert_eq!(
+            missing.bins,
+            ["plain-file", "dir-not-bin", "absent-tool", "../escape"]
+        );
+        assert_eq!(missing.connectors, ["slack"]);
+
+        // When all bins are executable and all connectors enabled, missing is empty.
+        let met = SkillRequires {
+            bins: vec!["runnable-tool".into()],
+            connectors: vec!["github".into()],
+        };
+        assert!(
+            missing_requirements(&met, Some(bin_dir.as_os_str()), &enabled_connectors).is_empty()
+        );
+
+        // With `None` PATH, every required binary is missing.
+        let no_path = missing_requirements(&met, None, &enabled_connectors);
+        assert_eq!(no_path.bins, ["runnable-tool"]);
+        assert!(no_path.connectors.is_empty());
+
         fs::remove_dir_all(&root).unwrap();
     }
 }
