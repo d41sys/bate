@@ -654,6 +654,9 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     if let Some(error) = &app.state.error {
         s = s.child(banner(error, k));
     }
+    if let Some((notice, dismiss_key)) = app.version_notice() {
+        s = s.child(version_banner(&notice, dismiss_key, k));
+    }
     match app.screen {
         Screen::Activity => {
             return s
@@ -853,6 +856,44 @@ fn banner(error: &str, k: &Tokens) -> V {
                     false,
                 )
                 .on_press(|app: &mut App| app.state.error = None),
+            ),
+    )
+}
+
+/// `.banner.actions`: the window and service are on different versions; Dismiss hides it for
+/// this version pair.
+fn version_banner(notice: &str, dismiss_key: String, k: &Tokens) -> V {
+    col().pad_xy(SPACE_5, SPACE_2).shrink(0.0).child(
+        row()
+            .key("version-mismatch")
+            .role(Role::Status)
+            .label(notice)
+            .gap(SPACE_3)
+            .align(Align::Center)
+            .pad_xy(SPACE_4, SPACE_3)
+            .radius(RADIUS_M)
+            .fill(k.bg_soft)
+            .child(
+                text(notice)
+                    .font_size(SIZE_UI)
+                    .line_height(LEADING)
+                    .color(k.fg)
+                    .w(0.0)
+                    .grow(1.0),
+            )
+            .child(
+                controls::small(
+                    k,
+                    "version-mismatch-dismiss".to_owned(),
+                    "Dismiss version notice",
+                    "Dismiss",
+                    false,
+                )
+                .fill(k.tile_fill())
+                .hover_fill(k.tile_fill_hover())
+                .on_press(move |app: &mut App| {
+                    app.dismissed_version = Some(dismiss_key.clone());
+                }),
             ),
     )
 }

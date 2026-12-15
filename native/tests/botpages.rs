@@ -608,6 +608,84 @@ fn describe_schedule_does_not_clobber_manual_unit_change_on_subsequent_sync() {
 }
 
 #[test]
+fn one_shot_once_routine_can_be_created_and_edited_without_losing_schedule() {
+    let mut w = routines();
+    press(&mut w, "routines-new");
+    quiet(&mut w);
+    type_into(&mut w, "routines:dialog:name", "Launch checklist");
+    type_into(
+        &mut w,
+        "routines:dialog:prompt",
+        "Verify the release notes.",
+    );
+
+    // Pick "once" in the frequency select: interval is replaced by Date (YYYY-MM-DD).
+    choose(&mut w, "routines:dialog:unit", "once");
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "once");
+    assert!(!has_key(&mut w.rt, "routines:dialog:interval"));
+    assert!(has_key(&mut w.rt, "routines:dialog:date"));
+
+    // Invalid calendar date disables Add.
+    retype(&mut w, "routines:dialog:date", "2026-02-30");
+    assert!(
+        !w.rt.press_key("routines-go"),
+        "invalid date cannot be submitted"
+    );
+    assert_eq!(count(&w, "set_routine"), 0);
+
+    // Valid date + time submits a valid `once` schedule with `runAtMs`.
+    retype(&mut w, "routines:dialog:date", "2026-12-01");
+    retype(&mut w, "routines:dialog:time", "14:30");
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+
+    let sent = last(&w, "set_routine");
+    let expected_ms = native::times::Fixed(0).ms(2026, 12, 1, 14, 30) as u64;
+    let schedule: proto::routines::Schedule =
+        serde_json::from_value(sent["routine"]["schedule"].clone())
+            .expect("valid proto::routines::Schedule");
+    assert_eq!(schedule.frequency, proto::routines::Frequency::Once);
+    assert_eq!(schedule.interval, 1);
+    assert_eq!(schedule.time, "14:30");
+    assert_eq!(schedule.run_at_ms, Some(expected_ms));
+    assert!(!has_key(&mut w.rt, "routines-dialog"));
+    assert!(said(&mut w, "Launch checklist"));
+    assert!(said_part(&mut w, "Once · Tomorrow 14:30"));
+
+    // Edit the existing `once` routine without touching its date/time: schedule is preserved.
+    press(&mut w, "routine-r-made-4-more");
+    press(&mut w, "routine-r-made-4-menu:0");
+    assert!(said(&mut w, "Edit routine"));
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "once");
+    assert_eq!(node(&mut w, "routines:dialog:date")["value"], "2026-12-01");
+    assert_eq!(node(&mut w, "routines:dialog:time")["value"], "14:30");
+    type_into(&mut w, "routines:dialog:name", " v2");
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+
+    let edited = last(&w, "set_routine");
+    assert_eq!(edited["routine"]["id"], "r-made-4");
+    assert_eq!(edited["routine"]["name"], "Launch checklist v2");
+    assert_eq!(edited["routine"]["schedule"]["frequency"], "once");
+    assert_eq!(edited["routine"]["schedule"]["time"], "14:30");
+    assert_eq!(edited["routine"]["schedule"]["runAtMs"], expected_ms);
+
+    // Edit its date/time and confirm `runAtMs` updates accordingly.
+    press(&mut w, "routine-r-made-4-more");
+    press(&mut w, "routine-r-made-4-menu:0");
+    retype(&mut w, "routines:dialog:date", "2026-12-02");
+    retype(&mut w, "routines:dialog:time", "16:15");
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+
+    let moved = last(&w, "set_routine");
+    let moved_ms = native::times::Fixed(0).ms(2026, 12, 2, 16, 15) as u64;
+    assert_eq!(moved["routine"]["schedule"]["frequency"], "once");
+    assert_eq!(moved["routine"]["schedule"]["time"], "16:15");
+    assert_eq!(moved["routine"]["schedule"]["runAtMs"], moved_ms);
+}
+
+#[test]
 fn cancel_and_escape_close_the_dialog_and_send_nothing() {
     let mut w = routines();
     press(&mut w, "routines-new");

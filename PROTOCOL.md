@@ -123,7 +123,7 @@ A killed engine sends nothing more.
 
 - Unix socket `run/appd.sock` in the data folder. The folder is mode 0700, the socket 0600, and the service refuses a peer running as another user.
 - One JSON object per line. Window → service lines are capped at `proto::MAX_WINDOW_FRAME` (1 MiB); a longer line closes the connection.
-- On connect the service sends `{"type":"hello","app":"appd","protocols":[1],"pid":N}`. The window answers with the request `hello {protocol: 1}`. Any other request before it gets `hello_required`.
+- On connect the service sends `{"type":"hello","app":"appd","protocols":[1],"pid":N,"version":"…"}`. The window answers with the request `hello {protocol: 1}`. Any other request before it gets `hello_required`.
 
 ### Requests and responses
 

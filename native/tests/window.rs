@@ -2192,3 +2192,34 @@ fn sidebar_and_header_show_profile_pill_only_for_non_default_browser_profiles() 
     assert!(!has_key(&mut w.rt, "bot-profile-b5"));
     assert!(!has_key(&mut w.rt, "bot-profile-b6"));
 }
+
+#[test]
+fn version_mismatch_banner_shows_only_on_mismatch_and_can_be_dismissed() {
+    // Omitted version (default fixtures): no banner.
+    let mut omitted = opened("b1");
+    assert!(!has_key(&mut omitted.rt, "version-mismatch"));
+
+    // Matching version: no banner.
+    let mut matching_data = Data::sample();
+    matching_data.version = Some(native::state::WINDOW_VERSION.to_owned());
+    let mut matching = opened_on(matching_data, "b1");
+    assert!(!has_key(&mut matching.rt, "version-mismatch"));
+
+    // Mismatched version: calm status banner naming both versions, dismissible.
+    let mut mismatched_data = Data::sample();
+    mismatched_data.version = Some("9.9.9".to_owned());
+    let mut w = opened_on(mismatched_data, "b1");
+    assert!(has_key(&mut w.rt, "version-mismatch"));
+    assert_eq!(
+        node_of(&mut w.rt, "version-mismatch").expect("banner")["role"],
+        "status"
+    );
+    let expected = native::state::mismatch_message(native::state::WINDOW_VERSION, "9.9.9");
+    assert!(shows(&mut w.rt, &expected), "banner says `{expected}`");
+    assert!(has_key(&mut w.rt, "version-mismatch-dismiss"));
+
+    // Dismissing hides the banner for this version pair.
+    assert!(w.rt.press_key("version-mismatch-dismiss"));
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, "version-mismatch"));
+}

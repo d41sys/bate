@@ -1602,7 +1602,7 @@ impl Core {
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::ClientConnected { id, handle } => {
-                let hello = json!({"type": "hello", "app": "appd", "protocols": [WINDOW_PROTOCOL], "pid": std::process::id()});
+                let hello = json!({"type": "hello", "app": "appd", "protocols": [WINDOW_PROTOCOL], "pid": std::process::id(), "version": update::current()});
                 handle.send(&encode(&hello));
                 self.clients.insert(
                     id,

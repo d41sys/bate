@@ -54,6 +54,8 @@ pub struct Data {
     /// The most rows `open_bot` gives at once, whatever `limit` asks: the rest is older, and is
     /// read with `before`. None: as many as `limit` says.
     pub page: Option<usize>,
+    /// Optional service version included in the initial `hello` frame (`None` leaves it omitted).
+    pub version: Option<String>,
 }
 
 impl Data {
@@ -847,7 +849,10 @@ fn serve(listener: UnixListener, shared: Arc<Shared>) {
         };
         let window = WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         shared.streams.lock().expect("lock").push((window, stream));
-        let hello = json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 1});
+        let mut hello = json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 1});
+        if let Some(version) = shared.inner.lock().expect("lock").data.version.clone() {
+            hello["version"] = json!(version);
+        }
         shared.write_line_to(window, &hello.to_string());
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {

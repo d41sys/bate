@@ -32,7 +32,8 @@ use weft::{span, wrap_row};
 type V = El<App>;
 
 /// The unit of each frequency in the dialog's select: the value the service takes, and its words.
-const FREQUENCIES: [(&str, &str); 6] = [
+const FREQUENCIES: [(&str, &str); 7] = [
+    ("once", "once"),
     ("minutes", "minutes"),
     ("hourly", "hours"),
     ("daily", "days"),
@@ -70,6 +71,9 @@ pub struct Dialog {
     month_day: Option<u32>,
     month: Option<u32>,
     timezone: Option<String>,
+    /// Preserved `(date, time, run_at_ms)` when editing an existing `"once"` routine so edits
+    /// to unrelated fields do not shift its timestamp.
+    original_once: Option<(String, String, u64)>,
     /// True when the person used "Describe schedule" in this dialog session.
     described: bool,
     /// Last non-empty plain-English schedule text being previewed.
@@ -506,13 +510,46 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
     set(
         app,
         "interval",
-        &r.schedule.as_ref().map_or(1, |s| s.interval).to_string(),
+        &r.schedule
+            .as_ref()
+            .filter(|s| s.interval > 0)
+            .map_or(1, |s| s.interval)
+            .to_string(),
     );
-    set(
-        app,
-        "time",
-        r.schedule.as_ref().map_or("09:00", |s| s.time.as_str()),
-    );
+    let frequency = edit
+        .as_ref()
+        .and_then(|v| v["schedule"]["frequency"].as_str())
+        .unwrap_or("daily")
+        .to_owned();
+    let default_date = app.zone.iso_date(app.now);
+    let (once_date, once_time, original_once) = if frequency == "once"
+        && let Some(ms) = r
+            .schedule
+            .as_ref()
+            .and_then(|s| s.run_at_ms)
+            .filter(|&ms| ms > 0)
+    {
+        let date = app.zone.iso_date(ms as i64);
+        let time = r
+            .schedule
+            .as_ref()
+            .map(|s| s.time.trim())
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| times::clock(&app.zone, ms as i64));
+        (date.clone(), time.clone(), Some((date, time, ms)))
+    } else {
+        let time = r
+            .schedule
+            .as_ref()
+            .map(|s| s.time.trim())
+            .filter(|t| !t.is_empty())
+            .unwrap_or("09:00")
+            .to_owned();
+        (default_date, time, None)
+    };
+    set(app, "date", &once_date);
+    set(app, "time", &once_time);
     set(app, "precheck", r.precheck.as_deref().unwrap_or(""));
     set(
         app,
@@ -529,11 +566,6 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         "every",
         &r.watch.as_ref().map_or(5, |w| w.every).to_string(),
     );
-    let frequency = edit
-        .as_ref()
-        .and_then(|v| v["schedule"]["frequency"].as_str())
-        .unwrap_or("daily")
-        .to_owned();
     let existing_proto_schedule: Option<proto::routines::Schedule> = edit
         .as_ref()
         .and_then(|v| v.get("schedule"))
@@ -553,6 +585,7 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         timezone: existing_proto_schedule
             .as_ref()
             .and_then(|s| s.timezone.clone()),
+        original_once,
         described: false,
         preview_input: String::new(),
         applied_preview: None,
@@ -679,22 +712,34 @@ fn count(app: &App, name: &str) -> u64 {
     typed(app, name).parse().unwrap_or(0)
 }
 
-fn time_ok(time: &str) -> bool {
+fn parse_time_hhmm(time: &str) -> Option<(u32, u32)> {
     let b = time.as_bytes();
-    b.len() == 5
-        && b[2] == b':'
-        && b[..2].iter().chain(&b[3..]).all(u8::is_ascii_digit)
-        && time[..2].parse::<u32>().is_ok_and(|h| h < 24)
-        && time[3..].parse::<u32>().is_ok_and(|m| m < 60)
+    if b.len() != 5 || b[2] != b':' || !b[..2].iter().chain(&b[3..]).all(u8::is_ascii_digit) {
+        return None;
+    }
+    let hour = time[..2].parse::<u32>().ok()?;
+    let minute = time[3..].parse::<u32>().ok()?;
+    (hour < 24 && minute < 60).then_some((hour, minute))
+}
+
+fn time_ok(time: &str) -> bool {
+    parse_time_hhmm(time).is_some()
 }
 
 /// The fields the browser holds the page's form to: a name and a prompt, a time of day, a count in
-/// its range, a connector and a tool for a watch. The action is grey until they are.
+/// its range (or a valid date for a one-shot schedule), a connector and a tool for a watch. The
+/// action is grey until they are.
 fn ready(app: &App, d: &Dialog) -> bool {
+    let schedule_ok = !d.scheduled
+        || if d.frequency == "once" {
+            times::parse_date(typed(app, "date").trim()).is_some()
+                && time_ok(typed(app, "time").trim())
+        } else {
+            time_ok(typed(app, "time")) && (1..=1440).contains(&count(app, "interval"))
+        };
     !typed(app, "name").is_empty()
         && !typed(app, "prompt").is_empty()
-        && (!d.scheduled
-            || (time_ok(typed(app, "time")) && (1..=1440).contains(&count(app, "interval"))))
+        && schedule_ok
         && (!d.watching
             || (!d.connector.is_empty()
                 && !typed(app, "tool").trim().is_empty()
@@ -746,31 +791,62 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
             .get("schedule")
             .and_then(|s| s.as_object().cloned())
             .unwrap_or_default();
-        schedule.insert("frequency".into(), json!(d.frequency));
-        schedule.insert("interval".into(), json!(count(app, "interval")));
-        schedule.insert("time".into(), json!(typed(app, "time")));
-        if d.described {
-            if d.frequency == "weekly" && !d.days_of_week.is_empty() {
-                schedule.insert("daysOfWeek".into(), json!(d.days_of_week));
-            } else {
-                schedule.remove("daysOfWeek");
-            }
-            if matches!(d.frequency.as_str(), "monthly" | "yearly")
-                && let Some(day) = d.month_day
-            {
-                schedule.insert("monthDay".into(), json!(day));
-            } else {
-                schedule.remove("monthDay");
-            }
-            if d.frequency == "yearly"
-                && let Some(month) = d.month
-            {
-                schedule.insert("month".into(), json!(month));
-            } else {
-                schedule.remove("month");
-            }
-            if let Some(tz) = d.timezone.as_deref().filter(|t| !t.is_empty()) {
-                schedule.insert("timezone".into(), json!(tz));
+        if d.frequency == "once" {
+            let date_str = typed(app, "date").trim();
+            let time_str = typed(app, "time").trim();
+            let run_at_ms = match &d.original_once {
+                Some((orig_date, orig_time, orig_ms))
+                    if orig_date == date_str && orig_time == time_str =>
+                {
+                    *orig_ms
+                }
+                _ => {
+                    let (year, month, day) = times::parse_date(date_str)
+                        .ok_or_else(|| "Enter a valid date (YYYY-MM-DD).".to_owned())?;
+                    let (hour, minute) = parse_time_hhmm(time_str)
+                        .ok_or_else(|| "Enter a valid 24-hour time (HH:MM).".to_owned())?;
+                    let ms = app.zone.local_ms(year, month, day, hour, minute);
+                    u64::try_from(ms)
+                        .ok()
+                        .filter(|&m| m > 0)
+                        .ok_or_else(|| "Enter a valid date (YYYY-MM-DD) and time.".to_owned())?
+                }
+            };
+            schedule.insert("frequency".into(), json!("once"));
+            schedule.insert("interval".into(), json!(1));
+            schedule.insert("time".into(), json!(time_str));
+            schedule.insert("runAtMs".into(), json!(run_at_ms));
+            schedule.remove("daysOfWeek");
+            schedule.remove("monthDay");
+            schedule.remove("month");
+        } else {
+            schedule.remove("runAtMs");
+            schedule.insert("frequency".into(), json!(d.frequency));
+            schedule.insert("interval".into(), json!(count(app, "interval")));
+            schedule.insert("time".into(), json!(typed(app, "time")));
+            if d.described {
+                if d.frequency == "weekly" && !d.days_of_week.is_empty() {
+                    schedule.insert("daysOfWeek".into(), json!(d.days_of_week));
+                } else {
+                    schedule.remove("daysOfWeek");
+                }
+                if matches!(d.frequency.as_str(), "monthly" | "yearly")
+                    && let Some(day) = d.month_day
+                {
+                    schedule.insert("monthDay".into(), json!(day));
+                } else {
+                    schedule.remove("monthDay");
+                }
+                if d.frequency == "yearly"
+                    && let Some(month) = d.month
+                {
+                    schedule.insert("month".into(), json!(month));
+                } else {
+                    schedule.remove("month");
+                }
+                if let Some(tz) = d.timezone.as_deref().filter(|t| !t.is_empty()) {
+                    schedule.insert("timezone".into(), json!(tz));
+                }
             }
         }
         r.insert("schedule".into(), Value::Object(schedule));
@@ -1016,6 +1092,13 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     } else if let Some(a) = &r.after {
         let name = app.state.bots.iter().find(|b| b.id == a.bot);
         after_text(a, name.map(|b| b.name.as_str()))
+    } else if let Some(s) = r
+        .schedule
+        .as_ref()
+        .filter(|s| s.frequency == times::Frequency::Once)
+        && let Some(ms) = s.run_at_ms.filter(|&ms| ms > 0)
+    {
+        format!("Once · {}", day(ms as i64))
     } else {
         times::when(r.schedule.as_ref())
     };
@@ -1515,50 +1598,89 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
         if !d.preview_input.is_empty() {
             flow.push(SPACE_2, SPACE_3, schedule_preview_banner(app, k, bot, d));
         }
-        flow.push(
-            SPACE_3,
-            SPACE_3,
-            labelled(
-                k,
-                "Every",
-                row()
-                    .gap(SPACE_2)
-                    .pad_xy(0.0, SPACE_1)
-                    .align(Align::Center)
-                    .child(
-                        forms::number(app, k, &field_key("interval"), "Every", "")
-                            .w(0.0)
-                            .grow(1.0),
-                    )
-                    .child(
-                        forms::select(
-                            app,
-                            cx,
-                            &field_key("unit"),
-                            "Unit",
-                            &FREQUENCIES,
-                            &d.frequency,
-                            |app, v| {
-                                let v = v.to_owned();
-                                edit(app, |d| d.frequency = v)
-                            },
+        let unit_select = forms::select(
+            app,
+            cx,
+            &field_key("unit"),
+            "Unit",
+            &FREQUENCIES,
+            &d.frequency,
+            |app, v| {
+                let v = v.to_owned();
+                if v == "once" && typed(app, "date").trim().is_empty() {
+                    let today = app.zone.iso_date(app.now);
+                    app.forms.set(&field_key("date"), &today);
+                }
+                edit(app, |d| d.frequency = v)
+            },
+        )
+        .w(CONTROL_W_SHORT);
+        if d.frequency == "once" {
+            flow.push(
+                SPACE_3,
+                SPACE_3,
+                labelled(
+                    k,
+                    "Date",
+                    row()
+                        .gap(SPACE_2)
+                        .pad_xy(0.0, SPACE_1)
+                        .align(Align::Center)
+                        .child(
+                            forms::field(app, k, &field_key("date"), "Date", "")
+                                .placeholder("YYYY-MM-DD")
+                                .max_len(10)
+                                .on_submit(submit)
+                                .w(0.0)
+                                .grow(1.0),
                         )
-                        .w(CONTROL_W_SHORT),
-                    ),
-            ),
-        );
-        flow.push(
-            SPACE_3,
-            SPACE_3,
-            labelled(
-                k,
-                "From",
-                forms::field(app, k, &field_key("time"), "From", "")
-                    .placeholder("09:00")
-                    .max_len(5)
-                    .on_submit(submit),
-            ),
-        );
+                        .child(unit_select),
+                ),
+            );
+            flow.push(
+                SPACE_3,
+                SPACE_3,
+                labelled(
+                    k,
+                    "At",
+                    forms::field(app, k, &field_key("time"), "At", "")
+                        .placeholder("09:00")
+                        .max_len(5)
+                        .on_submit(submit),
+                ),
+            );
+        } else {
+            flow.push(
+                SPACE_3,
+                SPACE_3,
+                labelled(
+                    k,
+                    "Every",
+                    row()
+                        .gap(SPACE_2)
+                        .pad_xy(0.0, SPACE_1)
+                        .align(Align::Center)
+                        .child(
+                            forms::number(app, k, &field_key("interval"), "Every", "")
+                                .w(0.0)
+                                .grow(1.0),
+                        )
+                        .child(unit_select),
+                ),
+            );
+            flow.push(
+                SPACE_3,
+                SPACE_3,
+                labelled(
+                    k,
+                    "From",
+                    forms::field(app, k, &field_key("time"), "From", "")
+                        .placeholder("09:00")
+                        .max_len(5)
+                        .on_submit(submit),
+                ),
+            );
+        }
     }
     flow.push(
         SPACE_3,
