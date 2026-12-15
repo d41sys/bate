@@ -1235,7 +1235,7 @@ mod tests {
             .unwrap();
         assert_eq!(detail.count, MAX_CATCH_UP as u32);
         assert_eq!(detail.first_missed_ms, ms("2026-01-01T00:00:00Z"));
-        assert_eq!(detail.latest_ms, ms("2028-01-01T00:30:00Z") - 30 * 60 * 1000);
+        assert_eq!(detail.latest_ms, ms("2028-01-01T00:00:00Z"));
 
         // Daily: 40-year jump (> 14,600 days), bounded deterministically at MAX_CATCH_UP.
         let daily = normalize(&schedule(Frequency::Daily, "09:00", "UTC")).unwrap();

@@ -6110,9 +6110,6 @@ mod tests {
                 )
                 .unwrap();
             store
-                .record_webhook_delivery(id, "r1", &format!("d_{id}"), 1_000)
-                .unwrap();
-            store
                 .insert_step_frame(
                     id,
                     &StepFrame {
@@ -6139,6 +6136,9 @@ mod tests {
                         ..Routine::default()
                     },
                 )
+                .unwrap();
+            store
+                .record_webhook_delivery(id, "r1", &format!("d_{id}"), 1_000)
                 .unwrap();
             store
                 .set_routine_notepad(id, "r1", "cursor", Some("42"), 1)
@@ -7890,7 +7890,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-
     #[test]
     fn routine_dedup_prunes_and_cleans_up_on_delete_routine_and_delete_bot() {
         assert!(BOT_TABLES.contains(&"routine_dedup"));
@@ -7945,7 +7944,6 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
 
     #[test]
     fn routine_notepad_crud_bounds_and_cascade_deletes() {
@@ -8086,7 +8084,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-
     #[test]
     fn delivery_outbox_enqueue_retry_backoff_dead_letter_and_cap_pruning() {
         let dir =
@@ -8210,7 +8207,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-
     #[test]
     fn memory_provenance_upsert_get_delete_and_cascade() {
         let dir = std::env::temp_dir().join(format!("appd-store-mem-prov-{}", std::process::id()));
@@ -8272,7 +8268,6 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
 
     #[test]
     fn file_copies_turn_id_migrates_scopes_and_cascades_on_bot_delete() {
@@ -8414,7 +8409,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-
     #[test]
     fn token_events_insert_aggregate_prune_and_cascade() {
         let dir =
@@ -8511,7 +8505,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-
     #[test]
     fn conversation_drafts_crud_empty_delete_and_cascade() {
         let dir = std::env::temp_dir().join(format!("appd-store-drafts-{}", std::process::id()));
@@ -8522,7 +8515,7 @@ mod tests {
         store.create_bot("a", "Ada", 1).unwrap();
         store.create_bot("b", "Bo", 1).unwrap();
         let c1 = store.current_conversation("a").unwrap();
-        let c2 = store.new_conversation("a", 2).unwrap().id;
+        let c2 = store.new_conversation_ephemeral("a", 2, false).unwrap().id;
         let cb = store.current_conversation("b").unwrap();
 
         // Initially absent, and deleting a missing draft returns false.
@@ -8566,7 +8559,6 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
 
     #[test]
     fn mail_askers_bounds_cycles_and_deep_chains() {
@@ -8638,7 +8630,6 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
 
     #[test]
     fn notification_policy_migrates_v3_table_without_snooze_column_and_persists_snooze() {

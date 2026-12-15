@@ -3503,7 +3503,6 @@ mod tests {
         assert_eq!(parse_outbox_retry_delays("abc"), None);
     }
 
-
     #[test]
     fn parse_channel_command_covers_all_commands_mentions_case_and_ignores_paths_or_extra_args() {
         assert_eq!(parse_channel_command("/help"), Some(ChannelCommand::Help));
@@ -3588,7 +3587,6 @@ mod tests {
             );
         }
     }
-
 
     #[test]
     fn discord_reader_exits_cleanly_without_reconnecting_on_fatal_close_4004() {

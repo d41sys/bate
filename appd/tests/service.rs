@@ -23612,8 +23612,16 @@ fn plan_mode_validates_forwards_through_queue_and_denies_mutating_questions_fail
         json!([{"nonce": "n-qplan", "text": "do write queued.txt", "mode": "plan"}])
     );
 
-    // Abort the busy turn; the queued Plan-mode prompt drains and still auto-denies `write`.
+    // Abort the busy turn, resume the paused queue, and confirm the queued Plan-mode prompt drains
+    // and still auto-denies `write`.
     w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot
+            && f["entry"]["type"] == "turn_end"
+            && f["entry"]["reason"] == "aborted"
+    });
+    w.ok("resume_queue", json!({"bot": bot}));
     w.wait_for(|f| {
         f["type"] == "transcript"
             && f["bot"] == bot
@@ -23732,6 +23740,13 @@ fn plan_mode_denies_unclassified_questions_peer_messages_and_preserves_mode_on_s
         json!({"bot": bot, "text": "do write late-steer.txt"}),
     );
     w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| {
+        f["type"] == "transcript"
+            && f["bot"] == bot
+            && f["entry"]["type"] == "turn_end"
+            && f["entry"]["reason"] == "aborted"
+    });
+    w.ok("resume_queue", json!({"bot": bot}));
     // Wait for the aborted turn to finish and the requeued steer turn to run and finish.
     w.wait_for(|f| {
         f["type"] == "transcript"

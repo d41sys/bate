@@ -25,6 +25,710 @@ use crate::{desktop, paths, skills, sys};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Upper bound on interleaved frames skipped while waiting for one response.
 const MAX_PROBE_FRAMES: usize = 64;
+/// Minimum input tokens required before evaluating prompt-cache hit rates.
+const CACHE_MIN_INPUT: u64 = 20_000;
+/// Percentage-point drop from prior baseline days to recent day(s) that warns.
+const CACHE_DROP_PP: u64 = 25;
+/// Overall cache-hit percentage below which a bot warns.
+const CACHE_LOW_PCT: u64 = 20;
+/// Consecutive failed runs that indicate a silently stalled enabled routine.
+const STALLED_ROUTINE_FAILURES: u32 = 3;
+/// Upper bound on recent run history rows inspected per routine.
+const MAX_ROUTINE_RUNS_SCAN: i64 = 64;
+/// Upper bound on direct entries scanned in `<home>/exports`.
+const MAX_EXPORTS_ENTRIES: usize = 512;
+/// Maximum number of offending items listed in one doctor warning detail.
+const MAX_LISTED_ISSUES: usize = 20;
+
+/// Information gathered from a live `appd` instance over its Unix socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveStatus {
+    pub pid: Option<u64>,
+    pub version: Option<String>,
+    pub bots: usize,
+    pub running_bots: usize,
+}
+
+/// Output of `appd status [--json]`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusReport {
+    pub running: bool,
+    pub home: String,
+    pub socket: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u64>,
+    pub version: Option<String>,
+    pub bots: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_bots: Option<usize>,
+    pub detail: String,
+}
+
+/// Severity of one diagnostic check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckStatus {
+    Ok,
+    Warn,
+    Fail,
+}
+
+/// Result of one `appd doctor` check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Check {
+    pub name: &'static str,
+    pub status: CheckStatus,
+    pub detail: String,
+}
+
+/// Output of `appd doctor [--json]`.
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorReport {
+    pub healthy: bool,
+    pub checks: Vec<Check>,
+}
+
+/// Connects to `socket` with a bounded timeout, completes the `hello` handshake,
+/// queries `list_bots` (and best-effort `get_update` for the running version),
+/// and closes cleanly without spawning anything.
+pub fn probe_socket(socket: &Path) -> Result<LiveStatus, String> {
+    let mut writer = UnixStream::connect(socket).map_err(|e| e.to_string())?;
+    writer
+        .set_read_timeout(Some(PROBE_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+    writer
+        .set_write_timeout(Some(PROBE_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+    let reader_stream = writer.try_clone().map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(reader_stream);
+    let mut buf = Vec::new();
+
+    let greeting: Value = read_frame(&mut reader, MAX_EVENT_FRAME, &mut buf)
+        .map_err(|e| format!("failed to read greeting: {e}"))?
+        .ok_or_else(|| "socket closed before greeting".to_owned())?;
+    if greeting.get("type").and_then(Value::as_str) != Some("hello") {
+        return Err("unexpected greeting frame".to_owned());
+    }
+    let pid = greeting.get("pid").and_then(Value::as_u64);
+
+    let _ = rpc(
+        &mut writer,
+        &mut reader,
+        &mut buf,
+        "1",
+        &json!({"id": "1", "type": "hello", "protocol": WINDOW_PROTOCOL}),
+    )?;
+
+    let bots_data = rpc(
+        &mut writer,
+        &mut reader,
+        &mut buf,
+        "2",
+        &json!({"id": "2", "type": "list_bots"}),
+    )?;
+    let bot_list = bots_data
+        .get("bots")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "missing bots list in response".to_owned())?;
+    let bots = bot_list.len();
+    let running_bots = bot_list
+        .iter()
+        .filter(|b| b.get("running").and_then(Value::as_bool) == Some(true))
+        .count();
+
+    let version = rpc(
+        &mut writer,
+        &mut reader,
+        &mut buf,
+        "3",
+        &json!({"id": "3", "type": "get_update"}),
+    )
+    .ok()
+    .and_then(|data| {
+        data.get("current")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+
+    Ok(LiveStatus {
+        pid,
+        version,
+        bots,
+        running_bots,
+    })
+}
+
+fn rpc(
+    writer: &mut UnixStream,
+    reader: &mut BufReader<UnixStream>,
+    buf: &mut Vec<u8>,
+    id: &str,
+    request: &Value,
+) -> Result<Value, String> {
+    write_frame(writer, request, MAX_WINDOW_FRAME).map_err(|e| format!("write failed: {e}"))?;
+    for _ in 0..MAX_PROBE_FRAMES {
+        let Some(frame) = read_frame::<Value>(reader, MAX_EVENT_FRAME, buf)
+            .map_err(|e| format!("read failed: {e}"))?
+        else {
+            return Err("socket closed before response".to_owned());
+        };
+        if frame.get("type").and_then(Value::as_str) == Some("response")
+            && frame.get("id").and_then(Value::as_str) == Some(id)
+        {
+            if frame.get("success").and_then(Value::as_bool) == Some(true) {
+                return Ok(frame.get("data").cloned().unwrap_or(Value::Null));
+            }
+            let err = frame
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("request failed");
+            return Err(err.to_owned());
+        }
+    }
+    Err("too many frames before response".to_owned())
+}
+
+/// Runs `appd status [--json]` and prints the result to stdout.
+pub fn status(json_output: bool) -> io::Result<()> {
+    let report = collect_status(&paths::home(), &paths::socket());
+    write_status(&mut io::stdout().lock(), &report, json_output)
+}
+
+/// Runs `appd doctor [--json]`, prints the report to stdout, and returns
+/// `Ok(true)` when zero checks failed or `Ok(false)` if any check failed.
+pub fn doctor(json_output: bool) -> io::Result<bool> {
+    let explicit_engine = std::env::var_os("APPD_ENGINE").is_some_and(|v| !v.is_empty());
+    let path_env = std::env::var_os("PATH");
+    let report = collect_doctor(
+        &paths::home(),
+        &paths::run_dir(),
+        &paths::logs(),
+        &paths::socket(),
+        &paths::db(),
+        &proto::engine_program(),
+        !explicit_engine,
+        path_env.as_deref(),
+        &desktop::exe(),
+    );
+    write_doctor(&mut io::stdout().lock(), &report, json_output)?;
+    Ok(report.healthy)
+}
+
+fn collect_status(home: &Path, socket: &Path) -> StatusReport {
+    match probe_socket(socket) {
+        Ok(live) => {
+            let detail = format_live_detail(&live);
+            StatusReport {
+                running: true,
+                home: home.display().to_string(),
+                socket: socket.display().to_string(),
+                pid: live.pid,
+                version: live.version,
+                bots: Some(live.bots),
+                running_bots: Some(live.running_bots),
+                detail,
+            }
+        }
+        Err(why) => {
+            let detail = if !home.exists() {
+                "data directory does not exist yet".to_owned()
+            } else if !socket.exists() {
+                "socket not found".to_owned()
+            } else {
+                format!("socket unreachable: {why}")
+            };
+            StatusReport {
+                running: false,
+                home: home.display().to_string(),
+                socket: socket.display().to_string(),
+                pid: None,
+                version: None,
+                bots: None,
+                running_bots: None,
+                detail,
+            }
+        }
+    }
+}
+
+fn format_live_detail(live: &LiveStatus) -> String {
+    let mut parts = Vec::new();
+    if let Some(version) = &live.version {
+        parts.push(format!("version {version}"));
+    }
+    if let Some(pid) = live.pid {
+        parts.push(format!("pid {pid}"));
+    }
+    let word = if live.bots == 1 { "bot" } else { "bots" };
+    if live.running_bots > 0 {
+        parts.push(format!(
+            "{} {word}, {} active",
+            live.bots, live.running_bots
+        ));
+    } else {
+        parts.push(format!("{} {word}", live.bots));
+    }
+    parts.join(", ")
+}
+
+fn write_status(out: &mut impl Write, report: &StatusReport, json_output: bool) -> io::Result<()> {
+    if json_output {
+        let pretty = serde_json::to_string_pretty(report).map_err(io::Error::other)?;
+        writeln!(out, "{pretty}")?;
+    } else {
+        let state = if report.running { "running" } else { "stopped" };
+        writeln!(out, "status: {state} ({})", report.detail)?;
+        writeln!(out, "home:   {}", report.home)?;
+        writeln!(out, "socket: {}", report.socket)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_doctor(
+    home: &Path,
+    run: &Path,
+    logs: &Path,
+    socket: &Path,
+    db: &Path,
+    engine: &Path,
+    allow_engine_path_fallback: bool,
+    path_env: Option<&OsStr>,
+    helper_exe: &Path,
+) -> DoctorReport {
+    let checks = vec![
+        check_home_dir(home, run, logs),
+        check_socket(socket),
+        check_database(db),
+        check_delivery_outbox(db),
+        check_engine(engine, allow_engine_path_fallback, path_env),
+        check_helper(helper_exe),
+        check_logs(logs),
+        check_prompt_cache(db),
+        check_skills(home, db, path_env),
+        check_connectors(db, path_env),
+        check_workspaces(db, home),
+        check_routines(db),
+        check_exports_perms(home),
+    ];
+    let healthy = !checks.iter().any(|c| c.status == CheckStatus::Fail);
+    DoctorReport { healthy, checks }
+}
+
+fn write_doctor(out: &mut impl Write, report: &DoctorReport, json_output: bool) -> io::Result<()> {
+    if json_output {
+        let pretty = serde_json::to_string_pretty(report).map_err(io::Error::other)?;
+        writeln!(out, "{pretty}")?;
+    } else {
+        for check in &report.checks {
+            let tag = match check.status {
+                CheckStatus::Ok => "[OK]",
+                CheckStatus::Warn => "[WARN]",
+                CheckStatus::Fail => "[FAIL]",
+            };
+            writeln!(out, "{tag:<6} {}: {}", check.name, check.detail)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_private_dir(path: &Path) -> Result<u32, (CheckStatus, String)> {
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err((
+                CheckStatus::Warn,
+                format!("{} does not exist yet", path.display()),
+            ));
+        }
+        Err(e) => return Err((CheckStatus::Fail, format!("{}: {e}", path.display()))),
+    };
+    if !meta.is_dir() {
+        return Err((
+            CheckStatus::Fail,
+            format!("{} is not a directory", path.display()),
+        ));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err((
+            CheckStatus::Fail,
+            format!("{} has mode {mode:04o} (expected 0700)", path.display()),
+        ));
+    }
+    Ok(mode)
+}
+
+fn check_home_dir(home: &Path, run: &Path, logs: &Path) -> Check {
+    let mode = match check_private_dir(home) {
+        Ok(mode) => mode,
+        Err((status, detail)) => {
+            return Check {
+                name: "home_dir",
+                status,
+                detail,
+            };
+        }
+    };
+    for sub in [run, logs] {
+        if let Err((CheckStatus::Fail, detail)) = check_private_dir(sub) {
+            return Check {
+                name: "home_dir",
+                status: CheckStatus::Fail,
+                detail,
+            };
+        }
+    }
+    Check {
+        name: "home_dir",
+        status: CheckStatus::Ok,
+        detail: format!("{} (mode {mode:04o})", home.display()),
+    }
+}
+
+fn check_socket(socket: &Path) -> Check {
+    let meta = match fs::metadata(socket) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Check {
+                name: "socket",
+                status: CheckStatus::Warn,
+                detail: format!("{} not found (service stopped)", socket.display()),
+            };
+        }
+        Err(e) => {
+            return Check {
+                name: "socket",
+                status: CheckStatus::Fail,
+                detail: format!("{}: {e}", socket.display()),
+            };
+        }
+    };
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Check {
+            name: "socket",
+            status: CheckStatus::Fail,
+            detail: format!("{} has mode {mode:04o} (expected 0600)", socket.display()),
+        };
+    }
+    match probe_socket(socket) {
+        Ok(live) => Check {
+            name: "socket",
+            status: CheckStatus::Ok,
+            detail: format!(
+                "{} responsive (mode {mode:04o}, {})",
+                socket.display(),
+                format_live_detail(&live)
+            ),
+        },
+        Err(why) => Check {
+            name: "socket",
+            status: CheckStatus::Warn,
+            detail: format!(
+                "{} present (mode {mode:04o}) but unreachable ({why})",
+                socket.display()
+            ),
+        },
+    }
+}
+
+fn check_database(db: &Path) -> Check {
+    let meta = match fs::metadata(db) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Check {
+                name: "database",
+                status: CheckStatus::Warn,
+                detail: format!("{} not created yet", db.display()),
+            };
+        }
+        Err(e) => {
+            return Check {
+                name: "database",
+                status: CheckStatus::Fail,
+                detail: format!("{}: {e}", db.display()),
+            };
+        }
+    };
+    if !meta.is_file() {
+        return Check {
+            name: "database",
+            status: CheckStatus::Fail,
+            detail: format!("{} is not a regular file", db.display()),
+        };
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Check {
+            name: "database",
+            status: CheckStatus::Fail,
+            detail: format!("{} has mode {mode:04o} (expected 0600)", db.display()),
+        };
+    }
+    match quick_check_db(db) {
+        Ok(()) => Check {
+            name: "database",
+            status: CheckStatus::Ok,
+            detail: format!(
+                "{} ok (mode {mode:04o}, {} bytes)",
+                db.display(),
+                meta.len()
+            ),
+        },
+        Err(why) => Check {
+            name: "database",
+            status: CheckStatus::Fail,
+            detail: format!("{} failed quick_check: {why}", db.display()),
+        },
+    }
+}
+
+fn open_readonly_db(db: &Path) -> Result<Option<Connection>, String> {
+    match fs::metadata(db) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    }
+    let conn = Connection::open_with_flags(
+        db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| e.to_string())?;
+    conn.busy_timeout(PROBE_TIMEOUT)
+        .map_err(|e| e.to_string())?;
+    Ok(Some(conn))
+}
+
+fn table_exists(conn: &Connection, table: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n != 0)
+    .map_err(|e| e.to_string())
+}
+
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?;
+    for name in rows {
+        if name.map_err(|e| e.to_string())? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn format_bounded_list(items: &[String]) -> String {
+    if items.len() <= MAX_LISTED_ISSUES {
+        items.join(", ")
+    } else {
+        let head = items[..MAX_LISTED_ISSUES].join(", ");
+        let rest = items.len() - MAX_LISTED_ISSUES;
+        format!("{head}, ... and {rest} more")
+    }
+}
+
+fn quick_check_db(db: &Path) -> Result<(), String> {
+    let conn = Connection::open_with_flags(
+        db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| e.to_string())?;
+    conn.busy_timeout(PROBE_TIMEOUT)
+        .map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("PRAGMA quick_check")
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .map_err(|e| e.to_string())?;
+    if rows.len() == 1 && rows[0] == "ok" {
+        Ok(())
+    } else if rows.is_empty() {
+        Err("empty result".to_owned())
+    } else {
+        Err(rows.into_iter().take(5).collect::<Vec<_>>().join("; "))
+    }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn resolve_executable(
+    program: &Path,
+    allow_path_fallback: bool,
+    path_env: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let has_dir = program.components().count() > 1;
+    if has_dir && is_executable_file(program) {
+        return Some(program.to_path_buf());
+    }
+    if has_dir && !allow_path_fallback {
+        return None;
+    }
+    let name = program.file_name()?;
+    let path_env = path_env?;
+    for dir in std::env::split_paths(path_env) {
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn check_delivery_outbox(db: &Path) -> Check {
+    if !db.exists() {
+        return Check {
+            name: "delivery_outbox",
+            status: CheckStatus::Ok,
+            detail: "no dead-lettered deliveries".to_owned(),
+        };
+    }
+    let count = read_dead_letter_outbox_count(db).unwrap_or(0);
+    if count == 0 {
+        Check {
+            name: "delivery_outbox",
+            status: CheckStatus::Ok,
+            detail: "no dead-lettered deliveries".to_owned(),
+        }
+    } else {
+        let noun = if count == 1 { "delivery" } else { "deliveries" };
+        Check {
+            name: "delivery_outbox",
+            status: CheckStatus::Warn,
+            detail: format!("{count} dead-lettered routine {noun}"),
+        }
+    }
+}
+
+fn read_dead_letter_outbox_count(db: &Path) -> Option<u64> {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let _ = conn.busy_timeout(PROBE_TIMEOUT);
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM delivery_outbox WHERE dead_lettered = 1",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    u64::try_from(count).ok()
+}
+
+fn check_engine(program: &Path, allow_path_fallback: bool, path_env: Option<&OsStr>) -> Check {
+    match resolve_executable(program, allow_path_fallback, path_env) {
+        Some(found) => Check {
+            name: "engine",
+            status: CheckStatus::Ok,
+            detail: format!("{} found", found.display()),
+        },
+        None => Check {
+            name: "engine",
+            status: CheckStatus::Warn,
+            detail: format!("{} not found or not executable", program.display()),
+        },
+    }
+}
+
+fn check_helper(helper_exe: &Path) -> Check {
+    let shown = if helper_exe.ends_with("Bate Helper.app/Contents/MacOS/bate-helper") {
+        desktop::app(helper_exe)
+    } else {
+        helper_exe
+    };
+    if helper_exe.exists() {
+        Check {
+            name: "helper",
+            status: CheckStatus::Ok,
+            detail: format!("{} installed", shown.display()),
+        }
+    } else {
+        Check {
+            name: "helper",
+            status: CheckStatus::Warn,
+            detail: format!("{} not installed", shown.display()),
+        }
+    }
+}
+
+fn check_logs(logs_dir: &Path) -> Check {
+    let dir_meta = match fs::metadata(logs_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Check {
+                name: "logs",
+                status: CheckStatus::Warn,
+                detail: format!("{} does not exist yet", logs_dir.display()),
+            };
+        }
+        Err(e) => {
+            return Check {
+                name: "logs",
+                status: CheckStatus::Fail,
+                detail: format!("{}: {e}", logs_dir.display()),
+            };
+        }
+    };
+    if !dir_meta.is_dir() {
+        return Check {
+            name: "logs",
+            status: CheckStatus::Fail,
+            detail: format!("{} is not a directory", logs_dir.display()),
+        };
+    }
+    let log_file = logs_dir.join("appd.log");
+    let meta = match fs::metadata(&log_file) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Check {
+                name: "logs",
+                status: CheckStatus::Warn,
+                detail: format!("{} not created yet", log_file.display()),
+            };
+        }
+        Err(e) => {
+            return Check {
+                name: "logs",
+                status: CheckStatus::Fail,
+                detail: format!("{}: {e}", log_file.display()),
+            };
+        }
+    };
+    let current = meta.len();
+    let total: u64 = fs::read_dir(logs_dir).map_or(current, |entries| {
+        entries
+            .flatten()
+            .filter_map(|e| e.metadata().ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .sum()
+    });
+    let detail = if total > current {
+        format!(
+            "{} ({current} bytes; {total} bytes total)",
+            log_file.display()
+        )
+    } else {
+        format!("{} ({current} bytes)", log_file.display())
+    };
+    Check {
+        name: "logs",
+        status: CheckStatus::Ok,
+        detail,
+    }
+}
+
 fn check_prompt_cache(db: &Path) -> Check {
     let ok = |detail: String| Check {
         name: "prompt_cache",
@@ -777,7 +1481,6 @@ fn check_exports_perms(home: &Path) -> Check {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1168,7 +1871,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn delivery_outbox_check_reports_count_only_and_never_leaks_content() {
         let dir = TempDir::new("outbox-check");
@@ -1248,7 +1950,6 @@ mod tests {
         assert!(!warn.detail.contains("telegram"));
     }
 
-
     #[test]
     fn deep_checks_pass_on_fresh_home_without_creating_db() {
         let dir = TempDir::new("fresh-deep");
@@ -1281,9 +1982,12 @@ mod tests {
                 "home_dir",
                 "socket",
                 "database",
+                "delivery_outbox",
                 "engine",
                 "helper",
                 "logs",
+                "prompt_cache",
+                "skills",
                 "connectors",
                 "workspaces",
                 "routines",
@@ -1598,6 +2302,9 @@ mod tests {
             detail: None,
             by: None,
             tokens: None,
+            structured_output: None,
+            missed_count: None,
+            first_missed_at_ms: None,
         };
         let insert_routine = |id: &str, name: &str, enabled: bool, prompt: &str| {
             let r = Routine {
