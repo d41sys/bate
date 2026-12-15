@@ -3,9 +3,27 @@
 //! character it is. Only the display changes: what runs is the text the service has, as it is.
 //! The page's rule is `window/ui/src/reveal.ts`.
 //!
-//! Not handled: a letter that only looks like another (a Cyrillic "а" for a Latin "a") is an
-//! ordinary, visible character and is shown as it is. A grant is for the exact text, so a
-//! lookalike never matches a command or path that was allowed before.
+//! `reveal()` leaves visible lookalike letters (such as a Cyrillic "а" next to Latin letters) as
+//! they are, because grants match exact text; [`detect_approval_warnings`] and
+//! [`detect_approval_warnings_all`] flag hidden/reordering characters, Punycode labels (`xn--`),
+//! and mixed-script Latin/Cyrillic/Greek lookalikes as plain-English warnings on approval cards.
+
+const KIND_CONTROL: &str = "control character";
+const KIND_ZERO_WIDTH: &str = "zero-width or joining character";
+const KIND_BIDI: &str = "character that changes the reading order";
+const KIND_SPACE: &str = "space that is not an ordinary space";
+const KIND_BLANK: &str = "blank letter or soft hyphen";
+const KIND_FORMAT: &str = "format character";
+const KIND_UNASSIGNED: &str = "unassigned invisible character";
+const KIND_TAG: &str = "tag character";
+
+/// Maximum number of approval warnings returned for one question.
+const MAX_APPROVAL_WARNINGS: usize = 6;
+
+const WARN_BIDI: &str = "Contains reading-order characters that can disguise text.";
+const WARN_INVISIBLE: &str = "Contains invisible or zero-width characters.";
+const WARN_PUNYCODE: &str = "Contains an encoded web address (xn--) that may imitate another site.";
+const WARN_MIXED_SCRIPT: &str = "Mixes Latin letters with Cyrillic or Greek lookalike letters.";
 
 /// What a piece of the text is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,11 +39,11 @@ pub enum Piece {
 /// Each kind of character that is marked, by the ranges it covers (newline and tab are not among them).
 const KINDS: [(&str, &[(u32, u32)]); 8] = [
     (
-        "control character",
+        KIND_CONTROL,
         &[(0x0000, 0x0008), (0x000B, 0x001F), (0x007F, 0x009F)],
     ),
     (
-        "zero-width or joining character",
+        KIND_ZERO_WIDTH,
         &[
             (0x034F, 0x034F),
             (0x180B, 0x180F),
@@ -37,7 +55,7 @@ const KINDS: [(&str, &[(u32, u32)]); 8] = [
         ],
     ),
     (
-        "character that changes the reading order",
+        KIND_BIDI,
         &[
             (0x061C, 0x061C),
             (0x200E, 0x200F),
@@ -46,7 +64,7 @@ const KINDS: [(&str, &[(u32, u32)]); 8] = [
         ],
     ),
     (
-        "space that is not an ordinary space",
+        KIND_SPACE,
         &[
             (0x00A0, 0x00A0),
             (0x1680, 0x1680),
@@ -59,7 +77,7 @@ const KINDS: [(&str, &[(u32, u32)]); 8] = [
         ],
     ),
     (
-        "blank letter or soft hyphen",
+        KIND_BLANK,
         &[
             (0x00AD, 0x00AD),
             (0x115F, 0x1160),
@@ -72,7 +90,7 @@ const KINDS: [(&str, &[(u32, u32)]); 8] = [
         ],
     ),
     (
-        "format character",
+        KIND_FORMAT,
         &[
             (0x0600, 0x0605),
             (0x06DD, 0x06DD),
@@ -87,10 +105,10 @@ const KINDS: [(&str, &[(u32, u32)]); 8] = [
         ],
     ),
     (
-        "unassigned invisible character",
+        KIND_UNASSIGNED,
         &[(0xFFF0, 0xFFF8), (0xE0080, 0xE00FF), (0xE01F0, 0xE0FFF)],
     ),
-    ("tag character", &[(0xE0000, 0xE007F)]),
+    (KIND_TAG, &[(0xE0000, 0xE007F)]),
 ];
 
 fn kind_of(c: char) -> Option<&'static str> {
@@ -147,6 +165,115 @@ pub fn mark_plain(text: &str) -> String {
         }
     }
     out
+}
+
+fn is_cyrillic_letter(c: char) -> bool {
+    (('\u{0400}'..='\u{04FF}').contains(&c) || ('\u{0500}'..='\u{052F}').contains(&c))
+        && c.is_alphabetic()
+}
+
+fn is_greek_letter(c: char) -> bool {
+    ('\u{0370}'..='\u{03FF}').contains(&c) && c.is_alphabetic()
+}
+
+fn is_punycode_label(label: &str) -> bool {
+    label.len() > 4
+        && label.is_ascii()
+        && label[..4].eq_ignore_ascii_case("xn--")
+        && label[4..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && label[4..].bytes().any(|b| b.is_ascii_alphanumeric())
+}
+
+fn scan_confusables(visible: &str, has_punycode: &mut bool, has_mixed_script: &mut bool) {
+    for word in visible.split_whitespace() {
+        for raw_seg in word.split([
+            '/', '\\', '?', '#', '&', '=', ':', '@', '(', ')', '[', ']', '{', '}', '<', '>', ',',
+            ';', '"', '\'', '`',
+        ]) {
+            let seg = raw_seg.trim_matches(['.', '!', '|']);
+            if seg.is_empty() {
+                continue;
+            }
+            let labels: Vec<&str> = seg.split('.').filter(|l| !l.is_empty()).collect();
+            let mut seg_has_latin = false;
+            let mut seg_has_confusable = false;
+            let mut all_host_labels = true;
+            for label in &labels {
+                if is_punycode_label(label) {
+                    *has_punycode = true;
+                }
+                let latin = label.chars().any(|c| c.is_ascii_alphabetic());
+                let confusable = label
+                    .chars()
+                    .any(|c| is_cyrillic_letter(c) || is_greek_letter(c));
+                if latin && confusable {
+                    *has_mixed_script = true;
+                }
+                seg_has_latin |= latin;
+                seg_has_confusable |= confusable;
+                all_host_labels &= label.chars().all(|c| c.is_alphanumeric() || c == '-');
+            }
+            if labels.len() >= 2 && all_host_labels && seg_has_latin && seg_has_confusable {
+                *has_mixed_script = true;
+            }
+        }
+    }
+}
+
+/// Inspects `text` for reading-order overrides, invisible/zero-width/tag characters, Punycode
+/// labels (`xn--`), and mixed-script Latin/Cyrillic/Greek lookalike tokens or dotted hosts.
+/// Returns plain-English warnings in deterministic order (empty for ordinary text).
+pub fn detect_approval_warnings(text: &str) -> Vec<String> {
+    detect_approval_warnings_all([text])
+}
+
+/// Inspects all `texts` and returns deduplicated plain-English approval warnings in deterministic
+/// order, capped at [`MAX_APPROVAL_WARNINGS`].
+pub fn detect_approval_warnings_all<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut has_bidi = false;
+    let mut has_invisible = false;
+    let mut has_punycode = false;
+    let mut has_mixed_script = false;
+    let mut visible = String::new();
+
+    for text in texts {
+        if text.is_empty() {
+            continue;
+        }
+        visible.clear();
+        for c in text.chars() {
+            match kind_of(c) {
+                None => visible.push(c),
+                Some(kind) => match kind {
+                    KIND_BIDI => has_bidi = true,
+                    KIND_ZERO_WIDTH | KIND_TAG | KIND_BLANK | KIND_FORMAT | KIND_UNASSIGNED => {
+                        has_invisible = true;
+                    }
+                    KIND_SPACE | KIND_CONTROL => visible.push(' '),
+                    _ => {}
+                },
+            }
+        }
+        scan_confusables(&visible, &mut has_punycode, &mut has_mixed_script);
+    }
+
+    let mut warnings = Vec::new();
+    if has_bidi {
+        warnings.push(WARN_BIDI.to_owned());
+    }
+    if has_invisible {
+        warnings.push(WARN_INVISIBLE.to_owned());
+    }
+    if has_punycode {
+        warnings.push(WARN_PUNYCODE.to_owned());
+    }
+    if has_mixed_script {
+        warnings.push(WARN_MIXED_SCRIPT.to_owned());
+    }
+    warnings.truncate(MAX_APPROVAL_WARNINGS);
+    warnings
 }
 
 #[cfg(test)]
@@ -281,6 +408,115 @@ mod tests {
         ] {
             let text = visible.to_string();
             assert!(!has_hidden([text.as_str()]), "U+{:04X}", visible as u32);
+        }
+    }
+
+    #[test]
+    fn detect_approval_warnings_flags_bidi_invisible_punycode_and_mixed_script() {
+        // Bidi override / direction controls.
+        for ch in [
+            '\u{202A}', '\u{202E}', '\u{2066}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}',
+        ] {
+            let text = format!("run safe{ch}gpj.exe");
+            assert_eq!(detect_approval_warnings(&text), vec![WARN_BIDI]);
+        }
+
+        // Invisible / zero-width / variation-selector / tag characters.
+        for ch in [
+            '\u{200B}',
+            '\u{200D}',
+            '\u{2060}',
+            '\u{FEFF}',
+            '\u{FE0F}',
+            '\u{E0100}',
+            '\u{E0041}',
+        ] {
+            let text = format!("echo hi{ch}there");
+            assert_eq!(detect_approval_warnings(&text), vec![WARN_INVISIBLE]);
+        }
+
+        // Punycode / IDN labels.
+        assert_eq!(
+            detect_approval_warnings("Open https://xn--80ak6aa92e.com/login"),
+            vec![WARN_PUNYCODE]
+        );
+        assert_eq!(
+            detect_approval_warnings("Sign in to sub.XN--PPLE-43D.com"),
+            vec![WARN_PUNYCODE]
+        );
+
+        // Same-label Cyrillic-in-Latin (`а` is U+0430).
+        assert_eq!(
+            detect_approval_warnings("Open https://p\u{0430}ypal.com/signin"),
+            vec![WARN_MIXED_SCRIPT]
+        );
+        // Same-label Cyrillic in a command token (`і` is U+0456).
+        assert_eq!(
+            detect_approval_warnings("g\u{0456}t status"),
+            vec![WARN_MIXED_SCRIPT]
+        );
+        // Cross-label all-Cyrillic label next to ASCII `.com` TLD (`раураӏ.com`).
+        assert_eq!(
+            detect_approval_warnings(
+                "Open https://\u{0440}\u{0430}\u{0443}\u{0440}\u{0430}\u{04CF}.com"
+            ),
+            vec![WARN_MIXED_SCRIPT]
+        );
+        // Greek-in-Latin (`ο` is U+03BF) and cross-label Greek next to ASCII TLD.
+        assert_eq!(
+            detect_approval_warnings("Open https://g\u{03BF}\u{03BF}gle.com"),
+            vec![WARN_MIXED_SCRIPT]
+        );
+        assert_eq!(
+            detect_approval_warnings("Open https://\u{03B1}\u{03B2}\u{03B3}.org/page"),
+            vec![WARN_MIXED_SCRIPT]
+        );
+        // Cyrillic Supplement lookalikes (`ԁ` U+0501, `ԛ` U+051B, `ԝ` U+051D).
+        assert_eq!(
+            detect_approval_warnings("Open https://\u{0501}iscord.com"),
+            vec![WARN_MIXED_SCRIPT]
+        );
+        assert_eq!(
+            detect_approval_warnings("Open https://\u{051B}uora.com"),
+            vec![WARN_MIXED_SCRIPT]
+        );
+        assert_eq!(
+            detect_approval_warnings("Open https://\u{051D}ikipedia.org"),
+            vec![WARN_MIXED_SCRIPT]
+        );
+
+        // Deduplicated and deterministic across multiple inputs, even with hidden chars inside a host.
+        let combined = detect_approval_warnings_all([
+            "Run rm\u{200B} -rf\u{202E}x",
+            "https://p\u{200B}\u{0430}ypal.com and xn--80ak6aa92e.com",
+            "https://xn--80ak6aa92e.com",
+        ]);
+        assert_eq!(
+            combined,
+            vec![WARN_BIDI, WARN_INVISIBLE, WARN_PUNYCODE, WARN_MIXED_SCRIPT]
+        );
+    }
+
+    #[test]
+    fn detect_approval_warnings_is_empty_for_benign_ascii_and_non_latin_prose() {
+        for benign in [
+            "",
+            "git status --short",
+            "Open https://example.com/docs?page=2",
+            "Read /Users/alice/notes/café.md",
+            "Привет мир",
+            "Привет. Как дела?",
+            "Привет, check https://example.com/путь",
+            "https://пример.рф",
+            "こんにちは世界",
+            "你好，世界",
+            "안녕하세요 반갑습니다",
+            "Γεια σου κόσμε",
+        ] {
+            assert!(
+                detect_approval_warnings(benign).is_empty(),
+                "unexpected warning for benign text: {benign:?}"
+            );
         }
     }
 }

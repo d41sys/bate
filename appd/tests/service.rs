@@ -27533,3 +27533,179 @@ fn undo_turn_is_refused_with_busy_while_bot_is_occupied_in_a_turn() {
     assert_eq!(undone["reverted"], 1);
     assert_eq!(text_of(&a), "old");
 }
+
+#[test]
+fn prefix_grants_reject_unsafe_command_prefixes_and_accept_safe_ones() {
+    let home = home("safe-prefix-grants");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    for (nonce, cmd, unsafe_prefix) in [
+        ("u1", "bash -c echo", "bash"),
+        ("u2", "./script arg", "./script"),
+        ("u3", "git push origin main", "git push"),
+        ("u4", "curl https://example.com", "curl"),
+    ] {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": format!("do run {cmd}")}),
+        );
+        let q =
+            w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+                .clone();
+        let id = w.send(
+            "answer",
+            json!({
+                "bot": bot,
+                "question": q["question"],
+                "choice": "Always",
+                "scope": "prefix",
+                "target": unsafe_prefix,
+            }),
+        );
+        let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+        assert_eq!(
+            refused["code"], "bad_request",
+            "expected unsafe prefix {unsafe_prefix:?} to be rejected: {refused}"
+        );
+        assert_eq!(
+            w.ok("get_permissions", json!({"bot": bot}))["grants"],
+            json!([])
+        );
+        w.ok(
+            "answer",
+            json!({"bot": bot, "question": q["question"], "choice": "Deny"}),
+        );
+        w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    }
+
+    // Safe command prefix is accepted, stored, and auto-approves matching commands.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "s1", "text": "do run git status -s"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+        .clone();
+    w.ok(
+        "answer",
+        json!({
+            "bot": bot,
+            "question": q["question"],
+            "choice": "Always",
+            "scope": "prefix",
+            "target": "git status",
+        }),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    let grants = w.ok("get_permissions", json!({"bot": bot}))["grants"].clone();
+    assert_eq!(grants.as_array().unwrap().len(), 1, "{grants}");
+    assert_eq!(
+        (
+            &grants[0]["kind"],
+            &grants[0]["target"],
+            &grants[0]["scope"]
+        ),
+        (&json!("run"), &json!("git status"), &json!("prefix"))
+    );
+    assert_eq!(
+        act(&mut w, &bot, "s2", "run git status --short", None),
+        "chose Approve"
+    );
+}
+
+#[test]
+fn question_events_emit_warnings_for_bidi_and_confusables_and_omit_when_clean() {
+    let home = home("question-warnings");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // Clean question omits `warnings` from both the live event and `open_bot`.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "w-clean", "text": "do run git status -s"}),
+    );
+    let clean =
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+            .clone();
+    assert!(clean.get("warnings").is_none(), "{clean}");
+    let open = w.ok("open_bot", json!({"bot": bot}))["questions"].clone();
+    assert!(open[0].get("warnings").is_none(), "{open}");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": clean["question"], "choice": "Deny"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    // Bidi override + zero-width characters emit warnings on both live event and open questions.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "w-bidi", "text": "ask_hidden"}),
+    );
+    let bidi =
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+            .clone();
+    let bidi_warnings = bidi["warnings"].as_array().expect("warnings array");
+    assert!(
+        bidi_warnings
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("reading-order")),
+        "{bidi}"
+    );
+    assert!(
+        bidi_warnings
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("zero-width")),
+        "{bidi}"
+    );
+    let open = w.ok("open_bot", json!({"bot": bot}))["questions"].clone();
+    assert_eq!(open[0]["warnings"], bidi["warnings"], "{open}");
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": bidi["question"], "choice": "Deny"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    // Same-label Cyrillic-in-Latin, cross-label Cyrillic+ASCII TLD, and Punycode all emit warnings.
+    for (nonce, prompt_text, expected_needle) in [
+        (
+            "w-homo-label",
+            "do run echo https://p\u{0430}ypal.com/signin",
+            "lookalike",
+        ),
+        (
+            "w-homo-cross",
+            "do run echo https://\u{0440}\u{0430}\u{0443}\u{0440}\u{0430}\u{04CF}.com",
+            "lookalike",
+        ),
+        (
+            "w-punycode",
+            "do run echo https://xn--80ak6aa92e.com",
+            "xn--",
+        ),
+    ] {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": prompt_text}),
+        );
+        let q =
+            w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+                .clone();
+        let warnings = q["warnings"].as_array().expect("warnings array");
+        assert!(
+            warnings
+                .iter()
+                .any(|v| v.as_str().unwrap_or("").contains(expected_needle)),
+            "expected {expected_needle:?} in warnings for {nonce}: {q}"
+        );
+        let open = w.ok("open_bot", json!({"bot": bot}))["questions"].clone();
+        assert_eq!(open[0]["warnings"], q["warnings"], "{open}");
+        w.ok(
+            "answer",
+            json!({"bot": bot, "question": q["question"], "choice": "Deny"}),
+        );
+        w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    }
+}

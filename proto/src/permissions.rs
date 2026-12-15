@@ -272,7 +272,7 @@ impl GrantScope {
         match self {
             Self::Exact => true,
             Self::Folder => normalize_abs_path(target).is_some(),
-            Self::Prefix => split_safe_argv(target).is_some(),
+            Self::Prefix => is_safe_command_prefix(target),
         }
     }
 }
@@ -456,9 +456,247 @@ pub fn split_safe_argv(s: &str) -> Option<Vec<String>> {
     Some(tokens)
 }
 
+/// Maximum number of argv tokens allowed in a [`GrantScope::Prefix`] rule.
+const MAX_PREFIX_TOKENS: usize = 4;
+
+/// Shells, interpreters, privilege escalators, downloaders, and destructive or system-control
+/// utilities that are too broad or risky to auto-approve via a command prefix grant.
+const UNSAFE_PREFIX_BINARIES: [&str; 62] = [
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "fish",
+    "csh",
+    "tcsh",
+    "ksh",
+    "env",
+    "exec",
+    "eval",
+    "command",
+    "nohup",
+    "nice",
+    "timeout",
+    "time",
+    "sudo",
+    "su",
+    "doas",
+    "python",
+    "python2",
+    "python3",
+    "pip",
+    "pip3",
+    "uvx",
+    "node",
+    "npx",
+    "deno",
+    "bun",
+    "bunx",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "osascript",
+    "awk",
+    "sed",
+    "xargs",
+    "find",
+    "rm",
+    "rmdir",
+    "mv",
+    "dd",
+    "chmod",
+    "chown",
+    "curl",
+    "wget",
+    "nc",
+    "ncat",
+    "ssh",
+    "scp",
+    "rsync",
+    "open",
+    "launchctl",
+    "defaults",
+    "security",
+    "kill",
+    "pkill",
+    "killall",
+    "tee",
+    "ln",
+    "mkfs",
+];
+
+/// Risky subcommands for multi-subcommand tools that must not be auto-approved as a prefix.
+/// Bare invocations (no subcommand) and non-plain tokens in subcommand position (such as
+/// `cargo +nightly`, `git -c ...`, or `git --exec-path=/tmp status`) are also rejected for every
+/// tool listed here so a prefix cannot implicitly authorize risky subcommands.
+fn risky_subcommands(tool: &str) -> Option<&'static [&'static str]> {
+    match tool {
+        "git" => Some(&[
+            "push",
+            "reset",
+            "clean",
+            "config",
+            "rebase",
+            "filter-branch",
+            "gc",
+            "credential",
+            "submodule",
+        ]),
+        "cargo" => Some(&["publish", "install", "login", "yank", "owner"]),
+        "npm" | "pnpm" | "yarn" => Some(&[
+            "publish",
+            "exec",
+            "install",
+            "i",
+            "ci",
+            "uninstall",
+            "remove",
+            "add",
+            "dlx",
+            "x",
+            "link",
+            "login",
+            "config",
+        ]),
+        "brew" => Some(&[
+            "install",
+            "uninstall",
+            "reinstall",
+            "upgrade",
+            "tap",
+            "untap",
+            "services",
+        ]),
+        "docker" => Some(&[
+            "run", "exec", "rm", "rmi", "system", "volume", "login", "push", "cp",
+        ]),
+        "kubectl" => Some(&[
+            "apply",
+            "delete",
+            "exec",
+            "edit",
+            "patch",
+            "replace",
+            "cp",
+            "port-forward",
+            "run",
+            "create",
+            "auth",
+        ]),
+        "gh" => Some(&[
+            "auth",
+            "api",
+            "secret",
+            "ssh-key",
+            "gpg-key",
+            "extension",
+            "alias",
+            "config",
+            "release",
+            "workflow",
+        ]),
+        "rustup" => Some(&[
+            "install",
+            "uninstall",
+            "update",
+            "self",
+            "override",
+            "toolchain",
+            "default",
+            "run",
+        ]),
+        _ => None,
+    }
+}
+
+fn is_plain_subcommand_token(tok: &str) -> bool {
+    let mut bytes = tok.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// Whether `prefix` is safe to save and match as a [`GrantScope::Prefix`] rule.
+///
+/// Reuses [`split_safe_argv`] to fail closed on shell metacharacters, then rejects empty or
+/// overly long prefixes (> 4 tokens), variable/tilde/NUL tokens, path-qualified or flag-like
+/// executables, shells/interpreters/privilege-escalators/downloaders/destructive tools, and bare,
+/// non-plain, or risky multi-subcommand invocations (e.g. `git push`, `cargo +nightly`,
+/// `cargo publish`, `npm install`, `docker run`).
+pub fn is_safe_command_prefix(prefix: &str) -> bool {
+    let Some(tokens) = split_safe_argv(prefix) else {
+        return false;
+    };
+    if tokens.is_empty() || tokens.len() > MAX_PREFIX_TOKENS {
+        return false;
+    }
+    if tokens
+        .iter()
+        .any(|t| t.is_empty() || t.contains(['$', '~', '\0']))
+    {
+        return false;
+    }
+    let exe = &tokens[0];
+    if exe.starts_with('-')
+        || exe.contains(['/', '\\', '=', '~'])
+        || exe.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    let exe_l = exe.to_ascii_lowercase();
+    if UNSAFE_PREFIX_BINARIES.contains(&exe_l.as_str())
+        || exe_l.starts_with("python3.")
+        || exe_l.starts_with("python2.")
+        || exe_l.starts_with("mkfs.")
+    {
+        return false;
+    }
+    if let Some(risky) = risky_subcommands(&exe_l) {
+        let Some(sub) = tokens.get(1) else {
+            return false;
+        };
+        if !is_plain_subcommand_token(sub) {
+            return false;
+        }
+        let sub_l = sub.to_ascii_lowercase();
+        if risky.contains(&sub_l.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Extracts a canonical safe command prefix (`argv[0]`, or `argv[0] argv[1]` for known
+/// multi-subcommand tools when `argv[1]` is a plain subcommand token) from `cmd`, returning `None`
+/// if the command uses unsafe shell syntax, variable/tilde/NUL tokens, or resolves to an unsafe
+/// prefix.
+pub fn extract_safe_command_prefix(cmd: &str) -> Option<String> {
+    let tokens = split_safe_argv(cmd)?;
+    if tokens
+        .iter()
+        .any(|t| t.is_empty() || t.contains(['$', '~', '\0']))
+    {
+        return None;
+    }
+    let exe_l = tokens[0].to_ascii_lowercase();
+    let prefix = match tokens.get(1) {
+        Some(sub) if risky_subcommands(&exe_l).is_some() && is_plain_subcommand_token(sub) => {
+            format!("{} {sub}", tokens[0])
+        }
+        _ => tokens[0].clone(),
+    };
+    is_safe_command_prefix(&prefix).then_some(prefix)
+}
+
 /// Whether `command` starts with `grant_prefix` on parsed argv token boundaries, with no unsafe
-/// shell operators in either string.
+/// shell operators in either string and a safe grant prefix.
 pub fn matches_command_prefix(grant_prefix: &str, command: &str) -> bool {
+    if !is_safe_command_prefix(grant_prefix) {
+        return false;
+    }
     let (Some(prefix_tokens), Some(cmd_tokens)) =
         (split_safe_argv(grant_prefix), split_safe_argv(command))
     else {
@@ -733,6 +971,281 @@ mod tests {
                 at_ms: 1,
             };
             assert!(!apple.matches(Kind::AppleChange, "messages send"));
+        }
+    }
+
+    #[test]
+    fn is_safe_command_prefix_allows_safe_prefixes_and_rejects_dangerous_ones() {
+        for safe in [
+            "git status",
+            "git diff",
+            "git log",
+            "cargo test",
+            "cargo check",
+            "npm run",
+            "npm run test",
+            "ls",
+            "rg",
+            "cat",
+            "git status --short",
+            "cargo test --lib --nocapture",
+            "docker ps",
+            "kubectl get",
+            "brew list",
+            "gh pr",
+            "rustup show",
+        ] {
+            assert!(
+                is_safe_command_prefix(safe),
+                "expected safe prefix: {safe:?}"
+            );
+            assert!(
+                GrantScope::Prefix.valid_target(safe),
+                "expected valid_target for safe prefix: {safe:?}"
+            );
+        }
+
+        for rejected in [
+            "",
+            "   ",
+            "\"\"",
+            "git status --short --branch extra", // > 4 tokens
+            "git status $HOME",
+            "git status\0",
+            "ls ~",
+            "cat ~/.ssh/id_rsa",
+            "./script",
+            "../script",
+            "/bin/ls",
+            "/usr/bin/git status",
+            "~/bin/tool",
+            "FOO=1 git status",
+            "-v",
+            "--version",
+            "\"bash \"",
+            // Shells, wrappers, interpreters, privilege escalators, downloaders, destructive utilities.
+            "sh",
+            "bash",
+            "BASH",
+            "zsh",
+            "dash",
+            "fish",
+            "csh",
+            "tcsh",
+            "ksh",
+            "env",
+            "exec",
+            "eval",
+            "command",
+            "nohup",
+            "nice",
+            "timeout",
+            "time",
+            "sudo",
+            "su",
+            "doas",
+            "python",
+            "python2",
+            "python2.7",
+            "python3",
+            "python3.12",
+            "pip",
+            "pip3",
+            "uvx",
+            "node",
+            "npx",
+            "deno",
+            "bun",
+            "bunx",
+            "ruby",
+            "perl",
+            "php",
+            "lua",
+            "osascript",
+            "awk",
+            "sed",
+            "xargs",
+            "find",
+            "rm",
+            "rmdir",
+            "mv",
+            "dd",
+            "chmod",
+            "chown",
+            "curl",
+            "wget",
+            "nc",
+            "ncat",
+            "ssh",
+            "scp",
+            "rsync",
+            "open",
+            "launchctl",
+            "defaults",
+            "security",
+            "kill",
+            "pkill",
+            "killall",
+            "tee",
+            "ln",
+            "mkfs",
+            "mkfs.ext4",
+            // Bare, non-plain, or risky multi-subcommand invocations.
+            "git",
+            "git -c core.sshCommand=evil status",
+            "git --exec-path=/tmp status",
+            "git push",
+            "git PUSH",
+            "git reset",
+            "git clean",
+            "git config",
+            "git rebase",
+            "git filter-branch",
+            "git gc",
+            "cargo",
+            "cargo +nightly",
+            "cargo +nightly publish",
+            "cargo +stable install",
+            "cargo publish",
+            "cargo install",
+            "cargo login",
+            "npm",
+            "npm publish",
+            "npm exec",
+            "npm install",
+            "npm i",
+            "npm ci",
+            "npm uninstall",
+            "npm remove",
+            "npm config",
+            "npm add",
+            "pnpm install",
+            "pnpm remove",
+            "yarn add",
+            "yarn config",
+            "brew",
+            "brew install",
+            "brew uninstall",
+            "docker",
+            "docker run",
+            "docker exec",
+            "docker rm",
+            "kubectl",
+            "kubectl apply",
+            "kubectl delete",
+            "kubectl exec",
+            "gh",
+            "gh auth",
+            "gh api",
+            "rustup",
+            "rustup run",
+            "rustup self",
+            // Shell metacharacters / injection.
+            "git status; whoami",
+            "git status | cat",
+            "git status && ls",
+            "git status $(id)",
+            "git status `id`",
+            "git status > /tmp/out",
+            "git status\nls",
+        ] {
+            assert!(
+                !is_safe_command_prefix(rejected),
+                "expected rejection for: {rejected:?}"
+            );
+            assert!(
+                !GrantScope::Prefix.valid_target(rejected),
+                "expected valid_target rejection for: {rejected:?}"
+            );
+        }
+
+        // Unsafe prefix fails closed even in matches_command_prefix.
+        assert!(!matches_command_prefix("bash", "bash -c echo"));
+        assert!(!matches_command_prefix("git push", "git push origin main"));
+    }
+
+    #[test]
+    fn extract_safe_command_prefix_canonicalizes_safe_commands_and_rejects_unsafe_ones() {
+        assert_eq!(
+            extract_safe_command_prefix("git status --short").as_deref(),
+            Some("git status")
+        );
+        assert_eq!(
+            extract_safe_command_prefix("git\tlog   -n 5").as_deref(),
+            Some("git log")
+        );
+        assert_eq!(
+            extract_safe_command_prefix("cargo test --workspace").as_deref(),
+            Some("cargo test")
+        );
+        assert_eq!(
+            extract_safe_command_prefix("npm run build").as_deref(),
+            Some("npm run")
+        );
+        assert_eq!(
+            extract_safe_command_prefix("gh pr list").as_deref(),
+            Some("gh pr")
+        );
+        assert_eq!(
+            extract_safe_command_prefix("rustup show").as_deref(),
+            Some("rustup show")
+        );
+        // Single-verb tools return only argv[0] so filenames and arguments are never leaked.
+        assert_eq!(
+            extract_safe_command_prefix("ls -la /tmp").as_deref(),
+            Some("ls")
+        );
+        assert_eq!(
+            extract_safe_command_prefix("ls Desktop").as_deref(),
+            Some("ls")
+        );
+        assert_eq!(
+            extract_safe_command_prefix("cat README.md").as_deref(),
+            Some("cat")
+        );
+        assert_eq!(
+            extract_safe_command_prefix("cat secret.env").as_deref(),
+            Some("cat")
+        );
+        assert_eq!(
+            extract_safe_command_prefix("cat src/main.rs").as_deref(),
+            Some("cat")
+        );
+        assert_eq!(
+            extract_safe_command_prefix("rg pattern src").as_deref(),
+            Some("rg")
+        );
+        assert_eq!(
+            extract_safe_command_prefix("rg --line-number foo src").as_deref(),
+            Some("rg")
+        );
+
+        for unsafe_cmd in [
+            "",
+            "bash -c 'echo hi'",
+            "npx vitest",
+            "nohup ls",
+            "./script.sh arg",
+            "/usr/bin/git status",
+            "git push origin main",
+            "git -c core.sshCommand=evil status",
+            "git --exec-path=/tmp status",
+            "cargo +nightly test",
+            "cargo +nightly publish",
+            "cargo publish --dry-run",
+            "npm install left-pad",
+            "npm ci",
+            "curl https://example.com",
+            "git status $HOME",
+            "ls ~/Documents",
+            "git status && whoami",
+            "git status\0",
+        ] {
+            assert_eq!(
+                extract_safe_command_prefix(unsafe_cmd),
+                None,
+                "expected None for: {unsafe_cmd:?}"
+            );
         }
     }
 }
