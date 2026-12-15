@@ -1000,6 +1000,109 @@ impl Call {
     pub fn title(&self) -> String {
         format!("Desktop: {}", self.describe())
     }
+
+    /// Canonical user-visible `(title, target)` pair for a parsed interactive desktop call,
+    /// including optional `window` and `element` targeting so approval bindings match
+    /// [`permission_target`] identically.
+    pub fn risk_binding(&self) -> Option<(String, String)> {
+        let app_scope = |app: &str, window: Option<u32>| match window {
+            Some(w) => format!("{app} (window {w})"),
+            None => app.to_owned(),
+        };
+        let what = match self {
+            Call::Press {
+                app,
+                window,
+                element,
+            } => {
+                let w = window.map(|n| n.to_string());
+                let e = element.to_string();
+                crate::risk::describe_desktop_action("press", app, w.as_deref(), Some(&e), "", "")?
+            }
+            Call::SetValue {
+                app,
+                window,
+                element,
+                value,
+            } => {
+                let w = window.map(|n| n.to_string());
+                let e = element.to_string();
+                crate::risk::describe_desktop_action(
+                    "set_value",
+                    app,
+                    w.as_deref(),
+                    Some(&e),
+                    value,
+                    "",
+                )?
+            }
+            Call::Type {
+                app,
+                window,
+                text,
+                element,
+            } => {
+                let w = window.map(|n| n.to_string());
+                let e = element.map(|n| n.to_string());
+                crate::risk::describe_desktop_action(
+                    "type",
+                    app,
+                    w.as_deref(),
+                    e.as_deref(),
+                    "",
+                    text,
+                )?
+            }
+            Call::KeyChord {
+                app,
+                window,
+                key,
+                modifiers,
+            } => {
+                let scope = app_scope(app, *window);
+                let chord = if modifiers.is_empty() {
+                    key.clone()
+                } else {
+                    let mut parts: Vec<&str> = modifiers.iter().map(|m| m.as_str()).collect();
+                    parts.push(key);
+                    parts.join("+")
+                };
+                format!("press {chord} in {scope}")
+            }
+            Call::Menu { app, path } => format!("menu {} in {app}", path.join(" > ")),
+            Call::Scroll {
+                app,
+                window,
+                element,
+                dx,
+                dy,
+            } => {
+                let scope = app_scope(app, *window);
+                match element {
+                    Some(n) => format!("scroll element {n} in {scope} (dx={dx}, dy={dy})"),
+                    None => format!("scroll {scope} (dx={dx}, dy={dy})"),
+                }
+            }
+            Call::Click {
+                app,
+                window,
+                x,
+                y,
+                double,
+            } => {
+                let scope = app_scope(app, *window);
+                let x = if *x == 0.0 { 0.0 } else { *x };
+                let y = if *y == 0.0 { 0.0 } else { *y };
+                if *double {
+                    format!("double-click ({x}, {y}) in {scope}")
+                } else {
+                    format!("click ({x}, {y}) in {scope}")
+                }
+            }
+            _ => return None,
+        };
+        Some((format!("Desktop: {what}"), what))
+    }
 }
 
 fn modifiers_valid(mods: &[Modifier]) -> Result<(), String> {
@@ -1094,6 +1197,11 @@ pub fn permission_target(args: &Map<String, Value>) -> Result<String, String> {
             other => other.to_string(),
         })
     };
+    let opt_arg = |key: &str| match args.get(key) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => (!text.is_empty()).then(|| text.clone()),
+        Some(other) => Some(other.to_string()),
+    };
     let (action, app) = (arg("action"), arg("app"));
     if matches!(
         action.as_str(),
@@ -1110,18 +1218,25 @@ pub fn permission_target(args: &Map<String, Value>) -> Result<String, String> {
     {
         return Err("`app` must be the name of an app, as `apps` lists it.".into());
     }
+    let app_scope = match opt_arg("window") {
+        Some(w) => format!("{app} (window {w})"),
+        None => app.clone(),
+    };
     let what = match action.as_str() {
         "apps" => "list the apps and windows".to_owned(),
         "context" => "read active window context".to_owned(),
-        "look" => format!("look at {app}"),
-        "screenshot" => format!("take a picture of {app}"),
-        "press" => format!("press element {} in {app}", arg("element")),
+        "look" => format!("look at {app_scope}"),
+        "screenshot" => format!("take a picture of {app_scope}"),
+        "press" => format!("press element {} in {app_scope}", arg("element")),
         "set_value" => format!(
-            "set element {} in {app} to: {}",
+            "set element {} in {app_scope} to: {}",
             arg("element"),
             arg("value")
         ),
-        "type" => format!("type into {app}: {}", arg("text")),
+        "type" => match opt_arg("element") {
+            Some(e) => format!("type into element {e} in {app_scope}: {}", arg("text")),
+            None => format!("type into {app_scope}: {}", arg("text")),
+        },
         "key_chord" => {
             // The checks the helper's parser makes, before anyone is asked.
             let key = keys::key_name(&arg("key")).map_err(|e| format!("{e}."))?;
@@ -1158,15 +1273,15 @@ pub fn permission_target(args: &Map<String, Value>) -> Result<String, String> {
                 }
                 Some(_) => {
                     return Err(
-                            "`modifiers` must be a list of modifiers: command, shift, option or control."
-                                .into(),
-                        );
+                        "`modifiers` must be a list of modifiers: command, shift, option or control."
+                            .into(),
+                    );
                 }
             }
             keys::system_chord(&key, parts.contains(&"cmd"), parts.contains(&"shift"))
                 .map_err(|e| format!("{e}."))?;
             parts.push(&key);
-            format!("press {} in {app}", parts.join("+"))
+            format!("press {} in {app_scope}", parts.join("+"))
         }
         "menu" => {
             let Some(segments) = args.get("path").and_then(Value::as_array) else {
@@ -1215,9 +1330,9 @@ pub fn permission_target(args: &Map<String, Value>) -> Result<String, String> {
                 Some(_) => return Err("`element` must be an element number.".into()),
             }
             match args.get("element") {
-                None | Some(Value::Null) => format!("scroll {app} (dx={dx}, dy={dy})"),
+                None | Some(Value::Null) => format!("scroll {app_scope} (dx={dx}, dy={dy})"),
                 Some(_) => format!(
-                    "scroll element {} in {app} (dx={dx}, dy={dy})",
+                    "scroll element {} in {app_scope} (dx={dx}, dy={dy})",
                     arg("element")
                 ),
             }
@@ -1241,9 +1356,9 @@ pub fn permission_target(args: &Map<String, Value>) -> Result<String, String> {
                 Some(_) => return Err("`double` must be true or false.".into()),
             };
             if double {
-                format!("double-click ({x}, {y}) in {app}")
+                format!("double-click ({x}, {y}) in {app_scope}")
             } else {
-                format!("click ({x}, {y}) in {app}")
+                format!("click ({x}, {y}) in {app_scope}")
             }
         }
         other => {
@@ -2036,6 +2151,146 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("Accessibility")
+        );
+    }
+
+    #[test]
+    fn risk_binding_includes_optional_window_and_element() {
+        let bare = Call::Type {
+            app: "Slack".into(),
+            window: None,
+            text: "hi\n".into(),
+            element: None,
+        };
+        assert_eq!(
+            bare.risk_binding(),
+            Some((
+                "Desktop: type into Slack: hi\n".into(),
+                "type into Slack: hi\n".into(),
+            ))
+        );
+
+        let with_window = Call::Type {
+            app: "Slack".into(),
+            window: Some(12),
+            text: "hi\n".into(),
+            element: None,
+        };
+        assert_eq!(
+            with_window.risk_binding(),
+            Some((
+                "Desktop: type into Slack (window 12): hi\n".into(),
+                "type into Slack (window 12): hi\n".into(),
+            ))
+        );
+
+        let with_both = Call::Type {
+            app: "Slack".into(),
+            window: Some(12),
+            text: "hi\n".into(),
+            element: Some(5),
+        };
+        assert_eq!(
+            with_both.risk_binding(),
+            Some((
+                "Desktop: type into element 5 in Slack (window 12): hi\n".into(),
+                "type into element 5 in Slack (window 12): hi\n".into(),
+            ))
+        );
+        assert_ne!(bare.risk_binding(), with_window.risk_binding());
+        assert_ne!(with_window.risk_binding(), with_both.risk_binding());
+
+        let press_win = Call::Press {
+            app: "Mail".into(),
+            window: Some(3),
+            element: 7,
+        };
+        assert_eq!(
+            press_win.risk_binding(),
+            Some((
+                "Desktop: press element 7 in Mail (window 3)".into(),
+                "press element 7 in Mail (window 3)".into(),
+            ))
+        );
+
+        let set_win = Call::SetValue {
+            app: "Mail".into(),
+            window: Some(3),
+            element: 7,
+            value: "secret".into(),
+        };
+        assert_eq!(
+            set_win.risk_binding(),
+            Some((
+                "Desktop: set element 7 in Mail (window 3) to: secret".into(),
+                "set element 7 in Mail (window 3) to: secret".into(),
+            ))
+        );
+
+        let chord = Call::KeyChord {
+            app: "Slack".into(),
+            window: Some(2),
+            key: "return".into(),
+            modifiers: vec![Modifier::Command],
+        };
+        assert_eq!(
+            chord.risk_binding(),
+            Some((
+                "Desktop: press cmd+return in Slack (window 2)".into(),
+                "press cmd+return in Slack (window 2)".into(),
+            ))
+        );
+
+        let menu = Call::Menu {
+            app: "Mail".into(),
+            path: vec!["Message".into(), "Send".into()],
+        };
+        assert_eq!(
+            menu.risk_binding(),
+            Some((
+                "Desktop: menu Message > Send in Mail".into(),
+                "menu Message > Send in Mail".into(),
+            ))
+        );
+
+        let scroll = Call::Scroll {
+            app: "Safari".into(),
+            window: Some(4),
+            element: Some(3),
+            dx: 0,
+            dy: -120,
+        };
+        assert_eq!(
+            scroll.risk_binding(),
+            Some((
+                "Desktop: scroll element 3 in Safari (window 4) (dx=0, dy=-120)".into(),
+                "scroll element 3 in Safari (window 4) (dx=0, dy=-120)".into(),
+            ))
+        );
+
+        let click = Call::Click {
+            app: "System Settings".into(),
+            window: Some(1),
+            x: 120.0,
+            y: 240.5,
+            double: true,
+        };
+        assert_eq!(
+            click.risk_binding(),
+            Some((
+                "Desktop: double-click (120, 240.5) in System Settings (window 1)".into(),
+                "double-click (120, 240.5) in System Settings (window 1)".into(),
+            ))
+        );
+
+        assert_eq!(Call::Apps.risk_binding(), None);
+        assert_eq!(
+            Call::Look {
+                app: "Mail".into(),
+                window: Some(3),
+            }
+            .risk_binding(),
+            None
         );
     }
 }

@@ -1,7 +1,7 @@
 //! The service core: one thread that owns the store, the window connections
 //! and one engine per active bot. Everything reaches it as a `Msg`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -18,6 +18,7 @@ use proto::permissions::{
     ALWAYS, APPROVE, BROWSER_TARGET, CONVERSATION, DENY, Grant, GrantScope, Kind, Level,
 };
 use proto::projects::{Peer, Project, ProjectConnector};
+use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::routines::{
     After, AfterOutcome, Backoff, Check, Frequency, Routine, RoutineRun, RunOutcome, Watch,
 };
@@ -814,6 +815,7 @@ enum Waiter {
         label: &'static str,
         approved: bool,
         approved_action: Option<(Kind, String)>,
+        risk_approval: Option<RiskApproval>,
     },
     /// The service's own `call_tool`, for the watch of a routine; the answer, when it came.
     Watch {
@@ -845,6 +847,116 @@ enum Waiter {
     },
 }
 
+/// A single-use explicit human approval for one high-risk browser or desktop action, bound to
+/// the exact user-visible title and target approved on the card so a compromised engine cannot
+/// substitute a different element, app, or text payload in the same turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RiskApproval {
+    kind: Kind,
+    summary: RiskSummary,
+    title: String,
+    target: String,
+}
+
+/// Derives the canonical user-visible `(title, target)` pair for a parsed browser action so
+/// single-use high-risk approvals bind strictly to the exact action approved on the card.
+fn browser_risk_binding(action: &browser::Action) -> Option<(String, String)> {
+    match action {
+        browser::Action::Click(element) => Some((
+            format!("Browser: click element {element}"),
+            "browser_act:click".to_owned(),
+        )),
+        browser::Action::ClickAt {
+            x,
+            y,
+            button,
+            click_count,
+        } => {
+            let x = if *x == 0.0 { 0.0 } else { *x };
+            let y = if *y == 0.0 { 0.0 } else { *y };
+            let kind = if *click_count == 2 {
+                "double-click"
+            } else {
+                "click"
+            };
+            Some((
+                format!("Browser: {} {kind} at ({x}, {y})", button.as_str()),
+                "browser_act:click_at".to_owned(),
+            ))
+        }
+        browser::Action::Hover(element) => Some((
+            format!("Browser: hover element {element}"),
+            "browser_act:hover".to_owned(),
+        )),
+        browser::Action::Type {
+            element,
+            text: browser::Typed::Secret(secret),
+            submit,
+        } => Some((
+            format!("Browser: type the secret {secret} into element {element}"),
+            if *submit {
+                "browser_act:submit:true:type"
+            } else {
+                "browser_act:type"
+            }
+            .to_owned(),
+        )),
+        browser::Action::Type {
+            element,
+            text: browser::Typed::Text(text),
+            submit,
+        } => Some((
+            format!("Browser: type into element {element}: {text}"),
+            if *submit {
+                "browser_act:submit:true:type"
+            } else {
+                "browser_act:type"
+            }
+            .to_owned(),
+        )),
+        browser::Action::VaultFill {
+            selector,
+            secret_ref,
+            submit,
+        } => Some((
+            format!("Browser: fill secret {secret_ref} into {selector}"),
+            if *submit {
+                "browser_act:submit:true:vault_fill"
+            } else {
+                "browser_act:vault_fill"
+            }
+            .to_owned(),
+        )),
+        browser::Action::Press {
+            key,
+            element: Some(element),
+        } => Some((
+            format!("Browser: press {key} on element {element}"),
+            "browser_act:press".to_owned(),
+        )),
+        browser::Action::Press { key, element: None } => Some((
+            format!("Browser: press {key}"),
+            "browser_act:press".to_owned(),
+        )),
+        _ => None,
+    }
+}
+
+/// Derives the canonical user-visible `(title, target)` pair for a parsed high-risk desktop call.
+fn desktop_risk_binding(call: &proto::desktop::Call) -> Option<(String, String)> {
+    call.risk_binding()
+}
+
+/// Formats the fail-closed refusal message for a high-risk action lacking one-shot approval.
+fn risk_blocked_error(summary: &RiskSummary) -> String {
+    format!(
+        "High-risk {} blocked ({} on {}): explicit one-shot approval is required before execution.",
+        summary.category.action_phrase(),
+        summary.action,
+        summary.target,
+    )
+}
+
 /// What a window's request changes in the store once the engine has accepted it.
 enum Settles {
     Nothing,
@@ -853,11 +965,13 @@ enum Settles {
     /// The answered question is closed, and an "Always" answer is remembered as this grant; with
     /// `true`, an "Allow in this conversation" answer, which is kept for that conversation only.
     /// The third field carries any one-shot `(kind, target)` approval recorded on send so an
-    /// engine error rolls it back.
+    /// engine error rolls it back. For high-risk questions, `grant` is always `None` and an
+    /// `Approve` answer mints one single-use `RiskApproval`.
     Question(
         String,
         Option<(Kind, String, GrantScope, bool)>,
         Option<(Kind, String)>,
+        Option<RiskApproval>,
     ),
     /// The transcript goes back to before the prompt with this nonce; or, for a fork (true),
     /// the bot goes on in a new conversation that is a copy up to that prompt. The third field
@@ -962,6 +1076,8 @@ struct Running {
     /// Attribution source for the in-flight `token` request (`chat`, `routine:<id>`,
     /// `channel:<kind>`, `compact`, or `check`).
     last_token_source: Option<String>,
+    /// Single-use approvals granted by the user for high-risk actions in the current turn.
+    risk_approvals: VecDeque<RiskApproval>,
 }
 
 /// Where an authorized MCP tool call's answer goes: either a bot's loopback ACP bridge or a
@@ -999,6 +1115,7 @@ struct McpPending {
     arguments: serde_json::Map<String, Value>,
     kind: Kind,
     target: String,
+    risk: Option<RiskSummary>,
     reply: McpReply,
 }
 
@@ -1216,8 +1333,12 @@ pub struct Core {
     /// `delivery_outbox` row ids currently being sent off `Core::run`.
     outbox_inflight: HashSet<i64>,
     /// Short approval codes for remote Tier-2 channel approvals (`code -> (bot, conversation, question)`).
-    /// Tier-3 hard-stops and Secrets NEVER receive remote codes (Mac-only).
+    /// Tier-3 hard-stops, high-risk actions, and Secrets NEVER receive remote codes (Mac-only).
     remote_codes: HashMap<String, (String, String, String)>,
+    /// Last browser page snapshot seen per bot, for fail-closed high-risk classification.
+    browser_ctx: HashMap<String, BrowserContext>,
+    /// Last desktop accessibility tree seen per bot and lowercased app name.
+    desktop_ctx: HashMap<String, HashMap<String, DesktopContext>>,
     /// The helper app that sees and controls other apps for the bots.
     desktop: desktop::Link,
     store: Store,
@@ -1351,6 +1472,8 @@ impl Core {
             coalescer: channels::ChannelCoalescer::new(channels::channel_debounce_ms()),
             outbox_inflight: HashSet::new(),
             remote_codes: HashMap::new(),
+            browser_ctx: HashMap::new(),
+            desktop_ctx: HashMap::new(),
             desktop: desktop::Link::start(tx.clone()),
             store,
             tx,
@@ -1652,6 +1775,14 @@ impl Core {
                 result,
                 reply,
             } => {
+                if let Ok(output) = &result
+                    && let Some(ctx) = DesktopContext::from_output(output)
+                {
+                    self.desktop_ctx
+                        .entry(bot.clone())
+                        .or_default()
+                        .insert(ctx.app.to_ascii_lowercase(), ctx);
+                }
                 if let McpReply::Bridge { generation, .. } = &reply
                     && self.engines.get(&bot).map(|r| r.generation) != Some(*generation)
                 {
@@ -1687,6 +1818,11 @@ impl Core {
                 request,
                 result,
             } => {
+                if let Ok(output) = &result
+                    && let Some(ctx) = BrowserContext::from_output(&output.text)
+                {
+                    self.browser_ctx.insert(bot.clone(), ctx);
+                }
                 if let Some(inflight) = self.mcp_inflight.remove(&request) {
                     self.finish_mcp_bridge(
                         &inflight.bot,
@@ -1738,6 +1874,7 @@ impl Core {
             }
             Msg::BrowserTaken { bot } => {
                 log!("bot {bot}: the user took over its browser");
+                self.browser_ctx.remove(&bot);
                 self.broadcast(&json!({"type": "bots_changed"}));
             }
             Msg::RecordingStarted {
@@ -1762,6 +1899,14 @@ impl Core {
                 label,
                 result,
             } => {
+                if let Ok((output, _)) = &result
+                    && let Some(ctx) = DesktopContext::from_output(output)
+                {
+                    self.desktop_ctx
+                        .entry(bot.clone())
+                        .or_default()
+                        .insert(ctx.app.to_ascii_lowercase(), ctx);
+                }
                 let Some((conversation, routine, step_index)) = self
                     .engines
                     .get_mut(&bot)
@@ -2473,6 +2618,14 @@ impl Core {
                         "a secret is given with `answer_secret`; here it can only be refused with `Deny`",
                     ));
                 }
+                let risk: Option<RiskSummary> = asked
+                    .get("risk")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                if risk.is_some() && choice != APPROVE && choice != DENY {
+                    return Err(bad(
+                        "a high-risk action is asked about every time; choose `Approve` or `Deny`",
+                    ));
+                }
                 // "Always" and "Conversation" are the service's own choices: the engine gets
                 // "Approve", and the action (or a valid enclosing folder / command prefix) is
                 // remembered once the engine has taken it (for good, or for this conversation).
@@ -2487,7 +2640,7 @@ impl Core {
                 let action = serde_json::from_value::<Kind>(asked["kind"].clone())
                     .ok()
                     .zip(asked["target"].as_str().map(str::to_owned));
-                let grant = if saves && !peer {
+                let grant = if saves && !peer && risk.is_none() {
                     let (kind, asked_target) = action.clone().ok_or(bad(format!(
                         "`{choice}` is only for a question about an action"
                     )))?;
@@ -2508,6 +2661,16 @@ impl Core {
                 } else {
                     None
                 };
+                let risk_approval = risk.filter(|_| choice == APPROVE).map(|summary| {
+                    let kind = serde_json::from_value::<Kind>(asked["kind"].clone())
+                        .unwrap_or(Kind::BrowserAct);
+                    RiskApproval {
+                        kind,
+                        summary,
+                        title: asked["title"].as_str().unwrap_or("").to_owned(),
+                        target: asked["target"].as_str().unwrap_or("").to_owned(),
+                    }
+                });
                 let op = Op::Answer {
                     question: question.into(),
                     choice: if saves { APPROVE } else { choice }.into(),
@@ -2522,7 +2685,12 @@ impl Core {
                         client,
                         id: id.clone(),
                         command: command.into(),
-                        settles: Settles::Question(question.into(), grant, approved.clone()),
+                        settles: Settles::Question(
+                            question.into(),
+                            grant,
+                            approved.clone(),
+                            risk_approval,
+                        ),
                     },
                 ) {
                     if let Some(r) = self.engines.get_mut(&bot) {
@@ -2587,7 +2755,7 @@ impl Core {
                         client,
                         id: id.clone(),
                         command: command.into(),
-                        settles: Settles::Question(question.into(), None, None),
+                        settles: Settles::Question(question.into(), None, None, None),
                     },
                 )?;
                 Ok(None)
@@ -3840,6 +4008,7 @@ impl Core {
                 // Chrome closes with the handle.
                 if switched {
                     self.browsers.remove(&bot);
+                    self.browser_ctx.remove(&bot);
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
@@ -3878,6 +4047,7 @@ impl Core {
                     && handle.taken()
                 {
                     handle.hand_back();
+                    self.browser_ctx.remove(&bot);
                     self.broadcast(&json!({"type": "bots_changed"}));
                 }
                 Ok(Some(json!({})))
@@ -5961,6 +6131,8 @@ impl Core {
                 browsers.push(handle);
             }
         }
+        self.browser_ctx.remove(bot);
+        self.desktop_ctx.remove(bot);
         self.secret_cache.remove(bot);
         self.coalescer.remove_bot(bot);
         self.outbox_due = 0;
@@ -6525,6 +6697,7 @@ impl Core {
                 pending_untrusted_turn: false,
                 last_model: None,
                 last_token_source: None,
+                risk_approvals: VecDeque::new(),
             },
         );
         // Send connectors before start/open so installed ACP agents receive `mcpServers`
@@ -8824,6 +8997,7 @@ impl Core {
                     }
                 };
                 let is_secret = asked.get("secret").is_some();
+                let is_risk = asked.get("risk").is_some();
                 let is_tier3 = serde_json::from_value::<Kind>(asked["kind"].clone())
                     .ok()
                     .is_some_and(|k| {
@@ -8834,13 +9008,13 @@ impl Core {
                             asked["title"].as_str().unwrap_or(""),
                         )
                     });
-                if is_secret || is_tier3 {
+                if is_secret || is_tier3 || is_risk {
                     self.remote_codes.remove(&lookup);
                     return self.say(
                         bot,
                         kind,
                         chat,
-                        "Tier-3 hard-stops and Secrets can only be approved on your Mac.",
+                        "High-risk actions, Tier-3 hard-stops, and Secrets can only be approved on your Mac.",
                     );
                 }
                 let approved_action = if choice == APPROVE {
@@ -9408,6 +9582,23 @@ impl Core {
         } else {
             None
         };
+        let risk_approval = if approved {
+            asked
+                .get("risk")
+                .and_then(|v| serde_json::from_value::<RiskSummary>(v.clone()).ok())
+                .map(|summary| {
+                    let kind = serde_json::from_value::<Kind>(asked["kind"].clone())
+                        .unwrap_or(Kind::BrowserAct);
+                    RiskApproval {
+                        kind,
+                        summary,
+                        title: asked["title"].as_str().unwrap_or("").to_owned(),
+                        target: asked["target"].as_str().unwrap_or("").to_owned(),
+                    }
+                })
+        } else {
+            None
+        };
         let op = Op::Answer {
             question: question.to_owned(),
             choice: choice.to_owned(),
@@ -9427,6 +9618,7 @@ impl Core {
                 label,
                 approved,
                 approved_action: approved_action.clone(),
+                risk_approval,
             },
         ) {
             if let Some(r) = self.engines.get_mut(bot) {
@@ -9553,7 +9745,7 @@ impl Core {
         };
         let choice = match approved {
             true => Some(APPROVE),
-            false => self.decide_for(bot, &askers, Kind::Run, &command),
+            false => self.decide_for(bot, &askers, Kind::Run, &command, false),
         };
         match choice {
             Some(DENY) => {
@@ -9618,6 +9810,7 @@ impl Core {
             kind: Some(Kind::Run),
             target: Some(command.clone()),
             secret: None,
+            risk: None,
         };
         let mut entry = serde_json::to_value(&ev).expect("serializable");
         entry["folder"] = json!(self.work_folder(bot));
@@ -9881,11 +10074,37 @@ impl Core {
                 return;
             }
         };
+        let risk = match tool.as_str() {
+            "browser" => {
+                proto::risk::classify_browser_action(&arguments, self.browser_ctx.get(&bot))
+            }
+            "browser_vault_fill" => {
+                let mut forwarded = arguments.clone();
+                forwarded.insert("action".into(), Value::String("vault_fill".into()));
+                proto::risk::classify_browser_action(&forwarded, self.browser_ctx.get(&bot))
+            }
+            "desktop" => {
+                let app = arguments.get("app").and_then(Value::as_str);
+                let ctx = self
+                    .desktop_ctx
+                    .get(&bot)
+                    .and_then(|apps| app.and_then(|a| apps.get(&a.trim().to_ascii_lowercase())));
+                proto::risk::classify_desktop_action(&arguments, ctx)
+            }
+            _ => None,
+        };
         let decision = if tool != "list_peers" && self.plan_mode_denies(&bot, kind, &target, &title)
         {
             Some(DENY)
         } else {
-            self.decide_alone_with_title(&bot, kind, &target, &title, Some(&conversation))
+            self.decide_alone_with_title(
+                &bot,
+                kind,
+                &target,
+                &title,
+                Some(&conversation),
+                risk.is_some(),
+            )
         };
         match decision {
             Some(DENY) => {
@@ -9920,6 +10139,7 @@ impl Core {
                     kind: Some(kind),
                     target: Some(target.clone()),
                     secret: None,
+                    risk: risk.clone(),
                 })
                 .expect("serializable");
                 entry["mcpBridge"] = json!(true);
@@ -9947,6 +10167,7 @@ impl Core {
                         arguments,
                         kind,
                         target,
+                        risk,
                         reply,
                     },
                 );
@@ -9988,6 +10209,7 @@ impl Core {
             ));
         }
         let (pending_kind, pending_target) = (pending.kind, pending.target.clone());
+        let pending_high_risk = pending.risk.is_some();
         self.validate_live_approval(
             bot,
             conversation,
@@ -9995,6 +10217,11 @@ impl Core {
             choice,
             Some((pending_kind, &pending_target)),
         )?;
+        if saves && pending_high_risk {
+            return Err(bad(
+                "a high-risk action is asked about every time; choose `Approve` or `Deny`",
+            ));
+        }
         if saves && self.is_hard_stop_action(bot, pending_kind, &pending_target, "") {
             return Err(bad(
                 "this action is a Tier-3 hard-stop and is asked about every time",
@@ -10835,7 +11062,7 @@ impl Core {
                 return Err("not approved by user or bot permissions".into());
             }
         };
-        let decision = self.decide_for(bot, &askers, kind, target);
+        let decision = self.decide_for(bot, &askers, kind, target, false);
         if decision == Some(DENY) {
             log!("bot {bot}: refused denied {kind:?} action `{target}`");
             return Err("not approved by user or bot permissions".into());
@@ -10856,6 +11083,27 @@ impl Core {
         Err("not approved by user or bot permissions".into())
     }
 
+    /// Consumes a matching single-use explicit human approval for a high-risk action.
+    fn consume_risk_approval(
+        &mut self,
+        bot: &str,
+        kind: Kind,
+        summary: &RiskSummary,
+        title: &str,
+        target: &str,
+    ) -> bool {
+        let Some(r) = self.engines.get_mut(bot) else {
+            return false;
+        };
+        if let Some(pos) = r.risk_approvals.iter().position(|a| {
+            a.kind == kind && a.summary == *summary && a.title == title && a.target == target
+        }) {
+            r.risk_approvals.remove(pos);
+            return true;
+        }
+        false
+    }
+
     /// The engine asks for an action in the bot's browser: checked here, run on the browser's
     /// own thread, and answered with `browser_result` when done.
     fn on_browser(&mut self, bot: &str, request: String, action: &serde_json::Map<String, Value>) {
@@ -10869,7 +11117,17 @@ impl Core {
         let prepared = self
             .authorize_privileged(bot, Kind::Connector, BROWSER_TARGET)
             .and_then(|()| browser::Action::parse(action))
-            .and_then(|action| {
+            .and_then(|parsed| {
+                if let Some(summary) =
+                    proto::risk::classify_browser_action(action, self.browser_ctx.get(bot))
+                {
+                    let approved = browser_risk_binding(&parsed).is_some_and(|(title, target)| {
+                        self.consume_risk_approval(bot, Kind::BrowserAct, &summary, &title, &target)
+                    });
+                    if !approved {
+                        return Err(risk_blocked_error(&summary));
+                    }
+                }
                 let secrets = self.secrets_of(bot)?;
                 let active = self
                     .store
@@ -10886,7 +11144,7 @@ impl Core {
                     None => self.start_browser(bot)?,
                     Some(profile_name) => self.start_browser_profile(bot, profile_name)?,
                 }
-                Ok((action, secrets, sub_profile))
+                Ok((parsed, secrets, sub_profile))
             });
         let (action, secrets, sub_profile) = match prepared {
             Ok(prepared) => prepared,
@@ -11064,6 +11322,19 @@ impl Core {
         let prepared = proto::desktop::Call::parse(action).and_then(|call| {
             let target = proto::desktop::permission_target(action)?;
             self.authorize_privileged(bot, Kind::Desktop, &target)?;
+            let app = action.get("app").and_then(Value::as_str);
+            let ctx = self
+                .desktop_ctx
+                .get(bot)
+                .and_then(|apps| app.and_then(|a| apps.get(&a.trim().to_ascii_lowercase())));
+            if let Some(summary) = proto::risk::classify_desktop_action(action, ctx) {
+                let approved = desktop_risk_binding(&call).is_some_and(|(title, target)| {
+                    self.consume_risk_approval(bot, Kind::Desktop, &summary, &title, &target)
+                });
+                if !approved {
+                    return Err(risk_blocked_error(&summary));
+                }
+            }
             Ok((call, self.secrets_of(bot)?))
         });
         let (call, secrets) = match prepared {
@@ -11947,6 +12218,7 @@ impl Core {
             options,
             kind: Some(kind),
             target,
+            risk,
             ..
         } = &mut ev
         {
@@ -11963,7 +12235,8 @@ impl Core {
                 return;
             }
             let hard_stop = self.is_hard_stop_action(bot, *kind, target, title);
-            if let Some(choice) = self.decide_with_title(bot, *kind, target, title) {
+            if let Some(choice) = self.decide_with_title(bot, *kind, target, title, risk.is_some())
+            {
                 let op = Op::Answer {
                     question: question.clone(),
                     choice: choice.into(),
@@ -11973,12 +12246,13 @@ impl Core {
                 }
                 return;
             }
-            // A Tier-3 hard-stop shows its card every time: there is no `Always` for it. Nor is
-            // there for work another bot asked for: that is answered once. A routine's run
-            // is not in a conversation the person is in, so it has no grant for one either.
+            // A Tier-3 hard-stop, or any high-risk action, shows its card every time: there is no
+            // `Always` or `Conversation` grant for it. Nor is there for work another bot asked
+            // for: that is answered once. A routine's run is not in a conversation the person is
+            // in, so it has no grant for one either.
             let held = self.askers(bot).map_or(true, |askers| !askers.is_empty());
             let routine = self.engines.get(bot).is_some_and(|r| r.routine.is_some());
-            let choices: &[&str] = if hard_stop || held {
+            let choices: &[&str] = if hard_stop || risk.is_some() || held {
                 &[APPROVE, DENY]
             } else if routine {
                 &[APPROVE, ALWAYS, DENY]
@@ -11986,6 +12260,14 @@ impl Core {
                 &[APPROVE, CONVERSATION, ALWAYS, DENY]
             };
             *options = choices.iter().map(|c| c.to_string()).collect();
+        } else if let Event::Question {
+            options,
+            secret: None,
+            risk: Some(_),
+            ..
+        } = &mut ev
+        {
+            *options = vec![APPROVE.to_owned(), DENY.to_owned()];
         }
         if let Event::Question {
             question,
@@ -12129,6 +12411,7 @@ impl Core {
                 title,
                 target,
                 secret,
+                risk,
                 ..
             } = ev
             {
@@ -12138,6 +12421,10 @@ impl Core {
                 }
                 if let Some(wanted) = secret.as_ref() {
                     inspect.push(wanted.site.as_str());
+                }
+                if let Some(summary) = risk.as_ref() {
+                    inspect.push(summary.action.as_str());
+                    inspect.push(summary.target.as_str());
                 }
                 attach_question_warnings(&mut entry, &inspect);
             }
@@ -12268,6 +12555,7 @@ impl Core {
                     r.later = None;
                     r.last_model = None;
                     r.last_token_source = None;
+                    r.risk_approvals.clear();
                     ended = Some((
                         std::mem::take(&mut r.said),
                         std::mem::take(&mut r.depth),
@@ -12409,6 +12697,7 @@ impl Core {
                 kind: kind_opt,
                 target,
                 secret,
+                risk,
             } => {
                 if let Some(typing) = r.typing.take() {
                     typing.store(true, Ordering::SeqCst);
@@ -12445,7 +12734,16 @@ impl Core {
                         && options.iter().any(|o| o == DENY)
                     {
                         let marked_title = proto::reveal::mark_plain(title);
-                        let mut card = format!("Needs you: {marked_title}");
+                        let mut card = match risk {
+                            Some(r) => format!(
+                                "Needs you [High risk — {}]: {marked_title}\nAction: {}\nTarget: {}\nImpact: {}",
+                                r.category.label(),
+                                proto::reveal::mark_plain(&r.action),
+                                proto::reveal::mark_plain(&r.target),
+                                r.impact,
+                            ),
+                            None => format!("Needs you: {marked_title}"),
+                        };
                         if let Some(t) = target.as_deref().filter(|t| !t.trim().is_empty()) {
                             let marked_target = proto::reveal::mark_plain(t.trim());
                             let mut truncated: String = marked_target.chars().take(500).collect();
@@ -12471,8 +12769,12 @@ impl Core {
                         let is_tier3 = kind_opt.is_some_and(|k| {
                             self.is_hard_stop_action(bot, k, target.as_deref().unwrap_or(""), title)
                         });
-                        if is_tier3 {
-                            card.push_str("\n(Tier-3 hard-stop: approve on your Mac.)");
+                        if is_tier3 || risk.is_some() {
+                            card.push_str(if is_tier3 {
+                                "\n(Tier-3 hard-stop: approve on your Mac.)"
+                            } else {
+                                "\n(High-risk action: approve on your Mac.)"
+                            });
                             self.say(bot, kind, &chat, &card);
                         } else {
                             let short_code = sys::random_hex(2);
@@ -12673,6 +12975,7 @@ impl Core {
         kind: Kind,
         target: &str,
         title: &str,
+        high_risk: bool,
     ) -> Option<&'static str> {
         let askers = match self.askers(bot) {
             Ok(askers) => askers,
@@ -12682,7 +12985,7 @@ impl Core {
                 return None;
             }
         };
-        self.decide_for_with_title(bot, &askers, kind, target, title)
+        self.decide_for_with_title(bot, &askers, kind, target, title, high_risk)
     }
 
     /// `decide` for the work `bot` does for `askers`, nearest first.
@@ -12692,8 +12995,9 @@ impl Core {
         askers: &[String],
         kind: Kind,
         target: &str,
+        high_risk: bool,
     ) -> Option<&'static str> {
-        self.decide_for_with_title(bot, askers, kind, target, "")
+        self.decide_for_with_title(bot, askers, kind, target, "", high_risk)
     }
 
     fn decide_for_with_title(
@@ -12703,6 +13007,7 @@ impl Core {
         kind: Kind,
         target: &str,
         title: &str,
+        high_risk: bool,
     ) -> Option<&'static str> {
         // A grant for one conversation holds in that conversation, for the person's own work in
         // it: not for work another bot asked for, and not in a routine's run.
@@ -12713,7 +13018,7 @@ impl Core {
             .map(|r| r.conversation.as_str());
         let mut choice = Some(APPROVE);
         for who in std::iter::once(bot).chain(askers.iter().map(String::as_str)) {
-            match self.decide_alone_with_title(who, kind, target, title, conversation) {
+            match self.decide_alone_with_title(who, kind, target, title, conversation, high_risk) {
                 Some(DENY) => return Some(DENY),
                 Some(_) => {}
                 None => choice = None,
@@ -12723,16 +13028,6 @@ impl Core {
     }
 
     /// What the permissions of the one bot `bot` say; `conversation` is the one whose grants count.
-    fn decide_alone(
-        &self,
-        bot: &str,
-        kind: Kind,
-        target: &str,
-        conversation: Option<&str>,
-    ) -> Option<&'static str> {
-        self.decide_alone_with_title(bot, kind, target, "", conversation)
-    }
-
     fn decide_alone_with_title(
         &self,
         bot: &str,
@@ -12740,6 +13035,7 @@ impl Core {
         target: &str,
         title: &str,
         conversation: Option<&str>,
+        high_risk: bool,
     ) -> Option<&'static str> {
         let hard_stop = self.is_hard_stop_action(bot, kind, target, title);
         let known = self.store.level(bot, kind).and_then(|level| {
@@ -12748,8 +13044,8 @@ impl Core {
                 // A blocked tool is refused whatever the level and whatever was granted.
                 _ if blocked => Some(DENY),
                 Level::Never => Some(DENY),
-                // Tier-3 hard-stops ALWAYS ask, overriding Level::Always and any grants.
-                _ if hard_stop => None,
+                // Tier-3 hard-stops and high-risk actions ALWAYS ask, overriding Level::Always and any grants.
+                _ if hard_stop || high_risk => None,
                 Level::Always => Some(APPROVE),
                 Level::ReadOnly
                     if kind == Kind::Connector && self.store.is_confirmed_read(bot, target)? =>
@@ -12911,7 +13207,7 @@ impl Core {
                         }
                     }
                     // A question is closed only once the engine took the answer.
-                    (Settles::Question(q, grant, _), None) => {
+                    (Settles::Question(q, grant, _, risk_approval), None) => {
                         if let Some(r) = self.engines.get_mut(bot) {
                             r.answering_questions.remove(q);
                         }
@@ -12919,7 +13215,11 @@ impl Core {
                             Ok(()) => self.broadcast(&json!({"type": "bots_changed"})),
                             Err(e) => log!("bot {bot}: question not closed: {e}"),
                         }
-                        if let Some((kind, target, scope, here)) = grant {
+                        if let Some(approval) = risk_approval
+                            && let Some(r) = self.engines.get_mut(bot)
+                        {
+                            r.risk_approvals.push_back(approval.clone());
+                        } else if let Some((kind, target, scope, here)) = grant {
                             let grant = Grant {
                                 kind: *kind,
                                 target: target.clone(),
@@ -12938,7 +13238,7 @@ impl Core {
                             }
                         }
                     }
-                    (Settles::Question(q, _, approved), Some(_)) => {
+                    (Settles::Question(q, _, approved, _), Some(_)) => {
                         if let Some(r) = self.engines.get_mut(bot) {
                             r.answering_questions.remove(q);
                         }
@@ -13217,12 +13517,18 @@ impl Core {
                 label,
                 approved,
                 approved_action,
+                risk_approval,
             } => {
                 if let Some(r) = self.engines.get_mut(bot) {
                     r.answering_questions.remove(&question);
                 }
                 match error {
                     None => {
+                        if let Some(approval) = risk_approval
+                            && let Some(r) = self.engines.get_mut(bot)
+                        {
+                            r.risk_approvals.push_back(approval);
+                        }
                         match self.take_question(bot, &conversation, &question) {
                             Ok(()) => self.broadcast(&json!({"type": "bots_changed"})),
                             Err(e) => log!("bot {bot}: question not closed: {e}"),
@@ -14544,7 +14850,7 @@ impl Core {
         if self.store.is_blocked(bot, &tool).map_err(unread)? {
             return Err(format!("the tool `{}` is blocked for this bot", w.tool));
         }
-        match self.decide_alone(bot, Kind::Connector, &tool, None) {
+        match self.decide_alone_with_title(bot, Kind::Connector, &tool, "", None, false) {
             Some(APPROVE) => Ok(tool),
             Some(_) => Err("the bot may not use connector tools".into()),
             None => Err(format!(

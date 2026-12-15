@@ -1883,6 +1883,7 @@ impl Bridge {
             target,
             kind,
             secret: None,
+            risk: None,
         });
     }
 
@@ -1907,6 +1908,7 @@ impl Bridge {
             target: Some(target),
             kind: Some(kind),
             secret: None,
+            risk: None,
         });
     }
 

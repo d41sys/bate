@@ -125,6 +125,8 @@ struct Engine {
     /// Last model context window reported by a `token` answer.
     last_context: Arc<Mutex<Option<usize>>>,
     auto_route_fast: bool,
+    browser_ctx: Arc<Mutex<Option<proto::risk::BrowserContext>>>,
+    desktop_ctx: Arc<Mutex<std::collections::HashMap<String, proto::risk::DesktopContext>>>,
 }
 
 /// The model from the environment (`BATE_MODEL`), if any.
@@ -228,6 +230,8 @@ fn main() {
         context_snapshot: Arc::new(Mutex::new(None)),
         last_context: Arc::new(Mutex::new(None)),
         auto_route_fast: false,
+        browser_ctx: Arc::default(),
+        desktop_ctx: Arc::default(),
     };
     while let Ok(input) = rx.recv() {
         match input {
@@ -865,6 +869,8 @@ impl Engine {
             context_snapshot: self.context_snapshot.clone(),
             last_context: self.last_context.clone(),
             pinned_system: std::sync::OnceLock::new(),
+            browser_ctx: self.browser_ctx.clone(),
+            desktop_ctx: self.desktop_ctx.clone(),
         };
         if let Some((policy, breaker)) = &self.fallback {
             turn.set_fallback_policy(policy.clone(), breaker.clone());

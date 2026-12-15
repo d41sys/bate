@@ -12,11 +12,12 @@ use crate::{Out, Work};
 use proto::connectors::Connector;
 use proto::permissions::{APPROVE, DENY, Kind};
 use proto::projects::Peer;
+use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::{
     CheckResult, ContextCategory, ContextReport, ContextSegment, Event, TurnEnd, TurnMode,
 };
 use serde_json::{Map, Value, json};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::io::Read as _;
@@ -117,6 +118,10 @@ pub struct Turn {
     /// Static system prompt snapshot pinned once per turn so mid-turn `memory/*.md` edits do not
     /// mutate message 0 and invalidate provider prompt prefix caches.
     pub pinned_system: OnceLock<String>,
+    /// Last browser page snapshot seen in this engine, used for deterministic high-risk gates.
+    pub browser_ctx: Arc<Mutex<Option<BrowserContext>>>,
+    /// Last desktop accessibility tree per app (lowercased), used for deterministic high-risk gates.
+    pub desktop_ctx: Arc<Mutex<HashMap<String, DesktopContext>>>,
 }
 
 /// What the turn waited for: the id of the question or message, then the choice or the
@@ -3292,7 +3297,17 @@ impl Turn {
                 } else {
                     "click"
                 };
-                format!("Browser: {button} {kind} at ({}, {})", arg("x"), arg("y"))
+                let coord = |key: &str| {
+                    args.get(key)
+                        .and_then(Value::as_f64)
+                        .map(|n| (if n == 0.0 { 0.0 } else { n }).to_string())
+                        .unwrap_or_else(|| arg(key))
+                };
+                format!(
+                    "Browser: {button} {kind} at ({}, {})",
+                    coord("x"),
+                    coord("y")
+                )
             }
             "type" => match args.get("secret") {
                 Some(_) => format!(
@@ -3332,7 +3347,7 @@ impl Turn {
             "forward" => "Browser: go forward".to_owned(),
             "reload" => "Browser: reload the page".to_owned(),
             "scroll" => format!("Browser: scroll {}", arg("direction")),
-            "press" => match args.get("element") {
+            "press" => match args.get("element").filter(|v| !v.is_null()) {
                 Some(_) => format!(
                     "Browser: press {} on element {}",
                     arg("key"),
@@ -3371,14 +3386,24 @@ impl Turn {
         } else {
             (Kind::BrowserAct, format!("browser_act:{action_name}"))
         };
-        self.allowed(kind, target, title)?;
+        let risk = {
+            let ctx = lock(&self.browser_ctx);
+            proto::risk::classify_browser_action(args, ctx.as_ref())
+        };
+        self.allowed_with_risk(kind, target, title, risk)?;
         let id = self.wait_on("b");
         self.out.send(&Event::Browser {
             request: id.clone(),
             action: args.clone(),
         });
         match self.answer(&id) {
-            Some(result) => result,
+            Some(Ok(output)) => {
+                if let Some(ctx) = BrowserContext::from_output(&output) {
+                    *lock(&self.browser_ctx) = Some(ctx);
+                }
+                Ok(output)
+            }
+            Some(Err(e)) => Err(e),
             None => Err("Aborted by the user".into()),
         }
     }
@@ -3391,15 +3416,34 @@ impl Turn {
         // reads all of it.
         let what = proto::desktop::permission_target(args)?;
         validate_args(DESKTOP, desktop_schema(), args)?;
-        self.allowed(Kind::Desktop, what.clone(), format!("Desktop: {what}"))?;
+        let app = args.get("app").and_then(Value::as_str).unwrap_or("");
+        let risk = {
+            let ctxs = lock(&self.desktop_ctx);
+            proto::risk::classify_desktop_action(args, ctxs.get(&app.trim().to_ascii_lowercase()))
+        };
+        self.allowed_with_risk(
+            Kind::Desktop,
+            what.clone(),
+            format!("Desktop: {what}"),
+            risk,
+        )?;
         let id = self.wait_on("d");
         self.out.send(&Event::Desktop {
             request: id.clone(),
             action: args.clone(),
         });
         match self.answer(&id) {
-            Some(Ok(output)) if is_context => Ok(mark_untrusted_screen_context(&output)),
-            Some(result) => result,
+            Some(Ok(output)) => {
+                if let Some(ctx) = DesktopContext::from_output(&output) {
+                    lock(&self.desktop_ctx).insert(ctx.app.to_ascii_lowercase(), ctx);
+                }
+                if is_context {
+                    Ok(mark_untrusted_screen_context(&output))
+                } else {
+                    Ok(output)
+                }
+            }
+            Some(Err(e)) => Err(e),
             None => Err("Aborted by the user".into()),
         }
     }
@@ -3734,6 +3778,17 @@ impl Turn {
 
     /// Asks whether the action may run; an error is what the model is told when it may not.
     fn allowed(&self, kind: Kind, target: String, title: String) -> Result<(), String> {
+        self.allowed_with_risk(kind, target, title, None)
+    }
+
+    /// Like `allowed`, attaching deterministic high-risk metadata that forces one-shot approval.
+    fn allowed_with_risk(
+        &self,
+        kind: Kind,
+        target: String,
+        title: String,
+        risk: Option<RiskSummary>,
+    ) -> Result<(), String> {
         let _guard = lock(&self.answers.handshake);
         let id = self.wait_on("q");
         self.out.send(&Event::Question {
@@ -3743,6 +3798,7 @@ impl Turn {
             kind: Some(kind),
             target: Some(target),
             secret: None,
+            risk,
         });
         match self.answer(&id) {
             Some(Ok(choice)) if choice == APPROVE => Ok(()),
@@ -3779,6 +3835,7 @@ impl Turn {
                 name: name.to_owned(),
                 site: site.to_owned(),
             }),
+            risk: None,
         });
         match self.answer(&id) {
             Some(Ok(choice)) if choice == APPROVE => Ok(format!(

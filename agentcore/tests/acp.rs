@@ -412,6 +412,7 @@ fn the_agents_permission_request_is_a_question_the_service_decides() {
             kind: Some(Kind::Run),
             target: Some("ls -la".into()),
             secret: None,
+            risk: None,
         };
         assert_eq!(bridge.next(), question);
         let wrong = Op::Answer {
@@ -1273,6 +1274,7 @@ fn client_fs_read_text_file_is_permission_gated_and_supports_slicing() {
             kind: Some(Kind::Read),
             target: Some("note.txt".into()),
             secret: None,
+            risk: None,
         }
     );
     assert_eq!(
@@ -1299,6 +1301,7 @@ fn client_fs_read_text_file_is_permission_gated_and_supports_slicing() {
             kind: Some(Kind::Read),
             target: Some("note.txt".into()),
             secret: None,
+            risk: None,
         }
     );
     assert_eq!(
@@ -1358,6 +1361,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
             kind: Some(Kind::Write),
             target: Some("sub/created.txt".into()),
             secret: None,
+            risk: None,
         }
     );
     assert_eq!(
@@ -1417,6 +1421,7 @@ fn client_fs_write_text_file_is_permission_gated_and_emits_kept_undo() {
             kind: Some(Kind::Write),
             target: Some("existing.txt".into()),
             secret: None,
+            risk: None,
         }
     );
     assert_eq!(
@@ -1475,6 +1480,7 @@ fn client_terminal_lifecycle_is_permission_gated_and_strips_api_key() {
             kind: Some(Kind::Run),
             target: Some("/bin/sh -c printf ran > touched.txt".into()),
             secret: None,
+            risk: None,
         }
     );
     assert_eq!(
@@ -1678,6 +1684,7 @@ fn multi_location_edit_prompts_with_all_paths_and_never_falls_back_to_allow_alwa
         kind,
         target,
         secret,
+        ..
     } = bridge.next()
     else {
         panic!("expected a permission question");
