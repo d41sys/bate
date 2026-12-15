@@ -8,7 +8,7 @@
 //! outlining it (`.item.marked`).
 
 use super::FIND_KEY;
-use crate::app::{App, Screen};
+use crate::app::{App, COMPOSER, Screen};
 use crate::chat::Shown;
 use crate::controls;
 use crate::forms;
@@ -94,13 +94,17 @@ pub fn open_find(app: &mut App, act: &mut Act) -> bool {
     true
 }
 
-/// Done, or Esc in the box: the bar goes. The words stay for the next time; what was found does not.
-pub fn close_find(app: &mut App) {
+/// Done, or Esc in the box: the bar goes and focus returns to the composer on the chat screen.
+/// The words stay for the next time; what was found does not.
+pub fn close_find(app: &mut App, act: &mut Act) {
     app.talk.find.open = false;
     app.talk.find.reach = None;
     app.talk.find.hits = None;
     app.talk.find.at = 0;
     app.state.unwatch(FIND_KEY);
+    if app.screen == Screen::Chat {
+        act.focus(COMPOSER);
+    }
 }
 
 /// The words in the box changed.
@@ -314,7 +318,7 @@ pub fn bar(app: &App, k: &Tokens) -> Option<V> {
                 true
             }
             "Escape" => {
-                close_find(app);
+                close_find(app, act);
                 true
             }
             _ => false,
@@ -344,7 +348,7 @@ pub fn bar(app: &App, k: &Tokens) -> Option<V> {
                 .weight(500)
                 .color(k.fg),
         )
-        .on_press(close_find);
+        .on_press_with(close_find);
     let mut bar = col().key("find-box").shrink(0.0).child(column_in(
         crate::starters::lane(app),
         row()

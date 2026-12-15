@@ -7,7 +7,7 @@
 
 mod support;
 
-use native::app::{App, LOG, picture_now};
+use native::app::{App, COMPOSER, LOG, SEND, STOP, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture, Reply};
 use native::talk::{self, FIND, FIND_INPUT, JUMP, METER};
@@ -273,6 +273,105 @@ fn done_closes_the_bar_keeps_the_words_and_searches_them_again_when_it_is_opened
     assert_eq!(input["value"], "plum");
     assert_eq!(count(&mut w), "1 of 3");
     assert_eq!(requests_of(&w.service, "search").len(), 2);
+}
+
+#[test]
+fn closing_find_by_escape_or_done_restores_focus_to_the_composer() {
+    let mut w = opened_on(Data::sample(), "b1");
+    find_for(&mut w, "plum");
+    assert_eq!(
+        w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
+        Some(FIND_INPUT)
+    );
+    assert!(w.rt.key_down(&KeyEvent::new("Escape")));
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, FIND));
+    assert_eq!(
+        w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
+        Some(COMPOSER),
+        "Escape returns focus to the composer"
+    );
+    assert!(w.rt.type_text("After escape."));
+    w.rt.finish_rows();
+    assert_eq!(w.rt.state().text, "After escape.");
+
+    w.rt.update(|app, _| app.text.clear());
+    w.rt.finish_rows();
+    assert!(w.rt.key_down(&KeyEvent::new("f").cmd()));
+    w.rt.finish_rows();
+    type_into(&mut w, FIND_INPUT, "s");
+    settle(&mut w.rt, |a| a.talk.find.hits.is_some() && a.state.idle());
+    w.rt.finish_rows();
+    press(&mut w, "find-done");
+    assert!(!has_key(&mut w.rt, FIND));
+    assert_eq!(
+        w.rt.focused().map(|k| k.as_str().to_owned()).as_deref(),
+        Some(COMPOSER),
+        "Done returns focus to the composer"
+    );
+    assert!(w.rt.type_text("After done."));
+    w.rt.finish_rows();
+    assert_eq!(w.rt.state().text, "After done.");
+}
+
+#[test]
+fn while_working_typed_words_show_queue_send_alongside_stop_and_empty_shows_stop_only() {
+    let mut w = opened_on(Data::sample(), "b1");
+    w.service
+        .say("b1", json!({"type": "turn_start", "nonce": "n-busy"}));
+    settle(&mut w.rt, |a| a.state.running);
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, STOP), "Stop renders while working");
+    assert!(
+        !has_key(&mut w.rt, SEND),
+        "Send stays hidden while the composer is empty during a turn"
+    );
+    assert_eq!(
+        node(&mut w.rt, STOP).expect("stop")["label"],
+        "Stop the bot"
+    );
+
+    type_into(&mut w, COMPOSER, "Follow up next.");
+    let send = node(&mut w.rt, SEND).expect("Send shows when words are typed while working");
+    assert_eq!(send["label"], "Queue message");
+    assert_ne!(send["disabled"], true);
+    let stop = node(&mut w.rt, STOP).expect("Stop stays visible alongside Queue message");
+    assert_eq!(stop["label"], "Stop the bot");
+    assert_ne!(stop["disabled"], true);
+    let (send_rect, stop_rect) = (by_key(&mut w.rt, SEND), by_key(&mut w.rt, STOP));
+    assert!(
+        send_rect.x + send_rect.w <= stop_rect.x + 0.01,
+        "Queue message sits right before Stop"
+    );
+
+    press(&mut w, SEND);
+    let sent = w.service.wait_request(|r| r["type"] == "prompt");
+    assert_eq!(sent["bot"], "b1");
+    assert_eq!(sent["text"], "Follow up next.");
+    assert!(
+        requests_of(&w.service, "abort").is_empty(),
+        "queueing a message does not abort the turn"
+    );
+    assert_eq!(w.rt.state().text, "");
+    assert!(
+        !has_key(&mut w.rt, SEND),
+        "after queueing, empty composer shows Stop only again"
+    );
+    assert!(has_key(&mut w.rt, STOP));
+
+    // When a question waits during a turn, Send is labelled "Send instead".
+    w.service.say(
+        "b1",
+        json!({"type": "question", "question": "q-busy", "title": "Run a command",
+            "options": ["Approve", "Deny"], "kind": "run", "target": "date"}),
+    );
+    settle(&mut w.rt, |a| !a.state.questions.is_empty());
+    w.rt.finish_rows();
+    type_into(&mut w, COMPOSER, "Do something else.");
+    assert_eq!(
+        node(&mut w.rt, SEND).expect("Send instead")["label"],
+        "Send instead"
+    );
 }
 
 #[test]

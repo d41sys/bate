@@ -105,6 +105,14 @@ struct Drag {
     to: usize,
 }
 
+/// Outcome of the latest Undo request in this conversation, shown in the Changes pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UndoNotice {
+    Reverted,
+    Conflict,
+    Failed(String),
+}
+
 #[derive(Debug, Default)]
 pub struct Page {
     open: Option<Subject>,
@@ -132,6 +140,8 @@ pub struct Page {
     sending: bool,
     sent: bool,
     failed: Option<String>,
+    undo_pending: Option<String>,
+    undo_notice: Option<UndoNotice>,
 }
 
 impl Page {
@@ -253,15 +263,19 @@ pub fn close(app: &mut App) {
     app.state.unwatch("changes:");
     app.forms.forget_prefix("changes:");
     let page = &mut app.changes;
-    let (want, store, comments) = (
+    let (want, store, comments, undo_pending, undo_notice) = (
         page.want,
         page.store.take(),
         std::mem::take(&mut page.comments),
+        page.undo_pending.take(),
+        page.undo_notice.take(),
     );
     *page = Page {
         want,
         store,
         comments,
+        undo_pending,
+        undo_notice,
         epoch: page.epoch + 1,
         made: page.made,
         ..Page::default()
@@ -271,6 +285,8 @@ pub fn close(app: &mut App) {
 /// What is left of a conversation when another is shown: the pane, and the outcome of its Undos.
 pub fn forget(app: &mut App) {
     close(app);
+    app.changes.undo_pending = None;
+    app.changes.undo_notice = None;
     app.state.unwatch("undo:");
 }
 
@@ -312,6 +328,19 @@ fn reload(app: &mut App) {
 /// What the window does when the service has said something: the diffs that came are read as rows,
 /// the files that are open and not yet asked for are asked for, and a send that ended is told.
 pub fn after(app: &mut App) {
+    if let Some(change) = app.changes.undo_pending.clone() {
+        let key = format!("undo:{change}");
+        if !app.state.pages.saves.busy(&key) {
+            let notice = match app.state.pages.saves.failure(&key) {
+                Some(f) if f.code == "changed" => Some(UndoNotice::Conflict),
+                Some(f) => Some(UndoNotice::Failed(f.message.clone())),
+                None if app.state.pages.saves.saved(&key) => Some(UndoNotice::Reverted),
+                None => None,
+            };
+            app.changes.undo_notice = notice;
+            app.changes.undo_pending = None;
+        }
+    }
     let Some(subject) = app.changes.open.clone() else {
         return;
     };
@@ -653,6 +682,42 @@ fn banner(k: &Tokens, s: &str) -> V {
     )
 }
 
+/// Dismissible status bar for the outcome of the latest Undo in this conversation.
+fn undo_status(k: &Tokens, notice: &UndoNotice) -> V {
+    let (role, fill, ink, message) = match notice {
+        UndoNotice::Reverted => (Role::Status, k.bg_soft, k.fg, "Undid the file change."),
+        UndoNotice::Conflict => (
+            Role::Alert,
+            k.warn_soft,
+            k.warn,
+            "File changed since the bot wrote it. Use Undo anyway on that call to force it.",
+        ),
+        UndoNotice::Failed(msg) => (Role::Alert, k.warn_soft, k.danger, msg.as_str()),
+    };
+    col().shrink(0.0).pad_xy(0.0, SPACE_1).child(
+        row()
+            .key("changes-undo-status")
+            .role(role)
+            .label(message)
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .pad_xy(SPACE_3, SPACE_2)
+            .radius(RADIUS_M)
+            .fill(fill)
+            .child(words(message, SIZE_UI, LEADING, ink).w(0.0).grow(1.0))
+            .child(
+                controls::ghost(
+                    k,
+                    "changes-undo-dismiss".to_owned(),
+                    "Dismiss undo notice",
+                    "Dismiss",
+                    false,
+                )
+                .on_press(|app: &mut App| app.changes.undo_notice = None),
+            ),
+    )
+}
+
 /// `.changes`: where the list comes from and Reload, the notices, the files, and the comments.
 fn changes(app: &App, k: &Tokens) -> V {
     let pages = &app.state.pages;
@@ -686,6 +751,9 @@ fn changes(app: &App, k: &Tokens) -> V {
                 .on_press(|app: &mut App| reload(app)),
         );
     let mut out = col().key("changes").grow(1.0).h(0.0).child(tools);
+    if let Some(notice) = &app.changes.undo_notice {
+        out = out.child(undo_status(k, notice));
+    }
     if let Some(why) = failed {
         out = out.child(error(k, why));
     }
@@ -1625,6 +1693,8 @@ fn undo_now(app: &mut App, change: &str, force: bool) {
     let Some(bot) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
         return;
     };
+    app.changes.undo_pending = Some(change.to_owned());
+    app.changes.undo_notice = None;
     app.run(
         &format!("undo:{change}"),
         "undo_change",
