@@ -11,8 +11,11 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use proto::connectors::{Connector, Transport};
+use proto::projects::Project;
+use proto::routines::{Routine, RoutineRun, RunOutcome};
 use proto::{MAX_EVENT_FRAME, MAX_WINDOW_FRAME, WINDOW_PROTOCOL, read_frame, write_frame};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -22,646 +25,6 @@ use crate::{desktop, paths, skills, sys};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Upper bound on interleaved frames skipped while waiting for one response.
 const MAX_PROBE_FRAMES: usize = 64;
-/// Minimum input tokens required before evaluating prompt-cache hit rates.
-const CACHE_MIN_INPUT: u64 = 20_000;
-/// Percentage-point drop from prior baseline days to recent day(s) that warns.
-const CACHE_DROP_PP: u64 = 25;
-/// Overall cache-hit percentage below which a bot warns.
-const CACHE_LOW_PCT: u64 = 20;
-
-/// Information gathered from a live `appd` instance over its Unix socket.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveStatus {
-    pub pid: Option<u64>,
-    pub version: Option<String>,
-    pub bots: usize,
-    pub running_bots: usize,
-}
-
-/// Output of `appd status [--json]`.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StatusReport {
-    pub running: bool,
-    pub home: String,
-    pub socket: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u64>,
-    pub version: Option<String>,
-    pub bots: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub running_bots: Option<usize>,
-    pub detail: String,
-}
-
-/// Severity of one diagnostic check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CheckStatus {
-    Ok,
-    Warn,
-    Fail,
-}
-
-/// Result of one `appd doctor` check.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Check {
-    pub name: &'static str,
-    pub status: CheckStatus,
-    pub detail: String,
-}
-
-/// Output of `appd doctor [--json]`.
-#[derive(Debug, Clone, Serialize)]
-pub struct DoctorReport {
-    pub healthy: bool,
-    pub checks: Vec<Check>,
-}
-
-/// Connects to `socket` with a bounded timeout, completes the `hello` handshake,
-/// queries `list_bots` (and best-effort `get_update` for the running version),
-/// and closes cleanly without spawning anything.
-pub fn probe_socket(socket: &Path) -> Result<LiveStatus, String> {
-    let mut writer = UnixStream::connect(socket).map_err(|e| e.to_string())?;
-    writer
-        .set_read_timeout(Some(PROBE_TIMEOUT))
-        .map_err(|e| e.to_string())?;
-    writer
-        .set_write_timeout(Some(PROBE_TIMEOUT))
-        .map_err(|e| e.to_string())?;
-    let reader_stream = writer.try_clone().map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(reader_stream);
-    let mut buf = Vec::new();
-
-    let greeting: Value = read_frame(&mut reader, MAX_EVENT_FRAME, &mut buf)
-        .map_err(|e| format!("failed to read greeting: {e}"))?
-        .ok_or_else(|| "socket closed before greeting".to_owned())?;
-    if greeting.get("type").and_then(Value::as_str) != Some("hello") {
-        return Err("unexpected greeting frame".to_owned());
-    }
-    let pid = greeting.get("pid").and_then(Value::as_u64);
-
-    let _ = rpc(
-        &mut writer,
-        &mut reader,
-        &mut buf,
-        "1",
-        &json!({"id": "1", "type": "hello", "protocol": WINDOW_PROTOCOL}),
-    )?;
-
-    let bots_data = rpc(
-        &mut writer,
-        &mut reader,
-        &mut buf,
-        "2",
-        &json!({"id": "2", "type": "list_bots"}),
-    )?;
-    let bot_list = bots_data
-        .get("bots")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "missing bots list in response".to_owned())?;
-    let bots = bot_list.len();
-    let running_bots = bot_list
-        .iter()
-        .filter(|b| b.get("running").and_then(Value::as_bool) == Some(true))
-        .count();
-
-    let version = rpc(
-        &mut writer,
-        &mut reader,
-        &mut buf,
-        "3",
-        &json!({"id": "3", "type": "get_update"}),
-    )
-    .ok()
-    .and_then(|data| {
-        data.get("current")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    });
-
-    Ok(LiveStatus {
-        pid,
-        version,
-        bots,
-        running_bots,
-    })
-}
-
-fn rpc(
-    writer: &mut UnixStream,
-    reader: &mut BufReader<UnixStream>,
-    buf: &mut Vec<u8>,
-    id: &str,
-    request: &Value,
-) -> Result<Value, String> {
-    write_frame(writer, request, MAX_WINDOW_FRAME).map_err(|e| format!("write failed: {e}"))?;
-    for _ in 0..MAX_PROBE_FRAMES {
-        let Some(frame) = read_frame::<Value>(reader, MAX_EVENT_FRAME, buf)
-            .map_err(|e| format!("read failed: {e}"))?
-        else {
-            return Err("socket closed before response".to_owned());
-        };
-        if frame.get("type").and_then(Value::as_str) == Some("response")
-            && frame.get("id").and_then(Value::as_str) == Some(id)
-        {
-            if frame.get("success").and_then(Value::as_bool) == Some(true) {
-                return Ok(frame.get("data").cloned().unwrap_or(Value::Null));
-            }
-            let err = frame
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("request failed");
-            return Err(err.to_owned());
-        }
-    }
-    Err("too many frames before response".to_owned())
-}
-
-/// Runs `appd status [--json]` and prints the result to stdout.
-pub fn status(json_output: bool) -> io::Result<()> {
-    let report = collect_status(&paths::home(), &paths::socket());
-    write_status(&mut io::stdout().lock(), &report, json_output)
-}
-
-/// Runs `appd doctor [--json]`, prints the report to stdout, and returns
-/// `Ok(true)` when zero checks failed or `Ok(false)` if any check failed.
-pub fn doctor(json_output: bool) -> io::Result<bool> {
-    let explicit_engine = std::env::var_os("APPD_ENGINE").is_some_and(|v| !v.is_empty());
-    let path_env = std::env::var_os("PATH");
-    let report = collect_doctor(
-        &paths::home(),
-        &paths::run_dir(),
-        &paths::logs(),
-        &paths::socket(),
-        &paths::db(),
-        &proto::engine_program(),
-        !explicit_engine,
-        path_env.as_deref(),
-        &desktop::exe(),
-    );
-    write_doctor(&mut io::stdout().lock(), &report, json_output)?;
-    Ok(report.healthy)
-}
-
-fn collect_status(home: &Path, socket: &Path) -> StatusReport {
-    match probe_socket(socket) {
-        Ok(live) => {
-            let detail = format_live_detail(&live);
-            StatusReport {
-                running: true,
-                home: home.display().to_string(),
-                socket: socket.display().to_string(),
-                pid: live.pid,
-                version: live.version,
-                bots: Some(live.bots),
-                running_bots: Some(live.running_bots),
-                detail,
-            }
-        }
-        Err(why) => {
-            let detail = if !home.exists() {
-                "data directory does not exist yet".to_owned()
-            } else if !socket.exists() {
-                "socket not found".to_owned()
-            } else {
-                format!("socket unreachable: {why}")
-            };
-            StatusReport {
-                running: false,
-                home: home.display().to_string(),
-                socket: socket.display().to_string(),
-                pid: None,
-                version: None,
-                bots: None,
-                running_bots: None,
-                detail,
-            }
-        }
-    }
-}
-
-fn format_live_detail(live: &LiveStatus) -> String {
-    let mut parts = Vec::new();
-    if let Some(version) = &live.version {
-        parts.push(format!("version {version}"));
-    }
-    if let Some(pid) = live.pid {
-        parts.push(format!("pid {pid}"));
-    }
-    let word = if live.bots == 1 { "bot" } else { "bots" };
-    if live.running_bots > 0 {
-        parts.push(format!(
-            "{} {word}, {} active",
-            live.bots, live.running_bots
-        ));
-    } else {
-        parts.push(format!("{} {word}", live.bots));
-    }
-    parts.join(", ")
-}
-
-fn write_status(out: &mut impl Write, report: &StatusReport, json_output: bool) -> io::Result<()> {
-    if json_output {
-        let pretty = serde_json::to_string_pretty(report).map_err(io::Error::other)?;
-        writeln!(out, "{pretty}")?;
-    } else {
-        let state = if report.running { "running" } else { "stopped" };
-        writeln!(out, "status: {state} ({})", report.detail)?;
-        writeln!(out, "home:   {}", report.home)?;
-        writeln!(out, "socket: {}", report.socket)?;
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_doctor(
-    home: &Path,
-    run: &Path,
-    logs: &Path,
-    socket: &Path,
-    db: &Path,
-    engine: &Path,
-    allow_engine_path_fallback: bool,
-    path_env: Option<&OsStr>,
-    helper_exe: &Path,
-) -> DoctorReport {
-    let checks = vec![
-        check_home_dir(home, run, logs),
-        check_socket(socket),
-        check_database(db),
-        check_delivery_outbox(db),
-        check_engine(engine, allow_engine_path_fallback, path_env),
-        check_helper(helper_exe),
-        check_logs(logs),
-        check_prompt_cache(db),
-        check_skills(home, db, path_env),
-    ];
-    let healthy = !checks.iter().any(|c| c.status == CheckStatus::Fail);
-    DoctorReport { healthy, checks }
-}
-
-fn write_doctor(out: &mut impl Write, report: &DoctorReport, json_output: bool) -> io::Result<()> {
-    if json_output {
-        let pretty = serde_json::to_string_pretty(report).map_err(io::Error::other)?;
-        writeln!(out, "{pretty}")?;
-    } else {
-        for check in &report.checks {
-            let tag = match check.status {
-                CheckStatus::Ok => "[OK]",
-                CheckStatus::Warn => "[WARN]",
-                CheckStatus::Fail => "[FAIL]",
-            };
-            writeln!(out, "{tag:<6} {}: {}", check.name, check.detail)?;
-        }
-    }
-    Ok(())
-}
-
-fn check_private_dir(path: &Path) -> Result<u32, (CheckStatus, String)> {
-    let meta = match fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err((
-                CheckStatus::Warn,
-                format!("{} does not exist yet", path.display()),
-            ));
-        }
-        Err(e) => return Err((CheckStatus::Fail, format!("{}: {e}", path.display()))),
-    };
-    if !meta.is_dir() {
-        return Err((
-            CheckStatus::Fail,
-            format!("{} is not a directory", path.display()),
-        ));
-    }
-    let mode = meta.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return Err((
-            CheckStatus::Fail,
-            format!("{} has mode {mode:04o} (expected 0700)", path.display()),
-        ));
-    }
-    Ok(mode)
-}
-
-fn check_home_dir(home: &Path, run: &Path, logs: &Path) -> Check {
-    let mode = match check_private_dir(home) {
-        Ok(mode) => mode,
-        Err((status, detail)) => {
-            return Check {
-                name: "home_dir",
-                status,
-                detail,
-            };
-        }
-    };
-    for sub in [run, logs] {
-        if let Err((CheckStatus::Fail, detail)) = check_private_dir(sub) {
-            return Check {
-                name: "home_dir",
-                status: CheckStatus::Fail,
-                detail,
-            };
-        }
-    }
-    Check {
-        name: "home_dir",
-        status: CheckStatus::Ok,
-        detail: format!("{} (mode {mode:04o})", home.display()),
-    }
-}
-
-fn check_socket(socket: &Path) -> Check {
-    let meta = match fs::metadata(socket) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Check {
-                name: "socket",
-                status: CheckStatus::Warn,
-                detail: format!("{} not found (service stopped)", socket.display()),
-            };
-        }
-        Err(e) => {
-            return Check {
-                name: "socket",
-                status: CheckStatus::Fail,
-                detail: format!("{}: {e}", socket.display()),
-            };
-        }
-    };
-    let mode = meta.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return Check {
-            name: "socket",
-            status: CheckStatus::Fail,
-            detail: format!("{} has mode {mode:04o} (expected 0600)", socket.display()),
-        };
-    }
-    match probe_socket(socket) {
-        Ok(live) => Check {
-            name: "socket",
-            status: CheckStatus::Ok,
-            detail: format!(
-                "{} responsive (mode {mode:04o}, {})",
-                socket.display(),
-                format_live_detail(&live)
-            ),
-        },
-        Err(why) => Check {
-            name: "socket",
-            status: CheckStatus::Warn,
-            detail: format!(
-                "{} present (mode {mode:04o}) but unreachable ({why})",
-                socket.display()
-            ),
-        },
-    }
-}
-
-fn check_database(db: &Path) -> Check {
-    let meta = match fs::metadata(db) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Check {
-                name: "database",
-                status: CheckStatus::Warn,
-                detail: format!("{} not created yet", db.display()),
-            };
-        }
-        Err(e) => {
-            return Check {
-                name: "database",
-                status: CheckStatus::Fail,
-                detail: format!("{}: {e}", db.display()),
-            };
-        }
-    };
-    if !meta.is_file() {
-        return Check {
-            name: "database",
-            status: CheckStatus::Fail,
-            detail: format!("{} is not a regular file", db.display()),
-        };
-    }
-    let mode = meta.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return Check {
-            name: "database",
-            status: CheckStatus::Fail,
-            detail: format!("{} has mode {mode:04o} (expected 0600)", db.display()),
-        };
-    }
-    match quick_check_db(db) {
-        Ok(()) => Check {
-            name: "database",
-            status: CheckStatus::Ok,
-            detail: format!(
-                "{} ok (mode {mode:04o}, {} bytes)",
-                db.display(),
-                meta.len()
-            ),
-        },
-        Err(why) => Check {
-            name: "database",
-            status: CheckStatus::Fail,
-            detail: format!("{} failed quick_check: {why}", db.display()),
-        },
-    }
-}
-
-fn quick_check_db(db: &Path) -> Result<(), String> {
-    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|e| e.to_string())?;
-    conn.busy_timeout(PROBE_TIMEOUT)
-        .map_err(|e| e.to_string())?;
-    let mut stmt = conn
-        .prepare("PRAGMA quick_check")
-        .map_err(|e| e.to_string())?;
-    let rows: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(|e| e.to_string())?
-        .collect::<rusqlite::Result<Vec<String>>>()
-        .map_err(|e| e.to_string())?;
-    if rows.len() == 1 && rows[0] == "ok" {
-        Ok(())
-    } else if rows.is_empty() {
-        Err("empty result".to_owned())
-    } else {
-        Err(rows.into_iter().take(5).collect::<Vec<_>>().join("; "))
-    }
-}
-
-/// Counts dead-lettered routine channel deliveries read-only. Never reads or prints
-/// message bodies, `last_error`, or any secret material; tolerates a missing DB or table.
-fn check_delivery_outbox(db: &Path) -> Check {
-    if !db.exists() {
-        return Check {
-            name: "delivery_outbox",
-            status: CheckStatus::Ok,
-            detail: "no dead-lettered deliveries".to_owned(),
-        };
-    }
-    let count = read_dead_letter_outbox_count(db).unwrap_or(0);
-    if count == 0 {
-        Check {
-            name: "delivery_outbox",
-            status: CheckStatus::Ok,
-            detail: "no dead-lettered deliveries".to_owned(),
-        }
-    } else {
-        let noun = if count == 1 { "delivery" } else { "deliveries" };
-        Check {
-            name: "delivery_outbox",
-            status: CheckStatus::Warn,
-            detail: format!("{count} dead-lettered routine {noun}"),
-        }
-    }
-}
-
-fn read_dead_letter_outbox_count(db: &Path) -> Option<u64> {
-    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    let _ = conn.busy_timeout(PROBE_TIMEOUT);
-    let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM delivery_outbox WHERE dead_lettered = 1",
-            [],
-            |r| r.get(0),
-        )
-        .ok()?;
-    u64::try_from(count).ok()
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-fn resolve_executable(
-    program: &Path,
-    allow_path_fallback: bool,
-    path_env: Option<&OsStr>,
-) -> Option<PathBuf> {
-    let has_dir = program.components().count() > 1;
-    if has_dir && is_executable_file(program) {
-        return Some(program.to_path_buf());
-    }
-    if has_dir && !allow_path_fallback {
-        return None;
-    }
-    let name = program.file_name()?;
-    let path_env = path_env?;
-    for dir in std::env::split_paths(path_env) {
-        let candidate = dir.join(name);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-fn check_engine(program: &Path, allow_path_fallback: bool, path_env: Option<&OsStr>) -> Check {
-    match resolve_executable(program, allow_path_fallback, path_env) {
-        Some(found) => Check {
-            name: "engine",
-            status: CheckStatus::Ok,
-            detail: format!("{} found", found.display()),
-        },
-        None => Check {
-            name: "engine",
-            status: CheckStatus::Warn,
-            detail: format!("{} not found or not executable", program.display()),
-        },
-    }
-}
-
-fn check_helper(helper_exe: &Path) -> Check {
-    let shown = if helper_exe.ends_with("Bate Helper.app/Contents/MacOS/bate-helper") {
-        desktop::app(helper_exe)
-    } else {
-        helper_exe
-    };
-    if helper_exe.exists() {
-        Check {
-            name: "helper",
-            status: CheckStatus::Ok,
-            detail: format!("{} installed", shown.display()),
-        }
-    } else {
-        Check {
-            name: "helper",
-            status: CheckStatus::Warn,
-            detail: format!("{} not installed", shown.display()),
-        }
-    }
-}
-
-fn check_logs(logs_dir: &Path) -> Check {
-    let dir_meta = match fs::metadata(logs_dir) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Check {
-                name: "logs",
-                status: CheckStatus::Warn,
-                detail: format!("{} does not exist yet", logs_dir.display()),
-            };
-        }
-        Err(e) => {
-            return Check {
-                name: "logs",
-                status: CheckStatus::Fail,
-                detail: format!("{}: {e}", logs_dir.display()),
-            };
-        }
-    };
-    if !dir_meta.is_dir() {
-        return Check {
-            name: "logs",
-            status: CheckStatus::Fail,
-            detail: format!("{} is not a directory", logs_dir.display()),
-        };
-    }
-    let log_file = logs_dir.join("appd.log");
-    let meta = match fs::metadata(&log_file) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Check {
-                name: "logs",
-                status: CheckStatus::Warn,
-                detail: format!("{} not created yet", log_file.display()),
-            };
-        }
-        Err(e) => {
-            return Check {
-                name: "logs",
-                status: CheckStatus::Fail,
-                detail: format!("{}: {e}", log_file.display()),
-            };
-        }
-    };
-    let current = meta.len();
-    let total: u64 = fs::read_dir(logs_dir).map_or(current, |entries| {
-        entries
-            .flatten()
-            .filter_map(|e| e.metadata().ok())
-            .filter(|m| m.is_file())
-            .map(|m| m.len())
-            .sum()
-    });
-    let detail = if total > current {
-        format!(
-            "{} ({current} bytes; {total} bytes total)",
-            log_file.display()
-        )
-    } else {
-        format!("{} ({current} bytes)", log_file.display())
-    };
-    Check {
-        name: "logs",
-        status: CheckStatus::Ok,
-        detail,
-    }
-}
-
 fn check_prompt_cache(db: &Path) -> Check {
     let ok = |detail: String| Check {
         name: "prompt_cache",
@@ -922,6 +285,498 @@ fn check_skills(home: &Path, db: &Path, path_env: Option<&OsStr>) -> Check {
         }
     }
 }
+
+fn is_existing_dir(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+fn check_connectors(db: &Path, path_env: Option<&OsStr>) -> Check {
+    let conn = match open_readonly_db(db) {
+        Ok(Some(conn)) => conn,
+        Ok(None) => {
+            return Check {
+                name: "connectors",
+                status: CheckStatus::Ok,
+                detail: "database not created yet".to_owned(),
+            };
+        }
+        Err(why) => {
+            return Check {
+                name: "connectors",
+                status: CheckStatus::Warn,
+                detail: format!("database unreadable: {why}"),
+            };
+        }
+    };
+
+    match inspect_connectors(&conn, path_env) {
+        Ok((checked, issues)) if issues.is_empty() => {
+            let detail = if checked == 0 {
+                "no enabled stdio connectors".to_owned()
+            } else {
+                let word = if checked == 1 {
+                    "connector"
+                } else {
+                    "connectors"
+                };
+                format!("{checked} enabled stdio {word} ok")
+            };
+            Check {
+                name: "connectors",
+                status: CheckStatus::Ok,
+                detail,
+            }
+        }
+        Ok((_, issues)) => Check {
+            name: "connectors",
+            status: CheckStatus::Warn,
+            detail: format!(
+                "{} connector issue(s): {}",
+                issues.len(),
+                format_bounded_list(&issues)
+            ),
+        },
+        Err(why) => Check {
+            name: "connectors",
+            status: CheckStatus::Warn,
+            detail: format!("could not inspect connectors: {why}"),
+        },
+    }
+}
+
+fn inspect_connectors(
+    conn: &Connection,
+    path_env: Option<&OsStr>,
+) -> Result<(usize, Vec<String>), String> {
+    let mut checked = 0usize;
+    let mut issues = Vec::new();
+
+    if table_exists(conn, "connectors")? {
+        let mut stmt = conn
+            .prepare("SELECT name, connector FROM connectors ORDER BY bot, name")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (row_name, raw) = row.map_err(|e| e.to_string())?;
+            let Ok(connector) = serde_json::from_str::<Connector>(&raw) else {
+                // Never include raw JSON or serde error details: legacy rows could hold inline secrets.
+                issues.push(format!("{row_name} (malformed record)"));
+                continue;
+            };
+            if !connector.enabled {
+                continue;
+            }
+            if let Transport::Stdio { command, .. } = &connector.transport {
+                checked += 1;
+                if command.trim().is_empty() {
+                    issues.push(format!("{} (<empty>)", connector.name));
+                } else if resolve_executable(Path::new(command), false, path_env).is_none() {
+                    // Only report connector name and binary name — never args or env.
+                    issues.push(format!("{} ({command})", connector.name));
+                }
+            }
+        }
+    }
+
+    if table_exists(conn, "projects")? {
+        let mut stmt = conn
+            .prepare("SELECT project FROM projects ORDER BY id")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let raw = row.map_err(|e| e.to_string())?;
+            let Ok(project) = serde_json::from_str::<Project>(&raw) else {
+                continue;
+            };
+            if let Some(pc) = &project.connector {
+                checked += 1;
+                if pc.command.trim().is_empty() {
+                    issues.push(format!("{} (<empty>)", pc.name));
+                } else if resolve_executable(Path::new(&pc.command), false, path_env).is_none() {
+                    issues.push(format!("{} ({})", pc.name, pc.command));
+                }
+            }
+        }
+    }
+
+    Ok((checked, issues))
+}
+
+fn check_workspaces(db: &Path, home: &Path) -> Check {
+    let conn = match open_readonly_db(db) {
+        Ok(Some(conn)) => conn,
+        Ok(None) => {
+            return Check {
+                name: "workspaces",
+                status: CheckStatus::Ok,
+                detail: "database not created yet".to_owned(),
+            };
+        }
+        Err(why) => {
+            return Check {
+                name: "workspaces",
+                status: CheckStatus::Warn,
+                detail: format!("database unreadable: {why}"),
+            };
+        }
+    };
+
+    match inspect_workspaces(&conn, home) {
+        Ok((checked, issues)) if issues.is_empty() => {
+            let detail = if checked == 0 {
+                "no bot or project folders configured".to_owned()
+            } else {
+                let word = if checked == 1 { "folder" } else { "folders" };
+                format!("{checked} {word} ok")
+            };
+            Check {
+                name: "workspaces",
+                status: CheckStatus::Ok,
+                detail,
+            }
+        }
+        Ok((_, issues)) => Check {
+            name: "workspaces",
+            status: CheckStatus::Warn,
+            detail: format!(
+                "{} missing or non-directory folder(s): {}",
+                issues.len(),
+                format_bounded_list(&issues)
+            ),
+        },
+        Err(why) => Check {
+            name: "workspaces",
+            status: CheckStatus::Warn,
+            detail: format!("could not inspect folders: {why}"),
+        },
+    }
+}
+
+fn inspect_workspaces(conn: &Connection, home: &Path) -> Result<(usize, Vec<String>), String> {
+    let mut checked = 0usize;
+    let mut issues = Vec::new();
+    let mut bots_by_project: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    if table_exists(conn, "bots")? {
+        let has_project = column_exists(conn, "bots", "project")?;
+        let query = if has_project {
+            "SELECT id, name, project FROM bots ORDER BY id"
+        } else {
+            "SELECT id, name, NULL FROM bots ORDER BY id"
+        };
+        let mut stmt = conn.prepare(query).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (id, name, project_id) = row.map_err(|e| e.to_string())?;
+            let label = if name.trim().is_empty() {
+                id.clone()
+            } else {
+                name.trim().to_owned()
+            };
+            if let Some(pid) = project_id {
+                bots_by_project.entry(pid).or_default().push(label.clone());
+            }
+            let bot_dir = home.join("bots").join(&id);
+            checked += 1;
+            if !is_existing_dir(&bot_dir) {
+                issues.push(format!("bot {label} ({})", bot_dir.display()));
+            }
+        }
+    }
+
+    if table_exists(conn, "projects")? {
+        let mut stmt = conn
+            .prepare("SELECT id, project FROM projects ORDER BY id")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (proj_id, raw) = row.map_err(|e| e.to_string())?;
+            let Ok(project) = serde_json::from_str::<Project>(&raw) else {
+                issues.push(format!("project {proj_id} (malformed record)"));
+                continue;
+            };
+            let folder = project.folder.trim();
+            if folder.is_empty() {
+                continue;
+            }
+            checked += 1;
+            if !is_existing_dir(Path::new(folder)) {
+                let proj_label = if project.name.trim().is_empty() {
+                    proj_id.as_str()
+                } else {
+                    project.name.trim()
+                };
+                if let Some(bots) = bots_by_project.get(&proj_id)
+                    && !bots.is_empty()
+                {
+                    issues.push(format!(
+                        "project {proj_label} [{}] ({folder})",
+                        bots.join(", ")
+                    ));
+                } else {
+                    issues.push(format!("project {proj_label} ({folder})"));
+                }
+            }
+        }
+    }
+
+    Ok((checked, issues))
+}
+
+fn check_routines(db: &Path) -> Check {
+    let conn = match open_readonly_db(db) {
+        Ok(Some(conn)) => conn,
+        Ok(None) => {
+            return Check {
+                name: "routines",
+                status: CheckStatus::Ok,
+                detail: "database not created yet".to_owned(),
+            };
+        }
+        Err(why) => {
+            return Check {
+                name: "routines",
+                status: CheckStatus::Warn,
+                detail: format!("database unreadable: {why}"),
+            };
+        }
+    };
+
+    match inspect_routines(&conn) {
+        Ok((enabled, issues)) if issues.is_empty() => {
+            let detail = if enabled == 0 {
+                "no enabled routines".to_owned()
+            } else {
+                let word = if enabled == 1 { "routine" } else { "routines" };
+                format!("{enabled} enabled {word} ok")
+            };
+            Check {
+                name: "routines",
+                status: CheckStatus::Ok,
+                detail,
+            }
+        }
+        Ok((_, issues)) => Check {
+            name: "routines",
+            status: CheckStatus::Warn,
+            detail: format!(
+                "{} routine issue(s): {}",
+                issues.len(),
+                format_bounded_list(&issues)
+            ),
+        },
+        Err(why) => Check {
+            name: "routines",
+            status: CheckStatus::Warn,
+            detail: format!("could not inspect routines: {why}"),
+        },
+    }
+}
+
+fn inspect_routines(conn: &Connection) -> Result<(usize, Vec<String>), String> {
+    if !table_exists(conn, "routines")? {
+        return Ok((0, Vec::new()));
+    }
+    let has_runs = table_exists(conn, "routine_runs")?;
+    let mut stmt = conn
+        .prepare("SELECT bot, id, routine FROM routines ORDER BY bot, id")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut enabled = 0usize;
+    let mut issues = Vec::new();
+    for row in rows {
+        let (bot, id, raw) = row.map_err(|e| e.to_string())?;
+        let Ok(routine) = serde_json::from_str::<Routine>(&raw) else {
+            // Never include raw JSON or serde error details: rows contain prompts and may hold legacy hook tokens.
+            issues.push(format!("{id} (malformed record)"));
+            continue;
+        };
+        if !routine.enabled {
+            continue;
+        }
+        enabled += 1;
+        let mut failures = routine.backoff.as_ref().map_or(0, |b| b.failures);
+        if has_runs {
+            let run_failures = consecutive_routine_failures(conn, &bot, &id)?;
+            failures = failures.max(run_failures);
+        }
+        if failures >= STALLED_ROUTINE_FAILURES {
+            let label = if routine.name.trim().is_empty() {
+                id.as_str()
+            } else {
+                routine.name.trim()
+            };
+            // Never include routine prompt, precheck, webhook token, or run error details.
+            issues.push(format!("{label} ({failures} consecutive failures)"));
+        }
+    }
+
+    Ok((enabled, issues))
+}
+
+fn consecutive_routine_failures(
+    conn: &Connection,
+    bot: &str,
+    routine_id: &str,
+) -> Result<u32, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT run FROM routine_runs WHERE bot = ?1 AND routine = ?2 ORDER BY seq DESC LIMIT ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![bot, routine_id, MAX_ROUTINE_RUNS_SCAN], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|e| e.to_string())?;
+    let mut failures: u32 = 0;
+    for row in rows {
+        let raw = row.map_err(|e| e.to_string())?;
+        let Ok(run) = serde_json::from_str::<RoutineRun>(&raw) else {
+            break;
+        };
+        match run.outcome {
+            RunOutcome::Skipped | RunOutcome::Missed => continue,
+            RunOutcome::Failed => failures = failures.saturating_add(1),
+            RunOutcome::Sent | RunOutcome::Limit | RunOutcome::Silent => break,
+        }
+    }
+    Ok(failures)
+}
+
+fn check_exports_perms(home: &Path) -> Check {
+    let exports_dir = home.join("exports");
+    let dir_meta = match fs::symlink_metadata(&exports_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Check {
+                name: "exports_perms",
+                status: CheckStatus::Ok,
+                detail: format!("{} not created yet", exports_dir.display()),
+            };
+        }
+        Err(e) => {
+            return Check {
+                name: "exports_perms",
+                status: CheckStatus::Warn,
+                detail: format!("{}: {e}", exports_dir.display()),
+            };
+        }
+    };
+    if dir_meta.file_type().is_symlink() {
+        return Check {
+            name: "exports_perms",
+            status: CheckStatus::Warn,
+            detail: format!(
+                "{} is a symlink (expected private directory)",
+                exports_dir.display()
+            ),
+        };
+    }
+    if !dir_meta.is_dir() {
+        return Check {
+            name: "exports_perms",
+            status: CheckStatus::Warn,
+            detail: format!("{} is not a directory", exports_dir.display()),
+        };
+    }
+
+    let dir_mode = dir_meta.permissions().mode() & 0o777;
+    let mut issues = Vec::new();
+    if dir_mode & 0o077 != 0 {
+        issues.push(format!("exports/ ({dir_mode:04o})"));
+    }
+
+    let entries = match fs::read_dir(&exports_dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            issues.push(format!("unreadable directory: {e}"));
+            return Check {
+                name: "exports_perms",
+                status: CheckStatus::Warn,
+                detail: format!(
+                    "overly permissive or unreadable exports: {}",
+                    format_bounded_list(&issues)
+                ),
+            };
+        }
+    };
+
+    let mut checked_files = 0usize;
+    let mut bad_files: Vec<(String, u32)> = Vec::new();
+    let mut truncated = false;
+    for (idx, entry) in entries.enumerate() {
+        if idx >= MAX_EXPORTS_ENTRIES {
+            truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        checked_files += 1;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            bad_files.push((entry.file_name().to_string_lossy().into_owned(), mode));
+        }
+    }
+    bad_files.sort();
+    for (name, mode) in bad_files {
+        issues.push(format!("{name} ({mode:04o})"));
+    }
+
+    if !issues.is_empty() {
+        return Check {
+            name: "exports_perms",
+            status: CheckStatus::Warn,
+            detail: format!(
+                "overly permissive exports: {} (expected 0700 dir / 0600 files)",
+                format_bounded_list(&issues)
+            ),
+        };
+    }
+
+    let suffix = if truncated {
+        format!(", first {MAX_EXPORTS_ENTRIES} entries checked")
+    } else {
+        let word = if checked_files == 1 { "file" } else { "files" };
+        format!(", {checked_files} {word}")
+    };
+    Check {
+        name: "exports_perms",
+        status: CheckStatus::Ok,
+        detail: format!("{} ok (mode {dir_mode:04o}{suffix})", exports_dir.display()),
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -1391,5 +1246,520 @@ mod tests {
         assert!(!warn.detail.contains(&err_sentinel));
         assert!(!warn.detail.contains("b1"));
         assert!(!warn.detail.contains("telegram"));
+    }
+
+
+    #[test]
+    fn deep_checks_pass_on_fresh_home_without_creating_db() {
+        let dir = TempDir::new("fresh-deep");
+        let fresh_home = dir.path().join("fresh");
+        let run = fresh_home.join("run");
+        let logs = fresh_home.join("logs");
+        let socket = run.join("appd.sock");
+        let db = fresh_home.join("app.db");
+        let engine = dir.path().join("agentcore");
+        fs::write(&engine, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let report = collect_doctor(
+            &fresh_home,
+            &run,
+            &logs,
+            &socket,
+            &db,
+            &engine,
+            false,
+            None,
+            &dir.path().join("missing-helper"),
+        );
+
+        assert!(report.healthy, "{report:?}");
+        let names: Vec<&str> = report.checks.iter().map(|c| c.name).collect();
+        assert_eq!(
+            names,
+            [
+                "home_dir",
+                "socket",
+                "database",
+                "engine",
+                "helper",
+                "logs",
+                "connectors",
+                "workspaces",
+                "routines",
+                "exports_perms",
+            ]
+        );
+        for name in ["connectors", "workspaces", "routines", "exports_perms"] {
+            let check = report.checks.iter().find(|c| c.name == name).unwrap();
+            assert_eq!(check.status, CheckStatus::Ok, "{name}: {}", check.detail);
+            assert!(
+                check.detail.contains("not created yet"),
+                "{name}: {}",
+                check.detail
+            );
+        }
+        assert!(
+            !fresh_home.exists(),
+            "doctor must never create home directory"
+        );
+        assert!(!db.exists(), "doctor must never create app.db");
+    }
+
+    #[test]
+    fn connectors_check_flags_missing_stdio_binary_without_leaking_args_or_env() {
+        let dir = TempDir::new("connectors-check");
+        let bin_dir = dir.path().join("bin");
+        fs::create_dir(&bin_dir).unwrap();
+
+        let good_bin = bin_dir.join("ok-mcp");
+        fs::write(&good_bin, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&good_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let nonexec_bin = bin_dir.join("nonexec-mcp");
+        fs::write(&nonexec_bin, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&nonexec_bin, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let db = dir.path().join("app.db");
+        let secret_arg = ["arg", "secret", "tok", "9101"].join("-");
+        let secret_env = ["env", "secret", "tok", "9102"].join("-");
+        let secret_hdr = ["hdr", "secret", "tok", "9103"].join("-");
+        let secret_raw = ["raw", "secret", "tok", "9104"].join("-");
+
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE connectors(bot TEXT NOT NULL, name TEXT NOT NULL, connector TEXT NOT NULL, PRIMARY KEY(bot, name));",
+        )
+        .unwrap();
+
+        let mut env_map = BTreeMap::new();
+        env_map.insert("API_TOKEN".to_owned(), secret_env.clone());
+        let mut hdr_map = BTreeMap::new();
+        hdr_map.insert("Authorization".to_owned(), format!("Bearer {secret_hdr}"));
+
+        let good_explicit = Connector {
+            name: "good_explicit".to_owned(),
+            enabled: true,
+            transport: Transport::Stdio {
+                command: good_bin.to_string_lossy().into_owned(),
+                args: vec!["--token".to_owned(), secret_arg.clone()],
+                env: env_map.clone(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        };
+        let good_bare = Connector {
+            name: "good_bare".to_owned(),
+            enabled: true,
+            transport: Transport::Stdio {
+                command: "ok-mcp".to_owned(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        };
+        let http_conn = Connector {
+            name: "remote_http".to_owned(),
+            enabled: true,
+            transport: Transport::Http {
+                url: "https://example.invalid/mcp".to_owned(),
+                headers: hdr_map,
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        };
+        let disabled_bad = Connector {
+            name: "disabled_bad".to_owned(),
+            enabled: false,
+            transport: Transport::Stdio {
+                command: "/no/such/disabled-binary".to_owned(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        };
+
+        for c in [&good_explicit, &good_bare, &http_conn, &disabled_bad] {
+            conn.execute(
+                "INSERT INTO connectors(bot, name, connector) VALUES ('b1', ?1, ?2)",
+                params![&c.name, serde_json::to_string(c).unwrap()],
+            )
+            .unwrap();
+        }
+
+        let ok = check_connectors(&db, Some(bin_dir.as_os_str()));
+        assert_eq!(ok.status, CheckStatus::Ok, "{}", ok.detail);
+        assert!(
+            ok.detail.contains("2 enabled stdio connectors"),
+            "{}",
+            ok.detail
+        );
+
+        let missing_stdio = Connector {
+            name: "broken_missing".to_owned(),
+            enabled: true,
+            transport: Transport::Stdio {
+                command: "no-such-mcp-server".to_owned(),
+                args: vec!["--key".to_owned(), secret_arg.clone()],
+                env: env_map,
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        };
+        let nonexec_stdio = Connector {
+            name: "broken_nonexec".to_owned(),
+            enabled: true,
+            transport: Transport::Stdio {
+                command: nonexec_bin.to_string_lossy().into_owned(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        };
+        for c in [&missing_stdio, &nonexec_stdio] {
+            conn.execute(
+                "INSERT INTO connectors(bot, name, connector) VALUES ('b1', ?1, ?2)",
+                params![&c.name, serde_json::to_string(c).unwrap()],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO connectors(bot, name, connector) VALUES ('b1', 'bad_json', ?1)",
+            params![format!("{{\"broken\": \"{secret_raw}\"")],
+        )
+        .unwrap();
+        drop(conn);
+
+        let warn = check_connectors(&db, Some(bin_dir.as_os_str()));
+        assert_eq!(warn.status, CheckStatus::Warn, "{}", warn.detail);
+        assert!(warn.detail.contains("broken_missing"), "{}", warn.detail);
+        assert!(
+            warn.detail.contains("no-such-mcp-server"),
+            "{}",
+            warn.detail
+        );
+        assert!(warn.detail.contains("broken_nonexec"), "{}", warn.detail);
+        assert!(warn.detail.contains("bad_json"), "{}", warn.detail);
+        assert!(!warn.detail.contains("disabled_bad"), "{}", warn.detail);
+        assert!(!warn.detail.contains(&secret_arg), "{}", warn.detail);
+        assert!(!warn.detail.contains(&secret_env), "{}", warn.detail);
+        assert!(!warn.detail.contains(&secret_hdr), "{}", warn.detail);
+        assert!(!warn.detail.contains(&secret_raw), "{}", warn.detail);
+    }
+
+    #[test]
+    fn workspaces_check_flags_missing_and_non_directory_folders() {
+        let dir = TempDir::new("workspaces-check");
+        let home = dir.path().join("home");
+        let bots_root = home.join("bots");
+        fs::create_dir_all(bots_root.join("b1")).unwrap();
+        let good_project_dir = dir.path().join("proj-alpha");
+        fs::create_dir(&good_project_dir).unwrap();
+
+        let db = home.join("app.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects(id TEXT PRIMARY KEY, project TEXT NOT NULL, lead TEXT);
+             CREATE TABLE bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, project TEXT);",
+        )
+        .unwrap();
+
+        let good_proj = Project {
+            id: Some("p1".to_owned()),
+            name: "Alpha".to_owned(),
+            folder: good_project_dir.to_string_lossy().into_owned(),
+            bots: Vec::new(),
+            lead: None,
+            instructions: String::new(),
+            hosts: Vec::new(),
+            connector: None,
+            workplace: None,
+            connector_error: None,
+        };
+        conn.execute(
+            "INSERT INTO projects(id, project, lead) VALUES ('p1', ?1, NULL)",
+            params![serde_json::to_string(&good_proj).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bots(id, name, created_at, project) VALUES ('b1', 'Ada', 1, 'p1')",
+            [],
+        )
+        .unwrap();
+
+        let ok = check_workspaces(&db, &home);
+        assert_eq!(ok.status, CheckStatus::Ok, "{}", ok.detail);
+        assert!(ok.detail.contains("2 folders ok"), "{}", ok.detail);
+
+        // Bot with missing dir, bot whose path is a regular file, and projects with missing/file folders.
+        let file_not_dir = bots_root.join("b3");
+        fs::write(&file_not_dir, "not a dir").unwrap();
+        let proj_file = dir.path().join("proj-gamma-file");
+        fs::write(&proj_file, "not a dir").unwrap();
+        let missing_proj_dir = dir.path().join("proj-beta-missing");
+
+        let missing_proj = Project {
+            id: Some("p2".to_owned()),
+            name: "Beta".to_owned(),
+            folder: missing_proj_dir.to_string_lossy().into_owned(),
+            bots: Vec::new(),
+            lead: None,
+            instructions: String::new(),
+            hosts: Vec::new(),
+            connector: None,
+            workplace: None,
+            connector_error: None,
+        };
+        let file_proj = Project {
+            id: Some("p3".to_owned()),
+            name: "Gamma".to_owned(),
+            folder: proj_file.to_string_lossy().into_owned(),
+            bots: Vec::new(),
+            lead: None,
+            instructions: String::new(),
+            hosts: Vec::new(),
+            connector: None,
+            workplace: None,
+            connector_error: None,
+        };
+        conn.execute(
+            "INSERT INTO projects(id, project, lead) VALUES ('p2', ?1, NULL)",
+            params![serde_json::to_string(&missing_proj).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO projects(id, project, lead) VALUES ('p3', ?1, NULL)",
+            params![serde_json::to_string(&file_proj).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bots(id, name, created_at, project) VALUES ('b2', 'Bo', 2, 'p2')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bots(id, name, created_at, project) VALUES ('b3', 'Cy', 3, NULL)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let warn = check_workspaces(&db, &home);
+        assert_eq!(warn.status, CheckStatus::Warn, "{}", warn.detail);
+        assert!(warn.detail.contains("Bo"), "{}", warn.detail);
+        assert!(warn.detail.contains("Cy"), "{}", warn.detail);
+        assert!(warn.detail.contains("Beta"), "{}", warn.detail);
+        assert!(warn.detail.contains("Gamma"), "{}", warn.detail);
+        assert!(
+            warn.detail
+                .contains(&missing_proj_dir.display().to_string()),
+            "{}",
+            warn.detail
+        );
+        assert!(!warn.detail.contains("Alpha"), "{}", warn.detail);
+    }
+
+    #[test]
+    fn routines_check_flags_stalled_enabled_routines_without_leaking_prompts_or_errors() {
+        let dir = TempDir::new("routines-check");
+        let db = dir.path().join("app.db");
+        let secret_prompt = ["prompt", "secret", "val", "8801"].join("-");
+        let secret_err = ["err", "secret", "val", "8802"].join("-");
+        let secret_hook = ["hook", "secret", "val", "8803"].join("-");
+        let secret_bad_row = ["raw", "routine", "val", "8804"].join("-");
+
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE routines(bot TEXT NOT NULL, id TEXT NOT NULL, routine TEXT NOT NULL, PRIMARY KEY(bot, id));
+             CREATE TABLE routine_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL, routine TEXT NOT NULL, run TEXT NOT NULL);",
+        )
+        .unwrap();
+
+        let make_run = |at_ms: u64, outcome: RunOutcome, err: Option<String>| RoutineRun {
+            at_ms,
+            outcome,
+            error: err,
+            reason: None,
+            detail: None,
+            by: None,
+            tokens: None,
+        };
+        let insert_routine = |id: &str, name: &str, enabled: bool, prompt: &str| {
+            let r = Routine {
+                id: Some(id.to_owned()),
+                name: name.to_owned(),
+                prompt: prompt.to_owned(),
+                enabled,
+                hook_token: Some(secret_hook.clone()),
+                ..Routine::default()
+            };
+            conn.execute(
+                "INSERT INTO routines(bot, id, routine) VALUES ('b1', ?1, ?2)",
+                params![id, serde_json::to_string(&r).unwrap()],
+            )
+            .unwrap();
+        };
+        let insert_run = |routine_id: &str, run: &RoutineRun| {
+            conn.execute(
+                "INSERT INTO routine_runs(bot, routine, run) VALUES ('b1', ?1, ?2)",
+                params![routine_id, serde_json::to_string(run).unwrap()],
+            )
+            .unwrap();
+        };
+
+        // Below threshold (2 consecutive failures) -> OK.
+        insert_routine("r_ok", "Healthy check", true, "status");
+        insert_run("r_ok", &make_run(1, RunOutcome::Failed, None));
+        insert_run("r_ok", &make_run(2, RunOutcome::Failed, None));
+
+        // Previously failed 3 times, then succeeded -> OK.
+        insert_routine("r_rec", "Recovered check", true, "status");
+        for at in 1..=3 {
+            insert_run("r_rec", &make_run(at, RunOutcome::Failed, None));
+        }
+        insert_run("r_rec", &make_run(4, RunOutcome::Sent, None));
+
+        // Disabled routine with 4 consecutive failures -> OK (ignored).
+        insert_routine("r_off", "Disabled check", false, "status");
+        for at in 1..=4 {
+            insert_run("r_off", &make_run(at, RunOutcome::Failed, None));
+        }
+
+        let ok = check_routines(&db);
+        assert_eq!(ok.status, CheckStatus::Ok, "{}", ok.detail);
+        assert!(ok.detail.contains("2 enabled routines ok"), "{}", ok.detail);
+
+        // Stalled enabled routine: Sent, Failed, Skipped, Failed, Missed, Failed -> 3 consecutive failures.
+        insert_routine("r_bad", "Nightly sync", true, &secret_prompt);
+        insert_run("r_bad", &make_run(10, RunOutcome::Sent, None));
+        insert_run(
+            "r_bad",
+            &make_run(20, RunOutcome::Failed, Some(secret_err.clone())),
+        );
+        insert_run("r_bad", &make_run(30, RunOutcome::Skipped, None));
+        insert_run(
+            "r_bad",
+            &make_run(40, RunOutcome::Failed, Some(secret_err.clone())),
+        );
+        insert_run("r_bad", &make_run(50, RunOutcome::Missed, None));
+        insert_run(
+            "r_bad",
+            &make_run(60, RunOutcome::Failed, Some(secret_err.clone())),
+        );
+
+        // Malformed row should warn without leaking raw JSON.
+        conn.execute(
+            "INSERT INTO routines(bot, id, routine) VALUES ('b1', 'r_malformed', ?1)",
+            params![format!("{{\"prompt\":\"{secret_bad_row}\"")],
+        )
+        .unwrap();
+        drop(conn);
+
+        let warn = check_routines(&db);
+        assert_eq!(warn.status, CheckStatus::Warn, "{}", warn.detail);
+        assert!(warn.detail.contains("Nightly sync"), "{}", warn.detail);
+        assert!(
+            warn.detail.contains("3 consecutive failures"),
+            "{}",
+            warn.detail
+        );
+        assert!(warn.detail.contains("r_malformed"), "{}", warn.detail);
+        assert!(!warn.detail.contains("Healthy check"), "{}", warn.detail);
+        assert!(!warn.detail.contains("Recovered check"), "{}", warn.detail);
+        assert!(!warn.detail.contains("Disabled check"), "{}", warn.detail);
+        assert!(!warn.detail.contains(&secret_prompt), "{}", warn.detail);
+        assert!(!warn.detail.contains(&secret_err), "{}", warn.detail);
+        assert!(!warn.detail.contains(&secret_hook), "{}", warn.detail);
+        assert!(!warn.detail.contains(&secret_bad_row), "{}", warn.detail);
+    }
+
+    #[test]
+    fn exports_perms_check_flags_open_modes_and_ignores_symlinks() {
+        let dir = TempDir::new("exports-perms");
+        let home = dir.path().join("home");
+        fs::create_dir(&home).unwrap();
+
+        // Missing exports/ passes cleanly.
+        let missing = check_exports_perms(&home);
+        assert_eq!(missing.status, CheckStatus::Ok, "{}", missing.detail);
+        assert!(
+            missing.detail.contains("not created yet"),
+            "{}",
+            missing.detail
+        );
+
+        let exports = home.join("exports");
+        fs::create_dir(&exports).unwrap();
+        fs::set_permissions(&exports, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let good_file = exports.join("good.batebot");
+        fs::write(&good_file, "{}").unwrap();
+        fs::set_permissions(&good_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Symlink inside exports/ pointing to a world-readable outside file must be ignored.
+        let outside = dir.path().join("outside.txt");
+        fs::write(&outside, "outside").unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&outside, exports.join("link.md")).unwrap();
+
+        let ok = check_exports_perms(&home);
+        assert_eq!(ok.status, CheckStatus::Ok, "{}", ok.detail);
+        assert!(ok.detail.contains("0700"), "{}", ok.detail);
+
+        // A 0644 regular file inside exports/ triggers Warn with filename + octal mode.
+        let open_file = exports.join("chat-export.md");
+        fs::write(&open_file, "# chat").unwrap();
+        fs::set_permissions(&open_file, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let warn_file = check_exports_perms(&home);
+        assert_eq!(warn_file.status, CheckStatus::Warn, "{}", warn_file.detail);
+        assert!(
+            warn_file.detail.contains("chat-export.md"),
+            "{}",
+            warn_file.detail
+        );
+        assert!(warn_file.detail.contains("0644"), "{}", warn_file.detail);
+        assert!(
+            !warn_file.detail.contains("good.batebot"),
+            "{}",
+            warn_file.detail
+        );
+        assert!(
+            !warn_file.detail.contains("link.md"),
+            "{}",
+            warn_file.detail
+        );
+
+        // Tightening file to 0600 and loosening exports/ dir to 0755 warns on the directory mode.
+        fs::set_permissions(&open_file, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&exports, fs::Permissions::from_mode(0o755)).unwrap();
+        let warn_dir = check_exports_perms(&home);
+        assert_eq!(warn_dir.status, CheckStatus::Warn, "{}", warn_dir.detail);
+        assert!(warn_dir.detail.contains("0755"), "{}", warn_dir.detail);
+
+        // Replacing exports/ itself with a symlink warns without following it.
+        fs::remove_dir_all(&exports).unwrap();
+        let target_dir = dir.path().join("real-exports");
+        fs::create_dir(&target_dir).unwrap();
+        fs::set_permissions(&target_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&target_dir, &exports).unwrap();
+        let warn_sym = check_exports_perms(&home);
+        assert_eq!(warn_sym.status, CheckStatus::Warn, "{}", warn_sym.detail);
+        assert!(warn_sym.detail.contains("symlink"), "{}", warn_sym.detail);
     }
 }
