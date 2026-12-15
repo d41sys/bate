@@ -522,6 +522,7 @@ CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,
 CREATE INDEX IF NOT EXISTS delivery_outbox_due ON delivery_outbox(dead_lettered, next_retry_ms, id);
 CREATE INDEX IF NOT EXISTS delivery_outbox_bot ON delivery_outbox(bot, dead_lettered, id);
 CREATE TABLE IF NOT EXISTS memory_provenance(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, name));
+CREATE TABLE IF NOT EXISTS conversation_drafts(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, updated_at INTEGER NOT NULL);
 ";
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
@@ -569,6 +570,7 @@ const BOT_TABLES: &[&str] = &[
     "step_frames",
     "delivery_outbox",
     "memory_provenance",
+    "conversation_drafts",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -3513,6 +3515,48 @@ impl Store {
             .optional()
     }
 
+    /// Reads the saved draft text and last-updated timestamp for `conversation`, if any.
+    pub fn draft(&self, conversation: &str) -> Result<Option<(String, i64)>> {
+        self.0
+            .query_row(
+                "SELECT text, updated_at FROM conversation_drafts WHERE conversation = ?1",
+                [conversation],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
+    /// Saves or replaces the draft for `conversation`; an empty `text` deletes the row.
+    pub fn set_draft(
+        &self,
+        bot: &str,
+        conversation: &str,
+        text: &str,
+        updated_at: i64,
+    ) -> Result<()> {
+        if text.is_empty() {
+            self.delete_draft(conversation)?;
+            return Ok(());
+        }
+        self.0
+            .execute(
+                "INSERT INTO conversation_drafts(conversation, bot, text, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(conversation) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+                params![conversation, bot, text, updated_at],
+            )
+            .map(drop)
+    }
+
+    /// Deletes the saved draft for `conversation`, returning whether a row was removed.
+    pub fn delete_draft(&self, conversation: &str) -> Result<bool> {
+        let removed = self.0.execute(
+            "DELETE FROM conversation_drafts WHERE conversation = ?1",
+            [conversation],
+        )?;
+        Ok(removed > 0)
+    }
+
     /// Stores a later turn; its id.
     pub fn add_later(
         &self,
@@ -5987,6 +6031,7 @@ mod tests {
             store
                 .enqueue(&c, "n", "text", proto::TurnMode::Act, false)
                 .unwrap();
+            store.set_draft(id, &c, "draft", 1).unwrap();
             store.add_later(id, &c, 5, "note", 1).unwrap();
             conversation.insert(id, c);
             store
@@ -6130,6 +6175,7 @@ mod tests {
         assert_eq!(count(&store, "routine_notepad", "bot", "b"), 1);
         assert_eq!(count(&store, "delivery_outbox", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_provenance", "bot", "b"), 1);
+        assert_eq!(count(&store, "conversation_drafts", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
         // Made after version 1, so not among the tables a version 1 database moves.
@@ -8442,6 +8488,62 @@ mod tests {
         // Deleting a bot cascades its token_events rows.
         store.delete_bot("a").unwrap();
         assert_eq!(count(&store, "token_events", "bot", "a"), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+
+    #[test]
+    fn conversation_drafts_crud_empty_delete_and_cascade() {
+        let dir = std::env::temp_dir().join(format!("appd-store-drafts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bo", 1).unwrap();
+        let c1 = store.current_conversation("a").unwrap();
+        let c2 = store.new_conversation("a", 2).unwrap().id;
+        let cb = store.current_conversation("b").unwrap();
+
+        // Initially absent, and deleting a missing draft returns false.
+        assert_eq!(store.draft(&c1).unwrap(), None);
+        assert!(!store.delete_draft(&c1).unwrap());
+
+        // Insert and update per conversation without clobbering sibling conversations.
+        store.set_draft("a", &c1, "first draft", 100).unwrap();
+        store.set_draft("a", &c2, "second draft", 200).unwrap();
+        store.set_draft("b", &cb, "other bot draft", 300).unwrap();
+        assert_eq!(store.draft(&c1).unwrap(), Some(("first draft".into(), 100)));
+        assert_eq!(
+            store.draft(&c2).unwrap(),
+            Some(("second draft".into(), 200))
+        );
+
+        store.set_draft("a", &c1, "updated draft", 150).unwrap();
+        assert_eq!(
+            store.draft(&c1).unwrap(),
+            Some(("updated draft".into(), 150))
+        );
+
+        // Empty text deletes the row cleanly.
+        store.set_draft("a", &c1, "", 160).unwrap();
+        assert_eq!(store.draft(&c1).unwrap(), None);
+        assert!(!store.delete_draft(&c1).unwrap());
+
+        // Explicit delete returns true once, then false.
+        assert!(store.delete_draft(&c2).unwrap());
+        assert!(!store.delete_draft(&c2).unwrap());
+        assert_eq!(store.draft(&c2).unwrap(), None);
+
+        // Re-populate `a` and verify `delete_bot` cascades only `a`'s drafts.
+        store.set_draft("a", &c1, "temp", 400).unwrap();
+        store.delete_bot("a").unwrap();
+        assert_eq!(store.draft(&c1).unwrap(), None);
+        assert_eq!(
+            store.draft(&cb).unwrap(),
+            Some(("other bot draft".into(), 300))
+        );
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
