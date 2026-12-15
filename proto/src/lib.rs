@@ -11,6 +11,7 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 pub mod apple;
 pub mod brief;
+pub mod browser;
 pub mod connectors;
 pub mod desktop;
 pub mod keys;

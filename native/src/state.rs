@@ -40,6 +40,8 @@ pub struct Bot {
     /// The hosts its commands may reach; `None`: any.
     pub network: Option<Vec<String>>,
     pub agent: Option<Vec<String>>,
+    /// The bot's named browser profile (`default`, `work`, `personal`, `dev`, or a custom slug).
+    pub browser_profile: Option<String>,
     pub browser_taken: bool,
     pub recording: bool,
     pub instructions: String,

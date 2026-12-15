@@ -1948,15 +1948,26 @@ impl Core {
                     .map_err(|e| ("trash_failed", e))
                     .and_then(|()| self.forget_bot(&bot));
                 match gone {
-                    // Its Chrome has closed: the profile follows, and then the answer.
-                    Ok(()) => {
-                        let profile = paths::home().join("browsers").join(&bot);
+                    // Close its Chrome instances off `Core::run`, then move all of its browser
+                    // profiles to the Trash before replying.
+                    Ok(browsers) => {
+                        let home = paths::home();
                         self.reply_later(client, &id, "delete_bot", move || {
-                            if let Err(e) = trash(&profile, &format!("{label} browser")) {
-                                log!(
-                                    "bot {bot}: {} not moved to the Trash: {e}",
-                                    profile.display()
-                                );
+                            for browser in browsers {
+                                browser.close_and_wait();
+                            }
+                            for (slug, profile) in browser::bot_profile_dirs(&home, &bot) {
+                                let trash_name = if slug == proto::browser::DEFAULT_PROFILE {
+                                    format!("{label} browser")
+                                } else {
+                                    format!("{label} browser ({slug})")
+                                };
+                                if let Err(e) = trash(&profile, &trash_name) {
+                                    log!(
+                                        "bot {bot}: {} not moved to the Trash: {e}",
+                                        profile.display()
+                                    );
+                                }
                             }
                             Ok(json!({}))
                         });
@@ -3798,6 +3809,15 @@ impl Core {
                 }
                 Ok(Some(json!({})))
             }
+            "list_browser_profiles" => {
+                let bot = self.bot_of(f)?;
+                let active = self.store.browser_profile(&bot).map_err(internal)?;
+                let profiles = browser::list_profiles(&paths::home(), &bot, &active);
+                Ok(Some(json!({
+                    "active": active,
+                    "profiles": profiles,
+                })))
+            }
             "start_recording" => {
                 let bot = self.bot_of(f)?;
                 let url = match f.get("url") {
@@ -4425,6 +4445,16 @@ impl Core {
                             .ok_or_else(|| bad("`autoRouteFast` must be true or false"))?,
                     ),
                 };
+                let browser_profile = match f.get("browserProfile") {
+                    None => None,
+                    Some(Value::Null) => Some(proto::browser::DEFAULT_PROFILE.to_owned()),
+                    Some(v) => {
+                        let raw = v
+                            .as_str()
+                            .ok_or_else(|| bad("`browserProfile` must be a string"))?;
+                        Some(proto::browser::normalize_profile(raw).map_err(bad)?)
+                    }
+                };
                 let check = match f.get("check").filter(|v| !v.is_null()) {
                     None => None,
                     Some(v) => Some(match v.as_str() {
@@ -4532,6 +4562,18 @@ impl Core {
                         .unwrap_or_default();
                     let auto_route = self.store.auto_route_fast(&bot).map_err(internal)?;
                     self.send_op(&bot, Op::FastModel { model, auto_route }, Waiter::Quiet)?;
+                }
+                if let Some(next_profile) = browser_profile {
+                    let current = self.store.browser_profile(&bot).map_err(internal)?;
+                    if current != next_profile {
+                        self.store
+                            .set_browser_profile(&bot, &next_profile)
+                            .map_err(internal)?;
+                        // Shut down any idle or running browser for this bot so the next open
+                        // launches with the new isolated `--user-data-dir`.
+                        self.browsers.remove(&bot);
+                        self.profile_browsers.remove(&(bot.clone(), next_profile));
+                    }
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
@@ -5814,7 +5856,7 @@ impl Core {
 
     /// What `delete_bot` does once the bot's folder is in the Trash: its engine, what waits for
     /// it, its browser and its rows go.
-    fn forget_bot(&mut self, bot: &str) -> Result<(), Refusal> {
+    fn forget_bot(&mut self, bot: &str) -> Result<Vec<browser::Handle>, Refusal> {
         self.on_engine_gone(bot);
         // Its acceptance command, if one still runs, ends with it; whoever waits is told.
         self.stop_check(bot);
@@ -5827,9 +5869,23 @@ impl Core {
         for mail in self.store.mail_in("waiting", Some(bot)).map_err(internal)? {
             self.answer_mail(mail.seq, Err("the bot was deleted".into()), None);
         }
-        // Its Chrome closes with the handle, and its per-bot egress listener stops cleanly.
-        self.browsers.remove(bot);
-        self.profile_browsers.retain(|(b, _), _| b.as_str() != bot);
+        // Detached here; the caller closes every Chrome instance off `Core::run` before trashing
+        // its profiles. Its per-bot egress listener stops cleanly.
+        let mut browsers = Vec::new();
+        if let Some(handle) = self.browsers.remove(bot) {
+            browsers.push(handle);
+        }
+        let extra_profiles: Vec<(String, String)> = self
+            .profile_browsers
+            .keys()
+            .filter(|(b, _)| b.as_str() == bot)
+            .cloned()
+            .collect();
+        for key in extra_profiles {
+            if let Some(handle) = self.profile_browsers.remove(&key) {
+                browsers.push(handle);
+            }
+        }
         self.secret_cache.remove(bot);
         self.coalescer.remove_bot(bot);
         self.outbox_due = 0;
@@ -5848,7 +5904,7 @@ impl Core {
             self.projects_changed(&[bot.to_owned()]);
         }
         self.broadcast(&json!({"type": "bots_changed"}));
-        Ok(())
+        Ok(browsers)
     }
 
     fn bot_of(&self, f: &Value) -> Result<String, Refusal> {
@@ -5874,6 +5930,11 @@ impl Core {
         // Unreadable counts as limited: that is also what a start would refuse to go beyond.
         row["wholeDisk"] = json!(self.store.whole_disk(bot).unwrap_or(false));
         row["network"] = json!(self.store.network(bot).unwrap_or(None));
+        row["browserProfile"] = json!(
+            self.store
+                .browser_profile(bot)
+                .unwrap_or_else(|_| proto::browser::DEFAULT_PROFILE.to_owned())
+        );
         if self.browsers.get(bot).is_some_and(browser::Handle::taken) {
             row["browserTaken"] = json!(true);
         }
@@ -6584,7 +6645,11 @@ impl Core {
             Ok(None) => None,
             Err(e) => return Err(format!("the bot's network limit could not be read: {e}")),
         };
-        let profile = browser::profile(&paths::home(), bot);
+        let profile_name = self
+            .store
+            .browser_profile(bot)
+            .map_err(|e| format!("the bot's browser profile could not be read: {e}"))?;
+        let profile = browser::profile_dir(&paths::home(), bot, &profile_name)?;
         let handle = browser::Handle::start(bot, profile, self.tx.clone(), proxy);
         self.browsers.insert(bot.to_owned(), handle);
         Ok(())
@@ -10573,25 +10638,33 @@ impl Core {
         if !self.engines.contains_key(bot) {
             return;
         }
-        let profile_name = action
+        let explicit_profile = action
             .get("profile")
             .and_then(Value::as_str)
-            .filter(|p| !p.is_empty())
-            .unwrap_or("default")
-            .to_owned();
+            .filter(|p| !p.is_empty());
         let prepared = self
             .authorize_privileged(bot, Kind::Connector, BROWSER_TARGET)
             .and_then(|()| browser::Action::parse(action))
             .and_then(|action| {
                 let secrets = self.secrets_of(bot)?;
-                if profile_name == "default" {
-                    self.start_browser(bot)?;
-                } else {
-                    self.start_browser_profile(bot, &profile_name)?;
+                let active = self
+                    .store
+                    .browser_profile(bot)
+                    .map_err(|e| format!("the bot's browser profile could not be read: {e}"))?;
+                let sub_profile = match explicit_profile {
+                    None => None,
+                    Some(raw) => {
+                        let slug = proto::browser::normalize_profile(raw)?;
+                        if slug == active { None } else { Some(slug) }
+                    }
+                };
+                match &sub_profile {
+                    None => self.start_browser(bot)?,
+                    Some(profile_name) => self.start_browser_profile(bot, profile_name)?,
                 }
-                Ok((action, secrets))
+                Ok((action, secrets, sub_profile))
             });
-        let (action, secrets) = match prepared {
+        let (action, secrets, sub_profile) = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {
                 let op = Op::BrowserResult {
@@ -10612,10 +10685,9 @@ impl Core {
             old.store(true, Ordering::SeqCst);
         }
         let generation = r.generation;
-        let handle = if profile_name == "default" {
-            &self.browsers[bot]
-        } else {
-            &self.profile_browsers[&(bot.to_owned(), profile_name)]
+        let handle = match sub_profile {
+            None => &self.browsers[bot],
+            Some(profile_name) => &self.profile_browsers[&(bot.to_owned(), profile_name)],
         };
         handle.act(browser::Job {
             request,
@@ -10631,8 +10703,14 @@ impl Core {
         if self.profile_browsers.contains_key(&key) {
             return Ok(());
         }
-        let dir = browser::profile_dir(&paths::home().join("browsers"), bot, profile_name);
-        let proxy = self.browser_proxies.get(bot).map(egress::Proxy::port);
+        let proxy = match self.store.network(bot) {
+            Ok(Some(_)) => Some(self.browser_proxy(bot).map_err(|e| {
+                format!("the browser was not started: the network limit's proxy failed: {e}")
+            })?),
+            Ok(None) => None,
+            Err(e) => return Err(format!("the bot's network limit could not be read: {e}")),
+        };
+        let dir = browser::profile_dir(&paths::home(), bot, profile_name)?;
         let handle = browser::Handle::start(bot, dir, self.tx.clone(), proxy);
         self.profile_browsers.insert(key, handle);
         Ok(())

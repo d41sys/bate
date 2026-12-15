@@ -1051,10 +1051,16 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     || ["webhookSecret", "webhookHmacHeader", "webhookRateLimit"]
                         .iter()
                         .any(|k| f.get(*k).is_some()))
-            // The person at the window decides whether answers are checked or auto-routed:
-            // a device cannot change those.
+            // The person at the window decides whether answers are checked, auto-routed, or
+            // which browser profile a bot uses: a device cannot change those.
             || cmd == "set_bot"
-                && ["check", "checkModel", "checkBot", "autoRouteFast"]
+                && [
+                    "check",
+                    "checkModel",
+                    "checkBot",
+                    "autoRouteFast",
+                    "browserProfile",
+                ]
                     .iter()
                     .any(|k| f.get(*k).is_some()))
     {
@@ -1623,6 +1629,7 @@ mod tests {
         "test_routine",
         "get_routine_notepad",
         "set_routine_notepad",
+        "list_browser_profiles",
     ];
 
     /// The commands the service knows: the arms of the `match` in `Core::request`, read from its
