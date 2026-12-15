@@ -105,6 +105,41 @@ pub struct StepFrame {
     pub at_ms: u64,
 }
 
+/// Maximum byte length of a routine notepad key.
+pub const MAX_NOTEPAD_KEY: usize = 64;
+/// Maximum byte length of a single routine notepad value (16 KiB).
+pub const MAX_NOTEPAD_VALUE: usize = 16_384;
+/// Maximum combined byte length of all values in one routine's notepad (64 KiB).
+pub const MAX_NOTEPAD_TOTAL: usize = 65_536;
+/// Maximum number of distinct keys in one routine's notepad.
+pub const MAX_NOTEPAD_KEYS: usize = 32;
+
+/// One key-value entry in a routine's durable local notepad.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotepadEntry {
+    pub key: String,
+    pub value: String,
+    pub updated_at: u64,
+}
+
+/// Error returned when mutating a routine's notepad.
+#[derive(Debug)]
+pub enum NotepadError {
+    Invalid(String),
+    NotFound,
+    Db(rusqlite::Error),
+}
+
+/// Returns `true` when `key` is 1..=64 ASCII bytes in `[A-Za-z0-9._-]`.
+pub fn valid_notepad_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_NOTEPAD_KEY
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 fn step_frame_row(r: &rusqlite::Row) -> Result<StepFrame> {
     Ok(StepFrame {
         id: r.get(0)?,
@@ -421,6 +456,7 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries(bot TEXT NOT NULL REFERENCES bots(
 CREATE INDEX IF NOT EXISTS webhook_deliveries_seen ON webhook_deliveries(bot, routine, seen_at);
 CREATE TABLE IF NOT EXISTS routine_dedup(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, hash TEXT NOT NULL, at_ms INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_dedup_of ON routine_dedup(bot, routine, seq);
+CREATE TABLE IF NOT EXISTS routine_notepad(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, routine, key));
 CREATE TABLE IF NOT EXISTS oauth(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, tokens TEXT, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS secrets(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, site TEXT NOT NULL, profile TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, project TEXT NOT NULL, lead TEXT REFERENCES bots(id) ON DELETE SET NULL);
@@ -492,6 +528,7 @@ const BOT_TABLES: &[&str] = &[
     "routine_runs",
     "webhook_deliveries",
     "routine_dedup",
+    "routine_notepad",
     "oauth",
     "connectors",
     "skills_off",
@@ -3891,10 +3928,115 @@ impl Store {
             "DELETE FROM routine_dedup WHERE bot = ?1 AND routine = ?2",
             [bot, id],
         )?;
+        self.0.execute(
+            "DELETE FROM routine_notepad WHERE bot = ?1 AND routine = ?2",
+            [bot, id],
+        )?;
         Ok(self
             .0
             .execute("DELETE FROM routines WHERE bot = ?1 AND id = ?2", [bot, id])?
             > 0)
+    }
+
+    /// Reads all notepad entries for `(bot, routine)`, sorted by key ascending.
+    pub fn routine_notepad(&self, bot: &str, routine: &str) -> Result<Vec<NotepadEntry>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT key, value, updated_at FROM routine_notepad \
+             WHERE bot = ?1 AND routine = ?2 ORDER BY key ASC",
+        )?;
+        stmt.query_map([bot, routine], |r| {
+            Ok(NotepadEntry {
+                key: r.get(0)?,
+                value: r.get(1)?,
+                updated_at: r.get(2)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// Sets (`Some(value)`) or deletes (`None`, idempotent) one key in a routine's durable
+    /// notepad, enforcing key syntax, per-value/total byte limits, 32-key cap, and routine
+    /// existence inside a transaction.
+    pub fn set_routine_notepad(
+        &self,
+        bot: &str,
+        routine: &str,
+        key: &str,
+        value: Option<&str>,
+        now: u64,
+    ) -> std::result::Result<(), NotepadError> {
+        if !valid_notepad_key(key) {
+            return Err(NotepadError::Invalid(format!(
+                "notepad `key` must be 1 to {MAX_NOTEPAD_KEY} ASCII characters in [A-Za-z0-9._-]"
+            )));
+        }
+        if let Some(val) = value
+            && val.len() > MAX_NOTEPAD_VALUE
+        {
+            return Err(NotepadError::Invalid(format!(
+                "notepad `value` exceeds {MAX_NOTEPAD_VALUE} bytes"
+            )));
+        }
+        let tx = self.0.unchecked_transaction().map_err(NotepadError::Db)?;
+        let exists: bool = tx
+            .prepare_cached("SELECT 1 FROM routines WHERE bot = ?1 AND id = ?2")
+            .map_err(NotepadError::Db)?
+            .exists([bot, routine])
+            .map_err(NotepadError::Db)?;
+        if !exists {
+            return Err(NotepadError::NotFound);
+        }
+        let Some(val) = value else {
+            tx.execute(
+                "DELETE FROM routine_notepad WHERE bot = ?1 AND routine = ?2 AND key = ?3",
+                params![bot, routine, key],
+            )
+            .map_err(NotepadError::Db)?;
+            tx.commit().map_err(NotepadError::Db)?;
+            return Ok(());
+        };
+        let mut existing_count: usize = 0;
+        let mut existing_total: usize = 0;
+        let mut replacing_len: Option<usize> = None;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "SELECT key, value FROM routine_notepad WHERE bot = ?1 AND routine = ?2",
+                )
+                .map_err(NotepadError::Db)?;
+            let mut rows = stmt.query([bot, routine]).map_err(NotepadError::Db)?;
+            while let Some(row) = rows.next().map_err(NotepadError::Db)? {
+                let k: String = row.get(0).map_err(NotepadError::Db)?;
+                let v: String = row.get(1).map_err(NotepadError::Db)?;
+                existing_count += 1;
+                existing_total += v.len();
+                if k == key {
+                    replacing_len = Some(v.len());
+                }
+            }
+        }
+        if replacing_len.is_none() && existing_count >= MAX_NOTEPAD_KEYS {
+            return Err(NotepadError::Invalid(format!(
+                "routine notepad has at most {MAX_NOTEPAD_KEYS} keys"
+            )));
+        }
+        let new_total = existing_total
+            .saturating_sub(replacing_len.unwrap_or(0))
+            .saturating_add(val.len());
+        if new_total > MAX_NOTEPAD_TOTAL {
+            return Err(NotepadError::Invalid(format!(
+                "routine notepad total exceeds {MAX_NOTEPAD_TOTAL} bytes"
+            )));
+        }
+        tx.execute(
+            "INSERT INTO routine_notepad(bot, routine, key, value, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(bot, routine, key) DO UPDATE SET value = ?4, updated_at = ?5",
+            params![bot, routine, key, val, now],
+        )
+        .map_err(NotepadError::Db)?;
+        tx.commit().map_err(NotepadError::Db)?;
+        Ok(())
     }
 
     /// Stores `routine` together with its `last_run` as a past run, in one transaction: a crash
@@ -5284,6 +5426,8 @@ mod tests {
             by: None,
             tokens: None,
             structured_output: None,
+            missed_count: None,
+            first_missed_at_ms: None,
         };
         for at in 1..=MAX_RUNS as u64 + 5 {
             store
@@ -5478,6 +5622,20 @@ mod tests {
                     &format!("sf_{id}.png"),
                 )
                 .unwrap();
+            store
+                .put_routine(
+                    id,
+                    &Routine {
+                        id: Some("r1".into()),
+                        name: "Routine".into(),
+                        prompt: "hi".into(),
+                        ..Routine::default()
+                    },
+                )
+                .unwrap();
+            store
+                .set_routine_notepad(id, "r1", "cursor", Some("42"), 1)
+                .unwrap();
         }
         store
             .put_mail(NewMail {
@@ -5520,6 +5678,7 @@ mod tests {
         assert_eq!(count(&store, "conversations", "bot", "a"), 0);
         assert_eq!(count(&store, "webhook_deliveries", "bot", "b"), 1);
         assert_eq!(count(&store, "step_frames", "bot", "b"), 1);
+        assert_eq!(count(&store, "routine_notepad", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
         // Made after version 1, so not among the tables a version 1 database moves.
@@ -7266,6 +7425,146 @@ mod tests {
         store.delete_bot("a").unwrap();
         assert!(store.dedup_hashes("a", "r2").unwrap().is_empty());
         assert_eq!(store.dedup_hashes("b", "r1").unwrap(), vec!["bob"]);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+
+    #[test]
+    fn routine_notepad_crud_bounds_and_cascade_deletes() {
+        let dir = std::env::temp_dir().join(format!("appd-store-notepad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+        let mk_routine = |id: &str| Routine {
+            id: Some(id.into()),
+            name: format!("Routine {id}"),
+            prompt: "check".into(),
+            ..Routine::default()
+        };
+        store.put_routine("b1", &mk_routine("r1")).unwrap();
+        store.put_routine("b1", &mk_routine("r2")).unwrap();
+
+        // Missing bot or routine returns NotFound.
+        assert!(matches!(
+            store.set_routine_notepad("ghost", "r1", "k", Some("v"), 1),
+            Err(NotepadError::NotFound)
+        ));
+        assert!(matches!(
+            store.set_routine_notepad("b1", "missing", "k", Some("v"), 1),
+            Err(NotepadError::NotFound)
+        ));
+
+        // Invalid keys are rejected; 64-byte valid key is accepted.
+        for bad in [
+            "",
+            "a b",
+            "a/b",
+            "a=b",
+            "café",
+            &"k".repeat(MAX_NOTEPAD_KEY + 1),
+        ] {
+            assert!(
+                matches!(
+                    store.set_routine_notepad("b1", "r1", bad, Some("v"), 1),
+                    Err(NotepadError::Invalid(_))
+                ),
+                "expected invalid key for {bad:?}"
+            );
+        }
+        let max_key = "A".repeat(MAX_NOTEPAD_KEY);
+        store
+            .set_routine_notepad("b1", "r1", &max_key, Some("ok"), 10)
+            .unwrap();
+        store
+            .set_routine_notepad("b1", "r1", "a.b-c_1", Some("first"), 20)
+            .unwrap();
+
+        // Reads come back sorted by key.
+        let entries = store.routine_notepad("b1", "r1").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].key, max_key);
+        assert_eq!(entries[0].value, "ok");
+        assert_eq!(entries[0].updated_at, 10);
+        assert_eq!(entries[1].key, "a.b-c_1");
+        assert_eq!(entries[1].value, "first");
+        assert_eq!(entries[1].updated_at, 20);
+
+        // Update existing key and idempotent delete.
+        store
+            .set_routine_notepad("b1", "r1", "a.b-c_1", Some("second"), 30)
+            .unwrap();
+        assert_eq!(
+            store.routine_notepad("b1", "r1").unwrap()[1].value,
+            "second"
+        );
+        store
+            .set_routine_notepad("b1", "r1", &max_key, None, 40)
+            .unwrap();
+        store
+            .set_routine_notepad("b1", "r1", "never-existed", None, 41)
+            .unwrap();
+        store
+            .set_routine_notepad("b1", "r1", "a.b-c_1", None, 42)
+            .unwrap();
+        assert!(store.routine_notepad("b1", "r1").unwrap().is_empty());
+
+        // Value limit (16 KiB) and per-routine total limit (64 KiB = 4 * 16 KiB).
+        let over_val = "x".repeat(MAX_NOTEPAD_VALUE + 1);
+        assert!(matches!(
+            store.set_routine_notepad("b1", "r1", "big", Some(&over_val), 50),
+            Err(NotepadError::Invalid(_))
+        ));
+        let full_val = "v".repeat(MAX_NOTEPAD_VALUE);
+        for i in 0..4 {
+            store
+                .set_routine_notepad("b1", "r1", &format!("chunk_{i}"), Some(&full_val), 50)
+                .unwrap();
+        }
+        assert!(matches!(
+            store.set_routine_notepad("b1", "r1", "overflow", Some("x"), 51),
+            Err(NotepadError::Invalid(_))
+        ));
+        // Updating an existing key while at 64 KiB succeeds when the new total stays <= 64 KiB.
+        store
+            .set_routine_notepad("b1", "r1", "chunk_0", Some(&full_val), 52)
+            .unwrap();
+        for i in 0..4 {
+            store
+                .set_routine_notepad("b1", "r1", &format!("chunk_{i}"), None, 53)
+                .unwrap();
+        }
+
+        // 32-key cap per routine.
+        for i in 0..MAX_NOTEPAD_KEYS {
+            store
+                .set_routine_notepad("b1", "r1", &format!("k{i:02}"), Some("1"), 60)
+                .unwrap();
+        }
+        assert!(matches!(
+            store.set_routine_notepad("b1", "r1", "k32", Some("1"), 61),
+            Err(NotepadError::Invalid(_))
+        ));
+        // Updating an existing key at 32 keys succeeds.
+        store
+            .set_routine_notepad("b1", "r1", "k00", Some("updated"), 62)
+            .unwrap();
+        // Deleting one key frees a slot.
+        store
+            .set_routine_notepad("b1", "r1", "k00", None, 63)
+            .unwrap();
+        store
+            .set_routine_notepad("b1", "r1", "k32", Some("ok"), 64)
+            .unwrap();
+
+        // Deleting a routine cascades its notepad rows without affecting other routines.
+        store
+            .set_routine_notepad("b1", "r2", "keep", Some("yes"), 70)
+            .unwrap();
+        assert!(store.delete_routine("b1", "r1").unwrap());
+        assert!(store.routine_notepad("b1", "r1").unwrap().is_empty());
+        assert_eq!(store.routine_notepad("b1", "r2").unwrap().len(), 1);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

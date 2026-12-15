@@ -19,7 +19,19 @@ const MINUTES: std::ops::RangeInclusive<u32> = 5..=1440;
 /// Periods searched for the next slot; one or two are ever needed.
 const SEARCH_PERIODS: i64 = 8;
 /// Slots stepped through when catching up before giving up on the exact newest one.
-const MAX_CATCH_UP: usize = 10_000;
+pub const MAX_CATCH_UP: usize = 10_000;
+
+/// Aggregated catch-up details for slots due in `(after_ms, now_ms]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatchUp {
+    /// Number of due slots in `(after_ms, now_ms]`, capped at [`MAX_CATCH_UP`].
+    pub count: u32,
+    /// Unix milliseconds of the earliest due slot in `(after_ms, now_ms]`.
+    pub first_missed_ms: u64,
+    /// Unix milliseconds of the latest due slot in `(after_ms, now_ms]` (for calendar
+    /// schedules, bounded by [`MAX_CATCH_UP`] steps).
+    pub latest_ms: u64,
+}
 
 /// Checks a schedule and returns it in stored form: the zone filled in (the
 /// Mac's when missing) under its canonical name, weekdays sorted, and the
@@ -346,6 +358,56 @@ impl<'a> Slots<'a> {
             }
         }
         (newest, self.next_after(now_ms))
+    }
+
+    /// Detailed catch-up summary for all due slots strictly after `after_ms` and at or before
+    /// `now_ms`. Returns `None` when no slot falls in `(after_ms, now_ms]`.
+    ///
+    /// For `Minutes` and `Hourly` schedules, the count and latest slot are computed in O(1) via
+    /// integer division; for calendar schedules, slots are walked deterministically up to
+    /// [`MAX_CATCH_UP`] so a large clock jump never stalls the core loop.
+    pub fn catch_up_detail(&self, after_ms: u64, now_ms: u64) -> Option<CatchUp> {
+        if after_ms >= now_ms {
+            return None;
+        }
+        if self.schedule.frequency == Frequency::Once {
+            let slot = self.schedule.run_at_ms.filter(|&ms| ms > 0)?;
+            return (slot > after_ms && slot <= now_ms).then_some(CatchUp {
+                count: 1,
+                first_missed_ms: slot,
+                latest_ms: slot,
+            });
+        }
+        let first_missed_ms = self.next_after(after_ms)?;
+        if first_missed_ms > now_ms {
+            return None;
+        }
+        if let Some(step) = self.step_ms() {
+            let extra = (now_ms - first_missed_ms) / step;
+            let latest_ms = first_missed_ms.saturating_add(extra.saturating_mul(step));
+            let count = extra.saturating_add(1).min(MAX_CATCH_UP as u64) as u32;
+            return Some(CatchUp {
+                count,
+                first_missed_ms,
+                latest_ms,
+            });
+        }
+        let mut latest_ms = first_missed_ms;
+        let mut count: u32 = 1;
+        while (count as usize) < MAX_CATCH_UP {
+            match self.next_after(latest_ms) {
+                Some(next) if next <= now_ms => {
+                    latest_ms = next;
+                    count += 1;
+                }
+                _ => break,
+            }
+        }
+        Some(CatchUp {
+            count,
+            first_missed_ms,
+            latest_ms,
+        })
     }
 
     /// Index of the period (day, week, month or year, counted in steps of
@@ -1008,5 +1070,181 @@ mod tests {
             end: "09:30".into(),
         };
         assert!(can_reach_active_hours(&mins_skip, &odd_window).is_err());
+    }
+
+    #[test]
+    fn catch_up_detail_handles_minutes_hourly_and_zero_missed_slots() {
+        let mut mins = schedule(Frequency::Minutes, "09:00", "UTC");
+        mins.interval = 15;
+        let normal = normalize(&mins).unwrap();
+        let slots = Slots::new(&normal, "2026-06-01").unwrap();
+
+        // Zero missed slots: before anchor, after >= now, or between slots.
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-06-01T08:00:00Z"), ms("2026-06-01T08:59:59Z")),
+            None
+        );
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-06-01T09:00:00Z"), ms("2026-06-01T09:00:00Z")),
+            None
+        );
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-06-01T09:10:00Z"), ms("2026-06-01T09:05:00Z")),
+            None
+        );
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-06-01T09:00:00Z"), ms("2026-06-01T09:14:59Z")),
+            None
+        );
+
+        // Single slot at exact boundary.
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-06-01T09:00:00Z"), ms("2026-06-01T09:15:00Z")),
+            Some(CatchUp {
+                count: 1,
+                first_missed_ms: ms("2026-06-01T09:15:00Z"),
+                latest_ms: ms("2026-06-01T09:15:00Z"),
+            })
+        );
+
+        // Five slots: 09:00, 09:15, 09:30, 09:45, 10:00.
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-06-01T08:59:59Z"), ms("2026-06-01T10:10:00Z")),
+            Some(CatchUp {
+                count: 5,
+                first_missed_ms: ms("2026-06-01T09:00:00Z"),
+                latest_ms: ms("2026-06-01T10:00:00Z"),
+            })
+        );
+
+        // Hourly (every 2 hours) counts exact real hours across DST.
+        let mut hourly = schedule(Frequency::Hourly, "00:30", "America/New_York");
+        hourly.interval = 2;
+        let normal = normalize(&hourly).unwrap();
+        let slots = Slots::new(&normal, "2026-03-08").unwrap();
+        // 00:30 EST = 05:30Z, then 07:30Z, 09:30Z, 11:30Z.
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-03-08T05:00:00Z"), ms("2026-03-08T12:00:00Z")),
+            Some(CatchUp {
+                count: 4,
+                first_missed_ms: ms("2026-03-08T05:30:00Z"),
+                latest_ms: ms("2026-03-08T11:30:00Z"),
+            })
+        );
+    }
+
+    #[test]
+    fn catch_up_detail_handles_daily_weekly_monthly_yearly_and_once() {
+        let daily = normalize(&schedule(Frequency::Daily, "09:00", "UTC")).unwrap();
+        let slots = Slots::new(&daily, "2026-06-01").unwrap();
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-06-01T09:00:00Z"), ms("2026-06-02T08:59:59Z")),
+            None
+        );
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-06-01T08:59:59Z"), ms("2026-06-05T10:00:00Z")),
+            Some(CatchUp {
+                count: 5,
+                first_missed_ms: ms("2026-06-01T09:00:00Z"),
+                latest_ms: ms("2026-06-05T09:00:00Z"),
+            })
+        );
+
+        // Weekly: Mon & Wed every 2 weeks from Wed 2026-06-03.
+        let mut weekly = schedule(Frequency::Weekly, "07:00", "UTC");
+        weekly.interval = 2;
+        weekly.days_of_week = vec![Weekday::Wed, Weekday::Mon];
+        let normal = normalize(&weekly).unwrap();
+        let slots = Slots::new(&normal, "2026-06-03").unwrap();
+        // Slots: 06-03, 06-15, 06-17, 06-29.
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-06-03T06:00:00Z"), ms("2026-06-30T00:00:00Z")),
+            Some(CatchUp {
+                count: 4,
+                first_missed_ms: ms("2026-06-03T07:00:00Z"),
+                latest_ms: ms("2026-06-29T07:00:00Z"),
+            })
+        );
+
+        // Monthly with day clamping (Jan 31 -> Feb 28 -> Mar 31).
+        let mut monthly = schedule(Frequency::Monthly, "09:00", "UTC");
+        monthly.month_day = Some(31);
+        let normal = normalize(&monthly).unwrap();
+        let slots = Slots::new(&normal, "2026-01-31").unwrap();
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-01-31T08:00:00Z"), ms("2026-04-01T00:00:00Z")),
+            Some(CatchUp {
+                count: 3,
+                first_missed_ms: ms("2026-01-31T09:00:00Z"),
+                latest_ms: ms("2026-03-31T09:00:00Z"),
+            })
+        );
+
+        // Yearly.
+        let mut yearly = schedule(Frequency::Yearly, "08:00", "UTC");
+        yearly.month = Some(6);
+        yearly.month_day = Some(15);
+        let normal = normalize(&yearly).unwrap();
+        let slots = Slots::new(&normal, "2026-01-01").unwrap();
+        assert_eq!(
+            slots.catch_up_detail(ms("2026-01-01T00:00:00Z"), ms("2028-07-01T00:00:00Z")),
+            Some(CatchUp {
+                count: 3,
+                first_missed_ms: ms("2026-06-15T08:00:00Z"),
+                latest_ms: ms("2028-06-15T08:00:00Z"),
+            })
+        );
+
+        // Once.
+        let target = ms("2026-06-15T18:45:00Z");
+        let mut once = schedule(Frequency::Once, "", "UTC");
+        once.run_at_ms = Some(target);
+        let normal = normalize(&once).unwrap();
+        let slots = Slots::new(&normal, "2026-06-15").unwrap();
+        assert_eq!(slots.catch_up_detail(target - 10, target - 1), None);
+        assert_eq!(slots.catch_up_detail(target, target + 60_000), None);
+        assert_eq!(
+            slots.catch_up_detail(target - 1, target + 60_000),
+            Some(CatchUp {
+                count: 1,
+                first_missed_ms: target,
+                latest_ms: target,
+            })
+        );
+    }
+
+    #[test]
+    fn catch_up_detail_caps_huge_sleep_jump_at_max_catch_up() {
+        // Minutes: 1-year jump (> 100,000 5-minute slots) finishes in O(1), count capped at MAX_CATCH_UP.
+        let mut mins = schedule(Frequency::Minutes, "00:00", "UTC");
+        mins.interval = 5;
+        let normal = normalize(&mins).unwrap();
+        let slots = Slots::new(&normal, "2026-01-01").unwrap();
+        let detail = slots
+            .catch_up_detail(ms("2025-12-31T23:59:59Z"), ms("2027-01-01T00:02:00Z"))
+            .unwrap();
+        assert_eq!(detail.count, MAX_CATCH_UP as u32);
+        assert_eq!(detail.first_missed_ms, ms("2026-01-01T00:00:00Z"));
+        assert_eq!(detail.latest_ms, ms("2027-01-01T00:00:00Z"));
+
+        // Hourly: 2-year jump (> 17,000 slots), count capped at MAX_CATCH_UP.
+        let hourly = normalize(&schedule(Frequency::Hourly, "00:00", "UTC")).unwrap();
+        let slots = Slots::new(&hourly, "2026-01-01").unwrap();
+        let detail = slots
+            .catch_up_detail(ms("2025-12-31T23:59:59Z"), ms("2028-01-01T00:30:00Z"))
+            .unwrap();
+        assert_eq!(detail.count, MAX_CATCH_UP as u32);
+        assert_eq!(detail.first_missed_ms, ms("2026-01-01T00:00:00Z"));
+        assert_eq!(detail.latest_ms, ms("2028-01-01T00:30:00Z") - 30 * 60 * 1000);
+
+        // Daily: 40-year jump (> 14,600 days), bounded deterministically at MAX_CATCH_UP.
+        let daily = normalize(&schedule(Frequency::Daily, "09:00", "UTC")).unwrap();
+        let slots = Slots::new(&daily, "2026-01-01").unwrap();
+        let detail = slots
+            .catch_up_detail(ms("2025-12-31T00:00:00Z"), ms("2066-01-01T10:00:00Z"))
+            .unwrap();
+        assert_eq!(detail.count, MAX_CATCH_UP as u32);
+        assert_eq!(detail.first_missed_ms, ms("2026-01-01T09:00:00Z"));
+        assert!(detail.latest_ms > detail.first_missed_ms);
     }
 }

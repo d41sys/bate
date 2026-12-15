@@ -1616,6 +1616,8 @@ mod tests {
         "call_plugin_tool",
         "install_recipe",
         "test_routine",
+        "get_routine_notepad",
+        "set_routine_notepad",
     ];
 
     /// The commands the service knows: the arms of the `match` in `Core::request`, read from its
