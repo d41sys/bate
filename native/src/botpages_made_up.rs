@@ -193,6 +193,29 @@ fn routines(service: &Fixture, held: &Arc<Mutex<Held>>) {
         let h = h.lock().expect("lock");
         json!({"routines": h.routines.get(text(request, "bot")).cloned().unwrap_or_default()})
     });
+    service.answer_with("preview_schedule", move |_, request| {
+        let input = text(request, "text");
+        let default_tz = text(request, "timezone");
+        let fallback_tz = if default_tz.is_empty() {
+            "UTC"
+        } else {
+            default_tz
+        };
+        let parsed = proto::routines::parse_natural_schedule(input, fallback_tz)
+            .expect("valid schedule in preview");
+        let base = picture_now();
+        json!({
+            "schedule": parsed.schedule,
+            "canonical": parsed.canonical,
+            "timezone": parsed.timezone,
+            "nextRuns": [base + 3_600_000, base + 90_000_000, base + 176_400_000],
+            "nextRunsFormatted": [
+                "Mon, 2026-11-23 09:30 (-05:00)",
+                "Tue, 2026-11-24 09:30 (-05:00)",
+                "Wed, 2026-11-25 09:30 (-05:00)",
+            ],
+        })
+    });
     let h = Arc::clone(held);
     service.answer_with("set_routine", move |_, request| {
         let mut h = h.lock().expect("lock");

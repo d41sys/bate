@@ -521,6 +521,93 @@ fn routine_delivery_selects_a_paired_channel_chat_and_sends_it() {
 }
 
 #[test]
+fn describe_schedule_previews_and_applies_parsed_fields_before_saving() {
+    let mut w = routines();
+    press(&mut w, "routines-new");
+    quiet(&mut w);
+    assert!(
+        !has_key(&mut w.rt, "routines-schedule-preview"),
+        "preview banner is hidden while Describe schedule is empty"
+    );
+    type_into(&mut w, "routines:dialog:name", "Weekday standup");
+    type_into(&mut w, "routines:dialog:prompt", "Summarize open tasks.");
+    type_into(
+        &mut w,
+        "routines:dialog:describe",
+        "every weekday at 9:30 AM America/New_York",
+    );
+    quiet(&mut w);
+    assert!(
+        has_key(&mut w.rt, "routines-schedule-preview"),
+        "preview banner appears once Describe schedule has input"
+    );
+    assert!(said(&mut w, "Weekdays at 09:30 (America/New_York)"));
+    assert!(said_part(
+        &mut w,
+        "Next runs: Mon, 2026-11-23 09:30 (-05:00)"
+    ));
+    assert_eq!(node(&mut w, "routines:dialog:time")["value"], "09:30");
+    assert_eq!(node(&mut w, "routines:dialog:interval")["value"], "1");
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "weeks");
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+    let sent = last(&w, "set_routine");
+    assert_eq!(
+        sent["routine"]["schedule"],
+        json!({
+            "frequency": "weekly",
+            "interval": 1,
+            "time": "09:30",
+            "daysOfWeek": ["mon", "tue", "wed", "thu", "fri"],
+            "timezone": "America/New_York",
+        })
+    );
+}
+
+#[test]
+fn describe_schedule_does_not_clobber_manual_unit_change_on_subsequent_sync() {
+    let mut w = routines();
+    press(&mut w, "routines-new");
+    quiet(&mut w);
+    type_into(&mut w, "routines:dialog:name", "Adjusted standup");
+    type_into(&mut w, "routines:dialog:prompt", "Summarize open tasks.");
+    type_into(
+        &mut w,
+        "routines:dialog:describe",
+        "every weekday at 9:30 AM America/New_York",
+    );
+    quiet(&mut w);
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "weeks");
+
+    // Manually override the Unit dropdown after the preview has arrived.
+    choose(&mut w, "routines:dialog:unit", "days");
+    assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "days");
+
+    // Trigger subsequent sync() ticks from service frames; manual edit must NOT be reverted.
+    w.service
+        .send(json!({"type": "channels_changed", "bot": "b1"}));
+    quiet(&mut w);
+    assert_eq!(
+        chosen(&mut w.rt, "routines:dialog:unit"),
+        "days",
+        "subsequent sync() must not revert manual dropdown edits"
+    );
+
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+    let sent = last(&w, "set_routine");
+    assert_eq!(
+        sent["routine"]["schedule"],
+        json!({
+            "frequency": "daily",
+            "interval": 1,
+            "time": "09:30",
+            "timezone": "America/New_York",
+        })
+    );
+}
+
+#[test]
 fn cancel_and_escape_close_the_dialog_and_send_nothing() {
     let mut w = routines();
     press(&mut w, "routines-new");
