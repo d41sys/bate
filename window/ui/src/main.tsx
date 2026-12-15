@@ -414,8 +414,8 @@ function App() {
         </ul>
       </nav>
       <main>
-        {state && <p className="note">{state}</p>}
-        {note && <p className="note">{note}</p>}
+        {state && <p className="banner" role="status">{state}</p>}
+        {note && <p className="note" role="status">{note}</p>}
         {inShell && !state && !view && !later && (
           <FirstRun
             needed={needed}
@@ -428,7 +428,12 @@ function App() {
             }}
           />
         )}
-        {error && <p className="banner error" role="alert" onClick={() => setError("")}>{error}</p>}
+        {error && (
+          <p className="banner error actions" role="alert">
+            {error}
+            <button type="button" className="small" onClick={() => setError("")}>Dismiss</button>
+          </p>
+        )}
         {versionNotice && (
           <p className="banner actions" role="status">
             {versionNotice}
