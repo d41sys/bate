@@ -1,14 +1,17 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { listen, request } from "./service.ts";
-import { type Editor, firstLine, keep, kept, size, unsaved } from "./memory.ts";
+import { type Editor, filterNotes, forgetSummary, keep, kept, size, unsaved } from "./memory.ts";
 import { RowMenu } from "./RowMenu.tsx";
 import { dayTime } from "./times.ts";
 
 type Note = { name: string; bytes: number; modifiedMs: number; first: string };
+type ListedNote = Omit<Note, "first"> & { first?: string };
 /** An earlier version of a note: when it was replaced or deleted, its size, and who replaced or deleted it. */
 type Version = { id: string; atMs: number; bytes: number; by: "bot" | "user" };
 /** A note that is gone, with its newest earlier version's id. */
 type Deleted = { name: string; bytes: number; atMs: number; by: "bot" | "user"; id: string };
+type ForgetResult = { removedNotes: string[]; redactedTranscripts: number; dryRun: boolean };
+type ForgetPreview = { text: string; removedNotes: string[]; redactedTranscripts: number };
 const WHO = { bot: "the bot", user: "you" };
 const NONE: Editor = { open: null, name: "", text: "", saved: "" };
 
@@ -27,6 +30,12 @@ export function Memory({ target, title }: { target: { bot: string } | { projectI
   const [history, setHistory] = useState("");
   const [deleted, setDeleted] = useState<Deleted[]>([]);
   const [tick, setTick] = useState(0);
+  const [filter, setFilter] = useState("");
+  const [forgetText, setForgetText] = useState("");
+  const [forgetPreview, setForgetPreview] = useState<ForgetPreview>();
+  const [forgetBusy, setForgetBusy] = useState(false);
+  const [forgetError, setForgetError] = useState("");
+  const [forgetStatus, setForgetStatus] = useState("");
   // `at`: the note it came from, "" for the new one, "*" for the list.
   const [error, setError] = useState<{ at: string; text: string }>();
   const dirty = unsaved(editor);
@@ -35,14 +44,9 @@ export function Memory({ target, title }: { target: { bot: string } | { projectI
   const add = useRef<HTMLButtonElement>(null);
   useEffect(() => keep(id, editor), [id, editor]);
 
-  // shortcut: reads every note for its first line; fine for tens of notes, give `list_memory` the line if bots write hundreds.
   const load = () =>
-    request<{ notes: Omit<Note, "first">[] }>("list_memory", target)
-      .then((d) =>
-        Promise.all(d.notes.map((n) => request<{ text: string }>("read_memory", { ...target, name: n.name }).then((r) => firstLine(r.text), () => ""))).then((firsts) =>
-          setNotes(d.notes.map((n, i) => ({ ...n, first: firsts[i] }))),
-        ),
-      )
+    request<{ notes: ListedNote[] }>("list_memory", target)
+      .then((d) => setNotes(d.notes.map((n) => ({ ...n, first: n.first ?? "" }))))
       .then(
         () => setError(undefined),
         (e: Error) => setError({ at: "*", text: e.message }),
@@ -118,8 +122,47 @@ export function Memory({ target, title }: { target: { bot: string } | { projectI
     void load();
   };
 
+  const previewForget = async () => {
+    if (!("bot" in target)) return;
+    const text = forgetText.trim();
+    if (!text) return;
+    setForgetBusy(true);
+    setForgetError("");
+    setForgetStatus("");
+    setForgetPreview(undefined);
+    try {
+      const d = await request<ForgetResult>("forget_memory", { bot: target.bot, text, dryRun: true });
+      setForgetPreview({ text, removedNotes: d.removedNotes, redactedTranscripts: d.redactedTranscripts });
+    } catch (e) {
+      setForgetError((e as Error).message);
+    } finally {
+      setForgetBusy(false);
+    }
+  };
+
+  const confirmForget = async () => {
+    if (!("bot" in target) || !forgetPreview) return;
+    const text = forgetPreview.text;
+    setForgetBusy(true);
+    setForgetError("");
+    try {
+      const d = await request<ForgetResult>("forget_memory", { bot: target.bot, text, dryRun: false });
+      if (editor.open && d.removedNotes.includes(editor.open)) put(NONE);
+      setForgetText("");
+      setForgetPreview(undefined);
+      setForgetStatus(forgetSummary(d.removedNotes, d.redactedTranscripts, true));
+      void load();
+    } catch (e) {
+      setForgetError((e as Error).message);
+    } finally {
+      setForgetBusy(false);
+    }
+  };
+
   // A note opened and then gone from the folder still shows its row, so its text is not out of sight.
   const rows = notes && editor.open && !notes.some((n) => n.name === editor.open) ? [...notes, { name: editor.open, bytes: 0, modifiedMs: 0, first: "" }] : notes;
+  const visible = rows ? filterNotes(rows, filter) : undefined;
+  const filteredOut = !!visible && visible.length === 0 && filter.trim() !== "";
   const empty = rows?.length === 0 && editor.open !== "";
   const hint = `${heading}-hint`;
   const errorAt = (at: string) => error?.at === at && <p className="error" role="alert">{error.text}</p>;
@@ -168,47 +211,68 @@ export function Memory({ target, title }: { target: { bot: string } | { projectI
           <button ref={add} onClick={() => put({ ...NONE, open: "" })}>New note</button>
         </div>
       ) : (
-        <ul className="rows">
-          {editor.open === "" && <li>{form}</li>}
-          {rows.map((n) => {
-            const isOpen = editor.open === n.name;
-            return (
-              <li key={n.name}>
-                <div className="what">
-                  <strong>{n.first || n.name}</strong>
-                  <small>
-                    {n.first ? `${n.name}, ` : ""}
-                    {n.modifiedMs ? `${size(n.bytes)}, ${dayTime(n.modifiedMs)}` : "not in the list"}
-                  </small>
-                </div>
-                <div className="actions">
-                  {deleting === n.name ? (
-                    <>
-                      <span>Delete {n.name}?</span>
-                      <button className="small danger" onClick={() => void remove(n.name)}>Delete</button>
-                      <button className="small" autoFocus onClick={() => setDeleting("")}>Cancel</button>
-                    </>
-                  ) : (
-                    <>
-                      <button className="small" disabled={dirty} aria-expanded={isOpen} aria-label={`${isOpen ? "Close" : "Open"} ${n.name}`} onClick={() => (isOpen ? put(NONE) : void read(n.name))}>
-                        {isOpen ? "Close" : "Open"}
-                      </button>
-                      <RowMenu
-                        label={n.name}
-                        items={[
-                          { label: history === n.name ? "Hide history" : "History", run: () => setHistory(history === n.name ? "" : n.name) },
-                          { label: "Delete", danger: true, run: () => setDeleting(n.name) },
-                        ]}
-                      />
-                    </>
-                  )}
-                </div>
-                {isOpen ? form : errorAt(n.name)}
-                {history === n.name && <Versions target={target} name={n.name} tick={tick} disabled={dirty} restore={restore} />}
-              </li>
-            );
-          })}
-        </ul>
+        <>
+          {rows.length > 0 && (
+            <div className="find">
+              <input
+                type="search"
+                aria-label="Filter notes"
+                placeholder="Filter notes…"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+              {filter && (
+                <button type="button" className="small" onClick={() => setFilter("")}>
+                  Clear
+                </button>
+              )}
+            </div>
+          )}
+          {(editor.open === "" || (visible && visible.length > 0)) && (
+            <ul className="rows">
+              {editor.open === "" && <li>{form}</li>}
+              {visible?.map((n) => {
+                const isOpen = editor.open === n.name;
+                return (
+                  <li key={n.name}>
+                    <div className="what">
+                      <strong>{n.first || n.name}</strong>
+                      <small>
+                        {n.first ? `${n.name}, ` : ""}
+                        {n.modifiedMs ? `${size(n.bytes)}, ${dayTime(n.modifiedMs)}` : "not in the list"}
+                      </small>
+                    </div>
+                    <div className="actions">
+                      {deleting === n.name ? (
+                        <>
+                          <span>Delete {n.name}?</span>
+                          <button className="small danger" onClick={() => void remove(n.name)}>Delete</button>
+                          <button className="small" autoFocus onClick={() => setDeleting("")}>Cancel</button>
+                        </>
+                      ) : (
+                        <>
+                          <button className="small" disabled={dirty} aria-expanded={isOpen} aria-label={`${isOpen ? "Close" : "Open"} ${n.name}`} onClick={() => (isOpen ? put(NONE) : void read(n.name))}>
+                            {isOpen ? "Close" : "Open"}
+                          </button>
+                          <RowMenu
+                            label={n.name}
+                            items={[
+                              { label: history === n.name ? "Hide history" : "History", run: () => setHistory(history === n.name ? "" : n.name) },
+                              { label: "Delete", danger: true, run: () => setDeleting(n.name) },
+                            ]}
+                          />
+                        </>
+                      )}
+                    </div>
+                    {isOpen ? form : errorAt(n.name)}
+                    {history === n.name && <Versions target={target} name={n.name} tick={tick} disabled={dirty} restore={restore} />}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {filteredOut && <p className="note">No notes match “{filter.trim()}”.</p>}
+        </>
       )}
       {deleted.length > 0 && (
         <details className="deleted">
@@ -229,6 +293,79 @@ export function Memory({ target, title }: { target: { bot: string } | { projectI
               </li>
             ))}
           </ul>
+        </details>
+      )}
+      {"bot" in target && (
+        <details className="deleted">
+          <summary>Forget a topic…</summary>
+          <p className="note">Removes matching notes (keeping an earlier version) and redacts matching transcript entries for this bot.</p>
+          <form
+            className="find"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void previewForget();
+            }}
+          >
+            <input
+              type="text"
+              aria-label="Topic to forget"
+              placeholder="Topic to forget…"
+              maxLength={200}
+              value={forgetText}
+              onChange={(e) => {
+                setForgetText(e.target.value);
+                setForgetPreview(undefined);
+                setForgetError("");
+                setForgetStatus("");
+              }}
+            />
+            <button type="submit" className="small" disabled={forgetBusy || !forgetText.trim() || forgetText.trim().length > 200}>
+              {forgetBusy && !forgetPreview ? "Previewing…" : "Preview"}
+            </button>
+          </form>
+          {forgetError && <p className="error" role="alert">{forgetError}</p>}
+          {forgetStatus && <p className="note" role="status">{forgetStatus}</p>}
+          {forgetPreview && (() => {
+            const nothing = forgetPreview.removedNotes.length === 0 && forgetPreview.redactedTranscripts === 0;
+            return (
+              <div>
+                <p className="note">
+                  {nothing
+                    ? `Nothing matches “${forgetPreview.text}”.`
+                    : forgetSummary(forgetPreview.removedNotes, forgetPreview.redactedTranscripts, false)}
+                </p>
+                {forgetPreview.removedNotes.length > 0 && (
+                  <ul className="rows" aria-label="Notes to remove">
+                    {forgetPreview.removedNotes.map((name) => (
+                      <li key={name}>
+                        <div className="what">
+                          <strong>{name}</strong>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="small danger"
+                    disabled={forgetBusy || nothing}
+                    onClick={() => void confirmForget()}
+                  >
+                    {forgetBusy ? "Forgetting…" : "Confirm forget"}
+                  </button>
+                  <button
+                    type="button"
+                    className="small"
+                    disabled={forgetBusy}
+                    onClick={() => setForgetPreview(undefined)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </details>
       )}
     </section>

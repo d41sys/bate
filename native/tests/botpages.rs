@@ -849,7 +849,8 @@ fn the_bots_notes_then_its_projects_each_in_its_words() {
         node(&mut w, "bot:b1-firmware-layout.md-open")["label"],
         "Open firmware-layout.md"
     );
-    // Each list and each first line was asked for the bot, and for the project.
+    // Each list was asked for the bot, and for the project; previews came with list_memory,
+    // so zero N+1 read_memory requests were issued on initial load.
     let lists = requests_of(&w.service, "list_memory");
     assert!(
         lists
@@ -862,9 +863,8 @@ fn the_bots_notes_then_its_projects_each_in_its_words() {
             .any(|r| r["projectId"] == "p1" && r.get("bot").is_none())
     );
     assert!(
-        requests_of(&w.service, "read_memory")
-            .iter()
-            .any(|r| r["bot"] == "b1" && r["name"] == "firmware-layout.md")
+        requests_of(&w.service, "read_memory").is_empty(),
+        "initial load must not issue N+1 read_memory requests"
     );
 }
 
@@ -1233,6 +1233,84 @@ fn what_was_typed_and_not_saved_is_kept_when_the_page_is_left_and_comes_back_wit
 }
 
 #[test]
+fn filter_notes_narrows_by_name_or_preview_and_clears() {
+    let mut w = memory("b1");
+    assert!(has_key(&mut w.rt, "bot:b1-firmware-layout.md"));
+    assert!(has_key(&mut w.rt, "bot:b1-update-check.md"));
+    assert!(!has_key(&mut w.rt, "bot:b1-filter-clear"));
+
+    type_into(&mut w, "notes:bot:b1:filter", "layout");
+    assert!(has_key(&mut w.rt, "bot:b1-firmware-layout.md"));
+    assert!(!has_key(&mut w.rt, "bot:b1-update-check.md"));
+    assert!(has_key(&mut w.rt, "bot:b1-filter-clear"));
+
+    retype(&mut w, "notes:bot:b1:filter", "no-such-note");
+    assert!(!has_key(&mut w.rt, "bot:b1-firmware-layout.md"));
+    assert!(!has_key(&mut w.rt, "bot:b1-update-check.md"));
+    assert!(said(&mut w, "No notes match “no-such-note”."));
+
+    press(&mut w, "bot:b1-filter-clear");
+    assert!(has_key(&mut w.rt, "bot:b1-firmware-layout.md"));
+    assert!(has_key(&mut w.rt, "bot:b1-update-check.md"));
+    assert!(!has_key(&mut w.rt, "bot:b1-filter-clear"));
+}
+
+#[test]
+fn forget_a_topic_previews_first_invalidates_on_edit_and_removes_on_confirm() {
+    let mut w = memory("b1");
+    assert!(said_part(&mut w, "Forget a topic…"));
+    press(&mut w, "bot:b1-forget/summary");
+
+    // Empty-match preview disables Confirm.
+    type_into(&mut w, "notes:bot:b1:forget", "no-such-topic-xyz");
+    press(&mut w, "bot:b1-forget-preview");
+    quiet(&mut w);
+    let r = last(&w, "forget_memory");
+    assert_eq!(
+        (r["bot"].as_str(), r["text"].as_str(), r["dryRun"].as_bool()),
+        (Some("b1"), Some("no-such-topic-xyz"), Some(true))
+    );
+    assert!(said(&mut w, "Nothing matches “no-such-topic-xyz”."));
+    assert!(
+        !w.rt.press_key("bot:b1-forget-confirm"),
+        "Confirm is disabled when nothing matches"
+    );
+
+    // Editing the topic invalidates the stale preview.
+    retype(&mut w, "notes:bot:b1:forget", "update");
+    assert!(!has_key(&mut w.rt, "bot:b1-forget-confirm"));
+
+    // Preview shows exact matched note without removing it.
+    press(&mut w, "bot:b1-forget-preview");
+    quiet(&mut w);
+    let r = last(&w, "forget_memory");
+    assert_eq!(
+        (r["bot"].as_str(), r["text"].as_str(), r["dryRun"].as_bool()),
+        (Some("b1"), Some("update"), Some(true))
+    );
+    assert!(has_key(&mut w.rt, "bot:b1-forget-hit-update-check.md"));
+    assert!(
+        has_key(&mut w.rt, "bot:b1-update-check.md"),
+        "dry-run must not remove the note"
+    );
+
+    // Confirm runs live forget_memory, removes the note, and updates Deleted notes.
+    press(&mut w, "bot:b1-forget-confirm");
+    quiet(&mut w);
+    let r = last(&w, "forget_memory");
+    assert_eq!(
+        (r["bot"].as_str(), r["text"].as_str(), r["dryRun"].as_bool()),
+        (Some("b1"), Some("update"), Some(false))
+    );
+    assert!(
+        !has_key(&mut w.rt, "bot:b1-update-check.md"),
+        "confirmed forget removes the matched note"
+    );
+    assert!(said_part(&mut w, "Deleted notes (2)"));
+    assert!(said_part(&mut w, "Removed 1 note"));
+}
+
+#[test]
 fn a_project_has_its_own_notes_page() {
     let mut w = project_memory();
     assert!(said(&mut w, "Project notes"));
@@ -1242,6 +1320,10 @@ fn a_project_has_its_own_notes_page() {
     ));
     assert!(said_part(&mut w, "Findings"));
     assert!(!said_part(&mut w, "Maple's notes"));
+    assert!(
+        !said_part(&mut w, "Forget a topic…"),
+        "forget_memory is bot-only"
+    );
     press(&mut w, "project:p1-findings.md-open");
     quiet(&mut w);
     let r = last(&w, "read_memory");

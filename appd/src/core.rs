@@ -3584,6 +3584,16 @@ impl Core {
                 let mut notes = memory::list(&place).map_err(|e| ("internal", e.to_string()))?;
                 if let Owner::Bot(bot) = owner {
                     let prov = self.store.all_memory_provenance(bot).map_err(internal)?;
+                    let pairs: Vec<(&str, &str)> = self
+                        .secret_cache
+                        .get(bot)
+                        .map(|cached| {
+                            cached
+                                .iter()
+                                .map(|(n, v)| (n.as_str(), v.as_str()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     for note in &mut notes {
                         if let Some(p) = prov.get(&note.name) {
                             note.origin = Some(p.origin.clone());
@@ -3592,6 +3602,9 @@ impl Core {
                             if disk_sha.as_deref() != Some(p.sha256.as_str()) {
                                 note.tampered = Some(true);
                             }
+                        }
+                        if !pairs.is_empty() {
+                            note.first = proto::secrets::scrub(&note.first, &pairs);
                         }
                     }
                 }
