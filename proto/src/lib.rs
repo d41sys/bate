@@ -107,10 +107,13 @@ pub enum Op {
     /// the answer checked before the turn ends (see `Event::Checked`).
     ///
     /// `check_back`: the turn is offered the `check_back` tool (only a turn the person started
-    /// in the bot's own chat, and the later turns that follow from it, are).
+    /// in the bot's own conversation, and the later turns that follow from it, are).
     ///
     /// `mode`: `act` (default) allows normal tools and permissions; `plan` restricts the turn
     /// to read-only inspection and planning without mutating files or running external actions.
+    ///
+    /// `ephemeral`: the conversation is off the record; the engine omits note-saving guidance
+    /// and blocks writes, edits, and patches to bot or project memory notes.
     Prompt {
         nonce: String,
         text: String,
@@ -120,6 +123,8 @@ pub enum Op {
         check_back: bool,
         #[serde(default, skip_serializing_if = "TurnMode::is_act")]
         mode: TurnMode,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ephemeral: bool,
     },
     /// Add a message to the turn that is running.
     Steer { text: String },

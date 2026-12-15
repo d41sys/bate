@@ -340,6 +340,7 @@ fn fuzz_read_frame_op_event_and_request_adversarial_corpus() {
             check: true,
             check_back: false,
             mode: proto::TurnMode::Act,
+            ephemeral: false,
         },
     };
     let mut wire = Vec::new();

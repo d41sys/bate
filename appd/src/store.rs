@@ -126,6 +126,9 @@ pub struct BotRow {
     pub created_at: u64,
 }
 
+/// Default sliding lifetime for off-the-record conversations (24 hours in milliseconds).
+pub const DEFAULT_EPHEMERAL_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+
 /// One of a bot's conversations. The engine's session it works in is the store's own.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -141,10 +144,12 @@ pub struct Conversation {
     pub name: String,
     pub pinned: bool,
     pub archived: bool,
+    pub ephemeral: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
-const CONVERSATION: &str =
-    "SELECT id, bot, created_at, touched_at, title, name, pinned, archived FROM conversations";
+const CONVERSATION: &str = "SELECT id, bot, created_at, touched_at, title, name, pinned, archived, ephemeral, expires_at FROM conversations";
 
 fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
     Ok(Conversation {
@@ -156,6 +161,8 @@ fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
         name: r.get(5)?,
         pinned: r.get(6)?,
         archived: r.get(7)?,
+        ephemeral: r.get(8)?,
+        expires_at: r.get(9)?,
     })
 }
 
@@ -387,7 +394,7 @@ impl Ledger {
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, project TEXT REFERENCES projects(id) ON DELETE SET NULL);
 CREATE INDEX IF NOT EXISTS bots_project ON bots(project);
-CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, touched_at INTEGER NOT NULL, session TEXT, title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, touched_at INTEGER NOT NULL, session TEXT, title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, ephemeral INTEGER NOT NULL DEFAULT 0, expires_at INTEGER);
 CREATE INDEX IF NOT EXISTS conversations_bot ON conversations(bot, touched_at);
 CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
@@ -673,6 +680,23 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // Off-the-record conversations carry `ephemeral` and a sliding `expires_at` deadline.
+    if !has_column(&tx, "conversations", "ephemeral")? {
+        tx.execute(
+            "ALTER TABLE conversations ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !has_column(&tx, "conversations", "expires_at")? {
+        tx.execute(
+            "ALTER TABLE conversations ADD COLUMN expires_at INTEGER",
+            [],
+        )?;
+    }
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS conversations_expires ON conversations(expires_at) WHERE expires_at IS NOT NULL",
+        [],
+    )?;
     if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
         let known = "IN (SELECT id FROM bots)";
@@ -741,20 +765,23 @@ fn migrate(conn: &Connection) -> Result<()> {
     tx.commit()
 }
 
-/// Populates `search_items` (and via its trigger, `search_fts`) from existing `transcript` rows.
-/// Uses the same reply-coalescing rules as `append` so upgraded databases search identically.
-fn rebuild_search_index(conn: &Connection) -> Result<()> {
-    conn.execute("DELETE FROM search_items", [])?;
-    let mut read = conn.prepare(
-        "SELECT seq, conversation, at, entry FROM transcript ORDER BY conversation, seq",
+/// Indexes `transcript` rows for a single conversation into `search_items` (and via its trigger,
+/// `search_fts`), using the same reply-coalescing rules as `append`.
+fn index_conversation_search(conn: &Connection, conversation: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM search_items WHERE conversation = ?1",
+        [conversation],
     )?;
-    let mut insert = conn.prepare(
+    let mut read = conn.prepare_cached(
+        "SELECT seq, at, entry FROM transcript WHERE conversation = ?1 ORDER BY seq",
+    )?;
+    let mut insert = conn.prepare_cached(
         "INSERT INTO search_items(seq, conversation, at, kind, text) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
-    let mut rows = read.query([])?;
-    let mut item: Option<(i64, String, u64, &'static str, String)> = None;
-    let mut flush = |item: Option<(i64, String, u64, &'static str, String)>| -> Result<()> {
-        if let Some((seq, conversation, at, kind, text)) = item
+    let mut rows = read.query([conversation])?;
+    let mut item: Option<(i64, u64, &'static str, String)> = None;
+    let mut flush = |item: Option<(i64, u64, &'static str, String)>| -> Result<()> {
+        if let Some((seq, at, kind, text)) = item
             && matches!(kind, "user" | "reply")
         {
             insert.execute(params![seq, conversation, at, kind, text])?;
@@ -762,17 +789,13 @@ fn rebuild_search_index(conn: &Connection) -> Result<()> {
         Ok(())
     };
     while let Some(row) = rows.next()? {
-        let (seq, row_conversation, at): (i64, String, u64) =
-            (row.get(0)?, row.get(1)?, row.get(2)?);
-        let entry: Value = parse(row.get(3)?)?;
-        let same = item
-            .as_ref()
-            .is_some_and(|(_, c, ..)| *c == row_conversation);
+        let (seq, at): (i64, u64) = (row.get(0)?, row.get(1)?);
+        let entry: Value = parse(row.get(2)?)?;
         let text = |key: &str| entry[key].as_str().unwrap_or("").to_owned();
         let next = match entry["type"].as_str() {
             Some("prompt") => Some(("user", text("text"))),
             Some("text") => {
-                if let Some((_, _, _, "reply", so_far)) = item.as_mut().filter(|_| same) {
+                if let Some((_, _, "reply", so_far)) = item.as_mut() {
                     so_far.push_str(entry["delta"].as_str().unwrap_or(""));
                     continue;
                 }
@@ -782,14 +805,28 @@ fn rebuild_search_index(conn: &Connection) -> Result<()> {
             Some("turn_end") if entry["reason"] != "done" => Some(("other", String::new())),
             _ => None,
         };
-        if !same {
-            flush(item.take())?;
-        }
         if let Some((kind, text)) = next {
-            flush(item.replace((seq, row_conversation, at, kind, text)))?;
+            flush(item.replace((seq, at, kind, text)))?;
         }
     }
     flush(item)
+}
+
+/// Populates `search_items` (and via its trigger, `search_fts`) from existing `transcript` rows
+/// of non-ephemeral conversations. Uses the same reply-coalescing rules as `append` so upgraded
+/// databases search identically while keeping off-the-record conversations excluded.
+fn rebuild_search_index(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM search_items", [])?;
+    let mut read = conn.prepare(
+        "SELECT DISTINCT t.conversation FROM transcript t \
+         JOIN conversations c ON c.id = t.conversation \
+         WHERE c.ephemeral = 0 ORDER BY t.conversation",
+    )?;
+    let ids: Vec<String> = read.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
+    for id in ids {
+        index_conversation_search(conn, &id)?;
+    }
+    Ok(())
 }
 
 fn has_table(conn: &Connection, name: &str) -> Result<bool> {
@@ -2272,22 +2309,29 @@ impl Store {
             .optional()
     }
 
-    /// The bot's current conversation: the one a prompt that names none goes to. The one last
-    /// used, but not an archived one while another is not archived.
+    /// The bot's current conversation: the one a prompt that names none goes to. Prefers
+    /// non-ephemeral conversations over off-the-record ones, and non-archived over archived.
     pub fn current_conversation(&self, bot: &str) -> Result<String> {
         self.0.query_row(
-            "SELECT id FROM conversations WHERE bot = ?1 ORDER BY archived, touched_at DESC, rowid DESC LIMIT 1",
+            "SELECT id FROM conversations WHERE bot = ?1 ORDER BY ephemeral, archived, touched_at DESC, rowid DESC LIMIT 1",
             [bot],
             |r| r.get(0),
         )
     }
 
-    /// A new conversation of the bot, which is then the one last used.
-    pub fn new_conversation(&self, bot: &str, now: u64) -> Result<Conversation> {
+    /// A new conversation of the bot, optionally off the record with a sliding expiry window.
+    pub fn new_conversation_ephemeral(
+        &self,
+        bot: &str,
+        now: u64,
+        ephemeral: bool,
+    ) -> Result<Conversation> {
         let id = random_hex(4);
+        let expires_at = ephemeral.then(|| now.saturating_add(DEFAULT_EPHEMERAL_TTL_MS));
         self.0.execute(
-            "INSERT INTO conversations(id, bot, created_at, touched_at) VALUES (?1, ?2, ?3, ?3)",
-            params![id, bot, now],
+            "INSERT INTO conversations(id, bot, created_at, touched_at, ephemeral, expires_at) \
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
+            params![id, bot, now, ephemeral, expires_at],
         )?;
         Ok(self.conversation(&id)?.expect("just inserted"))
     }
@@ -2311,11 +2355,17 @@ impl Store {
     }
 
     /// A prompt went into the conversation: it is the one last used, and no longer archived.
+    /// Slides `expires_at` forward when the conversation is off the record, and keeps it `NULL`
+    /// otherwise.
     pub fn touch_conversation(&self, id: &str, now: u64) -> Result<()> {
+        let expires_at = now.saturating_add(DEFAULT_EPHEMERAL_TTL_MS);
         self.0
             .execute(
-                "UPDATE conversations SET touched_at = ?2, archived = 0 WHERE id = ?1",
-                params![id, now],
+                "UPDATE conversations \
+                 SET touched_at = ?2, archived = 0, \
+                     expires_at = CASE WHEN ephemeral != 0 THEN ?3 ELSE NULL END \
+                 WHERE id = ?1",
+                params![id, now, expires_at],
             )
             .map(drop)
     }
@@ -2327,13 +2377,14 @@ impl Store {
     }
 
     /// A new conversation of the bot that begins as a copy of `from` up to, but not with, its
-    /// prompt `nonce`: "fork from here". `from` is left as it was.
+    /// prompt `nonce`: "fork from here". `from` is left as it was, and the fork inherits
+    /// `ephemeral` and `expires_at`.
     pub fn fork_conversation(&self, from: &str, nonce: &str, now: u64) -> Result<Conversation> {
         let tx = self.0.unchecked_transaction()?;
         let id = random_hex(4);
         tx.execute(
-            "INSERT INTO conversations(id, bot, created_at, touched_at) \
-             SELECT ?1, bot, ?3, ?3 FROM conversations WHERE id = ?2",
+            "INSERT INTO conversations(id, bot, created_at, touched_at, ephemeral, expires_at) \
+             SELECT ?1, bot, ?3, ?3, ephemeral, expires_at FROM conversations WHERE id = ?2",
             params![id, from, now],
         )?;
         tx.execute(
@@ -2347,6 +2398,79 @@ impl Store {
         Ok(self.conversation(&id)?.expect("just inserted"))
     }
 
+    /// Saves an off-the-record conversation permanently in a single transaction: clears
+    /// `ephemeral` and `expires_at` and backfills `search_items` for only this conversation.
+    /// Returns `Ok(false)` idempotently if already saved or not owned by `bot`.
+    pub fn promote_conversation(&self, bot: &str, id: &str) -> Result<bool> {
+        let tx = self.0.unchecked_transaction()?;
+        let ephemeral: Option<bool> = tx
+            .query_row(
+                "SELECT ephemeral FROM conversations WHERE id = ?1 AND bot = ?2",
+                [id, bot],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if ephemeral != Some(true) {
+            tx.commit()?;
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE conversations SET ephemeral = 0, expires_at = NULL WHERE id = ?1 AND bot = ?2",
+            [id, bot],
+        )?;
+        index_conversation_search(&tx, id)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Deletes expired off-the-record conversations (`ephemeral != 0`, `expires_at <= now`) that
+    /// are not listed in `skip`, while never deleting a bot's last remaining conversation.
+    /// Returns the deleted `(bot, conversation_id, session)` tuples.
+    pub fn sweep_expired_conversations(
+        &self,
+        now: u64,
+        skip: &[&str],
+    ) -> Result<Vec<(String, String, Option<String>)>> {
+        let tx = self.0.unchecked_transaction()?;
+        let candidates: Vec<(String, String, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT bot, id, session FROM conversations \
+                 WHERE ephemeral != 0 AND expires_at IS NOT NULL AND expires_at <= ?1 \
+                 ORDER BY expires_at ASC, rowid ASC",
+            )?;
+            stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_>>()?
+        };
+        let mut deleted = Vec::new();
+        for (bot, id, session) in candidates {
+            if skip.contains(&id.as_str()) {
+                continue;
+            }
+            let remaining: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM conversations WHERE bot = ?1",
+                [&bot],
+                |r| r.get(0),
+            )?;
+            if remaining <= 1 {
+                continue;
+            }
+            tx.execute("DELETE FROM conversations WHERE id = ?1", [&id])?;
+            deleted.push((bot, id, session));
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    /// Earliest future `expires_at` strictly after `now` among off-the-record conversations.
+    pub fn next_ephemeral_expiry(&self, now: u64) -> Result<Option<u64>> {
+        self.0.query_row(
+            "SELECT MIN(expires_at) FROM conversations \
+             WHERE ephemeral != 0 AND expires_at IS NOT NULL AND expires_at > ?1",
+            [now],
+            |r| r.get(0),
+        )
+    }
+
     /// Appends one transcript entry; returns its sequence number.
     pub fn append(&self, conversation: &str, at: u64, entry: &Value) -> Result<i64> {
         self.0.execute(
@@ -2354,6 +2478,14 @@ impl Store {
             params![conversation, at, json(entry)],
         )?;
         let seq = self.0.last_insert_rowid();
+        // Layer 1 FTS5 exclusion: off-the-record conversations never enter `search_items`.
+        let ephemeral: bool = self
+            .0
+            .prepare_cached("SELECT ephemeral FROM conversations WHERE id = ?1")?
+            .query_row([conversation], |r| r.get(0))?;
+        if ephemeral {
+            return Ok(seq);
+        }
         match entry["type"].as_str() {
             Some("prompt") => {
                 let text = entry["text"].as_str().unwrap_or("");
@@ -2447,6 +2579,7 @@ impl Store {
                  JOIN search_items s ON s.seq = f.rowid \
                  JOIN conversations c ON c.id = s.conversation \
                  WHERE search_fts MATCH ?1 \
+                   AND c.ephemeral = 0 \
                    AND (?2 IS NULL OR c.bot = ?2) \
                    AND (?3 IS NULL OR s.conversation = ?3) \
                  ORDER BY s.seq DESC \
@@ -2470,7 +2603,9 @@ impl Store {
                 "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
                  FROM search_items s \
                  JOIN conversations c ON c.id = s.conversation \
-                 WHERE (?1 IS NULL OR c.bot = ?1) AND (?2 IS NULL OR s.conversation = ?2) \
+                 WHERE c.ephemeral = 0 \
+                   AND (?1 IS NULL OR c.bot = ?1) \
+                   AND (?2 IS NULL OR s.conversation = ?2) \
                  ORDER BY s.seq DESC",
             )?;
             let mut rows = stmt.query(params![bot, conversation])?;
@@ -5764,6 +5899,250 @@ mod tests {
             store.list_step_frames("b", None, None, 50).unwrap().len(),
             1
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ephemeral_conversations_fts_exclusion_promote_sweep_fork_and_current() {
+        let dir = std::env::temp_dir().join(format!(
+            "appd-store-ephemeral-convos-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1_000).unwrap();
+        store.create_bot("b", "Ben", 1_000).unwrap();
+
+        let normal_id = store.current_conversation("a").unwrap();
+        let normal = store.conversation(&normal_id).unwrap().unwrap();
+        assert!(!normal.ephemeral);
+        assert_eq!(normal.expires_at, None);
+
+        // Creating an off-the-record conversation later does NOT hijack `current_conversation`.
+        let eph1 = store.new_conversation_ephemeral("a", 2_000, true).unwrap();
+        assert!(eph1.ephemeral);
+        assert_eq!(eph1.expires_at, Some(2_000 + DEFAULT_EPHEMERAL_TTL_MS));
+        assert_eq!(store.current_conversation("a").unwrap(), normal_id);
+
+        let eph2 = store.new_conversation_ephemeral("a", 3_000, true).unwrap();
+
+        // Touching slides `expires_at` for ephemeral, and keeps `None` for normal.
+        store.touch_conversation(&normal_id, 5_000).unwrap();
+        assert_eq!(
+            store.conversation(&normal_id).unwrap().unwrap().expires_at,
+            None
+        );
+        store.touch_conversation(&eph1.id, 5_000).unwrap();
+        assert_eq!(
+            store.conversation(&eph1.id).unwrap().unwrap().expires_at,
+            Some(5_000 + DEFAULT_EPHEMERAL_TTL_MS)
+        );
+
+        // Layer 1: `append` skips `search_items` for ephemeral conversations.
+        store
+            .append(
+                &normal_id,
+                10,
+                &serde_json::json!({"type": "prompt", "nonce": "n0", "text": "regular zebra zx"}),
+            )
+            .unwrap();
+        store
+            .append(
+                &eph1.id,
+                20,
+                &serde_json::json!({"type": "prompt", "nonce": "n1", "text": "secret quartz qx"}),
+            )
+            .unwrap();
+        store
+            .append(
+                &eph1.id,
+                21,
+                &serde_json::json!({"type": "text", "delta": "part one "}),
+            )
+            .unwrap();
+        store
+            .append(
+                &eph1.id,
+                22,
+                &serde_json::json!({"type": "text", "delta": "cobalt vy"}),
+            )
+            .unwrap();
+        store
+            .append(
+                &eph1.id,
+                23,
+                &serde_json::json!({"type": "prompt", "nonce": "n2", "text": "second prompt"}),
+            )
+            .unwrap();
+        store
+            .append(
+                &eph2.id,
+                30,
+                &serde_json::json!({"type": "prompt", "nonce": "n3", "text": "other onyx ox"}),
+            )
+            .unwrap();
+
+        // Both trigram (>=3 chars) and short (<3 chars) queries exclude ephemeral conversations.
+        assert_eq!(store.search(Some("a"), None, "zebra", 10).unwrap().len(), 1);
+        assert_eq!(store.search(Some("a"), None, "zx", 10).unwrap().len(), 1);
+        assert!(
+            store
+                .search(Some("a"), None, "quartz", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.search(Some("a"), None, "qx", 10).unwrap().is_empty());
+        assert!(
+            store
+                .search(Some("a"), None, "cobalt", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.search(Some("a"), None, "vy", 10).unwrap().is_empty());
+
+        // Layer 2: `rebuild_search_index` keeps ephemeral conversations excluded.
+        rebuild_search_index(&store.0).unwrap();
+        assert_eq!(store.search(Some("a"), None, "zebra", 10).unwrap().len(), 1);
+        assert!(
+            store
+                .search(Some("a"), None, "quartz", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.search(Some("a"), None, "qx", 10).unwrap().is_empty());
+
+        // Layer 3: even if a row were somehow present in `search_items`, `search()` filters `c.ephemeral = 0` in both branches.
+        store
+            .0
+            .execute(
+                "INSERT INTO search_items(seq, conversation, at, kind, text) VALUES (99999, ?1, 99, 'user', 'leaked topaz tx')",
+                [&eph2.id],
+            )
+            .unwrap();
+        assert!(
+            store
+                .search(Some("a"), None, "topaz", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.search(Some("a"), None, "tx", 10).unwrap().is_empty());
+        store
+            .0
+            .execute("DELETE FROM search_items WHERE seq = 99999", [])
+            .unwrap();
+
+        // `fork_conversation` inherits `ephemeral` and `expires_at` from `from`.
+        let forked = store.fork_conversation(&eph1.id, "n2", 6_000).unwrap();
+        assert!(forked.ephemeral);
+        assert_eq!(forked.expires_at, Some(5_000 + DEFAULT_EPHEMERAL_TTL_MS));
+
+        // `promote_conversation`: rejects wrong bot, backfills ONLY this conversation, and is idempotent.
+        assert!(!store.promote_conversation("b", &eph1.id).unwrap());
+        assert!(store.conversation(&eph1.id).unwrap().unwrap().ephemeral);
+
+        assert!(store.promote_conversation("a", &eph1.id).unwrap());
+        let promoted = store.conversation(&eph1.id).unwrap().unwrap();
+        assert!(!promoted.ephemeral);
+        assert_eq!(promoted.expires_at, None);
+        // Idempotent second call returns false.
+        assert!(!store.promote_conversation("a", &eph1.id).unwrap());
+
+        // Promoted conversation is now searchable in both trigram and short-query branches,
+        // including its coalesced reply, while `eph2` and `forked` remain excluded.
+        let hits = store.search(Some("a"), None, "quartz", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].conversation, eph1.id);
+        let reply_hits = store
+            .search(Some("a"), None, "part one cobalt", 10)
+            .unwrap();
+        assert_eq!(reply_hits.len(), 1);
+        assert_eq!(reply_hits[0].kind, "reply");
+        assert_eq!(store.search(Some("a"), None, "qx", 10).unwrap().len(), 1);
+        assert_eq!(store.search(Some("a"), None, "vy", 10).unwrap().len(), 1);
+        assert!(
+            store
+                .search(Some("a"), None, "onyx", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.search(Some("a"), None, "ox", 10).unwrap().is_empty());
+
+        // `sweep_expired_conversations`: respects expiry, `skip`, and last-conversation guard.
+        store.set_session(&eph2.id, "sess-eph2").unwrap();
+        store.set_session(&forked.id, "sess-forked").unwrap();
+        let eph2_exp = store
+            .conversation(&eph2.id)
+            .unwrap()
+            .unwrap()
+            .expires_at
+            .unwrap();
+        let forked_exp = store
+            .conversation(&forked.id)
+            .unwrap()
+            .unwrap()
+            .expires_at
+            .unwrap();
+
+        // Next expiry before `eph2_exp` is `eph2_exp`.
+        assert_eq!(store.next_ephemeral_expiry(1_000).unwrap(), Some(eph2_exp));
+
+        // Sweeping at `eph2_exp` with `eph2` skipped deletes nothing.
+        let skipped = store
+            .sweep_expired_conversations(eph2_exp, &[eph2.id.as_str()])
+            .unwrap();
+        assert!(skipped.is_empty());
+        assert!(store.conversation(&eph2.id).unwrap().is_some());
+
+        // Sweeping at `eph2_exp` without skipping deletes `eph2` (and returns its session), leaving `forked` (expires later).
+        let swept = store.sweep_expired_conversations(eph2_exp, &[]).unwrap();
+        assert_eq!(
+            swept,
+            vec![(
+                "a".to_owned(),
+                eph2.id.clone(),
+                Some("sess-eph2".to_owned())
+            )]
+        );
+        assert!(store.conversation(&eph2.id).unwrap().is_none());
+        assert!(store.conversation(&forked.id).unwrap().is_some());
+
+        // Sweeping at `forked_exp` deletes `forked` too, keeping `normal` and promoted `eph1`.
+        let swept2 = store.sweep_expired_conversations(forked_exp, &[]).unwrap();
+        assert_eq!(
+            swept2,
+            vec![(
+                "a".to_owned(),
+                forked.id.clone(),
+                Some("sess-forked".to_owned())
+            )]
+        );
+        assert!(store.conversation(&normal_id).unwrap().is_some());
+        assert!(store.conversation(&eph1.id).unwrap().is_some());
+
+        // Last-conversation guard: bot `b` has 2 expired ephemeral conversations and 0 normal ones -> deletes 1, keeps 1.
+        let b_default = store.current_conversation("b").unwrap();
+        let b_eph = store.new_conversation_ephemeral("b", 100, true).unwrap();
+        store
+            .0
+            .execute(
+                "UPDATE conversations SET ephemeral = 1, expires_at = 200 WHERE id = ?1",
+                [&b_default],
+            )
+            .unwrap();
+        let b_swept = store
+            .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[])
+            .unwrap();
+        assert_eq!(b_swept.len(), 1);
+        assert_eq!(store.conversations("b").unwrap().len(), 1);
+        // Sweeping again never deletes bot `b`'s last remaining conversation.
+        let b_swept_again = store
+            .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[])
+            .unwrap();
+        assert!(b_swept_again.is_empty());
+        assert_eq!(store.conversations("b").unwrap().len(), 1);
+        let _ = b_eph;
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

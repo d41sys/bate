@@ -15,6 +15,7 @@ fn a_prompt_request_is_one_flat_json_object() {
             check: false,
             check_back: false,
             mode: proto::TurnMode::Act,
+            ephemeral: false,
         },
     };
     assert_eq!(
@@ -344,5 +345,48 @@ fn browser_result_omits_empty_images_and_round_trips_inline_images() {
     assert_eq!(
         serde_json::from_value::<Request>(img_json).unwrap(),
         with_img
+    );
+}
+
+#[test]
+fn prompt_ephemeral_omits_when_false_and_round_trips_when_true() {
+    let normal = Request {
+        id: "12".into(),
+        op: Op::Prompt {
+            nonce: "n2".into(),
+            text: "hello".into(),
+            check: false,
+            check_back: false,
+            ephemeral: false,
+        },
+    };
+    let normal_json = serde_json::to_value(&normal).unwrap();
+    assert_eq!(
+        normal_json,
+        json!({"id": "12", "type": "prompt", "nonce": "n2", "text": "hello"})
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(normal_json).unwrap(),
+        normal
+    );
+
+    let off_record = Request {
+        id: "13".into(),
+        op: Op::Prompt {
+            nonce: "n3".into(),
+            text: "off the record".into(),
+            check: false,
+            check_back: false,
+            ephemeral: true,
+        },
+    };
+    let off_json = serde_json::to_value(&off_record).unwrap();
+    assert_eq!(
+        off_json,
+        json!({"id": "13", "type": "prompt", "nonce": "n3", "text": "off the record", "ephemeral": true})
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(off_json).unwrap(),
+        off_record
     );
 }

@@ -336,6 +336,7 @@ impl Harness {
             check: false,
             check_back: false,
             mode: proto::TurnMode::Act,
+            ephemeral: false,
         };
         assert_eq!(self.request(op), None);
         assert_eq!(

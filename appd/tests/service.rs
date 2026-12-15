@@ -23281,3 +23281,227 @@ fn plan_mode_denies_unclassified_questions_peer_messages_and_preserves_mode_on_s
         "requeued steer must stay in plan mode: {steer_line}"
     );
 }
+
+#[test]
+fn ephemeral_conversations_search_promote_sweep_and_lan_policy() {
+    let home = home("ephemeral-convos");
+    let mut service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let default_conv = w.ok("open_bot", json!({"bot": bot}))["conversation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Non-boolean `ephemeral` is rejected as `bad_request`.
+    assert_eq!(
+        refused(
+            &mut w,
+            "new_conversation",
+            json!({"bot": bot, "ephemeral": "yes"})
+        ),
+        "bad_request"
+    );
+
+    // Create an off-the-record conversation.
+    let made = w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
+    let eph_id = made["conversation"].as_str().unwrap().to_owned();
+    assert_eq!(made["ephemeral"], true);
+    assert!(made["expiresAt"].as_u64().is_some(), "{made}");
+
+    // `current` stays on the non-ephemeral conversation.
+    let listed = w.ok("list_conversations", json!({"bot": bot}));
+    assert_eq!(listed["current"], default_conv);
+    let eph_row = listed["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == eph_id)
+        .expect("ephemeral conversation listed");
+    assert_eq!(eph_row["ephemeral"], true);
+    assert!(eph_row["expiresAt"].as_u64().is_some());
+
+    // Prompt inside the off-the-record conversation; wait for turn_end in transcript.
+    w.ok(
+        "prompt",
+        json!({
+            "bot": bot,
+            "conversation": eph_id,
+            "nonce": "eph-n1",
+            "text": "say whisperfox"
+        }),
+    );
+    eventually("ephemeral turn ends", || {
+        let hist = w.ok("open_bot", json!({"bot": bot, "conversation": eph_id}))["history"].clone();
+        hist.as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["entry"]["type"] == "turn_end" && e["entry"]["reason"] == "done")
+    });
+
+    // Engine received `ephemeral: true` and did NOT receive `checkBack: true`.
+    let input_log = home.join("bots").join(&bot).join("input.log");
+    let prompt_frame: Value = complete_lines(&input_log)
+        .into_iter()
+        .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
+        .find(|v| v["type"] == "prompt" && v["nonce"] == "eph-n1")
+        .expect("engine received prompt");
+    assert_eq!(prompt_frame["ephemeral"], true, "{prompt_frame}");
+    assert!(
+        prompt_frame.get("checkBack").is_none(),
+        "check_back must be disabled for ephemeral conversations: {prompt_frame}"
+    );
+
+    // Search excludes the off-the-record conversation (both >=3 and <3 chars).
+    assert_eq!(
+        w.ok("search", json!({"bot": bot, "text": "whisperfox"}))["hits"],
+        json!([])
+    );
+    assert_eq!(
+        w.ok("search", json!({"bot": bot, "text": "wh"}))["hits"],
+        json!([])
+    );
+
+    // `promote_conversation` validation checks.
+    assert_eq!(
+        refused(&mut w, "promote_conversation", json!({"bot": bot})),
+        "bad_request"
+    );
+    assert_eq!(
+        refused(
+            &mut w,
+            "promote_conversation",
+            json!({"bot": bot, "conversation": "missing"})
+        ),
+        "no_such_conversation"
+    );
+
+    // Promote saves permanently, is idempotent, and backfills full-text search.
+    let promoted = w.ok(
+        "promote_conversation",
+        json!({"bot": bot, "conversation": eph_id}),
+    );
+    assert_eq!(promoted["promoted"], true);
+    let promoted_again = w.ok(
+        "promote_conversation",
+        json!({"bot": bot, "conversation": eph_id}),
+    );
+    assert_eq!(promoted_again["promoted"], false);
+
+    let hits = w.ok("search", json!({"bot": bot, "text": "whisperfox"}))["hits"].clone();
+    assert!(
+        hits.as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["conversation"] == eph_id),
+        "expected promoted conversation in search hits: {hits}"
+    );
+    let listed_after = w.ok("list_conversations", json!({"bot": bot}));
+    let saved_row = listed_after["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == eph_id)
+        .unwrap();
+    assert_eq!(saved_row["ephemeral"], false);
+    assert!(saved_row.get("expiresAt").is_none());
+
+    // Paired LAN device can create an off-the-record conversation and promote it.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body) = device.post("/api/session", "");
+    assert_eq!(status, 200, "{sess_body}");
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recv = |dev: &Device| -> Vec<Value> {
+        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
+        for _ in 0..10 {
+            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
+                return found;
+            }
+        }
+        panic!("no matching LAN frame arrived");
+    };
+    let send = |dev: &Device, line: Value| {
+        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
+        assert_eq!(st, 200, "{body}");
+    };
+    until(&device, &|v| v["type"] == "hello");
+    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
+
+    send(
+        &device,
+        json!({"id": "nc1", "type": "new_conversation", "bot": bot, "ephemeral": true}),
+    );
+    let lan_new = until(&device, &|v| v["type"] == "response" && v["id"] == "nc1");
+    assert_eq!(lan_new["success"], true, "{lan_new}");
+    assert_eq!(lan_new["data"]["ephemeral"], true);
+    let lan_conv = lan_new["data"]["conversation"].as_str().unwrap().to_owned();
+
+    send(
+        &device,
+        json!({"id": "pr1", "type": "promote_conversation", "bot": bot, "conversation": lan_conv}),
+    );
+    let lan_promote = until(&device, &|v| v["type"] == "response" && v["id"] == "pr1");
+    assert_eq!(lan_promote["success"], true, "{lan_promote}");
+    assert_eq!(lan_promote["data"]["promoted"], true);
+
+    // Startup sweep removes expired off-the-record conversations and their stale session files.
+    let expired = w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}))["conversation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let stale_dir = home.join("bots").join(&bot).join(".agentcore/sessions");
+    fs::create_dir_all(&stale_dir).unwrap();
+    let stale_file = stale_dir.join("stale123.jsonl");
+    fs::write(&stale_file, "{}\n").unwrap();
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE conversations SET expires_at = 1, session = 'stale123' WHERE id = ?1",
+        [&expired],
+    )
+    .unwrap();
+    drop(db);
+
+    let _service2 = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w2 = Window::connect(&home);
+    let after_restart = w2.ok("list_conversations", json!({"bot": bot}));
+    assert!(
+        !after_restart["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == expired),
+        "expired off-the-record conversation should be swept on startup: {after_restart}"
+    );
+    eventually("stale session file deleted off-thread", || {
+        !stale_file.exists()
+    });
+}

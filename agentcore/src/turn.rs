@@ -14,9 +14,10 @@ use proto::permissions::{APPROVE, DENY, Kind};
 use proto::projects::Peer;
 use proto::{CheckResult, Event, TurnEnd, TurnMode};
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -67,6 +68,8 @@ pub struct Turn {
     pub context: Option<usize>,
     /// Whether the turn is offered `check_back`, which the service decides.
     pub check_back: bool,
+    /// Whether this conversation is off the record (blocks writing/editing memory notes).
+    pub ephemeral: bool,
     /// The bot's MCP servers as last sent by the service.
     pub connectors: Vec<Connector>,
     pub control: Arc<Control>,
@@ -265,6 +268,107 @@ fn plan_mode_tool_list() -> Value {
         list.push(plan_tool_definition());
     }
     tools
+}
+
+const EPHEMERAL_SYSTEM_NOTE: &str =
+    "\n\nThis conversation is off the record: do not save, edit, or delete any memory notes.";
+const EPHEMERAL_MEMORY_ERR: &str = "Off-the-record conversation: saving or editing memory notes is disabled until this conversation is saved.";
+
+#[derive(Clone)]
+enum PathStep {
+    Root,
+    Parent,
+    Normal(OsString),
+}
+
+fn push_components_front(queue: &mut VecDeque<PathStep>, path: &Path) {
+    let mut steps = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::RootDir => steps.push(PathStep::Root),
+            Component::ParentDir => steps.push(PathStep::Parent),
+            Component::Normal(s) => steps.push(PathStep::Normal(s.to_os_string())),
+            Component::CurDir => {}
+            Component::Prefix(p) => steps.push(PathStep::Normal(p.as_os_str().to_os_string())),
+        }
+    }
+    for step in steps.into_iter().rev() {
+        queue.push_front(step);
+    }
+}
+
+/// Resolves `raw` relative to `base` in kernel component order: every existing symlink component
+/// is expanded BEFORE any subsequent `..` is popped, even if the symlink target does not exist yet.
+/// Returns `None` if resolution exceeds 64 symlink hops.
+fn resolve_kernel_order(base: &Path, raw: &Path) -> Option<PathBuf> {
+    let mut queue = VecDeque::new();
+    let mut cur = if raw.is_absolute() {
+        PathBuf::from("/")
+    } else {
+        match std::fs::canonicalize(base) {
+            Ok(canon) => canon,
+            Err(_) => {
+                let abs_base = std::path::absolute(base).ok()?;
+                resolve_kernel_order(Path::new("/"), &abs_base)?
+            }
+        }
+    };
+    push_components_front(&mut queue, raw);
+    let mut hops = 0usize;
+    while let Some(step) = queue.pop_front() {
+        match step {
+            PathStep::Root => cur = PathBuf::from("/"),
+            PathStep::Parent => {
+                cur.pop();
+            }
+            PathStep::Normal(seg) => {
+                cur.push(&seg);
+                if let Ok(meta) = std::fs::symlink_metadata(&cur)
+                    && meta.file_type().is_symlink()
+                {
+                    hops += 1;
+                    if hops > 64 {
+                        return None;
+                    }
+                    let target = std::fs::read_link(&cur).ok()?;
+                    cur.pop();
+                    push_components_front(&mut queue, &target);
+                }
+            }
+        }
+    }
+    Some(cur)
+}
+
+/// Returns true if `path` equals `root` or lies beneath it (case-insensitive on macOS).
+fn path_within(path: &Path, root: &Path) -> bool {
+    if path.starts_with(root) {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut p_it = path.components();
+        for r_comp in root.components() {
+            let Some(p_comp) = p_it.next() else {
+                return false;
+            };
+            let eq = match (p_comp, r_comp) {
+                (Component::Normal(a), Component::Normal(b)) => match (a.to_str(), b.to_str()) {
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                    _ => a == b,
+                },
+                (a, b) => a == b,
+            };
+            if !eq {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 
 /// The JSON Schema for `browser`'s parameters.
@@ -1791,7 +1895,7 @@ impl Turn {
                     self.dir.display()
                 ),
                 self.dir.as_path(),
-                crate::memory::project_prompt(&self.work),
+                crate::memory::project_prompt_with(&self.work, self.ephemeral),
             )
         };
         let today = utc_date_iso();
@@ -1804,15 +1908,55 @@ impl Turn {
             nonce = self.session_nonce,
         );
         let workspace_docs = workspace_context_files(&self.work, &self.session_nonce);
+        let ephemeral_note = if self.ephemeral {
+            EPHEMERAL_SYSTEM_NOTE
+        } else {
+            ""
+        };
         format!(
-            "You are a capable, concise assistant. Date: {today} (UTC), OS: {}/{}. Your working folder is {}. Use the tools to read, change and search files and to run commands there. Work efficiently: batch independent read/search/edit calls in the same turn, use `edit` with `edits[]` for multiple changes to one file, prefer `read`/`search`/`edit` over shell `cat`/`grep`/`sed`, inspect files before editing them, and verify code or file changes (run tests or check output) before giving your final answer. Do not spend a turn calling `plan` alone. To show the user a file you made there (a web page, a diagram, a picture), link it by its path in that folder, such as [chart](chart.html): the window opens it in a frame with no network.{own}{trust_hierarchy}{instructions}{workspace_docs}{}{}{}{project}",
+            "You are a capable, concise assistant. Date: {today} (UTC), OS: {}/{}. Your working folder is {}. Use the tools to read, change and search files and to run commands there. Work efficiently: batch independent read/search/edit calls in the same turn, use `edit` with `edits[]` for multiple changes to one file, prefer `read`/`search`/`edit` over shell `cat`/`grep`/`sed`, inspect files before editing them, and verify code or file changes (run tests or check output) before giving your final answer. Do not spend a turn calling `plan` alone. To show the user a file you made there (a web page, a diagram, a picture), link it by its path in that folder, such as [chart](chart.html): the window opens it in a frame with no network.{own}{trust_hierarchy}{instructions}{workspace_docs}{}{}{}{project}{ephemeral_note}",
             std::env::consts::OS,
             std::env::consts::ARCH,
             self.work.display(),
             self.peers_prompt(),
             crate::skills::prompt(&self.dir, named, &self.skill_folders, &self.skills_off),
-            crate::memory::prompt(&self.dir, named)
+            crate::memory::prompt_with(&self.dir, named, self.ephemeral)
         )
+    }
+
+    /// Protected memory roots for this turn: bot `memory/` and project `.bate/memory/`.
+    fn memory_roots(&self) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        let mut add = |base: &Path, sub: &str| {
+            if let Ok(canon) = std::fs::canonicalize(base) {
+                let candidate = canon.join(sub);
+                if !roots.contains(&candidate) {
+                    roots.push(candidate);
+                }
+            }
+            if let Some(resolved) = resolve_kernel_order(base, Path::new(sub))
+                && !roots.contains(&resolved)
+            {
+                roots.push(resolved);
+            }
+        };
+        add(&self.dir, proto::memory::DIR);
+        add(
+            &self.work,
+            &format!("{}/{}", proto::memory::PROJECT, proto::memory::DIR),
+        );
+        roots
+    }
+
+    /// Whether writing or editing `raw` (resolved in kernel component order from `self.work`)
+    /// targets bot memory (`self.dir/memory`) or project memory (`self.work/.bate/memory`).
+    fn is_memory_write_target(&self, raw: &str) -> bool {
+        let Some(resolved) = resolve_kernel_order(&self.work, Path::new(raw)) else {
+            return true;
+        };
+        self.memory_roots()
+            .iter()
+            .any(|root| path_within(&resolved, root))
     }
 
     /// The part of the system prompt about the other bots; empty when there are none.
@@ -2116,6 +2260,13 @@ impl Turn {
                 .and_then(Value::as_str)
                 .ok_or("`patch` must be text")?;
             let approved = tools::patch_targets(&self.work, patch)?;
+            if self.ephemeral
+                && approved
+                    .iter()
+                    .any(|path| self.is_memory_write_target(path))
+            {
+                return Err(EPHEMERAL_MEMORY_ERR.into());
+            }
             for path in &approved {
                 let title = format!("Apply patch to {path}");
                 self.allowed(Kind::Write, path.clone(), title)?;
@@ -2136,6 +2287,14 @@ impl Turn {
         };
         if let Some(schema) = schema {
             validate_args(tool, schema, args)?;
+        }
+        if self.ephemeral
+            && connector.is_none()
+            && matches!(tool, "write" | "edit")
+            && let Some(path) = args.get("path").and_then(Value::as_str)
+            && self.is_memory_write_target(path)
+        {
+            return Err(EPHEMERAL_MEMORY_ERR.into());
         }
         let action = match &connector {
             Some(title) => Some((Kind::Connector, tool.to_owned(), title.clone())),
@@ -2865,5 +3024,49 @@ mod tests {
         let cut = compact_cut(&with_tools, 1000, 4.0, true, false);
         assert!(cut >= 2, "must not shrink to summary-only: cut={cut}");
         assert_ne!(with_tools[cut]["role"], "tool");
+    }
+
+    #[test]
+    fn resolve_kernel_order_expands_symlinks_before_parent_dir_collapse() {
+        let root = std::env::temp_dir().join(format!(
+            "agentcore-kernel-order-{}-{}",
+            std::process::id(),
+            new_session_nonce()
+        ));
+        std::fs::create_dir_all(root.join("memory/sub")).unwrap();
+        std::os::unix::fs::symlink(root.join("memory/sub"), root.join("link")).unwrap();
+        // Dangling symlink pointing at a not-yet-created memory directory.
+        std::os::unix::fs::symlink(root.join(".bate/memory"), root.join("dangling_mem")).unwrap();
+
+        let canon_root = std::fs::canonicalize(&root).unwrap();
+        let mem_root = canon_root.join("memory");
+        let proj_mem_root = canon_root.join(".bate/memory");
+
+        // `link/../notes.md` resolves via `link -> memory/sub`, then `..` -> `memory/notes.md`.
+        let via_link = resolve_kernel_order(&root, Path::new("link/../notes.md")).unwrap();
+        assert!(
+            path_within(&via_link, &mem_root),
+            "got {}",
+            via_link.display()
+        );
+
+        // Dangling symlink into `.bate/memory` still resolves inside `.bate/memory`.
+        let via_dangling =
+            resolve_kernel_order(&root, Path::new("dangling_mem/shared.md")).unwrap();
+        assert!(
+            path_within(&via_dangling, &proj_mem_root),
+            "got {}",
+            via_dangling.display()
+        );
+
+        // Plain sibling folder `memory_other/notes.md` is NOT inside `memory/`.
+        let sibling = resolve_kernel_order(&root, Path::new("memory_other/notes.md")).unwrap();
+        assert!(
+            !path_within(&sibling, &mem_root),
+            "got {}",
+            sibling.display()
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

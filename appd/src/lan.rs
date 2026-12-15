@@ -948,6 +948,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "list_attention",
     "mark_seen",
     "new_conversation",
+    "promote_conversation",
     "set_conversation",
     "list_routines",
     "set_routine",

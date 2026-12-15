@@ -337,6 +337,7 @@ impl Engine {
             check,
             check_back: false,
             mode,
+            ephemeral: false,
         };
         assert_eq!(self.request(op), None);
         assert_eq!(
@@ -777,6 +778,7 @@ fn a_conversation_that_cannot_be_opened_leaves_none_open() {
         check: false,
         check_back: false,
         mode: proto::TurnMode::Act,
+        ephemeral: false,
     };
     let error = engine.request(prompt).unwrap();
     assert!(error.contains("no conversation is open"), "{error}");
@@ -3007,6 +3009,7 @@ fn check_back_is_offered_only_when_the_prompt_says_so_and_the_service_carries_it
         check: false,
         check_back: true,
         mode: proto::TurnMode::Act,
+        ephemeral: false,
     };
     assert_eq!(engine.request(offered_prompt), None);
     let asked = engine.until(|e| matches!(e, Event::CheckBack { .. }));
@@ -6934,6 +6937,7 @@ fn plan_mode_restricts_tools_and_blocks_mutating_calls_while_allowing_reads() {
         check: false,
         check_back: true,
         mode: proto::TurnMode::Plan,
+        ephemeral: false,
     };
     assert_eq!(engine.request(plan_op), None);
     assert_eq!(
@@ -7067,4 +7071,231 @@ fn plan_mode_restricts_tools_and_blocks_mutating_calls_while_allowing_reads() {
             "Act mode must offer `{restored}`: {act_tools:?}"
         );
     }
+}
+
+#[test]
+fn ephemeral_prompt_blocks_memory_writes_edits_patches_symlinks_and_subagents() {
+    let dir = workdir("ephemeral-mem");
+    let work = dir.join("work");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(dir.join("memory/sub")).unwrap();
+    fs::write(dir.join("memory/existing.md"), "keep me\n").unwrap();
+    fs::create_dir_all(work.join(".bate/memory")).unwrap();
+    fs::write(work.join(".bate/memory/shared.md"), "shared original\n").unwrap();
+    // Symlink in `work` pointing into bot `memory/sub` (tests symlink + `..` kernel-order resolution).
+    std::os::unix::fs::symlink(dir.join("memory/sub"), work.join("memlink")).unwrap();
+    // Direct symlink inside `work` pointing to `.bate/memory`.
+    std::os::unix::fs::symlink(work.join(".bate/memory"), work.join("projlink")).unwrap();
+
+    let patch_project = "*** Begin Patch\n*** Update File: .bate/memory/shared.md\n@@\n-shared original\n+patched\n*** End Patch\n";
+    let patch_via_link = "*** Begin Patch\n*** Add File: projlink/added.md\n+nope\n*** End Patch\n";
+    let bot_mem_abs = dir.join("memory/abs.md").display().to_string();
+
+    let model = Model::serve(vec![
+        // Turn 1 (ephemeral: true):
+        // Round 1: write via `../memory/notes.md`
+        vec![call(
+            "c1",
+            "write",
+            json!({"path": "../memory/notes.md", "content": "secret"}),
+        )],
+        // Round 2: edit via `../memory/existing.md`
+        vec![call(
+            "c2",
+            "edit",
+            json!({"path": "../memory/existing.md", "old": "keep me", "new": "changed"}),
+        )],
+        // Round 3: write via `.bate/memory/new.md`
+        vec![call(
+            "c3",
+            "write",
+            json!({"path": ".bate/memory/new.md", "content": "secret"}),
+        )],
+        // Round 4: write via symlink + `..` (`memlink/../via_link.md`)
+        vec![call(
+            "c4",
+            "write",
+            json!({"path": "memlink/../via_link.md", "content": "secret"}),
+        )],
+        // Round 5: write via absolute path to bot memory
+        vec![call(
+            "c5",
+            "write",
+            json!({"path": bot_mem_abs, "content": "secret"}),
+        )],
+        // Round 6: apply_patch to `.bate/memory/shared.md`
+        vec![call("c6", "apply_patch", json!({"patch": patch_project}))],
+        // Round 7: apply_patch via symlink into `.bate/memory`
+        vec![call("c7", "apply_patch", json!({"patch": patch_via_link}))],
+        // Round 8: spawn sub-agent that tries to write to `../memory/subagent.md`
+        vec![call("c8", "agent", json!({"task": "write a memory note"}))],
+        // Sub-agent Round 1: tries to write to `../memory/subagent.md`
+        vec![call(
+            "sa1",
+            "write",
+            json!({"path": "../memory/subagent.md", "content": "from subagent"}),
+        )],
+        // Sub-agent Round 2: finishes after refusal
+        vec![text("subagent blocked")],
+        // Parent Round 9: finishes Turn 1
+        vec![text("ephemeral done")],
+        // Turn 2 (ephemeral: false): write to `../memory/allowed.md` succeeds after approval
+        vec![call(
+            "c9",
+            "write",
+            json!({"path": "../memory/allowed.md", "content": "saved note"}),
+        )],
+        vec![text("normal done")],
+    ]);
+
+    let work_str = work.to_string_lossy().into_owned();
+    let mut engine = Engine::start_with(&dir, &model, &[("BATE_WORK_DIR", work_str.as_str())]);
+    engine.open_new();
+
+    // Turn 1: ephemeral = true
+    assert_eq!(
+        engine.request(Op::Prompt {
+            nonce: "n-eph".into(),
+            text: "do off-the-record work".into(),
+            check: false,
+            check_back: false,
+            mode: proto::TurnMode::Act,
+            ephemeral: true,
+        }),
+        None
+    );
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+
+    // No approval question was asked for any of the blocked memory writes/edits/patches.
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Question { .. })),
+        "blocked memory writes must never prompt: {events:?}"
+    );
+    let expected_err = "Off-the-record conversation: saving or editing memory notes is disabled until this conversation is saved.";
+    let blocked_calls: Vec<&str> = ["c1", "c2", "c3", "c4", "c5", "c6", "c7"]
+        .into_iter()
+        .collect();
+    for cid in blocked_calls {
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::ToolEnd { call, output, is_error: true, .. }
+                    if call == cid && output == expected_err
+            )),
+            "expected blocked ToolEnd for {cid}: {events:?}"
+        );
+    }
+    // Sub-agent tool call was also blocked without prompting.
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ToolEnd { call, output, is_error: true, .. }
+                if call.ends_with("/sa1") && output == expected_err
+        )),
+        "expected blocked sub-agent ToolEnd: {events:?}"
+    );
+
+    // Nothing on disk in bot or project memory was written or changed.
+    assert!(!dir.join("memory/notes.md").exists());
+    assert!(!dir.join("memory/via_link.md").exists());
+    assert!(!dir.join("memory/abs.md").exists());
+    assert!(!dir.join("memory/subagent.md").exists());
+    assert!(!work.join(".bate/memory/new.md").exists());
+    assert!(!work.join(".bate/memory/added.md").exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("memory/existing.md")).unwrap(),
+        "keep me\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join(".bate/memory/shared.md")).unwrap(),
+        "shared original\n"
+    );
+
+    // Turn 2: ephemeral = false succeeds with approval.
+    assert_eq!(
+        engine.request(Op::Prompt {
+            nonce: "n-norm".into(),
+            text: "save a note now".into(),
+            check: false,
+            check_back: false,
+            mode: proto::TurnMode::Act,
+            ephemeral: false,
+        }),
+        None
+    );
+    let asked = engine.until(|e| matches!(e, Event::Question { .. }));
+    let Some(Event::Question { question, .. }) = asked.last() else {
+        unreachable!()
+    };
+    assert_eq!(
+        engine.request(Op::Answer {
+            question: question.clone(),
+            choice: "Approve".into(),
+        }),
+        None
+    );
+    let rest = engine.until(is_turn_end);
+    assert_eq!(ended(&rest), &done());
+    assert_eq!(
+        fs::read_to_string(dir.join("memory/allowed.md")).unwrap(),
+        "saved note"
+    );
+
+    // Verify system prompt content for ephemeral vs normal turns.
+    let reqs = model.requests();
+    let eph_sys = reqs[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        !eph_sys.contains("write it there with the write or edit tool"),
+        "ephemeral system prompt must omit note-writing instruction: {eph_sys}"
+    );
+    assert!(
+        eph_sys.contains(
+            "This conversation is off the record: do not save, edit, or delete any memory notes."
+        ),
+        "ephemeral system prompt missing off-the-record rule: {eph_sys}"
+    );
+    let norm_sys = reqs[reqs.len() - 2]["messages"][0]["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        norm_sys.contains("write it there with the write or edit tool"),
+        "normal system prompt should keep note-writing instruction: {norm_sys}"
+    );
+}
+
+#[test]
+fn ephemeral_prompt_blocks_memory_write_when_work_equals_dir() {
+    let dir = workdir("ephemeral-standalone");
+    fs::create_dir_all(dir.join("memory")).unwrap();
+    let model = Model::serve(vec![
+        vec![call(
+            "c1",
+            "write",
+            json!({"path": "memory/notes.md", "content": "nope"}),
+        )],
+        vec![text("blocked")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    assert_eq!(
+        engine.request(Op::Prompt {
+            nonce: "n1".into(),
+            text: "try memory".into(),
+            check: false,
+            check_back: false,
+            mode: proto::TurnMode::Act,
+            ephemeral: true,
+        }),
+        None
+    );
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+    assert!(!events.iter().any(|e| matches!(e, Event::Question { .. })));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ToolEnd { call, is_error: true, output, .. }
+            if call == "c1" && output == "Off-the-record conversation: saving or editing memory notes is disabled until this conversation is saved."
+    )));
+    assert!(!dir.join("memory/notes.md").exists());
 }

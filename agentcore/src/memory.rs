@@ -21,28 +21,53 @@ const MOST: usize = 16 * 1024;
 
 /// The part of the system prompt about memory: how to keep notes, and the notes so far.
 /// `named`: the folder the notes are named under; empty when `folder` is where the tools work.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn prompt(folder: &Path, named: &Path) -> String {
+    prompt_with(folder, named, false)
+}
+
+/// Like [`prompt`], omitting note-writing guidance when `ephemeral` is true.
+pub fn prompt_with(folder: &Path, named: &Path, ephemeral: bool) -> String {
     let shown = named.join(DIR);
-    let mut text = format!(
-        "\n\nYou keep notes across conversations in the folder `{}`: Markdown files, one topic \
-         each, short facts. When you learn something worth keeping (who the user is, what they \
-         prefer, what was decided), write it there with the write or edit tool. The user reads \
-         and edits these files too.",
-        shown.display()
-    );
+    let mut text = if ephemeral {
+        format!(
+            "\n\nYour existing notes in `{}` (read-only for this off-the-record conversation):",
+            shown.display()
+        )
+    } else {
+        format!(
+            "\n\nYou keep notes across conversations in the folder `{}`: Markdown files, one topic \
+             each, short facts. When you learn something worth keeping (who the user is, what they \
+             prefer, what was decided), write it there with the write or edit tool. The user reads \
+             and edits these files too.",
+            shown.display()
+        )
+    };
     notes(&folder.join(DIR), &shown, &mut text);
     text
 }
 
 /// The part about the notes of the project the bot works in (`work`), which all its bots share.
 pub fn project_prompt(work: &Path) -> String {
+    project_prompt_with(work, false)
+}
+
+/// Like [`project_prompt`], omitting note-writing guidance when `ephemeral` is true.
+pub fn project_prompt_with(work: &Path, ephemeral: bool) -> String {
     let shown = Path::new(PROJECT).join(DIR);
-    let mut text = format!(
-        "\n\nThe project's notes, shared with its other bots, are in the folder `{}`: write \
-         there what all of them should know (what was decided for the project, its \
-         conventions), the same way as your own notes.",
-        shown.display()
-    );
+    let mut text = if ephemeral {
+        format!(
+            "\n\nThe project's existing notes in `{}` (read-only for this off-the-record conversation):",
+            shown.display()
+        )
+    } else {
+        format!(
+            "\n\nThe project's notes, shared with its other bots, are in the folder `{}`: write \
+             there what all of them should know (what was decided for the project, its \
+             conventions), the same way as your own notes.",
+            shown.display()
+        )
+    };
     // A link in place of `.bate` would show the model what it points to, as one for `memory` would.
     if fs::symlink_metadata(work.join(PROJECT)).is_ok_and(|meta| meta.is_dir()) {
         notes(&work.join(&shown), &shown, &mut text);
