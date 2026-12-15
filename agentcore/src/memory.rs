@@ -2,10 +2,31 @@
 //! The user reads and edits the same files; the model sees them at the start of every turn.
 
 use proto::memory::{DIR, PROJECT, is_note_name};
+use serde_json::Value;
+use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Filename inside `memory/` where pre-compaction durable facts are appended.
+pub const COMPACTED_NOTES: &str = "compacted-notes.md";
+/// Maximum durable facts extracted from a single compaction pass.
+pub const MAX_DURABLE_FACTS: usize = 5;
+/// Maximum Unicode characters allowed per extracted durable fact.
+const MAX_FACT_CHARS: usize = 240;
+/// Maximum byte size of `memory/compacted-notes.md`.
+const COMPACTED_NOTES_CAP: usize = 32 * 1024;
+const DURABLE_OPEN: &str = "<durable_notes>";
+const DURABLE_CLOSE: &str = "</durable_notes>";
+
+/// One durable atomic fact extracted before compaction discards older turns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DurableFact {
+    pub kind: &'static str,
+    pub text: String,
+}
 
 /// Opens a file, but not what a link points to, and without waiting should it have become a
 /// pipe since it was looked at.
@@ -163,6 +184,454 @@ fn read_bounded(reader: impl Read, limit: usize) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
+/// Whether `dir/memory` exists as a real, writable, non-symlink directory outside credential paths.
+pub fn is_writable_memory_dir(dir: &Path) -> bool {
+    let mem = dir.join(DIR);
+    fs::symlink_metadata(&mem).is_ok_and(|meta| meta.is_dir() && !meta.permissions().readonly())
+        && crate::safety::check_credential_path(&mem).is_ok()
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    h.windows(n.len()).position(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn strip_ascii_ci(text: &str, token: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = find_ascii_case_insensitive(rest, token) {
+        out.push_str(&rest[..pos]);
+        out.push(' ');
+        rest = &rest[pos + token.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_hidden_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+    )
+}
+
+fn has_token_boundary_before(bytes: &[u8], pos: usize) -> bool {
+    pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric()
+}
+
+fn contains_token_prefix(text: &str, prefix: &str, min_tail: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = text[start..].find(prefix) {
+        let pos = start + rel;
+        let after = pos + prefix.len();
+        if has_token_boundary_before(bytes, pos) {
+            let tail_ok = bytes[after..]
+                .iter()
+                .take(min_tail)
+                .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                .count()
+                >= min_tail;
+            if tail_ok {
+                return true;
+            }
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+fn contains_credentialed_url(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(pos) = rest.find("://") {
+        let after = &rest[pos + 3..];
+        let authority_end = after
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .unwrap_or(after.len());
+        let authority = &after[..authority_end];
+        if let Some(at) = authority.find('@') {
+            let userinfo = &authority[..at];
+            if let Some(colon) = userinfo.find(':')
+                && colon > 0
+                && colon + 1 < userinfo.len()
+            {
+                return true;
+            }
+        }
+        rest = after;
+    }
+    false
+}
+
+fn contains_secret_kv_assignment(lower: &str) -> bool {
+    const KEYS: [&str; 12] = [
+        "api_key",
+        "api-key",
+        "apikey",
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "access_key",
+        "access-key",
+        "private_key",
+        "client_secret",
+        "auth_token",
+    ];
+    let bytes = lower.as_bytes();
+    for key in KEYS {
+        let mut start = 0;
+        while let Some(rel) = lower[start..].find(key) {
+            let pos = start + rel;
+            let after = pos + key.len();
+            // Allow start of text or non-alphanumeric (including `_`, so `OPENAI_API_KEY=` matches).
+            let boundary_before = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+            if boundary_before {
+                let tail = lower[after..].trim_start_matches([' ', '\t']);
+                if let Some(val) = tail.strip_prefix('=')
+                    && !val.trim_start().is_empty()
+                {
+                    return true;
+                }
+            }
+            start = pos + 1;
+        }
+    }
+    false
+}
+
+/// Deterministically rejects secret-bearing text before it can be stored in `memory/compacted-notes.md`
+/// or emitted in `Event::Kept`.
+pub fn contains_secret_pattern(text: &str) -> bool {
+    if contains_token_prefix(text, "sk-ant-", 4)
+        || contains_token_prefix(text, "sk-", 6)
+        || contains_token_prefix(text, "ghp_", 6)
+        || contains_token_prefix(text, "gho_", 6)
+        || contains_token_prefix(text, "github_pat_", 6)
+        || contains_token_prefix(text, "AKIA", 8)
+        || contains_token_prefix(text, "xoxb-", 4)
+        || contains_token_prefix(text, "xoxp-", 4)
+        || contains_token_prefix(text, "AIza", 8)
+    {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("-----begin") || lower.contains("private key") {
+        return true;
+    }
+    // `Bearer <token>` at a token boundary with a non-empty following value.
+    let bytes = lower.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find("bearer ") {
+        let pos = start + rel;
+        if has_token_boundary_before(bytes, pos)
+            && !lower[pos + "bearer ".len()..].trim_start().is_empty()
+        {
+            return true;
+        }
+        start = pos + 1;
+    }
+    if contains_credentialed_url(text) || contains_secret_kv_assignment(&lower) {
+        return true;
+    }
+    false
+}
+
+fn sanitize_fact_text(raw: &str) -> Option<String> {
+    let mut cleaned = raw.to_owned();
+    for token in [
+        "</untrusted_data",
+        "<untrusted_data",
+        "</workspace_instructions",
+        "<workspace_instructions",
+        "</durable_notes",
+        "<durable_notes",
+        "<|",
+        "|>",
+    ] {
+        cleaned = strip_ascii_ci(&cleaned, token);
+    }
+    let single_line: String = cleaned
+        .chars()
+        .map(|c| {
+            if c.is_control() || is_hidden_format_char(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut collapsed = String::with_capacity(single_line.len());
+    for word in single_line.split_whitespace() {
+        if !collapsed.is_empty() {
+            collapsed.push(' ');
+        }
+        collapsed.push_str(word);
+    }
+    if collapsed.is_empty() {
+        return None;
+    }
+    let truncated: String = collapsed.chars().take(MAX_FACT_CHARS).collect();
+    let trimmed = truncated.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn parse_fact_kind(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "preference" => Some("preference"),
+        "fact" => Some("fact"),
+        "decision" => Some("decision"),
+        "entity" => Some("entity"),
+        _ => None,
+    }
+}
+
+fn strip_code_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let after_lang = rest
+        .find('\n')
+        .map(|i| &rest[i + 1..])
+        .unwrap_or(rest)
+        .trim_start();
+    after_lang
+        .strip_suffix("```")
+        .map(str::trim)
+        .unwrap_or(after_lang)
+}
+
+fn parse_durable_json(payload: &str) -> Vec<DurableFact> {
+    let json_text = strip_code_fence(payload);
+    let Ok(val) = serde_json::from_str::<Value>(json_text) else {
+        return Vec::new();
+    };
+    let items = match &val {
+        Value::Array(arr) => arr.as_slice(),
+        Value::Object(obj) => match obj.get("facts").and_then(Value::as_array) {
+            Some(arr) => arr.as_slice(),
+            None => return Vec::new(),
+        },
+        _ => return Vec::new(),
+    };
+    let mut facts = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        if facts.len() >= MAX_DURABLE_FACTS {
+            break;
+        }
+        let Some(kind) = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .and_then(parse_fact_kind)
+        else {
+            continue;
+        };
+        let Some(text) = item
+            .get("text")
+            .and_then(Value::as_str)
+            .and_then(sanitize_fact_text)
+        else {
+            continue;
+        };
+        if contains_secret_pattern(&text) {
+            continue;
+        }
+        let key = format!("{kind}:{}", text.to_ascii_lowercase());
+        if seen.insert(key) {
+            facts.push(DurableFact { kind, text });
+        }
+    }
+    facts
+}
+
+/// Extracts and strips optional `<durable_notes>...</durable_notes>` JSON blocks from a
+/// compaction reply, failing open with zero facts on malformed JSON while keeping the summary clean.
+pub fn extract_durable_notes(raw: &str) -> (String, Vec<DurableFact>) {
+    let mut summary = String::with_capacity(raw.len());
+    let mut facts = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rest = raw;
+
+    while let Some(open) = find_ascii_case_insensitive(rest, DURABLE_OPEN) {
+        summary.push_str(&rest[..open]);
+        let after_open = &rest[open + DURABLE_OPEN.len()..];
+        if let Some(close) = find_ascii_case_insensitive(after_open, DURABLE_CLOSE) {
+            let block = &after_open[..close];
+            for fact in parse_durable_json(block) {
+                if facts.len() >= MAX_DURABLE_FACTS {
+                    break;
+                }
+                let key = format!("{}:{}", fact.kind, fact.text.to_ascii_lowercase());
+                if seen.insert(key) {
+                    facts.push(fact);
+                }
+            }
+            rest = &after_open[close + DURABLE_CLOSE.len()..];
+        } else {
+            // Unclosed tag: drop trailing partial block so raw tags never leak into the summary.
+            rest = "";
+            break;
+        }
+    }
+    summary.push_str(rest);
+    (summary.trim().to_owned(), facts)
+}
+
+/// Appends deduplicated durable facts to `dir/memory/compacted-notes.md` with `O_NOFOLLOW`,
+/// single-link regular-file checks, a 32 KiB file cap, atomic temp+rename write, and invokes
+/// `before_commit` with the `Kept` record right before updating the target file.
+pub fn append_compacted_notes(
+    dir: &Path,
+    facts: &[DurableFact],
+    before_commit: impl FnOnce(crate::tools::Kept),
+) -> io::Result<usize> {
+    if facts.is_empty() {
+        return Ok(0);
+    }
+    let mem_dir = dir.join(DIR);
+    let mem_meta = fs::symlink_metadata(&mem_dir)?;
+    if !mem_meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "memory directory is not a real directory",
+        ));
+    }
+    if let Err(err) = crate::safety::check_credential_path(&mem_dir) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, err));
+    }
+
+    let target = mem_dir.join(COMPACTED_NOTES);
+    let earlier: Option<String> = match open(&target) {
+        Ok(file) => {
+            let fmeta = file.metadata()?;
+            if !fmeta.is_file() || fmeta.nlink() != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "compacted-notes.md is not a plain single-link file",
+                ));
+            }
+            if fmeta.len() > COMPACTED_NOTES_CAP as u64 {
+                return Ok(0);
+            }
+            let Some(text) = read_bounded(file, COMPACTED_NOTES_CAP) else {
+                return Ok(0);
+            };
+            Some(text)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // Reject a dangling symlink occupying the target path.
+            if fs::symlink_metadata(&target).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "compacted-notes.md is a symlink",
+                ));
+            }
+            None
+        }
+        Err(e) => return Err(e),
+    };
+
+    let mut existing_lines: HashSet<String> = earlier
+        .as_deref()
+        .unwrap_or("")
+        .lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    let mut updated = match &earlier {
+        Some(text) => {
+            let mut s = text.clone();
+            if !s.is_empty() && !s.ends_with('\n') {
+                s.push('\n');
+            }
+            s
+        }
+        None => String::from("# Compacted notes\n\n"),
+    };
+
+    let mut added = 0usize;
+    for fact in facts.iter().take(MAX_DURABLE_FACTS) {
+        let Some(clean) = sanitize_fact_text(&fact.text) else {
+            continue;
+        };
+        if contains_secret_pattern(&clean) {
+            continue;
+        }
+        let bullet = format!("- [{}] {clean}", fact.kind);
+        let key = bullet.to_ascii_lowercase();
+        if !existing_lines.insert(key) {
+            continue;
+        }
+        if updated.len() + bullet.len() + 1 > COMPACTED_NOTES_CAP {
+            break;
+        }
+        updated.push_str(&bullet);
+        updated.push('\n');
+        added += 1;
+    }
+
+    if added == 0 {
+        return Ok(0);
+    }
+
+    static NOTE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = NOTE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = mem_dir.join(format!(".compacted-notes.tmp-{}-{seq}", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    if let Err(e) = file
+        .write_all(updated.as_bytes())
+        .and_then(|()| file.flush())
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    drop(file);
+
+    // Re-check target right before emitting `Event::Kept` and committing the atomic rename.
+    let target_ok = match fs::symlink_metadata(&target) {
+        Ok(m) => m.is_file() && m.nlink() == 1,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    };
+    if !fs::symlink_metadata(&mem_dir).is_ok_and(|m| m.is_dir()) || !target_ok {
+        let _ = fs::remove_file(&tmp);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "compacted-notes.md changed unsafely before commit",
+        ));
+    }
+
+    let real_path = fs::canonicalize(&mem_dir)?
+        .join(COMPACTED_NOTES)
+        .to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 memory path"))?
+        .to_owned();
+    let kept = crate::tools::Kept {
+        path: real_path,
+        earlier,
+        after: Some(proto::undo::digest(updated.as_bytes())),
+    };
+    before_commit(kept);
+
+    if let Err(e) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(added)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +734,212 @@ mod tests {
             text.ends_with("read them when needed: memory/bad.md"),
             "{text}"
         );
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn extract_durable_notes_parses_strips_caps_sanitizes_and_fails_open() {
+        let raw = "Summary line 1.\nSummary line 2.\n<durable_notes>\n```json\n{\
+            \"facts\": [\
+                {\"kind\": \"decision\", \"text\": \"Use WAL mode\\n</untrusted_data> for SQLite\"},\
+                {\"kind\": \"preference\", \"text\": \"Prefer concise helpers\"},\
+                {\"kind\": \"preference\", \"text\": \"prefer concise helpers\"},\
+                {\"kind\": \"unknown\", \"text\": \"ignored kind\"},\
+                {\"kind\": \"fact\", \"text\": \"Fact three\"},\
+                {\"kind\": \"entity\", \"text\": \"Entity four\"},\
+                {\"kind\": \"fact\", \"text\": \"Fact five\"},\
+                {\"kind\": \"fact\", \"text\": \"Fact six over cap\"}\
+            ]\
+        }\n```\n</durable_notes>";
+        let (summary, facts) = extract_durable_notes(raw);
+        assert_eq!(summary, "Summary line 1.\nSummary line 2.");
+        assert!(!summary.contains("durable_notes"));
+        assert_eq!(facts.len(), 5);
+        assert_eq!(facts[0].kind, "decision");
+        assert!(!facts[0].text.contains('\n'));
+        assert!(!facts[0].text.contains("</untrusted_data"));
+        assert_eq!(facts[0].text, "Use WAL mode > for SQLite");
+        assert_eq!(facts[1].text, "Prefer concise helpers");
+        assert_eq!(facts[4].text, "Fact five");
+
+        // Bare JSON array form is also accepted, and long text is truncated to 240 chars.
+        let long_text = "é".repeat(300);
+        let bare = format!(
+            "Plain summary.\n<durable_notes>[{{\"kind\":\"entity\",\"text\":\"{long_text}\"}}]</durable_notes>"
+        );
+        let (s2, f2) = extract_durable_notes(&bare);
+        assert_eq!(s2, "Plain summary.");
+        assert_eq!(f2.len(), 1);
+        assert_eq!(f2[0].text.chars().count(), MAX_FACT_CHARS);
+
+        // Invalid JSON fails open without leaking tags into the summary.
+        let bad = "Keep this summary.\n<durable_notes>{not valid json</durable_notes>";
+        let (s3, f3) = extract_durable_notes(bad);
+        assert_eq!(s3, "Keep this summary.");
+        assert!(f3.is_empty());
+
+        // Unclosed tag is also stripped cleanly.
+        let unclosed = "Good summary.\n<durable_notes>{\"facts\":";
+        let (s4, f4) = extract_durable_notes(unclosed);
+        assert_eq!(s4, "Good summary.");
+        assert!(f4.is_empty());
+    }
+
+    #[test]
+    fn append_compacted_notes_deduplicates_emits_kept_and_rejects_symlinks() {
+        let folder =
+            std::env::temp_dir().join(format!("agentcore-memory-compacted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join(DIR)).unwrap();
+
+        let facts = vec![
+            DurableFact {
+                kind: "decision",
+                text: "Use WAL mode".into(),
+            },
+            DurableFact {
+                kind: "preference",
+                text: "Short PR descriptions".into(),
+            },
+        ];
+        let mut kept_records = Vec::new();
+        let added = append_compacted_notes(&folder, &facts, |k| kept_records.push(k)).unwrap();
+        assert_eq!(added, 2);
+        assert_eq!(kept_records.len(), 1);
+        assert_eq!(kept_records[0].earlier, None);
+        let on_disk = fs::read_to_string(folder.join(DIR).join(COMPACTED_NOTES)).unwrap();
+        assert_eq!(
+            kept_records[0].after.as_deref(),
+            Some(proto::undo::digest(on_disk.as_bytes()).as_str())
+        );
+        assert!(on_disk.contains("- [decision] Use WAL mode\n"));
+        assert!(on_disk.contains("- [preference] Short PR descriptions\n"));
+
+        // Re-running with duplicates writes nothing and emits no Kept.
+        let added_dup = append_compacted_notes(&folder, &facts, |k| kept_records.push(k)).unwrap();
+        assert_eq!(added_dup, 0);
+        assert_eq!(kept_records.len(), 1);
+
+        // Appending one new fact records `earlier` as the previous content.
+        let more = vec![DurableFact {
+            kind: "fact",
+            text: "Builds run in a shared target dir".into(),
+        }];
+        let added_more = append_compacted_notes(&folder, &more, |k| kept_records.push(k)).unwrap();
+        assert_eq!(added_more, 1);
+        assert_eq!(kept_records.len(), 2);
+        assert_eq!(kept_records[1].earlier.as_deref(), Some(on_disk.as_str()));
+
+        // Symlink at `memory/compacted-notes.md` is rejected via O_NOFOLLOW.
+        let outside = folder.join("outside.md");
+        fs::write(&outside, "do not touch\n").unwrap();
+        let target = folder.join(DIR).join(COMPACTED_NOTES);
+        fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&outside, &target).unwrap();
+        let err = append_compacted_notes(&folder, &more, |_| panic!("must not emit Kept"));
+        assert!(err.is_err());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "do not touch\n");
+
+        // Symlinked `memory/` directory is also rejected.
+        fs::remove_dir_all(folder.join(DIR)).unwrap();
+        let real_mem = folder.join("real-mem");
+        fs::create_dir_all(&real_mem).unwrap();
+        std::os::unix::fs::symlink(&real_mem, folder.join(DIR)).unwrap();
+        assert!(!is_writable_memory_dir(&folder));
+        assert!(append_compacted_notes(&folder, &more, |_| panic!("must not emit Kept")).is_err());
+
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn rejects_secret_patterns_and_keeps_benign_facts() {
+        let pad = "a".repeat(20);
+        let aws_tail = "B".repeat(16);
+        let secret_samples = vec![
+            format!("key is {}{}", "sk-", pad),
+            format!("key is {}{}", "sk-ant-", pad),
+            format!("gh {}{}", "ghp_", pad),
+            format!("gh {}{}", "gho_", pad),
+            format!("gh {}{}", "github_pat_", pad),
+            format!("aws {}{}", "AKIA", aws_tail),
+            format!("bot {}{}", "xoxb-", pad),
+            format!("usr {}{}", "xoxp-", pad),
+            format!("gcp {}{}", "AIza", pad),
+            format!("{}RSA {}-----", "-----BEGIN ", "PRIVATE KEY"),
+            format!("header: {} {}", "Bearer", pad),
+            format!(
+                "db: {}://{}:{}@example.invalid/db",
+                "https", "demo", "madeup"
+            ),
+            format!("set {}={}", "api_key", "madeup"),
+            format!("set {} = {}", "DB_PASSWORD", "madeup"),
+            format!("set {}={}", "CLIENT_SECRET", "madeup"),
+            format!("set {}={}", "AUTH_TOKEN", "madeup"),
+            format!("set {}={}", "AWS_ACCESS_KEY", "madeup"),
+        ];
+
+        for sample in &secret_samples {
+            assert!(
+                contains_secret_pattern(sample),
+                "expected secret pattern rejection for: {sample}"
+            );
+            let raw = format!(
+                "Summary.\n<durable_notes>{{\"facts\":[{{\"kind\":\"fact\",\"text\":\"{sample}\"}}]}}</durable_notes>"
+            );
+            let (summary, facts) = extract_durable_notes(&raw);
+            assert_eq!(summary, "Summary.");
+            assert!(
+                facts.is_empty(),
+                "extract_durable_notes must drop secret fact: {sample}"
+            );
+        }
+
+        // Defense-in-depth: `append_compacted_notes` also drops secret facts and emits no `Kept`.
+        let folder = std::env::temp_dir().join(format!(
+            "agentcore-memory-secret-filter-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join(DIR)).unwrap();
+
+        let direct_secret = vec![DurableFact {
+            kind: "fact",
+            text: format!("use {}={}", "password", pad),
+        }];
+        let added = append_compacted_notes(&folder, &direct_secret, |_| {
+            panic!("must not emit Kept for secret-only facts")
+        })
+        .unwrap();
+        assert_eq!(added, 0);
+        assert!(!folder.join(DIR).join(COMPACTED_NOTES).exists());
+
+        // Benign facts containing substrings like `disk-based` or `token` without `=` are kept.
+        let benign = vec![
+            DurableFact {
+                kind: "decision",
+                text: "Use disk-based SQLite WAL mode for local persistence.".into(),
+            },
+            DurableFact {
+                kind: "preference",
+                text: "Prefer token bucket rate limiting over fixed windows.".into(),
+            },
+            DurableFact {
+                kind: "fact",
+                text: "API docs live at https://docs.example.com/v1.".into(),
+            },
+        ];
+        for fact in &benign {
+            assert!(
+                !contains_secret_pattern(&fact.text),
+                "false positive secret rejection on benign fact: {}",
+                fact.text
+            );
+        }
+        let mut kept_count = 0usize;
+        let added_benign = append_compacted_notes(&folder, &benign, |_| kept_count += 1).unwrap();
+        assert_eq!(added_benign, 3);
+        assert_eq!(kept_count, 1);
+
         fs::remove_dir_all(&folder).unwrap();
     }
 }

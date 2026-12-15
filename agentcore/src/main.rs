@@ -7,6 +7,7 @@ mod loop_guard;
 mod mcp;
 mod memory;
 mod model;
+mod outline;
 mod router;
 mod safety;
 mod schema;
@@ -819,6 +820,7 @@ impl Engine {
             steer: std::sync::Mutex::new(steer_rx),
             context_snapshot: self.context_snapshot.clone(),
             last_context: self.last_context.clone(),
+            pinned_system: std::sync::OnceLock::new(),
         };
         if let Some((policy, breaker)) = &self.fallback {
             turn.set_fallback_policy(policy.clone(), breaker.clone());
