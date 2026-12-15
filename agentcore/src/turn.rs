@@ -1634,6 +1634,9 @@ impl Turn {
                 destructive,
             });
         }
+        for ev in mcp.drain_health_events() {
+            self.out.send(&ev);
+        }
         let system = self.system_with_mcp(mcp);
         let mut check = Check {
             request: text.clone(),
@@ -3152,7 +3155,13 @@ impl Turn {
             self.allowed(kind, target, title)?;
         }
         match connector {
-            Some(_) => mcp.call(tool, args, &self.control),
+            Some(_) => {
+                let res = mcp.call(tool, args, &self.control);
+                for ev in mcp.drain_health_events() {
+                    self.out.send(&ev);
+                }
+                res
+            }
             None => {
                 let res = tools::run(tool, args, &self.work, &self.dir, &self.control);
                 if res.is_ok()

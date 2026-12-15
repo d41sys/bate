@@ -18,6 +18,7 @@ mod turn;
 
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request, TurnMode};
 use session::Session;
+use std::collections::HashSet;
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -91,6 +92,8 @@ struct Engine {
     session: Option<Session>,
     /// Running MCP servers; they outlive a conversation.
     mcp: mcp::Servers,
+    /// Connector retries queued while a turn or `call_tool` holds `mcp` on the worker thread.
+    pending_connector_retries: HashSet<String>,
     connectors: Vec<proto::connectors::Connector>,
     /// The bots this one may message, and whether it leads its project.
     peers: (Vec<proto::projects::Peer>, bool),
@@ -205,6 +208,7 @@ fn main() {
         work: work_dir(),
         session: None,
         mcp: mcp::Servers::default(),
+        pending_connector_retries: HashSet::new(),
         connectors: Vec::new(),
         peers: (Vec::new(), false),
         skill_folders: Vec::new(),
@@ -234,16 +238,22 @@ fn main() {
                 break;
             }
             Input::Op(Request { id, op }) => engine.handle(id, op),
-            Input::Idle(Work { session, mcp }, events) => {
+            Input::Idle(Work { session, mut mcp }, events) => {
                 // Sent here, not on the worker thread: a `prompt` that follows `turn_end` must find the engine idle.
                 engine.running = None;
                 engine.session = Some(session);
+                for name in engine.pending_connector_retries.drain() {
+                    mcp.reset_connector(&name);
+                }
                 engine.mcp = mcp;
                 events.iter().for_each(|e| engine.out.send(e));
             }
             Input::Closed => break,
-            Input::Called(mcp, events) => {
+            Input::Called(mut mcp, events) => {
                 engine.running = None;
+                for name in engine.pending_connector_retries.drain() {
+                    mcp.reset_connector(&name);
+                }
                 engine.mcp = mcp;
                 events.iter().for_each(|e| engine.out.send(e));
             }
@@ -564,8 +574,13 @@ impl Engine {
                                 destructive,
                             });
                         }
+                        for ev in mcp.drain_health_events() {
+                            out.send(&ev);
+                        }
                         let mut events = Vec::new();
-                        let error = match mcp.call_within(&tool, &args, &control, CALL_TOOL) {
+                        let call_result = mcp.call_within(&tool, &args, &control, CALL_TOOL);
+                        events.extend(mcp.drain_health_events());
+                        let error = match call_result {
                             Ok(output) => {
                                 events.push(Event::CallOutput {
                                     request: id.clone(),
@@ -583,6 +598,14 @@ impl Engine {
             },
             Op::Connectors { connectors } => {
                 self.connectors = connectors;
+                self.respond(id, Ok(()));
+            }
+            Op::RetryConnector { name } => {
+                if self.running.is_none() {
+                    self.mcp.reset_connector(&name);
+                } else {
+                    self.pending_connector_retries.insert(name);
+                }
                 self.respond(id, Ok(()));
             }
             Op::Peers { peers, leads } => {

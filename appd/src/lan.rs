@@ -1005,6 +1005,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "sign_out_connector",
     "set_connector",
     "delete_connector",
+    "retry_connector",
     "list_step_frames",
     "get_step_frame",
 ];

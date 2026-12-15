@@ -1179,6 +1179,7 @@ impl Bridge {
             | Op::Peers { .. }
             // The agent runs the connectors' tools itself: they do not pass through Bate to be blocked.
             | Op::BlockedTools { .. }
+            | Op::RetryConnector { .. }
             | Op::StepLimit { .. }
             | Op::WebSearch { .. } => respond(id, Ok(())),
             Op::Steer { .. } => {
