@@ -294,6 +294,23 @@ while IFS= read -r line; do
     *'"type":"reply"'*)
       said=$(printf '%s' "$line" | sed -E 's/.*"(text|error)":"([^"]*)".*/\1: \2/')
       echo "$ok"; echo "{\"type\":\"text\",\"delta\":\"$said\"}"; echo '{"type":"turn_end","reason":"done"}' ;;
+    *'"type":"rewind"'*)
+      case "$line" in
+        *'"keepLesson":true'*)
+          if [ -e rewind-gate ]; then held; rm -f holding; fi
+          if [ -e rewind-lesson ]; then
+            lesson=$(cat rewind-lesson)
+            echo "{\"type\":\"rewind_lesson\",\"lesson\":\"$lesson\"}"
+          fi ;;
+      esac
+      echo "$ok"
+      case "$line" in
+        *'"fork":true'*)
+          if [ -e rewind-lesson ]; then
+            echo new >> starts.log
+            echo "{\"type\":\"session\",\"session\":\"s$(wc -l < starts.log | tr -d ' ')\"}"
+          fi ;;
+      esac ;;
     *) echo "$ok" ;;
   esac
 done
@@ -19263,11 +19280,12 @@ const FRAMES_PER_BATCH: usize = 16;
 
 /// The fields of `set_model` and `rewind`, which serde reads from the whole frame (the source
 /// of the service names them nowhere else).
-const OP_FIELDS: [(&str, Want); 4] = [
+const OP_FIELDS: [(&str, Want); 5] = [
     ("model", Want::Text),
     ("effort", Want::Text),
     ("entry", Want::Text),
     ("fork", Want::Bool),
+    ("keepLesson", Want::Bool),
 ];
 
 /// The arms of the `match` in `Core::request`: the names of each and the source of its body.
@@ -24125,4 +24143,210 @@ fn auto_route_fast_persists_across_restart_survives_fast_model_changes_and_appea
     w.ok("set_bot", json!({"bot": bot, "autoRouteFast": false}));
     let row = bot_row(&mut w, &bot);
     assert_eq!(row["autoRouteFast"], false);
+}
+
+#[test]
+fn rewind_keep_lesson_sets_busy_scrubs_secrets_preserves_memory_and_works_over_lan() {
+    let home = home("rewind-keep-lesson");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let bot_dir = home.join("bots").join(&bot);
+    let conv = w.ok("open_bot", json!({"bot": bot}))["conversation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Seed one memory note so we can prove rewind with keepLesson leaves memory/ untouched.
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "keep.md", "text": "Unchanged note.\n"}),
+    );
+
+    // Construct a synthetic secret dynamically at runtime and store it in secret_cache via answer_secret.
+    let secret_val = ["dyn", "rewind", "secret", &std::process::id().to_string()].join("_");
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "secret site_pw example.com"}),
+    );
+    let q_frame = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let question = q_frame["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": question, "value": secret_val}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Second turn to rewind away.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "text": "say branch attempt"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // Arm the file-gated fake-engine rewind lesson containing the secret value.
+    fs::write(
+        bot_dir.join("rewind-lesson"),
+        format!("Avoid approach with {secret_val}; use safe path."),
+    )
+    .unwrap();
+    fs::write(bot_dir.join("rewind-gate"), "").unwrap();
+
+    // Start in-place rewind with keepLesson: true and verify busy == true while it is running.
+    let rw_id = w.send(
+        "rewind",
+        json!({"bot": bot, "entry": "n2", "fork": false, "keepLesson": true}),
+    );
+    eventually("rewind held at file gate", || {
+        bot_dir.join("holding").exists()
+    });
+    let bots_busy = w.ok("list_bots", json!({}))["bots"].clone();
+    let bot_row = bots_busy
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot.as_str())
+        .unwrap();
+    assert_eq!(bot_row["busy"], true, "{bot_row}");
+
+    // Release the gate and check the scrubbed lesson in the RPC response and transcript.
+    fs::write(bot_dir.join("go"), "").unwrap();
+    let rw_reply = w.wait_for(|f| f["type"] == "response" && f["id"] == rw_id.as_str());
+    assert_eq!(rw_reply["success"], true, "{rw_reply}");
+    let lesson = rw_reply["data"]["lesson"].as_str().unwrap();
+    assert!(!lesson.contains(&secret_val), "{lesson}");
+    assert!(lesson.contains("[secret site_pw]"), "{lesson}");
+    assert!(lesson.contains("use safe path."), "{lesson}");
+
+    let bots_idle = w.ok("list_bots", json!({}))["bots"].clone();
+    let bot_row = bots_idle
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot.as_str())
+        .unwrap();
+    assert_eq!(bot_row["busy"], false, "{bot_row}");
+
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].clone();
+    let history_str = history.to_string();
+    assert!(!history_str.contains(&secret_val), "{history_str}");
+    let entries = history.as_array().unwrap();
+    let last_entry = &entries.last().unwrap()["entry"];
+    assert_eq!(last_entry["type"], "rewind_lesson", "{last_entry}");
+    let stored_lesson = last_entry["lesson"].as_str().unwrap();
+    assert!(
+        stored_lesson.contains("[secret site_pw]"),
+        "{stored_lesson}"
+    );
+    assert!(!stored_lesson.contains(&secret_val), "{stored_lesson}");
+
+    // Fork rewind with keepLesson: true records the scrubbed lesson into the forked conversation.
+    let _ = fs::remove_file(bot_dir.join("rewind-gate"));
+    let _ = fs::remove_file(bot_dir.join("go"));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n3", "text": "say fork branch"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    let fork_data = w.ok(
+        "rewind",
+        json!({"bot": bot, "entry": "n3", "fork": true, "keepLesson": true}),
+    );
+    let forked_conv = fork_data["conversation"].as_str().unwrap().to_owned();
+    assert_ne!(forked_conv, conv);
+    let fork_lesson = fork_data["lesson"].as_str().unwrap();
+    assert!(!fork_lesson.contains(&secret_val), "{fork_lesson}");
+    assert!(fork_lesson.contains("[secret site_pw]"), "{fork_lesson}");
+
+    let forked_history =
+        w.ok("open_bot", json!({"bot": bot, "conversation": forked_conv}))["history"].clone();
+    assert!(!forked_history.to_string().contains(&secret_val));
+    let forked_last = &forked_history.as_array().unwrap().last().unwrap()["entry"];
+    assert_eq!(forked_last["type"], "rewind_lesson", "{forked_last}");
+    assert!(
+        forked_last["lesson"]
+            .as_str()
+            .unwrap()
+            .contains("[secret site_pw]")
+    );
+
+    // memory/ is completely untouched.
+    let notes = w.ok("list_memory", json!({"bot": bot}))["notes"].clone();
+    assert_eq!(notes.as_array().unwrap().len(), 1, "{notes}");
+    assert_eq!(notes[0]["name"], "keep.md");
+    assert_eq!(
+        fs::read_to_string(bot_dir.join("memory/keep.md")).unwrap(),
+        "Unchanged note.\n"
+    );
+
+    // rewind with keepLesson: true works over LAN and scrubs secrets in the LAN reply too.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": forked_conv, "nonce": "n4", "text": "say lan branch"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body) = device.post("/api/session", "");
+    assert_eq!(status, 200, "{sess_body}");
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recv = |dev: &Device| -> Vec<Value> {
+        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
+        assert_eq!(st, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
+        for _ in 0..10 {
+            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
+                return found;
+            }
+        }
+        panic!("no matching LAN frame arrived");
+    };
+    let send = |dev: &Device, line: Value| {
+        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
+        assert_eq!(st, 200, "{body}");
+    };
+    until(&device, &|v| v["type"] == "hello");
+    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
+    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
+
+    send(
+        &device,
+        json!({
+            "id": "rw-lan",
+            "type": "rewind",
+            "bot": bot,
+            "conversation": forked_conv,
+            "entry": "n4",
+            "fork": false,
+            "keepLesson": true,
+        }),
+    );
+    let lan_rw = until(&device, &|v| v["type"] == "response" && v["id"] == "rw-lan");
+    assert_eq!(lan_rw["success"], true, "{lan_rw}");
+    let lan_lesson = lan_rw["data"]["lesson"].as_str().unwrap();
+    assert!(!lan_lesson.contains(&secret_val), "{lan_lesson}");
+    assert!(lan_lesson.contains("[secret site_pw]"), "{lan_lesson}");
 }

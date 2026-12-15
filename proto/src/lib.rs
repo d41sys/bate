@@ -152,7 +152,14 @@ pub enum Op {
         auto_route: bool,
     },
     /// Go back to `entry`: in place, or as a new conversation when `fork`.
-    Rewind { entry: String, fork: bool },
+    /// When `keep_lesson` is true, summarise the discarded branch into a short
+    /// untrusted note kept in the rewound or forked conversation.
+    Rewind {
+        entry: String,
+        fork: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_lesson: bool,
+    },
     /// Summarise the working context now.
     Compact,
     /// Inspect the open conversation's context breakdown without calling a model or mutating state.
@@ -456,6 +463,11 @@ pub enum Event {
         title: String,
         summary: String,
         actions: Vec<brief::BriefAction>,
+    },
+    /// Short summary of a discarded branch produced by `rewind` with `keepLesson: true`.
+    /// Sent before the rewind's `response`; recorded in the rewound or forked transcript by the service.
+    RewindLesson {
+        lesson: String,
     },
     /// Explicit silent no-op exit emitted by `nothing_to_report` during proactive routines/watches.
     Silent {
@@ -801,6 +813,8 @@ mod tests {
                 check: false,
                 check_back: false,
                 mode: TurnMode::Act,
+                ephemeral: false,
+                output_schema: None,
             }
         );
         // `TurnMode::Act` is omitted on serialization so wire frames stay backward-compatible.
@@ -820,6 +834,8 @@ mod tests {
                 check: false,
                 check_back: false,
                 mode: TurnMode::Plan,
+                ephemeral: false,
+                output_schema: None,
             }
         );
         assert_eq!(serde_json::to_value(&plan_op).unwrap(), plan_json);

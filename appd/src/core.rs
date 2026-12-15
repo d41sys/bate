@@ -759,8 +759,9 @@ enum Settles {
         Option<(Kind, String)>,
     ),
     /// The transcript goes back to before the prompt with this nonce; or, for a fork (true),
-    /// the bot goes on in a new conversation that is a copy up to that prompt.
-    Rewind(String, bool),
+    /// the bot goes on in a new conversation that is a copy up to that prompt. The third field
+    /// is `keep_lesson`: when true, the engine runs a summary call and counts toward `compacting`.
+    Rewind(String, bool, bool),
     /// The bot stops counting as busy with this compaction.
     Compact,
     /// A steer: if the engine refuses it (the turn has just ended), it is the bot's next prompt,
@@ -770,6 +771,8 @@ enum Settles {
 
 /// Most pending one-shot user approvals retained per engine turn.
 const MAX_APPROVED_ONCE: usize = 64;
+/// Maximum byte length of a rewound-branch lesson stored in transcripts and returned in RPC responses.
+const MAX_REWIND_LESSON_BYTES: usize = 1536;
 
 struct Running {
     generation: u64,
@@ -783,8 +786,11 @@ struct Running {
     busy: bool,
     /// Active turn's mode (`Act` or read-only `Plan`), reset to `Act` on `turn_end`.
     mode: TurnMode,
-    /// `compact` requests the engine has not answered yet.
+    /// `compact` and `rewind { keepLesson: true }` requests the engine has not answered yet.
     compacting: u32,
+    /// Scrubbed branch summary received from `Event::RewindLesson`, waiting for the rewind's
+    /// `response` so it is recorded into the rewound or forked conversation afterwards.
+    rewind_lesson: Option<String>,
     /// The message from another bot, or from a chat, that the running turn answers.
     call: Option<Call>,
     /// The routine whose prompt the running turn answers: its run is marked if the turn stops at its step limit.
@@ -2382,11 +2388,15 @@ impl Core {
                     check_model(model, effort.as_deref()).map_err(bad)?;
                 }
                 let settles = match &op {
-                    Op::Rewind { entry, fork } => Settles::Rewind(entry.clone(), *fork),
+                    Op::Rewind {
+                        entry,
+                        fork,
+                        keep_lesson,
+                    } => Settles::Rewind(entry.clone(), *fork, *keep_lesson),
                     Op::Compact => Settles::Compact,
                     _ => Settles::Nothing,
                 };
-                let compact = matches!(settles, Settles::Compact);
+                let compact = matches!(settles, Settles::Compact | Settles::Rewind(_, _, true));
                 let chosen = match &op {
                     Op::SetModel { model, effort } => Some((model.clone(), effort.clone())),
                     _ => None,
@@ -5570,6 +5580,7 @@ impl Core {
                 busy: false,
                 mode: TurnMode::Act,
                 compacting: 0,
+                rewind_lesson: None,
                 call: None,
                 routine: None,
                 filmstrip_step: 0,
@@ -9633,6 +9644,27 @@ impl Core {
     }
 
     fn on_event(&mut self, bot: &str, mut ev: Event) {
+        if let Event::RewindLesson { lesson } = &ev {
+            // Scrub known bot secrets, cap at MAX_REWIND_LESSON_BYTES (UTF-8 safe), and hold until
+            // the rewind's `response` settles the rewound or forked conversation.
+            let scrubbed = if let Some(cached) = self.secret_cache.get(bot)
+                && !cached.is_empty()
+            {
+                let pairs: Vec<(&str, &str)> = cached
+                    .iter()
+                    .map(|(n, v)| (n.as_str(), v.as_str()))
+                    .collect();
+                proto::secrets::scrub(lesson, &pairs)
+            } else {
+                lesson.clone()
+            };
+            let end = scrubbed.floor_char_boundary(MAX_REWIND_LESSON_BYTES);
+            let capped = scrubbed[..end].trim();
+            if let Some(r) = self.engines.get_mut(bot) {
+                r.rewind_lesson = (!capped.is_empty()).then(|| capped.to_owned());
+            }
+            return;
+        }
         if let Event::CallOutput { request, output } = &ev {
             // Not for the transcript: the request's response settles it.
             let waiting = self
@@ -10690,6 +10722,7 @@ impl Core {
             .clone();
         let offered = own_chat_chain(&waiter);
         let mut forked = None;
+        let mut rewind_lesson = None;
         match waiter {
             Waiter::Window {
                 client,
@@ -10738,14 +10771,42 @@ impl Core {
                         self.revoke_approval(bot, *kind, target);
                     }
                     // A fork goes on in a new conversation and leaves this one as it was.
-                    (Settles::Rewind(nonce, true), None) => {
-                        forked = self.fork_conversation(bot, &conversation, nonce);
-                    }
-                    // The engine's conversation no longer has these entries, so history must not show them.
-                    (Settles::Rewind(nonce, false), None) => {
-                        match self.store.rewind_transcript(&conversation, nonce) {
-                            Ok(()) => self.broadcast(&json!({"type": "history_changed", "bot": bot, "conversation": conversation})),
-                            Err(e) => log!("bot {bot}: history not rewound: {e}"),
+                    // In place, the engine's conversation no longer has these entries, so history must not show them.
+                    (Settles::Rewind(nonce, fork, keep_lesson), _) => {
+                        if *keep_lesson && let Some(r) = self.engines.get_mut(bot) {
+                            r.compacting = r.compacting.saturating_sub(1);
+                            self.broadcast(&json!({"type": "bots_changed"}));
+                        }
+                        let pending_lesson = self
+                            .engines
+                            .get_mut(bot)
+                            .and_then(|r| r.rewind_lesson.take());
+                        if error.is_none() {
+                            if *fork {
+                                forked = self.fork_conversation(bot, &conversation, nonce);
+                            } else {
+                                match self.store.rewind_transcript(&conversation, nonce) {
+                                    Ok(()) => self.broadcast(&json!({
+                                        "type": "history_changed",
+                                        "bot": bot,
+                                        "conversation": conversation,
+                                    })),
+                                    Err(e) => log!("bot {bot}: history not rewound: {e}"),
+                                }
+                            }
+                            let target = if *fork {
+                                forked.as_ref().map(|c| c.id.as_str())
+                            } else {
+                                Some(conversation.as_str())
+                            };
+                            if let (Some(target), Some(text)) = (target, pending_lesson) {
+                                self.record(
+                                    bot,
+                                    target,
+                                    json!({"type": "rewind_lesson", "lesson": &text}),
+                                );
+                                rewind_lesson = Some(text);
+                            }
                         }
                     }
                     (Settles::Compact, _) => {
@@ -10770,7 +10831,16 @@ impl Core {
                 let result = match (&settles, error) {
                     (Settles::Steer(..), Some(_)) => Ok(json!({"queued": true})),
                     (_, Some(e)) => Err(("engine_error", e)),
-                    (_, None) => Ok(forked.map_or(json!({}), |c| json!({"conversation": c.id}))),
+                    (_, None) => {
+                        let mut data = serde_json::Map::new();
+                        if let Some(c) = forked {
+                            data.insert("conversation".into(), json!(c.id));
+                        }
+                        if let Some(lesson) = rewind_lesson {
+                            data.insert("lesson".into(), json!(lesson));
+                        }
+                        Ok(Value::Object(data))
+                    }
                 };
                 self.reply(client, &id, &command, result);
                 // The engine may now be moved again: what waited in the queue goes.
@@ -11010,7 +11080,16 @@ impl Core {
             let compacting = r
                 .held
                 .iter()
-                .filter(|(_, op)| matches!(op, Op::Compact))
+                .filter(|(_, op)| {
+                    matches!(
+                        op,
+                        Op::Compact
+                            | Op::Rewind {
+                                keep_lesson: true,
+                                ..
+                            }
+                    )
+                })
                 .count();
             r.busy || r.compacting as usize > compacting
         });

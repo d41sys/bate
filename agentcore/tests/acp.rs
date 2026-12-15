@@ -541,7 +541,8 @@ fn what_the_agent_cannot_do_is_refused_or_ends_the_turn_with_the_reason() {
         bridge
             .request(Op::Rewind {
                 entry: "e1".into(),
-                fork: false
+                fork: false,
+                keep_lesson: false,
             })
             .is_some()
     );

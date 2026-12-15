@@ -109,6 +109,7 @@ impl OpKind {
             Self::Rewind => Op::Rewind {
                 entry: String::new(),
                 fork: false,
+                keep_lesson: false,
             },
             Self::Compact => Op::Compact,
             Self::ContextReport => Op::ContextReport,
@@ -235,6 +236,7 @@ enum EventKind {
     Fallback,
     Checked,
     BriefCard,
+    RewindLesson,
     Silent,
     StructuredOutput,
     TurnEnd,
@@ -268,6 +270,7 @@ impl EventKind {
         Self::Fallback,
         Self::Checked,
         Self::BriefCard,
+        Self::RewindLesson,
         Self::Silent,
         Self::StructuredOutput,
         Self::TurnEnd,
@@ -399,6 +402,9 @@ impl EventKind {
                 summary: String::new(),
                 actions: Vec::new(),
             },
+            Self::RewindLesson => Event::RewindLesson {
+                lesson: String::new(),
+            },
             Self::Silent => Event::Silent {
                 reason: String::new(),
             },
@@ -440,6 +446,7 @@ impl EventKind {
             Event::Fallback { .. } => Self::Fallback,
             Event::Checked { .. } => Self::Checked,
             Event::BriefCard { .. } => Self::BriefCard,
+            Event::RewindLesson { .. } => Self::RewindLesson,
             Event::Silent { .. } => Self::Silent,
             Event::StructuredOutput { .. } => Self::StructuredOutput,
             Event::TurnEnd { .. } => Self::TurnEnd,
