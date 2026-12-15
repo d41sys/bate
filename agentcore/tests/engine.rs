@@ -9155,3 +9155,198 @@ fn tool_output_secrets_are_redacted_before_tool_end_and_model_requests() {
         }
     }
 }
+
+#[test]
+fn workspace_secret_guard_and_bateignore_enforce_across_all_file_tools() {
+    let dir = workdir("workspace-ignore");
+    let work = dir.join("work");
+    fs::create_dir_all(work.join("secrets")).unwrap();
+    fs::create_dir_all(work.join(".git")).unwrap();
+
+    let ignore_rules = "secrets/\n*.tfstate\n!public.tfstate\n!.env\n";
+    fs::write(work.join(".bateignore"), ignore_rules).unwrap();
+    fs::write(work.join(".env"), "ENGINE_NEEDLE=FILE_ONLY_ENV_MARKER\n").unwrap();
+    fs::write(
+        work.join(".env.local"),
+        "ENGINE_NEEDLE=FILE_ONLY_LOCAL_MARKER\nONLY_BLOCKED_HIT\n",
+    )
+    .unwrap();
+    fs::write(work.join(".env.example"), "ENGINE_NEEDLE=example_visible\n").unwrap();
+    fs::write(
+        work.join("private.key"),
+        "ENGINE_NEEDLE=FILE_ONLY_KEY_MARKER\n",
+    )
+    .unwrap();
+    fs::write(
+        work.join("secrets/token.txt"),
+        "ENGINE_NEEDLE=FILE_ONLY_VAULT_MARKER\nONLY_BLOCKED_HIT\n",
+    )
+    .unwrap();
+    fs::write(
+        work.join("prod.tfstate"),
+        "ENGINE_NEEDLE=FILE_ONLY_TF_MARKER\n",
+    )
+    .unwrap();
+    fs::write(work.join("public.tfstate"), "ENGINE_NEEDLE=tf_public\n").unwrap();
+    fs::write(
+        work.join(".git/config"),
+        "ENGINE_NEEDLE=FILE_ONLY_GITCFG_MARKER\n",
+    )
+    .unwrap();
+    fs::write(work.join("app.txt"), "hello\n").unwrap();
+
+    let model = Model::serve(vec![
+        vec![call("c_read_env", "read", json!({"path": ".env"}))],
+        vec![call(
+            "c_read_example",
+            "read",
+            json!({"path": ".env.example"}),
+        )],
+        vec![call("c_read_dir", "read", json!({"path": "."}))],
+        vec![call(
+            "c_write_ignore",
+            "write",
+            json!({"path": ".bateignore", "content": ""}),
+        )],
+        vec![call(
+            "c_edit_ignored",
+            "edit",
+            json!({"path": "secrets/token.txt", "old": "ENGINE_NEEDLE", "new": "x"}),
+        )],
+        vec![call(
+            "c_patch_env",
+            "apply_patch",
+            json!({"patch": "*** Begin Patch\n*** Update File: .env\n@@\n-ENGINE_NEEDLE\n+X\n*** End Patch"}),
+        )],
+        vec![call(
+            "c_patch_ignore",
+            "apply_patch",
+            json!({"patch": "*** Begin Patch\n*** Update File: .bateignore\n@@\n-secrets/\n+none/\n*** End Patch"}),
+        )],
+        vec![call("c_find", "find_files", json!({}))],
+        vec![call(
+            "c_search",
+            "search",
+            json!({"pattern": "ENGINE_NEEDLE"}),
+        )],
+        vec![call(
+            "c_search_only_blocked",
+            "search",
+            json!({"pattern": "ONLY_BLOCKED_HIT", "filesOnly": true}),
+        )],
+        vec![text("Checked.")],
+    ]);
+
+    let mut engine = Engine::start_with(&dir, &model, &[("BATE_WORK_DIR", work.to_str().unwrap())]);
+    engine.open_new();
+    engine.prompt("check workspace files");
+
+    // 8 approval questions: 5 before the two `apply_patch` calls (which reject in `patch_targets`
+    // without asking) and 3 after (`find_files`, `search`, `search filesOnly`).
+    let mut events = Vec::new();
+    for _ in 0..8 {
+        events.extend(answer(&mut engine, "Approve"));
+    }
+    events.extend(engine.until(is_turn_end));
+    assert_eq!(ended(&events), &done());
+
+    let tool_end = |id: &str| -> (bool, String) {
+        events
+            .iter()
+            .find_map(|e| match e {
+                Event::ToolEnd {
+                    call,
+                    output,
+                    is_error,
+                    ..
+                } if call == id => Some((*is_error, output.clone())),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing ToolEnd for {id}: {events:?}"))
+    };
+
+    let (err, out) = tool_end("c_read_env");
+    assert!(
+        err && out.contains("Refused by workspace secret-file guard"),
+        "{out}"
+    );
+
+    let (err, out) = tool_end("c_read_example");
+    assert!(!err && out.contains("example_visible"), "{out}");
+
+    let (err, out) = tool_end("c_read_dir");
+    assert!(
+        !err && out.contains(".env.example\n") && out.contains("public.tfstate\n"),
+        "{out}"
+    );
+    assert!(
+        !out.contains(".env\n") && !out.contains(".env.local\n") && !out.contains("secrets/\n"),
+        "{out}"
+    );
+
+    let (err, out) = tool_end("c_write_ignore");
+    assert!(err && out.contains(".bateignore"), "{out}");
+
+    let (err, out) = tool_end("c_edit_ignored");
+    assert!(err && out.contains("Refused by .bateignore"), "{out}");
+
+    let (err, out) = tool_end("c_patch_env");
+    assert!(
+        err && out.contains("Refused by workspace secret-file guard"),
+        "{out}"
+    );
+
+    let (err, out) = tool_end("c_patch_ignore");
+    assert!(err && out.contains(".bateignore"), "{out}");
+
+    let (err, out) = tool_end("c_find");
+    assert!(
+        !err && out.contains(".env.example") && out.contains("public.tfstate"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("private.key")
+            && !out.contains("secrets/token.txt")
+            && !out.contains("prod.tfstate"),
+        "{out}"
+    );
+
+    let (err, out) = tool_end("c_search");
+    assert!(
+        !err && out.contains(".env.example") && out.contains("public.tfstate"),
+        "{out}"
+    );
+
+    let (err, out) = tool_end("c_search_only_blocked");
+    assert!(!err && out == "no matches", "{out}");
+
+    // None of the hidden secret contents may ever reach the model in any request.
+    let all_requests = serde_json::to_string(&model.requests()).unwrap();
+    for secret in [
+        "FILE_ONLY_ENV_MARKER",
+        "FILE_ONLY_LOCAL_MARKER",
+        "FILE_ONLY_KEY_MARKER",
+        "FILE_ONLY_VAULT_MARKER",
+        "FILE_ONLY_TF_MARKER",
+        "FILE_ONLY_GITCFG_MARKER",
+    ] {
+        assert!(
+            !all_requests.contains(secret),
+            "model request leaked `{secret}`"
+        );
+    }
+
+    // Protected files remain unmodified on disk.
+    assert_eq!(
+        fs::read_to_string(work.join(".bateignore")).unwrap(),
+        ignore_rules
+    );
+    assert_eq!(
+        fs::read_to_string(work.join(".env")).unwrap(),
+        "ENGINE_NEEDLE=FILE_ONLY_ENV_MARKER\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("secrets/token.txt")).unwrap(),
+        "ENGINE_NEEDLE=FILE_ONLY_VAULT_MARKER\nONLY_BLOCKED_HIT\n"
+    );
+}

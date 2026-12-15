@@ -1,6 +1,9 @@
 //! The engine's tools: `read`, `write`, `edit`, `run`, `search`, `find_files`, `apply_patch`, `web_fetch`.
 
-use crate::safety::{check_credential_path, check_credential_search_root, check_shell_hardline};
+use crate::safety::{
+    WorkspaceIgnore, check_credential_path, check_credential_search_root, check_shell_hardline,
+    check_workspace_path,
+};
 use proto::permissions::Kind;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -245,10 +248,10 @@ pub fn run(
             .ok_or(format!("`{k}` must be a string"))
     };
     let number = |k: &str| args.get(k).and_then(Value::as_u64);
-    let path = |k: &str| text(k).and_then(|raw| checked_path(dir, raw));
+    let path = |k: &str, for_write: bool| text(k).and_then(|raw| checked_path(dir, raw, for_write));
     match tool {
         "read" => {
-            let p = path("path")?;
+            let p = path("path", false)?;
             // Not `memory::open`: that refuses links, and the project's own links are fine to read.
             let file = fs::OpenOptions::new()
                 .read(true)
@@ -257,7 +260,7 @@ pub fn run(
                 .map_err(at(&p))?;
             let meta = file.metadata().map_err(at(&p))?;
             if meta.is_dir() {
-                return list(&p);
+                return list(&p, dir);
             }
             if !meta.is_file() {
                 return Err(format!("{}: not a regular file", p.display()));
@@ -327,7 +330,7 @@ pub fn run(
             Ok(out)
         }
         "write" => {
-            let p = path("path")?;
+            let p = path("path", true)?;
             let content = text("content")?;
             check_memory_write_policy(bot_dir, dir, &p, Some(content))?;
             let before = earlier(&p);
@@ -339,7 +342,7 @@ pub fn run(
             Ok(format!("wrote {} bytes to {}", content.len(), p.display()))
         }
         "edit" => {
-            let p = path("path")?;
+            let p = path("path", true)?;
             let specs: Vec<(&str, &str, bool)> =
                 if let Some(list) = args.get("edits").and_then(Value::as_array) {
                     if list.is_empty() {
@@ -418,22 +421,41 @@ pub fn run(
         }
         "search" => {
             let raw_path = args.get("path").and_then(Value::as_str).unwrap_or(".");
-            let root = checked_path(dir, raw_path)?;
+            let root = checked_path(dir, raw_path, false)?;
             if raw_path == "~" || raw_path.starts_with("~/") {
                 check_credential_search_root(Path::new(raw_path))?;
             }
             check_credential_search_root(&root)?;
+            let ignore = WorkspaceIgnore::load(dir);
+            let single_file = root.is_file();
             let files_only = args.get("filesOnly").and_then(Value::as_bool) == Some(true);
             let flags = if files_only { "-rlEI" } else { "-rnEI" };
             let mut cmd = Command::new("grep");
+            cmd.arg(flags);
+            if !files_only {
+                cmd.arg("--null");
+            }
             cmd.args([
-                flags,
                 "--exclude-dir=.git",
                 "--exclude-dir=node_modules",
                 "--exclude-dir=target",
                 "--exclude-dir=.venv",
                 "--exclude-dir=__pycache__",
                 "--exclude-dir=dist",
+                "--exclude=.env",
+                "--exclude=*.pem",
+                "--exclude=*.key",
+                "--exclude=*.p12",
+                "--exclude=*.pfx",
+                "--exclude=*.jks",
+                "--exclude=id_rsa",
+                "--exclude=id_ed25519",
+                "--exclude=id_ecdsa",
+                "--exclude=id_dsa",
+                "--exclude=.npmrc",
+                "--exclude=.netrc",
+                "--exclude=.pypirc",
+                "--exclude=.git-credentials",
                 "-e",
                 text("pattern")?,
                 "--",
@@ -441,9 +463,21 @@ pub fn run(
             .arg(raw_path)
             .current_dir(dir);
             match capture(cmd, Duration::from_secs(30), control, false)? {
-                (out, Some(0)) => Ok(matches(&out)),
+                (out, Some(0)) => {
+                    let filtered =
+                        filter_search_output(&out, dir, single_file, files_only, &ignore, false);
+                    if filtered.is_empty() {
+                        Ok("no matches".into())
+                    } else {
+                        Ok(matches(&filtered))
+                    }
+                }
                 (out, Some(1)) if out.is_empty() => Ok("no matches".into()),
-                (out, _) => Err(matches(&out)),
+                (out, _) => {
+                    let filtered =
+                        filter_search_output(&out, dir, single_file, files_only, &ignore, true);
+                    Err(matches(&filtered))
+                }
             }
         }
         "find_files" => {
@@ -470,12 +504,14 @@ pub fn run(
     }
 }
 
-fn checked_path(dir: &Path, raw: &str) -> Result<PathBuf, String> {
+fn checked_path(dir: &Path, raw: &str, for_write: bool) -> Result<PathBuf, String> {
     if raw == "~" || raw.starts_with("~/") {
         check_credential_path(Path::new(raw))?;
+        check_workspace_path(Path::new(raw), dir, for_write)?;
     }
     let p = dir.join(raw); // an absolute `raw` replaces `dir`
     check_credential_path(&p)?;
+    check_workspace_path(&p, dir, for_write)?;
     Ok(p)
 }
 
@@ -1513,19 +1549,79 @@ fn html_to_text(html: &str) -> String {
 }
 
 /// The lines of a folder at `p`, sorted, a folder's with `/` after it.
-fn list(p: &Path) -> Result<String, String> {
+/// Filters out credential paths, workspace secret files, and `.bateignore`-ignored entries.
+fn list(p: &Path, work_dir: &Path) -> Result<String, String> {
+    let ignore = WorkspaceIgnore::load(work_dir);
     let mut names = Vec::new();
     for entry in fs::read_dir(p).map_err(at(p))? {
         let entry = entry.map_err(at(p))?;
-        let slash = if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            "/"
-        } else {
-            ""
-        };
+        let entry_path = entry.path();
+        let ft = entry.file_type();
+        let is_dir = ft.as_ref().is_ok_and(|t| t.is_dir());
+        let is_symlink_to_dir = ft.as_ref().is_ok_and(|t| t.is_symlink())
+            && fs::metadata(&entry_path).is_ok_and(|m| m.is_dir());
+        if check_credential_path(&entry_path).is_err() {
+            continue;
+        }
+        if (is_dir || is_symlink_to_dir) && ignore.is_dir_ignored(&entry_path, work_dir) {
+            continue;
+        }
+        if ignore.check_path(&entry_path, work_dir, false).is_err() {
+            continue;
+        }
+        let slash = if is_dir { "/" } else { "" };
         names.push(format!("{}{slash}\n", entry.file_name().to_string_lossy()));
     }
     names.sort();
     Ok(names.concat())
+}
+
+/// Strips any `grep` output lines referencing credential paths, workspace secret files, or
+/// `.bateignore`-ignored paths before `matches()` truncation.
+/// When `!single_file && !files_only`, `grep` was invoked with `--null` so each match line has
+/// an unambiguous `\0` separator between `<path>` and `<lineno>:<text>`, which we restore to `:`.
+fn filter_search_output(
+    out: &str,
+    dir: &Path,
+    single_file: bool,
+    files_only: bool,
+    ignore: &WorkspaceIgnore,
+    keep_non_match: bool,
+) -> String {
+    if single_file {
+        return out.to_owned();
+    }
+    let path_allowed = |raw: &str| {
+        let candidate = dir.join(raw);
+        check_credential_path(&candidate).is_ok()
+            && ignore.check_path(&candidate, dir, false).is_ok()
+    };
+    let mut kept = String::with_capacity(out.len());
+    for line in out.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if files_only {
+            if !keep_non_match && line.starts_with('[') && line.ends_with(']') {
+                continue;
+            }
+            if path_allowed(line) {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        } else if let Some((path_str, rest)) = line.split_once('\0') {
+            if path_allowed(path_str) {
+                kept.push_str(path_str);
+                kept.push(':');
+                kept.push_str(rest);
+                kept.push('\n');
+            }
+        } else if keep_non_match {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept
 }
 
 /// `search` output with each line cut to `MATCH_LINE` bytes, and no more than `MATCHES` lines.
@@ -1584,6 +1680,7 @@ struct FindWalker<'a> {
     control: &'a Control,
     /// The working folder, canonical: a linked file outside it is not listed.
     home: PathBuf,
+    ignore: WorkspaceIgnore,
     results: Vec<String>,
     /// Entries looked at so far, matched or not.
     visited: usize,
@@ -1636,20 +1733,29 @@ impl FindWalker<'_> {
                 format!("{prefix}/{name}")
             };
             if ft.is_dir() {
-                if depth < FIND_MAX_DEPTH && !SKIP_DIRS.contains(&name.as_str()) {
+                if depth < FIND_MAX_DEPTH
+                    && !SKIP_DIRS.contains(&name.as_str())
+                    && !self.ignore.is_dir_ignored(&path, &self.home)
+                {
                     self.walk(&path, &rel, depth + 1)?;
                 }
                 continue;
             }
             // Never recurse into directory symlinks (`ft.is_dir()` is false for symlinks), and
-            // list a linked file only when it is in the working folder.
-            let is_file = ft.is_file()
-                || (ft.is_symlink()
+            // list a linked file only when it is in the working folder and passes safety guards.
+            let is_file = if ft.is_file() {
+                self.ignore.check_path(&path, &self.home, false).is_ok()
+            } else if ft.is_symlink() {
+                self.ignore.check_path(&path, &self.home, false).is_ok()
                     && fs::canonicalize(&path).is_ok_and(|real| {
                         real.starts_with(&self.home)
                             && real.is_file()
                             && check_credential_path(&real).is_ok()
-                    }));
+                            && self.ignore.check_path(&real, &self.home, false).is_ok()
+                    })
+            } else {
+                false
+            };
             if !is_file {
                 continue;
             }
@@ -1690,10 +1796,15 @@ fn find_files(
     }
     // Like `search`: a walk rooted in, or above, a credential folder would list it.
     check_credential_search_root(&root)?;
+    let ignore = WorkspaceIgnore::load(&home);
+    if ignore.is_dir_ignored(&dir.join(rel_root), dir) || ignore.is_dir_ignored(&root, &home) {
+        return Ok("no files found".into());
+    }
     let mut walker = FindWalker {
         pattern,
         control,
         home,
+        ignore,
         results: Vec::new(),
         visited: 0,
         visit_cap,
@@ -2262,6 +2373,8 @@ fn resolve_patch_path(dir: &Path, raw: &str) -> Result<PathBuf, String> {
         false => anc_canon.join(rest),
     };
     check_credential_path(&resolved)?;
+    check_workspace_path(&full, dir, true)?;
+    check_workspace_path(&resolved, &dir_canon, true)?;
     Ok(resolved)
 }
 
@@ -4861,6 +4974,293 @@ deleted file mode 100644
         assert!(!spilled.contains(gh_tok.as_str()));
         assert!(!spilled.contains(aws_tok.as_str()));
         assert!(!spilled.contains("[secret redaction:"));
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn all_six_file_tools_enforce_workspace_secret_guard_and_bateignore() {
+        let d = dir("workspace-secret-tools").canonicalize().unwrap();
+        fs::create_dir_all(d.join("secrets")).unwrap();
+        fs::create_dir_all(d.join(".git")).unwrap();
+        fs::create_dir_all(d.join("sub")).unwrap();
+
+        // `.bateignore` ignores `secrets/` and `*.tfstate` (except `public.tfstate`), and tries
+        // to un-ignore `.env` (which MUST NOT work).
+        fs::write(
+            d.join(".bateignore"),
+            "secrets/\n*.tfstate\n!public.tfstate\n!.env\n",
+        )
+        .unwrap();
+
+        fs::write(d.join(".env"), "SHARED_NEEDLE=env_val\n").unwrap();
+        fs::write(d.join(".env.local"), "SHARED_NEEDLE=local_val\n").unwrap();
+        fs::write(
+            d.join(".env.example"),
+            "SHARED_NEEDLE=example_placeholder\n",
+        )
+        .unwrap();
+        fs::write(d.join("server.key"), "SHARED_NEEDLE=key_val\n").unwrap();
+        fs::write(d.join(".git/config"), "SHARED_NEEDLE=gitcfg_val\n").unwrap();
+        fs::write(d.join("secrets/vault.txt"), "SHARED_NEEDLE=vault_val\n").unwrap();
+        fs::write(d.join("prod.tfstate"), "SHARED_NEEDLE=tf_val\n").unwrap();
+        fs::write(d.join("public.tfstate"), "SHARED_NEEDLE=public_tf\n").unwrap();
+        fs::write(d.join("notes.txt"), "hello world\n").unwrap();
+
+        // Symlinks in both directions: innocent name -> `.env`, and `.env` name -> `notes.txt`.
+        std::os::unix::fs::symlink(d.join(".env"), d.join("link_to_env.txt")).unwrap();
+        std::os::unix::fs::symlink(d.join("notes.txt"), d.join("sub/.env")).unwrap();
+        std::os::unix::fs::symlink(d.join("secrets/vault.txt"), d.join("link_to_vault.txt"))
+            .unwrap();
+
+        // 1. `read` file: blocks secrets, symlinks, `.git/config`, and `.bateignore`-ignored files.
+        for blocked in [
+            ".env",
+            ".env.local",
+            "server.key",
+            ".git/config",
+            "secrets/vault.txt",
+            "prod.tfstate",
+            "link_to_env.txt",
+            "sub/.env",
+            "link_to_vault.txt",
+        ] {
+            assert!(
+                call("read", json!({"path": blocked}), &d).is_err(),
+                "expected read({blocked}) to be refused"
+            );
+        }
+        // `read` allows `.env.example`, `public.tfstate`, and reading `.bateignore` itself.
+        assert!(
+            call("read", json!({"path": ".env.example"}), &d)
+                .unwrap()
+                .contains("example_placeholder")
+        );
+        assert!(
+            call("read", json!({"path": "public.tfstate"}), &d)
+                .unwrap()
+                .contains("public_tf")
+        );
+        assert!(
+            call("read", json!({"path": ".bateignore"}), &d)
+                .unwrap()
+                .contains("secrets/")
+        );
+
+        // 2. `read` directory listing hides secrets, symlinks to secrets, and ignored dirs/files.
+        let listing = call("read", json!({"path": "."}), &d).unwrap();
+        assert!(listing.contains(".env.example\n"), "{listing}");
+        assert!(listing.contains("public.tfstate\n"), "{listing}");
+        assert!(listing.contains(".bateignore\n"), "{listing}");
+        assert!(listing.contains("notes.txt\n"), "{listing}");
+        for hidden in [
+            ".env\n",
+            ".env.local\n",
+            "server.key\n",
+            "secrets/\n",
+            "prod.tfstate\n",
+            "link_to_env.txt\n",
+            "link_to_vault.txt\n",
+        ] {
+            assert!(
+                !listing.contains(hidden),
+                "directory listing leaked `{hidden}`: {listing}"
+            );
+        }
+        // Reading an ignored directory directly is also refused.
+        assert!(call("read", json!({"path": "secrets"}), &d).is_err());
+
+        // 3. `write` and `edit`: block secrets, ignored files, and changing `.bateignore`.
+        for blocked in [
+            ".env",
+            ".env.local",
+            "new.pem",
+            ".git/config",
+            "secrets/new.txt",
+            "other.tfstate",
+            ".bateignore",
+            "link_to_env.txt",
+        ] {
+            assert!(
+                call("write", json!({"path": blocked, "content": "x"}), &d).is_err(),
+                "expected write({blocked}) to be refused"
+            );
+        }
+        for blocked in [
+            ".env",
+            ".env.local",
+            "server.key",
+            ".git/config",
+            "secrets/vault.txt",
+            "prod.tfstate",
+            ".bateignore",
+        ] {
+            assert!(
+                call(
+                    "edit",
+                    json!({"path": blocked, "old": "SHARED_NEEDLE", "new": "x"}),
+                    &d
+                )
+                .is_err(),
+                "expected edit({blocked}) to be refused"
+            );
+        }
+        // Writing/editing `.env.example` succeeds.
+        call(
+            "edit",
+            json!({"path": ".env.example", "old": "example_placeholder", "new": "updated_placeholder"}),
+            &d,
+        )
+        .unwrap();
+
+        // 4. `apply_patch`: blocks Add, Update, Delete, and Move-to on secrets, ignored files,
+        // and `.bateignore`.
+        for bad_patch in [
+            "*** Begin Patch\n*** Add File: .env.staging\n+X=1\n*** End Patch",
+            "*** Begin Patch\n*** Update File: .env\n@@\n-SHARED_NEEDLE=env_val\n+X=1\n*** End Patch",
+            "*** Begin Patch\n*** Delete File: server.key\n*** End Patch",
+            "*** Begin Patch\n*** Update File: notes.txt\n*** Move to: .env.prod\n@@\n-hello world\n+hi\n*** End Patch",
+            "*** Begin Patch\n*** Update File: .bateignore\n@@\n-secrets/\n+other/\n*** End Patch",
+            "*** Begin Patch\n*** Add File: secrets/new.txt\n+x\n*** End Patch",
+            "*** Begin Patch\n*** Update File: prod.tfstate\n@@\n-SHARED_NEEDLE=tf_val\n+x\n*** End Patch",
+            "*** Begin Patch\n*** Update File: .git/config\n@@\n-SHARED_NEEDLE=gitcfg_val\n+x\n*** End Patch",
+        ] {
+            assert!(
+                apply(&d, bad_patch, &Control::default()).is_err(),
+                "expected apply_patch to refuse: {bad_patch}"
+            );
+        }
+        // Patching `.env.example` succeeds.
+        let ok_patch = "*** Begin Patch\n*** Update File: .env.example\n@@\n-SHARED_NEEDLE=updated_placeholder\n+SHARED_NEEDLE=patched_placeholder\n*** End Patch";
+        apply(&d, ok_patch, &Control::default()).unwrap();
+
+        // 5. `find_files`: skips ignored dirs, secret files, and symlinks to/named like secrets.
+        let found = call("find_files", json!({}), &d).unwrap();
+        let found_lines: Vec<&str> = found.lines().collect();
+        assert!(found_lines.contains(&".env.example"), "{found}");
+        assert!(found_lines.contains(&"public.tfstate"), "{found}");
+        assert!(found_lines.contains(&"notes.txt"), "{found}");
+        assert!(found_lines.contains(&".bateignore"), "{found}");
+        for hidden in [
+            ".env",
+            ".env.local",
+            "server.key",
+            "secrets/vault.txt",
+            "prod.tfstate",
+            "link_to_env.txt",
+            "sub/.env",
+            "link_to_vault.txt",
+        ] {
+            assert!(
+                !found_lines.contains(&hidden),
+                "find_files leaked `{hidden}`: {found}"
+            );
+        }
+        assert_eq!(
+            call("find_files", json!({"path": "secrets"}), &d).unwrap(),
+            "no files found"
+        );
+
+        // 6. `search`: refuses direct secret path; strips `.env.local`, secrets, and `.bateignore`
+        // matches in both normal and `filesOnly` modes while keeping `.env.example` & `public.tfstate`.
+        assert!(
+            call(
+                "search",
+                json!({"pattern": "SHARED_NEEDLE", "path": ".env"}),
+                &d
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                "search",
+                json!({"pattern": "SHARED_NEEDLE", "path": ".env.local"}),
+                &d
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                "search",
+                json!({"pattern": "SHARED_NEEDLE", "path": "secrets"}),
+                &d
+            )
+            .is_err()
+        );
+
+        let search_out = call("search", json!({"pattern": "SHARED_NEEDLE"}), &d).unwrap();
+        assert!(search_out.contains(".env.example"), "{search_out}");
+        assert!(search_out.contains("public.tfstate"), "{search_out}");
+        for leaked in [
+            "env_val",
+            "local_val",
+            "key_val",
+            "gitcfg_val",
+            "vault_val",
+            "tf_val",
+            ".env.local",
+            "prod.tfstate",
+            "secrets/vault.txt",
+        ] {
+            assert!(
+                !search_out.contains(leaked),
+                "search leaked `{leaked}`: {search_out}"
+            );
+        }
+
+        let files_only_out = call(
+            "search",
+            json!({"pattern": "SHARED_NEEDLE", "filesOnly": true}),
+            &d,
+        )
+        .unwrap();
+        assert!(files_only_out.contains(".env.example"), "{files_only_out}");
+        assert!(
+            files_only_out.contains("public.tfstate"),
+            "{files_only_out}"
+        );
+        for leaked in [
+            ".env.local",
+            "server.key",
+            "secrets/vault.txt",
+            "prod.tfstate",
+        ] {
+            assert!(
+                !files_only_out.contains(leaked),
+                "search filesOnly leaked `{leaked}`: {files_only_out}"
+            );
+        }
+
+        // When every match comes from blocked/ignored files (e.g. only `.env.local` & `secrets/vault.txt`),
+        // `search` returns `"no matches"` in both normal and `filesOnly` modes.
+        assert_eq!(
+            call("search", json!({"pattern": "local_val|vault_val"}), &d).unwrap(),
+            "no matches"
+        );
+        assert_eq!(
+            call(
+                "search",
+                json!({"pattern": "local_val|vault_val", "filesOnly": true}),
+                &d
+            )
+            .unwrap(),
+            "no matches"
+        );
+
+        // Directory names containing `:<digits>:` (e.g. `col:1:dir/.env.local`) must never
+        // confuse `search` post-filtering (handled unambiguously via `grep --null`).
+        fs::create_dir_all(d.join("col:1:dir")).unwrap();
+        fs::write(d.join("col:1:dir/.env.local"), "COLON_DIR_SECRET_ONLY\n").unwrap();
+        fs::write(d.join("col:1:dir/visible.txt"), "COLON_DIR_VISIBLE\n").unwrap();
+        assert_eq!(
+            call("search", json!({"pattern": "COLON_DIR_SECRET_ONLY"}), &d).unwrap(),
+            "no matches"
+        );
+        let colon_vis = call("search", json!({"pattern": "COLON_DIR_VISIBLE"}), &d).unwrap();
+        assert!(
+            colon_vis.contains("col:1:dir/visible.txt:1:COLON_DIR_VISIBLE"),
+            "{colon_vis}"
+        );
 
         fs::remove_dir_all(&d).unwrap();
     }
