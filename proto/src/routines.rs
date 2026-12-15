@@ -129,7 +129,7 @@ pub struct RoutineRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Why a `skipped` run was not run, in a word: `paused`, `signed_out`, `backoff`, `limit`,
-    /// `precheck`, `busy` or `rate`.
+    /// `active_hours`, `cooldown`, `dedup`, `precheck`, `busy` or `rate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// What `reason` is about: the connector that is signed out, or the first line the
@@ -214,6 +214,15 @@ pub struct Check {
     pub last: String,
 }
 
+/// Daily active window for unattended routine runs (`HH:MM` 24 h; `start != end`).
+/// When `start > end`, the window wraps across midnight.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveHours {
+    pub start: String,
+    pub end: String,
+}
+
 /// A routine. `hook_token`, `hook_url` and the fields after them are output only: the service
 /// ignores them in `set_routine`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +279,18 @@ pub struct Routine {
     /// Only Bate's own window sets it, as it does a precheck, watch, or channel delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
+    /// Daily active hours window for unattended runs (in `schedule.timezone`, else local time).
+    /// Only Bate's own window sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_hours: Option<ActiveHours>,
+    /// Minimum seconds between unattended runs (1 to 86400); skips do not reset the cooldown.
+    /// Only Bate's own window sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_secs: Option<u32>,
+    /// How many recent watch answer hashes are kept to suppress flapping (1 to 50; absent behaves
+    /// as 1). Only Bate's own window sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedupe_history: Option<u32>,
     /// Daemon-made secret, kept while `webhook` stays on; turn it off and on for a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_token: Option<String>,
@@ -636,5 +657,41 @@ mod tests {
         assert!(!is_valid_webhook_hmac_header("X-Bad Header"));
         assert!(!is_valid_webhook_hmac_header("X-Bad:Header"));
         assert!(!is_valid_webhook_hmac_header("X-Bad\nHeader"));
+    }
+
+    #[test]
+    fn routine_active_hours_cooldown_and_dedupe_history_round_trip() {
+        // Legacy JSON without the new fields deserializes cleanly and omits them on write.
+        let legacy: Routine =
+            serde_json::from_str(r#"{"name":"Check","prompt":"Look.","enabled":true,"chat":true}"#)
+                .unwrap();
+        assert_eq!(legacy.active_hours, None);
+        assert_eq!(legacy.cooldown_secs, None);
+        assert_eq!(legacy.dedupe_history, None);
+        let written = serde_json::to_value(&legacy).unwrap();
+        assert!(written.get("activeHours").is_none());
+        assert!(written.get("cooldownSecs").is_none());
+        assert!(written.get("dedupeHistory").is_none());
+
+        // Populated fields serialize in camelCase and round-trip.
+        let full = Routine {
+            name: "Check".into(),
+            prompt: "Look.".into(),
+            enabled: true,
+            chat: true,
+            active_hours: Some(ActiveHours {
+                start: "09:00".into(),
+                end: "17:00".into(),
+            }),
+            cooldown_secs: Some(300),
+            dedupe_history: Some(5),
+            ..Routine::default()
+        };
+        let raw = serde_json::to_value(&full).unwrap();
+        assert_eq!(raw["activeHours"]["start"], "09:00");
+        assert_eq!(raw["activeHours"]["end"], "17:00");
+        assert_eq!(raw["cooldownSecs"], 300);
+        assert_eq!(raw["dedupeHistory"], 5);
+        assert_eq!(serde_json::from_value::<Routine>(raw).unwrap(), full);
     }
 }

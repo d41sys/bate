@@ -24993,3 +24993,505 @@ fn webhook_hmac_replay_dedup_rate_limit_and_lan_policy() {
         .unwrap();
     assert_eq!(remaining_deliveries, 0);
 }
+
+#[test]
+fn test_routine_runs_precheck_without_side_effects_and_stays_non_blocking() {
+    let home = home("test-routine-precheck");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let mut other = Window::connect(&home);
+    let bot = w.create_bot();
+    let folder = home.join("bots").join(&bot);
+
+    // Passing precheck: wouldRun true, renderedPrompt nonce-framed, zero runs recorded.
+    let pass_id = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "PassCheck",
+                "prompt": "Summarize status.",
+                "enabled": true,
+                "chat": true,
+                "precheck": "echo hello"
+            }
+        }),
+    )["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let passed = w.ok("test_routine", json!({"bot": bot, "routineId": pass_id}));
+    assert_eq!(passed["wouldRun"], true, "{passed}");
+    assert_eq!(passed["precheckOutput"], "hello\n", "{passed}");
+    let rendered = passed["renderedPrompt"].as_str().unwrap();
+    assert!(
+        rendered.contains("[Routine: PassCheck]")
+            && rendered.contains("--- check ")
+            && rendered.contains("hello")
+            && rendered.contains("Summarize status."),
+        "{rendered}"
+    );
+    assert!(runs_of(&mut w, &bot, &pass_id).is_empty());
+    assert_eq!(prompt_count(&home, &bot), 0);
+
+    // Failing precheck: wouldRun false, reason "precheck", zero runs recorded.
+    let fail_id = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "FailCheck",
+                "prompt": "Summarize status.",
+                "enabled": true,
+                "chat": true,
+                "precheck": "echo nothing-to-do; exit 1"
+            }
+        }),
+    )["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let failed = w.ok("test_routine", json!({"bot": bot, "routineId": fail_id}));
+    assert_eq!(failed["wouldRun"], false, "{failed}");
+    assert_eq!(failed["reason"], "precheck", "{failed}");
+    assert_eq!(failed["detail"], "nothing-to-do", "{failed}");
+    assert!(failed.get("renderedPrompt").is_none(), "{failed}");
+    assert!(runs_of(&mut w, &bot, &fail_id).is_empty());
+    assert_eq!(prompt_count(&home, &bot), 0);
+
+    // File-gated precheck: concurrent list_bots answers immediately, second dry-run gets busy,
+    // and releasing the gate finishes cleanly with zero side effects.
+    let (gate_id, _) = waiting_routine(&mut w, &bot);
+    let req_id = w.send("test_routine", json!({"bot": bot, "routineId": gate_id}));
+    eventually("dry-run precheck starts", || folder.join("pid").exists());
+    assert_eq!(
+        other.ok("list_bots", json!({}))["bots"][0]["id"],
+        bot.as_str()
+    );
+    assert_eq!(
+        refusal(
+            &mut other,
+            "test_routine",
+            json!({"bot": bot, "routineId": gate_id})
+        ),
+        "busy"
+    );
+    assert!(runs_of(&mut other, &bot, &gate_id).is_empty());
+
+    fs::write(folder.join("gate"), "").unwrap();
+    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == req_id.as_str());
+    assert_eq!(reply["success"], true, "{reply}");
+    assert_eq!(reply["data"]["wouldRun"], true, "{reply}");
+    assert_eq!(reply["data"]["precheckOutput"], "open\n", "{reply}");
+    assert!(
+        reply["data"]["renderedPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("Look at it."),
+        "{reply}"
+    );
+    assert!(runs_of(&mut w, &bot, &gate_id).is_empty());
+    assert_eq!(prompt_count(&home, &bot), 0);
+}
+
+#[test]
+fn test_routine_scrubs_bot_secrets_from_precheck_output_and_rendered_prompt() {
+    let home = home("test-routine-scrub");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let secret = made_up("dryrun");
+
+    // Store a bot secret in Keychain via the normal secret card flow.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "sec-1", "text": "secret vault https://vault.example.com/login"}),
+    );
+    let card =
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question")["entry"]
+            .clone();
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": card["question"], "value": secret}),
+    );
+    turns_ended(&mut w, &bot, "done", 1);
+
+    // Passing precheck printing the secret: scrubbed in both precheckOutput and renderedPrompt.
+    let pass_id = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "SecretPass",
+                "prompt": "Check output.",
+                "enabled": true,
+                "chat": true,
+                "precheck": format!("echo leaked-{secret}")
+            }
+        }),
+    )["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let passed = w.ok("test_routine", json!({"bot": bot, "routineId": pass_id}));
+    assert_eq!(passed["wouldRun"], true, "{passed}");
+    let precheck_out = passed["precheckOutput"].as_str().unwrap();
+    let rendered = passed["renderedPrompt"].as_str().unwrap();
+    assert!(!precheck_out.contains(&secret), "{precheck_out}");
+    assert!(!rendered.contains(&secret), "{rendered}");
+    assert!(precheck_out.contains("[secret vault]"), "{precheck_out}");
+    assert!(rendered.contains("[secret vault]"), "{rendered}");
+
+    // Failing precheck printing the secret: scrubbed in detail and precheckOutput too.
+    let fail_id = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "SecretFail",
+                "prompt": "Check output.",
+                "enabled": true,
+                "chat": true,
+                "precheck": format!("echo bad-{secret}; exit 1")
+            }
+        }),
+    )["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let failed = w.ok("test_routine", json!({"bot": bot, "routineId": fail_id}));
+    assert_eq!(failed["wouldRun"], false, "{failed}");
+    assert_eq!(failed["reason"], "precheck", "{failed}");
+    assert!(!failed.to_string().contains(&secret), "{failed}");
+    assert!(
+        failed["detail"]
+            .as_str()
+            .unwrap()
+            .contains("[secret vault]"),
+        "{failed}"
+    );
+}
+
+#[test]
+fn test_routine_on_paused_bot_reports_paused_with_no_side_effects() {
+    let home = home("test-routine-paused");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let folder = home.join("bots").join(&bot);
+    let rid = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "PausedCheck",
+                "prompt": "Look.",
+                "enabled": true,
+                "chat": true,
+                "precheck": "touch should-not-run && echo hi"
+            }
+        }),
+    )["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    let res = w.ok("test_routine", json!({"bot": bot, "routineId": rid}));
+    assert_eq!(res["wouldRun"], false, "{res}");
+    assert_eq!(res["reason"], "paused", "{res}");
+    assert!(!folder.join("should-not-run").exists());
+    assert!(runs_of(&mut w, &bot, &rid).is_empty());
+}
+
+#[test]
+fn set_routine_rejects_impossible_active_hours_and_enforces_cooldown_for_unattended_runs() {
+    let home = home("routine-active-cooldown");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // Impossible schedule + activeHours is rejected with invalid_routine.
+    assert_eq!(
+        refusal(
+            &mut w,
+            "set_routine",
+            json!({
+                "bot": bot,
+                "routine": {
+                    "name": "BadDaily",
+                    "prompt": "Look.",
+                    "enabled": true,
+                    "schedule": {"frequency": "daily", "interval": 1, "time": "03:00", "timezone": "UTC"},
+                    "activeHours": {"start": "09:00", "end": "17:00"}
+                }
+            })
+        ),
+        "invalid_routine"
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "set_routine",
+            json!({
+                "bot": bot,
+                "routine": {
+                    "name": "BadHourly",
+                    "prompt": "Look.",
+                    "enabled": true,
+                    "schedule": {"frequency": "hourly", "interval": 24, "time": "03:00", "timezone": "UTC"},
+                    "activeHours": {"start": "09:00", "end": "17:00"}
+                }
+            })
+        ),
+        "invalid_routine"
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "set_routine",
+            json!({
+                "bot": bot,
+                "routine": {
+                    "name": "ZeroCooldown",
+                    "prompt": "Look.",
+                    "enabled": true,
+                    "chat": true,
+                    "cooldownSecs": 0
+                }
+            })
+        ),
+        "invalid_routine"
+    );
+    assert_eq!(
+        refusal(
+            &mut w,
+            "set_routine",
+            json!({
+                "bot": bot,
+                "routine": {
+                    "name": "BadDedup",
+                    "prompt": "Look.",
+                    "enabled": true,
+                    "chat": true,
+                    "dedupeHistory": 51
+                }
+            })
+        ),
+        "invalid_routine"
+    );
+
+    // Webhook routine with cooldown: first webhook runs, second is skipped by cooldown,
+    // test_routine reports cooldown, and manual run_routine bypasses cooldown.
+    let made = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Cooled",
+                "prompt": "Check.",
+                "enabled": true,
+                "webhook": true,
+                "cooldownSecs": 3600
+            }
+        }),
+    )["routine"]
+        .clone();
+    let rid = made["id"].as_str().unwrap().to_owned();
+    let url = made["hookUrl"].as_str().unwrap().to_owned();
+    let head = "content-length: 0\r\n";
+
+    assert_eq!(http(&url, "POST", None, head, ""), 202);
+    turns_ended(&mut w, &bot, "done", 1);
+    assert_eq!(runs_of(&mut w, &bot, &rid)[0]["outcome"], "sent");
+
+    // Second unattended webhook hits cooldown and records a skipped run.
+    assert_eq!(http(&url, "POST", None, head, ""), 409);
+    let runs = runs_of(&mut w, &bot, &rid);
+    assert_eq!(runs[0]["outcome"], "skipped");
+    assert_eq!(runs[0]["reason"], "cooldown");
+
+    // Dry-run reports cooldown without recording another run.
+    let dry = w.ok("test_routine", json!({"bot": bot, "routineId": rid}));
+    assert_eq!(dry["wouldRun"], false, "{dry}");
+    assert_eq!(dry["reason"], "cooldown", "{dry}");
+    assert_eq!(runs_of(&mut w, &bot, &rid).len(), runs.len());
+
+    // Manual run_routine bypasses cooldown.
+    let manual = w.ok("run_routine", json!({"bot": bot, "routineId": rid}));
+    assert_eq!(manual["skipped"], Value::Null, "{manual}");
+    turns_ended(&mut w, &bot, "done", 2);
+}
+
+#[test]
+fn watch_flapping_is_suppressed_by_dedupe_history_and_cleared_on_reset() {
+    let home = home("watch-dedup");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, folder) = watching_bot(&home, &mut w);
+    fs::write(folder.join("answer"), "state-A").unwrap();
+
+    let mut routine = watching("Flap");
+    routine["dedupeHistory"] = json!(3);
+    let made = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"].clone();
+    let id = made["id"].as_str().unwrap().to_owned();
+
+    // Baseline check records state-A without firing.
+    eventually("baseline check", || {
+        !routine_row(&mut w, &bot, &id)["lastCheck"].is_null()
+    });
+    assert_eq!(
+        routine_row(&mut w, &bot, &id)["lastCheck"]["changed"],
+        false
+    );
+    assert_eq!(prompt_count(&home, &bot), 0);
+
+    // Change to state-B triggers the routine once.
+    fs::write(folder.join("answer"), "state-B").unwrap();
+    let row = look_again(&home, &mut service, &mut w, &bot, &id, 0);
+    assert_eq!(row["lastCheck"]["changed"], true, "{row}");
+    eventually("state-B prompt", || prompt_count(&home, &bot) == 1);
+    turns_ended(&mut w, &bot, "done", 1);
+
+    // Flapping back to state-A is suppressed by dedupeHistory: 3.
+    fs::write(folder.join("answer"), "state-A").unwrap();
+    let row = look_again(&home, &mut service, &mut w, &bot, &id, 0);
+    assert_eq!(row["lastCheck"]["changed"], false, "{row}");
+    assert_eq!(prompt_count(&home, &bot), 1);
+    let runs = runs_of(&mut w, &bot, &id);
+    assert_eq!(runs[0]["outcome"], "skipped", "{runs:?}");
+    assert_eq!(runs[0]["reason"], "dedup", "{runs:?}");
+
+    // Dry-run when watch returns state-B (in dedup history) reports dedup with zero side effects.
+    fs::write(folder.join("answer"), "state-B").unwrap();
+    let dry = w.ok("test_routine", json!({"bot": bot, "routineId": id}));
+    assert_eq!(dry["wouldRun"], false, "{dry}");
+    assert_eq!(dry["reason"], "dedup", "{dry}");
+    assert_eq!(prompt_count(&home, &bot), 1);
+
+    // Resetting the watch clears routine_dedup in app.db.
+    let mut updated = routine_row(&mut w, &bot, &id);
+    updated["watch"]["tool"] = json!("b");
+    w.ok("set_routine", json!({"bot": bot, "routine": updated}));
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let dedup_count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM routine_dedup WHERE bot = ?1 AND routine = ?2",
+            [&bot, &id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(dedup_count, 0);
+}
+
+#[test]
+fn lan_device_is_refused_test_routine_and_policy_fields_and_preserves_them_on_edit() {
+    let home = home("routine-policy-lan");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let port = w.ok("set_lan", json!({"on": true}))["port"]
+        .as_u64()
+        .unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let body = json!({"code": code, "name": "Phone"}).to_string();
+    let (status, _, cookie) = device.call("POST", "/api/pair", &body, true);
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let session: Value = serde_json::from_str(&device.post("/api/session", "").1).unwrap();
+    let session = session["session"].as_str().unwrap().to_owned();
+    let mut sent = 0;
+    let mut ask = |command: &str, mut frame: Value| -> Value {
+        sent += 1;
+        frame["id"] = sent.to_string().into();
+        frame["type"] = command.into();
+        let path = format!("/api/send?session={session}");
+        assert_eq!(device.post(&path, &frame.to_string()).0, 200);
+        for _ in 0..10 {
+            let path = format!("/api/recv?session={session}");
+            let (_, body, _) = device.call("GET", &path, "", true);
+            let lines: Vec<Value> = serde_json::from_str(&body).unwrap();
+            let id = sent.to_string();
+            if let Some(r) = lines
+                .into_iter()
+                .find(|v| v["type"] == "response" && v["id"] == id)
+            {
+                return r;
+            }
+        }
+        panic!("no answer");
+    };
+    ask("hello", json!({"protocol": 1}));
+
+    let made = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Guarded",
+                "prompt": "Look.",
+                "enabled": false,
+                "chat": true,
+                "activeHours": {"start": "09:00", "end": "17:00"},
+                "cooldownSecs": 120,
+                "dedupeHistory": 5
+            }
+        }),
+    )["routine"]
+        .clone();
+    let rid = made["id"].as_str().unwrap().to_owned();
+
+    // Paired LAN device is refused test_routine.
+    let dry = ask("test_routine", json!({"bot": bot, "routineId": rid}));
+    assert_eq!(
+        (&dry["success"], &dry["code"]),
+        (&json!(false), &json!("forbidden")),
+        "{dry}"
+    );
+
+    // Paired LAN device is refused editing or clearing activeHours, cooldownSecs, dedupeHistory.
+    for (field, val) in [
+        ("activeHours", json!({"start": "10:00", "end": "18:00"})),
+        ("activeHours", Value::Null),
+        ("cooldownSecs", json!(300)),
+        ("cooldownSecs", Value::Null),
+        ("dedupeHistory", json!(10)),
+        ("dedupeHistory", Value::Null),
+    ] {
+        let mut edit = made.clone();
+        let obj = edit.as_object_mut().unwrap();
+        obj.remove("activeHours");
+        obj.remove("cooldownSecs");
+        obj.remove("dedupeHistory");
+        obj.insert(field.to_owned(), val);
+        let ans = ask("set_routine", json!({"bot": bot, "routine": edit}));
+        assert_eq!(
+            (&ans["success"], &ans["code"]),
+            (&json!(false), &json!("forbidden")),
+            "{field}: {ans}"
+        );
+    }
+
+    // Editing other fields without those keys succeeds and preserves them via keepPrecheck.
+    let mut edit = made.clone();
+    let obj = edit.as_object_mut().unwrap();
+    obj.remove("activeHours");
+    obj.remove("cooldownSecs");
+    obj.remove("dedupeHistory");
+    obj.insert("name".into(), json!("RenamedOverLan"));
+    let ans = ask("set_routine", json!({"bot": bot, "routine": edit}));
+    assert_eq!(ans["success"], true, "{ans}");
+    let now = routine_row(&mut w, &bot, &rid);
+    assert_eq!(now["name"], "RenamedOverLan");
+    assert_eq!(
+        now["activeHours"],
+        json!({"start": "09:00", "end": "17:00"})
+    );
+    assert_eq!(now["cooldownSecs"], 120);
+    assert_eq!(now["dedupeHistory"], 5);
+}

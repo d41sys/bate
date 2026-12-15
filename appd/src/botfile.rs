@@ -11,7 +11,7 @@ use crate::memory::{self, MAX_NOTE, Place};
 use crate::store::{BotRow, Profile, Store};
 use crate::{download, paths, skills, sys};
 use proto::connectors::{Connector, Transport};
-use proto::routines::{Routine, Schedule};
+use proto::routines::{ActiveHours, Routine, Schedule};
 use proto::skills::{self as skill_rules, DIR, FILE, Skill};
 use ring::aead;
 use ring::digest;
@@ -111,6 +111,12 @@ struct FileRoutine {
     webhook: bool,
     #[serde(default)]
     chat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_hours: Option<ActiveHours>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cooldown_secs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dedupe_history: Option<u32>,
 }
 
 /// A connector without what signs it in: no headers, no environment, no tokens.
@@ -218,6 +224,9 @@ pub fn export(
                 schedule: r.schedule,
                 webhook: r.webhook,
                 chat: r.chat,
+                active_hours: r.active_hours,
+                cooldown_secs: r.cooldown_secs,
+                dedupe_history: r.dedupe_history,
             })
             .collect(),
         notes: if notes { notes_of(bot)? } else { Vec::new() },
@@ -499,6 +508,9 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             deliver_channel: None,
             deliver_chat: None,
             output_schema: None,
+            active_hours: r.active_hours,
+            cooldown_secs: r.cooldown_secs,
+            dedupe_history: r.dedupe_history,
             backoff: None,
             after: None,
             until_ms: None,
@@ -907,6 +919,9 @@ pub fn build_manifest(bot_json: &[u8]) -> Result<BotManifest, String> {
             schedule: canonical_schedule,
             webhook: routine.webhook,
             chat: routine.chat,
+            active_hours: routine.active_hours.clone(),
+            cooldown_secs: routine.cooldown_secs,
+            dedupe_history: routine.dedupe_history,
         };
         let hash = sha256_hex(&serde_json::to_vec(&canonical).map_err(err)?);
         routine_buckets
@@ -1180,6 +1195,9 @@ mod tests {
                     }),
                     webhook: false,
                     chat: true,
+                    active_hours: None,
+                    cooldown_secs: None,
+                    dedupe_history: None,
                 },
                 FileRoutine {
                     name: "triage".into(),
@@ -1187,6 +1205,9 @@ mod tests {
                     schedule: None,
                     webhook: true,
                     chat: false,
+                    active_hours: None,
+                    cooldown_secs: None,
+                    dedupe_history: None,
                 },
             ],
             notes: vec![
@@ -1403,6 +1424,9 @@ mod tests {
             schedule: None,
             webhook: false,
             chat: true,
+            active_hours: None,
+            cooldown_secs: None,
+            dedupe_history: None,
         });
 
         // Notes: change `alpha`, remove `beta`, add `gamma`.

@@ -1039,6 +1039,9 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     "webhookSecret",
                     "webhookHmacHeader",
                     "webhookRateLimit",
+                    "activeHours",
+                    "cooldownSecs",
+                    "dedupeHistory",
                 ]
                 .iter()
                 .any(|k| f.pointer(&format!("/routine/{k}")).is_some())
@@ -1612,6 +1615,7 @@ mod tests {
         "install_plugin",
         "call_plugin_tool",
         "install_recipe",
+        "test_routine",
     ];
 
     /// The commands the service knows: the arms of the `match` in `Core::request`, read from its
@@ -2534,6 +2538,49 @@ mod tests {
         let allowed = json!({"id": "7", "type": "set_routine", "bot": "b", "routine": {"name": "R", "prompt": "P", "enabled": true, "webhook": true}});
         let LanFrame::Forward(bytes) = filter_lan_frame(allowed.to_string().as_bytes()) else {
             panic!("expected Forward");
+        };
+        let forwarded: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(forwarded["keepPrecheck"], true);
+    }
+
+    #[test]
+    fn lan_refuses_test_routine_and_routine_policy_fields_and_sets_keep_precheck() {
+        let dry_run = json!({"id": "1", "type": "test_routine", "bot": "b1", "routineId": "r1"});
+        let LanFrame::Refused(err) = filter_lan_frame(dry_run.to_string().as_bytes()) else {
+            panic!("test_routine must be refused over LAN");
+        };
+        let err: Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(err["code"], "forbidden");
+        assert_eq!(err["command"], "test_routine");
+
+        for (field, val) in [
+            ("activeHours", json!({"start": "09:00", "end": "17:00"})),
+            ("activeHours", Value::Null),
+            ("cooldownSecs", json!(60)),
+            ("cooldownSecs", Value::Null),
+            ("dedupeHistory", json!(3)),
+            ("dedupeHistory", Value::Null),
+        ] {
+            let mut routine =
+                json!({"name": "Check", "prompt": "Look.", "enabled": true, "chat": true});
+            routine[field] = val;
+            let frame = json!({"id": "2", "type": "set_routine", "bot": "b1", "routine": routine});
+            let LanFrame::Refused(err) = filter_lan_frame(frame.to_string().as_bytes()) else {
+                panic!("set_routine with {field} must be refused over LAN");
+            };
+            let err: Value = serde_json::from_str(&err).unwrap();
+            assert_eq!(err["code"], "forbidden");
+            assert_eq!(err["command"], "set_routine");
+        }
+
+        let allowed = json!({
+            "id": "3",
+            "type": "set_routine",
+            "bot": "b1",
+            "routine": {"id": "r1", "name": "Renamed", "prompt": "Look.", "enabled": true, "chat": true}
+        });
+        let LanFrame::Forward(bytes) = filter_lan_frame(allowed.to_string().as_bytes()) else {
+            panic!("plain set_routine edit must be forwarded");
         };
         let forwarded: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(forwarded["keepPrecheck"], true);
