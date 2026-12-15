@@ -143,9 +143,14 @@ pub enum Op {
     /// Backup model used for the rest of a turn when the primary model fails due to rate limits,
     /// quota, or server/network errors; empty clears it.
     FallbackModel { model: String },
-    /// Optional Fast-slot model used for auto-compaction, summaries, and read-only `fan_out`
-    /// workers; empty falls back to the bot's primary model.
-    FastModel { model: String },
+    /// Optional Fast-slot model used for auto-compaction, summaries, read-only `fan_out`
+    /// workers, and (when `auto_route` is true) simple round-0 turns; empty falls back to
+    /// `BATE_FAST_MODEL`, else the bot's primary model.
+    FastModel {
+        model: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_route: bool,
+    },
     /// Go back to `entry`: in place, or as a new conversation when `fork`.
     Rewind { entry: String, fork: bool },
     /// Summarise the working context now.
@@ -888,5 +893,30 @@ mod tests {
             serde_json::from_value::<ContextReport>(encoded).unwrap(),
             report
         );
+    }
+
+    #[test]
+    fn fast_model_auto_route_omits_when_false_and_defaults_on_deserialize() {
+        let off = Op::FastModel {
+            model: "fast-m".into(),
+            auto_route: false,
+        };
+        let encoded_off = serde_json::to_value(&off).unwrap();
+        assert_eq!(
+            encoded_off,
+            json!({"type": "fast_model", "model": "fast-m"})
+        );
+        assert_eq!(serde_json::from_value::<Op>(encoded_off).unwrap(), off);
+
+        let on = Op::FastModel {
+            model: "fast-m".into(),
+            auto_route: true,
+        };
+        let encoded_on = serde_json::to_value(&on).unwrap();
+        assert_eq!(
+            encoded_on,
+            json!({"type": "fast_model", "model": "fast-m", "autoRoute": true})
+        );
+        assert_eq!(serde_json::from_value::<Op>(encoded_on).unwrap(), on);
     }
 }

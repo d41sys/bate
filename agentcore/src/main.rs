@@ -7,6 +7,7 @@ mod loop_guard;
 mod mcp;
 mod memory;
 mod model;
+mod router;
 mod safety;
 mod schema;
 mod session;
@@ -119,6 +120,7 @@ struct Engine {
     context_snapshot: Arc<Mutex<Option<proto::ContextReport>>>,
     /// Last model context window reported by a `token` answer.
     last_context: Arc<Mutex<Option<usize>>>,
+    auto_route_fast: bool,
 }
 
 /// The model from the environment (`BATE_MODEL`), if any.
@@ -220,6 +222,7 @@ fn main() {
         fast_model: default_fast_model(),
         context_snapshot: Arc::new(Mutex::new(None)),
         last_context: Arc::new(Mutex::new(None)),
+        auto_route_fast: false,
     };
     while let Ok(input) = rx.recv() {
         match input {
@@ -440,10 +443,11 @@ impl Engine {
                 self.fallback_model = Some(model).filter(|m| !m.is_empty());
                 self.respond(id, Ok(()));
             }
-            Op::FastModel { model } => {
+            Op::FastModel { model, auto_route } => {
                 self.fast_model = Some(model)
                     .filter(|m| !m.is_empty())
                     .or_else(default_fast_model);
+                self.auto_route_fast = auto_route;
                 self.respond(id, Ok(()));
             }
             Op::Rewind { entry, fork } => {
@@ -751,6 +755,7 @@ impl Engine {
             effort: self.effort.clone(),
             fallback_model: self.fallback_model.clone(),
             fast_model: self.fast_model.clone(),
+            auto_route_fast: self.auto_route_fast,
             used_fallback: AtomicBool::new(false),
             fallback: None,
             subagents_spawned: AtomicUsize::new(0),

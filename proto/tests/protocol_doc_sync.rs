@@ -104,6 +104,7 @@ impl OpKind {
             },
             Self::FastModel => Op::FastModel {
                 model: String::new(),
+                auto_route: false,
             },
             Self::Rewind => Op::Rewind {
                 entry: String::new(),

@@ -1037,9 +1037,10 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                 ]
                 .iter()
                 .any(|k| f.pointer(&format!("/routine/{k}")).is_some())
-            // The person at the window decides whether answers are checked: a device cannot turn it off.
+            // The person at the window decides whether answers are checked or auto-routed:
+            // a device cannot change those.
             || cmd == "set_bot"
-                && ["check", "checkModel", "checkBot"]
+                && ["check", "checkModel", "checkBot", "autoRouteFast"]
                     .iter()
                     .any(|k| f.get(*k).is_some()))
     {
@@ -2479,5 +2480,27 @@ mod tests {
             }
             _ => panic!("expected LAN forward with keepPrecheck: true"),
         }
+    }
+
+    #[test]
+    fn filter_lan_frame_refuses_set_bot_auto_route_fast() {
+        for payload in [
+            r#"{"id":"1","type":"set_bot","bot":"b1","autoRouteFast":true}"#,
+            r#"{"id":"2","type":"set_bot","bot":"b1","autoRouteFast":false}"#,
+            r#"{"id":"3","type":"set_bot","bot":"b1","autoRouteFast":null}"#,
+        ] {
+            match filter_lan_frame(payload.as_bytes()) {
+                LanFrame::Refused(raw) => {
+                    let v: Value = serde_json::from_str(&raw).unwrap();
+                    assert_eq!(v["command"], "set_bot");
+                    assert_eq!(v["success"], false);
+                    assert_eq!(v["code"], "forbidden");
+                }
+                _ => panic!("expected LanFrame::Refused for {payload}"),
+            }
+        }
+        // Other allowed `set_bot` fields still pass through.
+        let allowed = br#"{"id":"4","type":"set_bot","bot":"b1","name":"Renamed"}"#;
+        assert!(matches!(filter_lan_frame(allowed), LanFrame::Forward(_)));
     }
 }

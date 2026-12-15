@@ -24055,3 +24055,74 @@ fn context_report_over_socket_and_lan_and_refused_for_installed_agent() {
         "not_supported"
     );
 }
+
+#[test]
+fn auto_route_fast_persists_across_restart_survives_fast_model_changes_and_appears_in_open_bot() {
+    let home = home("auto-route-fast");
+    let service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    let bot_row = |w: &mut Window, id: &str| -> Value {
+        let bots = w.ok("list_bots", json!({}))["bots"].clone();
+        bots.as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == id)
+            .unwrap()
+            .clone()
+    };
+
+    // Off by default in both `list_bots` and `open_bot`.
+    let row = bot_row(&mut w, &bot);
+    assert_eq!(row["autoRouteFast"], false, "{row}");
+    let opened = w.ok("open_bot", json!({"bot": bot}));
+    assert_eq!(opened["bot"]["autoRouteFast"], false, "{opened}");
+
+    // Non-boolean is refused.
+    assert_eq!(
+        refusal(
+            &mut w,
+            "set_bot",
+            json!({"bot": bot, "autoRouteFast": "yes"})
+        ),
+        "bad_request"
+    );
+
+    // Enable `autoRouteFast` and configure `fastModel`.
+    w.ok(
+        "set_bot",
+        json!({"bot": bot, "fastModel": "fast-one", "autoRouteFast": true}),
+    );
+    let row = bot_row(&mut w, &bot);
+    assert_eq!(row["fastModel"], "fast-one");
+    assert_eq!(row["autoRouteFast"], true);
+
+    // Changing `fastModel` preserves `autoRouteFast`.
+    w.ok("set_bot", json!({"bot": bot, "fastModel": "fast-two"}));
+    let row = bot_row(&mut w, &bot);
+    assert_eq!(row["fastModel"], "fast-two");
+    assert_eq!(row["autoRouteFast"], true);
+
+    // Clearing `fastModel` still preserves `autoRouteFast`.
+    w.ok("set_bot", json!({"bot": bot, "fastModel": ""}));
+    let row = bot_row(&mut w, &bot);
+    assert!(row.get("fastModel").is_none(), "{row}");
+    assert_eq!(row["autoRouteFast"], true);
+
+    // Persists across restart and appears in both `list_bots` and `open_bot`.
+    drop(w);
+    drop(service);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let row = bot_row(&mut w, &bot);
+    assert!(row.get("fastModel").is_none(), "{row}");
+    assert_eq!(row["autoRouteFast"], true);
+    let opened = w.ok("open_bot", json!({"bot": bot}));
+    assert_eq!(opened["bot"]["autoRouteFast"], true, "{opened}");
+
+    // Disabling `autoRouteFast` persists too.
+    w.ok("set_bot", json!({"bot": bot, "autoRouteFast": false}));
+    let row = bot_row(&mut w, &bot);
+    assert_eq!(row["autoRouteFast"], false);
+}

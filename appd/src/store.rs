@@ -426,7 +426,7 @@ CREATE TABLE IF NOT EXISTS skills_off(bot TEXT NOT NULL REFERENCES bots(id) ON D
 CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER);
 CREATE TABLE IF NOT EXISTS models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
 CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL DEFAULT '', auto_route INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS brief_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
 CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL);
@@ -697,6 +697,12 @@ fn migrate(conn: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS conversations_expires ON conversations(expires_at) WHERE expires_at IS NOT NULL",
         [],
     )?;
+    if !has_column(&tx, "fast_models", "auto_route")? {
+        tx.execute(
+            "ALTER TABLE fast_models ADD COLUMN auto_route INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
         let known = "IN (SELECT id FROM bots)";
@@ -1474,20 +1480,28 @@ impl Store {
             .map(drop)
     }
 
-    /// Optional Fast-slot model for `bot` (used for auto-compaction, summaries, and read-only `fan_out`).
+    /// Optional Fast-slot model for `bot` (used for auto-compaction, summaries, read-only `fan_out`,
+    /// and opt-in simple-turn routing).
     pub fn fast_model(&self, bot: &str) -> Result<Option<String>> {
-        self.0
+        Ok(self
+            .0
             .query_row("SELECT model FROM fast_models WHERE bot = ?1", [bot], |r| {
-                r.get(0)
+                r.get::<_, String>(0)
             })
-            .optional()
+            .optional()?
+            .filter(|m| !m.is_empty()))
     }
 
     pub fn set_fast_model(&self, bot: &str, model: &str) -> Result<()> {
         if model.is_empty() {
+            self.0
+                .execute("UPDATE fast_models SET model = '' WHERE bot = ?1", [bot])?;
             return self
                 .0
-                .execute("DELETE FROM fast_models WHERE bot = ?1", [bot])
+                .execute(
+                    "DELETE FROM fast_models WHERE bot = ?1 AND model = '' AND auto_route = 0",
+                    [bot],
+                )
                 .map(drop);
         }
         self.0
@@ -1497,6 +1511,42 @@ impl Store {
                 params![bot, model],
             )
             .map(drop)
+    }
+
+    /// Whether simple round-0 turns automatically route to the bot's Fast model slot.
+    pub fn auto_route_fast(&self, bot: &str) -> Result<bool> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT auto_route FROM fast_models WHERE bot = ?1",
+                [bot],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some_and(|v| v != 0))
+    }
+
+    pub fn set_auto_route_fast(&self, bot: &str, on: bool) -> Result<()> {
+        if on {
+            self.0
+                .execute(
+                    "INSERT INTO fast_models(bot, model, auto_route) VALUES (?1, '', 1) \
+                     ON CONFLICT(bot) DO UPDATE SET auto_route = 1",
+                    [bot],
+                )
+                .map(drop)
+        } else {
+            self.0.execute(
+                "UPDATE fast_models SET auto_route = 0 WHERE bot = ?1",
+                [bot],
+            )?;
+            self.0
+                .execute(
+                    "DELETE FROM fast_models WHERE bot = ?1 AND model = '' AND auto_route = 0",
+                    [bot],
+                )
+                .map(drop)
+        }
     }
 
     /// Stores or replaces an Actionable Brief Card for `bot`.
@@ -6143,6 +6193,64 @@ mod tests {
         assert!(b_swept_again.is_empty());
         assert_eq!(store.conversations("b").unwrap().len(), 1);
         let _ = b_eph;
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn auto_route_fast_migrates_legacy_table_and_survives_fast_model_changes() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-auto-route-fast-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("app.db");
+
+        // Simulate a v3 database created before `fast_models.auto_route` existed.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "PRAGMA user_version = 3;
+                 CREATE TABLE bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, project TEXT);
+                 CREATE TABLE fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
+                 INSERT INTO bots(id, name, created_at) VALUES ('a', 'Ada', 1);
+                 INSERT INTO fast_models(bot, model) VALUES ('a', 'legacy-fast');",
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(&db).unwrap();
+        assert_eq!(
+            store.fast_model("a").unwrap().as_deref(),
+            Some("legacy-fast")
+        );
+        assert!(!store.auto_route_fast("a").unwrap());
+
+        // Enabling auto_route preserves the existing fast model.
+        store.set_auto_route_fast("a", true).unwrap();
+        assert!(store.auto_route_fast("a").unwrap());
+        assert_eq!(
+            store.fast_model("a").unwrap().as_deref(),
+            Some("legacy-fast")
+        );
+
+        // Changing and clearing fast_model never wipes auto_route.
+        store.set_fast_model("a", "fast-v2").unwrap();
+        assert!(store.auto_route_fast("a").unwrap());
+        assert_eq!(store.fast_model("a").unwrap().as_deref(), Some("fast-v2"));
+
+        store.set_fast_model("a", "").unwrap();
+        assert!(store.auto_route_fast("a").unwrap());
+        assert_eq!(store.fast_model("a").unwrap(), None);
+
+        // Disabling auto_route with empty model removes the row cleanly.
+        store.set_auto_route_fast("a", false).unwrap();
+        assert!(!store.auto_route_fast("a").unwrap());
+        assert_eq!(store.fast_model("a").unwrap(), None);
+
+        // Enabling auto_route before a fast_model is set works even on a migrated table.
+        store.set_auto_route_fast("a", true).unwrap();
+        assert!(store.auto_route_fast("a").unwrap());
+        assert_eq!(store.fast_model("a").unwrap(), None);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
