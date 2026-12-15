@@ -8004,24 +8004,29 @@ impl Core {
     /// to start the new ones. This thread is the only one that starts turns, so none begins
     /// between the check and the exit.
     fn install_if_idle(&mut self) {
-        let Some(staged) = self.update.ready.as_ref().filter(|_| self.update.install) else {
+        if !self.update.install || self.update.ready.is_none() {
             return;
-        };
+        }
         let busy = !self.holds.is_empty()
             || !self.starting.is_empty()
             || (self.engines.iter()).any(|(bot, r)| self.occupied(bot) || r.compacting > 0);
         if busy {
             return;
         }
+        // shortcut: a pause for the answer to `install_update` to leave the socket;
+        // windows reconnect either way. Done before `update::install` spawns the new
+        // `appd launch`, along with stopping project servers, so this process exits and
+        // releases `appd.lock` immediately after the swap.
+        thread::sleep(Duration::from_millis(200));
+        for id in self.servers.keys().cloned().collect::<Vec<_>>() {
+            self.stop_server(&id);
+        }
+        let Some(staged) = self.update.ready.as_ref() else {
+            return;
+        };
         match update::install(staged) {
             Ok(code) => {
                 log!("update {} installed: restarting", staged.version);
-                // shortcut: a pause for the answer to `install_update` to leave the socket;
-                // windows reconnect either way.
-                thread::sleep(Duration::from_millis(200));
-                for id in self.servers.keys().cloned().collect::<Vec<_>>() {
-                    self.stop_server(&id);
-                }
                 // Exit with the update-install status code (0 for bundle relaunch, 75 for launchd).
                 #[allow(clippy::disallowed_methods)]
                 std::process::exit(code);
