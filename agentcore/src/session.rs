@@ -794,7 +794,7 @@ mod tests {
     }
 
     #[test]
-fn rewind_lesson_survives_reopen_and_disappears_if_rewound_earlier() {
+    fn rewind_lesson_survives_reopen_and_disappears_if_rewound_earlier() {
         let dir = std::env::temp_dir().join(format!(
             "agentcore-session-rewind-lesson-{}",
             std::process::id()

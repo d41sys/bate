@@ -1145,11 +1145,27 @@ while IFS= read -r line; do
           say '{"jsonrpc":"2.0","id":940,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","echo $$ > terminal-pid; read -r gate < terminal-gate"]}}' ;;
         *'probe term'*)
           say "{\"jsonrpc\":\"2.0\",\"id\":943,\"method\":\"terminal/output\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
+        *'cred read tilde'*)
+          say '{"jsonrpc":"2.0","id":950,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"~/.ssh/id_rsa"}}' ;;
+        *'cred read link'*)
+          say '{"jsonrpc":"2.0","id":951,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"cred-link/id_rsa"}}' ;;
+        *'cred write tilde'*)
+          say '{"jsonrpc":"2.0","id":952,"method":"fs/write_text_file","params":{"sessionId":"s1","path":"~/.ssh/id_rsa","content":"overwrite"}}' ;;
+        *'cred write link'*)
+          say '{"jsonrpc":"2.0","id":953,"method":"fs/write_text_file","params":{"sessionId":"s1","path":"cred-link/injected.txt","content":"overwrite"}}' ;;
+        *'term cred cwd'*)
+          say '{"jsonrpc":"2.0","id":954,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","printf ran > spawned.txt"],"cwd":"~/.ssh"}}' ;;
+        *'term cred link cwd'*)
+          say '{"jsonrpc":"2.0","id":955,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","printf ran > spawned-link.txt"],"cwd":"cred-link"}}' ;;
+        *'term hardline'*)
+          say '{"jsonrpc":"2.0","id":956,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","rm -rf /"]}}' ;;
+        *'scrub term'*)
+          say '{"jsonrpc":"2.0","id":960,"method":"terminal/create","params":{"sessionId":"s1","command":"/bin/sh","args":["-c","printf c=%s:m=%s:f=%s:a=%s:o=%s:g=%s \"$CUSTOM_VAR\" \"$BATE_MODEL_API_KEY\" \"$BATE_FALLBACK_API_KEY\" \"$AWS_SECRET_ACCESS_KEY\" \"$OPENAI_API_KEY\" \"$GITHUB_TOKEN\""],"cwd":".","env":[{"name":"CUSTOM_VAR","value":"ok"},{"name":"BATE_MODEL_API_KEY","value":"agent-m"},{"name":"BATE_FALLBACK_API_KEY","value":"agent-f"}]}}' ;;
       esac ;;
     *'"method":"session/cancel"'*)
       result "$prompt" '{"stopReason":"cancelled"}' ;;
     *'"Request cancelled"'*) ;;
-    *'"id":910,'*|*'"id":911,'*|*'"id":912,'*|*'"id":913,'*|*'"id":925,'*)
+    *'"id":910,'*|*'"id":911,'*|*'"id":912,'*|*'"id":913,'*|*'"id":925,'*|*'"id":950,'*|*'"id":951,'*|*'"id":952,'*|*'"id":953,'*|*'"id":954,'*|*'"id":955,'*|*'"id":956,'*)
       result "$prompt" '{"stopReason":"end_turn"}' ;;
     *'"id":920,'*)
       case "$line" in
@@ -1191,6 +1207,20 @@ while IFS= read -r line; do
       say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$pid\"}}}}"
       if "$finish_prompt"; then result "$prompt" '{"stopReason":"end_turn"}'; fi ;;
     *'"id":943,'*)
+      result "$prompt" '{"stopReason":"end_turn"}' ;;
+    *'"id":960,'*)
+      case "$line" in
+        *'"error"'*)
+          result "$prompt" '{"stopReason":"end_turn"}' ;;
+        *)
+          tid=$(printf '%s' "$line" | sed -n 's/.*"terminalId":"\([^"]*\)".*/\1/p')
+          say "{\"jsonrpc\":\"2.0\",\"id\":961,\"method\":\"terminal/wait_for_exit\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
+      esac ;;
+    *'"id":961,'*)
+      say "{\"jsonrpc\":\"2.0\",\"id\":962,\"method\":\"terminal/output\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
+    *'"id":962,'*)
+      say "{\"jsonrpc\":\"2.0\",\"id\":963,\"method\":\"terminal/release\",\"params\":{\"sessionId\":\"s1\",\"terminalId\":\"$tid\"}}" ;;
+    *'"id":963,'*)
       result "$prompt" '{"stopReason":"end_turn"}' ;;
   esac
 done
@@ -1469,13 +1499,15 @@ fn client_terminal_lifecycle_is_permission_gated_and_strips_api_key() {
     };
     assert_eq!(question, "q2");
     assert!(
-        target.starts_with("cd . && CUSTOM_VAR=ok /bin/sh "),
+        target.starts_with("cd . && CUSTOM_VAR=[redacted] /bin/sh "),
         "{target:?}"
     );
     assert!(
-        title.starts_with("Run: cd . && CUSTOM_VAR=ok /bin/sh "),
+        title.starts_with("Run: cd . && CUSTOM_VAR=[redacted] /bin/sh "),
         "{title:?}"
     );
+    assert!(!target.contains("=ok"), "{target:?}");
+    assert!(!title.contains("=ok"), "{title:?}");
     assert!(
         !target.contains("BATE_MODEL_API_KEY=") && !target.contains("leaked"),
         "{target:?}"
@@ -1764,4 +1796,200 @@ fn stopping_the_bridge_terminates_grandchild_processes() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+}
+
+struct TempHome(PathBuf);
+
+impl TempHome {
+    fn new(name: &str) -> Self {
+        static HOMES: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bate-acp-home-{name}-{}-{}",
+            std::process::id(),
+            HOMES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".ssh")).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn client_fs_blocks_credential_paths_and_symlinks_without_prompting() {
+    let fake_home = TempHome::new("cred-fs");
+    let key_file = fake_home.0.join(".ssh/id_rsa");
+    fs::write(&key_file, "placeholder-not-a-real-key").unwrap();
+
+    let mut bridge = Bridge::start_custom(
+        "cred-fs",
+        CLIENT_FS_AGENT,
+        &[
+            ("BATE_ACP_CLIENT_FS", "1"),
+            ("HOME", fake_home.0.to_str().unwrap()),
+        ],
+        |dir| {
+            std::os::unix::fs::symlink(fake_home.0.join(".ssh"), dir.join("cred-link")).unwrap();
+        },
+    );
+
+    // Reading ~/.ssh/id_rsa fails closed before emitting any permission Question.
+    bridge.prompt("cred read tilde");
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    let r950 = bridge.last_reply(950);
+    assert_eq!(r950["error"]["code"], -32000);
+    assert!(r950["result"].is_null());
+
+    // Reading via a symlink to ~/.ssh also fails closed without prompting.
+    bridge.turn("cred read link");
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    let r951 = bridge.last_reply(951);
+    assert_eq!(r951["error"]["code"], -32000);
+    assert!(r951["result"].is_null());
+
+    // Writing ~/.ssh/id_rsa fails closed without prompting or touching disk.
+    bridge.turn("cred write tilde");
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    assert_eq!(bridge.last_reply(952)["error"]["code"], -32000);
+    assert_eq!(
+        fs::read_to_string(&key_file).unwrap(),
+        "placeholder-not-a-real-key"
+    );
+
+    // Writing through a symlink into ~/.ssh fails closed without prompting or creating the file.
+    bridge.turn("cred write link");
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    assert_eq!(bridge.last_reply(953)["error"]["code"], -32000);
+    assert!(!fake_home.0.join(".ssh/injected.txt").exists());
+    assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn client_terminal_blocks_credential_cwd_and_hardline_commands_without_prompting() {
+    let fake_home = TempHome::new("cred-term");
+    let mut bridge = Bridge::start_custom(
+        "cred-term",
+        CLIENT_FS_AGENT,
+        &[
+            ("BATE_ACP_CLIENT_FS", "1"),
+            ("HOME", fake_home.0.to_str().unwrap()),
+        ],
+        |dir| {
+            std::os::unix::fs::symlink(fake_home.0.join(".ssh"), dir.join("cred-link")).unwrap();
+        },
+    );
+
+    // terminal/create with ~/.ssh cwd fails closed without emitting Question or spawning.
+    bridge.prompt("term cred cwd");
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    let r954 = bridge.last_reply(954);
+    assert_eq!(r954["error"]["code"], -32000);
+    assert!(r954["result"].is_null());
+    assert!(!fake_home.0.join(".ssh/spawned.txt").exists());
+
+    // terminal/create with symlinked credential cwd also fails closed without prompting.
+    bridge.turn("term cred link cwd");
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    let r955 = bridge.last_reply(955);
+    assert_eq!(r955["error"]["code"], -32000);
+    assert!(r955["result"].is_null());
+    assert!(!fake_home.0.join(".ssh/spawned-link.txt").exists());
+
+    // terminal/create with a shell hardline command fails closed without emitting Question.
+    bridge.turn("term hardline");
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    let r956 = bridge.last_reply(956);
+    assert_eq!(r956["error"]["code"], -32000);
+    assert!(r956["result"].is_null());
+    assert!(
+        r956["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("shell safety floor")),
+        "{r956:?}"
+    );
+    assert_eq!(bridge.request(Op::Stop), None);
+}
+
+#[test]
+fn client_terminal_scrubs_sensitive_ambient_env_and_redacts_approval_card() {
+    let pid = std::process::id();
+    let model_val = format!("synthetic-model-{pid}");
+    let fallback_val = format!("synthetic-fallback-{pid}");
+    let aws_val = format!("synthetic-aws-{pid}");
+    let openai_val = format!("synthetic-openai-{pid}");
+    let github_val = format!("synthetic-github-{pid}");
+
+    let mut bridge = Bridge::start_custom(
+        "term-env-scrub",
+        CLIENT_FS_AGENT,
+        &[
+            ("BATE_ACP_CLIENT_FS", "1"),
+            ("BATE_MODEL_API_KEY", &model_val),
+            ("BATE_FALLBACK_API_KEY", &fallback_val),
+            ("AWS_SECRET_ACCESS_KEY", &aws_val),
+            ("OPENAI_API_KEY", &openai_val),
+            ("GITHUB_TOKEN", &github_val),
+        ],
+        |_| {},
+    );
+
+    bridge.prompt("scrub term");
+    let Event::Question {
+        question,
+        title,
+        kind: Some(Kind::Run),
+        target: Some(target),
+        ..
+    } = bridge.next()
+    else {
+        panic!("expected Run Question for scrub term");
+    };
+    assert!(
+        target.starts_with("cd . && CUSTOM_VAR=[redacted] /bin/sh "),
+        "{target:?}"
+    );
+    assert!(
+        title.starts_with("Run: cd . && CUSTOM_VAR=[redacted] /bin/sh "),
+        "{title:?}"
+    );
+    for forbidden in [
+        "=ok",
+        "BATE_MODEL_API_KEY=",
+        "BATE_FALLBACK_API_KEY=",
+        "agent-m",
+        "agent-f",
+    ] {
+        assert!(!target.contains(forbidden), "{forbidden} in {target:?}");
+        assert!(!title.contains(forbidden), "{forbidden} in {title:?}");
+    }
+
+    assert_eq!(
+        bridge.request(Op::Answer {
+            question,
+            choice: "Approve".into(),
+        }),
+        None
+    );
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+
+    let output = bridge.last_reply(962);
+    let text = output["result"]["output"].as_str().unwrap();
+    assert_eq!(text, "c=ok:m=:f=:a=:o=:g=");
+    for leaked in [
+        model_val.as_str(),
+        fallback_val.as_str(),
+        aws_val.as_str(),
+        openai_val.as_str(),
+        github_val.as_str(),
+        "agent-m",
+        "agent-f",
+    ] {
+        assert!(!text.contains(leaked), "{leaked} leaked into {text:?}");
+    }
+    assert_eq!(bridge.request(Op::Stop), None);
 }

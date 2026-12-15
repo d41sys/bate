@@ -3099,13 +3099,19 @@ fn write_content_addressed_spill(base_dir: &Path, bytes: &[u8]) -> Option<PathBu
 fn redact_spill_file(path: &Path) -> Option<(usize, String)> {
     let file = fs::File::open(path).ok()?;
     let mut raw_bytes = Vec::new();
-    file.take(SPILL_CAP as u64).read_to_end(&mut raw_bytes).ok()?;
+    file.take(SPILL_CAP as u64)
+        .read_to_end(&mut raw_bytes)
+        .ok()?;
     let raw = String::from_utf8_lossy(&raw_bytes);
     let (redacted, kinds) = crate::safety::redact_tool_secrets(&raw);
     if kinds.is_empty() {
         return None;
     }
-    let mut f = fs::OpenOptions::new().write(true).truncate(true).open(path).ok()?;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .ok()?;
     f.write_all(redacted.as_bytes()).ok()?;
     let mut hasher = Sha256::new();
     hasher.update(redacted.as_bytes());

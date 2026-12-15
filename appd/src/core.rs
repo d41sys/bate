@@ -23,8 +23,7 @@ use proto::routines::{
 };
 use proto::{
     ConnectorHealthState, Engine, EngineInput, Event, MAX_STEP_LIMIT, Op, PROTOCOL, STEP_LIMIT,
-    TurnMode,
-    WINDOW_PROTOCOL, engine_program,
+    TurnMode, WINDOW_PROTOCOL, engine_program,
 };
 use ring::digest;
 use serde_json::{Value, json};
