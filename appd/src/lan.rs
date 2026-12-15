@@ -1025,19 +1025,26 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
         && let Some(cmd) = f.get("type").and_then(Value::as_str)
         // A routine's precheck is a command that runs on this computer, its watch calls a
         // connector by itself, its delivery chat sends replies to a local-only channel, and its
-        // output schema changes what the routine validates and chains: only the person at its own
-        // window sets them, so a device may not add, change or clear one.
+        // output schema changes what the routine validates and chains, and its webhook
+        // auth/rate-limit settings guard incoming triggers: only the person at Bate's own window
+        // sets them, so a device may not add, change or clear any of them.
         && (!ALLOWED_OVER_LAN.contains(&cmd)
             || cmd == "set_routine"
-                && [
+                && ([
                     "precheck",
                     "watch",
                     "deliverChannel",
                     "deliverChat",
                     "outputSchema",
+                    "webhookSecret",
+                    "webhookHmacHeader",
+                    "webhookRateLimit",
                 ]
                 .iter()
                 .any(|k| f.pointer(&format!("/routine/{k}")).is_some())
+                    || ["webhookSecret", "webhookHmacHeader", "webhookRateLimit"]
+                        .iter()
+                        .any(|k| f.get(*k).is_some()))
             // The person at the window decides whether answers are checked or auto-routed:
             // a device cannot change those.
             || cmd == "set_bot"
@@ -2503,5 +2510,32 @@ mod tests {
         // Other allowed `set_bot` fields still pass through.
         let allowed = br#"{"id":"4","type":"set_bot","bot":"b1","name":"Renamed"}"#;
         assert!(matches!(filter_lan_frame(allowed), LanFrame::Forward(_)));
+    }
+
+    #[test]
+    fn filter_lan_frame_refuses_webhook_hardening_fields_on_set_routine() {
+        let cases = [
+            json!({"id": "1", "type": "set_routine", "bot": "b", "webhookSecret": "s", "routine": {"name": "R", "prompt": "P", "enabled": true, "webhook": true}}),
+            json!({"id": "2", "type": "set_routine", "bot": "b", "webhookSecret": "", "routine": {"name": "R", "prompt": "P", "enabled": true, "webhook": true}}),
+            json!({"id": "3", "type": "set_routine", "bot": "b", "routine": {"name": "R", "prompt": "P", "enabled": true, "webhook": true, "webhookSecret": "s"}}),
+            json!({"id": "4", "type": "set_routine", "bot": "b", "routine": {"name": "R", "prompt": "P", "enabled": true, "webhook": true, "webhookHmacHeader": "X-Hub-Signature-256"}}),
+            json!({"id": "5", "type": "set_routine", "bot": "b", "routine": {"name": "R", "prompt": "P", "enabled": true, "webhook": true, "webhookRateLimit": 10}}),
+            json!({"id": "6", "type": "set_routine", "bot": "b", "routine": {"name": "R", "prompt": "P", "enabled": true, "webhook": true, "webhookRateLimit": null}}),
+        ];
+        for frame in cases {
+            let LanFrame::Refused(reply) = filter_lan_frame(frame.to_string().as_bytes()) else {
+                panic!("expected Refused for {frame}");
+            };
+            let parsed: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(parsed["code"], "forbidden", "{parsed}");
+        }
+
+        // Plain routine edits without webhook hardening fields are forwarded with keepPrecheck: true.
+        let allowed = json!({"id": "7", "type": "set_routine", "bot": "b", "routine": {"name": "R", "prompt": "P", "enabled": true, "webhook": true}});
+        let LanFrame::Forward(bytes) = filter_lan_frame(allowed.to_string().as_bytes()) else {
+            panic!("expected Forward");
+        };
+        let forwarded: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(forwarded["keepPrecheck"], true);
     }
 }
