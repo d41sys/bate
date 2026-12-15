@@ -6,7 +6,7 @@
 mod ax;
 mod messages;
 
-use proto::desktop::{Call, Frame, MAX_FRAME, Request};
+use proto::desktop::{Call, Denylist, Frame, MAX_FRAME, Request};
 use proto::{read_frame, write_frame};
 use std::ffi::OsStr;
 use std::io::{self, BufReader};
@@ -24,6 +24,7 @@ fn main() -> ExitCode {
     // The service passes its socket when it starts the helper.
     let socket =
         socket_path_from_args(std::env::args_os()).unwrap_or_else(proto::paths::helper_socket);
+    let home = home_for_socket(&socket);
     let stream = match connect(&socket) {
         Ok(stream) => stream,
         Err(e) => {
@@ -76,7 +77,7 @@ fn main() -> ExitCode {
             Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
             Err(_) => return ExitCode::SUCCESS,
         };
-        let reply = match run(request.call, &mut tree) {
+        let reply = match run(request.call, &mut tree, &home) {
             Ok((output, png)) => Frame::Reply {
                 id: request.id,
                 output: Some(output),
@@ -166,8 +167,23 @@ fn send(out: &Mutex<UnixStream>, frame: &Frame) {
     }
 }
 
+/// Derives the local service home from `<home>/run/helper.sock`, falling back to `proto::paths::home()`.
+fn home_for_socket(socket: &Path) -> PathBuf {
+    socket
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "run"))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(proto::paths::home)
+}
+
 /// Does one call: the text for the bot, and for a screenshot the PNG.
-fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8>>), String> {
+fn run(
+    call: Call,
+    tree: &mut Option<ax::Tree>,
+    home: &Path,
+) -> Result<(String, Option<Vec<u8>>), String> {
+    let denylist = Denylist::load_local(home);
     let call = match call {
         Call::Messages { query, with, limit } => {
             return messages::read(
@@ -178,14 +194,20 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
             )
             .map(|text| (text, None));
         }
+        Call::ActiveContext => {
+            let ctx = ax::active_context(&denylist)?;
+            return Ok((ctx.to_bounded_json(), None));
+        }
         // Quick Ask's own calls (`Call::parse` never lets a bot ask for them).
-        Call::Windows => return Ok((ax::windows_list(&ax::windows()), None)),
+        Call::Windows => {
+            return Ok((ax::windows_list(&ax::windows(&denylist), &denylist), None));
+        }
         Call::Selection => {
             if !ax::trusted() {
                 ax::ask_accessibility();
                 return Err(NO_ACCESSIBILITY.into());
             }
-            return Ok((ax::selection(&ax::windows()), None));
+            return Ok((ax::selection(&ax::raw_windows(), &denylist)?, None));
         }
         Call::Screen { window } => {
             if !ax::can_capture() {
@@ -193,21 +215,21 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
                 return Err(NO_SCREEN.into());
             }
             let png = match window {
-                None => ax::screen()?,
+                None => ax::screen(&denylist)?,
                 Some(id) => {
-                    let wins = ax::windows();
-                    let win = wins
+                    let raw = ax::raw_windows();
+                    let win = raw
                         .iter()
                         .find(|w| w.id == id)
                         .ok_or(format!("Window {id} is not on screen any more."))?;
-                    ax::screenshot(win)?
+                    ax::screenshot(win, &denylist)?
                 }
             };
             return Ok(("A picture.".into(), Some(png)));
         }
         call => call,
     };
-    let wins = ax::windows();
+    let raw_wins = ax::raw_windows();
     let needs_accessibility = !matches!(call, Call::Apps | Call::Screenshot { .. });
     // Asked here too: a helper started for Quick Ask has not asked for everything at its start.
     if needs_accessibility && !ax::trusted() {
@@ -223,12 +245,17 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
         )),
     };
     match call {
-        Call::Messages { .. } | Call::Windows | Call::Selection | Call::Screen { .. } => {
+        Call::Messages { .. }
+        | Call::ActiveContext
+        | Call::Windows
+        | Call::Selection
+        | Call::Screen { .. } => {
             unreachable!("answered above")
         }
-        Call::Apps => Ok((ax::apps_text(&wins), None)),
+        Call::Apps => Ok((ax::apps_text(&raw_wins, &denylist), None)),
         Call::Look { app, window } => {
-            let (text, seen) = ax::look(ax::find(&wins, &app, window)?)?;
+            let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
+            let (text, seen) = ax::look(win, &denylist)?;
             *tree = Some(seen);
             Ok((text, None))
         }
@@ -237,8 +264,8 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
                 ax::ask_screen_recording();
                 return Err(NO_SCREEN.into());
             }
-            let win = ax::find(&wins, &app, window)?;
-            let png = ax::screenshot(win)?;
+            let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
+            let png = ax::screenshot(win, &denylist)?;
             Ok((
                 format!("A picture of window {} of {}.", win.id, win.owner),
                 Some(png),
@@ -249,10 +276,10 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
             window,
             element,
         } => {
-            let win = ax::find(&wins, &app, window)?;
+            let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
             known(tree, win)?;
             let tree = tree.as_ref().expect("checked above");
-            ax::press(tree, element).map(|text| (text, None))
+            ax::press(tree, element, &denylist).map(|text| (text, None))
         }
         Call::SetValue {
             app,
@@ -260,10 +287,10 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
             element,
             value,
         } => {
-            let win = ax::find(&wins, &app, window)?;
+            let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
             known(tree, win)?;
             let tree = tree.as_ref().expect("checked above");
-            ax::set_value(tree, element, &value).map(|text| (text, None))
+            ax::set_value(tree, element, &value, &denylist).map(|text| (text, None))
         }
         Call::Type {
             app,
@@ -271,7 +298,7 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
             text,
             element,
         } => {
-            let win = ax::find(&wins, &app, window)?;
+            let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
             let focus = match element {
                 Some(n) => {
                     known(tree, win)?;
@@ -279,7 +306,7 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
                 }
                 None => None,
             };
-            ax::type_text(win.pid, focus, &text).map(|text| (text, None))
+            ax::type_text(win, focus, &text, &denylist).map(|text| (text, None))
         }
         Call::KeyChord {
             app,
@@ -287,12 +314,12 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
             key,
             modifiers,
         } => {
-            let win = ax::find(&wins, &app, window)?;
-            ax::key_chord(win, &key, &modifiers).map(|text| (text, None))
+            let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
+            ax::key_chord(win, &key, &modifiers, &denylist).map(|text| (text, None))
         }
         Call::Menu { app, path } => {
-            let win = ax::find(&wins, &app, None)?;
-            ax::menu(win, &path).map(|text| (text, None))
+            let win = ax::find_target(&raw_wins, &app, None, &denylist)?;
+            ax::menu(win, &path, &denylist).map(|text| (text, None))
         }
         Call::Scroll {
             app,
@@ -301,7 +328,7 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
             dx,
             dy,
         } => {
-            let win = ax::find(&wins, &app, window)?;
+            let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
             let focus = match element {
                 Some(n) => {
                     known(tree, win)?;
@@ -309,7 +336,7 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
                 }
                 None => None,
             };
-            ax::scroll(win, focus, dx, dy).map(|text| (text, None))
+            ax::scroll(win, focus, dx, dy, &denylist).map(|text| (text, None))
         }
         Call::Click {
             app,
@@ -318,8 +345,8 @@ fn run(call: Call, tree: &mut Option<ax::Tree>) -> Result<(String, Option<Vec<u8
             y,
             double,
         } => {
-            let win = ax::find(&wins, &app, window)?;
-            ax::click(win, x, y, double).map(|text| (text, None))
+            let win = ax::find_target(&raw_wins, &app, window, &denylist)?;
+            ax::click(win, x, y, double, &denylist).map(|text| (text, None))
         }
     }
 }
