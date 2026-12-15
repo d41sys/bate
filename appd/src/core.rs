@@ -4313,12 +4313,26 @@ impl Core {
             "export_bot" => {
                 let bot = self.bot_of(f)?;
                 let notes = f.get("notes").and_then(Value::as_bool).unwrap_or(false);
-                let (path, check) = botfile::export(&self.store, &bot, notes, now_ms())
+                let secrets: Vec<(&str, &str)> = self
+                    .secret_cache
+                    .get(&bot)
+                    .map(|cached| {
+                        cached
+                            .iter()
+                            .map(|(n, v)| (n.as_str(), v.as_str()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let exported = botfile::export(&self.store, &bot, notes, now_ms(), &secrets)
                     .map_err(|e| ("export_failed", e))?;
-                let check: Vec<Value> = (check.into_iter())
+                let check: Vec<Value> = (exported.check.into_iter())
                     .map(|(name, command)| json!({"name": name, "command": command}))
                     .collect();
-                Ok(Some(json!({"path": path, "check": check})))
+                Ok(Some(json!({
+                    "path": exported.path,
+                    "check": check,
+                    "warnings": exported.warnings,
+                })))
             }
             "preview_bot_file" => {
                 let path = std::path::Path::new(str_field(f, "path")?);
