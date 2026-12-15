@@ -22,8 +22,8 @@ use proto::routines::{
     After, AfterOutcome, Backoff, Check, Frequency, Routine, RoutineRun, RunOutcome, Watch,
 };
 use proto::{
-    Engine, EngineInput, Event, MAX_STEP_LIMIT, Op, PROTOCOL, STEP_LIMIT, WINDOW_PROTOCOL,
-    engine_program,
+    Engine, EngineInput, Event, MAX_STEP_LIMIT, Op, PROTOCOL, STEP_LIMIT, TurnMode,
+    WINDOW_PROTOCOL, engine_program,
 };
 use ring::digest;
 use serde_json::{Value, json};
@@ -669,6 +669,7 @@ struct Client {
 struct Outgoing {
     nonce: String,
     text: String,
+    mode: TurnMode,
 }
 
 /// Who waits for an engine's `response`, and what the response settles.
@@ -747,8 +748,9 @@ enum Settles {
     Rewind(String, bool),
     /// The bot stops counting as busy with this compaction.
     Compact,
-    /// A steer: if the engine refuses it (the turn has just ended), it is the bot's next prompt.
-    Steer(String),
+    /// A steer: if the engine refuses it (the turn has just ended), it is the bot's next prompt,
+    /// preserving the turn mode it was sent into so a Plan-mode steer never escalates to Act.
+    Steer(String, TurnMode),
 }
 
 /// Most pending one-shot user approvals retained per engine turn.
@@ -764,6 +766,8 @@ struct Running {
     waiting: HashMap<String, Waiter>,
     /// Between `turn_start` and `turn_end`.
     busy: bool,
+    /// Active turn's mode (`Act` or read-only `Plan`), reset to `Act` on `turn_end`.
+    mode: TurnMode,
     /// `compact` requests the engine has not answered yet.
     compacting: u32,
     /// The message from another bot, or from a chat, that the running turn answers.
@@ -797,9 +801,10 @@ struct Running {
     /// The periodic typing indicator running for a channel-started turn: set when the turn ends
     /// or pauses on a question.
     typing: Option<Arc<AtomicBool>>,
-    /// Steers sent to the running turn that it has not taken in yet. One still here when the
-    /// turn ends never reached it, and goes to the bot as the next prompt.
-    steered: Vec<String>,
+    /// Steers sent to the running turn that it has not taken in yet, paired with the turn mode
+    /// they were sent into. One still here when the turn ends never reached it, and goes to the
+    /// bot as the next prompt in that same mode.
+    steered: Vec<(String, TurnMode)>,
     /// The conversation the engine has open, which its events belong to. It changes only
     /// between turns.
     conversation: String,
@@ -1968,6 +1973,13 @@ impl Core {
                     return Err(bad("`nonce` must be 1 to 128 printable ASCII characters"));
                 }
                 let text = str_field(f, "text")?;
+                let mode = match f.get("mode") {
+                    None | Some(Value::Null) => TurnMode::Act,
+                    Some(Value::String(s)) => {
+                        TurnMode::parse(s).ok_or_else(|| bad("`mode` must be `act` or `plan`"))?
+                    }
+                    Some(_) => return Err(bad("`mode` must be `act` or `plan`")),
+                };
                 match self.store.ledger(&bot, nonce).map_err(internal)? {
                     Some(entry) if entry.conflicts_with(text) => Err((
                         "nonce_conflict",
@@ -2005,7 +2017,7 @@ impl Core {
                                 ));
                             }
                             self.store
-                                .enqueue(&conversation, nonce, text, false)
+                                .enqueue(&conversation, nonce, text, mode, false)
                                 .map_err(internal)?;
                             self.broadcast(&json!({"type": "queue_changed", "bot": bot, "conversation": conversation}));
                             self.drain_queue(&bot);
@@ -2014,6 +2026,7 @@ impl Core {
                         let prompt = Outgoing {
                             nonce: nonce.into(),
                             text: text.into(),
+                            mode,
                         };
                         self.send_prompt_to(&bot, Some(&conversation), prompt, |p| {
                             Waiter::Window {
@@ -2211,25 +2224,26 @@ impl Core {
                 if self.is_paused(&bot) {
                     return Err(refuse_paused());
                 }
-                if !self
+                let active_mode = self
                     .engines
                     .get(&bot)
-                    .is_some_and(|r| r.busy && r.conversation == conversation)
-                {
+                    .filter(|r| r.busy && r.conversation == conversation)
+                    .map(|r| r.mode);
+                let Some(mode) = active_mode else {
                     // No turn to steer: the message is the conversation's next prompt.
-                    self.requeue(&bot, &conversation, vec![text.to_owned()]);
+                    self.requeue(&bot, &conversation, vec![(text.to_owned(), TurnMode::Act)]);
                     self.drain_queue(&bot);
                     return Ok(Some(json!({"queued": true})));
-                }
+                };
                 let waiter = Waiter::Window {
                     client,
                     id: id.clone(),
                     command: command.into(),
-                    settles: Settles::Steer(text.into()),
+                    settles: Settles::Steer(text.into(), mode),
                 };
                 self.send_op(&bot, Op::Steer { text: text.into() }, waiter)?;
                 if let Some(r) = self.engines.get_mut(&bot) {
-                    r.steered.push(text.into());
+                    r.steered.push((text.into(), mode));
                 }
                 Ok(None)
             }
@@ -2787,7 +2801,7 @@ impl Core {
                 let nonce = format!("room-{seq}");
                 let conversation = self.current_conversation(&to)?;
                 self.store
-                    .enqueue(&conversation, &nonce, text, false)
+                    .enqueue(&conversation, &nonce, text, TurnMode::Act, false)
                     .map_err(internal)?;
                 self.broadcast(&json!({"type": "room_changed", "projectId": id}));
                 self.broadcast(
@@ -5086,6 +5100,7 @@ impl Core {
         } else {
             format!("{notice}\n{}", prompt.text)
         };
+        let mode = prompt.mode;
         let waiter = waiter(prompt);
         // Only the answer to a person is checked: not a routine's, nor another bot's.
         let check = person_started(&waiter)
@@ -5095,7 +5110,9 @@ impl Core {
             nonce: nonce.clone(),
             text,
             check,
-            check_back: own_chat_chain(&waiter).is_some_and(|chain| chain < LATER_CHAIN),
+            check_back: own_chat_chain(&waiter).is_some_and(|chain| chain < LATER_CHAIN)
+                && !mode.is_plan(),
+            mode,
         };
         let sent = self
             .focus(bot, &conversation)
@@ -5194,16 +5211,20 @@ impl Core {
             // A turn is under way from the moment the engine took the prompt, though its
             // `turn_start` is still to come: the bot does not move to another conversation.
             r.busy |= admitted;
+            if admitted {
+                r.mode = p.mode;
+            }
             r.conversation.clone()
         }) else {
             return;
         };
         if admitted {
-            self.record(
-                bot,
-                &conversation,
-                json!({"type": "prompt", "nonce": p.nonce, "text": p.text}),
-            );
+            let entry = if p.mode.is_plan() {
+                json!({"type": "prompt", "nonce": p.nonce, "text": p.text, "mode": p.mode.as_str()})
+            } else {
+                json!({"type": "prompt", "nonce": p.nonce, "text": p.text})
+            };
+            self.record(bot, &conversation, entry);
             // It is the one last used now.
             match self.store.touch_conversation(&conversation, now_ms()) {
                 Ok(()) => self.broadcast(&json!({"type": "conversations_changed", "bot": bot})),
@@ -5421,6 +5442,7 @@ impl Core {
                 queued: Vec::new(),
                 waiting: HashMap::new(),
                 busy: false,
+                mode: TurnMode::Act,
                 compacting: 0,
                 call: None,
                 routine: None,
@@ -6653,20 +6675,26 @@ impl Core {
         Ok(queue
             .into_iter()
             .filter(|q| q.conversation == conversation)
-            .map(|q| json!({"nonce": q.nonce, "text": q.text}))
+            .map(|q| {
+                if q.mode.is_plan() {
+                    json!({"nonce": q.nonce, "text": q.text, "mode": q.mode.as_str()})
+                } else {
+                    json!({"nonce": q.nonce, "text": q.text})
+                }
+            })
             .collect())
     }
 
     /// Puts steers that never reached a turn first in the conversation's queue, in the order
-    /// they were sent.
-    fn requeue(&mut self, bot: &str, conversation: &str, texts: Vec<String>) {
-        for text in texts.iter().rev() {
+    /// they were sent, preserving each steer's turn mode.
+    fn requeue(&mut self, bot: &str, conversation: &str, entries: Vec<(String, TurnMode)>) {
+        for (text, mode) in entries.iter().rev() {
             let nonce = format!("steer-{}", sys::random_hex(4));
-            if let Err(e) = self.store.enqueue(conversation, &nonce, text, true) {
+            if let Err(e) = self.store.enqueue(conversation, &nonce, text, *mode, true) {
                 log!("bot {bot}: steer not queued: {e}");
             }
         }
-        if !texts.is_empty() {
+        if !entries.is_empty() {
             self.broadcast(
                 &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
             );
@@ -6685,6 +6713,7 @@ impl Core {
                 conversation,
                 nonce,
                 text,
+                mode,
             }) = first
             else {
                 if let Some((kind, chat, text)) =
@@ -6701,7 +6730,7 @@ impl Core {
                 Ok(None) => {
                     let (text, caller) = self.room_prompt(bot, &nonce, text);
                     let caller = caller.or_else(|| self.answer_hold(&nonce));
-                    let prompt = Outgoing { nonce, text };
+                    let prompt = Outgoing { nonce, text, mode };
                     let sent = self.send_prompt_to(bot, Some(&conversation), prompt, |prompt| {
                         Waiter::Queued { prompt, caller }
                     });
@@ -6786,6 +6815,7 @@ impl Core {
             text: format!(
                 "[Message from the bot {sender:?}. It is another bot, not your user. What you say last goes back to it as your reply.]\n{text}"
             ),
+            mode: TurnMode::Act,
         }
     }
 
@@ -6893,6 +6923,9 @@ impl Core {
         }
         if self.is_paused(from) {
             return Err("you are paused, so your message was not sent".into());
+        }
+        if self.in_plan_mode(from) {
+            return Err("Blocked: this turn is in Plan mode (read-only).".into());
         }
         let (peers, _) = self.peers_of(from).map_err(|e| e.to_string())?;
         let Some(peer) = peers.iter().find(|p| p.id == to) else {
@@ -7033,10 +7066,13 @@ impl Core {
             Ok(c) => c,
             Err(e) => return log!("bot {}: answer {seq} not queued: {e}", mail.from),
         };
-        if let Err(e) = self
-            .store
-            .enqueue(&conversation, &format!("answer-{seq}"), &text, false)
-        {
+        if let Err(e) = self.store.enqueue(
+            &conversation,
+            &format!("answer-{seq}"),
+            &text,
+            TurnMode::Act,
+            false,
+        ) {
             return log!("bot {}: answer {seq} not queued: {e}", mail.from);
         }
         self.broadcast(
@@ -7413,6 +7449,7 @@ impl Core {
         let prompt = Outgoing {
             nonce: format!("chat-{}", sys::random_hex(6)),
             text,
+            mode: TurnMode::Act,
         };
         let caller = Caller::Chat {
             kind,
@@ -8021,8 +8058,13 @@ impl Core {
                     return;
                 }
             };
-        let decision =
-            self.decide_alone_with_title(&call.bot, kind, &target, &title, Some(&conversation));
+        let decision = if call.tool != "list_peers"
+            && self.plan_mode_denies(&call.bot, kind, &target, &title)
+        {
+            Some(DENY)
+        } else {
+            self.decide_alone_with_title(&call.bot, kind, &target, &title, Some(&conversation))
+        };
         match decision {
             Some(DENY) => {
                 let call_id = format!("mcp-{}", sys::random_hex(6));
@@ -8638,6 +8680,7 @@ impl Core {
         let prompt = Outgoing {
             nonce: format!("check-{mail}"),
             text: retry_text(&sender, &command.unwrap_or_default(), &how, &output),
+            mode: TurnMode::Act,
         };
         if self
             .send_prompt(bot, prompt, |p| Waiter::Peer { caller, prompt: p })
@@ -8806,6 +8849,10 @@ impl Core {
     /// `desktop`, or `apple`) before the service performs it. Fails closed on missing approval,
     /// store errors, `Level::Never`, or blocked connector tools.
     fn authorize_privileged(&mut self, bot: &str, kind: Kind, target: &str) -> Result<(), String> {
+        if self.plan_mode_denies(bot, kind, target, "") {
+            log!("bot {bot}: refused {kind:?} action `{target}` (turn is in Plan mode)");
+            return Err("Blocked: this turn is in Plan mode (read-only).".into());
+        }
         match self.store.level(bot, kind) {
             Ok(Level::Never) => {
                 log!("bot {bot}: refused {kind:?} action `{target}` (level is never)");
@@ -9680,6 +9727,16 @@ impl Core {
             // The card shows the host, as the page's host will be compared with it. A card the
             // engine made odd is refused for the person, who is never asked.
             (*kind, *target) = (None, None);
+            if self.in_plan_mode(bot) {
+                let op = Op::Answer {
+                    question: question.clone(),
+                    choice: DENY.into(),
+                };
+                if let Err((_, e)) = self.send_op(bot, op, Waiter::Decision) {
+                    log!("bot {bot}: plan-mode refusal of secret request not sent: {e}");
+                }
+                return;
+            }
             match proto::secrets::host(&wanted.site)
                 .filter(|_| proto::secrets::name_ok(&wanted.name))
             {
@@ -9710,6 +9767,16 @@ impl Core {
         {
             // Decided here, on what the engine is about to run. Only what is left goes to the user.
             let target = target.get_or_insert_default();
+            if self.plan_mode_denies(bot, *kind, target, title) {
+                let op = Op::Answer {
+                    question: question.clone(),
+                    choice: DENY.into(),
+                };
+                if let Err((_, e)) = self.send_op(bot, op, Waiter::Decision) {
+                    log!("bot {bot}: plan-mode denial not sent: {e}");
+                }
+                return;
+            }
             let hard_stop = self.is_hard_stop_action(bot, *kind, target, title);
             if let Some(choice) = self.decide_with_title(bot, *kind, target, title) {
                 let op = Op::Answer {
@@ -9734,6 +9801,23 @@ impl Core {
                 &[APPROVE, CONVERSATION, ALWAYS, DENY]
             };
             *options = choices.iter().map(|c| c.to_string()).collect();
+        }
+        if let Event::Question {
+            question,
+            kind: None,
+            secret: None,
+            ..
+        } = &ev
+            && self.in_plan_mode(bot)
+        {
+            let op = Op::Answer {
+                question: question.clone(),
+                choice: DENY.into(),
+            };
+            if let Err((_, e)) = self.send_op(bot, op, Waiter::Decision) {
+                log!("bot {bot}: plan-mode refusal of unclassified question not sent: {e}");
+            }
+            return;
         }
         if let Event::Apple {
             request,
@@ -9896,6 +9980,8 @@ impl Core {
                     r.silent = None;
                     r.used = None;
                     r.filmstrip_step = 0;
+                } else {
+                    r.mode = TurnMode::Act;
                 }
                 if let Some(browsing) = r.browsing.take() {
                     browsing.store(true, Ordering::SeqCst);
@@ -10031,7 +10117,7 @@ impl Core {
                 r.silent = Some(reason.clone());
             }
             Event::Steered { text } => {
-                if let Some(i) = r.steered.iter().position(|t| t == text) {
+                if let Some(i) = r.steered.iter().position(|(t, _)| t == text) {
                     r.steered.remove(i);
                 }
             }
@@ -10218,6 +10304,33 @@ impl Core {
         match self.working_mail(bot) {
             Some(seq) => self.store.mail_askers(seq),
             None => Ok(Vec::new()),
+        }
+    }
+
+    /// Whether `bot`'s currently running turn is in read-only Plan mode.
+    fn in_plan_mode(&self, bot: &str) -> bool {
+        self.engines.get(bot).is_some_and(|r| r.mode.is_plan())
+    }
+
+    /// Service-level defense-in-depth gate: while a bot's active turn is in `TurnMode::Plan`,
+    /// deny any mutating permission kind, hard-stop, or unconfirmed connector tool automatically
+    /// without prompting the user or executing it.
+    fn plan_mode_denies(&self, bot: &str, kind: Kind, target: &str, title: &str) -> bool {
+        if !self.in_plan_mode(bot) {
+            return false;
+        }
+        if self.is_hard_stop_action(bot, kind, target, title) {
+            return true;
+        }
+        match kind {
+            Kind::Write
+            | Kind::Run
+            | Kind::AppleChange
+            | Kind::BrowserAct
+            | Kind::Desktop
+            | Kind::HardStop => true,
+            Kind::Connector => !self.store.is_confirmed_read(bot, target).unwrap_or(false),
+            Kind::Read | Kind::BrowserRead | Kind::AppleRead => false,
         }
     }
 
@@ -10453,20 +10566,20 @@ impl Core {
                         }
                         self.drain_queue(bot);
                     }
-                    (Settles::Steer(text), Some(_)) => {
+                    (Settles::Steer(text, mode), Some(_)) => {
                         if let Some(r) = self.engines.get_mut(bot)
-                            && let Some(i) = r.steered.iter().position(|t| t == text)
+                            && let Some(i) = r.steered.iter().position(|(t, _)| t == text)
                         {
                             r.steered.remove(i);
                         }
-                        self.requeue(bot, &conversation, vec![text.clone()]);
+                        self.requeue(bot, &conversation, vec![(text.clone(), *mode)]);
                         self.drain_queue(bot);
                     }
                     _ => {}
                 }
                 let rewound = matches!(settles, Settles::Rewind(..));
                 let result = match (&settles, error) {
-                    (Settles::Steer(_), Some(_)) => Ok(json!({"queued": true})),
+                    (Settles::Steer(..), Some(_)) => Ok(json!({"queued": true})),
                     (_, Some(e)) => Err(("engine_error", e)),
                     (_, None) => Ok(forked.map_or(json!({}), |c| json!({"conversation": c.id}))),
                 };
@@ -11243,8 +11356,16 @@ impl Core {
                         depth,
                     },
                 };
-                self.send_prompt(bot, Outgoing { nonce, text }, waiter)
-                    .map_err(|(_, e)| e)
+                self.send_prompt(
+                    bot,
+                    Outgoing {
+                        nonce,
+                        text,
+                        mode: TurnMode::Act,
+                    },
+                    waiter,
+                )
+                .map_err(|(_, e)| e)
             }
         };
         let mut run = run_of(
@@ -11782,6 +11903,9 @@ impl Core {
         args: &serde_json::Map<String, Value>,
     ) -> Result<String, String> {
         let r = self.engines.get(bot).ok_or("the bot is not running")?;
+        if r.mode.is_plan() {
+            return Err("Blocked: this turn is in Plan mode (read-only).".into());
+        }
         // Not offered in a routine, in work for another bot, or after 3 in a row.
         let chain = match r.later {
             Some(n) if n < LATER_CHAIN => n + 1,
@@ -11897,6 +12021,7 @@ impl Core {
         let prompt = Outgoing {
             nonce,
             text: later_text(&row.note),
+            mode: TurnMode::Act,
         };
         let sent = self.send_prompt_to(bot, Some(&row.conversation), prompt, |prompt| {
             Waiter::Later { id, chain, prompt }

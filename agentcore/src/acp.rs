@@ -1064,7 +1064,9 @@ impl Bridge {
                 )
             }
             // An installed agent has its own tools: `check_back` is never offered to it.
-            Op::Prompt { nonce, text, .. } => {
+            Op::Prompt {
+                nonce, text, mode, ..
+            } => {
                 let ready = match (&self.session, self.turn) {
                     (_, true) => Err("the engine is busy with a turn".to_owned()),
                     _ if self.opening => Err("a conversation is being opened".to_owned()),
@@ -1088,6 +1090,12 @@ impl Bridge {
                             ) {
                                 blocks.push(json!({"type": "text", "text": ctx}));
                             }
+                        }
+                        if mode.is_plan() {
+                            blocks.push(json!({
+                                "type": "text",
+                                "text": "Plan mode (read-only): inspect and propose a concrete plan without modifying files, running commands, or performing external actions."
+                            }));
                         }
                         blocks.push(json!({"type": "text", "text": text}));
                         let params = json!({"sessionId": session, "prompt": blocks});

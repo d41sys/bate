@@ -55,6 +55,40 @@ pub struct Request {
     pub op: Op,
 }
 
+/// Whether a turn may change files / run actions (`Act`) or is strictly read-only (`Plan`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnMode {
+    #[default]
+    Act,
+    Plan,
+}
+
+impl TurnMode {
+    pub fn is_act(&self) -> bool {
+        *self == Self::Act
+    }
+
+    pub fn is_plan(&self) -> bool {
+        *self == Self::Plan
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Act => "act",
+            Self::Plan => "plan",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "act" => Some(Self::Act),
+            "plan" => Some(Self::Plan),
+            _ => None,
+        }
+    }
+}
+
 /// Every operation an engine implements. Closed: an unknown `type` does not parse.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -74,6 +108,9 @@ pub enum Op {
     ///
     /// `check_back`: the turn is offered the `check_back` tool (only a turn the person started
     /// in the bot's own chat, and the later turns that follow from it, are).
+    ///
+    /// `mode`: `act` (default) allows normal tools and permissions; `plan` restricts the turn
+    /// to read-only inspection and planning without mutating files or running external actions.
     Prompt {
         nonce: String,
         text: String,
@@ -81,6 +118,8 @@ pub enum Op {
         check: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check_back: bool,
+        #[serde(default, skip_serializing_if = "TurnMode::is_act")]
+        mode: TurnMode,
     },
     /// Add a message to the turn that is running.
     Steer { text: String },
@@ -670,5 +709,62 @@ mod tests {
                 output: 45,
             }
         );
+    }
+
+    #[test]
+    fn turn_mode_serde_defaults_omits_act_round_trips_plan_and_rejects_invalid() {
+        assert_eq!(TurnMode::default(), TurnMode::Act);
+        assert!(TurnMode::Act.is_act() && !TurnMode::Act.is_plan());
+        assert!(TurnMode::Plan.is_plan() && !TurnMode::Plan.is_act());
+        assert_eq!(TurnMode::parse("act"), Some(TurnMode::Act));
+        assert_eq!(TurnMode::parse("plan"), Some(TurnMode::Plan));
+        assert_eq!(TurnMode::parse("bogus"), None);
+
+        // Existing prompt JSON without `mode` deserializes cleanly as `TurnMode::Act`.
+        let legacy: Op =
+            serde_json::from_value(json!({"type": "prompt", "nonce": "n1", "text": "hello"}))
+                .unwrap();
+        assert_eq!(
+            legacy,
+            Op::Prompt {
+                nonce: "n1".into(),
+                text: "hello".into(),
+                check: false,
+                check_back: false,
+                mode: TurnMode::Act,
+            }
+        );
+        // `TurnMode::Act` is omitted on serialization so wire frames stay backward-compatible.
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap(),
+            json!({"type": "prompt", "nonce": "n1", "text": "hello"})
+        );
+
+        // `"plan"` round-trips cleanly.
+        let plan_json = json!({"type": "prompt", "nonce": "n2", "text": "inspect", "mode": "plan"});
+        let plan_op: Op = serde_json::from_value(plan_json.clone()).unwrap();
+        assert_eq!(
+            plan_op,
+            Op::Prompt {
+                nonce: "n2".into(),
+                text: "inspect".into(),
+                check: false,
+                check_back: false,
+                mode: TurnMode::Plan,
+            }
+        );
+        assert_eq!(serde_json::to_value(&plan_op).unwrap(), plan_json);
+
+        // Invalid mode string fails deserialization.
+        assert!(
+            serde_json::from_value::<Op>(json!({
+                "type": "prompt",
+                "nonce": "n3",
+                "text": "hi",
+                "mode": "bogus"
+            }))
+            .is_err()
+        );
+        assert!(serde_json::from_str::<TurnMode>("\"invalid\"").is_err());
     }
 }
