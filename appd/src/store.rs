@@ -5196,6 +5196,17 @@ impl Store {
         Ok(value)
     }
 
+    /// Non-interactive variant of [`Self::secret_value`] used for startup cache warming:
+    /// never spawns a Keychain authorization prompt (`Error::Waiting` is returned immediately).
+    pub fn secret_value_silent(&self, bot: &str, name: &str) -> Result<Option<String>> {
+        let key = secret_account(bot, name);
+        let value = kc(keychain::get_silent(&key))?;
+        if let Some(ref v) = value {
+            crate::log::register_secret(key, name, v);
+        }
+        Ok(value)
+    }
+
     /// Keeps a secret the person typed, for `(site, profile?)`, and forgets an earlier one of that name.
     /// The value goes to the Keychain and nowhere else: unlike `keep`, a Keychain that refuses
     /// it fails the call, since a value in `app.db` is what this must never be.

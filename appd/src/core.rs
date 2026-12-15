@@ -11527,7 +11527,7 @@ impl Core {
                 continue;
             };
             for (name, _, _) in scoped {
-                if let Ok(Some(value)) = self.store.secret_value(&b.id, &name) {
+                if let Ok(Some(value)) = self.store.secret_value_silent(&b.id, &name) {
                     self.cache_secret(&b.id, &name, &value);
                 }
             }
