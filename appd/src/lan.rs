@@ -2600,4 +2600,43 @@ mod tests {
         let forwarded: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(forwarded["keepPrecheck"], true);
     }
+
+    #[test]
+    fn mcp_commands_are_refused_over_lan() {
+        let (client, mut backend) = UnixStream::pair().unwrap();
+        backend.set_nonblocking(true).unwrap();
+        let (tx, lines) = mpsc::channel();
+        let session = Session {
+            device: "d1".into(),
+            to: Mutex::new(client),
+            tx,
+            lines: Mutex::new(lines),
+            seen: Mutex::new(Instant::now()),
+        };
+
+        for (id, body) in [
+            ("1", r#"{"id":"1","type":"mcp_tools","mode":"all"}"#),
+            (
+                "2",
+                r#"{"id":"2","type":"mcp_call","bot":"b1","tool":"memory_list","arguments":{}}"#,
+            ),
+        ] {
+            let answer = send(&session, body.as_bytes());
+            assert_eq!(answer.status, 200);
+            let line = lock(&session.lines)
+                .recv_timeout(Duration::from_secs(1))
+                .expect("forbidden response queued");
+            let parsed: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(parsed["id"], id);
+            assert_eq!(parsed["success"], false);
+            assert_eq!(parsed["code"], "forbidden");
+        }
+
+        let mut buf = [0u8; 64];
+        assert_eq!(
+            backend.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "refused commands must never reach appd.sock"
+        );
+    }
 }

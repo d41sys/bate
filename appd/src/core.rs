@@ -38,7 +38,8 @@ use crate::clients::ClientHandle;
 use crate::hooks::{self, Hit};
 use crate::keychain;
 use crate::mcp_bridge::{
-    BridgeCall, BridgeEvent, BridgeHandle, BridgeSecretRequest, SecretError, resolve_bot_secret,
+    BridgeCall, BridgeEvent, BridgeHandle, BridgeSecretRequest, McpMode, SecretError,
+    resolve_bot_secret, tool_schemas_for,
 };
 use crate::proxy::{self, Upstream};
 use crate::store::{
@@ -263,13 +264,6 @@ pub enum Msg {
     McpBridgeEvent(BridgeEvent),
     /// A scoped `bate/resolve_secret` request arriving over a bot's loopback bridge.
     McpBridgeResolveSecret(BridgeSecretRequest),
-    /// Async completion of an `appd mcp --bot <id>` (`mcp_call`) daemon request.
-    McpCliReplied {
-        client: u64,
-        id: Value,
-        bot: String,
-        result: Result<String, String>,
-    },
     /// Async completion of a Layer-1 plugin MCP tool call (`call_plugin_tool`).
     PluginToolDone {
         client: u64,
@@ -287,14 +281,13 @@ pub enum Msg {
         orig_args: serde_json::Map<String, Value>,
         result: Result<Value, String>,
     },
-    /// An async loopback MCP bridge tool call finished off the core's thread.
+    /// An async MCP tool call finished off the core's thread.
     McpBridgeDone {
         bot: String,
-        generation: u64,
         conversation: String,
         call_id: String,
         result: Result<String, String>,
-        reply: Sender<Result<String, String>>,
+        reply: McpReply,
     },
     /// A turn undo finished off the core thread.
     TurnUndone {
@@ -971,24 +964,51 @@ struct Running {
     last_token_source: Option<String>,
 }
 
-/// A loopback MCP tool call waiting for the person to answer its `Needs you` approval card.
+/// Where an authorized MCP tool call's answer goes: either a bot's loopback ACP bridge or a
+/// local Unix socket client (`appd mcp serve` / `appd browser`).
+pub enum McpReply {
+    Bridge {
+        generation: u64,
+        reply: Sender<Result<String, String>>,
+    },
+    Client {
+        client: u64,
+        id: Value,
+        command: String,
+    },
+}
+
+impl McpReply {
+    fn generation(&self) -> Option<u64> {
+        match self {
+            McpReply::Bridge { generation, .. } => Some(*generation),
+            McpReply::Client { .. } => None,
+        }
+    }
+
+    fn is_client(&self, id: u64) -> bool {
+        matches!(self, McpReply::Client { client, .. } if *client == id)
+    }
+}
+
+/// An MCP tool call waiting for the person to answer its `Needs you` approval card.
 struct McpPending {
     bot: String,
-    generation: u64,
     conversation: String,
     tool: String,
     arguments: serde_json::Map<String, Value>,
     kind: Kind,
     target: String,
-    reply: Sender<Result<String, String>>,
+    reply: McpReply,
 }
 
-/// An in-flight async browser call initiated by the loopback MCP bridge.
+/// An in-flight async browser call initiated by an MCP tool call.
 struct McpInflight {
     bot: String,
     conversation: String,
     call_id: String,
-    reply: Sender<Result<String, String>>,
+    cancelled: Arc<AtomicBool>,
+    reply: McpReply,
 }
 
 /// Who, other than the windows, a turn's last words go to.
@@ -1455,6 +1475,7 @@ impl Core {
             Msg::ClientGone { id } => {
                 self.clients.remove(&id);
                 self.cancel_tests(None, None, Some(id));
+                self.cancel_client_mcp(id);
             }
             Msg::HookLookup { token, answer } => {
                 let reply = self.lookup_hook(&token);
@@ -1555,17 +1576,6 @@ impl Core {
             Msg::McpBridgeCall(call) => self.on_mcp_bridge_call(call),
             Msg::McpBridgeEvent(event) => self.on_mcp_bridge_event(event),
             Msg::McpBridgeResolveSecret(req) => self.on_mcp_bridge_resolve_secret(req),
-            Msg::McpCliReplied {
-                client,
-                id,
-                bot,
-                result,
-            } => {
-                let mapped = result
-                    .map(|output| json!({"output": self.scrub_text_for_bot(&bot, &output)}))
-                    .map_err(|err| ("mcp_failed", self.scrub_text_for_bot(&bot, &err)));
-                self.reply(client, &id, "mcp_call", mapped);
-            }
             Msg::PluginToolDone {
                 client,
                 id,
@@ -1637,16 +1647,21 @@ impl Core {
             }
             Msg::McpBridgeDone {
                 bot,
-                generation,
                 conversation,
                 call_id,
                 result,
                 reply,
             } => {
-                if generation != 0
-                    && self.engines.get(&bot).map(|r| r.generation) != Some(generation)
+                if let McpReply::Bridge { generation, .. } = &reply
+                    && self.engines.get(&bot).map(|r| r.generation) != Some(*generation)
                 {
-                    let _ = reply.send(Err("the bot stopped".into()));
+                    self.deliver_mcp_reply(reply, Err("the bot stopped".into()));
+                    return;
+                }
+                if matches!(reply, McpReply::Client { .. })
+                    && self.store.bot(&bot).ok().flatten().is_none()
+                {
+                    self.deliver_mcp_reply(reply, Err("the bot was deleted".into()));
                     return;
                 }
                 self.finish_mcp_bridge(&bot, &conversation, call_id, result, reply);
@@ -5605,50 +5620,51 @@ impl Core {
                 Ok(Some(json!(policy)))
             }
             "mcp_tools" => {
-                let _bot = self.bot_of(f)?;
-                Ok(Some(json!({"tools": crate::mcp_bridge::tool_schemas()})))
+                if matches!(f.get("bot"), Some(v) if !v.is_null()) {
+                    let _ = self.bot_of(f)?;
+                }
+                let mode = match f.get("mode") {
+                    None | Some(Value::Null) => McpMode::All,
+                    Some(_) => McpMode::parse(str_field(f, "mode")?).map_err(bad)?,
+                };
+                Ok(Some(json!({
+                    "mode": mode.as_str(),
+                    "tools": tool_schemas_for(mode),
+                })))
             }
             "mcp_call" => {
                 let bot = self.bot_of(f)?;
-                let tool = str_field(f, "tool")?.to_owned();
+                let conversation = self.working_conversation(f, &bot)?;
+                let mode = match f.get("mode") {
+                    None | Some(Value::Null) => McpMode::All,
+                    Some(_) => McpMode::parse(str_field(f, "mode")?).map_err(bad)?,
+                };
+                let tool = str_field(f, "tool")?.trim().to_owned();
+                if tool.is_empty() {
+                    return Err(bad("`tool` must not be empty"));
+                }
+                if !mode.allows(&tool) {
+                    return Err(bad(format!(
+                        "tool `{tool}` is not available in `{}` mode",
+                        mode.as_str()
+                    )));
+                }
                 let arguments = match f.get("arguments") {
                     None | Some(Value::Null) => serde_json::Map::new(),
                     Some(Value::Object(map)) => map.clone(),
-                    Some(_) => {
-                        return Err(("bad_request", "`arguments` must be a JSON object".into()));
-                    }
+                    Some(_) => return Err(bad("`arguments` must be a JSON object")),
                 };
-                let known = crate::mcp_bridge::tool_schemas()
-                    .as_array()
-                    .is_some_and(|list| list.iter().any(|t| t["name"].as_str() == Some(&tool)));
-                if !known {
-                    return Err(("bad_request", format!("unknown MCP tool `{tool}`")));
-                }
-                let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-                let tx = self.tx.clone();
-                let req_id = id.clone();
-                let reply_bot = bot.clone();
-                std::thread::spawn(move || {
-                    let result = match reply_rx.recv_timeout(Duration::from_secs(180)) {
-                        Ok(res) => res,
-                        Err(_) => {
-                            Err("MCP tool call timed out waiting for approval or result".into())
-                        }
-                    };
-                    let _ = tx.send(Msg::McpCliReplied {
-                        client,
-                        id: req_id,
-                        bot: reply_bot,
-                        result,
-                    });
-                });
-                self.on_mcp_bridge_call(BridgeCall {
+                self.dispatch_mcp_call(
                     bot,
-                    generation: 0,
+                    conversation,
                     tool,
                     arguments,
-                    reply: reply_tx,
-                });
+                    McpReply::Client {
+                        client,
+                        id: id.clone(),
+                        command: command.to_owned(),
+                    },
+                );
                 Ok(None)
             }
             "list_plugins" => {
@@ -5916,6 +5932,7 @@ impl Core {
     /// it, its browser and its rows go.
     fn forget_bot(&mut self, bot: &str) -> Result<Vec<browser::Handle>, Refusal> {
         self.on_engine_gone(bot);
+        self.cancel_mcp_bridge(bot, "the bot was deleted");
         // Its acceptance command, if one still runs, ends with it; whoever waits is told.
         self.stop_check(bot);
         if let Some(hold) = self.holds.remove(bot) {
@@ -7809,10 +7826,11 @@ impl Core {
             self.queue_paused.remove(bot);
             self.drain_queue(bot);
         } else {
-            // A routine that waits for its precheck does not start, and an acceptance command
-            // that runs ends.
+            // A routine that waits for its precheck does not start, an acceptance command that
+            // runs ends, and pending/in-flight MCP calls are cancelled cleanly.
             self.cancel_starts(bot, None, Some("paused"));
             self.stop_check(bot);
+            self.cancel_mcp_bridge(bot, "the bot is paused");
             if self.occupied(bot) {
                 self.send_op(bot, Op::Abort, Waiter::Quiet)?;
             }
@@ -9825,59 +9843,73 @@ impl Core {
             };
             c
         };
-        if self.is_paused(&call.bot) {
-            let _ = call.reply.send(Err("the bot is paused".into()));
+        self.dispatch_mcp_call(
+            call.bot,
+            conversation,
+            call.tool,
+            call.arguments,
+            McpReply::Bridge {
+                generation: call.generation,
+                reply: call.reply,
+            },
+        );
+    }
+
+    /// Authorizes and dispatches a local MCP tool call (either from an installed agent's loopback
+    /// bridge or from a local `appd mcp serve` / `appd browser` socket client) through Bate's
+    /// permissions, `Needs you` approval cards, pause/token limits, and transcript audit trail.
+    fn dispatch_mcp_call(
+        &mut self,
+        bot: String,
+        conversation: String,
+        tool: String,
+        arguments: serde_json::Map<String, Value>,
+        reply: McpReply,
+    ) {
+        if self.is_paused(&bot) {
+            self.deliver_mcp_reply(reply, Err("the bot is paused".into()));
             return;
         }
-        if let Some(why) = self.token_stop(&call.bot, false) {
-            let _ = call.reply.send(Err(why));
+        if let Some(why) = self.token_stop(&bot, false) {
+            self.deliver_mcp_reply(reply, Err(why));
             return;
         }
-        let (kind, target, title) =
-            match self.classify_mcp_bridge(&call.bot, &call.tool, &call.arguments) {
-                Ok(parsed) => parsed,
-                Err(why) => {
-                    let _ = call.reply.send(Err(why));
-                    return;
-                }
-            };
-        let decision = if call.tool != "list_peers"
-            && self.plan_mode_denies(&call.bot, kind, &target, &title)
+        let (kind, target, title) = match self.classify_mcp_bridge(&bot, &tool, &arguments) {
+            Ok(parsed) => parsed,
+            Err(why) => {
+                self.deliver_mcp_reply(reply, Err(why));
+                return;
+            }
+        };
+        let decision = if tool != "list_peers" && self.plan_mode_denies(&bot, kind, &target, &title)
         {
             Some(DENY)
         } else {
-            self.decide_alone_with_title(&call.bot, kind, &target, &title, Some(&conversation))
+            self.decide_alone_with_title(&bot, kind, &target, &title, Some(&conversation))
         };
         match decision {
             Some(DENY) => {
                 let call_id = format!("mcp-{}", sys::random_hex(6));
                 self.record(
-                    &call.bot,
+                    &bot,
                     &conversation,
                     serde_json::to_value(Event::ToolStart {
                         call: call_id.clone(),
-                        tool: format!("bate__{}", call.tool),
-                        args: call.arguments,
+                        tool: format!("bate__{tool}"),
+                        args: arguments,
                     })
                     .expect("serializable"),
                 );
                 self.finish_mcp_bridge(
-                    &call.bot,
+                    &bot,
                     &conversation,
                     call_id,
                     Err("not allowed by this bot's permissions".into()),
-                    call.reply,
+                    reply,
                 );
             }
             Some(APPROVE) => {
-                self.run_mcp_bridge_tool(
-                    &call.bot,
-                    call.generation,
-                    &conversation,
-                    call.tool,
-                    call.arguments,
-                    call.reply,
-                );
+                self.run_mcp_bridge_tool(&bot, &conversation, tool, arguments, reply);
             }
             _ => {
                 let qid = format!("mcp-{}", sys::random_hex(6));
@@ -9891,32 +9923,31 @@ impl Core {
                 })
                 .expect("serializable");
                 entry["mcpBridge"] = json!(true);
-                let mut inspect = vec![title.as_str(), target.as_str(), call.tool.as_str()];
-                if let Some(url) = call.arguments.get("url").and_then(Value::as_str) {
+                let mut inspect = vec![title.as_str(), target.as_str(), tool.as_str()];
+                if let Some(url) = arguments.get("url").and_then(Value::as_str) {
                     inspect.push(url);
                 }
                 attach_question_warnings(&mut entry, &inspect);
                 if let Err(e) = self.store.put_question(&conversation, &qid, &entry) {
-                    log!("bot {}: mcp question not stored: {e}", call.bot);
-                    let _ = call.reply.send(Err("could not open approval card".into()));
+                    log!("bot {bot}: mcp question not stored: {e}");
+                    self.deliver_mcp_reply(reply, Err("could not open approval card".into()));
                     return;
                 }
-                self.record(&call.bot, &conversation, entry);
+                self.record(&bot, &conversation, entry);
                 self.broadcast(&json!({"type": "bots_changed"}));
                 self.maybe_notify_push(crate::notify::EventKind::Approval, || {
-                    crate::push::payload_for_question(&self.name_of(&call.bot), &title, false)
+                    crate::push::payload_for_question(&self.name_of(&bot), &title, false)
                 });
                 self.mcp_pending.insert(
                     qid,
                     McpPending {
-                        bot: call.bot,
-                        generation: call.generation,
+                        bot,
                         conversation,
-                        tool: call.tool,
-                        arguments: call.arguments,
+                        tool,
+                        arguments,
                         kind,
                         target,
-                        reply: call.reply,
+                        reply,
                     },
                 );
             }
@@ -9969,6 +10000,9 @@ impl Core {
                 "this action is a Tier-3 hard-stop and is asked about every time",
             ));
         }
+        if choice != DENY && self.is_paused(bot) {
+            return Err(refuse_paused());
+        }
         let saved_grant = if saves {
             let (grant_target, scope) =
                 validate_grant_for_question(pending_kind, &pending_target, scope, override_target)?;
@@ -10019,7 +10053,6 @@ impl Core {
         } else {
             self.run_mcp_bridge_tool(
                 bot,
-                pending.generation,
                 conversation,
                 pending.tool,
                 pending.arguments,
@@ -10029,15 +10062,14 @@ impl Core {
         Ok(Some(json!({})))
     }
 
-    /// Executes an authorized loopback MCP bridge tool call and records its audit events.
+    /// Executes an authorized MCP tool call and records its audit events.
     fn run_mcp_bridge_tool(
         &mut self,
         bot: &str,
-        generation: u64,
         conversation: &str,
         tool: String,
         arguments: serde_json::Map<String, Value>,
-        reply: Sender<Result<String, String>>,
+        reply: McpReply,
     ) {
         let call_id = format!("mcp-{}", sys::random_hex(6));
         let full_tool = format!("bate__{tool}");
@@ -10125,12 +10157,14 @@ impl Core {
                     Ok((action, secrets)) => {
                         let req_id = format!("mcp-browser-{call_id}");
                         let cancelled = Arc::new(AtomicBool::new(false));
+                        let generation = reply.generation().unwrap_or(0);
                         self.mcp_inflight.insert(
                             req_id.clone(),
                             McpInflight {
                                 bot: bot.to_owned(),
                                 conversation: conversation.to_owned(),
                                 call_id,
+                                cancelled: Arc::clone(&cancelled),
                                 reply,
                             },
                         );
@@ -10172,7 +10206,6 @@ impl Core {
                     };
                     let _ = tx.send(Msg::McpBridgeDone {
                         bot,
-                        generation,
                         conversation,
                         call_id,
                         result,
@@ -10199,7 +10232,6 @@ impl Core {
                                 .map_err(|err| browser::redact(&err, &secrets));
                             let _ = tx.send(Msg::McpBridgeDone {
                                 bot,
-                                generation,
                                 conversation,
                                 call_id,
                                 result,
@@ -10263,7 +10295,6 @@ impl Core {
                     };
                     let _ = tx.send(Msg::McpBridgeDone {
                         bot,
-                        generation,
                         conversation,
                         call_id,
                         result,
@@ -10323,17 +10354,62 @@ impl Core {
         }
     }
 
+    fn scrub_mcp_result(
+        &self,
+        bot: &str,
+        result: Result<String, String>,
+    ) -> Result<String, String> {
+        let registered = match self.store.secrets_scoped(bot) {
+            Ok(rows) => rows,
+            Err(e) => return Err(format!("could not read secrets to scrub output: {e}")),
+        };
+        if !registered.is_empty() {
+            let cached = self.secret_cache.get(bot);
+            let missing = registered
+                .iter()
+                .any(|(name, _, _)| cached.is_none_or(|m| !m.iter().any(|(n, _)| n == name)));
+            if missing {
+                return Err("could not read secrets to scrub output: secrets are not ready".into());
+            }
+        }
+        let scrub = |text: &str| {
+            let after_cache = self.scrub_text_for_bot(bot, text);
+            crate::log::redact_for_bot(bot, &after_cache)
+        };
+        match result {
+            Ok(out) => Ok(scrub(&out)),
+            Err(err) => Err(scrub(&err)),
+        }
+    }
+
+    fn deliver_mcp_reply(&mut self, reply: McpReply, result: Result<String, String>) {
+        match reply {
+            McpReply::Bridge { reply, .. } => {
+                let _ = reply.send(result);
+            }
+            McpReply::Client {
+                client,
+                id,
+                command,
+            } => {
+                let wire = match result {
+                    Ok(output) => Ok(json!({"output": output, "isError": false})),
+                    Err(err) => Err(("tool_error", err)),
+                };
+                self.reply(client, &id, &command, wire);
+            }
+        }
+    }
+
     fn finish_mcp_bridge(
         &mut self,
         bot: &str,
         conversation: &str,
         call_id: String,
         result: Result<String, String>,
-        reply: Sender<Result<String, String>>,
+        reply: McpReply,
     ) {
-        let result = result
-            .map(|out| crate::log::redact_for_bot(bot, &out))
-            .map_err(|err| crate::log::redact_for_bot(bot, &err));
+        let result = self.scrub_mcp_result(bot, result);
         let (output, is_error) = match &result {
             Ok(out) => (out.clone(), false),
             Err(err) => (err.clone(), true),
@@ -10349,21 +10425,39 @@ impl Core {
             })
             .expect("serializable"),
         );
-        let _ = reply.send(result);
+        self.deliver_mcp_reply(reply, result);
     }
 
-    /// Cancels all pending/in-flight loopback MCP bridge calls for `bot` when its engine stops.
-    fn cancel_mcp_bridge(&mut self, bot: &str) {
+    /// Cancels all pending/in-flight MCP tool calls for `bot` when it is paused, its engine stops,
+    /// or it is deleted.
+    fn cancel_mcp_bridge(&mut self, bot: &str, reason: &str) {
         let pending_ids: Vec<String> = self
             .mcp_pending
             .iter()
             .filter(|(_, p)| p.bot == bot)
             .map(|(k, _)| k.clone())
             .collect();
+        let mut closed_any = false;
         for qid in pending_ids {
             if let Some(p) = self.mcp_pending.remove(&qid) {
-                let _ = p.reply.send(Err("the bot stopped".into()));
+                if self
+                    .store
+                    .take_question(&p.conversation, &qid)
+                    .unwrap_or(false)
+                {
+                    self.broadcast(&json!({
+                        "type": "question_closed",
+                        "bot": p.bot,
+                        "conversation": p.conversation,
+                        "question": qid,
+                    }));
+                    closed_any = true;
+                }
+                self.deliver_mcp_reply(p.reply, Err(reason.to_owned()));
             }
+        }
+        if closed_any {
+            self.broadcast(&json!({"type": "bots_changed"}));
         }
         let inflight_ids: Vec<String> = self
             .mcp_inflight
@@ -10373,7 +10467,49 @@ impl Core {
             .collect();
         for rid in inflight_ids {
             if let Some(i) = self.mcp_inflight.remove(&rid) {
-                let _ = i.reply.send(Err("the bot stopped".into()));
+                i.cancelled.store(true, Ordering::SeqCst);
+                self.deliver_mcp_reply(i.reply, Err(reason.to_owned()));
+            }
+        }
+    }
+
+    /// Cleans up pending approval cards and in-flight browser calls owned by a disconnected socket client.
+    fn cancel_client_mcp(&mut self, client_id: u64) {
+        let pending_ids: Vec<String> = self
+            .mcp_pending
+            .iter()
+            .filter(|(_, p)| p.reply.is_client(client_id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut closed_any = false;
+        for qid in pending_ids {
+            if let Some(p) = self.mcp_pending.remove(&qid)
+                && self
+                    .store
+                    .take_question(&p.conversation, &qid)
+                    .unwrap_or(false)
+            {
+                self.broadcast(&json!({
+                    "type": "question_closed",
+                    "bot": p.bot,
+                    "conversation": p.conversation,
+                    "question": qid,
+                }));
+                closed_any = true;
+            }
+        }
+        if closed_any {
+            self.broadcast(&json!({"type": "bots_changed"}));
+        }
+        let inflight_ids: Vec<String> = self
+            .mcp_inflight
+            .iter()
+            .filter(|(_, i)| i.reply.is_client(client_id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for rid in inflight_ids {
+            if let Some(i) = self.mcp_inflight.remove(&rid) {
+                i.cancelled.store(true, Ordering::SeqCst);
             }
         }
     }
@@ -13235,7 +13371,7 @@ impl Core {
         if let Some(typing) = r.typing.take() {
             typing.store(true, Ordering::SeqCst);
         }
-        self.cancel_mcp_bridge(bot);
+        self.cancel_mcp_bridge(bot, "the bot stopped");
         self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
         let _ = r.child.kill();
         let status = r.child.wait();
