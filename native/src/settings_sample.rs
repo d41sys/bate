@@ -32,6 +32,12 @@ pub fn answer(command: &str) -> Option<Value> {
         "get_quick_ask" | "set_quick_ask" => {
             json!({"shortcut": "Ctrl+Alt+Space", "selection": true, "screenshot": false})
         }
+        "get_notifications" | "set_notifications" => json!({
+            "level": "approvals_only",
+            "quietStart": "22:00",
+            "quietEnd": "08:00",
+            "snoozeUntilMs": 0
+        }),
         "get_update" | "check_update" => update,
         "install_update" => json!({"state": "waiting", "current": "0.9.0",
             "available": "0.9.1", "error": null}),

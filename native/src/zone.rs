@@ -38,6 +38,17 @@ impl Zone {
     fn at(self, ms: i64) -> Fixed {
         Fixed(self.offset(ms))
     }
+
+    /// Local minutes since midnight (`0..1440`) at `ms` in this zone.
+    pub fn minutes(self, ms: i64) -> u16 {
+        minutes_with(ms, |t| self.offset(t))
+    }
+}
+
+/// Local minutes since midnight (`0..1440`) at `ms` given the zone's UTC offset in minutes at `ms`.
+fn minutes_with(ms: i64, offset_at: impl Fn(i64) -> i32) -> u16 {
+    let offset = i64::from(offset_at(ms)) * 60_000;
+    ((ms + offset).rem_euclid(DAY) / 60_000) as u16
 }
 
 /// The first moment of the calendar day that `ms` falls in, given a function returning the zone's
@@ -98,6 +109,19 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_zone_reports_local_minutes_since_midnight() {
+        let ms = Fixed(0).ms(2026, 11, 30, 21, 45);
+        assert_eq!(Zone::Fixed(0).minutes(ms), 21 * 60 + 45);
+        assert_eq!(Zone::Fixed(60).minutes(ms), 22 * 60 + 45);
+        assert_eq!(Zone::Fixed(-90).minutes(ms), 20 * 60 + 15);
+        assert_eq!(Zone::Fixed(0).minutes(Fixed(0).ms(2026, 11, 30, 0, 0)), 0);
+        assert_eq!(
+            Zone::Fixed(0).minutes(Fixed(0).ms(2026, 11, 30, 23, 59)),
+            23 * 60 + 59
+        );
+    }
+
+    #[test]
     fn the_system_zone_has_a_midnight_before_the_moment_and_within_a_day() {
         let ms = Fixed(0).ms(2025, 7, 1, 12, 0);
         let midnight = Zone::Local.midnight(ms);
@@ -141,5 +165,55 @@ mod tests {
             assert!(m <= ms);
             assert_eq!(midnight_with(m, off), m);
         }
+    }
+
+    #[test]
+    fn minutes_on_dst_fall_back_day_tracks_wall_clock_without_60m_drift() {
+        // Europe/Berlin fall-back on 2025-10-26: 03:00 CEST (+120) -> 02:00 CET (+60) at 01:00 UTC.
+        let transition = Fixed(0).ms(2025, 10, 26, 1, 0);
+        let off = |t: i64| if t < transition { 120 } else { 60 };
+
+        assert_eq!(minutes_with(Fixed(120).ms(2025, 10, 26, 0, 30), off), 30);
+        assert_eq!(
+            minutes_with(Fixed(60).ms(2025, 10, 26, 2, 30), off),
+            2 * 60 + 30
+        );
+        assert_eq!(
+            minutes_with(Fixed(60).ms(2025, 10, 26, 21, 59), off),
+            21 * 60 + 59
+        );
+        assert_eq!(
+            minutes_with(Fixed(60).ms(2025, 10, 26, 22, 0), off),
+            22 * 60
+        );
+        assert_eq!(
+            minutes_with(Fixed(60).ms(2025, 10, 26, 23, 30), off),
+            23 * 60 + 30
+        );
+    }
+
+    #[test]
+    fn minutes_on_dst_spring_forward_day_tracks_wall_clock_without_60m_drift() {
+        // Europe/Berlin spring-forward on 2025-03-30: 02:00 CET (+60) -> 03:00 CEST (+120) at 01:00 UTC.
+        let transition = Fixed(0).ms(2025, 3, 30, 1, 0);
+        let off = |t: i64| if t < transition { 60 } else { 120 };
+
+        assert_eq!(minutes_with(Fixed(60).ms(2025, 3, 30, 0, 30), off), 30);
+        assert_eq!(
+            minutes_with(Fixed(120).ms(2025, 3, 30, 3, 30), off),
+            3 * 60 + 30
+        );
+        assert_eq!(
+            minutes_with(Fixed(120).ms(2025, 3, 30, 21, 59), off),
+            21 * 60 + 59
+        );
+        assert_eq!(
+            minutes_with(Fixed(120).ms(2025, 3, 30, 22, 0), off),
+            22 * 60
+        );
+        assert_eq!(
+            minutes_with(Fixed(120).ms(2025, 3, 30, 23, 30), off),
+            23 * 60 + 30
+        );
     }
 }

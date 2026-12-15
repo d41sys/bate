@@ -88,6 +88,32 @@ pub fn install(service: &Fixture, signed_in: bool) -> Machine {
             then: vec![json!({"type": "quick_ask_changed"})],
         }
     });
+    // Notification policy changes as set, and the service broadcasts `notifications_changed`.
+    let notify_policy = Arc::new(Mutex::new(json!({
+        "level": "approvals_only",
+        "quietStart": "22:00",
+        "quietEnd": "08:00",
+        "snoozeUntilMs": 0
+    })));
+    let read_notify = Arc::clone(&notify_policy);
+    service.answer_with("get_notifications", move |_, _| {
+        read_notify
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    });
+    service.answer_with("set_notifications", move |_, request| {
+        let mut now = notify_policy.lock().unwrap_or_else(|e| e.into_inner());
+        for field in ["level", "quietStart", "quietEnd", "snoozeUntilMs"] {
+            if let Some(value) = request.get(field) {
+                now[field] = value.clone();
+            }
+        }
+        Reply {
+            data: now.clone(),
+            then: vec![json!({"type": "notifications_changed"})],
+        }
+    });
     service.answer(
         "quick_context",
         json!({"quote": SELECTED, "quoteError": null,

@@ -413,6 +413,13 @@ export const answers = (now) => {
     open_helper_settings: {},
     get_quick_ask: { shortcut: "Ctrl+Alt+Space", selection: true, screenshot: false },
     set_quick_ask: { shortcut: "Ctrl+Alt+Space", selection: true, screenshot: false },
+    get_notifications: { level: "approvals_only", quietStart: "22:00", quietEnd: "08:00", snoozeUntilMs: 0 },
+    set_notifications: (f) => ({
+      level: f.level ?? "approvals_only",
+      quietStart: f.quietStart ?? "22:00",
+      quietEnd: f.quietEnd ?? "08:00",
+      snoozeUntilMs: f.snoozeUntilMs ?? 0,
+    }),
     quick_context: { quote: "Nothing in the binary checks a signature yet.", quoteError: null, windows: null, windowsError: null },
     quick_shot: { path: "attachments/shot.png" },
     get_update: { state: "ready", current: "0.9.0", available: "0.9.1", error: null },

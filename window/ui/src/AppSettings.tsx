@@ -1,16 +1,24 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Devices } from "./Devices.tsx";
 import { Group, Problem, Saved, Setting, useSaves } from "./Form.tsx";
 import { Helper } from "./Helper.tsx";
 import { KeychainNotice } from "./Keychain.tsx";
+import {
+  isNotificationLevel,
+  isSnoozed,
+  type NotificationPolicy,
+  ONE_HOUR_MS,
+  snoozeSummary,
+  untilTomorrowMs,
+} from "./notifications.ts";
 import { QuickSettings } from "./QuickSettings.tsx";
 import { Updates } from "./Updates.tsx";
 import { inShell, listen, type Look, openInBrowser, request, savedLook, setLook } from "./service.ts";
 
 /** The app's own settings, in one scroll. `settings-<key>` is the id of a section's heading, which the list and the palette focus. */
-const SECTIONS = { appearance: "Appearance", chatgpt: "ChatGPT", model: "Model server", devices: "Other devices", helper: "Bate Helper", quick: "Quick Ask", updates: "Updates", report: "Bug report" };
+const SECTIONS = { appearance: "Appearance", chatgpt: "ChatGPT", model: "Model server", devices: "Other devices", helper: "Bate Helper", quick: "Quick Ask", updates: "Updates", notifications: "Notifications", report: "Bug report" };
 export type SettingsSection = keyof typeof SECTIONS;
-const PAGES: Record<SettingsSection, () => React.JSX.Element> = { appearance: Appearance, chatgpt: ChatGpt, model: ModelServer, devices: Devices, helper: Helper, quick: QuickSettings, updates: Updates, report: Report };
+const PAGES: Record<SettingsSection, () => React.JSX.Element> = { appearance: Appearance, chatgpt: ChatGpt, model: ModelServer, devices: Devices, helper: Helper, quick: QuickSettings, updates: Updates, notifications: Notifications, report: Report };
 /** Another device on the network may not read the sign-in, the model server, the devices, the helper or Quick Ask; its browser has its own appearance. */
 const SHELL_ONLY: SettingsSection[] = ["appearance", "chatgpt", "model", "devices", "helper", "quick"];
 export const settingsSections = (Object.keys(SECTIONS) as SettingsSection[]).filter((s) => inShell || !SHELL_ONLY.includes(s));
@@ -146,6 +154,150 @@ function ModelServer() {
             <Problem text={error("remove")} />
           </div>
         </form>
+      )}
+    </Group>
+  );
+}
+
+function Notifications() {
+  const [policy, setPolicy] = useState<NotificationPolicy>();
+  const [quietStart, setQuietStart] = useState("");
+  const [quietEnd, setQuietEnd] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  const { run, fail, edit, saved, error } = useSaves();
+  const gone = useRef(false);
+  const latest = useRef(0);
+
+  const apply = (next: NotificationPolicy) => {
+    setPolicy(next);
+    setQuietStart(next.quietStart);
+    setQuietEnd(next.quietEnd);
+    setNow(Date.now());
+  };
+
+  useEffect(() => {
+    gone.current = false;
+    const load = () => {
+      const mine = ++latest.current;
+      void request<NotificationPolicy>("get_notifications").then(
+        (next) => {
+          if (gone.current || mine !== latest.current) return;
+          apply(next);
+        },
+        (e: Error) => {
+          if (gone.current || mine !== latest.current) return;
+          fail("load", e.message);
+        },
+      );
+    };
+    load();
+    const stop = listen((frame) => {
+      if (frame.type === "notifications_changed") load();
+    });
+    return () => {
+      gone.current = true;
+      stop();
+    };
+  }, []);
+
+  const snoozed = policy ? isSnoozed(policy.snoozeUntilMs, now) : false;
+
+  useEffect(() => {
+    if (!snoozed) return;
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [snoozed]);
+
+  return (
+    <Group id="settings-notifications" title="Notifications">
+      {!policy && !error("load") && <p className="note">Loading…</p>}
+      <Problem text={error("load")} />
+      {policy && (
+        <>
+          <Setting id="notifications-level" title="Level" hint="When Bate alerts you while the window is not in front." error={error("level")} saved={saved("level")}>
+            <select
+              value={policy.level}
+              onChange={(e) => {
+                const level = e.target.value;
+                if (!isNotificationLevel(level)) return;
+                void run("level", request<NotificationPolicy>("set_notifications", { level }).then(apply));
+              }}
+            >
+              <option value="approvals_only">Approvals only</option>
+              <option value="briefs_and_approvals">Briefs and approvals</option>
+              <option value="silent">Silent</option>
+            </select>
+          </Setting>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run(
+                "quiet",
+                request<NotificationPolicy>("set_notifications", { quietStart: quietStart.trim(), quietEnd: quietEnd.trim() }).then(apply),
+              );
+            }}
+          >
+            <Setting id="notifications-quiet-start" title="Quiet hours start" hint="Local 24-hour HH:MM (empty turns quiet hours off)." error={error("quiet")}>
+              <input
+                className="short"
+                placeholder="22:00"
+                value={quietStart}
+                onChange={(e) => (edit("quiet"), setQuietStart(e.target.value))}
+              />
+            </Setting>
+            <Setting id="notifications-quiet-end" title="Quiet hours end" hint="Local 24-hour HH:MM.">
+              <input
+                className="short"
+                placeholder="08:00"
+                value={quietEnd}
+                onChange={(e) => (edit("quiet"), setQuietEnd(e.target.value))}
+              />
+            </Setting>
+            <div className="actions">
+              <button>Save</button>
+              {(policy.quietStart || policy.quietEnd || quietStart || quietEnd) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void run("quiet", request<NotificationPolicy>("set_notifications", { quietStart: "", quietEnd: "" }).then(apply))
+                  }
+                >
+                  Clear
+                </button>
+              )}
+              <Saved on={saved("quiet")} />
+            </div>
+          </form>
+          <Setting title="Snooze" hint={snoozeSummary(policy.snoozeUntilMs, now)} error={error("snooze")} saved={saved("snooze")}>
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  void run("snooze", request<NotificationPolicy>("set_notifications", { snoozeUntilMs: Date.now() + ONE_HOUR_MS }).then(apply))
+                }
+              >
+                1 hour
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void run("snooze", request<NotificationPolicy>("set_notifications", { snoozeUntilMs: untilTomorrowMs(Date.now()) }).then(apply))
+                }
+              >
+                Until tomorrow
+              </button>
+              <button
+                type="button"
+                disabled={!snoozed}
+                onClick={() =>
+                  void run("snooze", request<NotificationPolicy>("set_notifications", { snoozeUntilMs: 0 }).then(apply))
+                }
+              >
+                Clear
+              </button>
+            </>
+          </Setting>
+        </>
       )}
     </Group>
   );

@@ -87,6 +87,7 @@ fn shell_from(setup: Setup) -> Shell {
             && (!open || a.state.loaded)
             && native::first_run::needed(a).is_some()
             && a.state.pages.get("shell:quick").is_some()
+            && a.state.pages.get(native::notify::POLICY).is_some()
             && a.state.idle()
     });
     rt.finish_rows();
@@ -197,6 +198,7 @@ fn a_window_that_is_not_made_ready_asks_for_none_of_it() {
         "get_chatgpt",
         "get_provider",
         "get_keychain",
+        "get_notifications",
     ] {
         assert!(requests_of(&w.service, command).is_empty(), "{command}");
     }
@@ -1017,6 +1019,137 @@ fn the_dock_badge_counts_the_conversations_that_need_the_person() {
         badges.windows(2).all(|pair| pair[0] != pair[1]),
         "{badges:?}"
     );
+}
+
+#[test]
+fn notification_banners_obey_silent_quiet_hours_and_snooze_while_dock_badge_counts_on() {
+    let mut s = shell();
+    let initial_badge = s.w.rt.state().shell.notices.badge().unwrap_or(0);
+    // Visiting and leaving Settings must never drop the shell-scoped notification policy.
+    open_settings(&mut s);
+    press(&mut s.w, "activity");
+    idle(&mut s.w);
+    assert!(
+        s.w.rt
+            .state()
+            .state
+            .pages
+            .get(native::notify::POLICY)
+            .is_some(),
+        "shell:notifications stays cached after leaving Settings"
+    );
+
+    let set_policy = |s: &mut Shell, policy: Value| {
+        s.w.service.answer("get_notifications", policy.clone());
+        s.w.service.send(json!({"type": "notifications_changed"}));
+        settle(&mut s.w.rt, |a| {
+            a.state.pages.get(native::notify::POLICY) == Some(&policy) && a.state.idle()
+        });
+        s.w.rt.finish_rows();
+    };
+
+    // 1. Silent suppresses banners while still updating the Dock badge.
+    set_policy(
+        &mut s,
+        json!({"level": "silent", "quietStart": "", "quietEnd": "", "snoozeUntilMs": 0}),
+    );
+    say(&mut s.w, "b2", question("q-silent", "run", "ls -l"));
+    settle(&mut s.w.rt, |a| {
+        a.state.idle() && a.shell.notices.badge() == Some(initial_badge + 1)
+    });
+    barrier(&mut s.w);
+    assert!(
+        s.notes.posts().is_empty(),
+        "silent policy must suppress macOS banners"
+    );
+
+    // 2. Active quiet hours (`21:00`..`08:00` covers `picture_now` 21:45) suppress banners.
+    set_policy(
+        &mut s,
+        json!({"level": "approvals_only", "quietStart": "21:00", "quietEnd": "08:00", "snoozeUntilMs": 0}),
+    );
+    say(&mut s.w, "b2", question("q-quiet", "run", "ls -a"));
+    barrier(&mut s.w);
+    assert!(
+        s.notes.posts().is_empty(),
+        "quiet hours must suppress macOS banners"
+    );
+
+    // 3. Active temporary snooze suppresses banners even outside quiet hours.
+    set_policy(
+        &mut s,
+        json!({
+            "level": "approvals_only",
+            "quietStart": "",
+            "quietEnd": "",
+            "snoozeUntilMs": picture_now() + 3_600_000,
+        }),
+    );
+    say(&mut s.w, "b2", question("q-snoozed", "run", "pwd"));
+    barrier(&mut s.w);
+    assert!(
+        s.notes.posts().is_empty(),
+        "snooze must suppress macOS banners"
+    );
+
+    // 4. Clearing snooze resumes banners immediately.
+    set_policy(
+        &mut s,
+        json!({"level": "approvals_only", "quietStart": "", "quietEnd": "", "snoozeUntilMs": 0}),
+    );
+    say(&mut s.w, "b2", question("q-live", "run", "whoami"));
+    posted(&mut s, 1);
+    assert_eq!(s.notes.posts()[0].question, "q-live");
+}
+
+#[test]
+fn follow_clock_refreshes_now_before_observe_so_expired_snooze_does_not_suppress_banner() {
+    let service = Fixture::start(Data::sample());
+    let _machine = shell_made_up::install(&service, true);
+    // A snooze far in the past (1970) that is expired under live system time, but would appear
+    // active if a stale `app.now` (< 1_000_000) were used inside `notify::observe`.
+    let expired_snooze_ms: i64 = 1_000_000;
+    service.answer(
+        "get_notifications",
+        json!({
+            "level": "approvals_only",
+            "quietStart": "",
+            "quietEnd": "",
+            "snoozeUntilMs": expired_snooze_ms,
+        }),
+    );
+    let notes = Recorder::default();
+    let bridge = Bridge::start(service.socket().to_path_buf());
+    // `now: None` enables `follow_clock == true`.
+    let mut app = App::new(bridge, Zone::Fixed(0), None, None);
+    app.set_voice(Box::new(Quiet));
+    app.shell.notifier = Box::new(notes.clone());
+    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    rt.update(|app, _| shell::start(app));
+    settle(&mut rt, |a| {
+        a.connected()
+            && !a.state.bots.is_empty()
+            && a.state.pages.get(native::notify::POLICY).is_some()
+            && a.state.idle()
+    });
+    // Rewind `app.now` behind `expired_snooze_ms` to simulate an idle window whose cached clock
+    // went stale before the incoming question frame arrived.
+    rt.update(|app, _| {
+        app.now = 500_000;
+        assert!(
+            app.now_ms() > expired_snooze_ms,
+            "now_ms() returns live system time when follow_clock is true"
+        );
+    });
+    service.say("b2", question("q-after-snooze", "run", "ls -l"));
+    let seen = notes.clone();
+    settle(&mut rt, move |_| !seen.posts().is_empty());
+    assert!(
+        rt.state().now > expired_snooze_ms,
+        "take_in must refresh app.now before shell::observe"
+    );
+    assert_eq!(notes.posts().len(), 1);
+    assert_eq!(notes.posts()[0].question, "q-after-snooze");
 }
 
 // ---- The first run ----
