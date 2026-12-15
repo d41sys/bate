@@ -1831,7 +1831,11 @@ pub(crate) fn sanitize_server_instructions(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let bounded = &trimmed[..trimmed.floor_char_boundary(MAX_SERVER_INSTRUCTIONS)];
+    let stripped = crate::safety::strip_special_tokens(trimmed);
+    if stripped.is_empty() {
+        return None;
+    }
+    let bounded = &stripped[..stripped.floor_char_boundary(MAX_SERVER_INSTRUCTIONS)];
     let mut clean = neutralize_instruction_tags(bounded);
     if clean.len() > MAX_SERVER_INSTRUCTIONS {
         clean.truncate(clean.floor_char_boundary(MAX_SERVER_INSTRUCTIONS));

@@ -4,6 +4,13 @@
 //! - Credential-folder guard (`check_credential_path`): blocks `read`, `write`, `edit`,
 //!   `search`, `find_files`, and `apply_patch` from accessing sensitive credential stores
 //!   directly, via `..`, or via symlinks.
+//! - Special-token stripping & prompt-injection scanning (re-exported from `proto::safety`).
+
+#[allow(unused_imports)]
+pub use proto::safety::{
+    InjectionFinding, InjectionSeverity, REMOVED_SPECIAL_TOKEN, scan_injection,
+    strip_special_tokens,
+};
 
 use std::fs;
 use std::iter::Peekable;
