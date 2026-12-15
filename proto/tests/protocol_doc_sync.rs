@@ -1,4 +1,4 @@
-use proto::{CheckResult, Event, Op, Tokens, TurnEnd};
+use proto::{CheckResult, ConnectorHealthState, ContextReport, Event, Op, Tokens, TurnEnd};
 use serde_json::Map;
 use std::collections::BTreeSet;
 use std::fs;
@@ -20,8 +20,11 @@ enum OpKind {
     FastModel,
     Rewind,
     Compact,
+    ContextReport,
+    SideAsk,
     CallTool,
     Connectors,
+    RetryConnector,
     Instructions,
     SkillFolders,
     SkillsOff,
@@ -51,8 +54,11 @@ impl OpKind {
         Self::FastModel,
         Self::Rewind,
         Self::Compact,
+        Self::ContextReport,
+        Self::SideAsk,
         Self::CallTool,
         Self::Connectors,
+        Self::RetryConnector,
         Self::Instructions,
         Self::SkillFolders,
         Self::SkillsOff,
@@ -81,6 +87,9 @@ impl OpKind {
                 text: String::new(),
                 check: false,
                 check_back: false,
+                mode: proto::TurnMode::Act,
+                ephemeral: false,
+                output_schema: None,
             },
             Self::Steer => Op::Steer {
                 text: String::new(),
@@ -99,18 +108,27 @@ impl OpKind {
             },
             Self::FastModel => Op::FastModel {
                 model: String::new(),
+                auto_route: false,
             },
             Self::Rewind => Op::Rewind {
                 entry: String::new(),
                 fork: false,
+                keep_lesson: false,
             },
             Self::Compact => Op::Compact,
+            Self::ContextReport => Op::ContextReport,
+            Self::SideAsk => Op::SideAsk {
+                text: String::new(),
+            },
             Self::CallTool => Op::CallTool {
                 tool: String::new(),
                 args: Map::new(),
             },
             Self::Connectors => Op::Connectors {
                 connectors: Vec::new(),
+            },
+            Self::RetryConnector => Op::RetryConnector {
+                name: String::new(),
             },
             Self::Instructions => Op::Instructions {
                 text: String::new(),
@@ -179,8 +197,11 @@ impl OpKind {
             Op::FastModel { .. } => Self::FastModel,
             Op::Rewind { .. } => Self::Rewind,
             Op::Compact => Self::Compact,
+            Op::ContextReport => Self::ContextReport,
+            Op::SideAsk { .. } => Self::SideAsk,
             Op::CallTool { .. } => Self::CallTool,
             Op::Connectors { .. } => Self::Connectors,
+            Op::RetryConnector { .. } => Self::RetryConnector,
             Op::Instructions { .. } => Self::Instructions,
             Op::SkillFolders { .. } => Self::SkillFolders,
             Op::SkillsOff { .. } => Self::SkillsOff,
@@ -218,15 +239,20 @@ enum EventKind {
     Apple,
     CheckBack,
     ConnectorLoaded,
+    ConnectorHealth,
     CallOutput,
+    SideAnswer,
     Usage,
     Context,
+    ContextReport,
     Token,
     Retry,
     Fallback,
     Checked,
     BriefCard,
+    RewindLesson,
     Silent,
+    StructuredOutput,
     TurnEnd,
 }
 
@@ -249,15 +275,20 @@ impl EventKind {
         Self::Apple,
         Self::CheckBack,
         Self::ConnectorLoaded,
+        Self::ConnectorHealth,
         Self::CallOutput,
+        Self::SideAnswer,
         Self::Usage,
         Self::Context,
+        Self::ContextReport,
         Self::Token,
         Self::Retry,
         Self::Fallback,
         Self::Checked,
         Self::BriefCard,
+        Self::RewindLesson,
         Self::Silent,
+        Self::StructuredOutput,
         Self::TurnEnd,
     ];
 
@@ -339,15 +370,39 @@ impl EventKind {
                 read_only: Vec::new(),
                 destructive: Vec::new(),
             },
+            Self::ConnectorHealth => Event::ConnectorHealth {
+                name: String::new(),
+                health: ConnectorHealthState::Degraded,
+                consecutive_failures: 1,
+                retry_after_ms: None,
+                error: None,
+            },
             Self::CallOutput => Event::CallOutput {
                 request: String::new(),
                 output: String::new(),
+            },
+            Self::SideAnswer => Event::SideAnswer {
+                request: String::new(),
+                text: String::new(),
             },
             Self::Usage => Event::Usage {
                 reported: false,
                 tokens: Tokens::default(),
             },
             Self::Context => Event::Context { used: 0, size: 0 },
+            Self::ContextReport => Event::ContextReport {
+                request: String::new(),
+                report: ContextReport {
+                    segments: Vec::new(),
+                    total_tokens: 0,
+                    context_limit: 0,
+                    output_reservation: 0,
+                    input_room: 0,
+                    compaction_threshold: 0,
+                    auto_compaction_pending: false,
+                    bytes_per_token: 4.0,
+                },
+            },
             Self::Token => Event::Token {
                 request: String::new(),
                 check: false,
@@ -374,8 +429,14 @@ impl EventKind {
                 summary: String::new(),
                 actions: Vec::new(),
             },
+            Self::RewindLesson => Event::RewindLesson {
+                lesson: String::new(),
+            },
             Self::Silent => Event::Silent {
                 reason: String::new(),
+            },
+            Self::StructuredOutput => Event::StructuredOutput {
+                value: serde_json::Value::Null,
             },
             Self::TurnEnd => Event::TurnEnd {
                 reason: TurnEnd::Done,
@@ -403,15 +464,20 @@ impl EventKind {
             Event::Apple { .. } => Self::Apple,
             Event::CheckBack { .. } => Self::CheckBack,
             Event::ConnectorLoaded { .. } => Self::ConnectorLoaded,
+            Event::ConnectorHealth { .. } => Self::ConnectorHealth,
             Event::CallOutput { .. } => Self::CallOutput,
+            Event::SideAnswer { .. } => Self::SideAnswer,
             Event::Usage { .. } => Self::Usage,
             Event::Context { .. } => Self::Context,
+            Event::ContextReport { .. } => Self::ContextReport,
             Event::Token { .. } => Self::Token,
             Event::Retry { .. } => Self::Retry,
             Event::Fallback { .. } => Self::Fallback,
             Event::Checked { .. } => Self::Checked,
             Event::BriefCard { .. } => Self::BriefCard,
+            Event::RewindLesson { .. } => Self::RewindLesson,
             Event::Silent { .. } => Self::Silent,
+            Event::StructuredOutput { .. } => Self::StructuredOutput,
             Event::TurnEnd { .. } => Self::TurnEnd,
         }
     }

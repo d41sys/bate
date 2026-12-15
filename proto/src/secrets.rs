@@ -56,7 +56,7 @@ pub fn scrub(text: &str, secrets: &[(&str, &str)]) -> String {
     out
 }
 
-/// Recursively scrubs all string values inside a JSON value in place.
+/// Recursively scrubs all object keys and string values inside a JSON value in place.
 pub fn scrub_value(value: &mut serde_json::Value, secrets: &[(&str, &str)]) {
     if secrets.is_empty() {
         return;
@@ -69,8 +69,12 @@ pub fn scrub_value(value: &mut serde_json::Value, secrets: &[(&str, &str)]) {
             }
         }
         serde_json::Value::Object(map) => {
-            for v in map.values_mut() {
-                scrub_value(v, secrets);
+            let entries: Vec<(String, serde_json::Value)> =
+                std::mem::take(map).into_iter().collect();
+            for (k, mut v) in entries {
+                let clean_k = scrub(&k, secrets);
+                scrub_value(&mut v, secrets);
+                map.insert(clean_k, v);
             }
         }
         _ => {}
@@ -260,5 +264,27 @@ mod tests {
         let rendered = val.to_string();
         assert!(!rendered.contains(token), "{rendered}");
         assert!(!rendered.contains(&b64), "{rendered}");
+    }
+
+    #[test]
+    fn scrub_value_scrubs_secrets_in_both_object_keys_and_string_values() {
+        let dyn_secret = format!("dyn-key-val-{}/with+chars&77", std::process::id());
+        let dyn_b64 = encode_base64(dyn_secret.as_bytes());
+        let dyn_pct = percent(&dyn_secret, true, false);
+        let mut val = serde_json::json!({
+            format!("hdr-{dyn_secret}"): format!("val-{dyn_secret}"),
+            "nested": [{
+                format!("b64-{dyn_b64}"): format!("pct-{dyn_pct}"),
+                "plain": "ok"
+            }]
+        });
+        scrub_value(&mut val, &[("svc", &dyn_secret)]);
+        let rendered = val.to_string();
+        assert!(!rendered.contains(&dyn_secret), "{rendered}");
+        assert!(!rendered.contains(&dyn_b64), "{rendered}");
+        assert!(!rendered.contains(&dyn_pct), "{rendered}");
+        assert_eq!(val["hdr-[secret svc]"], "val-[secret svc]");
+        assert_eq!(val["nested"][0]["b64-[secret svc]"], "pct-[secret svc]");
+        assert_eq!(val["nested"][0]["plain"], "ok");
     }
 }

@@ -24,6 +24,65 @@ pub const MAX_ALLOWED_TOOL: usize = 256;
 pub const MAX_METADATA_ENTRIES: usize = 64;
 /// Most characters of a single key or value in `metadata`.
 pub const MAX_METADATA_VALUE: usize = 512;
+/// Most entries in `requires.bins`.
+pub const MAX_REQUIRED_BINS: usize = 32;
+/// Most characters of a single entry in `requires.bins`.
+pub const MAX_REQUIRED_BIN: usize = 128;
+/// Most entries in `requires.connectors`.
+pub const MAX_REQUIRED_CONNECTORS: usize = 32;
+/// Most characters of a single entry in `requires.connectors`.
+pub const MAX_REQUIRED_CONNECTOR: usize = 128;
+/// Most entries in `triggers`.
+pub const MAX_TRIGGERS: usize = 64;
+/// Most characters of a single entry in `triggers`.
+pub const MAX_TRIGGER: usize = 128;
+/// Maximum allowed `max_tokens` front matter value.
+pub const MAX_SKILL_TOKENS: usize = 65_536;
+/// Maximum byte length of a single template variable value.
+pub const MAX_TEMPLATE_VALUE: usize = 20 * 1024;
+/// Maximum byte length of rendered template output.
+pub const MAX_TEMPLATE_OUTPUT: usize = 256 * 1024;
+/// Maximum number of distinct variables allowed in one template.
+pub const MAX_TEMPLATE_VARS: usize = 64;
+/// Maximum character length of a template variable name.
+pub const MAX_TEMPLATE_VAR_NAME: usize = 64;
+/// Maximum number of options in a `select` template variable.
+pub const MAX_TEMPLATE_SELECT_OPTIONS: usize = 64;
+
+/// Prerequisites declared by a skill in its front matter (`requires:`), or the subset
+/// that is currently missing for a bot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillRequires {
+    /// Executable names expected on `PATH`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bins: Vec<String>,
+    /// Enabled connector names expected on the bot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connectors: Vec<String>,
+}
+
+impl SkillRequires {
+    pub fn is_empty(&self) -> bool {
+        self.bins.is_empty() && self.connectors.is_empty()
+    }
+}
+
+/// Kind and constraints of a typed prompt placeholder (`{{name | ...}}`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TemplateVarKind {
+    Text,
+    Default { value: String },
+    Select { options: Vec<String> },
+    Number,
+}
+
+/// One typed variable discovered in a prompt template.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateVar {
+    pub name: String,
+    pub kind: TemplateVarKind,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skill {
@@ -46,6 +105,15 @@ pub struct Skill {
     /// Optional arbitrary key-value metadata (`metadata:`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
+    /// Optional binary and connector prerequisites declared by the skill (`requires:`).
+    #[serde(default, skip_serializing_if = "SkillRequires::is_empty")]
+    pub requires: SkillRequires,
+    /// Optional trigger phrases used to prioritize the skill for a prompt (`triggers:`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<String>,
+    /// Optional token size hint declared by the skill (`max-tokens` / `max_tokens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +167,9 @@ pub fn parse(text: &str) -> Result<Skill, String> {
     let mut compatibility: Option<String> = None;
     let mut allowed_tools: Vec<String> = Vec::new();
     let mut metadata: BTreeMap<String, String> = BTreeMap::new();
+    let mut requires = SkillRequires::default();
+    let mut triggers: Vec<String> = Vec::new();
+    let mut max_tokens: Option<usize> = None;
 
     let mut i = 0;
     while i < fm_lines.len() {
@@ -154,6 +225,15 @@ pub fn parse(text: &str) -> Result<Skill, String> {
             "metadata" => {
                 metadata = parse_metadata(rest, &fm_lines, &mut i, ind)?;
             }
+            "requires" => {
+                requires = parse_requires(rest, &fm_lines, &mut i, ind)?;
+            }
+            "triggers" => {
+                triggers = parse_triggers(rest, &fm_lines, &mut i, ind)?;
+            }
+            "max-tokens" | "max_tokens" => {
+                max_tokens = Some(parse_max_tokens(rest, &fm_lines, &mut i, ind)?);
+            }
             _ => {
                 // Skip any indented block belonging to an unknown top-level key so nested entries
                 // cannot be mistaken for top-level fields.
@@ -201,6 +281,9 @@ pub fn parse(text: &str) -> Result<Skill, String> {
         compatibility,
         allowed_tools,
         metadata,
+        requires,
+        triggers,
+        max_tokens,
     })
 }
 
@@ -563,6 +646,8 @@ fn split_flow_items(s: &str, close: char) -> Result<Vec<&str>, String> {
     let mut in_double = false;
     let mut in_single = false;
     let mut escaped = false;
+    let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
     let mut close_idx = None;
     let mut items = Vec::new();
     let mut elem_start = inner_start;
@@ -593,11 +678,15 @@ fn split_flow_items(s: &str, close: char) -> Result<Vec<&str>, String> {
         match c {
             '"' => in_double = true,
             '\'' => in_single = true,
-            ',' => {
+            '[' => bracket_depth += 1,
+            '{' => brace_depth += 1,
+            ']' if bracket_depth > 0 => bracket_depth -= 1,
+            '}' if brace_depth > 0 => brace_depth -= 1,
+            ',' if bracket_depth == 0 && brace_depth == 0 => {
                 items.push(&s[elem_start..idx]);
                 elem_start = idx + 1;
             }
-            _ if c == close => {
+            _ if c == close && bracket_depth == 0 && brace_depth == 0 => {
                 items.push(&s[elem_start..idx]);
                 close_idx = Some(idx);
                 break;
@@ -819,6 +908,621 @@ fn parse_metadata(
         insert_metadata(&mut map, &k, value)?;
     }
     Ok(map)
+}
+
+fn parse_string_sequence(
+    field: &str,
+    raw_rest: &str,
+    lines: &[&str],
+    i: &mut usize,
+    key_indent: usize,
+    allow_block: bool,
+) -> Result<Vec<String>, String> {
+    let trimmed = trim_spaces(raw_rest);
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        if !allow_block {
+            return Err(format!("`{field}` must be a list"));
+        }
+        let mut items = Vec::new();
+        while *i < lines.len() {
+            let line = lines[*i];
+            if is_blank(line) {
+                *i += 1;
+                continue;
+            }
+            let ind = indent_of(line);
+            let line_trimmed = trim_spaces(line);
+            if line_trimmed.starts_with('#') {
+                if ind > key_indent {
+                    *i += 1;
+                    continue;
+                }
+                break;
+            }
+            if ind >= key_indent
+                && let Some(after_dash) = line_trimmed.strip_prefix('-')
+                && (after_dash.is_empty() || after_dash.starts_with([' ', '\t']))
+            {
+                let item_raw = trim_spaces(after_dash);
+                if item_raw.is_empty() || item_raw.starts_with('#') {
+                    return Err(format!("`{field}` entries must not be empty"));
+                }
+                let item = unquote_yaml_scalar(item_raw).map_err(|e| format!("`{field}`: {e}"))?;
+                items.push(item);
+                *i += 1;
+                continue;
+            }
+            break;
+        }
+        Ok(items)
+    } else if trimmed.starts_with('[') {
+        let raw_elems = split_flow_items(trimmed, ']').map_err(|e| format!("`{field}`: {e}"))?;
+        if raw_elems.len() == 1 && trim_spaces(raw_elems[0]).is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut items = Vec::new();
+        for (idx, elem) in raw_elems.iter().enumerate() {
+            let elem = trim_spaces(elem);
+            if elem.is_empty() {
+                if idx + 1 == raw_elems.len() {
+                    continue;
+                }
+                return Err(format!("`{field}` entries must not be empty"));
+            }
+            items.push(unquote_yaml_scalar(elem).map_err(|e| format!("`{field}`: {e}"))?);
+        }
+        Ok(items)
+    } else {
+        let scalar = if allow_block {
+            read_scalar_value(raw_rest, lines, i, key_indent)
+                .map_err(|e| format!("`{field}`: {e}"))?
+        } else {
+            unquote_yaml_scalar(raw_rest).map_err(|e| format!("`{field}`: {e}"))?
+        };
+        Ok(vec![scalar])
+    }
+}
+
+fn validate_required_bin(bin: &str) -> Result<(), String> {
+    if bin.is_empty()
+        || bin.trim().is_empty()
+        || bin.chars().count() > MAX_REQUIRED_BIN
+        || bin.contains(is_break)
+        || bin.contains('/')
+        || bin.contains('\\')
+        || bin.contains("..")
+        || bin == "."
+    {
+        return Err(format!(
+            "`requires.bins` entries must be 1 to {MAX_REQUIRED_BIN} characters without control characters, `/`, `\\`, or `..`"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_required_connector(conn: &str) -> Result<(), String> {
+    if conn.is_empty()
+        || conn.trim().is_empty()
+        || conn.chars().count() > MAX_REQUIRED_CONNECTOR
+        || conn.contains(is_break)
+    {
+        return Err(format!(
+            "`requires.connectors` entries must be one line of 1 to {MAX_REQUIRED_CONNECTOR} characters"
+        ));
+    }
+    Ok(())
+}
+
+fn collect_bounded_list(
+    raw_items: Vec<String>,
+    field: &str,
+    max_entries: usize,
+    validate: impl Fn(&str) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for item in raw_items {
+        validate(&item)?;
+        if !out.contains(&item) {
+            if out.len() >= max_entries {
+                return Err(format!("`{field}` may have at most {max_entries} entries"));
+            }
+            out.push(item);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_requires(
+    raw_rest: &str,
+    lines: &[&str],
+    i: &mut usize,
+    key_indent: usize,
+) -> Result<SkillRequires, String> {
+    let mut requires = SkillRequires::default();
+    let trimmed = trim_spaces(raw_rest);
+    if trimmed.starts_with('{') {
+        let raw_entries = split_flow_items(trimmed, '}').map_err(|e| format!("`requires`: {e}"))?;
+        for raw in raw_entries {
+            let entry = trim_spaces(raw);
+            if entry.is_empty() {
+                continue;
+            }
+            let Some((k, v_rest)) =
+                split_mapping_line(entry).map_err(|e| format!("`requires`: {e}"))?
+            else {
+                return Err("`requires` entries must be `key: value` pairs".into());
+            };
+            match k.as_str() {
+                "bins" => {
+                    let raw_items = parse_string_sequence(
+                        "requires.bins",
+                        v_rest,
+                        lines,
+                        i,
+                        key_indent,
+                        false,
+                    )?;
+                    requires.bins = collect_bounded_list(
+                        raw_items,
+                        "requires.bins",
+                        MAX_REQUIRED_BINS,
+                        validate_required_bin,
+                    )?;
+                }
+                "connectors" => {
+                    let raw_items = parse_string_sequence(
+                        "requires.connectors",
+                        v_rest,
+                        lines,
+                        i,
+                        key_indent,
+                        false,
+                    )?;
+                    requires.connectors = collect_bounded_list(
+                        raw_items,
+                        "requires.connectors",
+                        MAX_REQUIRED_CONNECTORS,
+                        validate_required_connector,
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        return Ok(requires);
+    }
+    if !trimmed.is_empty() && !trimmed.starts_with('#') {
+        return Err("`requires` must be a mapping with `bins` and/or `connectors`".into());
+    }
+
+    let mut map_indent: Option<usize> = None;
+    while *i < lines.len() {
+        let line = lines[*i];
+        if is_blank(line) {
+            *i += 1;
+            continue;
+        }
+        let ind = indent_of(line);
+        if ind <= key_indent {
+            break;
+        }
+        let line_trimmed = trim_spaces(line);
+        if line_trimmed.starts_with('#') {
+            *i += 1;
+            continue;
+        }
+        let expected = *map_indent.get_or_insert(ind);
+        if ind > expected {
+            *i += 1;
+            continue;
+        }
+        if ind < expected {
+            return Err("inconsistent indentation in `requires`".into());
+        }
+        *i += 1;
+        let Some((k, v_rest)) =
+            split_mapping_line(line_trimmed).map_err(|e| format!("`requires`: {e}"))?
+        else {
+            return Err("`requires` entries must be `key: value` pairs".into());
+        };
+        match k.as_str() {
+            "bins" => {
+                let raw_items =
+                    parse_string_sequence("requires.bins", v_rest, lines, i, ind, true)?;
+                requires.bins = collect_bounded_list(
+                    raw_items,
+                    "requires.bins",
+                    MAX_REQUIRED_BINS,
+                    validate_required_bin,
+                )?;
+            }
+            "connectors" => {
+                let raw_items =
+                    parse_string_sequence("requires.connectors", v_rest, lines, i, ind, true)?;
+                requires.connectors = collect_bounded_list(
+                    raw_items,
+                    "requires.connectors",
+                    MAX_REQUIRED_CONNECTORS,
+                    validate_required_connector,
+                )?;
+            }
+            _ => {
+                *i = block_line_end(lines, *i, ind);
+            }
+        }
+    }
+    Ok(requires)
+}
+
+fn parse_triggers(
+    raw_rest: &str,
+    lines: &[&str],
+    i: &mut usize,
+    key_indent: usize,
+) -> Result<Vec<String>, String> {
+    let raw_items = parse_string_sequence("triggers", raw_rest, lines, i, key_indent, true)?;
+    collect_bounded_list(raw_items, "triggers", MAX_TRIGGERS, |trigger| {
+        if trigger.trim().is_empty()
+            || trigger.chars().count() > MAX_TRIGGER
+            || trigger.contains(is_break)
+        {
+            return Err(format!(
+                "`triggers` entries must be one line of 1 to {MAX_TRIGGER} characters"
+            ));
+        }
+        Ok(())
+    })
+}
+
+fn parse_max_tokens(
+    raw_rest: &str,
+    lines: &[&str],
+    i: &mut usize,
+    key_indent: usize,
+) -> Result<usize, String> {
+    let scalar = read_scalar_value(raw_rest, lines, i, key_indent)
+        .map_err(|e| format!("`max_tokens`: {e}"))?;
+    let trimmed = trim_spaces(&scalar);
+    let value = trimmed
+        .parse::<usize>()
+        .map_err(|_| format!("`max_tokens` must be an integer from 1 to {MAX_SKILL_TOKENS}"))?;
+    if value == 0 || value > MAX_SKILL_TOKENS {
+        return Err(format!(
+            "`max_tokens` must be an integer from 1 to {MAX_SKILL_TOKENS}"
+        ));
+    }
+    Ok(value)
+}
+
+/// Tracks CommonMark fenced code blocks (`` ``` `` or `~~~`, 3+ characters) in a single O(N) pass.
+#[derive(Clone, Copy, Debug)]
+struct FenceState {
+    open: Option<(u8, usize)>,
+}
+
+impl FenceState {
+    fn new() -> Self {
+        Self { open: None }
+    }
+
+    /// Advances over one raw line (which may end in `\n` or `\r\n`).
+    /// Returns `true` when the line belongs to a fenced code block (including fence lines).
+    fn step(&mut self, line: &str) -> bool {
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        let leading_spaces = content.bytes().take_while(|&b| b == b' ').count();
+        if let Some((fence_ch, fence_len)) = self.open {
+            if leading_spaces <= 3 {
+                let rest = &content[leading_spaces..];
+                let count = rest.bytes().take_while(|&b| b == fence_ch).count();
+                if count >= fence_len && rest[count..].bytes().all(|b| b == b' ' || b == b'\t') {
+                    self.open = None;
+                }
+            }
+            return true;
+        }
+        if leading_spaces <= 3 {
+            let rest = &content[leading_spaces..];
+            if let Some(&ch @ (b'`' | b'~')) = rest.as_bytes().first() {
+                let count = rest.bytes().take_while(|&b| b == ch).count();
+                if count >= 3 {
+                    let info = &rest[count..];
+                    if ch == b'~' || !info.as_bytes().contains(&b'`') {
+                        self.open = Some((ch, count));
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+fn check_template_var_name(name: &str) -> Result<(), String> {
+    let bytes = name.as_bytes();
+    let ok = (1..=MAX_TEMPLATE_VAR_NAME).contains(&bytes.len())
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid template variable name `{name}` (must start with a letter or `_` and use 1 to {MAX_TEMPLATE_VAR_NAME} of a-z, A-Z, 0-9, `_`, `-`)"
+        ))
+    }
+}
+
+/// Finds the byte offset of the matching `}}` starting at `from` (immediately after `{{`),
+/// ignoring `}}` inside single- or double-quoted strings.
+fn find_placeholder_end(line: &str, from: usize) -> Option<usize> {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    let mut chars = line[from..].char_indices();
+    while let Some((rel, c)) = chars.next() {
+        let idx = from + rel;
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if c == '\'' {
+                if line[idx + 1..].starts_with('\'') {
+                    chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            continue;
+        }
+        match c {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '}' if line[idx..].starts_with("}}") => return Some(idx),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_placeholder_spec(raw: &str) -> Result<TemplateVar, String> {
+    let inner = raw.trim();
+    if inner.is_empty() {
+        return Err("empty template placeholder `{{}}`".into());
+    }
+    let Some((name_part, filter_part)) = inner.split_once('|') else {
+        check_template_var_name(inner)?;
+        return Ok(TemplateVar {
+            name: inner.to_owned(),
+            kind: TemplateVarKind::Text,
+        });
+    };
+    let name = name_part.trim();
+    check_template_var_name(name)?;
+    let filter = filter_part.trim();
+    if filter == "number" {
+        return Ok(TemplateVar {
+            name: name.to_owned(),
+            kind: TemplateVarKind::Number,
+        });
+    }
+    if let Some(after_default) = filter.strip_prefix("default")
+        && let Some(val_raw) = after_default.trim_start().strip_prefix('=')
+    {
+        let val_raw = val_raw.trim();
+        let value = if val_raw.starts_with('"') {
+            serde_json::from_str::<String>(val_raw)
+                .map_err(|e| format!("invalid default string for `{name}`: {e}"))?
+        } else if val_raw.starts_with('\'') {
+            parse_single_quoted(val_raw)
+                .map_err(|e| format!("invalid default string for `{name}`: {e}"))?
+        } else {
+            return Err(format!(
+                "`default` value for `{name}` must be a quoted string"
+            ));
+        };
+        if value.len() > MAX_TEMPLATE_VALUE {
+            return Err(format!(
+                "default value for `{name}` exceeds maximum length of {MAX_TEMPLATE_VALUE} bytes"
+            ));
+        }
+        return Ok(TemplateVar {
+            name: name.to_owned(),
+            kind: TemplateVarKind::Default { value },
+        });
+    }
+    if let Some(after_select) = filter.strip_prefix("select")
+        && let Some(after_colon) = after_select.trim_start().strip_prefix(':')
+        && let Some(after_opts) = after_colon.trim_start().strip_prefix("options")
+        && let Some(arr_raw) = after_opts.trim_start().strip_prefix('=')
+    {
+        let arr_raw = arr_raw.trim();
+        let options: Vec<String> = serde_json::from_str(arr_raw)
+            .map_err(|e| format!("invalid select options for `{name}`: {e}"))?;
+        if options.is_empty() {
+            return Err(format!(
+                "`select` options for `{name}` must contain at least one option"
+            ));
+        }
+        if options.len() > MAX_TEMPLATE_SELECT_OPTIONS {
+            return Err(format!(
+                "`select` options for `{name}` may have at most {MAX_TEMPLATE_SELECT_OPTIONS} entries"
+            ));
+        }
+        for opt in &options {
+            if opt.len() > MAX_TEMPLATE_VALUE {
+                return Err(format!(
+                    "`select` option for `{name}` exceeds maximum length of {MAX_TEMPLATE_VALUE} bytes"
+                ));
+            }
+        }
+        return Ok(TemplateVar {
+            name: name.to_owned(),
+            kind: TemplateVarKind::Select { options },
+        });
+    }
+    Err(format!(
+        "unsupported template filter `{filter}` for `{name}`"
+    ))
+}
+
+/// Extracts typed variables (`{{name}}`, `{{name | default="x"}}`,
+/// `{{name | select:options=["a","b"]}}`, `{{name | number}}`) from `template`, ignoring
+/// CommonMark fenced code blocks (`` ``` `` and `~~~`). Pure Rust: zero shell/FS/network I/O.
+pub fn parse_template_vars(template: &str) -> Result<Vec<TemplateVar>, String> {
+    let mut vars: Vec<TemplateVar> = Vec::new();
+    let mut fence = FenceState::new();
+    for line in template.split_inclusive('\n') {
+        if fence.step(line) {
+            continue;
+        }
+        let mut cursor = 0;
+        while let Some(rel) = line[cursor..].find("{{") {
+            let start = cursor + rel + 2;
+            let Some(end) = find_placeholder_end(line, start) else {
+                return Err("unterminated template placeholder `{{`".into());
+            };
+            let var = parse_placeholder_spec(&line[start..end])?;
+            if let Some(existing) = vars.iter_mut().find(|v| v.name == var.name) {
+                match (&existing.kind, &var.kind) {
+                    (TemplateVarKind::Text, _) => existing.kind = var.kind,
+                    (_, TemplateVarKind::Text) => {}
+                    (a, b) if a == b => {}
+                    _ => {
+                        return Err(format!(
+                            "conflicting template definitions for variable `{}`",
+                            var.name
+                        ));
+                    }
+                }
+            } else {
+                if vars.len() >= MAX_TEMPLATE_VARS {
+                    return Err(format!(
+                        "template may define at most {MAX_TEMPLATE_VARS} distinct variables"
+                    ));
+                }
+                vars.push(var);
+            }
+            cursor = end + 2;
+        }
+    }
+    Ok(vars)
+}
+
+fn push_bounded(out: &mut String, chunk: &str) -> Result<(), String> {
+    if out
+        .len()
+        .checked_add(chunk.len())
+        .is_none_or(|n| n > MAX_TEMPLATE_OUTPUT)
+    {
+        return Err(format!(
+            "rendered template exceeds maximum length of {MAX_TEMPLATE_OUTPUT} bytes"
+        ));
+    }
+    out.push_str(chunk);
+    Ok(())
+}
+
+/// Renders `template` in a single pass with `values`.
+///
+/// - Ignores `{{...}}` inside CommonMark fenced code blocks (`` ``` `` and `~~~`).
+/// - Caps every variable value at `MAX_TEMPLATE_VALUE` (20 KiB) and total output at
+///   `MAX_TEMPLATE_OUTPUT` (256 KiB).
+/// - Validates `number` as finite `f64` (rejecting `NaN`/`inf`) and `select` membership strictly.
+/// - Never recursively re-expands `{{...}}` inside supplied values.
+pub fn render_template(
+    template: &str,
+    values: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    for (k, v) in values {
+        if v.len() > MAX_TEMPLATE_VALUE {
+            return Err(format!(
+                "template variable `{k}` exceeds maximum length of {MAX_TEMPLATE_VALUE} bytes"
+            ));
+        }
+    }
+    let vars = parse_template_vars(template)?;
+    let mut resolved: BTreeMap<String, String> = BTreeMap::new();
+    for var in vars {
+        let value = match var.kind {
+            TemplateVarKind::Text => values
+                .get(&var.name)
+                .ok_or_else(|| format!("missing required template variable `{}`", var.name))?
+                .clone(),
+            TemplateVarKind::Default { value: default } => {
+                values.get(&var.name).cloned().unwrap_or(default)
+            }
+            TemplateVarKind::Select { options } => {
+                let raw = values
+                    .get(&var.name)
+                    .ok_or_else(|| format!("missing required template variable `{}`", var.name))?;
+                if !options.iter().any(|opt| opt == raw) {
+                    return Err(format!(
+                        "template variable `{}` must be one of: {}",
+                        var.name,
+                        options.join(", ")
+                    ));
+                }
+                raw.clone()
+            }
+            TemplateVarKind::Number => {
+                let raw = values
+                    .get(&var.name)
+                    .ok_or_else(|| format!("missing required template variable `{}`", var.name))?;
+                if raw.contains(is_break) {
+                    return Err(format!(
+                        "template variable `{}` must be a finite number",
+                        var.name
+                    ));
+                }
+                let trimmed = raw.trim();
+                let parsed = trimmed.parse::<f64>().map_err(|_| {
+                    format!("template variable `{}` must be a finite number", var.name)
+                })?;
+                if !parsed.is_finite() {
+                    return Err(format!(
+                        "template variable `{}` must be a finite number",
+                        var.name
+                    ));
+                }
+                trimmed.to_owned()
+            }
+        };
+        resolved.insert(var.name, value);
+    }
+
+    let mut out = String::with_capacity(template.len().min(MAX_TEMPLATE_OUTPUT));
+    let mut fence = FenceState::new();
+    for line in template.split_inclusive('\n') {
+        if fence.step(line) {
+            push_bounded(&mut out, line)?;
+            continue;
+        }
+        let mut cursor = 0;
+        while let Some(rel) = line[cursor..].find("{{") {
+            let open = cursor + rel;
+            push_bounded(&mut out, &line[cursor..open])?;
+            let start = open + 2;
+            let end = find_placeholder_end(line, start)
+                .ok_or_else(|| "unterminated template placeholder `{{`".to_owned())?;
+            let inner = line[start..end].trim();
+            let name = inner.split_once('|').map_or(inner, |(n, _)| n).trim();
+            let val = resolved
+                .get(name)
+                .ok_or_else(|| format!("unresolved template variable `{name}`"))?;
+            push_bounded(&mut out, val)?;
+            cursor = end + 2;
+        }
+        push_bounded(&mut out, &line[cursor..])?;
+    }
+    Ok(out)
 }
 
 /// A control character, or a line or paragraph separator: nothing that could pass for another line.
@@ -1292,5 +1996,312 @@ extra:
         assert_eq!(matched.name, "quote-test");
         assert_eq!(matched.description, "Use 'foo'");
         assert_eq!(matched.author.as_deref(), Some("O'Brien"));
+    }
+
+    #[test]
+    fn requires_triggers_and_max_tokens_parse_block_and_inline_formats() {
+        let block = "\
+---
+name: deploy-app
+description: Deploy a service cleanly.
+requires:
+  bins:
+    - git
+    - jq
+    - git
+  connectors:
+    - github
+    - slack
+triggers:
+  - deploy
+  - release build
+max-tokens: 2048
+---
+";
+        let skill = parse(block).unwrap();
+        assert_eq!(skill.requires.bins, ["git", "jq"]);
+        assert_eq!(skill.requires.connectors, ["github", "slack"]);
+        assert_eq!(skill.triggers, ["deploy", "release build"]);
+        assert_eq!(skill.max_tokens, Some(2048));
+
+        let inline = "\
+---
+name: deploy-inline
+description: Inline syntax check.
+requires: { bins: [\"rg\", 'fd'], connectors: [linear, github] }
+triggers: [search, \"find files\"]
+max_tokens: 4096
+---
+";
+        let skill = parse(inline).unwrap();
+        assert_eq!(skill.requires.bins, ["rg", "fd"]);
+        assert_eq!(skill.requires.connectors, ["linear", "github"]);
+        assert_eq!(skill.triggers, ["search", "find files"]);
+        assert_eq!(skill.max_tokens, Some(4096));
+
+        // Empty inline requires omits itself from JSON.
+        let empty_req =
+            parse("---\nname: empty-req\ndescription: None needed.\nrequires: {}\n---\n").unwrap();
+        assert!(empty_req.requires.is_empty());
+        assert_eq!(
+            serde_json::to_value(&empty_req).unwrap(),
+            serde_json::json!({"name": "empty-req", "description": "None needed."})
+        );
+    }
+
+    #[test]
+    fn requires_bins_rejects_traversal_control_chars_and_bounds() {
+        for bad_bin in [
+            "\"\"",
+            "\"   \"",
+            "\"../git\"",
+            "\"foo/bar\"",
+            "\"foo\\\\bar\"",
+            "\"..\"",
+            "\".\"",
+            "\"git\\nrm\"",
+            "\"git\\u0000\"",
+            &format!("\"{}\"", "a".repeat(MAX_REQUIRED_BIN + 1)),
+        ] {
+            let block = format!(
+                "---\nname: bad\ndescription: Bad bin.\nrequires:\n  bins: [{bad_bin}]\n---\n"
+            );
+            assert!(parse(&block).is_err(), "expected error for bin {bad_bin}");
+            let inline = format!(
+                "---\nname: bad\ndescription: Bad bin.\nrequires: {{ bins: [{bad_bin}] }}\n---\n"
+            );
+            assert!(
+                parse(&inline).is_err(),
+                "expected inline error for bin {bad_bin}"
+            );
+        }
+
+        // Cap: 32 bins allowed, 33 rejected.
+        let ok_bins: Vec<String> = (0..MAX_REQUIRED_BINS).map(|i| format!("bin{i}")).collect();
+        let ok_doc = format!(
+            "---\nname: ok-bins\ndescription: ok\nrequires: {{ bins: [{}] }}\n---\n",
+            ok_bins.join(", ")
+        );
+        assert_eq!(
+            parse(&ok_doc).unwrap().requires.bins.len(),
+            MAX_REQUIRED_BINS
+        );
+
+        let too_many_bins: Vec<String> =
+            (0..=MAX_REQUIRED_BINS).map(|i| format!("bin{i}")).collect();
+        let bad_doc = format!(
+            "---\nname: bad-bins\ndescription: bad\nrequires: {{ bins: [{}] }}\n---\n",
+            too_many_bins.join(", ")
+        );
+        assert!(parse(&bad_doc).is_err());
+
+        // Cap: 33 connectors rejected.
+        let too_many_conns: Vec<String> = (0..=MAX_REQUIRED_CONNECTORS)
+            .map(|i| format!("conn{i}"))
+            .collect();
+        let bad_conns = format!(
+            "---\nname: bad-conns\ndescription: bad\nrequires: {{ connectors: [{}] }}\n---\n",
+            too_many_conns.join(", ")
+        );
+        assert!(parse(&bad_conns).is_err());
+
+        // Cap: 65 triggers rejected.
+        let too_many_triggers: Vec<String> = (0..=MAX_TRIGGERS).map(|i| format!("t{i}")).collect();
+        let bad_triggers = format!(
+            "---\nname: bad-trig\ndescription: bad\ntriggers: [{}]\n---\n",
+            too_many_triggers.join(", ")
+        );
+        assert!(parse(&bad_triggers).is_err());
+
+        // max_tokens bounds: 0, > 65536, and non-integer rejected; 65536 accepted.
+        assert!(parse("---\nname: a\ndescription: b\nmax_tokens: 0\n---\n").is_err());
+        assert!(parse("---\nname: a\ndescription: b\nmax_tokens: 65537\n---\n").is_err());
+        assert!(parse("---\nname: a\ndescription: b\nmax_tokens: abc\n---\n").is_err());
+        assert_eq!(
+            parse("---\nname: a\ndescription: b\nmax_tokens: 65536\n---\n")
+                .unwrap()
+                .max_tokens,
+            Some(65_536)
+        );
+    }
+
+    #[test]
+    fn template_parses_and_renders_all_four_typed_placeholders() {
+        let tpl = "Deploy {{service}} to {{env | select:options=[\"dev\",\"prod\"]}} \
+                   with {{replicas | number}} replicas (note: {{note | default=\"standard rollout\"}}).";
+        let vars = parse_template_vars(tpl).unwrap();
+        assert_eq!(
+            vars,
+            vec![
+                TemplateVar {
+                    name: "service".into(),
+                    kind: TemplateVarKind::Text,
+                },
+                TemplateVar {
+                    name: "env".into(),
+                    kind: TemplateVarKind::Select {
+                        options: vec!["dev".into(), "prod".into()],
+                    },
+                },
+                TemplateVar {
+                    name: "replicas".into(),
+                    kind: TemplateVarKind::Number,
+                },
+                TemplateVar {
+                    name: "note".into(),
+                    kind: TemplateVarKind::Default {
+                        value: "standard rollout".into(),
+                    },
+                },
+            ]
+        );
+
+        // Default used when omitted.
+        let values = BTreeMap::from([
+            ("service".into(), "billing".into()),
+            ("env".into(), "prod".into()),
+            ("replicas".into(), "3".into()),
+        ]);
+        assert_eq!(
+            render_template(tpl, &values).unwrap(),
+            "Deploy billing to prod with 3 replicas (note: standard rollout)."
+        );
+
+        // Explicit value overrides default; negative decimals are valid finite numbers.
+        let values_override = BTreeMap::from([
+            ("service".into(), "billing".into()),
+            ("env".into(), "dev".into()),
+            ("replicas".into(), "-2.5".into()),
+            ("note".into(), "canary".into()),
+        ]);
+        assert_eq!(
+            render_template(tpl, &values_override).unwrap(),
+            "Deploy billing to dev with -2.5 replicas (note: canary)."
+        );
+    }
+
+    #[test]
+    fn template_ignores_fenced_code_blocks_and_handles_unclosed_fence() {
+        let tpl = "\
+Before {{live}}
+```rust
+let s = \"{{ignored_backtick}}\";
+~~~
+still in backtick fence {{also_ignored}}
+``
+still open {{still_ignored}}
+```
+Middle {{live}}
+~~~~yaml
+nested:
+~~~
+  val: {{ignored_tilde}}
+~~~~
+After `{{inline_expanded}}` and ```inline``` {{tail | default=\"done\"}}
+```unclosed
+{{unclosed_ignored}}
+more {{ignored | bad_filter}}
+";
+        let vars = parse_template_vars(tpl).unwrap();
+        let names: Vec<&str> = vars.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["live", "inline_expanded", "tail"]);
+
+        let values = BTreeMap::from([
+            ("live".into(), "OK".into()),
+            ("inline_expanded".into(), "YES".into()),
+        ]);
+        let rendered = render_template(tpl, &values).unwrap();
+        assert!(rendered.contains("Before OK\n"));
+        assert!(rendered.contains("let s = \"{{ignored_backtick}}\";"));
+        assert!(rendered.contains("still in backtick fence {{also_ignored}}"));
+        assert!(rendered.contains("Middle OK\n"));
+        assert!(rendered.contains("  val: {{ignored_tilde}}"));
+        assert!(rendered.contains("After `YES` and ```inline``` done\n"));
+        assert!(rendered.contains("{{unclosed_ignored}}"));
+        assert!(rendered.contains("more {{ignored | bad_filter}}"));
+
+        // Large unclosed fence completes linearly without panic.
+        let mut huge_unclosed = String::from("Hi {{x}}\n```\n");
+        for _ in 0..1000 {
+            huge_unclosed.push_str("{{ignored}} line\n");
+        }
+        let vars = parse_template_vars(&huge_unclosed).unwrap();
+        assert_eq!(vars.len(), 1);
+        assert_eq!(vars[0].name, "x");
+    }
+
+    #[test]
+    fn template_enforces_caps_validation_and_single_pass_non_recursion() {
+        // Single-pass: `{{secret}}` inside `a`'s value must never be re-expanded.
+        let tpl = "A={{a}} B={{b}}";
+        let values = BTreeMap::from([
+            ("a".into(), "literal {{b}} here".into()),
+            ("b".into(), "SHOULD_NOT_APPEAR_IN_A".into()),
+        ]);
+        assert_eq!(
+            render_template(tpl, &values).unwrap(),
+            "A=literal {{b}} here B=SHOULD_NOT_APPEAR_IN_A"
+        );
+
+        // 20 KiB value cap.
+        let at_cap = "x".repeat(MAX_TEMPLATE_VALUE);
+        assert!(render_template("{{v}}", &BTreeMap::from([("v".into(), at_cap)])).is_ok());
+        let over_cap = "x".repeat(MAX_TEMPLATE_VALUE + 1);
+        assert!(render_template("{{v}}", &BTreeMap::from([("v".into(), over_cap)])).is_err());
+
+        // 256 KiB total output cap: 14 * 20 KiB = 280 KiB > 256 KiB.
+        let chunk = "y".repeat(MAX_TEMPLATE_VALUE);
+        let repeated = "{{v}}".repeat(14);
+        let err = render_template(&repeated, &BTreeMap::from([("v".into(), chunk)])).unwrap_err();
+        assert!(err.contains("maximum length"), "{err}");
+
+        // Invalid number values: NaN, inf, -inf, Infinity, non-numeric, empty.
+        for bad_num in [
+            "NaN",
+            "nan",
+            "inf",
+            "-inf",
+            "Infinity",
+            "-Infinity",
+            "abc",
+            "",
+            "1\n2",
+        ] {
+            let err = render_template(
+                "{{n | number}}",
+                &BTreeMap::from([("n".into(), bad_num.into())]),
+            )
+            .unwrap_err();
+            assert!(err.contains("finite number"), "{bad_num:?}: {err}");
+        }
+
+        // Strict select membership.
+        let select_tpl = "{{mode | select:options=[\"fast\",\"safe\"]}}";
+        assert!(
+            render_template(
+                select_tpl,
+                &BTreeMap::from([("mode".into(), "FAST".into())])
+            )
+            .is_err()
+        );
+        assert!(
+            render_template(
+                select_tpl,
+                &BTreeMap::from([("mode".into(), "other".into())])
+            )
+            .is_err()
+        );
+        assert_eq!(
+            render_template(
+                select_tpl,
+                &BTreeMap::from([("mode".into(), "safe".into())])
+            )
+            .unwrap(),
+            "safe"
+        );
+
+        // Unsupported filter (e.g. shell) is rejected.
+        assert!(parse_template_vars("{{x | shell}}").is_err());
+        assert!(parse_template_vars("{{unclosed").is_err());
     }
 }

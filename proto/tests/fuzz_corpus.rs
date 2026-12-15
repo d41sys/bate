@@ -339,6 +339,9 @@ fn fuzz_read_frame_op_event_and_request_adversarial_corpus() {
             text: "hello\u{202E}world".into(),
             check: true,
             check_back: false,
+            mode: proto::TurnMode::Act,
+            ephemeral: false,
+            output_schema: None,
         },
     };
     let mut wire = Vec::new();

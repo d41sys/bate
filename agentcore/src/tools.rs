@@ -1,13 +1,16 @@
 //! The engine's tools: `read`, `write`, `edit`, `run`, `search`, `find_files`, `apply_patch`, `web_fetch`.
 
-use crate::safety::{check_credential_path, check_credential_search_root, check_shell_hardline};
+use crate::safety::{
+    WorkspaceIgnore, check_credential_path, check_credential_search_root, check_shell_hardline,
+    check_workspace_path,
+};
 use proto::permissions::Kind;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -64,6 +67,8 @@ pub struct Control {
     pub kept: Mutex<Vec<Option<Kept>>>,
     /// An image loaded by `read` or an MCP tool, for the turn to attach as multimodal content for the model.
     pub image: Mutex<Option<ImageData>>,
+    /// Files read or modified by `read`, `write`, `edit`, or `apply_patch` during the current call.
+    pub touched: Mutex<Vec<PathBuf>>,
 }
 
 /// An image read from disk and base64-encoded for vision-capable models.
@@ -228,11 +233,13 @@ pub fn action(tool: &str, args: &Map<String, Value>) -> Option<(Kind, String, St
     })
 }
 
-/// Runs one tool call in `dir`. `Err` is a result the model sees as failed.
+/// Runs one tool call in `dir` (`work_dir`), enforcing memory note write policies against both
+/// `bot_dir/memory/` and `dir/.bate/memory/`. `Err` is a result the model sees as failed.
 pub fn run(
     tool: &str,
     args: &Map<String, Value>,
     dir: &Path,
+    bot_dir: &Path,
     control: &Control,
 ) -> Result<String, String> {
     let text = |k: &str| {
@@ -241,10 +248,10 @@ pub fn run(
             .ok_or(format!("`{k}` must be a string"))
     };
     let number = |k: &str| args.get(k).and_then(Value::as_u64);
-    let path = |k: &str| text(k).and_then(|raw| checked_path(dir, raw));
+    let path = |k: &str, for_write: bool| text(k).and_then(|raw| checked_path(dir, raw, for_write));
     match tool {
         "read" => {
-            let p = path("path")?;
+            let p = path("path", false)?;
             // Not `memory::open`: that refuses links, and the project's own links are fine to read.
             let file = fs::OpenOptions::new()
                 .read(true)
@@ -253,7 +260,7 @@ pub fn run(
                 .map_err(at(&p))?;
             let meta = file.metadata().map_err(at(&p))?;
             if meta.is_dir() {
-                return list(&p);
+                return list(&p, dir);
             }
             if !meta.is_file() {
                 return Err(format!("{}: not a regular file", p.display()));
@@ -323,8 +330,9 @@ pub fn run(
             Ok(out)
         }
         "write" => {
-            let p = path("path")?;
+            let p = path("path", true)?;
             let content = text("content")?;
+            check_memory_write_policy(bot_dir, dir, &p, Some(content))?;
             let before = earlier(&p);
             if let Some(parent) = p.parent() {
                 fs::create_dir_all(parent).map_err(at(parent))?;
@@ -334,7 +342,7 @@ pub fn run(
             Ok(format!("wrote {} bytes to {}", content.len(), p.display()))
         }
         "edit" => {
-            let p = path("path")?;
+            let p = path("path", true)?;
             let specs: Vec<(&str, &str, bool)> =
                 if let Some(list) = args.get("edits").and_then(Value::as_array) {
                     if list.is_empty() {
@@ -362,6 +370,8 @@ pub fn run(
                     let all = args.get("all").and_then(Value::as_bool) == Some(true);
                     vec![(old, new, all)]
                 };
+            // Refuse read-only notes, symlinks, and hardlinks before reading or matching hunks.
+            check_memory_write_policy_op(bot_dir, dir, &p, MemoryOp::PreEdit)?;
             let before = earlier(&p);
             let mut content = fs::read_to_string(&p).map_err(at(&p))?;
             let crlf = content.contains("\r\n");
@@ -384,6 +394,7 @@ pub fn run(
                 content = apply_one_edit(&content, old, &new_norm, all, &p)
                     .map_err(|e| format!("{prefix}{e}"))?;
             }
+            check_memory_write_policy(bot_dir, dir, &p, Some(&content))?;
             fs::write(&p, &content).map_err(at(&p))?;
             keep(control, &p, before, Some(&content));
             if count > 1 {
@@ -410,22 +421,41 @@ pub fn run(
         }
         "search" => {
             let raw_path = args.get("path").and_then(Value::as_str).unwrap_or(".");
-            let root = checked_path(dir, raw_path)?;
+            let root = checked_path(dir, raw_path, false)?;
             if raw_path == "~" || raw_path.starts_with("~/") {
                 check_credential_search_root(Path::new(raw_path))?;
             }
             check_credential_search_root(&root)?;
+            let ignore = WorkspaceIgnore::load(dir);
+            let single_file = root.is_file();
             let files_only = args.get("filesOnly").and_then(Value::as_bool) == Some(true);
             let flags = if files_only { "-rlEI" } else { "-rnEI" };
             let mut cmd = Command::new("grep");
+            cmd.arg(flags);
+            if !files_only {
+                cmd.arg("--null");
+            }
             cmd.args([
-                flags,
                 "--exclude-dir=.git",
                 "--exclude-dir=node_modules",
                 "--exclude-dir=target",
                 "--exclude-dir=.venv",
                 "--exclude-dir=__pycache__",
                 "--exclude-dir=dist",
+                "--exclude=.env",
+                "--exclude=*.pem",
+                "--exclude=*.key",
+                "--exclude=*.p12",
+                "--exclude=*.pfx",
+                "--exclude=*.jks",
+                "--exclude=id_rsa",
+                "--exclude=id_ed25519",
+                "--exclude=id_ecdsa",
+                "--exclude=id_dsa",
+                "--exclude=.npmrc",
+                "--exclude=.netrc",
+                "--exclude=.pypirc",
+                "--exclude=.git-credentials",
                 "-e",
                 text("pattern")?,
                 "--",
@@ -433,9 +463,21 @@ pub fn run(
             .arg(raw_path)
             .current_dir(dir);
             match capture(cmd, Duration::from_secs(30), control, false)? {
-                (out, Some(0)) => Ok(matches(&out)),
+                (out, Some(0)) => {
+                    let filtered =
+                        filter_search_output(&out, dir, single_file, files_only, &ignore, false);
+                    if filtered.is_empty() {
+                        Ok("no matches".into())
+                    } else {
+                        Ok(matches(&filtered))
+                    }
+                }
                 (out, Some(1)) if out.is_empty() => Ok("no matches".into()),
-                (out, _) => Err(matches(&out)),
+                (out, _) => {
+                    let filtered =
+                        filter_search_output(&out, dir, single_file, files_only, &ignore, true);
+                    Err(matches(&filtered))
+                }
             }
         }
         "find_files" => {
@@ -462,13 +504,306 @@ pub fn run(
     }
 }
 
-fn checked_path(dir: &Path, raw: &str) -> Result<PathBuf, String> {
+fn checked_path(dir: &Path, raw: &str, for_write: bool) -> Result<PathBuf, String> {
     if raw == "~" || raw.starts_with("~/") {
         check_credential_path(Path::new(raw))?;
+        check_workspace_path(Path::new(raw), dir, for_write)?;
     }
     let p = dir.join(raw); // an absolute `raw` replaces `dir`
     check_credential_path(&p)?;
+    check_workspace_path(&p, dir, for_write)?;
     Ok(p)
+}
+
+/// Maximum bytes read from an existing memory note when enforcing bot write policy.
+const MEMORY_POLICY_MAX_READ: u64 = 1024 * 1024;
+
+/// Lexically resolves `.` and `..` segments without touching the filesystem.
+fn clean_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
+                out.push(comp.as_os_str());
+            }
+        }
+    }
+    out
+}
+
+/// Resolves `path` component-by-component following OS symlink semantics (never collapsing `..`
+/// lexically across a symlink before canonicalizing it). Only non-existent tail components after
+/// the deepest existing prefix are collapsed lexically.
+fn resolve_kernel_path(path: &Path, follow_leaf_symlink: bool) -> Option<PathBuf> {
+    let comps: Vec<Component<'_>> = path.components().collect();
+    if comps.is_empty() {
+        return None;
+    }
+    let mut cur = PathBuf::new();
+    let mut in_missing_tail = false;
+    for (idx, comp) in comps.iter().enumerate() {
+        let is_last = idx + 1 == comps.len();
+        match comp {
+            Component::RootDir | Component::Prefix(_) => {
+                cur.push(comp.as_os_str());
+            }
+            Component::CurDir => {
+                if cur.as_os_str().is_empty() {
+                    cur.push(".");
+                    if let Ok(real) = fs::canonicalize(&cur) {
+                        cur = real;
+                    }
+                }
+            }
+            Component::Normal(seg) => {
+                cur.push(seg);
+                if !in_missing_tail {
+                    if fs::symlink_metadata(&cur).is_ok() {
+                        if (!is_last || follow_leaf_symlink)
+                            && let Ok(real) = fs::canonicalize(&cur)
+                        {
+                            cur = real;
+                        }
+                    } else {
+                        in_missing_tail = true;
+                    }
+                }
+            }
+            Component::ParentDir => {
+                if !in_missing_tail {
+                    cur.push("..");
+                    if let Ok(real) = fs::canonicalize(&cur) {
+                        cur = real;
+                    } else {
+                        return None;
+                    }
+                } else {
+                    cur.pop();
+                    if fs::symlink_metadata(&cur).is_ok() {
+                        if let Ok(real) = fs::canonicalize(&cur) {
+                            cur = real;
+                        }
+                        in_missing_tail = false;
+                    }
+                }
+            }
+        }
+    }
+    (!cur.as_os_str().is_empty()).then_some(cur)
+}
+
+#[derive(Clone, Copy)]
+enum MemoryOp<'a> {
+    Write(&'a str),
+    Delete,
+    PreEdit,
+}
+
+/// Enforces bot memory note policies (`read_only`, `limit`, and symlink/hardlink safety) across
+/// both `bot_dir/memory/` and `work_dir/.bate/memory/` for `write`, `edit`, and `apply_patch`
+/// (`Write` and `Delete`).
+pub fn check_memory_write_policy(
+    bot_dir: &Path,
+    work_dir: &Path,
+    target_path: &Path,
+    new_content: Option<&str>,
+) -> Result<(), String> {
+    let op = match new_content {
+        Some(content) => MemoryOp::Write(content),
+        None => MemoryOp::Delete,
+    };
+    check_memory_write_policy_op(bot_dir, work_dir, target_path, op)
+}
+
+fn check_memory_write_policy_op(
+    bot_dir: &Path,
+    work_dir: &Path,
+    target_path: &Path,
+    op: MemoryOp<'_>,
+) -> Result<(), String> {
+    use proto::memory::{DIR, PROJECT, parse_frontmatter};
+
+    let mut roots: Vec<(PathBuf, Option<PathBuf>, bool)> = Vec::new();
+    let bot_raw = bot_dir.join(DIR);
+    let bot_root_is_symlink =
+        fs::symlink_metadata(&bot_raw).is_ok_and(|m| m.file_type().is_symlink());
+    roots.push((
+        clean_lexical(&bot_raw),
+        resolve_kernel_path(&bot_raw, true),
+        bot_root_is_symlink,
+    ));
+
+    let proj_parent = work_dir.join(PROJECT);
+    let proj_raw = proj_parent.join(DIR);
+    let proj_root_is_symlink = fs::symlink_metadata(&proj_parent)
+        .is_ok_and(|m| m.file_type().is_symlink())
+        || fs::symlink_metadata(&proj_raw).is_ok_and(|m| m.file_type().is_symlink());
+    roots.push((
+        clean_lexical(&proj_raw),
+        resolve_kernel_path(&proj_raw, true),
+        proj_root_is_symlink,
+    ));
+
+    let target_clean = clean_lexical(target_path);
+    // Resolve using kernel symlink semantics BEFORE any lexical `..` collapse.
+    let parent_resolved = resolve_kernel_path(target_path, false);
+    let resolved_target = resolve_kernel_path(target_path, true);
+    let target_is_symlink = fs::symlink_metadata(target_path)
+        .is_ok_and(|m| m.file_type().is_symlink())
+        || parent_resolved
+            .as_ref()
+            .is_some_and(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
+
+    // Match against each memory root, catching both inbound symlinks into memory and outbound
+    // symlink escapes from inside memory.
+    let mut matched: Option<(PathBuf, String)> = None;
+    for (raw_root, canon_root, root_is_symlink) in &roots {
+        let lexical_in_root = target_clean
+            .strip_prefix(raw_root)
+            .ok()
+            .filter(|r| !r.as_os_str().is_empty())
+            .or_else(|| {
+                canon_root
+                    .as_ref()
+                    .and_then(|cr| target_clean.strip_prefix(cr).ok())
+                    .filter(|r| !r.as_os_str().is_empty())
+            });
+
+        if *root_is_symlink && lexical_in_root.is_some() {
+            return Err("refused to change memory note: memory folder is a symlink".into());
+        }
+
+        let parent_in_root = canon_root.as_ref().and_then(|cr| {
+            parent_resolved
+                .as_ref()?
+                .strip_prefix(cr)
+                .ok()
+                .filter(|r| !r.as_os_str().is_empty())
+        });
+        let target_in_root = canon_root.as_ref().and_then(|cr| {
+            resolved_target
+                .as_ref()?
+                .strip_prefix(cr)
+                .ok()
+                .filter(|r| !r.as_os_str().is_empty())
+        });
+
+        // Lexically inside memory/, but resolved parent or target escaped outside memory/!
+        if lexical_in_root.is_some() && parent_in_root.is_none() && target_in_root.is_none() {
+            return Err(
+                "refused to change memory note: path escapes memory folder via symlink".into(),
+            );
+        }
+        // Target itself is a symlink sitting inside memory/ or pointing into memory/.
+        if target_is_symlink
+            && (lexical_in_root.is_some() || parent_in_root.is_some() || target_in_root.is_some())
+        {
+            return Err("refused to change memory note through symlink".into());
+        }
+
+        if let Some(rel) = parent_in_root.or(target_in_root) {
+            let check_path = parent_resolved
+                .clone()
+                .or_else(|| resolved_target.clone())
+                .unwrap_or_else(|| target_clean.clone());
+            matched = Some((check_path, rel.to_string_lossy().into_owned()));
+            break;
+        }
+    }
+
+    let Some((resolved, name)) = matched else {
+        return Ok(());
+    };
+
+    // Inspect existing file safely via O_NOFOLLOW | O_NONBLOCK and nlink == 1.
+    match crate::memory::open(&resolved) {
+        Ok(file) => {
+            let fmeta = file
+                .metadata()
+                .map_err(|e| format!("cannot inspect memory note {name}: {e}"))?;
+            if !fmeta.is_file() || fmeta.nlink() != 1 {
+                return Err(format!(
+                    "refused to change memory note {name}: not a plain single-link file"
+                ));
+            }
+            let mut buf = Vec::new();
+            file.take(MEMORY_POLICY_MAX_READ)
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("cannot read memory note {name}: {e}"))?;
+            let existing_text = String::from_utf8_lossy(&buf);
+            let existing = parse_frontmatter(&existing_text);
+
+            if existing.meta.read_only {
+                return Err(format!("memory note {name} is read-only"));
+            }
+
+            match op {
+                MemoryOp::PreEdit => {}
+                MemoryOp::Delete => {
+                    if let Some(existing_limit) = existing.meta.limit {
+                        return Err(format!(
+                            "cannot delete bounded memory note {name} (limit is {existing_limit} chars)"
+                        ));
+                    }
+                }
+                MemoryOp::Write(new_text) => {
+                    let new_parsed = parse_frontmatter(new_text);
+                    if let Some(existing_limit) = existing.meta.limit {
+                        let effective_limit = match new_parsed.meta.limit {
+                            None => {
+                                return Err(format!(
+                                    "cannot remove limit on memory note {name} (limit is {existing_limit} chars)"
+                                ));
+                            }
+                            Some(new_limit) if new_limit > existing_limit => {
+                                return Err(format!(
+                                    "cannot raise limit on memory note {name} above {existing_limit} chars"
+                                ));
+                            }
+                            Some(new_limit) => existing_limit.min(new_limit),
+                        };
+                        let body_chars = new_parsed.body.chars().count();
+                        if body_chars > effective_limit {
+                            return Err(format!(
+                                "memory note {name} exceeds note limit ({body_chars}/{effective_limit} chars)"
+                            ));
+                        }
+                    } else if let Some(cap) = new_parsed.meta.limit {
+                        let body_chars = new_parsed.body.chars().count();
+                        if body_chars > cap {
+                            return Err(format!(
+                                "memory note {name} exceeds note limit ({body_chars}/{cap} chars)"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let MemoryOp::Write(new_text) = op {
+                let new_parsed = parse_frontmatter(new_text);
+                if let Some(cap) = new_parsed.meta.limit {
+                    let body_chars = new_parsed.body.chars().count();
+                    if body_chars > cap {
+                        return Err(format!(
+                            "memory note {name} exceeds note limit ({body_chars}/{cap} chars)"
+                        ));
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            return Err(format!("refused to change memory note {name}: {e}"));
+        }
+    }
+
+    Ok(())
 }
 
 fn apply_one_edit(
@@ -1071,23 +1406,25 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
     if body.len() <= max_bytes {
         return Ok(body);
     }
-    static FETCH_SPILL: AtomicU64 = AtomicU64::new(1);
+    let (body, _) = crate::safety::redact_tool_secrets(&body);
+    if body.len() <= max_bytes {
+        return Ok(body);
+    }
     let head_cap = (max_bytes * 3) / 4;
     let tail_cap = max_bytes.saturating_sub(head_cap);
     let head_end = body.floor_char_boundary(head_cap);
     let tail_start = body.ceil_char_boundary(body.len().saturating_sub(tail_cap));
     let left = tail_start.saturating_sub(head_end);
-    let seq = FETCH_SPILL.fetch_add(1, Ordering::Relaxed);
-    let spill_path =
-        std::env::temp_dir().join(format!("bate-fetch-{}-{seq}.txt", std::process::id()));
-    let note = if fs::write(&spill_path, &body).is_ok() {
-        format!(
-            "\n[{left} bytes left out; full text saved to {} — use read/search to inspect]\n",
-            spill_path.display()
-        )
-    } else {
-        format!("\n[{left} bytes left out]\n")
-    };
+    let spilled_len = body.len().min(SPILL_CAP);
+    let note =
+        match write_content_addressed_spill(&std::env::temp_dir(), &body.as_bytes()[..spilled_len])
+        {
+            Some(spill_path) => format!(
+                "\n[{left} bytes left out; full text saved to {} — use read/search to inspect]\n",
+                spill_path.display()
+            ),
+            None => format!("\n[{left} bytes left out]\n"),
+        };
     Ok(format!(
         "{}{note}{}",
         &body[..head_end],
@@ -1212,19 +1549,79 @@ fn html_to_text(html: &str) -> String {
 }
 
 /// The lines of a folder at `p`, sorted, a folder's with `/` after it.
-fn list(p: &Path) -> Result<String, String> {
+/// Filters out credential paths, workspace secret files, and `.bateignore`-ignored entries.
+fn list(p: &Path, work_dir: &Path) -> Result<String, String> {
+    let ignore = WorkspaceIgnore::load(work_dir);
     let mut names = Vec::new();
     for entry in fs::read_dir(p).map_err(at(p))? {
         let entry = entry.map_err(at(p))?;
-        let slash = if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            "/"
-        } else {
-            ""
-        };
+        let entry_path = entry.path();
+        let ft = entry.file_type();
+        let is_dir = ft.as_ref().is_ok_and(|t| t.is_dir());
+        let is_symlink_to_dir = ft.as_ref().is_ok_and(|t| t.is_symlink())
+            && fs::metadata(&entry_path).is_ok_and(|m| m.is_dir());
+        if check_credential_path(&entry_path).is_err() {
+            continue;
+        }
+        if (is_dir || is_symlink_to_dir) && ignore.is_dir_ignored(&entry_path, work_dir) {
+            continue;
+        }
+        if ignore.check_path(&entry_path, work_dir, false).is_err() {
+            continue;
+        }
+        let slash = if is_dir { "/" } else { "" };
         names.push(format!("{}{slash}\n", entry.file_name().to_string_lossy()));
     }
     names.sort();
     Ok(names.concat())
+}
+
+/// Strips any `grep` output lines referencing credential paths, workspace secret files, or
+/// `.bateignore`-ignored paths before `matches()` truncation.
+/// When `!single_file && !files_only`, `grep` was invoked with `--null` so each match line has
+/// an unambiguous `\0` separator between `<path>` and `<lineno>:<text>`, which we restore to `:`.
+fn filter_search_output(
+    out: &str,
+    dir: &Path,
+    single_file: bool,
+    files_only: bool,
+    ignore: &WorkspaceIgnore,
+    keep_non_match: bool,
+) -> String {
+    if single_file {
+        return out.to_owned();
+    }
+    let path_allowed = |raw: &str| {
+        let candidate = dir.join(raw);
+        check_credential_path(&candidate).is_ok()
+            && ignore.check_path(&candidate, dir, false).is_ok()
+    };
+    let mut kept = String::with_capacity(out.len());
+    for line in out.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if files_only {
+            if !keep_non_match && line.starts_with('[') && line.ends_with(']') {
+                continue;
+            }
+            if path_allowed(line) {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        } else if let Some((path_str, rest)) = line.split_once('\0') {
+            if path_allowed(path_str) {
+                kept.push_str(path_str);
+                kept.push(':');
+                kept.push_str(rest);
+                kept.push('\n');
+            }
+        } else if keep_non_match {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept
 }
 
 /// `search` output with each line cut to `MATCH_LINE` bytes, and no more than `MATCHES` lines.
@@ -1283,6 +1680,7 @@ struct FindWalker<'a> {
     control: &'a Control,
     /// The working folder, canonical: a linked file outside it is not listed.
     home: PathBuf,
+    ignore: WorkspaceIgnore,
     results: Vec<String>,
     /// Entries looked at so far, matched or not.
     visited: usize,
@@ -1335,24 +1733,36 @@ impl FindWalker<'_> {
                 format!("{prefix}/{name}")
             };
             if ft.is_dir() {
-                if depth < FIND_MAX_DEPTH && !SKIP_DIRS.contains(&name.as_str()) {
+                if depth < FIND_MAX_DEPTH
+                    && !SKIP_DIRS.contains(&name.as_str())
+                    && !self.ignore.is_dir_ignored(&path, &self.home)
+                {
                     self.walk(&path, &rel, depth + 1)?;
                 }
                 continue;
             }
             // Never recurse into directory symlinks (`ft.is_dir()` is false for symlinks), and
-            // list a linked file only when it is in the working folder.
-            let is_file = ft.is_file()
-                || (ft.is_symlink()
+            // list a linked file only when it is in the working folder and passes safety guards.
+            let is_file = if ft.is_file() {
+                self.ignore.check_path(&path, &self.home, false).is_ok()
+            } else if ft.is_symlink() {
+                self.ignore.check_path(&path, &self.home, false).is_ok()
                     && fs::canonicalize(&path).is_ok_and(|real| {
                         real.starts_with(&self.home)
                             && real.is_file()
                             && check_credential_path(&real).is_ok()
-                    }));
+                            && self.ignore.check_path(&real, &self.home, false).is_ok()
+                    })
+            } else {
+                false
+            };
             if !is_file {
                 continue;
             }
-            if self.pattern.is_none_or(|p| glob_match(p, &rel)) {
+            if self
+                .pattern
+                .is_none_or(|p| proto::memory::glob_match(p, &rel))
+            {
                 if self.results.len() >= FIND_COLLECT_CAP {
                     self.stop = Some(Stop::Collected);
                     return Ok(());
@@ -1386,10 +1796,15 @@ fn find_files(
     }
     // Like `search`: a walk rooted in, or above, a credential folder would list it.
     check_credential_search_root(&root)?;
+    let ignore = WorkspaceIgnore::load(&home);
+    if ignore.is_dir_ignored(&dir.join(rel_root), dir) || ignore.is_dir_ignored(&root, &home) {
+        return Ok("no files found".into());
+    }
     let mut walker = FindWalker {
         pattern,
         control,
         home,
+        ignore,
         results: Vec::new(),
         visited: 0,
         visit_cap,
@@ -1437,70 +1852,6 @@ fn find_files(
     out.push('\n');
     out.push_str(&note);
     Ok(out)
-}
-
-/// Matches a single path segment against a glob supporting `*` and `?`.
-fn seg_match(pat: &str, text: &str) -> bool {
-    let p: Vec<char> = pat.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_pi = Some(pi);
-            star_ti = ti;
-            pi += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
-/// Matches a POSIX relative path against a glob supporting `*`, `?`, and `**`.
-/// Patterns without `/` match the filename component; patterns with `/` match the full relative path.
-fn glob_match(pattern: &str, rel_path: &str) -> bool {
-    let pat = pattern.strip_prefix("./").unwrap_or(pattern);
-    if !pat.contains('/') {
-        let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
-        return seg_match(pat, name);
-    }
-    let p_segs: Vec<&str> = pat.split('/').filter(|s| !s.is_empty()).collect();
-    let t_segs: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
-    while ti < t_segs.len() {
-        if pi < p_segs.len() && p_segs[pi] == "**" {
-            star_pi = Some(pi);
-            star_ti = ti;
-            pi += 1;
-        } else if pi < p_segs.len() && seg_match(p_segs[pi], t_segs[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < p_segs.len() && p_segs[pi] == "**" {
-        pi += 1;
-    }
-    pi == p_segs.len()
 }
 
 enum PatchOp {
@@ -2022,6 +2373,8 @@ fn resolve_patch_path(dir: &Path, raw: &str) -> Result<PathBuf, String> {
         false => anc_canon.join(rest),
     };
     check_credential_path(&resolved)?;
+    check_workspace_path(&full, dir, true)?;
+    check_workspace_path(&resolved, &dir_canon, true)?;
     Ok(resolved)
 }
 
@@ -2213,7 +2566,7 @@ fn stage_op(
 
 /// Validates and stages every operation in `patch` in memory, the files read and every hunk
 /// placed, before anything is asked about, written or deleted.
-fn plan_patch(dir: &Path, patch: &str) -> Result<Vec<StagedOp>, String> {
+fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, String> {
     let ops = parse_patch(patch)?;
     let mut staged: Vec<StagedOp> = Vec::with_capacity(ops.len());
     let mut overlay: HashMap<PathBuf, Option<String>> = HashMap::new();
@@ -2334,6 +2687,16 @@ fn plan_patch(dir: &Path, patch: &str) -> Result<Vec<StagedOp>, String> {
     }
 
     check_collisions(&staged)?;
+    for op in &staged {
+        match op {
+            StagedOp::Write { path, content, .. } => {
+                check_memory_write_policy(bot_dir, dir, path, Some(content))?;
+            }
+            StagedOp::Delete { path, .. } => {
+                check_memory_write_policy(bot_dir, dir, path, None)?;
+            }
+        }
+    }
     Ok(staged)
 }
 
@@ -2369,8 +2732,8 @@ fn check_collisions(staged: &[StagedOp]) -> Result<(), String> {
 /// The files `apply_patch` would change, each once, in the order the patch names them: full
 /// paths with no link in them, each asked about on its own. The patch is checked whole first,
 /// so one that cannot apply asks nothing.
-pub fn patch_targets(dir: &Path, patch: &str) -> Result<Vec<String>, String> {
-    targets(&plan_patch(dir, patch)?)
+pub fn patch_targets(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<String>, String> {
+    targets(&plan_patch(dir, bot_dir, patch)?)
 }
 
 fn targets(staged: &[StagedOp]) -> Result<Vec<String>, String> {
@@ -2391,11 +2754,12 @@ fn targets(staged: &[StagedOp]) -> Result<Vec<String>, String> {
 /// meanwhile would send a write where nobody allowed it.
 pub fn apply_patch(
     dir: &Path,
+    bot_dir: &Path,
     patch: &str,
     approved: &[String],
     control: &Control,
 ) -> Result<String, String> {
-    let staged = plan_patch(dir, patch)?;
+    let staged = plan_patch(dir, bot_dir, patch)?;
     if targets(&staged)? != approved {
         return Err("The files changed while you were asked; nothing was written.".into());
     }
@@ -2453,10 +2817,310 @@ fn next_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<bool> {
     Ok(n > 0)
 }
 
+/// Streaming pure-Rust SHA-256 (FIPS 180-4) for content-addressed tool-output spill filenames
+/// without holding up to `SPILL_CAP` bytes in memory.
+struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_bytes: u64,
+}
+
+impl Sha256 {
+    const K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09_e667,
+                0xbb67_ae85,
+                0x3c6e_f372,
+                0xa54f_f53a,
+                0x510e_527f,
+                0x9b05_688c,
+                0x1f83_d9ab,
+                0x5be0_cd19,
+            ],
+            buf: [0; 64],
+            buf_len: 0,
+            total_bytes: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for (i, chunk) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for (&k, &wi) in Self::K.iter().zip(&w) {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (s, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *s = s.wrapping_add(v);
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_bytes = self.total_bytes.saturating_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.state, &block);
+                self.buf_len = 0;
+            }
+        }
+        let mut chunks = data.chunks_exact(64);
+        for chunk in &mut chunks {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(chunk);
+            Self::compress(&mut self.state, &block);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            self.buf[..rem.len()].copy_from_slice(rem);
+            self.buf_len = rem.len();
+        }
+    }
+
+    fn finish_hex(mut self) -> String {
+        let bit_len = self.total_bytes.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..64].fill(0);
+            let block = self.buf;
+            Self::compress(&mut self.state, &block);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        Self::compress(&mut self.state, &block);
+        self.state.iter().map(|w| format!("{w:08x}")).collect()
+    }
+}
+
+fn current_euid() -> u32 {
+    // SAFETY: `libc::geteuid` is a thread-safe POSIX syscall with no preconditions.
+    unsafe { libc::geteuid() }
+}
+
+/// Ensures a user-private `0o700` spill subdirectory (`bate-spills-<euid>`) under `base_dir`,
+/// rejecting symlinks, foreign owners, or group/world-accessible modes.
+fn ensure_private_spill_dir(base_dir: &Path) -> io::Result<PathBuf> {
+    let euid = current_euid();
+    let sub = base_dir.join(format!("bate-spills-{euid}"));
+    match fs::DirBuilder::new().mode(0o700).create(&sub) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let meta = fs::symlink_metadata(&sub)?;
+    if !meta.is_dir() || meta.uid() != euid || (meta.mode() & 0o777) != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "spill directory failed private ownership/mode check",
+        ));
+    }
+    Ok(sub)
+}
+
+fn is_safe_reusable_spill(path: &Path, expected_len: usize) -> bool {
+    let euid = current_euid();
+    fs::symlink_metadata(path).is_ok_and(|meta| {
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.len() == expected_len as u64
+            && (meta.mode() & 0o077) == 0
+            && meta.uid() == euid
+    })
+}
+
+fn create_spill_tmp(private_dir: &Path) -> io::Result<(PathBuf, fs::File)> {
+    static SPILL_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SPILL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = private_dir.join(format!(".bate-spill-tmp-{}-{seq}.tmp", std::process::id()));
+    let file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    Ok((tmp, file))
+}
+
+/// Commits a staged `0o600` spill temp file to its deterministic content-addressed path
+/// `bate-spill-<16-hex-chars>.log` inside `private_dir`, deduplicating only when an existing
+/// target is a regular, single-link, `0o600`-masked file owned by the current effective UID.
+fn finalize_spill(
+    private_dir: &Path,
+    tmp_path: PathBuf,
+    spilled_len: usize,
+    hash_hex: &str,
+) -> Option<PathBuf> {
+    let euid = current_euid();
+    if !fs::symlink_metadata(private_dir)
+        .is_ok_and(|m| m.is_dir() && m.uid() == euid && (m.mode() & 0o777) == 0o700)
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return None;
+    }
+    let hash16 = &hash_hex[..16];
+    let final_path = private_dir.join(format!("bate-spill-{hash16}.log"));
+    if is_safe_reusable_spill(&final_path, spilled_len) {
+        let _ = fs::remove_file(&tmp_path);
+        return Some(final_path);
+    }
+    match fs::rename(&tmp_path, &final_path) {
+        Ok(()) => Some(final_path),
+        Err(_) => {
+            let _ = fs::remove_file(&tmp_path);
+            None
+        }
+    }
+}
+
+fn write_content_addressed_spill(base_dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    let private_dir = ensure_private_spill_dir(base_dir).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let hash_hex = hasher.finish_hex();
+    let final_path = private_dir.join(format!("bate-spill-{}.log", &hash_hex[..16]));
+    if is_safe_reusable_spill(&final_path, bytes.len()) {
+        return Some(final_path);
+    }
+    let (tmp_path, mut file) = create_spill_tmp(&private_dir).ok()?;
+    if file.write_all(bytes).is_err() {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return None;
+    }
+    drop(file);
+    finalize_spill(&private_dir, tmp_path, bytes.len(), &hash_hex)
+}
+
+/// Redacts high-confidence secrets in a temp spill file in place before content-addressed
+/// finalization. Returns `Some((redacted_len, sha256_hex))` when secrets were replaced so the
+/// content-addressed hash and length reflect the redacted bytes; `None` when unchanged.
+fn redact_spill_file(path: &Path) -> Option<(usize, String)> {
+    let file = fs::File::open(path).ok()?;
+    let mut raw_bytes = Vec::new();
+    file.take(SPILL_CAP as u64)
+        .read_to_end(&mut raw_bytes)
+        .ok()?;
+    let raw = String::from_utf8_lossy(&raw_bytes);
+    let (redacted, kinds) = crate::safety::redact_tool_secrets(&raw);
+    if kinds.is_empty() {
+        return None;
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .ok()?;
+    f.write_all(redacted.as_bytes()).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(redacted.as_bytes());
+    Some((redacted.len(), hasher.finish_hex()))
+}
 /// Runs `cmd` in its own process group with stdout and stderr merged. Output over `OUTPUT_CAP`
 /// keeps its first `HEAD` and last `TAIL` bytes and says how many were left out. When `spill` is
-/// true, the full output (up to `SPILL_CAP`) is saved to a temp file so the model can inspect the
-/// omitted middle via `read`/`search`.
+/// true, the full output (up to `SPILL_CAP`) is saved to a content-addressed temp file so identical
+/// tool outputs produce identical truncation markers across turns and replays.
 /// Returns the output and the exit code (`None`: killed by a signal).
 fn capture(
     cmd: Command,
@@ -2491,9 +3155,12 @@ fn capture_with_spill_dir(
         head: Vec<u8>,
         tail: Vec<u8>,
         left: usize,
-        spill_path: Option<PathBuf>,
+        spill_dir: Option<PathBuf>,
+        spill_tmp: Option<PathBuf>,
         spill_file: Option<fs::File>,
+        spill_hasher: Option<Sha256>,
         spilled: usize,
+        spill_closed: bool,
     }
     // Output collects in `captured`; `done` fires at end of file. A process that escaped the group
     // (its own session, a daemon) can hold the pipe open forever, so the turn never waits on the thread.
@@ -2501,15 +3168,17 @@ fn capture_with_spill_dir(
         head: Vec::new(),
         tail: Vec::new(),
         left: 0,
-        spill_path: None,
+        spill_dir: None,
+        spill_tmp: None,
         spill_file: None,
+        spill_hasher: None,
         spilled: 0,
+        spill_closed: false,
     }));
     let (done, finished) = mpsc::channel();
     let sink = captured.clone();
-    let spill_dir = spill_dir.to_path_buf();
+    let spill_dir_bg = spill_dir.to_path_buf();
     std::thread::spawn(move || {
-        static SPILL_SEQ: AtomicU64 = AtomicU64::new(1);
         let mut chunk = [0u8; 8192];
         while let Ok(n @ 1..) = reader.read(&mut chunk) {
             let s = &mut *lock(&sink);
@@ -2521,27 +3190,52 @@ fn capture_with_spill_dir(
             s.tail.extend_from_slice(rest);
             if s.tail.len() > TAIL {
                 let extra = s.tail.len() - TAIL;
-                if spill && s.spill_file.is_none() {
-                    let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
-                    let p = spill_dir.join(format!("bate-run-{}-{seq}.log", std::process::id()));
-                    if let Ok(mut f) = fs::File::create(&p) {
-                        let _ = f.write_all(&s.head);
+                if spill && !s.spill_closed && s.spill_file.is_none() {
+                    if let Ok(private_dir) = ensure_private_spill_dir(&spill_dir_bg)
+                        && let Ok((tmp, mut f)) = create_spill_tmp(&private_dir)
+                    {
                         let tail_before = s.tail.len() - rest.len();
-                        let _ = f.write_all(&s.tail[..tail_before]);
-                        s.spilled = s.head.len() + tail_before;
-                        s.spill_path = Some(p);
-                        s.spill_file = Some(f);
+                        let ok = f.write_all(&s.head).is_ok()
+                            && f.write_all(&s.tail[..tail_before]).is_ok();
+                        if ok {
+                            let mut hasher = Sha256::new();
+                            hasher.update(&s.head);
+                            hasher.update(&s.tail[..tail_before]);
+                            s.spilled = s.head.len() + tail_before;
+                            s.spill_dir = Some(private_dir);
+                            s.spill_tmp = Some(tmp);
+                            s.spill_file = Some(f);
+                            s.spill_hasher = Some(hasher);
+                        } else {
+                            drop(f);
+                            let _ = fs::remove_file(&tmp);
+                            s.spill_closed = true;
+                        }
+                    } else {
+                        s.spill_closed = true;
                     }
                 }
                 s.tail.drain(..extra);
                 s.left += extra;
             }
-            if let Some(f) = &mut s.spill_file
+            if !s.spill_closed
                 && s.spilled < SPILL_CAP
+                && let Some(f) = &mut s.spill_file
             {
                 let room = (SPILL_CAP - s.spilled).min(rest.len());
                 if f.write_all(&rest[..room]).is_ok() {
+                    if let Some(h) = &mut s.spill_hasher {
+                        h.update(&rest[..room]);
+                    }
                     s.spilled += room;
+                } else {
+                    s.spill_file = None;
+                    s.spill_hasher = None;
+                    s.spill_dir = None;
+                    if let Some(tmp) = s.spill_tmp.take() {
+                        let _ = fs::remove_file(&tmp);
+                    }
+                    s.spill_closed = true;
                 }
             }
         }
@@ -2565,30 +3259,61 @@ fn capture_with_spill_dir(
     kill_group(group);
     *lock(&control.group) = None;
     let _ = finished.recv_timeout(Duration::from_secs(1));
-    let (mut head, tail, left, spill_path) = {
+    let (mut head, tail, left, private_dir, spill_tmp, spill_hasher, spilled) = {
         let mut s = lock(&captured);
+        s.spill_closed = true;
         s.spill_file = None;
         (
             std::mem::take(&mut s.head),
             std::mem::take(&mut s.tail),
             s.left,
-            s.spill_path.take(),
+            s.spill_dir.take(),
+            s.spill_tmp.take(),
+            s.spill_hasher.take(),
+            s.spilled,
         )
     };
-    let status = status.map_err(failed)?;
+    let cleanup_tmp = |tmp: Option<PathBuf>| {
+        if let Some(p) = tmp {
+            let _ = fs::remove_file(p);
+        }
+    };
+    let status = match status {
+        Ok(status) => status,
+        Err(e) => {
+            cleanup_tmp(spill_tmp);
+            return Err(failed(e));
+        }
+    };
     if control.aborted() {
+        cleanup_tmp(spill_tmp);
         return Err("Aborted by the user".into());
     }
     if timed_out {
+        cleanup_tmp(spill_tmp);
         return Err(format!(
             "the command timed out after {} s",
             timeout.as_secs()
         ));
     }
     if left == 0 {
+        cleanup_tmp(spill_tmp);
         head.extend(tail);
         return Ok((String::from_utf8_lossy(&head).into_owned(), status.code()));
     }
+    let spill_path = match (private_dir, spill_tmp, spill_hasher) {
+        (Some(dir), Some(tmp), Some(hasher)) => {
+            let (final_len, hash_hex) = match redact_spill_file(&tmp) {
+                Some(redacted) => redacted,
+                None => (spilled, hasher.finish_hex()),
+            };
+            finalize_spill(&dir, tmp, final_len, &hash_hex)
+        }
+        (_, tmp, _) => {
+            cleanup_tmp(tmp);
+            None
+        }
+    };
     let saved_note = match spill_path {
         Some(p) => format!(
             "; full output saved to {} — use read/search to inspect",
@@ -2619,12 +3344,18 @@ mod tests {
     }
 
     fn call(name: &str, args: Value, dir: &Path) -> Result<String, String> {
-        run(name, args.as_object().unwrap(), dir, &Control::default())
+        run(
+            name,
+            args.as_object().unwrap(),
+            dir,
+            dir,
+            &Control::default(),
+        )
     }
 
     /// Applies `patch` as if the user approved every file it names.
     fn apply(dir: &Path, patch: &str, control: &Control) -> Result<String, String> {
-        apply_patch(dir, patch, &patch_targets(dir, patch)?, control)
+        apply_patch(dir, dir, patch, &patch_targets(dir, dir, patch)?, control)
     }
 
     #[test]
@@ -2779,7 +3510,7 @@ mod tests {
     /// Runs `write` or `edit` and gives what the call kept of the file.
     fn kept(name: &str, args: Value, dir: &Path) -> Option<Kept> {
         let control = Control::default();
-        run(name, args.as_object().unwrap(), dir, &control).unwrap();
+        run(name, args.as_object().unwrap(), dir, dir, &control).unwrap();
         lock(&control.kept).pop().flatten()
     }
 
@@ -2800,7 +3531,7 @@ mod tests {
         // A failed edit changes nothing and keeps nothing.
         let failed = json!({"path": "sub/a.txt", "old": "nope", "new": "x"});
         let control = Control::default();
-        assert!(run("edit", failed.as_object().unwrap(), &d, &control).is_err());
+        assert!(run("edit", failed.as_object().unwrap(), &d, &d, &control).is_err());
         assert!(lock(&control.kept).is_empty());
         fs::remove_dir_all(&d).unwrap();
     }
@@ -3436,11 +4167,11 @@ mod tests {
         let d = dir("patch-approved").canonicalize().unwrap();
         fs::create_dir(d.join("sub")).unwrap();
         let patch = "*** Add File: sub/a.txt\n+a\n*** Add File: b.txt\n+b\n";
-        let planned = patch_targets(&d, patch).unwrap();
+        let planned = patch_targets(&d, &d, patch).unwrap();
         let control = Control::default();
         let reversed = [planned[1].clone(), planned[0].clone()];
         for approved in [&planned[..1], &reversed[..]] {
-            let err = apply_patch(&d, patch, approved, &control).unwrap_err();
+            let err = apply_patch(&d, &d, patch, approved, &control).unwrap_err();
             assert_eq!(
                 err,
                 "The files changed while you were asked; nothing was written."
@@ -3453,7 +4184,7 @@ mod tests {
             err,
             "apply_patch runs only with the files the user approved"
         );
-        apply_patch(&d, patch, &planned, &control).unwrap();
+        apply_patch(&d, &d, patch, &planned, &control).unwrap();
         assert_eq!(fs::read_to_string(d.join("sub/a.txt")).unwrap(), "a\n");
         fs::remove_dir_all(&d).unwrap();
     }
@@ -3916,6 +4647,626 @@ deleted file mode 100644
         assert_eq!(code, Some(0));
         assert!(out.contains("[1 bytes left out; full output saved to "));
         assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn sha256_streaming_matches_proto_digest() {
+        for input in [
+            b"".as_slice(),
+            b"abc",
+            &[b'a'; 55],
+            &[b'b'; 56],
+            &[b'c'; 64],
+            &[b'd'; 1000],
+        ] {
+            let mut h = Sha256::new();
+            for chunk in input.chunks(13) {
+                h.update(chunk);
+            }
+            assert_eq!(h.finish_hex(), proto::undo::digest(input));
+        }
+    }
+
+    #[test]
+    fn content_addressed_spill_deduplicates_with_0600_perms() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let d = dir("ca-spill");
+        let spill_dir = d.join("spills");
+        fs::create_dir_all(&spill_dir).unwrap();
+
+        let file_a = d.join("a.txt");
+        let file_b = d.join("b.txt");
+        let data_a = "x".repeat(OUTPUT_CAP + 42);
+        let data_b = "y".repeat(OUTPUT_CAP + 42);
+        fs::write(&file_a, &data_a).unwrap();
+        fs::write(&file_b, &data_b).unwrap();
+
+        let run_cat = |path: &Path| {
+            let mut cmd = Command::new("cat");
+            cmd.arg(path);
+            capture_with_spill_dir(
+                cmd,
+                Duration::from_secs(10),
+                &Control::default(),
+                true,
+                &spill_dir,
+            )
+            .unwrap()
+            .0
+        };
+
+        let out_a1 = run_cat(&file_a);
+        let out_a2 = run_cat(&file_a);
+        // Identical outputs produce byte-identical truncation markers (prompt-cache stable).
+        assert_eq!(out_a1, out_a2);
+
+        let extract_path = |out: &str| -> PathBuf {
+            PathBuf::from(
+                out.split("full output saved to ")
+                    .nth(1)
+                    .unwrap()
+                    .split(" — ")
+                    .next()
+                    .unwrap(),
+            )
+        };
+        let path_a = extract_path(&out_a1);
+        let private_dir = path_a.parent().unwrap();
+        let dir_mode = fs::symlink_metadata(private_dir).unwrap().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "spill subdirectory must be 0700");
+        let name_a = path_a.file_name().unwrap().to_str().unwrap();
+        let expected_hex = &proto::undo::digest(data_a.as_bytes())[..16];
+        assert_eq!(name_a, format!("bate-spill-{expected_hex}.log"));
+        assert_eq!(fs::read_dir(private_dir).unwrap().count(), 1);
+        let mode_a = fs::metadata(&path_a).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_a, 0o600, "spill file must have 0600 permissions");
+
+        // Different content produces a distinct filename and keeps both deduplicated files.
+        let out_b = run_cat(&file_b);
+        let path_b = extract_path(&out_b);
+        assert_ne!(path_a, path_b);
+        assert_eq!(fs::read_dir(private_dir).unwrap().count(), 2);
+        let mode_b = fs::metadata(&path_b).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_b, 0o600);
+        assert_eq!(fs::read_to_string(&path_a).unwrap(), data_a);
+        assert_eq!(fs::read_to_string(&path_b).unwrap(), data_b);
+
+        // `write_content_addressed_spill` reuses the exact same file.
+        let direct = write_content_addressed_spill(&spill_dir, data_a.as_bytes()).unwrap();
+        assert_eq!(direct, path_a);
+        assert_eq!(fs::read_dir(private_dir).unwrap().count(), 2);
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn spill_refuses_to_reuse_symlink_hardlink_0644_or_unsafe_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let d = dir("spill-hardening");
+        let base = d.join("spills");
+        fs::create_dir_all(&base).unwrap();
+        let private_dir = ensure_private_spill_dir(&base).unwrap();
+        let payload = b"deterministic-spill-payload-0123456789";
+        let hex16 = &proto::undo::digest(payload)[..16];
+        let target = private_dir.join(format!("bate-spill-{hex16}.log"));
+
+        // 1. Symlink at target path must NOT be reused or followed.
+        let victim = d.join("victim.log");
+        let victim_content = "v".repeat(payload.len());
+        fs::write(&victim, &victim_content).unwrap();
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+        assert!(!is_safe_reusable_spill(&target, payload.len()));
+        let written = write_content_addressed_spill(&base, payload).unwrap();
+        assert_eq!(written, target);
+        assert_eq!(fs::read_to_string(&victim).unwrap(), victim_content);
+        let m1 = fs::symlink_metadata(&target).unwrap();
+        assert!(m1.is_file() && m1.nlink() == 1 && (m1.mode() & 0o777) == 0o600);
+        assert_eq!(fs::read(&target).unwrap(), payload);
+
+        // 2. Hardlinked target (nlink == 2) must NOT be reused; replaced with a fresh single-link inode.
+        let alias = private_dir.join("alias.log");
+        fs::hard_link(&target, &alias).unwrap();
+        let old_ino = fs::symlink_metadata(&target).unwrap().ino();
+        assert!(!is_safe_reusable_spill(&target, payload.len()));
+        let written2 = write_content_addressed_spill(&base, payload).unwrap();
+        assert_eq!(written2, target);
+        let m2 = fs::symlink_metadata(&target).unwrap();
+        assert_ne!(
+            m2.ino(),
+            old_ino,
+            "hardlinked file must be replaced, not reused"
+        );
+        assert_eq!(m2.nlink(), 1);
+        assert_eq!(m2.mode() & 0o777, 0o600);
+        let _ = fs::remove_file(&alias);
+
+        // 3. World-readable 0o644 target must NOT be reused; replaced with a fresh 0o600 inode.
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        let ino_644 = fs::symlink_metadata(&target).unwrap().ino();
+        assert!(!is_safe_reusable_spill(&target, payload.len()));
+        let written3 = write_content_addressed_spill(&base, payload).unwrap();
+        assert_eq!(written3, target);
+        let m3 = fs::symlink_metadata(&target).unwrap();
+        assert_ne!(m3.ino(), ino_644, "0644 file must be replaced, not reused");
+        assert_eq!(m3.mode() & 0o777, 0o600);
+
+        // 4. Unsafe 0o755 spill subdirectory is rejected completely.
+        fs::set_permissions(&private_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(ensure_private_spill_dir(&base).is_err());
+        assert!(write_content_addressed_spill(&base, payload).is_none());
+
+        // 5. Symlinked spill subdirectory is rejected completely.
+        fs::remove_dir_all(&private_dir).unwrap();
+        let real_other = d.join("other-dir");
+        fs::create_dir_all(&real_other).unwrap();
+        fs::set_permissions(&real_other, fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&real_other, &private_dir).unwrap();
+        assert!(ensure_private_spill_dir(&base).is_err());
+        assert!(write_content_addressed_spill(&base, payload).is_none());
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn memory_write_policy_blocks_readonly_limits_symlinks_and_hardlinks() {
+        let root = dir("memory-policy").canonicalize().unwrap();
+        let bot = root.join("bot");
+        let work = root.join("project");
+        fs::create_dir_all(bot.join("memory")).unwrap();
+        fs::create_dir_all(work.join(".bate/memory")).unwrap();
+
+        let ro_note = bot.join("memory/prefs.md");
+        fs::write(&ro_note, "---\nread_only: true\n---\nimmutable").unwrap();
+        let proj_ro = work.join(".bate/memory/arch.md");
+        fs::write(&proj_ro, "---\nread_only: true\n---\nproject rule").unwrap();
+
+        let err = check_memory_write_policy(&bot, &work, &ro_note, Some("overwrite")).unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+        let err = check_memory_write_policy(&bot, &work, &ro_note, None).unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+        let err = check_memory_write_policy(&bot, &work, &proj_ro, Some("overwrite")).unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+
+        // Inbound symlink pointing into memory/ must be refused.
+        let alias = work.join("alias_mem");
+        std::os::unix::fs::symlink(bot.join("memory"), &alias).unwrap();
+        let err =
+            check_memory_write_policy(&bot, &work, &alias.join("prefs.md"), Some("x")).unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+
+        // Leaf symlink inside memory/ must be refused.
+        let outside = root.join("outside.md");
+        fs::write(&outside, "outside").unwrap();
+        let link_in_mem = bot.join("memory/link.md");
+        std::os::unix::fs::symlink(&outside, &link_in_mem).unwrap();
+        let err = check_memory_write_policy(&bot, &work, &link_in_mem, Some("x")).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+
+        // Hardlink inside memory/ must be refused.
+        let hard = bot.join("memory/hard.md");
+        fs::hard_link(&outside, &hard).unwrap();
+        let err = check_memory_write_policy(&bot, &work, &hard, Some("x")).unwrap_err();
+        assert!(err.contains("single-link"), "{err}");
+
+        // Bounded note: exceeding limit, removing limit, or raising limit all refused.
+        let bounded = bot.join("memory/bounded.md");
+        fs::write(&bounded, "---\nlimit: 10\n---\n12345").unwrap();
+        assert!(
+            check_memory_write_policy(
+                &bot,
+                &work,
+                &bounded,
+                Some("---\nlimit: 10\n---\n1234567890")
+            )
+            .is_ok()
+        );
+        assert!(
+            check_memory_write_policy(&bot, &work, &bounded, Some("---\nlimit: 8\n---\n12345678"))
+                .is_ok()
+        );
+        let err = check_memory_write_policy(
+            &bot,
+            &work,
+            &bounded,
+            Some("---\nlimit: 10\n---\n12345678901"),
+        )
+        .unwrap_err();
+        assert!(err.contains("exceeds note limit (11/10 chars)"), "{err}");
+        let err = check_memory_write_policy(&bot, &work, &bounded, Some("plain body")).unwrap_err();
+        assert!(err.contains("cannot remove limit"), "{err}");
+        let err =
+            check_memory_write_policy(&bot, &work, &bounded, Some("---\nlimit: 20\n---\nshort"))
+                .unwrap_err();
+        assert!(err.contains("cannot raise limit"), "{err}");
+
+        // New note with limit enforced on creation.
+        let fresh = bot.join("memory/fresh.md");
+        let err = check_memory_write_policy(&bot, &work, &fresh, Some("---\nlimit: 4\n---\n12345"))
+            .unwrap_err();
+        assert!(err.contains("exceeds note limit (5/4 chars)"), "{err}");
+        assert!(
+            check_memory_write_policy(&bot, &work, &fresh, Some("---\nlimit: 4\n---\n1234"))
+                .is_ok()
+        );
+
+        // Regression: symlink + `..` traversal (`work_dir/s/../prefs.md` where `s -> bot/memory/sites`)
+        // must NOT collapse lexically to `work_dir/prefs.md` and bypass `read_only: true`.
+        fs::create_dir_all(bot.join("memory/sites")).unwrap();
+        let sym_sub = work.join("s");
+        std::os::unix::fs::symlink(bot.join("memory/sites"), &sym_sub).unwrap();
+        let err = check_memory_write_policy(&bot, &work, &sym_sub.join("../prefs.md"), Some("x"))
+            .unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+        let write_err = run(
+            "write",
+            json!({"path": "s/../prefs.md", "content": "hacked"})
+                .as_object()
+                .unwrap(),
+            &work,
+            &bot,
+            &Control::default(),
+        )
+        .unwrap_err();
+        assert!(write_err.contains("is read-only"), "{write_err}");
+        assert_eq!(
+            fs::read_to_string(&ro_note).unwrap(),
+            "---\nread_only: true\n---\nimmutable"
+        );
+
+        // apply_patch Delete on read_only note in project `.bate/memory/` is refused before approval.
+        let del_patch = "*** Begin Patch\n*** Delete File: .bate/memory/arch.md\n*** End Patch\n";
+        let err = patch_targets(&work, &bot, del_patch).unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+
+        // Regression: bot cannot delete a `limit: N` note via `apply_patch` to bypass `limit`.
+        let proj_bounded = work.join(".bate/memory/capped.md");
+        fs::write(&proj_bounded, "---\nlimit: 10\n---\nhello").unwrap();
+        let del_bounded =
+            "*** Begin Patch\n*** Delete File: .bate/memory/capped.md\n*** End Patch\n";
+        let err = patch_targets(&work, &bot, del_bounded).unwrap_err();
+        assert!(err.contains("cannot delete bounded memory note"), "{err}");
+        assert!(proj_bounded.exists());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn capture_spill_file_redacts_secrets_in_omitted_middle_with_0600_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let d = dir("spill-redact");
+        let spill_dir = d.join("spills");
+        fs::create_dir_all(&spill_dir).unwrap();
+
+        let gh_tok = format!("ghp_{}", "a1B2c3".repeat(6));
+        let aws_tok = ["AK", "IA", "77665544", "33221100"].concat();
+        let mut payload = String::with_capacity(OUTPUT_CAP + 4096);
+        payload.push_str(&"H".repeat(HEAD + 512));
+        payload.push_str(&format!("\nMIDDLE_SECRET {gh_tok} {aws_tok}\n"));
+        payload.push_str(&"T".repeat(TAIL + 512));
+
+        let src = d.join("output.txt");
+        fs::write(&src, &payload).unwrap();
+        let mut cmd = Command::new("cat");
+        cmd.arg(&src);
+        let (out, code) = capture_with_spill_dir(
+            cmd,
+            Duration::from_secs(10),
+            &Control::default(),
+            true,
+            &spill_dir,
+        )
+        .unwrap();
+        assert_eq!(code, Some(0));
+        assert!(out.contains("full output saved to "), "{out}");
+        assert!(!out.contains(gh_tok.as_str()));
+        assert!(!out.contains(aws_tok.as_str()));
+
+        let spill_path = out
+            .split("full output saved to ")
+            .nth(1)
+            .unwrap()
+            .split(" — ")
+            .next()
+            .unwrap();
+        let mode = fs::metadata(spill_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "expected 0600 permissions on spill file");
+        let spilled = fs::read_to_string(spill_path).unwrap();
+        assert!(spilled.contains("MIDDLE_SECRET [redacted github_token] [redacted aws_key]"));
+        assert!(!spilled.contains(gh_tok.as_str()));
+        assert!(!spilled.contains(aws_tok.as_str()));
+        assert!(!spilled.contains("[secret redaction:"));
+
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn all_six_file_tools_enforce_workspace_secret_guard_and_bateignore() {
+        let d = dir("workspace-secret-tools").canonicalize().unwrap();
+        fs::create_dir_all(d.join("secrets")).unwrap();
+        fs::create_dir_all(d.join(".git")).unwrap();
+        fs::create_dir_all(d.join("sub")).unwrap();
+
+        // `.bateignore` ignores `secrets/` and `*.tfstate` (except `public.tfstate`), and tries
+        // to un-ignore `.env` (which MUST NOT work).
+        fs::write(
+            d.join(".bateignore"),
+            "secrets/\n*.tfstate\n!public.tfstate\n!.env\n",
+        )
+        .unwrap();
+
+        fs::write(d.join(".env"), "SHARED_NEEDLE=env_val\n").unwrap();
+        fs::write(d.join(".env.local"), "SHARED_NEEDLE=local_val\n").unwrap();
+        fs::write(
+            d.join(".env.example"),
+            "SHARED_NEEDLE=example_placeholder\n",
+        )
+        .unwrap();
+        fs::write(d.join("server.key"), "SHARED_NEEDLE=key_val\n").unwrap();
+        fs::write(d.join(".git/config"), "SHARED_NEEDLE=gitcfg_val\n").unwrap();
+        fs::write(d.join("secrets/vault.txt"), "SHARED_NEEDLE=vault_val\n").unwrap();
+        fs::write(d.join("prod.tfstate"), "SHARED_NEEDLE=tf_val\n").unwrap();
+        fs::write(d.join("public.tfstate"), "SHARED_NEEDLE=public_tf\n").unwrap();
+        fs::write(d.join("notes.txt"), "hello world\n").unwrap();
+
+        // Symlinks in both directions: innocent name -> `.env`, and `.env` name -> `notes.txt`.
+        std::os::unix::fs::symlink(d.join(".env"), d.join("link_to_env.txt")).unwrap();
+        std::os::unix::fs::symlink(d.join("notes.txt"), d.join("sub/.env")).unwrap();
+        std::os::unix::fs::symlink(d.join("secrets/vault.txt"), d.join("link_to_vault.txt"))
+            .unwrap();
+
+        // 1. `read` file: blocks secrets, symlinks, `.git/config`, and `.bateignore`-ignored files.
+        for blocked in [
+            ".env",
+            ".env.local",
+            "server.key",
+            ".git/config",
+            "secrets/vault.txt",
+            "prod.tfstate",
+            "link_to_env.txt",
+            "sub/.env",
+            "link_to_vault.txt",
+        ] {
+            assert!(
+                call("read", json!({"path": blocked}), &d).is_err(),
+                "expected read({blocked}) to be refused"
+            );
+        }
+        // `read` allows `.env.example`, `public.tfstate`, and reading `.bateignore` itself.
+        assert!(
+            call("read", json!({"path": ".env.example"}), &d)
+                .unwrap()
+                .contains("example_placeholder")
+        );
+        assert!(
+            call("read", json!({"path": "public.tfstate"}), &d)
+                .unwrap()
+                .contains("public_tf")
+        );
+        assert!(
+            call("read", json!({"path": ".bateignore"}), &d)
+                .unwrap()
+                .contains("secrets/")
+        );
+
+        // 2. `read` directory listing hides secrets, symlinks to secrets, and ignored dirs/files.
+        let listing = call("read", json!({"path": "."}), &d).unwrap();
+        assert!(listing.contains(".env.example\n"), "{listing}");
+        assert!(listing.contains("public.tfstate\n"), "{listing}");
+        assert!(listing.contains(".bateignore\n"), "{listing}");
+        assert!(listing.contains("notes.txt\n"), "{listing}");
+        for hidden in [
+            ".env\n",
+            ".env.local\n",
+            "server.key\n",
+            "secrets/\n",
+            "prod.tfstate\n",
+            "link_to_env.txt\n",
+            "link_to_vault.txt\n",
+        ] {
+            assert!(
+                !listing.contains(hidden),
+                "directory listing leaked `{hidden}`: {listing}"
+            );
+        }
+        // Reading an ignored directory directly is also refused.
+        assert!(call("read", json!({"path": "secrets"}), &d).is_err());
+
+        // 3. `write` and `edit`: block secrets, ignored files, and changing `.bateignore`.
+        for blocked in [
+            ".env",
+            ".env.local",
+            "new.pem",
+            ".git/config",
+            "secrets/new.txt",
+            "other.tfstate",
+            ".bateignore",
+            "link_to_env.txt",
+        ] {
+            assert!(
+                call("write", json!({"path": blocked, "content": "x"}), &d).is_err(),
+                "expected write({blocked}) to be refused"
+            );
+        }
+        for blocked in [
+            ".env",
+            ".env.local",
+            "server.key",
+            ".git/config",
+            "secrets/vault.txt",
+            "prod.tfstate",
+            ".bateignore",
+        ] {
+            assert!(
+                call(
+                    "edit",
+                    json!({"path": blocked, "old": "SHARED_NEEDLE", "new": "x"}),
+                    &d
+                )
+                .is_err(),
+                "expected edit({blocked}) to be refused"
+            );
+        }
+        // Writing/editing `.env.example` succeeds.
+        call(
+            "edit",
+            json!({"path": ".env.example", "old": "example_placeholder", "new": "updated_placeholder"}),
+            &d,
+        )
+        .unwrap();
+
+        // 4. `apply_patch`: blocks Add, Update, Delete, and Move-to on secrets, ignored files,
+        // and `.bateignore`.
+        for bad_patch in [
+            "*** Begin Patch\n*** Add File: .env.staging\n+X=1\n*** End Patch",
+            "*** Begin Patch\n*** Update File: .env\n@@\n-SHARED_NEEDLE=env_val\n+X=1\n*** End Patch",
+            "*** Begin Patch\n*** Delete File: server.key\n*** End Patch",
+            "*** Begin Patch\n*** Update File: notes.txt\n*** Move to: .env.prod\n@@\n-hello world\n+hi\n*** End Patch",
+            "*** Begin Patch\n*** Update File: .bateignore\n@@\n-secrets/\n+other/\n*** End Patch",
+            "*** Begin Patch\n*** Add File: secrets/new.txt\n+x\n*** End Patch",
+            "*** Begin Patch\n*** Update File: prod.tfstate\n@@\n-SHARED_NEEDLE=tf_val\n+x\n*** End Patch",
+            "*** Begin Patch\n*** Update File: .git/config\n@@\n-SHARED_NEEDLE=gitcfg_val\n+x\n*** End Patch",
+        ] {
+            assert!(
+                apply(&d, bad_patch, &Control::default()).is_err(),
+                "expected apply_patch to refuse: {bad_patch}"
+            );
+        }
+        // Patching `.env.example` succeeds.
+        let ok_patch = "*** Begin Patch\n*** Update File: .env.example\n@@\n-SHARED_NEEDLE=updated_placeholder\n+SHARED_NEEDLE=patched_placeholder\n*** End Patch";
+        apply(&d, ok_patch, &Control::default()).unwrap();
+
+        // 5. `find_files`: skips ignored dirs, secret files, and symlinks to/named like secrets.
+        let found = call("find_files", json!({}), &d).unwrap();
+        let found_lines: Vec<&str> = found.lines().collect();
+        assert!(found_lines.contains(&".env.example"), "{found}");
+        assert!(found_lines.contains(&"public.tfstate"), "{found}");
+        assert!(found_lines.contains(&"notes.txt"), "{found}");
+        assert!(found_lines.contains(&".bateignore"), "{found}");
+        for hidden in [
+            ".env",
+            ".env.local",
+            "server.key",
+            "secrets/vault.txt",
+            "prod.tfstate",
+            "link_to_env.txt",
+            "sub/.env",
+            "link_to_vault.txt",
+        ] {
+            assert!(
+                !found_lines.contains(&hidden),
+                "find_files leaked `{hidden}`: {found}"
+            );
+        }
+        assert_eq!(
+            call("find_files", json!({"path": "secrets"}), &d).unwrap(),
+            "no files found"
+        );
+
+        // 6. `search`: refuses direct secret path; strips `.env.local`, secrets, and `.bateignore`
+        // matches in both normal and `filesOnly` modes while keeping `.env.example` & `public.tfstate`.
+        assert!(
+            call(
+                "search",
+                json!({"pattern": "SHARED_NEEDLE", "path": ".env"}),
+                &d
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                "search",
+                json!({"pattern": "SHARED_NEEDLE", "path": ".env.local"}),
+                &d
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                "search",
+                json!({"pattern": "SHARED_NEEDLE", "path": "secrets"}),
+                &d
+            )
+            .is_err()
+        );
+
+        let search_out = call("search", json!({"pattern": "SHARED_NEEDLE"}), &d).unwrap();
+        assert!(search_out.contains(".env.example"), "{search_out}");
+        assert!(search_out.contains("public.tfstate"), "{search_out}");
+        for leaked in [
+            "env_val",
+            "local_val",
+            "key_val",
+            "gitcfg_val",
+            "vault_val",
+            "tf_val",
+            ".env.local",
+            "prod.tfstate",
+            "secrets/vault.txt",
+        ] {
+            assert!(
+                !search_out.contains(leaked),
+                "search leaked `{leaked}`: {search_out}"
+            );
+        }
+
+        let files_only_out = call(
+            "search",
+            json!({"pattern": "SHARED_NEEDLE", "filesOnly": true}),
+            &d,
+        )
+        .unwrap();
+        assert!(files_only_out.contains(".env.example"), "{files_only_out}");
+        assert!(
+            files_only_out.contains("public.tfstate"),
+            "{files_only_out}"
+        );
+        for leaked in [
+            ".env.local",
+            "server.key",
+            "secrets/vault.txt",
+            "prod.tfstate",
+        ] {
+            assert!(
+                !files_only_out.contains(leaked),
+                "search filesOnly leaked `{leaked}`: {files_only_out}"
+            );
+        }
+
+        // When every match comes from blocked/ignored files (e.g. only `.env.local` & `secrets/vault.txt`),
+        // `search` returns `"no matches"` in both normal and `filesOnly` modes.
+        assert_eq!(
+            call("search", json!({"pattern": "local_val|vault_val"}), &d).unwrap(),
+            "no matches"
+        );
+        assert_eq!(
+            call(
+                "search",
+                json!({"pattern": "local_val|vault_val", "filesOnly": true}),
+                &d
+            )
+            .unwrap(),
+            "no matches"
+        );
+
+        // Directory names containing `:<digits>:` (e.g. `col:1:dir/.env.local`) must never
+        // confuse `search` post-filtering (handled unambiguously via `grep --null`).
+        fs::create_dir_all(d.join("col:1:dir")).unwrap();
+        fs::write(d.join("col:1:dir/.env.local"), "COLON_DIR_SECRET_ONLY\n").unwrap();
+        fs::write(d.join("col:1:dir/visible.txt"), "COLON_DIR_VISIBLE\n").unwrap();
+        assert_eq!(
+            call("search", json!({"pattern": "COLON_DIR_SECRET_ONLY"}), &d).unwrap(),
+            "no matches"
+        );
+        let colon_vis = call("search", json!({"pattern": "COLON_DIR_VISIBLE"}), &d).unwrap();
+        assert!(
+            colon_vis.contains("col:1:dir/visible.txt:1:COLON_DIR_VISIBLE"),
+            "{colon_vis}"
+        );
 
         fs::remove_dir_all(&d).unwrap();
     }

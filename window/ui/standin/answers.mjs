@@ -193,12 +193,12 @@ export const answers = (now) => {
   // Notes, by whose they are.
   const notes = {
     bot: [
-      { name: "firmware-layout.md", bytes: 412, modifiedMs: ago(60 * 5) },
-      { name: "update-check.md", bytes: 188, modifiedMs: ago(30) },
+      { name: "firmware-layout.md", bytes: 412, modifiedMs: ago(60 * 5), first: "Layout" },
+      { name: "update-check.md", bytes: 188, modifiedMs: ago(30), first: "Update check" },
     ],
     project: [
-      { name: "findings.md", bytes: 903, modifiedMs: ago(60 * 2) },
-      { name: "glossary.md", bytes: 240, modifiedMs: ago(60 * 24 * 3) },
+      { name: "findings.md", bytes: 903, modifiedMs: ago(60 * 2), first: "Findings" },
+      { name: "glossary.md", bytes: 240, modifiedMs: ago(60 * 24 * 3), first: "Words" },
     ],
   };
   const noteText = {
@@ -309,6 +309,18 @@ export const answers = (now) => {
     list_deleted_memory: { notes: [{ name: "draft-plan.md", bytes: 96, atMs: ago(60 * 7), by: "user", id: "v3" }] },
     list_memory_versions: { versions: [{ id: "v2", atMs: ago(60 * 2), bytes: 410, by: "bot" }, { id: "v1", atMs: ago(60 * 30), bytes: 380, by: "user" }] },
     restore_memory_version: {},
+    forget_memory: ({ text = "", dryRun = false }) => {
+      const q = String(text).trim().toLowerCase();
+      const removedNotes = q
+        ? notes.bot
+            .filter((n) => n.name.toLowerCase().includes(q) || (noteText[n.name] ?? "").toLowerCase().includes(q))
+            .map((n) => n.name)
+        : [];
+      const redactedTranscripts = q
+        ? analyst.filter((r) => JSON.stringify(r.entry).toLowerCase().includes(q)).length
+        : 0;
+      return { removedNotes, redactedTranscripts, dryRun: !!dryRun };
+    },
     // Channels
     get_channels: {
       channels: [
@@ -413,6 +425,13 @@ export const answers = (now) => {
     open_helper_settings: {},
     get_quick_ask: { shortcut: "Ctrl+Alt+Space", selection: true, screenshot: false },
     set_quick_ask: { shortcut: "Ctrl+Alt+Space", selection: true, screenshot: false },
+    get_notifications: { level: "approvals_only", quietStart: "22:00", quietEnd: "08:00", snoozeUntilMs: 0 },
+    set_notifications: (f) => ({
+      level: f.level ?? "approvals_only",
+      quietStart: f.quietStart ?? "22:00",
+      quietEnd: f.quietEnd ?? "08:00",
+      snoozeUntilMs: f.snoozeUntilMs ?? 0,
+    }),
     quick_context: { quote: "Nothing in the binary checks a signature yet.", quoteError: null, windows: null, windowsError: null },
     quick_shot: { path: "attachments/shot.png" },
     get_update: { state: "ready", current: "0.9.0", available: "0.9.1", error: null },

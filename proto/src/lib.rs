@@ -23,6 +23,7 @@ pub mod qr;
 pub mod quick;
 pub mod reveal;
 pub mod routines;
+pub mod safety;
 pub mod secrets;
 #[cfg(target_os = "macos")]
 pub mod signer;
@@ -55,6 +56,40 @@ pub struct Request {
     pub op: Op,
 }
 
+/// Whether a turn may change files / run actions (`Act`) or is strictly read-only (`Plan`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnMode {
+    #[default]
+    Act,
+    Plan,
+}
+
+impl TurnMode {
+    pub fn is_act(&self) -> bool {
+        *self == Self::Act
+    }
+
+    pub fn is_plan(&self) -> bool {
+        *self == Self::Plan
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Act => "act",
+            Self::Plan => "plan",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "act" => Some(Self::Act),
+            "plan" => Some(Self::Plan),
+            _ => None,
+        }
+    }
+}
+
 /// Every operation an engine implements. Closed: an unknown `type` does not parse.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -73,7 +108,13 @@ pub enum Op {
     /// the answer checked before the turn ends (see `Event::Checked`).
     ///
     /// `check_back`: the turn is offered the `check_back` tool (only a turn the person started
-    /// in the bot's own chat, and the later turns that follow from it, are).
+    /// in the bot's own conversation, and the later turns that follow from it, are).
+    ///
+    /// `mode`: `act` (default) allows normal tools and permissions; `plan` restricts the turn
+    /// to read-only inspection and planning without mutating files or running external actions.
+    ///
+    /// `ephemeral`: the conversation is off the record; the engine omits note-saving guidance
+    /// and blocks writes, edits, and patches to bot or project memory notes.
     Prompt {
         nonce: String,
         text: String,
@@ -81,6 +122,12 @@ pub enum Op {
         check: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check_back: bool,
+        #[serde(default, skip_serializing_if = "TurnMode::is_act")]
+        mode: TurnMode,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ephemeral: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_schema: Option<Value>,
     },
     /// Add a message to the turn that is running.
     Steer { text: String },
@@ -96,13 +143,31 @@ pub enum Op {
     /// Backup model used for the rest of a turn when the primary model fails due to rate limits,
     /// quota, or server/network errors; empty clears it.
     FallbackModel { model: String },
-    /// Optional Fast-slot model used for auto-compaction, summaries, and read-only `fan_out`
-    /// workers; empty falls back to the bot's primary model.
-    FastModel { model: String },
+    /// Optional Fast-slot model used for auto-compaction, summaries, read-only `fan_out`
+    /// workers, and (when `auto_route` is true) simple round-0 turns; empty falls back to
+    /// `BATE_FAST_MODEL`, else the bot's primary model.
+    FastModel {
+        model: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_route: bool,
+    },
     /// Go back to `entry`: in place, or as a new conversation when `fork`.
-    Rewind { entry: String, fork: bool },
+    /// When `keep_lesson` is true, summarise the discarded branch into a short
+    /// untrusted note kept in the rewound or forked conversation.
+    Rewind {
+        entry: String,
+        fork: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_lesson: bool,
+    },
     /// Summarise the working context now.
     Compact,
+    /// Inspect the open conversation's context breakdown without calling a model or mutating state.
+    ContextReport,
+    /// Ask one tool-free, zero-history side question against a read-only snapshot of the current
+    /// conversation. Never modifies session history or runs tools. The answer is sent as
+    /// `side_answer` before the request's `response`.
+    SideAsk { text: String },
     /// Call one tool of a connector (`tool` as the model names it, `<connector>__<tool>`) with `args`, with no model and no
     /// turn, and give up after 30 s. The response comes when the call is over: an error if it failed,
     /// the tool refused it, the connector's tool is blocked, or the engine is busy with a turn. The
@@ -116,6 +181,8 @@ pub enum Op {
     Connectors {
         connectors: Vec<connectors::Connector>,
     },
+    /// Clear cached failure / open-circuit state for connector `name` so the next turn reconnects.
+    RetryConnector { name: String },
     /// What the user told the bot to be and do, put first in its system prompt; empty: nothing.
     Instructions { text: String },
     /// Folders, beside the bot's own, whose `skills/` the model is told about: the whole list each time, empty for none.
@@ -336,11 +403,27 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         destructive: Vec<String>,
     },
+    /// Health and circuit-breaker transition for connector `name`. Not part of the transcript.
+    ConnectorHealth {
+        name: String,
+        health: ConnectorHealthState,
+        consecutive_failures: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// What the open `call_tool` request got: the tool's answer, cut at 64 KiB. Sent before the
     /// request's response, and only when the call went through. Not part of the transcript.
     CallOutput {
         request: String,
         output: String,
+    },
+    /// What the open `side_ask` request answered, sent before the request's response, and only
+    /// when it succeeded. Not part of the transcript.
+    SideAnswer {
+        request: String,
+        text: String,
     },
     /// What one model request used, as the model server reported it. Sent after each request
     /// that was answered, also when the server reported nothing (`reported` false, the numbers
@@ -357,6 +440,12 @@ pub enum Event {
     Context {
         used: u64,
         size: u64,
+    },
+    /// Context window breakdown for the open `context_report` request (`request` is the op's `id`).
+    /// Sent before that request's response. Not part of the transcript.
+    ContextReport {
+        request: String,
+        report: ContextReport,
     },
     /// The engine asks the service for the endpoint and token before a model call.
     /// The engine waits until the service sends `token` for `request`.
@@ -397,16 +486,80 @@ pub enum Event {
         summary: String,
         actions: Vec<brief::BriefAction>,
     },
+    /// Short summary of a discarded branch produced by `rewind` with `keepLesson: true`.
+    /// Sent before the rewind's `response`; recorded in the rewound or forked transcript by the service.
+    RewindLesson {
+        lesson: String,
+    },
     /// Explicit silent no-op exit emitted by `nothing_to_report` during proactive routines/watches.
     Silent {
         #[serde(default)]
         reason: String,
+    },
+    /// Validated structured output emitted by `final_output` when `Op::Prompt` carries `output_schema`.
+    StructuredOutput {
+        value: Value,
     },
     TurnEnd {
         reason: TurnEnd,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+}
+
+/// Category of tokens contributing to a bot's model context window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextCategory {
+    Instructions,
+    Memory,
+    Skills,
+    Connectors,
+    History,
+    ToolOutputs,
+}
+
+/// Byte and estimated token count for one category of a bot's context window.
+/// Carries only aggregate counts — never raw file names, note text, connector URLs, or outputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextSegment {
+    pub kind: ContextCategory,
+    pub bytes: usize,
+    pub tokens: usize,
+}
+
+/// Breakdown of a bot's model context window and output-aware input room.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextReport {
+    /// Fixed 6-item list, one per `ContextCategory`.
+    pub segments: Vec<ContextSegment>,
+    /// Exact sum of `segments.iter().map(|s| s.tokens)`.
+    pub total_tokens: usize,
+    /// Model's total context window in tokens.
+    pub context_limit: usize,
+    /// Tokens reserved for model output and thinking budget.
+    pub output_reservation: usize,
+    /// Effective input room after reserving output tokens (floored at 25% of `context_limit`).
+    pub input_room: usize,
+    /// Auto-compaction threshold (`input_room * 7 / 10`).
+    pub compaction_threshold: usize,
+    /// True when `total_tokens > compaction_threshold`.
+    pub auto_compaction_pending: bool,
+    /// Calibrated EMA bytes-per-token rate from the session, clamped to `[1.5, 8.0]`.
+    pub bytes_per_token: f64,
+}
+
+/// Health and circuit-breaker state of a bot's MCP connector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectorHealthState {
+    Healthy,
+    Degraded,
+    Open,
+    HalfOpen,
+    Failed,
 }
 
 /// An inline base64-encoded image returned by a tool (e.g. a browser screenshot) for
@@ -670,5 +823,149 @@ mod tests {
                 output: 45,
             }
         );
+    }
+
+    #[test]
+    fn turn_mode_serde_defaults_omits_act_round_trips_plan_and_rejects_invalid() {
+        assert_eq!(TurnMode::default(), TurnMode::Act);
+        assert!(TurnMode::Act.is_act() && !TurnMode::Act.is_plan());
+        assert!(TurnMode::Plan.is_plan() && !TurnMode::Plan.is_act());
+        assert_eq!(TurnMode::parse("act"), Some(TurnMode::Act));
+        assert_eq!(TurnMode::parse("plan"), Some(TurnMode::Plan));
+        assert_eq!(TurnMode::parse("bogus"), None);
+
+        // Existing prompt JSON without `mode` deserializes cleanly as `TurnMode::Act`.
+        let legacy: Op =
+            serde_json::from_value(json!({"type": "prompt", "nonce": "n1", "text": "hello"}))
+                .unwrap();
+        assert_eq!(
+            legacy,
+            Op::Prompt {
+                nonce: "n1".into(),
+                text: "hello".into(),
+                check: false,
+                check_back: false,
+                mode: TurnMode::Act,
+                ephemeral: false,
+                output_schema: None,
+            }
+        );
+        // `TurnMode::Act` is omitted on serialization so wire frames stay backward-compatible.
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap(),
+            json!({"type": "prompt", "nonce": "n1", "text": "hello"})
+        );
+
+        // `"plan"` round-trips cleanly.
+        let plan_json = json!({"type": "prompt", "nonce": "n2", "text": "inspect", "mode": "plan"});
+        let plan_op: Op = serde_json::from_value(plan_json.clone()).unwrap();
+        assert_eq!(
+            plan_op,
+            Op::Prompt {
+                nonce: "n2".into(),
+                text: "inspect".into(),
+                check: false,
+                check_back: false,
+                mode: TurnMode::Plan,
+                ephemeral: false,
+                output_schema: None,
+            }
+        );
+        assert_eq!(serde_json::to_value(&plan_op).unwrap(), plan_json);
+
+        // Invalid mode string fails deserialization.
+        assert!(
+            serde_json::from_value::<Op>(json!({
+                "type": "prompt",
+                "nonce": "n3",
+                "text": "hi",
+                "mode": "bogus"
+            }))
+            .is_err()
+        );
+        assert!(serde_json::from_str::<TurnMode>("\"invalid\"").is_err());
+    }
+
+    #[test]
+    fn context_report_serializes_with_camel_case_fields_and_snake_case_categories() {
+        let report = ContextReport {
+            segments: vec![
+                ContextSegment {
+                    kind: ContextCategory::Instructions,
+                    bytes: 400,
+                    tokens: 100,
+                },
+                ContextSegment {
+                    kind: ContextCategory::Memory,
+                    bytes: 200,
+                    tokens: 50,
+                },
+                ContextSegment {
+                    kind: ContextCategory::Skills,
+                    bytes: 0,
+                    tokens: 0,
+                },
+                ContextSegment {
+                    kind: ContextCategory::Connectors,
+                    bytes: 0,
+                    tokens: 0,
+                },
+                ContextSegment {
+                    kind: ContextCategory::History,
+                    bytes: 800,
+                    tokens: 200,
+                },
+                ContextSegment {
+                    kind: ContextCategory::ToolOutputs,
+                    bytes: 1200,
+                    tokens: 300,
+                },
+            ],
+            total_tokens: 650,
+            context_limit: 32_000,
+            output_reservation: 8_192,
+            input_room: 23_808,
+            compaction_threshold: 16_665,
+            auto_compaction_pending: false,
+            bytes_per_token: 4.0,
+        };
+        let encoded = serde_json::to_value(&report).unwrap();
+        assert_eq!(encoded["totalTokens"], 650);
+        assert_eq!(encoded["contextLimit"], 32_000);
+        assert_eq!(encoded["outputReservation"], 8_192);
+        assert_eq!(encoded["inputRoom"], 23_808);
+        assert_eq!(encoded["compactionThreshold"], 16_665);
+        assert_eq!(encoded["autoCompactionPending"], false);
+        assert_eq!(encoded["bytesPerToken"], 4.0);
+        assert_eq!(encoded["segments"][5]["kind"], "tool_outputs");
+        assert_eq!(
+            serde_json::from_value::<ContextReport>(encoded).unwrap(),
+            report
+        );
+    }
+
+    #[test]
+    fn fast_model_auto_route_omits_when_false_and_defaults_on_deserialize() {
+        let off = Op::FastModel {
+            model: "fast-m".into(),
+            auto_route: false,
+        };
+        let encoded_off = serde_json::to_value(&off).unwrap();
+        assert_eq!(
+            encoded_off,
+            json!({"type": "fast_model", "model": "fast-m"})
+        );
+        assert_eq!(serde_json::from_value::<Op>(encoded_off).unwrap(), off);
+
+        let on = Op::FastModel {
+            model: "fast-m".into(),
+            auto_route: true,
+        };
+        let encoded_on = serde_json::to_value(&on).unwrap();
+        assert_eq!(
+            encoded_on,
+            json!({"type": "fast_model", "model": "fast-m", "autoRoute": true})
+        );
+        assert_eq!(serde_json::from_value::<Op>(encoded_on).unwrap(), on);
     }
 }

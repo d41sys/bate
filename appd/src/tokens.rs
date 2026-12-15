@@ -16,6 +16,51 @@ pub const DEFAULT_DAILY_SPEND_CENTS: u64 = 200;
 /// Maximum editable daily spend cap in USD cents (`$10,000.00/day`).
 pub const MAX_SPEND_CENTS: u64 = 1_000_000;
 
+/// Soft-warning threshold for a bot's daily `Token limit` (80%).
+pub const DAILY_WARNING_PCT: u64 = 80;
+
+/// Soft warning emitted once per local day when a bot reaches `>= 80%` of its daily `Token limit`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyWarning {
+    pub kind: &'static str,
+    pub used: u64,
+    pub limit: u64,
+    pub percent: u64,
+    pub message: String,
+}
+
+/// Returns a soft warning when `limit.day` is configured (`> 0`) and `day_used` has reached at
+/// least 80%. Uses `u128` multiplication so large token counts never overflow.
+pub fn daily_warning(limit: &TokenLimit, day_used: u64) -> Option<DailyWarning> {
+    let max = limit.day.filter(|&m| m > 0)?;
+    if u128::from(day_used) * 100 < u128::from(max) * u128::from(DAILY_WARNING_PCT) {
+        return None;
+    }
+    let percent = ((u128::from(day_used) * 100) / u128::from(max)).min(u128::from(u64::MAX)) as u64;
+    let message =
+        format!("Token limit warning: {day_used} of {max} daily tokens used ({percent}%).");
+    Some(DailyWarning {
+        kind: "token_limit_warning",
+        used: day_used,
+        limit: max,
+        percent,
+        message,
+    })
+}
+
+/// Percentage of input tokens served from cache (`0.0..=100.0`), rounded to one decimal place.
+/// `input` includes `cached`; returns `0.0` when both are zero.
+pub fn cache_hit_pct(input: u64, cached: u64) -> f64 {
+    let denom = input.max(cached);
+    if denom == 0 {
+        return 0.0;
+    }
+    let hit = cached.min(denom);
+    let tenths = ((u128::from(hit) * 1000) + u128::from(denom / 2)) / u128::from(denom);
+    (tenths as f64) / 10.0
+}
+
 /// Conservative blended pricing in microdollars ($1e-6) per 1M tokens:
 /// - uncached input: $3.00 / 1M tokens (3 microdollars per token)
 /// - cached input:   $0.30 / 1M tokens (0.3 microdollars per token)
@@ -146,5 +191,51 @@ mod tests {
             ..default_limit
         };
         assert_eq!(spend_reached(&cleared, over), None);
+    }
+
+    #[test]
+    fn daily_token_limit_warning_fires_at_80_percent_without_overflow() {
+        let none = TokenLimit::default();
+        assert_eq!(daily_warning(&none, 1_000_000), None);
+
+        let zero = TokenLimit {
+            day: Some(0),
+            ..TokenLimit::default()
+        };
+        assert_eq!(daily_warning(&zero, 0), None);
+
+        let limit = TokenLimit {
+            day: Some(100),
+            ..TokenLimit::default()
+        };
+        assert_eq!(daily_warning(&limit, 79), None);
+        let at_80 = daily_warning(&limit, 80).unwrap();
+        assert_eq!(at_80.kind, "token_limit_warning");
+        assert_eq!((at_80.used, at_80.limit, at_80.percent), (80, 100, 80));
+        assert!(at_80.message.contains("Token limit"), "{}", at_80.message);
+
+        let over = daily_warning(&limit, 125).unwrap();
+        assert_eq!(over.percent, 125);
+
+        // Large values near u64::MAX must not overflow.
+        let huge = TokenLimit {
+            day: Some(MAX_LIMIT),
+            ..TokenLimit::default()
+        };
+        assert_eq!(daily_warning(&huge, (MAX_LIMIT / 10) * 8 - 1), None);
+        let huge_warn = daily_warning(&huge, (MAX_LIMIT / 10) * 8).unwrap();
+        assert_eq!(huge_warn.percent, 80);
+        assert!(daily_warning(&huge, u64::MAX).is_some());
+    }
+
+    #[test]
+    fn cache_hit_percentage_is_safe_on_zero_and_bounds() {
+        assert_eq!(cache_hit_pct(0, 0), 0.0);
+        assert_eq!(cache_hit_pct(100, 0), 0.0);
+        assert_eq!(cache_hit_pct(100, 40), 40.0);
+        assert_eq!(cache_hit_pct(3, 1), 33.3);
+        assert_eq!(cache_hit_pct(100, 100), 100.0);
+        assert_eq!(cache_hit_pct(0, 50), 100.0);
+        assert_eq!(cache_hit_pct(u64::MAX, u64::MAX), 100.0);
     }
 }

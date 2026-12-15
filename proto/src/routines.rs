@@ -8,6 +8,46 @@ fn one() -> u32 {
     1
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Default HTTP header carrying the HMAC-SHA256 signature on incoming webhook requests.
+pub const DEFAULT_WEBHOOK_HMAC_HEADER: &str = "X-Bate-Signature-256";
+
+/// Maximum byte length of a custom webhook HMAC header name.
+pub const MAX_WEBHOOK_HMAC_HEADER_LEN: usize = 64;
+
+/// Maximum per-routine webhook requests allowed per 60-second sliding window.
+pub const MAX_WEBHOOK_RATE_LIMIT: u32 = 600;
+
+/// Whether `name` is a valid ASCII HTTP header name for webhook HMAC signatures (1 to 64
+/// RFC 9110 §5.6.2 token characters).
+pub fn is_valid_webhook_hmac_header(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_WEBHOOK_HMAC_HEADER_LEN
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Frequency {
@@ -89,7 +129,7 @@ pub struct RoutineRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Why a `skipped` run was not run, in a word: `paused`, `signed_out`, `backoff`, `limit`,
-    /// `precheck`, `busy` or `rate`.
+    /// `active_hours`, `cooldown`, `dedup`, `precheck`, `busy` or `rate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// What `reason` is about: the connector that is signed out, or the first line the
@@ -103,6 +143,15 @@ pub struct RoutineRun {
     /// What the run's model requests used, when the model server reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<crate::Tokens>,
+    /// Validated structured output emitted via `final_output`, with the bot's secrets scrubbed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<Value>,
+    /// How many missed slots were aggregated into this `missed` run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed_count: Option<u32>,
+    /// Unix milliseconds of the earliest missed slot in an aggregated `missed` run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_missed_at_ms: Option<u64>,
 }
 
 /// Output only: a scheduled routine whose last runs failed is held to fewer runs.
@@ -171,6 +220,15 @@ pub struct Check {
     pub last: String,
 }
 
+/// Daily active window for unattended routine runs (`HH:MM` 24 h; `start != end`).
+/// When `start > end`, the window wraps across midnight.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveHours {
+    pub start: String,
+    pub end: String,
+}
+
 /// A routine. `hook_token`, `hook_url` and the fields after them are output only: the service
 /// ignores them in `set_routine`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +250,18 @@ pub struct Routine {
     /// Whether a request to `hook_url` starts it too.
     #[serde(default)]
     pub webhook: bool,
+    /// Optional HTTP header name carrying the HMAC-SHA256 signature on incoming webhooks (defaults
+    /// to `X-Bate-Signature-256` when a signing secret is set). Only Bate's own window sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_hmac_header: Option<String>,
+    /// Output only: whether a webhook HMAC signing secret is stored in the Keychain for this
+    /// routine. The secret itself is never returned.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_webhook_secret: bool,
+    /// Optional per-routine webhook limit: requests per 60-second sliding window (`1..=600`).
+    /// Only Bate's own window sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_rate_limit: Option<u32>,
     /// Whether `/run <name>` from a chat paired on one of the bot's channels starts it too.
     #[serde(default)]
     pub chat: bool,
@@ -211,6 +281,22 @@ pub struct Routine {
     /// Paired chat id on `deliver_channel` to post the routine's final reply to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver_chat: Option<String>,
+    /// Optional JSON Schema object that the routine's final structured output must match.
+    /// Only Bate's own window sets it, as it does a precheck, watch, or channel delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+    /// Daily active hours window for unattended runs (in `schedule.timezone`, else local time).
+    /// Only Bate's own window sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_hours: Option<ActiveHours>,
+    /// Minimum seconds between unattended runs (1 to 86400); skips do not reset the cooldown.
+    /// Only Bate's own window sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_secs: Option<u32>,
+    /// How many recent watch answer hashes are kept to suppress flapping (1 to 50; absent behaves
+    /// as 1). Only Bate's own window sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedupe_history: Option<u32>,
     /// Daemon-made secret, kept while `webhook` stays on; turn it off and on for a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_token: Option<String>,
@@ -538,5 +624,111 @@ mod tests {
                 .unwrap_err()
                 .contains("rationale")
         );
+    }
+
+    #[test]
+    fn webhook_hardening_fields_round_trip_and_stay_backward_compatible() {
+        let legacy: Routine = serde_json::from_str(
+            r#"{"name":"Deploys","prompt":"Check build.","enabled":true,"webhook":true}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.webhook_hmac_header, None);
+        assert!(!legacy.has_webhook_secret);
+        assert_eq!(legacy.webhook_rate_limit, None);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("webhookHmacHeader").is_none());
+        assert!(serialized.get("hasWebhookSecret").is_none());
+        assert!(serialized.get("webhookRateLimit").is_none());
+
+        let hardened = Routine {
+            name: "Deploys".into(),
+            prompt: "Check build.".into(),
+            enabled: true,
+            webhook: true,
+            webhook_hmac_header: Some("X-Hub-Signature-256".into()),
+            has_webhook_secret: true,
+            webhook_rate_limit: Some(30),
+            ..Routine::default()
+        };
+        let raw = serde_json::to_value(&hardened).unwrap();
+        assert_eq!(raw["webhookHmacHeader"], "X-Hub-Signature-256");
+        assert_eq!(raw["hasWebhookSecret"], true);
+        assert_eq!(raw["webhookRateLimit"], 30);
+        assert_eq!(serde_json::from_value::<Routine>(raw).unwrap(), hardened);
+
+        assert!(is_valid_webhook_hmac_header(DEFAULT_WEBHOOK_HMAC_HEADER));
+        assert!(is_valid_webhook_hmac_header("X-Hub-Signature-256"));
+        assert!(!is_valid_webhook_hmac_header(""));
+        assert!(!is_valid_webhook_hmac_header(&"x".repeat(65)));
+        assert!(!is_valid_webhook_hmac_header("X-Bad Header"));
+        assert!(!is_valid_webhook_hmac_header("X-Bad:Header"));
+        assert!(!is_valid_webhook_hmac_header("X-Bad\nHeader"));
+    }
+
+    #[test]
+    fn routine_active_hours_cooldown_and_dedupe_history_round_trip() {
+        // Legacy JSON without the new fields deserializes cleanly and omits them on write.
+        let legacy: Routine =
+            serde_json::from_str(r#"{"name":"Check","prompt":"Look.","enabled":true,"chat":true}"#)
+                .unwrap();
+        assert_eq!(legacy.active_hours, None);
+        assert_eq!(legacy.cooldown_secs, None);
+        assert_eq!(legacy.dedupe_history, None);
+        let written = serde_json::to_value(&legacy).unwrap();
+        assert!(written.get("activeHours").is_none());
+        assert!(written.get("cooldownSecs").is_none());
+        assert!(written.get("dedupeHistory").is_none());
+
+        // Populated fields serialize in camelCase and round-trip.
+        let full = Routine {
+            name: "Check".into(),
+            prompt: "Look.".into(),
+            enabled: true,
+            chat: true,
+            active_hours: Some(ActiveHours {
+                start: "09:00".into(),
+                end: "17:00".into(),
+            }),
+            cooldown_secs: Some(300),
+            dedupe_history: Some(5),
+            ..Routine::default()
+        };
+        let raw = serde_json::to_value(&full).unwrap();
+        assert_eq!(raw["activeHours"]["start"], "09:00");
+        assert_eq!(raw["activeHours"]["end"], "17:00");
+        assert_eq!(raw["cooldownSecs"], 300);
+        assert_eq!(raw["dedupeHistory"], 5);
+        assert_eq!(serde_json::from_value::<Routine>(raw).unwrap(), full);
+    }
+
+    #[test]
+    fn routine_run_missed_aggregation_fields_round_trip_and_stay_optional() {
+        let missed = RoutineRun {
+            at_ms: 1_767_265_200_000,
+            outcome: RunOutcome::Missed,
+            error: None,
+            reason: None,
+            detail: None,
+            by: None,
+            tokens: None,
+            structured_output: None,
+            missed_count: Some(4),
+            first_missed_at_ms: Some(1_767_250_800_000),
+        };
+        let encoded = serde_json::to_value(&missed).unwrap();
+        assert_eq!(encoded["missedCount"], 4);
+        assert_eq!(encoded["firstMissedAtMs"], 1_767_250_800_000_u64);
+        assert_eq!(
+            serde_json::from_value::<RoutineRun>(encoded).unwrap(),
+            missed
+        );
+
+        let legacy: RoutineRun =
+            serde_json::from_str(r#"{"atMs":1767261600000,"outcome":"sent"}"#).unwrap();
+        assert_eq!(legacy.missed_count, None);
+        assert_eq!(legacy.first_missed_at_ms, None);
+        let written = serde_json::to_value(&legacy).unwrap();
+        assert!(written.get("missedCount").is_none());
+        assert!(written.get("firstMissedAtMs").is_none());
     }
 }

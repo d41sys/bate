@@ -11,9 +11,79 @@ use crate::app::{App, Screen};
 use crate::attention::needs_count;
 use crate::chat::Question;
 use crate::reveal::has_hidden;
+use serde::Deserialize;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use weft::Act;
+
+/// Shell-scoped resource key for `get_notifications`, kept alive across screens.
+pub const POLICY: &str = "shell:notifications";
+
+/// Notification policy cached from the service (`get_notifications`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Policy {
+    pub level: String,
+    pub quiet_start: String,
+    pub quiet_end: String,
+    pub snooze_until_ms: u64,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            level: "approvals_only".to_owned(),
+            quiet_start: "22:00".to_owned(),
+            quiet_end: "08:00".to_owned(),
+            snooze_until_ms: 0,
+        }
+    }
+}
+
+fn parse_hhmm(s: &str) -> Option<u16> {
+    let (h, m) = s.split_once(':')?;
+    if h.len() != 2 || m.len() != 2 {
+        return None;
+    }
+    let hour: u16 = h.parse().ok()?;
+    let min: u16 = m.parse().ok()?;
+    (hour <= 23 && min <= 59).then_some(hour * 60 + min)
+}
+
+/// True when `local_minutes` (`0..1440`) lies inside `[quiet_start, quiet_end)`.
+/// Handles ranges that wrap across midnight (such as `22:00`–`08:00`).
+pub fn in_quiet_hours(policy: &Policy, local_minutes: u16) -> bool {
+    if policy.quiet_start.is_empty() || policy.quiet_end.is_empty() {
+        return false;
+    }
+    let (Some(start), Some(end)) = (
+        parse_hhmm(&policy.quiet_start),
+        parse_hhmm(&policy.quiet_end),
+    ) else {
+        return false;
+    };
+    if start == end {
+        return false;
+    }
+    if start < end {
+        local_minutes >= start && local_minutes < end
+    } else {
+        local_minutes >= start || local_minutes < end
+    }
+}
+
+/// Whether a macOS approval notification banner is allowed under `policy` at `now_ms` and
+/// `local_minutes` (`0..1440`).
+pub fn allows_approval(policy: &Policy, now_ms: i64, local_minutes: u16) -> bool {
+    if policy.level == "silent" {
+        return false;
+    }
+    let now_u64 = u64::try_from(now_ms.max(0)).unwrap_or(0);
+    if policy.snooze_until_ms > now_u64 {
+        return false;
+    }
+    !in_quiet_hours(policy, local_minutes)
+}
 
 /// What a notification for a waiting question says, and whether it has the buttons "Allow once"
 /// and "Deny".
@@ -294,6 +364,11 @@ pub fn observe(app: &mut App, line: &str) {
         .then(|| app.state.open.as_ref().map(|o| o.bot.as_str()))
         .flatten();
     if looking == Some(bot) {
+        return;
+    }
+    let policy = app.state.pages.value::<Policy>(POLICY).unwrap_or_default();
+    let now = app.now_ms();
+    if !allows_approval(&policy, now, app.zone.minutes(now)) {
         return;
     }
     let name = app
@@ -705,5 +780,64 @@ mod tests {
         }
         assert_eq!(Click::of("a'b\nq", "x"), None);
         assert_eq!(Click::of("", "x"), None);
+    }
+
+    #[test]
+    fn allows_approval_obeys_silent_snooze_and_midnight_wrapping_quiet_hours() {
+        let now = 1_700_000_000_000_i64;
+        let default = Policy::default();
+        assert_eq!(default.level, "approvals_only");
+        assert_eq!(default.quiet_start, "22:00");
+        assert_eq!(default.quiet_end, "08:00");
+        assert_eq!(default.snooze_until_ms, 0);
+
+        // Outside quiet hours: 21:45 (picture_now) and 08:00 are allowed.
+        assert!(allows_approval(&default, now, 21 * 60 + 45));
+        assert!(allows_approval(&default, now, 8 * 60));
+        // Inside midnight-wrapping quiet hours: 22:00, 23:30, 00:00, 07:59 are suppressed.
+        assert!(!allows_approval(&default, now, 22 * 60));
+        assert!(!allows_approval(&default, now, 23 * 60 + 30));
+        assert!(!allows_approval(&default, now, 0));
+        assert!(!allows_approval(&default, now, 7 * 60 + 59));
+
+        // Same-day quiet hours (13:00..14:00).
+        let daytime = Policy {
+            quiet_start: "13:00".to_owned(),
+            quiet_end: "14:00".to_owned(),
+            ..default.clone()
+        };
+        assert!(allows_approval(&daytime, now, 12 * 60 + 59));
+        assert!(!allows_approval(&daytime, now, 13 * 60));
+        assert!(allows_approval(&daytime, now, 14 * 60));
+
+        // Empty or equal quiet hours disable quiet window.
+        let no_quiet = Policy {
+            quiet_start: String::new(),
+            quiet_end: String::new(),
+            ..default.clone()
+        };
+        assert!(allows_approval(&no_quiet, now, 23 * 60));
+        let equal_quiet = Policy {
+            quiet_start: "22:00".to_owned(),
+            quiet_end: "22:00".to_owned(),
+            ..default.clone()
+        };
+        assert!(allows_approval(&equal_quiet, now, 22 * 60));
+
+        // Silent suppresses even outside quiet hours.
+        let silent = Policy {
+            level: "silent".to_owned(),
+            ..no_quiet.clone()
+        };
+        assert!(!allows_approval(&silent, now, 12 * 60));
+
+        // Snooze suppresses strictly while snooze_until_ms > now_ms.
+        let snoozed = Policy {
+            snooze_until_ms: (now + 60_000) as u64,
+            ..no_quiet
+        };
+        assert!(!allows_approval(&snoozed, now, 12 * 60));
+        assert!(!allows_approval(&snoozed, now + 59_999, 12 * 60));
+        assert!(allows_approval(&snoozed, now + 60_000, 12 * 60));
     }
 }

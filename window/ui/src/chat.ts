@@ -353,6 +353,31 @@ export function canApproveChord(
 /** Whether a message of the person's is cut until asked for: a pasted log would push the bot's answer out of sight. */
 export const isLong = (text: string) => text.length > 600 || text.split("\n").length > 8;
 
+/** Adds a live question or updates the matching one in place, keeping question ids unique. */
+export function upsertQuestion(qs: readonly Question[], next: Question): Question[] {
+  const index = qs.findIndex((q) => q.question === next.question);
+  if (index < 0) return [...qs, next];
+  const copy = qs.slice();
+  copy[index] = next;
+  return copy;
+}
+
+/** Reconciles open questions from `open_bot` with live question and close events received while it was in flight. */
+export function mergeOpenQuestions(
+  initial: readonly Question[],
+  live: readonly Question[],
+  closed: ReadonlySet<string>,
+): Question[] {
+  let merged: Question[] = [];
+  for (const q of initial) {
+    if (!closed.has(q.question)) merged = upsertQuestion(merged, q);
+  }
+  for (const q of live) {
+    if (!closed.has(q.question)) merged = upsertQuestion(merged, q);
+  }
+  return merged;
+}
+
 /** The files that the calls of a run changed (`write`, `edit`, an installed agent's changes that worked), each once. */
 export function changedFiles(parts: Part[]): string[] {
   const files = new Set<string>();

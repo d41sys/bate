@@ -961,6 +961,10 @@ pub fn run(args: &[String]) -> i32 {
                     }
                     ok(id);
                 }
+                Op::ContextReport => err(
+                    id,
+                    "context inspection is only supported by Bate's own engine",
+                ),
                 // Operations handled by Bate's own engine that are no-ops for external CLIs.
                 Op::StepLimit { .. }
                 | Op::FallbackModel { .. }
@@ -968,10 +972,15 @@ pub fn run(args: &[String]) -> i32 {
                 | Op::SkillFolders { .. }
                 | Op::SkillsOff { .. }
                 | Op::BlockedTools { .. }
+                | Op::RetryConnector { .. }
                 | Op::Peers { .. }
                 | Op::Answer { .. }
                 | Op::Token { .. }
                 | Op::Steer { .. } => ok(id),
+                Op::SideAsk { .. } => err(
+                    id,
+                    "Side questions (/btw) are only supported with Bate's built-in engine.",
+                ),
                 _ => err(id, "not supported by the cli engine"),
             },
         }

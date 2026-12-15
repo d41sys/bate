@@ -7,6 +7,8 @@ mod loop_guard;
 mod mcp;
 mod memory;
 mod model;
+mod outline;
+mod router;
 mod safety;
 mod schema;
 mod session;
@@ -14,8 +16,9 @@ mod skills;
 mod tools;
 mod turn;
 
-use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request};
+use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request, TurnMode};
 use session::Session;
+use std::collections::HashSet;
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -58,9 +61,9 @@ const CALL_TOOL: std::time::Duration = std::time::Duration::from_secs(30);
 
 enum Input {
     Op(Request),
-    /// The worker thread is done (a turn, or `compact`) and hands its state back, with the
-    /// event that ends its work: `turn_end`, or the response to `compact`.
-    Idle(Work, Event),
+    /// The worker thread is done (a turn, `compact`, or `rewind` with `keepLesson`) and hands its
+    /// state back, with the events that end its work.
+    Idle(Work, Vec<Event>),
     /// A `call_tool` is over: the servers come back, with the events that end it.
     Called(mcp::Servers, Vec<Event>),
     Closed,
@@ -89,6 +92,8 @@ struct Engine {
     session: Option<Session>,
     /// Running MCP servers; they outlive a conversation.
     mcp: mcp::Servers,
+    /// Connector retries queued while a turn or `call_tool` holds `mcp` on the worker thread.
+    pending_connector_retries: HashSet<String>,
     connectors: Vec<proto::connectors::Connector>,
     /// The bots this one may message, and whether it leads its project.
     peers: (Vec<proto::projects::Peer>, bool),
@@ -115,6 +120,11 @@ struct Engine {
     fallback_model: Option<String>,
     fallback: Option<(model::FallbackPolicy, Arc<Mutex<model::CircuitBreaker>>)>,
     fast_model: Option<String>,
+    /// Shared live context snapshot served immediately when `Op::ContextReport` arrives mid-turn.
+    context_snapshot: Arc<Mutex<Option<proto::ContextReport>>>,
+    /// Last model context window reported by a `token` answer.
+    last_context: Arc<Mutex<Option<usize>>>,
+    auto_route_fast: bool,
 }
 
 /// The model from the environment (`BATE_MODEL`), if any.
@@ -198,6 +208,7 @@ fn main() {
         work: work_dir(),
         session: None,
         mcp: mcp::Servers::default(),
+        pending_connector_retries: HashSet::new(),
         connectors: Vec::new(),
         peers: (Vec::new(), false),
         skill_folders: Vec::new(),
@@ -214,6 +225,9 @@ fn main() {
         fallback_model: None,
         fallback,
         fast_model: default_fast_model(),
+        context_snapshot: Arc::new(Mutex::new(None)),
+        last_context: Arc::new(Mutex::new(None)),
+        auto_route_fast: false,
     };
     while let Ok(input) = rx.recv() {
         match input {
@@ -224,16 +238,22 @@ fn main() {
                 break;
             }
             Input::Op(Request { id, op }) => engine.handle(id, op),
-            Input::Idle(Work { session, mcp }, end) => {
+            Input::Idle(Work { session, mut mcp }, events) => {
                 // Sent here, not on the worker thread: a `prompt` that follows `turn_end` must find the engine idle.
                 engine.running = None;
                 engine.session = Some(session);
+                for name in engine.pending_connector_retries.drain() {
+                    mcp.reset_connector(&name);
+                }
                 engine.mcp = mcp;
-                engine.out.send(&end);
+                events.iter().for_each(|e| engine.out.send(e));
             }
             Input::Closed => break,
-            Input::Called(mcp, events) => {
+            Input::Called(mut mcp, events) => {
                 engine.running = None;
+                for name in engine.pending_connector_retries.drain() {
+                    mcp.reset_connector(&name);
+                }
                 engine.mcp = mcp;
                 events.iter().for_each(|e| engine.out.send(e));
             }
@@ -259,11 +279,49 @@ impl Engine {
         }
     }
 
+    fn env_context() -> Result<Option<usize>, String> {
+        match std::env::var("BATE_MODEL_CONTEXT") {
+            Ok(tokens) => tokens
+                .parse()
+                .map(Some)
+                .map_err(|_| "BATE_MODEL_CONTEXT is not a number of tokens".into()),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn current_context_limit(&self) -> usize {
+        Self::env_context()
+            .ok()
+            .flatten()
+            .or(*lock(&self.last_context))
+            .unwrap_or(turn::CONTEXT)
+    }
+
+    fn compute_context_report(&self) -> Option<proto::ContextReport> {
+        let session = self.session.as_ref()?;
+        let inputs = turn::ContextInputs {
+            dir: &self.dir,
+            work: &self.work,
+            instructions: &self.instructions,
+            session_nonce: &self.session_nonce,
+            peers: &self.peers.0,
+            leads: self.peers.1,
+            skill_folders: &self.skill_folders,
+            skills_off: &self.skills_off,
+            blocked_tools: &self.blocked_tools,
+            hydrated_tools: None,
+            effort: self.effort.as_deref(),
+            context_limit: self.current_context_limit(),
+        };
+        Some(turn::inspect_context(&inputs, session, &self.mcp))
+    }
+
     /// An `open` or `start` failed: the engine has no conversation open now, not the one it had,
     /// which a prompt for the one asked for would go into. A turn that runs keeps its own.
     fn opening_failed(&mut self, id: String, error: String) {
         if self.running.is_none() {
             self.session = None;
+            *lock(&self.context_snapshot) = None;
         }
         self.respond(id, Err(error));
     }
@@ -287,6 +345,7 @@ impl Engine {
             {
                 Ok(session) => {
                     self.session_nonce = turn::new_session_nonce();
+                    *lock(&self.context_snapshot) = None;
                     self.respond(id, Ok(()));
                     self.out.send(&Event::Session {
                         session: session.id.clone(),
@@ -305,6 +364,7 @@ impl Engine {
                 match opened {
                     Ok((session, interrupted)) => {
                         self.session_nonce = turn::new_session_nonce();
+                        *lock(&self.context_snapshot) = None;
                         self.respond(id, Ok(()));
                         self.out.send(&Event::Session {
                             session: session.id.clone(),
@@ -320,15 +380,20 @@ impl Engine {
                 text,
                 check,
                 check_back,
-            } => match self.begin_turn(check) {
+                mode,
+                ephemeral,
+                output_schema,
+            } => match self.begin_turn(check, mode) {
                 Ok((mut turn, mut work)) => {
                     turn.check_back = check_back;
+                    turn.ephemeral = ephemeral;
+                    turn.output_schema = output_schema;
                     // The response goes first: the service records the prompt before the turn's events.
                     self.respond(id, Ok(()));
                     let inputs = self.inputs.clone();
                     thread::spawn(move || {
                         let end = turn.run(&mut work, nonce, text);
-                        let _ = inputs.send(Input::Idle(work, end));
+                        let _ = inputs.send(Input::Idle(work, vec![end]));
                     });
                 }
                 Err(e) => self.respond(id, Err(e)),
@@ -382,19 +447,25 @@ impl Engine {
                 // Empty: back to the default.
                 self.model = Some(model).filter(|m| !m.is_empty()).or_else(default_model);
                 self.effort = effort;
+                *lock(&self.last_context) = None;
                 self.respond(id, Ok(()));
             }
             Op::FallbackModel { model } => {
                 self.fallback_model = Some(model).filter(|m| !m.is_empty());
                 self.respond(id, Ok(()));
             }
-            Op::FastModel { model } => {
+            Op::FastModel { model, auto_route } => {
                 self.fast_model = Some(model)
                     .filter(|m| !m.is_empty())
                     .or_else(default_fast_model);
+                self.auto_route_fast = auto_route;
                 self.respond(id, Ok(()));
             }
-            Op::Rewind { entry, fork } => {
+            Op::Rewind {
+                entry,
+                fork,
+                keep_lesson: false,
+            } => {
                 let rewound = self.idle().and_then(|()| {
                     let session = self.session.as_mut().ok_or(NO_SESSION)?;
                     session.rewind(&entry, fork).map_err(|e| e.to_string())?;
@@ -402,6 +473,7 @@ impl Engine {
                 });
                 match rewound {
                     Ok(session) => {
+                        *lock(&self.context_snapshot) = None;
                         self.respond(id, Ok(()));
                         if fork {
                             self.out.send(&Event::Session { session });
@@ -410,17 +482,89 @@ impl Engine {
                     Err(e) => self.respond(id, Err(e)),
                 }
             }
-            // A model call, so it runs like a turn: `abort` and `stop` reach it, and the response comes when it is done.
-            Op::Compact => match self.begin_turn(false) {
+            // Summarising the discarded branch calls the model, so run off-thread like `compact`:
+            // `abort` and `stop` reach it, and events are emitted in exact order on completion.
+            Op::Rewind {
+                entry,
+                fork,
+                keep_lesson: true,
+            } => match self.begin_turn(false, proto::TurnMode::Act) {
                 Ok((turn, mut work)) => {
                     let inputs = self.inputs.clone();
                     thread::spawn(move || {
-                        let error = turn.compact_now(&mut work).err();
-                        let _ = inputs.send(Input::Idle(work, Event::Response { id, error }));
+                        let mut events = Vec::new();
+                        match turn.rewind_with_lesson(&mut work, &entry, fork) {
+                            Ok(lesson) => {
+                                if let Some(lesson) = lesson {
+                                    events.push(Event::RewindLesson { lesson });
+                                }
+                                events.push(Event::Response { id, error: None });
+                                if fork {
+                                    events.push(Event::Session {
+                                        session: work.session.id.clone(),
+                                    });
+                                }
+                            }
+                            Err(e) => {
+                                events.push(Event::Response { id, error: Some(e) });
+                            }
+                        }
+                        let _ = inputs.send(Input::Idle(work, events));
                     });
                 }
                 Err(e) => self.respond(id, Err(e)),
             },
+            // A model call, so it runs like a turn: `abort` and `stop` reach it, and the response comes when it is done.
+            Op::Compact => match self.begin_turn(false, TurnMode::Act) {
+                Ok((turn, mut work)) => {
+                    let inputs = self.inputs.clone();
+                    thread::spawn(move || {
+                        let error = turn.compact_now(&mut work).err();
+                        let _ = inputs.send(Input::Idle(work, vec![Event::Response { id, error }]));
+                    });
+                }
+                Err(e) => self.respond(id, Err(e)),
+            },
+            // Ephemeral tool-free side question on a read-only snapshot of the current session.
+            Op::SideAsk { text } => match self.begin_turn(false, TurnMode::Act) {
+                Ok((turn, work)) => {
+                    let inputs = self.inputs.clone();
+                    let out = self.out.clone();
+                    thread::spawn(move || {
+                        let error = match turn.side_ask(&work, &text) {
+                            Ok(answer) => {
+                                out.send(&Event::SideAnswer {
+                                    request: id.clone(),
+                                    text: answer,
+                                });
+                                None
+                            }
+                            Err(e) => Some(e),
+                        };
+                        let _ = inputs.send(Input::Idle(work, vec![Event::Response { id, error }]));
+                    });
+                }
+                Err(e) => self.respond(id, Err(e)),
+            },
+            // Strictly non-blocking: answers immediately from the live snapshot while busy, or
+            // computes synchronously while idle.
+            Op::ContextReport => {
+                let report = if self.running.is_some() {
+                    lock(&self.context_snapshot).clone()
+                } else {
+                    self.compute_context_report()
+                };
+                match report {
+                    Some(report) => {
+                        self.out.send(&Event::ContextReport {
+                            request: id.clone(),
+                            report,
+                        });
+                        self.respond(id, Ok(()));
+                    }
+                    None => self.respond(id, Err(NO_SESSION.into())),
+                }
+            }
             // No model and no turn: the servers go to a thread, as in a turn, so `abort` and `stop` reach it.
             Op::CallTool { tool, args } => match self.idle() {
                 Ok(()) if self.blocked_tools.contains(&tool) => self.respond(
@@ -428,6 +572,7 @@ impl Engine {
                     Err("This tool is blocked: the user does not allow it.".into()),
                 ),
                 Ok(()) => {
+                    *lock(&self.context_snapshot) = self.compute_context_report();
                     let control = Arc::new(Control::default());
                     let (answers, _) = mpsc::channel();
                     let (steer, _) = mpsc::channel();
@@ -450,8 +595,13 @@ impl Engine {
                                 destructive,
                             });
                         }
+                        for ev in mcp.drain_health_events() {
+                            out.send(&ev);
+                        }
                         let mut events = Vec::new();
-                        let error = match mcp.call_within(&tool, &args, &control, CALL_TOOL) {
+                        let call_result = mcp.call_within(&tool, &args, &control, CALL_TOOL);
+                        events.extend(mcp.drain_health_events());
+                        let error = match call_result {
                             Ok(output) => {
                                 events.push(Event::CallOutput {
                                     request: id.clone(),
@@ -469,6 +619,14 @@ impl Engine {
             },
             Op::Connectors { connectors } => {
                 self.connectors = connectors;
+                self.respond(id, Ok(()));
+            }
+            Op::RetryConnector { name } => {
+                if self.running.is_none() {
+                    self.mcp.reset_connector(&name);
+                } else {
+                    self.pending_connector_retries.insert(name);
+                }
                 self.respond(id, Ok(()));
             }
             Op::Peers { peers, leads } => {
@@ -641,7 +799,7 @@ impl Engine {
         r.control.abort();
         while let Ok(input) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
             match input {
-                Input::Idle(_, end) => return self.out.send(&end),
+                Input::Idle(_, events) => return events.iter().for_each(|e| self.out.send(e)),
                 Input::Called(_, events) => return events.iter().for_each(|e| self.out.send(e)),
                 Input::Op(Request { id, .. }) => {
                     self.respond(id, Err("the engine is stopping".into()))
@@ -651,18 +809,15 @@ impl Engine {
         }
     }
 
-    fn begin_turn(&mut self, check: bool) -> Result<(turn::Turn, Work), String> {
+    fn begin_turn(&mut self, check: bool, mode: TurnMode) -> Result<(turn::Turn, Work), String> {
         self.idle()?;
         let model = self.model.clone();
         let provider = model::Provider::new(self.refused.clone());
-        let context = match std::env::var("BATE_MODEL_CONTEXT") {
-            Ok(tokens) => Some(
-                tokens
-                    .parse()
-                    .map_err(|_| "BATE_MODEL_CONTEXT is not a number of tokens")?,
-            ),
-            Err(_) => None,
-        };
+        let context = Self::env_context()?;
+        if self.session.is_none() {
+            return Err(NO_SESSION.into());
+        }
+        *lock(&self.context_snapshot) = self.compute_context_report();
         let session = self.session.take().ok_or(NO_SESSION)?;
         let control = Arc::new(Control::default());
         let (answers, answers_rx) = mpsc::channel();
@@ -681,12 +836,17 @@ impl Engine {
             effort: self.effort.clone(),
             fallback_model: self.fallback_model.clone(),
             fast_model: self.fast_model.clone(),
+            auto_route_fast: self.auto_route_fast,
             used_fallback: AtomicBool::new(false),
             fallback: None,
             subagents_spawned: AtomicUsize::new(0),
             hydrated_tools: std::sync::Mutex::new(std::collections::HashSet::new()),
             context,
             check_back: false,
+            ephemeral: false,
+            output_schema: None,
+            structured_output: std::sync::Mutex::new(None),
+            called_silent: AtomicBool::new(false),
             connectors: self.connectors.clone(),
             peers: self.peers.0.clone(),
             leads: self.peers.1,
@@ -698,9 +858,13 @@ impl Engine {
             steps: self.steps,
             web_search: self.web_search,
             check,
+            mode,
             control,
             answers: turn::AnswerBox::new(answers_rx),
             steer: std::sync::Mutex::new(steer_rx),
+            context_snapshot: self.context_snapshot.clone(),
+            last_context: self.last_context.clone(),
+            pinned_system: std::sync::OnceLock::new(),
         };
         if let Some((policy, breaker)) = &self.fallback {
             turn.set_fallback_policy(policy.clone(), breaker.clone());

@@ -4,11 +4,14 @@
 //! Node version manager or `~/.local/bin` provides (and the `node` it runs on) is on the shell's.
 
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::io::{self, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{LazyLock, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 use std::{env, thread};
 
@@ -22,13 +25,78 @@ const END: &str = ":bate-path-end";
 /// The most output read from the shell.
 const MAX_OUTPUT: usize = 1 << 16;
 
-static COMBINED: LazyLock<OsString> = LazyLock::new(combined);
+static COMBINED: OnceLock<OsString> = OnceLock::new();
+static WARMING: AtomicBool = AtomicBool::new(false);
 
 /// The combined `PATH`, read from the shell once per run, at the first call. That call waits for
 /// the shell (up to `WAIT`): the caller must not be the thread that answers requests, unless a
 /// call on a thread of its own has made the answer ready.
 pub fn get() -> &'static OsStr {
-    &COMBINED
+    COMBINED.get_or_init(combined).as_os_str()
+}
+
+/// Returns the combined `PATH` if it has already been warmed, without spawning a login shell.
+pub fn try_get() -> Option<&'static OsStr> {
+    COMBINED.get().map(OsString::as_os_str)
+}
+
+/// Returns the warmed combined `PATH` immediately if available; otherwise returns the current
+/// process `PATH` plus Bate's adapter bin directory and triggers at most one background warm
+/// thread so callers on `Core::run` never block on a login shell.
+pub fn current_nonblocking() -> OsString {
+    if let Some(ready) = try_get() {
+        return ready.to_os_string();
+    }
+    if WARMING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let _ = thread::Builder::new()
+            .name("login-path-warm".into())
+            .spawn(|| {
+                let _ = COMBINED.get_or_init(combined);
+            });
+    }
+    fallback_path(env::var_os("PATH").as_deref(), &crate::adapters::bin_dir())
+}
+
+fn fallback_path(own: Option<&OsStr>, bin_dir: &Path) -> OsString {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(own) = own {
+        for dir in env::split_paths(own) {
+            if dir.is_absolute() && !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    if !bin_dir.as_os_str().is_empty() && !dirs.contains(&bin_dir.to_path_buf()) {
+        dirs.push(bin_dir.to_path_buf());
+    }
+    env::join_paths(dirs).unwrap_or_else(|_| own.unwrap_or_default().to_os_string())
+}
+
+/// Returns true when `bin` is a plain executable file on `path_env` (`is_file()` and any
+/// execute bit `0o111` set). Rejects empty or path-like names defensively.
+pub fn is_executable_on_path(bin: &str, path_env: Option<&OsStr>) -> bool {
+    if bin.is_empty() || bin.contains('/') || bin.contains('\\') || bin.contains("..") || bin == "."
+    {
+        return false;
+    }
+    let Some(path_env) = path_env else {
+        return false;
+    };
+    for dir in env::split_paths(path_env) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let candidate = dir.join(bin);
+        if fs::metadata(&candidate)
+            .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn combined() -> OsString {
@@ -245,8 +313,6 @@ mod tests {
 
     #[test]
     fn background_child_holding_stdout_does_not_delay_shell_path() {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
         use std::time::Instant;
 
         let dir = env::temp_dir().join(format!("bate-login-path-test-{}", sys::random_hex(8)));
@@ -266,5 +332,22 @@ mod tests {
 
         assert_eq!(got, Ok(OsString::from("/opt/tools:/usr/local/bin")));
         assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    }
+
+    #[test]
+    fn fallback_path_appends_adapter_bin_dir_and_deduplicates() {
+        let out = fallback_path(
+            Some(OsStr::new("/usr/bin:rel:/usr/local/bin:/usr/bin")),
+            Path::new("/opt/bate/agents/.bin"),
+        );
+        assert_eq!(
+            out,
+            OsString::from("/usr/bin:/usr/local/bin:/opt/bate/agents/.bin")
+        );
+        let dedup = fallback_path(
+            Some(OsStr::new("/opt/bate/agents/.bin:/usr/bin")),
+            Path::new("/opt/bate/agents/.bin"),
+        );
+        assert_eq!(dedup, OsString::from("/opt/bate/agents/.bin:/usr/bin"));
     }
 }

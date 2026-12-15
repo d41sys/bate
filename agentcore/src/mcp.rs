@@ -42,6 +42,16 @@ const MAX_EXPOSED_NAME: usize = 64;
 const MAX_SERVER_INSTRUCTIONS: usize = 4 << 10;
 /// Most bytes of combined `initialize.instructions` across all connectors.
 const MAX_TOTAL_INSTRUCTIONS: usize = 12 << 10;
+/// Consecutive transport/connect/timeout failures required to trip a connector's circuit breaker.
+const FAILURE_THRESHOLD: u32 = 3;
+/// Initial open-circuit backoff duration in milliseconds (5 s -> 15 s -> 45 s -> 120 s).
+const BASE_BACKOFF_MS: u64 = 5_000;
+/// Maximum capped open-circuit backoff duration in milliseconds.
+const MAX_BACKOFF_MS: u64 = 120_000;
+/// Maximum number of `outputSchema` violations rendered in a tool result warning.
+const MAX_OUTPUT_SCHEMA_VIOLATIONS: usize = 5;
+/// Maximum byte length of the `[outputSchema warning: ...]` diagnostic block.
+const MAX_OUTPUT_SCHEMA_WARNING_BYTES: usize = 400;
 
 /// Annotations a server reports for a tool (MCP `ToolAnnotations` plus top-level `title`).
 /// These are the server's own claims; `read_only` is never trusted alongside `destructive`.
@@ -56,9 +66,166 @@ pub struct ToolAnnotations {
     pub open_world: bool,
 }
 
-/// The connectors tried so far. `None`: it failed to load, and is not tried again until it changes.
+/// Per-connector circuit breaker state machine, parameterized by `now_ms` (Unix epoch ms).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum ConnectorCircuit {
+    #[default]
+    Closed,
+    Degraded {
+        consecutive_failures: u32,
+        last_error: String,
+    },
+    Open {
+        consecutive_failures: u32,
+        retry_after_ms: u64,
+        backoff_ms: u64,
+        last_error: String,
+    },
+    HalfOpen {
+        consecutive_failures: u32,
+        backoff_ms: u64,
+    },
+}
+
+impl ConnectorCircuit {
+    /// Returns `Ok(transitioned_to_half_open)` if a connect/call attempt may proceed at `now_ms`,
+    /// or `Err(remaining_ms)` while the circuit is open and cooling down.
+    fn check_ready(&mut self, now_ms: u64) -> Result<bool, u64> {
+        match *self {
+            Self::Closed | Self::Degraded { .. } | Self::HalfOpen { .. } => Ok(false),
+            Self::Open {
+                consecutive_failures,
+                retry_after_ms,
+                backoff_ms,
+                ..
+            } => {
+                if now_ms < retry_after_ms {
+                    Err(retry_after_ms.saturating_sub(now_ms))
+                } else {
+                    *self = Self::HalfOpen {
+                        consecutive_failures,
+                        backoff_ms,
+                    };
+                    Ok(true)
+                }
+            }
+        }
+    }
+
+    /// Resets the breaker to `Closed`. Returns `true` if it transitioned from an unhealthy state.
+    fn record_success(&mut self) -> bool {
+        let was_unhealthy = !matches!(self, Self::Closed);
+        *self = Self::Closed;
+        was_unhealthy
+    }
+
+    /// Records a transport/connect/timeout failure at `now_ms` and advances the breaker state.
+    fn record_failure(&mut self, now_ms: u64, error: String) {
+        match self {
+            Self::Closed => {
+                *self = Self::Degraded {
+                    consecutive_failures: 1,
+                    last_error: error,
+                };
+            }
+            Self::Degraded {
+                consecutive_failures,
+                ..
+            } => {
+                let next = consecutive_failures.saturating_add(1);
+                if next >= FAILURE_THRESHOLD {
+                    let backoff_ms = BASE_BACKOFF_MS;
+                    *self = Self::Open {
+                        consecutive_failures: next,
+                        retry_after_ms: now_ms.saturating_add(backoff_ms),
+                        backoff_ms,
+                        last_error: error,
+                    };
+                } else {
+                    *self = Self::Degraded {
+                        consecutive_failures: next,
+                        last_error: error,
+                    };
+                }
+            }
+            Self::Open {
+                consecutive_failures,
+                backoff_ms,
+                ..
+            }
+            | Self::HalfOpen {
+                consecutive_failures,
+                backoff_ms,
+            } => {
+                let next = consecutive_failures.saturating_add(1);
+                let next_backoff = backoff_ms.saturating_mul(3).min(MAX_BACKOFF_MS);
+                *self = Self::Open {
+                    consecutive_failures: next,
+                    retry_after_ms: now_ms.saturating_add(next_backoff),
+                    backoff_ms: next_backoff,
+                    last_error: error,
+                };
+            }
+        }
+    }
+
+    fn health_event(&self, name: &str) -> proto::Event {
+        match self {
+            Self::Closed => proto::Event::ConnectorHealth {
+                name: name.to_owned(),
+                health: proto::ConnectorHealthState::Healthy,
+                consecutive_failures: 0,
+                retry_after_ms: None,
+                error: None,
+            },
+            Self::Degraded {
+                consecutive_failures,
+                last_error,
+            } => proto::Event::ConnectorHealth {
+                name: name.to_owned(),
+                health: proto::ConnectorHealthState::Degraded,
+                consecutive_failures: *consecutive_failures,
+                retry_after_ms: None,
+                error: Some(last_error.clone()),
+            },
+            Self::Open {
+                consecutive_failures,
+                retry_after_ms,
+                last_error,
+                ..
+            } => proto::Event::ConnectorHealth {
+                name: name.to_owned(),
+                health: proto::ConnectorHealthState::Open,
+                consecutive_failures: *consecutive_failures,
+                retry_after_ms: Some(*retry_after_ms),
+                error: Some(last_error.clone()),
+            },
+            Self::HalfOpen {
+                consecutive_failures,
+                ..
+            } => proto::Event::ConnectorHealth {
+                name: name.to_owned(),
+                health: proto::ConnectorHealthState::HalfOpen,
+                consecutive_failures: *consecutive_failures,
+                retry_after_ms: None,
+                error: None,
+            },
+        }
+    }
+}
+
+struct ConnectorEntry {
+    connector: Connector,
+    server: Option<Server>,
+    circuit: ConnectorCircuit,
+}
+
+/// The connectors tried so far, each with its optional live server and circuit breaker state.
 #[derive(Default)]
-pub struct Servers(Vec<(Connector, Option<Server>)>);
+pub struct Servers {
+    entries: Vec<ConnectorEntry>,
+    health_events: Vec<proto::Event>,
+}
 
 pub struct Server {
     link: Link,
@@ -66,8 +233,10 @@ pub struct Server {
     tools: Vec<Tool>,
     /// `[tools, resources, prompts]` from the last `initialize`; the tool list was built from them.
     capabilities: [bool; 3],
-    /// A re-run `initialize` changed `capabilities`: the tool list is out of date.
+    /// Server emitted `notifications/tools/list_changed`: refresh `tools/list` in place on next sync.
     stale: bool,
+    /// A re-run `initialize` changed `capabilities`: full reconnect required on next sync.
+    capabilities_changed: bool,
     instructions: Option<String>,
 }
 
@@ -93,7 +262,6 @@ struct Tool {
     /// In the OpenAI function-calling shape.
     definition: Value,
     /// Optional MCP `2025-11-25` output schema (bounded by `MAX_SCHEMA`).
-    #[allow(dead_code)]
     output_schema: Option<Value>,
 }
 
@@ -157,84 +325,258 @@ enum SendError {
 /// `(connector_name, tool_names, read_only_tools, destructive_tools)` reported after sync.
 pub type SyncedConnector = (String, Vec<String>, Vec<String>, Vec<String>);
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn format_circuit_open_error(name: &str, remaining_ms: u64) -> String {
+    let secs = remaining_ms.div_ceil(1000).max(1);
+    format!(
+        "connector `{name}` circuit breaker is open; retry in {secs} s ({remaining_ms} ms remaining)"
+    )
+}
+
+fn summarize_tools(name: &str, tools: &[Tool]) -> SyncedConnector {
+    let names = tools.iter().map(|t| t.exposed.clone()).collect();
+    let read_only = tools
+        .iter()
+        .filter(|t| t.annotations.read_only)
+        .map(|t| t.exposed.clone())
+        .collect();
+    let destructive = tools
+        .iter()
+        .filter(|t| t.annotations.destructive)
+        .map(|t| t.exposed.clone())
+        .collect();
+    (name.to_owned(), names, read_only, destructive)
+}
+
 impl Servers {
-    /// Makes the running servers match `connectors`: stops those removed, changed or disabled, and
-    /// starts the new enabled ones. A connector that fails is reported on stderr (the service log);
-    /// the ones that loaded are returned with `(connector, tool_names, read_only, destructive)`.
+    /// Makes the running servers match `connectors`: stops those removed, changed or disabled,
+    /// refreshes live servers marked stale by `notifications/tools/list_changed`, and starts
+    /// enabled ones whose circuit breaker permits a connection. Health transitions are buffered
+    /// for callers to emit via `drain_health_events`.
     pub fn sync(
         &mut self,
         connectors: &[Connector],
         dir: &Path,
         control: &Control,
     ) -> Vec<SyncedConnector> {
-        // A server that has stopped is forgotten here, so it is started again below.
-        self.0.retain_mut(|(known, server)| {
-            connectors.contains(known) && server.as_mut().is_none_or(Server::alive)
-        });
-        let new: Vec<&Connector> = connectors
+        self.sync_at(connectors, dir, control, now_ms())
+    }
+
+    fn sync_at(
+        &mut self,
+        connectors: &[Connector],
+        dir: &Path,
+        control: &Control,
+        now_ms: u64,
+    ) -> Vec<SyncedConnector> {
+        self.entries
+            .retain(|entry| entry.connector.enabled && connectors.contains(&entry.connector));
+
+        let mut loaded = Vec::new();
+
+        // Check liveness of existing servers and drain any queued stdio notifications.
+        for entry in &mut self.entries {
+            if let Some(server) = &mut entry.server {
+                server.drain_stdio_notifications();
+                if !server.alive() {
+                    let cap_changed = server.capabilities_changed;
+                    entry.server = None;
+                    if !cap_changed {
+                        entry
+                            .circuit
+                            .record_failure(now_ms, "the server stopped".into());
+                        self.health_events
+                            .push(entry.circuit.health_event(&entry.connector.name));
+                    }
+                }
+            }
+        }
+
+        // Refresh live servers that received `notifications/tools/list_changed` in place,
+        // falling back to a full reconnect on error.
+        let stale_indices: Vec<usize> = self
+            .entries
             .iter()
-            .filter(|c| c.enabled && !self.0.iter().any(|(known, _)| known == *c))
+            .enumerate()
+            .filter_map(|(i, e)| e.server.as_ref().is_some_and(|s| s.stale).then_some(i))
             .collect();
+        for idx in stale_indices {
+            if control.aborted() {
+                return loaded;
+            }
+            let connector_name = self.entries[idx].connector.name.clone();
+            match self.entries[idx].circuit.check_ready(now_ms) {
+                Err(_) => continue,
+                Ok(transitioned_half_open) => {
+                    if transitioned_half_open {
+                        let ev = self.entries[idx].circuit.health_event(&connector_name);
+                        self.health_events.push(ev);
+                    }
+                }
+            }
+            let connector = self.entries[idx].connector.clone();
+            let refresh_result = self.entries[idx]
+                .server
+                .as_mut()
+                .expect("stale server exists")
+                .refresh_tools(&connector, control);
+            match refresh_result {
+                Ok(()) => {
+                    let taken_names: Vec<String> = self
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| i != idx)
+                        .filter_map(|(_, e)| e.server.as_ref())
+                        .flat_map(|s| s.tools.iter().map(|t| t.exposed.clone()))
+                        .collect();
+                    let server = self.entries[idx]
+                        .server
+                        .as_mut()
+                        .expect("refreshed server exists");
+                    server.tools.retain(|tool| {
+                        let free = !taken_names.iter().any(|n| n == &tool.exposed);
+                        if !free {
+                            eprintln!(
+                                "connector {}: tool `{}` left out: the name `{}` is taken",
+                                connector_name, tool.name, tool.exposed
+                            );
+                        }
+                        free
+                    });
+                    loaded.push(summarize_tools(&connector_name, &server.tools));
+                    self.entries[idx].circuit.record_success();
+                }
+                Err(e) if control.aborted() || e == ABORTED => {
+                    return loaded;
+                }
+                Err(_) => {
+                    // Fall back to a full reconnect in the connect pass below.
+                    self.entries[idx].server = None;
+                }
+            }
+        }
+
+        // Ensure every enabled connector has an entry.
+        for c in connectors.iter().filter(|c| c.enabled) {
+            if !self.entries.iter().any(|e| &e.connector == c) {
+                self.entries.push(ConnectorEntry {
+                    connector: c.clone(),
+                    server: None,
+                    circuit: ConnectorCircuit::Closed,
+                });
+            }
+        }
+
+        // Pick entries without a live server whose circuit breaker allows a connect/probe attempt.
+        let mut to_connect = Vec::new();
+        for (idx, entry) in self.entries.iter_mut().enumerate() {
+            if !entry.connector.enabled || entry.server.is_some() {
+                continue;
+            }
+            match entry.circuit.check_ready(now_ms) {
+                Err(_) => continue,
+                Ok(transitioned_half_open) => {
+                    if transitioned_half_open {
+                        self.health_events
+                            .push(entry.circuit.health_event(&entry.connector.name));
+                    }
+                    to_connect.push(idx);
+                }
+            }
+        }
+
+        if to_connect.is_empty() {
+            return loaded;
+        }
+
         // Side by side: one slow server must not hold the others up.
-        let started: Vec<Result<Server, String>> = std::thread::scope(|scope| {
-            let starts: Vec<_> = new
+        let started: Vec<(usize, Result<Server, String>)> = std::thread::scope(|scope| {
+            let starts: Vec<_> = to_connect
                 .iter()
-                .map(|&c| scope.spawn(move || Server::connect(c, dir, control)))
+                .map(|&idx| {
+                    let connector = &self.entries[idx].connector;
+                    (
+                        idx,
+                        scope.spawn(move || Server::connect(connector, dir, control)),
+                    )
+                })
                 .collect();
             starts
                 .into_iter()
-                .map(|start| {
-                    start
+                .map(|(idx, start)| {
+                    let res = start
                         .join()
-                        .unwrap_or_else(|_| Err("its start panicked".into()))
+                        .unwrap_or_else(|_| Err("its start panicked".into()));
+                    (idx, res)
                 })
                 .collect()
         });
         // An aborted start is not a failure: the next turn tries again.
-        let mut loaded = Vec::new();
         if control.aborted() {
             return loaded;
         }
-        for (connector, mut server) in new.into_iter().zip(started) {
-            if let Ok(server) = &mut server {
-                // `x` + `y__z` and `x__y` + `z` would make the same name; the first one keeps it.
-                server.tools.retain(|tool| {
-                    let free = self.annotations(&tool.exposed).is_none();
-                    if !free {
-                        eprintln!(
-                            "connector {}: tool `{}` left out: the name `{}` is taken",
-                            connector.name, tool.name, tool.exposed
-                        );
-                    }
-                    free
-                });
-                let names = server.tools.iter().map(|t| t.exposed.clone()).collect();
-                let read_only = server
-                    .tools
-                    .iter()
-                    .filter(|t| t.annotations.read_only)
-                    .map(|t| t.exposed.clone())
-                    .collect();
-                let destructive = server
-                    .tools
-                    .iter()
-                    .filter(|t| t.annotations.destructive)
-                    .map(|t| t.exposed.clone())
-                    .collect();
-                loaded.push((connector.name.clone(), names, read_only, destructive));
+        for (idx, result) in started {
+            let connector_name = self.entries[idx].connector.name.clone();
+            match result {
+                Ok(mut server) => {
+                    // `x` + `y__z` and `x__y` + `z` would make the same name; the first one keeps it.
+                    let taken_names: Vec<String> = self
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| i != idx)
+                        .filter_map(|(_, e)| e.server.as_ref())
+                        .flat_map(|s| s.tools.iter().map(|t| t.exposed.clone()))
+                        .collect();
+                    server.tools.retain(|tool| {
+                        let free = !taken_names.iter().any(|n| n == &tool.exposed);
+                        if !free {
+                            eprintln!(
+                                "connector {}: tool `{}` left out: the name `{}` is taken",
+                                connector_name, tool.name, tool.exposed
+                            );
+                        }
+                        free
+                    });
+                    loaded.push(summarize_tools(&connector_name, &server.tools));
+                    self.entries[idx].circuit.record_success();
+                    self.entries[idx].server = Some(server);
+                }
+                Err(e) if e == ABORTED => {}
+                Err(e) => {
+                    eprintln!("mcp connector {connector_name}: {e}");
+                    self.entries[idx].circuit.record_failure(now_ms, e);
+                    let ev = self.entries[idx].circuit.health_event(&connector_name);
+                    self.health_events.push(ev);
+                }
             }
-            let server = server
-                .map_err(|e| eprintln!("connector {}: {e}", connector.name))
-                .ok();
-            self.0.push((connector.clone(), server));
         }
         loaded
     }
 
+    /// Clears cached failure/open-circuit state and drops any cached server for connector `name`
+    /// so the next `sync` reconnects immediately.
+    pub fn reset_connector(&mut self, name: &str) {
+        self.entries.retain(|entry| entry.connector.name != name);
+    }
+
+    /// Returns and clears all buffered `Event::ConnectorHealth` transitions emitted by recent
+    /// `sync` or `call` operations.
+    pub fn drain_health_events(&mut self) -> Vec<proto::Event> {
+        std::mem::take(&mut self.health_events)
+    }
+
     fn tools(&self) -> impl Iterator<Item = (&Connector, &Tool)> {
-        self.0
+        self.entries
             .iter()
-            .filter_map(|(c, server)| Some((c, server.as_ref()?)))
+            .filter_map(|entry| Some((&entry.connector, entry.server.as_ref()?)))
             .flat_map(|(c, server)| server.tools.iter().map(move |t| (c, t)))
     }
 
@@ -288,9 +630,9 @@ impl Servers {
     /// Combined `initialize.instructions` from all loaded connectors, each wrapped in a
     /// `<connector_instructions>` block and bounded overall by `MAX_TOTAL_INSTRUCTIONS`.
     pub fn instructions(&self) -> String {
-        format_connector_instructions(self.0.iter().filter_map(|(connector, server)| {
-            let text = server.as_ref()?.instructions.as_deref()?;
-            Some((connector.name.as_str(), text))
+        format_connector_instructions(self.entries.iter().filter_map(|entry| {
+            let text = entry.server.as_ref()?.instructions.as_deref()?;
+            Some((entry.connector.name.as_str(), text))
         }))
     }
 
@@ -311,7 +653,6 @@ impl Servers {
     }
 
     /// The declared MCP `2025-11-25` `outputSchema` for `tool`, if any.
-    #[allow(dead_code)]
     pub fn output_schema(&self, tool: &str) -> Option<&Value> {
         self.tools()
             .find(|(_, t)| t.exposed == tool)
@@ -346,29 +687,142 @@ impl Servers {
         timeout: Duration,
         max_deadline: Option<Duration>,
     ) -> Result<String, String> {
-        for server in self.0.iter_mut().filter_map(|(_, server)| server.as_mut()) {
-            if let Some((name, kind)) = server
+        self.call_with_deadline_at(tool, args, control, timeout, max_deadline, now_ms())
+    }
+
+    fn call_with_deadline_at(
+        &mut self,
+        tool: &str,
+        args: &Map<String, Value>,
+        control: &Control,
+        timeout: Duration,
+        max_deadline: Option<Duration>,
+        now_ms: u64,
+    ) -> Result<String, String> {
+        let mut matched_idx = None;
+        for (idx, entry) in self.entries.iter().enumerate() {
+            if let Some(server) = &entry.server
+                && server.tools.iter().any(|t| t.exposed == tool)
+            {
+                matched_idx = Some(idx);
+                break;
+            }
+        }
+        let Some(idx) = matched_idx else {
+            for entry in &self.entries {
+                let prefix = format!("{}__", entry.connector.name);
+                if tool.starts_with(&prefix)
+                    && let ConnectorCircuit::Open { retry_after_ms, .. } = &entry.circuit
+                    && now_ms < *retry_after_ms
+                {
+                    let remaining_ms = retry_after_ms.saturating_sub(now_ms);
+                    return Err(format_circuit_open_error(
+                        &entry.connector.name,
+                        remaining_ms,
+                    ));
+                }
+            }
+            return Err(format!("there is no tool `{tool}`"));
+        };
+
+        let connector_name = self.entries[idx].connector.name.clone();
+        match self.entries[idx].circuit.check_ready(now_ms) {
+            Err(remaining_ms) => {
+                return Err(format_circuit_open_error(&connector_name, remaining_ms));
+            }
+            Ok(transitioned_half_open) => {
+                if transitioned_half_open {
+                    let ev = self.entries[idx].circuit.health_event(&connector_name);
+                    self.health_events.push(ev);
+                }
+            }
+        }
+
+        let output_schema = self.output_schema(tool).cloned();
+        let (name, kind) = {
+            let server = self.entries[idx]
+                .server
+                .as_ref()
+                .expect("matched live server above");
+            let t = server
                 .tools
                 .iter()
                 .find(|t| t.exposed == tool)
-                .map(|t| (t.name.clone(), t.kind))
-            {
-                return server.call_kind(&name, kind, args, control, timeout, max_deadline);
+                .expect("matched tool above");
+            (t.name.clone(), t.kind)
+        };
+
+        let result = {
+            let server = self.entries[idx]
+                .server
+                .as_mut()
+                .expect("matched live server above");
+            server.call_kind_typed(
+                &name,
+                kind,
+                output_schema.as_ref(),
+                args,
+                control,
+                timeout,
+                max_deadline,
+            )
+        };
+
+        match result {
+            Ok(output) => {
+                if self.entries[idx].circuit.record_success() {
+                    let ev = self.entries[idx].circuit.health_event(&connector_name);
+                    self.health_events.push(ev);
+                }
+                Ok(output)
+            }
+            Err(CallError::Tool(err)) => {
+                // Tool-level `isError: true` or JSON-RPC error means the server answered.
+                if self.entries[idx].circuit.record_success() {
+                    let ev = self.entries[idx].circuit.health_event(&connector_name);
+                    self.health_events.push(ev);
+                }
+                Err(err)
+            }
+            Err(CallError::Aborted(err)) => {
+                // User abort never counts as a connector failure.
+                Err(err)
+            }
+            Err(CallError::Transport(err)) => {
+                self.entries[idx]
+                    .circuit
+                    .record_failure(now_ms, err.clone());
+                let ev = self.entries[idx].circuit.health_event(&connector_name);
+                self.health_events.push(ev);
+                Err(err)
             }
         }
-        Err(format!("there is no tool `{tool}`"))
     }
 }
 
 impl Server {
-    /// Whether its tool list still holds: a stdio server's process still runs, and no re-run
-    /// `initialize` changed what it offers. An HTTP server has no process to check.
+    /// Whether the underlying server connection still holds: a stdio server's process still runs,
+    /// and no re-run `initialize` changed its advertised capabilities. An HTTP server has no
+    /// process to check.
     fn alive(&mut self) -> bool {
-        !self.stale
+        !self.capabilities_changed
             && match &mut self.link {
                 Link::Stdio { child, .. } => matches!(child.try_wait(), Ok(None)),
                 Link::Http { .. } => true,
             }
+    }
+
+    /// Drains any queued stdio notifications (such as `notifications/tools/list_changed`) that
+    /// arrived while the server was idle between tool calls.
+    fn drain_stdio_notifications(&mut self) {
+        let Link::Stdio { messages, .. } = &self.link else {
+            return;
+        };
+        while let Ok(message) = messages.try_recv() {
+            if is_tools_list_changed(&message) {
+                self.stale = true;
+            }
+        }
     }
 
     fn connect(connector: &Connector, dir: &Path, control: &Control) -> Result<Server, String> {
@@ -444,14 +898,35 @@ impl Server {
             tools: Vec::new(),
             capabilities: [false; 3],
             stale: false,
+            capabilities_changed: false,
             instructions: None,
         };
-        let init = server.initialize(control)?;
+        let init = server
+            .initialize_typed(control)
+            .map_err(CallError::into_message)?;
         server.instructions = init["instructions"]
             .as_str()
             .and_then(sanitize_server_instructions);
         server.capabilities = capabilities(&init);
-        let [advertises_tools, has_resources, has_prompts] = server.capabilities;
+        server.tools = server.fetch_tools(connector, control)?;
+        Ok(server)
+    }
+
+    /// Re-fetches `tools/list` in place without killing the running process or HTTP session.
+    fn refresh_tools(&mut self, connector: &Connector, control: &Control) -> Result<(), String> {
+        let tools = self.fetch_tools(connector, control)?;
+        self.tools = tools;
+        self.stale = false;
+        Ok(())
+    }
+
+    fn fetch_tools(
+        &mut self,
+        connector: &Connector,
+        control: &Control,
+    ) -> Result<Vec<Tool>, String> {
+        let [advertises_tools, has_resources, has_prompts] = self.capabilities;
+        let mut tools = Vec::new();
         let mut cursor = None;
         // At most 50 pages: a server that always names a next page must not hold the turn.
         'pages: for _ in 0..50 {
@@ -459,7 +934,10 @@ impl Server {
                 Some(cursor) => json!({"cursor": cursor}),
                 None => json!({}),
             };
-            let page = match server.request("tools/list", params, SETUP, control) {
+            let page = match self
+                .request_typed("tools/list", params, SETUP, control)
+                .map_err(CallError::into_message)
+            {
                 Ok(page) => page,
                 Err(e)
                     if e != ABORTED
@@ -485,7 +963,7 @@ impl Server {
                 {
                     continue;
                 }
-                if server.tools.len() == MAX_TOOLS {
+                if tools.len() == MAX_TOOLS {
                     eprintln!(
                         "connector {}: tools after the first {MAX_TOOLS} left out",
                         connector.name
@@ -516,7 +994,7 @@ impl Server {
                     .trim();
                 let summary = summary_raw[..summary_raw.floor_char_boundary(120)].to_owned();
                 let output_schema = parse_output_schema(&connector.name, name, tool);
-                server.tools.push(Tool {
+                tools.push(Tool {
                     name: name.to_owned(),
                     annotations: parse_annotations(tool),
                     kind: ToolKind::Remote,
@@ -533,14 +1011,16 @@ impl Server {
             }
         }
         if has_resources {
-            server.register_meta_tool(
+            register_meta_tool(
+                &mut tools,
                 &connector.name,
                 "mcp_list_resources",
                 ToolKind::ListResources,
                 "List MCP resources and resource URI templates exposed by this connector.",
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
             );
-            server.register_meta_tool(
+            register_meta_tool(
+                &mut tools,
                 &connector.name,
                 "mcp_read_resource",
                 ToolKind::ReadResource,
@@ -558,14 +1038,16 @@ impl Server {
             );
         }
         if has_prompts {
-            server.register_meta_tool(
+            register_meta_tool(
+                &mut tools,
                 &connector.name,
                 "mcp_list_prompts",
                 ToolKind::ListPrompts,
                 "List MCP prompts exposed by this connector, with their descriptions and arguments.",
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
             );
-            server.register_meta_tool(
+            register_meta_tool(
+                &mut tools,
                 &connector.name,
                 "mcp_get_prompt",
                 ToolKind::GetPrompt,
@@ -587,51 +1069,17 @@ impl Server {
                 }),
             );
         }
-        Ok(server)
-    }
-
-    fn register_meta_tool(
-        &mut self,
-        connector: &str,
-        name: &str,
-        kind: ToolKind,
-        description: &str,
-        parameters: Value,
-    ) {
-        if self.tools.len() >= MAX_TOOLS || self.tools.iter().any(|t| t.name == name) {
-            return;
-        }
-        let exposed = sanitize_exposed_name(connector, name);
-        let summary = description.lines().next().unwrap_or("").trim();
-        self.tools.push(Tool {
-            name: name.to_owned(),
-            annotations: ToolAnnotations {
-                read_only: true,
-                ..ToolAnnotations::default()
-            },
-            kind,
-            summary: summary[..summary.floor_char_boundary(120)].to_owned(),
-            definition: json!({
-                "type": "function",
-                "function": {
-                    "name": exposed,
-                    "description": description,
-                    "parameters": parameters,
-                }
-            }),
-            exposed,
-            output_schema: None,
-        });
+        Ok(tools)
     }
 
     /// Runs the MCP handshake and returns the server's `initialize` result.
-    fn initialize(&mut self, control: &Control) -> Result<Value, String> {
+    fn initialize_typed(&mut self, control: &Control) -> Result<Value, CallError> {
         let hello = json!({
             "protocolVersion": VERSION,
             "capabilities": {},
             "clientInfo": {"name": "bate", "version": env!("CARGO_PKG_VERSION")},
         });
-        let result = self.request("initialize", hello, SETUP, control)?;
+        let result = self.request_typed("initialize", hello, SETUP, control)?;
         if let Link::Http {
             protocol_version, ..
         } = &mut self.link
@@ -646,7 +1094,7 @@ impl Server {
             Budget::fixed(SETUP),
             control,
         )
-        .map_err(|err| err.into_message("notifications/initialized", SETUP, SETUP))?;
+        .map_err(|err| err.into_call_error("notifications/initialized", SETUP, SETUP))?;
         Ok(result)
     }
 
@@ -699,7 +1147,8 @@ impl Server {
         budget: Budget<'_>,
         control: &Control,
     ) -> Result<Option<Value>, WaitError> {
-        match &mut self.link {
+        let (link, stale) = (&mut self.link, &mut self.stale);
+        match link {
             Link::Stdio { stdin, .. } => {
                 let mut line =
                     serde_json::to_vec(message).map_err(|e| WaitError::Other(e.to_string()))?;
@@ -731,8 +1180,11 @@ impl Server {
                 let message = message.clone();
                 let progress_token = budget.progress_token.map(str::to_owned);
                 std::thread::spawn(move || {
-                    let progress = progress_token.as_deref().map(|token| (token, &tx));
-                    let done = post.send(&message, want, progress);
+                    let sink = SseSink {
+                        progress_token: progress_token.as_deref(),
+                        events: &tx,
+                    };
+                    let done = post.send(&message, want, Some(sink));
                     let _ = tx.send(HttpEvent::Done(done));
                 });
                 let start = Instant::now();
@@ -754,6 +1206,9 @@ impl Server {
                         Ok(HttpEvent::Progress) => {
                             deadline = (Instant::now() + budget.timeout).min(hard_deadline);
                         }
+                        Ok(HttpEvent::ToolsListChanged) => {
+                            *stale = true;
+                        }
                         Ok(HttpEvent::Done(result)) => {
                             let (id, reply) = result?;
                             if id.is_some() {
@@ -774,9 +1229,10 @@ impl Server {
         }
     }
 
-    /// Waits for the stdio reply to request `id`, extending the deadline on matching progress.
+    /// Waits for the stdio reply to request `id`, extending the deadline on matching progress
+    /// and marking `self.stale` on `notifications/tools/list_changed`.
     fn wait_stdio(
-        &self,
+        &mut self,
         id: u64,
         budget: Budget<'_>,
         control: &Control,
@@ -802,7 +1258,9 @@ impl Server {
                 Ok(message) if is_reply(&message, id) => return Ok(message),
                 // Notifications, requests to us (we offer no capabilities), replies to calls given up on.
                 Ok(message) => {
-                    if let Some(token) = budget.progress_token
+                    if is_tools_list_changed(&message) {
+                        self.stale = true;
+                    } else if let Some(token) = budget.progress_token
                         && is_matching_progress(&message, token)
                     {
                         deadline = (Instant::now() + budget.timeout).min(hard_deadline);
@@ -816,27 +1274,40 @@ impl Server {
         }
     }
 
-    /// One request and its result. `Err` is the server's error text, or what went wrong reaching it.
-    fn request(
+    /// One request and its result, preserving transport vs abort vs JSON-RPC error classification.
+    fn request_typed(
         &mut self,
         method: &str,
         params: Value,
         timeout: Duration,
         control: &Control,
+    ) -> Result<Value, CallError> {
+        self.request_with_progress_typed(method, params, timeout, None, control)
+    }
+
+    #[cfg(test)]
+    fn request_with_progress(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        max_deadline: Option<Duration>,
+        control: &Control,
     ) -> Result<Value, String> {
-        self.request_with_progress(method, params, timeout, None, control)
+        self.request_with_progress_typed(method, params, timeout, max_deadline, control)
+            .map_err(CallError::into_message)
     }
 
     /// One request with optional `_meta.progressToken` deadline extension capped at `max_deadline`.
     /// An HTTP session the server has forgotten (404) is set up again once and the request retried.
-    fn request_with_progress(
+    fn request_with_progress_typed(
         &mut self,
         method: &str,
         mut params: Value,
         timeout: Duration,
         max_deadline: Option<Duration>,
         control: &Control,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CallError> {
         let mut reinitialized = false;
         loop {
             self.next_id += 1;
@@ -870,10 +1341,16 @@ impl Server {
                         *session = None;
                         *protocol_version = VERSION.to_owned();
                     }
-                    let init = self.initialize(control)?;
+                    let init = match self.initialize_typed(control) {
+                        Ok(init) => init,
+                        Err(CallError::Aborted(msg)) => return Err(CallError::Aborted(msg)),
+                        Err(CallError::Transport(msg) | CallError::Tool(msg)) => {
+                            return Err(CallError::Transport(msg));
+                        }
+                    };
                     // Its tools were built from the first answer; the next `sync` builds them again.
                     if capabilities(&init) != self.capabilities {
-                        self.stale = true;
+                        self.capabilities_changed = true;
                     }
                     continue;
                 }
@@ -883,13 +1360,15 @@ impl Server {
                         WaitError::TimedOut { .. } => self.send_cancelled(id, "request timed out"),
                         WaitError::SessionExpired(_) | WaitError::Other(_) => {}
                     }
-                    return Err(err.into_message(method, timeout, hard_timeout));
+                    return Err(err.into_call_error(method, timeout, hard_timeout));
                 }
             };
             if let Some(error) = reply.get("error") {
-                return Err(error["message"]
-                    .as_str()
-                    .map_or_else(|| error.to_string(), str::to_owned));
+                return Err(CallError::Tool(
+                    error["message"]
+                        .as_str()
+                        .map_or_else(|| error.to_string(), str::to_owned),
+                ));
             }
             return Ok(reply["result"].take());
         }
@@ -897,24 +1376,29 @@ impl Server {
 
     /// Runs the tool `name` of `kind`: a server tool, or one of the resource and prompt meta-tools.
     /// Only a server tool's deadline can be extended by progress.
-    fn call_kind(
+    #[allow(clippy::too_many_arguments)]
+    fn call_kind_typed(
         &mut self,
         name: &str,
         kind: ToolKind,
+        output_schema: Option<&Value>,
         args: &Map<String, Value>,
         control: &Control,
         timeout: Duration,
         max_deadline: Option<Duration>,
-    ) -> Result<String, String> {
+    ) -> Result<String, CallError> {
         match kind {
-            ToolKind::Remote => self.call(name, args, control, timeout, max_deadline),
-            ToolKind::ListResources => self.call_list_resources(control, timeout),
-            ToolKind::ReadResource => self.call_read_resource(args, control, timeout),
-            ToolKind::ListPrompts => self.call_list_prompts(control, timeout),
-            ToolKind::GetPrompt => self.call_get_prompt(args, control, timeout),
+            ToolKind::Remote => {
+                self.call_remote_typed(name, output_schema, args, control, timeout, max_deadline)
+            }
+            ToolKind::ListResources => self.call_list_resources_typed(control, timeout),
+            ToolKind::ReadResource => self.call_read_resource_typed(args, control, timeout),
+            ToolKind::ListPrompts => self.call_list_prompts_typed(control, timeout),
+            ToolKind::GetPrompt => self.call_get_prompt_typed(args, control, timeout),
         }
     }
 
+    #[cfg(test)]
     fn call(
         &mut self,
         name: &str,
@@ -923,21 +1407,46 @@ impl Server {
         timeout: Duration,
         max_deadline: Option<Duration>,
     ) -> Result<String, String> {
-        let result = self.request_with_progress(
+        let output_schema = self
+            .tools
+            .iter()
+            .find(|t| t.name == name)
+            .and_then(|t| t.output_schema.clone());
+        self.call_remote_typed(
+            name,
+            output_schema.as_ref(),
+            args,
+            control,
+            timeout,
+            max_deadline,
+        )
+        .map_err(CallError::into_message)
+    }
+
+    fn call_remote_typed(
+        &mut self,
+        name: &str,
+        output_schema: Option<&Value>,
+        args: &Map<String, Value>,
+        control: &Control,
+        timeout: Duration,
+        max_deadline: Option<Duration>,
+    ) -> Result<String, CallError> {
+        let result = self.request_with_progress_typed(
             "tools/call",
             json!({"name": name, "arguments": args}),
             timeout,
             max_deadline,
             control,
         )?;
-        format_call_result(&result, control)
+        format_call_result(&result, output_schema, control).map_err(CallError::Tool)
     }
 
-    fn call_list_resources(
+    fn call_list_resources_typed(
         &mut self,
         control: &Control,
         timeout: Duration,
-    ) -> Result<String, String> {
+    ) -> Result<String, CallError> {
         let mut resources = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..50 {
@@ -945,7 +1454,7 @@ impl Server {
                 Some(c) => json!({"cursor": c}),
                 None => json!({}),
             };
-            let page = self.request("resources/list", params, timeout, control)?;
+            let page = self.request_typed("resources/list", params, timeout, control)?;
             for item in page["resources"].as_array().into_iter().flatten() {
                 resources.push(format_resource_entry(item, "uri"));
             }
@@ -963,11 +1472,12 @@ impl Server {
                 Some(c) => json!({"cursor": c}),
                 None => json!({}),
             };
-            let page = match self.request("resources/templates/list", params, timeout, control) {
-                Ok(page) => page,
-                Err(e) if e == ABORTED => return Err(e),
-                Err(_) => break,
-            };
+            let page =
+                match self.request_typed("resources/templates/list", params, timeout, control) {
+                    Ok(page) => page,
+                    Err(CallError::Aborted(e)) => return Err(CallError::Aborted(e)),
+                    Err(_) => break,
+                };
             for item in page["resourceTemplates"].as_array().into_iter().flatten() {
                 templates.push(format_resource_entry(item, "uriTemplate"));
             }
@@ -1001,18 +1511,18 @@ impl Server {
         Ok(cap_output(out.trim_end().to_owned()))
     }
 
-    fn call_read_resource(
+    fn call_read_resource_typed(
         &mut self,
         args: &Map<String, Value>,
         control: &Control,
         timeout: Duration,
-    ) -> Result<String, String> {
+    ) -> Result<String, CallError> {
         let uri = args
             .get("uri")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "missing required string argument `uri`".to_owned())?;
-        let result = self.request("resources/read", json!({"uri": uri}), timeout, control)?;
+            .ok_or_else(|| CallError::Tool("missing required string argument `uri`".to_owned()))?;
+        let result = self.request_typed("resources/read", json!({"uri": uri}), timeout, control)?;
         let contents = result["contents"].as_array();
         let multi = contents.is_some_and(|items| items.len() > 1);
         let mut text = String::new();
@@ -1028,11 +1538,11 @@ impl Server {
         Ok(cap_output(text))
     }
 
-    fn call_list_prompts(
+    fn call_list_prompts_typed(
         &mut self,
         control: &Control,
         timeout: Duration,
-    ) -> Result<String, String> {
+    ) -> Result<String, CallError> {
         let mut lines = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..50 {
@@ -1040,7 +1550,7 @@ impl Server {
                 Some(c) => json!({"cursor": c}),
                 None => json!({}),
             };
-            let page = self.request("prompts/list", params, timeout, control)?;
+            let page = self.request_typed("prompts/list", params, timeout, control)?;
             for prompt in page["prompts"].as_array().into_iter().flatten() {
                 let name = prompt["name"].as_str().unwrap_or("(unknown)");
                 let mut line = format!("- {name}");
@@ -1082,17 +1592,17 @@ impl Server {
         Ok(cap_output(lines.join("\n")))
     }
 
-    fn call_get_prompt(
+    fn call_get_prompt_typed(
         &mut self,
         args: &Map<String, Value>,
         control: &Control,
         timeout: Duration,
-    ) -> Result<String, String> {
+    ) -> Result<String, CallError> {
         let prompt_name = args
             .get("name")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "missing required string argument `name`".to_owned())?;
+            .ok_or_else(|| CallError::Tool("missing required string argument `name`".to_owned()))?;
         let mut params = Map::new();
         params.insert("name".into(), Value::String(prompt_name.to_owned()));
         if let Some(Value::Object(raw_args)) = args.get("arguments") {
@@ -1107,7 +1617,7 @@ impl Server {
             }
             params.insert("arguments".into(), Value::Object(string_args));
         }
-        let result = self.request("prompts/get", Value::Object(params), timeout, control)?;
+        let result = self.request_typed("prompts/get", Value::Object(params), timeout, control)?;
         let mut out = String::new();
         if let Some(desc) = result["description"].as_str().filter(|s| !s.is_empty()) {
             out.push_str(desc);
@@ -1122,6 +1632,40 @@ impl Server {
         }
         Ok(cap_output(out))
     }
+}
+
+fn register_meta_tool(
+    tools: &mut Vec<Tool>,
+    connector: &str,
+    name: &str,
+    kind: ToolKind,
+    description: &str,
+    parameters: Value,
+) {
+    if tools.len() >= MAX_TOOLS || tools.iter().any(|t| t.name == name) {
+        return;
+    }
+    let exposed = sanitize_exposed_name(connector, name);
+    let summary = description.lines().next().unwrap_or("").trim();
+    tools.push(Tool {
+        name: name.to_owned(),
+        annotations: ToolAnnotations {
+            read_only: true,
+            ..ToolAnnotations::default()
+        },
+        kind,
+        summary: summary[..summary.floor_char_boundary(120)].to_owned(),
+        definition: json!({
+            "type": "function",
+            "function": {
+                "name": exposed,
+                "description": description,
+                "parameters": parameters,
+            }
+        }),
+        exposed,
+        output_schema: None,
+    });
 }
 
 fn has_capability(init: &Value, name: &str) -> bool {
@@ -1279,9 +1823,46 @@ fn render_content_part(part: &Value, control: &Control) -> String {
     }
 }
 
+/// Validates `structured` against a tool's declared `outputSchema` and returns a bounded
+/// `[outputSchema warning: ...]` block when violations occur or `structuredContent` is absent.
+fn format_output_schema_warning(schema: &Value, structured: Option<&Value>) -> Option<String> {
+    let Some(sc) = structured else {
+        return Some(
+            "[outputSchema warning: tool declared outputSchema but returned no structuredContent]"
+                .to_owned(),
+        );
+    };
+    let violations = crate::schema::validate(schema, sc);
+    if violations.is_empty() {
+        return None;
+    }
+    let total = violations.len();
+    let shown = total.min(MAX_OUTPUT_SCHEMA_VIOLATIONS);
+    let mut detail = violations[..shown].join("; ");
+    if total > shown {
+        detail.push_str(&format!(" (+{} more)", total - shown));
+    }
+    let prefix = "[outputSchema warning: ";
+    let suffix = "]";
+    let max_detail = MAX_OUTPUT_SCHEMA_WARNING_BYTES.saturating_sub(prefix.len() + suffix.len());
+    if detail.len() > max_detail {
+        let ellipsis = "...";
+        let cut = max_detail.saturating_sub(ellipsis.len());
+        detail.truncate(detail.floor_char_boundary(cut));
+        detail.push_str(ellipsis);
+    }
+    Some(format!("{prefix}{detail}{suffix}"))
+}
+
 /// Formats an MCP `tools/call` result (rich `content[]` parts and `structuredContent`) into
-/// bounded text, attaching the first valid image to `control.image`.
-fn format_call_result(result: &Value, control: &Control) -> Result<String, String> {
+/// bounded text, attaching the first valid image to `control.image`. On non-error calls with a
+/// declared `output_schema`, validates `structuredContent` and appends a bounded diagnostic
+/// warning without failing or hiding valid output.
+fn format_call_result(
+    result: &Value,
+    output_schema: Option<&Value>,
+    control: &Control,
+) -> Result<String, String> {
     let mut text = String::new();
     for part in result["content"].as_array().into_iter().flatten() {
         let rendered = render_content_part(part, control);
@@ -1293,7 +1874,8 @@ fn format_call_result(result: &Value, control: &Control) -> Result<String, Strin
         }
         text.push_str(&rendered);
     }
-    if let Some(sc) = result.get("structuredContent").filter(|v| !v.is_null())
+    let structured = result.get("structuredContent").filter(|v| !v.is_null());
+    if let Some(sc) = structured
         && let Ok(json_str) = serde_json::to_string(sc)
     {
         if text.is_empty() {
@@ -1305,12 +1887,18 @@ fn format_call_result(result: &Value, control: &Control) -> Result<String, Strin
             text.push_str(&json_str);
         }
     }
-    let text = cap_output(text);
-    if result["isError"] == true {
-        Err(text)
-    } else {
-        Ok(text)
+    let is_error = result["isError"] == true;
+    if !is_error
+        && let Some(schema) = output_schema
+        && let Some(warning) = format_output_schema_warning(schema, structured)
+    {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&warning);
     }
+    let text = cap_output(text);
+    if is_error { Err(text) } else { Ok(text) }
 }
 
 fn format_resource_entry(item: &Value, uri_key: &str) -> String {
@@ -1390,7 +1978,25 @@ impl Budget<'_> {
 
 enum HttpEvent {
     Progress,
+    ToolsListChanged,
     Done(Result<(Option<String>, Option<Value>), SendError>),
+}
+
+enum CallError {
+    /// Transport/connect/timeout error that counts against the connector's circuit breaker.
+    Transport(String),
+    /// User abort: never counts as a connector failure.
+    Aborted(String),
+    /// Server answered JSON-RPC (including MCP `isError: true` or JSON-RPC `error`).
+    Tool(String),
+}
+
+impl CallError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Transport(msg) | Self::Aborted(msg) | Self::Tool(msg) => msg,
+        }
+    }
 }
 
 enum WaitError {
@@ -1413,20 +2019,25 @@ impl From<SendError> for WaitError {
 }
 
 impl WaitError {
-    fn into_message(self, method: &str, timeout: Duration, hard_timeout: Duration) -> String {
+    fn into_call_error(self, method: &str, timeout: Duration, hard_timeout: Duration) -> CallError {
         match self {
-            Self::Aborted => ABORTED.into(),
+            Self::Aborted => CallError::Aborted(ABORTED.into()),
             Self::TimedOut { hit_ceiling } => {
                 let limit = if hit_ceiling { hard_timeout } else { timeout };
-                format!("no reply to {method} in {} s", limit.as_secs())
+                CallError::Transport(format!("no reply to {method} in {} s", limit.as_secs()))
             }
-            Self::SessionExpired(msg) | Self::Other(msg) => msg,
+            Self::SessionExpired(msg) | Self::Other(msg) => CallError::Transport(msg),
         }
     }
 }
 
-/// Where `notifications/progress` for a request's token are reported while its stream is read.
-type ProgressSink<'a> = Option<(&'a str, &'a mpsc::Sender<HttpEvent>)>;
+/// Where SSE notifications (`notifications/progress` and `notifications/tools/list_changed`)
+/// are reported while an HTTP stream is read.
+#[derive(Clone, Copy)]
+struct SseSink<'a> {
+    progress_token: Option<&'a str>,
+    events: &'a mpsc::Sender<HttpEvent>,
+}
 
 /// One HTTP POST to a server, with everything it needs owned so that it can run on its own thread.
 struct Post {
@@ -1444,7 +2055,7 @@ impl Post {
         &self,
         message: &Value,
         want: Option<u64>,
-        progress: ProgressSink<'_>,
+        sink: Option<SseSink<'_>>,
     ) -> Result<(Option<String>, Option<Value>), SendError> {
         // In errors, which the model reads, the server is named without its path: that may
         // hold a secret (a key in the address).
@@ -1491,7 +2102,7 @@ impl Post {
                 .map(|reply| (session, Some(reply)))
                 .map_err(|e| SendError::Other(format!("{url} sent a bad reply: {e}")));
         }
-        let (reply, last_event_id) = read_sse_reply(&mut reader, url, id, true, progress)?;
+        let (reply, last_event_id) = read_sse_reply(&mut reader, url, id, true, sink)?;
         if let Some(message) = reply {
             return Ok((session, Some(message)));
         }
@@ -1504,7 +2115,7 @@ impl Post {
                     &event_id,
                     session.as_deref().or(self.session.as_deref()),
                     remaining,
-                    progress,
+                    sink,
                 )?
             {
                 return Ok((session, Some(message)));
@@ -1523,7 +2134,7 @@ impl Post {
         last_event_id: &str,
         session: Option<&str>,
         timeout: Duration,
-        progress: ProgressSink<'_>,
+        sink: Option<SseSink<'_>>,
     ) -> Result<Option<Value>, SendError> {
         let mut request = self
             .agent
@@ -1564,7 +2175,7 @@ impl Post {
                 "{url} did not return an event stream on resume"
             )));
         }
-        let (reply, _) = read_sse_reply(&mut reader, url, want, false, progress)?;
+        let (reply, _) = read_sse_reply(&mut reader, url, want, false, sink)?;
         Ok(reply)
     }
 }
@@ -1576,14 +2187,14 @@ fn is_event_stream(content_type: Option<&str>) -> bool {
 }
 
 /// Reads an SSE stream until the reply to `want` arrives or the stream ends, returning the reply
-/// (if received) and the last non-empty `id:` field seen. Progress for `progress`'s token is
-/// reported on its sender.
+/// (if received) and the last non-empty `id:` field seen. Progress and `tools/list_changed`
+/// notifications are reported through `sink`.
 fn read_sse_reply<R: BufRead>(
     reader: &mut R,
     url: &str,
     want: u64,
     allow_eof_error: bool,
-    progress: ProgressSink<'_>,
+    sink: Option<SseSink<'_>>,
 ) -> Result<(Option<Value>, Option<String>), SendError> {
     // The reply is one of the stream's events; others are notifications. An event's `data`
     // lines are joined with newlines, and a blank line (or the end) closes it.
@@ -1635,11 +2246,17 @@ fn read_sse_reply<R: BufRead>(
                 if is_reply(&message, want) {
                     return Ok((Some(message), last_event_id));
                 }
-                if let Some((token, tx)) = progress
-                    && is_matching_progress(&message, token)
-                    && tx.send(HttpEvent::Progress).is_err()
-                {
-                    return Err(SendError::Other(format!("{url} stream cancelled")));
+                if let Some(sink) = sink {
+                    if is_tools_list_changed(&message) {
+                        if sink.events.send(HttpEvent::ToolsListChanged).is_err() {
+                            return Err(SendError::Other(format!("{url} stream cancelled")));
+                        }
+                    } else if let Some(token) = sink.progress_token
+                        && is_matching_progress(&message, token)
+                        && sink.events.send(HttpEvent::Progress).is_err()
+                    {
+                        return Err(SendError::Other(format!("{url} stream cancelled")));
+                    }
                 }
             }
             data.clear();
@@ -1666,6 +2283,11 @@ fn is_reply(message: &Value, id: u64) -> bool {
 fn is_matching_progress(message: &Value, token: &str) -> bool {
     message["method"] == "notifications/progress"
         && message["params"]["progressToken"].as_str() == Some(token)
+}
+
+/// Whether `message` is a `notifications/tools/list_changed` JSON-RPC notification.
+fn is_tools_list_changed(message: &Value) -> bool {
+    message["method"] == "notifications/tools/list_changed"
 }
 
 /// Collapses control and whitespace characters to single spaces, trims ends, and bounds to
@@ -1831,7 +2453,11 @@ pub(crate) fn sanitize_server_instructions(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let bounded = &trimmed[..trimmed.floor_char_boundary(MAX_SERVER_INSTRUCTIONS)];
+    let stripped = crate::safety::strip_special_tokens(trimmed);
+    if stripped.is_empty() {
+        return None;
+    }
+    let bounded = &stripped[..stripped.floor_char_boundary(MAX_SERVER_INSTRUCTIONS)];
     let mut clean = neutralize_instruction_tags(bounded);
     if clean.len() > MAX_SERVER_INSTRUCTIONS {
         clean.truncate(clean.floor_char_boundary(MAX_SERVER_INSTRUCTIONS));
@@ -3608,12 +4234,12 @@ done
 
         // Alone (no `content` field).
         let alone = json!({"structuredContent": {"ok": true, "temp_c": 22}});
-        let out = format_call_result(&alone, &control).unwrap();
+        let out = format_call_result(&alone, None, &control).unwrap();
         assert_eq!(out, r#"{"ok":true,"temp_c":22}"#);
 
         // Alone with empty `content: []`.
         let empty_content = json!({"content": [], "structuredContent": {"count": 3}});
-        let out = format_call_result(&empty_content, &control).unwrap();
+        let out = format_call_result(&empty_content, None, &control).unwrap();
         assert_eq!(out, r#"{"count":3}"#);
 
         // Alongside human-readable text.
@@ -3621,7 +4247,7 @@ done
             "content": [{"type": "text", "text": "It is 22C outside."}],
             "structuredContent": {"temp_c": 22}
         });
-        let out = format_call_result(&with_text, &control).unwrap();
+        let out = format_call_result(&with_text, None, &control).unwrap();
         assert_eq!(
             out,
             "It is 22C outside.\nStructured output:\n{\"temp_c\":22}"
@@ -3632,7 +4258,7 @@ done
             "content": [{"type": "text", "text": "{\"temp_c\":22}"}],
             "structuredContent": {"temp_c": 22}
         });
-        let out = format_call_result(&dup_compact, &control).unwrap();
+        let out = format_call_result(&dup_compact, None, &control).unwrap();
         assert_eq!(out, r#"{"temp_c":22}"#);
 
         // Deduplicated when text is pretty-printed JSON equal to `structuredContent`.
@@ -3640,7 +4266,7 @@ done
             "content": [{"type": "text", "text": "{\n  \"temp_c\": 22\n}"}],
             "structuredContent": {"temp_c": 22}
         });
-        let out = format_call_result(&dup_pretty, &control).unwrap();
+        let out = format_call_result(&dup_pretty, None, &control).unwrap();
         assert!(!out.contains("Structured output:"), "{out}");
 
         // Null `structuredContent` is ignored.
@@ -3648,7 +4274,7 @@ done
             "content": [{"type": "text", "text": "plain"}],
             "structuredContent": null
         });
-        let out = format_call_result(&null_sc, &control).unwrap();
+        let out = format_call_result(&null_sc, None, &control).unwrap();
         assert_eq!(out, "plain");
     }
 
@@ -3659,7 +4285,7 @@ done
         let huge = json!({
             "content": [{"type": "text", "text": format!("a{}", "é".repeat(OUTPUT_CAP))}]
         });
-        let out = format_call_result(&huge, &control).unwrap();
+        let out = format_call_result(&huge, None, &control).unwrap();
         assert!(out.starts_with("aé"));
         assert!(out.ends_with("\n[output cut at 64 KiB]"));
         assert!(out.len() <= OUTPUT_CAP + "\n[output cut at 64 KiB]".len());
@@ -3669,7 +4295,7 @@ done
             "structuredContent": {"code": "E_FAIL"},
             "isError": true
         });
-        let err = format_call_result(&err_res, &control).unwrap_err();
+        let err = format_call_result(&err_res, None, &control).unwrap_err();
         assert_eq!(err, "boom\nStructured output:\n{\"code\":\"E_FAIL\"}");
     }
 
@@ -3683,7 +4309,7 @@ done
                 {"type": "image", "mimeType": "image/jpeg", "data": "/9j/4AAQ"}
             ]
         });
-        let out = format_call_result(&valid, &control).unwrap();
+        let out = format_call_result(&valid, None, &control).unwrap();
         assert!(out.contains("[image: image/png, ~8 bytes]"), "{out}");
         assert!(out.contains("image/jpeg, ~6 bytes (not attached:"), "{out}");
         let attached = lock(&control.image).take().expect("image attached");
@@ -3695,7 +4321,7 @@ done
         let svg = json!({
             "content": [{"type": "image", "mimeType": "image/svg+xml", "data": "PHN2Zz48L3N2Zz4="}]
         });
-        let out = format_call_result(&svg, &control).unwrap();
+        let out = format_call_result(&svg, None, &control).unwrap();
         assert!(
             out.contains("[image: image/svg+xml (not attached: unsupported MIME type)]"),
             "{out}"
@@ -3708,7 +4334,7 @@ done
         let oversized = json!({
             "content": [{"type": "image", "mimeType": "image/webp", "data": big}]
         });
-        let out = format_call_result(&oversized, &control).unwrap();
+        let out = format_call_result(&oversized, None, &control).unwrap();
         assert!(out.contains("[image: image/webp (not attached:"), "{out}");
         assert!(out.contains("exceeds"), "{out}");
         assert!(lock(&control.image).is_none());
@@ -3718,7 +4344,7 @@ done
         let bad_b64 = json!({
             "content": [{"type": "image", "mimeType": "image/gif", "data": "not!base64!"}]
         });
-        let out = format_call_result(&bad_b64, &control).unwrap();
+        let out = format_call_result(&bad_b64, None, &control).unwrap();
         assert!(out.contains("[image: image/gif (not attached:"), "{out}");
         assert!(lock(&control.image).is_none());
     }
@@ -3818,9 +4444,17 @@ done
             ],
             capabilities: [true, false, false],
             stale: false,
+            capabilities_changed: false,
             instructions: None,
         };
-        let servers = Servers(vec![(connector, Some(server))]);
+        let servers = Servers {
+            entries: vec![ConnectorEntry {
+                connector,
+                server: Some(server),
+                circuit: ConnectorCircuit::Closed,
+            }],
+            health_events: Vec::new(),
+        };
         assert_eq!(servers.output_schema("conn__weather"), Some(&schema));
         assert_eq!(servers.output_schema("conn__plain"), None);
         assert_eq!(servers.output_schema("conn__missing"), None);
@@ -3867,7 +4501,7 @@ done
                 {"type": "video", "mimeType": "video/mp4"}
             ]
         });
-        let out = format_call_result(&result, &control).unwrap();
+        let out = format_call_result(&result, None, &control).unwrap();
         assert_eq!(
             out,
             [
@@ -4061,5 +4695,760 @@ done
             "{instructions}"
         );
         drop(servers);
+    }
+
+    #[test]
+    fn circuit_breaker_transitions_and_capped_backoff_schedule() {
+        let mut cb = ConnectorCircuit::Closed;
+        assert_eq!(cb.check_ready(1_000), Ok(false));
+
+        // 1st and 2nd failures stay Degraded.
+        cb.record_failure(1_000, "err 1".into());
+        assert_eq!(
+            cb,
+            ConnectorCircuit::Degraded {
+                consecutive_failures: 1,
+                last_error: "err 1".into(),
+            }
+        );
+        assert_eq!(cb.check_ready(1_500), Ok(false));
+
+        cb.record_failure(2_000, "err 2".into());
+        assert_eq!(
+            cb,
+            ConnectorCircuit::Degraded {
+                consecutive_failures: 2,
+                last_error: "err 2".into(),
+            }
+        );
+
+        // 3rd failure trips to Open with 5_000 ms backoff.
+        cb.record_failure(3_000, "err 3".into());
+        assert_eq!(
+            cb,
+            ConnectorCircuit::Open {
+                consecutive_failures: 3,
+                retry_after_ms: 8_000,
+                backoff_ms: 5_000,
+                last_error: "err 3".into(),
+            }
+        );
+        assert_eq!(cb.check_ready(7_999), Err(1));
+
+        // At cooldown -> HalfOpen probe; failing probes follow 5s -> 15s -> 45s -> 120s -> 120s.
+        let mut t = 8_000;
+        for (expected_failures, expected_backoff) in
+            [(4, 15_000u64), (5, 45_000), (6, 120_000), (7, 120_000)]
+        {
+            assert_eq!(cb.check_ready(t), Ok(true));
+            assert!(matches!(cb, ConnectorCircuit::HalfOpen { .. }), "{cb:?}");
+            cb.record_failure(t, format!("err {expected_failures}"));
+            assert_eq!(
+                cb,
+                ConnectorCircuit::Open {
+                    consecutive_failures: expected_failures,
+                    retry_after_ms: t + expected_backoff,
+                    backoff_ms: expected_backoff,
+                    last_error: format!("err {expected_failures}"),
+                }
+            );
+            assert_eq!(cb.check_ready(t + expected_backoff - 1), Err(1));
+            t += expected_backoff;
+        }
+
+        // HalfOpen probe succeeding resets to Closed and restarts backoff from scratch.
+        assert_eq!(cb.check_ready(t), Ok(true));
+        assert!(cb.record_success());
+        assert_eq!(cb, ConnectorCircuit::Closed);
+        assert!(!cb.record_success());
+
+        cb.record_failure(t + 100, "fresh".into());
+        assert_eq!(
+            cb,
+            ConnectorCircuit::Degraded {
+                consecutive_failures: 1,
+                last_error: "fresh".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn servers_sync_respects_circuit_open_cooldown_half_open_probe_and_reset_connector() {
+        let dir = TestDir::new("circuit-sync");
+        let script = dir.path().join("flaky-mcp");
+        let attempts = dir.path().join("attempts.log");
+        let ok_flag = dir.path().join("ready.flag");
+        fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+echo x >> "{}"
+if [ ! -e "{}" ]; then
+  exit 1
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2025-11-25","capabilities":{{"tools":{{}}}}}}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[{{"name":"ping","inputSchema":{{"type":"object"}}}}]}}}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"pong"}}]}}}}\n' "$id" ;;
+  esac
+done
+"#,
+                attempts.display(),
+                ok_flag.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let connector = Connector {
+            name: "flaky".into(),
+            enabled: true,
+            transport: Transport::Stdio {
+                command: script.to_str().unwrap().into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        };
+        let count_attempts = || {
+            fs::read_to_string(&attempts)
+                .map(|s| s.lines().count())
+                .unwrap_or(0)
+        };
+
+        let control = Control::default();
+        let mut servers = Servers::default();
+
+        // 3 consecutive failures trip the breaker to Open with 5_000 ms cooldown.
+        assert!(
+            servers
+                .sync_at(
+                    std::slice::from_ref(&connector),
+                    dir.path(),
+                    &control,
+                    1_000
+                )
+                .is_empty()
+        );
+        let ev1 = servers.drain_health_events();
+        assert!(matches!(
+            ev1.as_slice(),
+            [proto::Event::ConnectorHealth {
+                name,
+                health: proto::ConnectorHealthState::Degraded,
+                consecutive_failures: 1,
+                retry_after_ms: None,
+                error: Some(_),
+            }] if name == "flaky"
+        ));
+
+        assert!(
+            servers
+                .sync_at(
+                    std::slice::from_ref(&connector),
+                    dir.path(),
+                    &control,
+                    2_000
+                )
+                .is_empty()
+        );
+        let ev2 = servers.drain_health_events();
+        assert!(matches!(
+            ev2.as_slice(),
+            [proto::Event::ConnectorHealth {
+                health: proto::ConnectorHealthState::Degraded,
+                consecutive_failures: 2,
+                ..
+            }]
+        ));
+
+        assert!(
+            servers
+                .sync_at(
+                    std::slice::from_ref(&connector),
+                    dir.path(),
+                    &control,
+                    3_000
+                )
+                .is_empty()
+        );
+        let ev3 = servers.drain_health_events();
+        assert!(matches!(
+            ev3.as_slice(),
+            [proto::Event::ConnectorHealth {
+                health: proto::ConnectorHealthState::Open,
+                consecutive_failures: 3,
+                retry_after_ms: Some(8_000),
+                error: Some(_),
+                ..
+            }]
+        ));
+        assert_eq!(count_attempts(), 3);
+
+        // Before retry_after_ms (8_000): sync skips reconnect and call fails fast with cooldown.
+        assert!(
+            servers
+                .sync_at(
+                    std::slice::from_ref(&connector),
+                    dir.path(),
+                    &control,
+                    7_999
+                )
+                .is_empty()
+        );
+        assert_eq!(count_attempts(), 3);
+        assert!(servers.drain_health_events().is_empty());
+        let fast_err = servers
+            .call_with_deadline_at("flaky__ping", &Map::new(), &control, SETUP, None, 7_999)
+            .unwrap_err();
+        assert!(
+            fast_err.contains("circuit breaker is open") && fast_err.contains("1 ms"),
+            "{fast_err}"
+        );
+
+        // At 8_000: transitions to HalfOpen, probes once, fails -> re-opens with 15_000 ms backoff.
+        assert!(
+            servers
+                .sync_at(
+                    std::slice::from_ref(&connector),
+                    dir.path(),
+                    &control,
+                    8_000
+                )
+                .is_empty()
+        );
+        assert_eq!(count_attempts(), 4);
+        let ev4 = servers.drain_health_events();
+        assert_eq!(ev4.len(), 2, "{ev4:?}");
+        assert!(matches!(
+            &ev4[0],
+            proto::Event::ConnectorHealth {
+                health: proto::ConnectorHealthState::HalfOpen,
+                consecutive_failures: 3,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &ev4[1],
+            proto::Event::ConnectorHealth {
+                health: proto::ConnectorHealthState::Open,
+                consecutive_failures: 4,
+                retry_after_ms: Some(23_000),
+                ..
+            }
+        ));
+
+        // reset_connector clears Open state immediately so next sync reconnects before 23_000.
+        fs::write(&ok_flag, "").unwrap();
+        servers.reset_connector("flaky");
+        let loaded = servers.sync_at(&[connector], dir.path(), &control, 8_001);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].1, vec!["flaky__ping"]);
+        assert_eq!(count_attempts(), 5);
+        assert_eq!(
+            servers
+                .call_with_deadline_at("flaky__ping", &Map::new(), &control, SETUP, None, 8_002)
+                .unwrap(),
+            "pong"
+        );
+    }
+
+    #[test]
+    fn abort_and_tool_is_error_never_trip_breaker_while_transport_errors_do() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_loop = Arc::clone(&stop);
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_loop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = stream else {
+                    break;
+                };
+                let req = read_http_req(&stream);
+                if req.method != "POST" {
+                    let _ =
+                        stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n");
+                    continue;
+                }
+                let body = req.json();
+                let resp = match body["method"].as_str().unwrap_or("") {
+                    "initialize" => {
+                        let reply = json!({
+                            "jsonrpc": "2.0",
+                            "id": body["id"],
+                            "result": {"protocolVersion": VERSION, "capabilities": {"tools": {}}}
+                        })
+                        .to_string();
+                        http_response("200 OK", "application/json", "", &reply)
+                    }
+                    "notifications/initialized" | "notifications/cancelled" => {
+                        http_response("202 Accepted", "application/json", "", "")
+                    }
+                    "tools/list" => {
+                        let reply = json!({
+                            "jsonrpc": "2.0",
+                            "id": body["id"],
+                            "result": {"tools": [{"name": "op", "inputSchema": {"type": "object"}}]}
+                        })
+                        .to_string();
+                        http_response("200 OK", "application/json", "", &reply)
+                    }
+                    "tools/call" => {
+                        match body["params"]["arguments"]["mode"].as_str().unwrap_or("") {
+                            "tool_err" => {
+                                let reply = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": body["id"],
+                                    "result": {
+                                        "content": [{"type": "text", "text": "bad input"}],
+                                        "isError": true
+                                    }
+                                })
+                                .to_string();
+                                http_response("200 OK", "application/json", "", &reply)
+                            }
+                            "recover_err" => {
+                                let reply = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": body["id"],
+                                    "result": {
+                                        "content": [{"type": "text", "text": "validation error"}],
+                                        "isError": true
+                                    }
+                                })
+                                .to_string();
+                                http_response("200 OK", "application/json", "", &reply)
+                            }
+                            _ => {
+                                http_response("500 Internal Server Error", "text/plain", "", "down")
+                            }
+                        }
+                    }
+                    other => panic!("unexpected method {other}"),
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let args_with = |mode: &str| {
+            let mut m = Map::new();
+            m.insert("mode".into(), json!(mode));
+            m
+        };
+
+        let control = Control::default();
+        let mut servers = Servers::default();
+        let loaded = servers.sync_at(&[http_connector(url)], Path::new("."), &control, 10_000);
+        assert_eq!(loaded.len(), 1);
+        assert!(servers.drain_health_events().is_empty());
+
+        // 3 consecutive MCP `isError: true` replies do not trip the circuit breaker.
+        for i in 0..3 {
+            let err = servers
+                .call_with_deadline_at(
+                    "test__op",
+                    &args_with("tool_err"),
+                    &control,
+                    SETUP,
+                    None,
+                    10_100 + i,
+                )
+                .unwrap_err();
+            assert_eq!(err, "bad input");
+        }
+        assert!(servers.drain_health_events().is_empty());
+        assert_eq!(servers.entries[0].circuit, ConnectorCircuit::Closed);
+
+        // Pre-aborted call returns ABORTED and never counts as a failure.
+        let aborted = Control::default();
+        aborted.abort();
+        let err = servers
+            .call_with_deadline_at(
+                "test__op",
+                &args_with("transport_err"),
+                &aborted,
+                SETUP,
+                None,
+                10_200,
+            )
+            .unwrap_err();
+        assert_eq!(err, ABORTED);
+        assert!(servers.drain_health_events().is_empty());
+        assert_eq!(servers.entries[0].circuit, ConnectorCircuit::Closed);
+
+        // 1 transport error -> Degraded(1).
+        let err = servers
+            .call_with_deadline_at(
+                "test__op",
+                &args_with("transport_err"),
+                &control,
+                SETUP,
+                None,
+                10_300,
+            )
+            .unwrap_err();
+        assert!(err.contains("500"), "{err}");
+        assert!(matches!(
+            servers.entries[0].circuit,
+            ConnectorCircuit::Degraded {
+                consecutive_failures: 1,
+                ..
+            }
+        ));
+        let _ = servers.drain_health_events();
+
+        // Next MCP `isError: true` recovers Degraded -> Closed and emits Healthy.
+        let err = servers
+            .call_with_deadline_at(
+                "test__op",
+                &args_with("recover_err"),
+                &control,
+                SETUP,
+                None,
+                10_400,
+            )
+            .unwrap_err();
+        assert_eq!(err, "validation error");
+        assert_eq!(servers.entries[0].circuit, ConnectorCircuit::Closed);
+        assert!(matches!(
+            servers.drain_health_events().as_slice(),
+            [proto::Event::ConnectorHealth {
+                health: proto::ConnectorHealthState::Healthy,
+                consecutive_failures: 0,
+                ..
+            }]
+        ));
+
+        // 3 consecutive transport errors trip the breaker to Open.
+        for t in [10_500, 10_600, 10_700] {
+            let err = servers
+                .call_with_deadline_at(
+                    "test__op",
+                    &args_with("transport_err"),
+                    &control,
+                    SETUP,
+                    None,
+                    t,
+                )
+                .unwrap_err();
+            assert!(err.contains("500"), "{err}");
+        }
+        assert!(matches!(
+            servers.entries[0].circuit,
+            ConnectorCircuit::Open {
+                consecutive_failures: 3,
+                retry_after_ms: 15_700,
+                backoff_ms: 5_000,
+                ..
+            }
+        ));
+        // 4th call during cooldown fails fast with circuit-open error.
+        let open_err = servers
+            .call_with_deadline_at(
+                "test__op",
+                &args_with("transport_err"),
+                &control,
+                SETUP,
+                None,
+                12_700,
+            )
+            .unwrap_err();
+        assert!(
+            open_err.contains("circuit breaker is open") && open_err.contains("3000 ms"),
+            "{open_err}"
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(addr);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn stdio_tools_list_changed_refreshes_tools_in_place_without_restarting_process() {
+        let dir = TestDir::new("stdio-list-changed");
+        let script = dir.path().join("dyn-mcp");
+        let pids = dir.path().join("pids.log");
+        fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+echo "$$" >> "{}"
+phase=1
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2025-11-25","capabilities":{{"tools":{{"listChanged":true}}}}}}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      if [ "$phase" -eq 1 ]; then
+        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[{{"name":"v1","inputSchema":{{"type":"object"}}}}]}}}}\n' "$id"
+      else
+        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[{{"name":"v2","inputSchema":{{"type":"object"}}}}]}}}}\n' "$id"
+      fi ;;
+    *'"method":"tools/call"'*)
+      case "$line" in
+        *'"name":"v1"'*)
+          phase=2
+          printf '{{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}}\n'
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"from-v1"}}]}}}}\n' "$id" ;;
+        *'"name":"v2"'*)
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"from-v2"}}]}}}}\n' "$id" ;;
+      esac ;;
+  esac
+done
+"#,
+                pids.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let connector = Connector {
+            name: "dyn".into(),
+            enabled: true,
+            transport: Transport::Stdio {
+                command: script.to_str().unwrap().into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+        };
+        let control = Control::default();
+        let mut servers = Servers::default();
+
+        let loaded = servers.sync(std::slice::from_ref(&connector), dir.path(), &control);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].1, vec!["dyn__v1"]);
+
+        assert_eq!(
+            servers.call("dyn__v1", &Map::new(), &control).unwrap(),
+            "from-v1"
+        );
+        assert!(servers.entries[0].server.as_ref().unwrap().stale);
+
+        // Next sync refreshes tools in place without killing/restarting the stdio process.
+        let refreshed = servers.sync(&[connector], dir.path(), &control);
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(refreshed[0].1, vec!["dyn__v2"]);
+        assert!(!servers.entries[0].server.as_ref().unwrap().stale);
+        assert!(servers.title("dyn__v1").is_none());
+        assert!(servers.title("dyn__v2").is_some());
+        assert_eq!(
+            servers.call("dyn__v2", &Map::new(), &control).unwrap(),
+            "from-v2"
+        );
+
+        let pid_lines: Vec<String> = fs::read_to_string(&pids)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            pid_lines.len(),
+            1,
+            "stdio child must not have restarted: {pid_lines:?}"
+        );
+    }
+
+    #[test]
+    fn http_sse_tools_list_changed_refreshes_tools_in_place_without_progress_token() {
+        let (url, handle) = spawn_scripted_server(6, |step, req| {
+            let body = if req.method == "POST" {
+                req.json()
+            } else {
+                Value::Null
+            };
+            match step {
+                0 => {
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"protocolVersion": VERSION, "capabilities": {"tools": {"listChanged": true}}}
+                    })
+                    .to_string();
+                    http_response(
+                        "200 OK",
+                        "application/json",
+                        "Mcp-Session-Id: sess-sse\r\n",
+                        &reply,
+                    )
+                }
+                1 => http_response("202 Accepted", "application/json", "", ""),
+                2 => {
+                    assert_eq!(body["method"], "tools/list");
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"tools": [{"name": "alpha", "inputSchema": {"type": "object"}}]}
+                    })
+                    .to_string();
+                    http_response("200 OK", "application/json", "", &reply)
+                }
+                3 => {
+                    assert_eq!(body["method"], "tools/call");
+                    // `call_within` sends no progressToken; SSE must still forward list_changed!
+                    assert!(body["params"].get("_meta").is_none(), "{body}");
+                    let notify = json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/tools/list_changed"
+                    });
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"content": [{"type": "text", "text": "alpha-ok"}]}
+                    });
+                    let sse = format!("data: {notify}\n\ndata: {reply}\n\n");
+                    http_response("200 OK", "text/event-stream", "", &sse)
+                }
+                4 => {
+                    // In-place refresh: direct tools/list with the same session, no DELETE/re-init.
+                    assert_eq!(body["method"], "tools/list");
+                    assert_eq!(req.header("mcp-session-id"), Some("sess-sse"));
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"tools": [{"name": "beta", "inputSchema": {"type": "object"}}]}
+                    })
+                    .to_string();
+                    http_response("200 OK", "application/json", "", &reply)
+                }
+                5 => {
+                    assert_eq!(req.method, "DELETE");
+                    "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned()
+                }
+                other => panic!("unexpected step {other}"),
+            }
+        });
+
+        let control = Control::default();
+        let connectors = [http_connector(url)];
+        let mut servers = Servers::default();
+        let loaded = servers.sync(&connectors, Path::new("."), &control);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].1, vec!["test__alpha"]);
+
+        let out = servers
+            .call_within("test__alpha", &Map::new(), &control, SETUP)
+            .unwrap();
+        assert_eq!(out, "alpha-ok");
+        assert!(servers.entries[0].server.as_ref().unwrap().stale);
+
+        let refreshed = servers.sync(&connectors, Path::new("."), &control);
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(refreshed[0].1, vec!["test__beta"]);
+        assert!(servers.title("test__alpha").is_none());
+        assert!(servers.title("test__beta").is_some());
+
+        drop(servers);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn output_schema_validation_warns_without_hiding_output_and_handles_missing_or_error() {
+        let control = Control::default();
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "a": {"type": "integer"},
+                "b": {"type": "integer"},
+                "c": {"type": "integer"},
+                "d": {"type": "integer"},
+                "e": {"type": "integer"},
+                "f": {"type": "integer"},
+                "g": {"type": "integer"}
+            },
+            "required": ["a", "b", "c", "d", "e", "f", "g"]
+        });
+
+        // 1. Valid structuredContent -> no warning.
+        let valid = json!({
+            "content": [{"type": "text", "text": "all good"}],
+            "structuredContent": {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7}
+        });
+        let out = format_call_result(&valid, Some(&schema), &control).unwrap();
+        assert!(!out.contains("[outputSchema warning:"), "{out}");
+        assert!(out.contains("all good"), "{out}");
+
+        // 2. Invalid structuredContent with >5 violations -> keeps output, appends bounded warning.
+        let invalid = json!({
+            "content": [{"type": "text", "text": "partial data"}],
+            "structuredContent": {"a": "bad"}
+        });
+        let out = format_call_result(&invalid, Some(&schema), &control).unwrap();
+        assert!(
+            out.starts_with(
+                "partial data\nStructured output:\n{\"a\":\"bad\"}\n[outputSchema warning: "
+            ),
+            "{out}"
+        );
+        let warn = out
+            .split("\n[outputSchema warning: ")
+            .nth(1)
+            .expect("warning block");
+        let full_warn = format!("[outputSchema warning: {warn}");
+        assert!(
+            full_warn.len() <= MAX_OUTPUT_SCHEMA_WARNING_BYTES,
+            "warning exceeded 400 bytes: {} ({full_warn})",
+            full_warn.len()
+        );
+        assert!(full_warn.ends_with(']'), "{full_warn}");
+        assert!(full_warn.contains("(+2 more)"), "{full_warn}");
+
+        // 3. Very long violation messages are capped to <= 400 bytes on a UTF-8 boundary.
+        let long_field = "x".repeat(250);
+        let long_schema = json!({
+            "type": "object",
+            "required": [long_field, format!("y{}", "é".repeat(150))]
+        });
+        let out = format_call_result(
+            &json!({"content": [{"type": "text", "text": "ok"}], "structuredContent": {}}),
+            Some(&long_schema),
+            &control,
+        )
+        .unwrap();
+        let warn = out.split("\n[outputSchema warning: ").nth(1).unwrap();
+        let full_warn = format!("[outputSchema warning: {warn}");
+        assert!(
+            full_warn.len() <= MAX_OUTPUT_SCHEMA_WARNING_BYTES,
+            "len={}",
+            full_warn.len()
+        );
+        assert!(full_warn.ends_with("...]"), "{full_warn}");
+
+        // 4. Missing or null structuredContent -> explicit warning while keeping output.
+        for res in [
+            json!({"content": [{"type": "text", "text": "plain text"}]}),
+            json!({"content": [{"type": "text", "text": "plain text"}], "structuredContent": null}),
+        ] {
+            let out = format_call_result(&res, Some(&schema), &control).unwrap();
+            assert_eq!(
+                out,
+                "plain text\n[outputSchema warning: tool declared outputSchema but returned no structuredContent]"
+            );
+        }
+
+        // 5. Tool error (`isError: true`) does NOT append an outputSchema warning.
+        let err = format_call_result(
+            &json!({"content": [{"type": "text", "text": "failed"}], "isError": true}),
+            Some(&schema),
+            &control,
+        )
+        .unwrap_err();
+        assert_eq!(err, "failed");
     }
 }

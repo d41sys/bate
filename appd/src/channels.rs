@@ -8,6 +8,7 @@ use crate::paths;
 use crate::sys::{self, log, now_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -54,6 +55,55 @@ pub enum ChatKind {
 pub struct ChannelTrustPolicy {
     #[serde(default)]
     pub allow_groups: bool,
+}
+
+/// Built-in slash commands recognised in paired channel chats.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChannelCommand {
+    Help,
+    Status,
+    Usage,
+    Compact,
+    New,
+    Stop,
+    Btw(String),
+}
+
+/// Parses a built-in channel slash command from `text`.
+///
+/// Trims surrounding whitespace, strips an optional `@bot_username` suffix on the command token,
+/// and matches known commands case-insensitively. Filesystem paths (e.g. `/usr/bin/ls`),
+/// unknown commands, and argument-less commands followed by extra arguments return `None` so
+/// ordinary text passes through to the bot.
+pub fn parse_channel_command(text: &str) -> Option<ChannelCommand> {
+    let trimmed = text.trim();
+    let after_slash = trimmed.strip_prefix('/')?;
+    let (token, rest) = match after_slash.find(char::is_whitespace) {
+        Some(i) => (&after_slash[..i], after_slash[i..].trim()),
+        None => (after_slash, ""),
+    };
+    if token.is_empty() || token.contains('/') {
+        return None;
+    }
+    let name = match token.split_once('@') {
+        Some((cmd, mention)) => {
+            if cmd.is_empty() || mention.is_empty() || mention.contains('@') {
+                return None;
+            }
+            cmd
+        }
+        None => token,
+    };
+    match name.to_ascii_lowercase().as_str() {
+        "btw" => Some(ChannelCommand::Btw(rest.to_owned())),
+        "help" if rest.is_empty() => Some(ChannelCommand::Help),
+        "status" if rest.is_empty() => Some(ChannelCommand::Status),
+        "usage" if rest.is_empty() => Some(ChannelCommand::Usage),
+        "compact" if rest.is_empty() => Some(ChannelCommand::Compact),
+        "new" if rest.is_empty() => Some(ChannelCommand::New),
+        "stop" if rest.is_empty() => Some(ChannelCommand::Stop),
+        _ => None,
+    }
 }
 
 /// Sender and chat context evaluated by the central owner-only trust guardrail.
@@ -324,6 +374,335 @@ pub fn crowded() -> bool {
     SENDING.load(Ordering::SeqCst) >= 8
 }
 
+/// Maximum number of queued inbound channel messages coalesced into one follow-up turn.
+pub const MAX_COALESCE_MESSAGES: usize = 20;
+/// Maximum joined UTF-8 byte length of a coalesced channel message batch (32 KiB).
+pub const MAX_COALESCE_BYTES: usize = 32 * 1024;
+/// Upper bound on the configurable idle inbound channel debounce window (10 s).
+pub const MAX_DEBOUNCE_MS: u64 = 10_000;
+/// Default retry backoff delays for routine channel deliveries: 30 s, 2 min, 10 min.
+pub const OUTBOX_BACKOFF_MS: [u64; 3] = [30_000, 120_000, 600_000];
+/// Upper bound for any test override of an outbox retry delay (1 hour).
+const MAX_OUTBOX_RETRY_MS: u64 = 3_600_000;
+
+/// Reads `BATE_CHANNEL_DEBOUNCE_MS` (default `0`, clamped to `<= 10_000` ms).
+pub fn channel_debounce_ms() -> u64 {
+    std::env::var("BATE_CHANNEL_DEBOUNCE_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(0, |ms| ms.min(MAX_DEBOUNCE_MS))
+}
+
+/// Reads `BATE_OUTBOX_RETRY_MS` (`"a,b,c"` or a single `"d"` for `[d, d, d]`), defaulting to
+/// `OUTBOX_BACKOFF_MS`.
+pub fn outbox_retry_delays_ms() -> [u64; 3] {
+    let Ok(raw) = std::env::var("BATE_OUTBOX_RETRY_MS") else {
+        return OUTBOX_BACKOFF_MS;
+    };
+    parse_outbox_retry_delays(&raw).unwrap_or(OUTBOX_BACKOFF_MS)
+}
+
+fn parse_outbox_retry_delays(raw: &str) -> Option<[u64; 3]> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<u64> = trimmed
+        .split(',')
+        .map(|p| {
+            p.trim()
+                .parse::<u64>()
+                .ok()
+                .map(|v| v.min(MAX_OUTBOX_RETRY_MS))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    match parts.as_slice() {
+        [d] => Some([*d, *d, *d]),
+        [a, b, c] => Some([*a, *b, *c]),
+        _ => None,
+    }
+}
+
+/// Outcome of queueing an inbound channel message while a bot is busy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BusyEnqueue {
+    /// Appended to the `(bot, kind, chat)` batch; `send_ack` is `true` at most once per batch.
+    Queued { send_ack: bool },
+    /// Message-count (`20`) or joined-byte (`32 KiB`) cap reached.
+    QueueFull,
+}
+
+/// Outcome of submitting an inbound channel message while a bot is idle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IdleEnqueue {
+    /// Debounce is disabled (`0` ms) or the batch reached its cap; start a turn immediately.
+    Ready(String),
+    /// Buffered until `next_flush_ms()` arrives.
+    Buffered,
+}
+
+/// A debounced batch ready to be dispatched to a bot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoalescedBatch {
+    pub bot: String,
+    pub kind: &'static str,
+    pub chat: String,
+    pub messages: Vec<String>,
+}
+
+type ChatKey = (&'static str, String);
+type IdleKey = (String, &'static str, String);
+
+struct BusyBatch {
+    messages: Vec<String>,
+    joined_bytes: usize,
+    ack_sent: bool,
+}
+
+#[derive(Default)]
+struct BotBusyQueue {
+    order: VecDeque<ChatKey>,
+    batches: HashMap<ChatKey, BusyBatch>,
+}
+
+struct IdleBatch {
+    messages: Vec<String>,
+    joined_bytes: usize,
+    first_at_ms: u64,
+    flush_at_ms: u64,
+}
+
+fn joined_bytes_after(current_bytes: usize, empty: bool, added_len: usize) -> usize {
+    if empty {
+        added_len
+    } else {
+        current_bytes.saturating_add(1).saturating_add(added_len)
+    }
+}
+
+/// Pure fake-clock coalescer for inbound channel bursts.
+///
+/// - While a bot is busy, messages from the same `(bot, kind, chat)` coalesce into one batch
+///   (capped at `MAX_COALESCE_MESSAGES` and `MAX_COALESCE_BYTES`), sending the busy
+///   acknowledgement at most once per `(bot, kind, chat)` until that batch drains. Distinct
+///   `(kind, chat)` pairs drain strictly FIFO.
+/// - While a bot is idle and `debounce_ms > 0`, rapid messages from `(bot, kind, chat)` wait
+///   until `flush_at_ms` before flushing as one prompt. With `debounce_ms == 0` (the default),
+///   idle messages pass straight through with zero delay.
+pub struct ChannelCoalescer {
+    debounce_ms: u64,
+    busy: HashMap<String, BotBusyQueue>,
+    idle: HashMap<IdleKey, IdleBatch>,
+}
+
+impl ChannelCoalescer {
+    pub fn new(debounce_ms: u64) -> Self {
+        Self {
+            debounce_ms: debounce_ms.min(MAX_DEBOUNCE_MS),
+            busy: HashMap::new(),
+            idle: HashMap::new(),
+        }
+    }
+
+    /// Enqueues a single inbound text message while `bot` is busy.
+    /// Promotes any pending idle-debounce messages for `(bot, kind, chat)` ahead of `text`
+    /// so ordering is preserved if the bot became busy mid-debounce.
+    pub fn enqueue_busy(
+        &mut self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        text: String,
+    ) -> BusyEnqueue {
+        let idle_key = (bot.to_owned(), kind, chat.to_owned());
+        if let Some(pending) = self.idle.remove(&idle_key) {
+            let mut combined = pending.messages;
+            combined.push(text);
+            let res = self.enqueue_busy_messages(bot, kind, chat, combined.clone());
+            if res == BusyEnqueue::QueueFull {
+                // Keep the earlier idle messages queued if only the newly arrived text overflowed.
+                combined.pop();
+                let _ = self.enqueue_busy_messages(bot, kind, chat, combined);
+            }
+            return res;
+        }
+        self.enqueue_busy_messages(bot, kind, chat, vec![text])
+    }
+
+    /// Enqueues one or more already-ordered messages for `(bot, kind, chat)` while `bot` is busy.
+    pub fn enqueue_busy_messages(
+        &mut self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        messages: Vec<String>,
+    ) -> BusyEnqueue {
+        if messages.is_empty() {
+            return BusyEnqueue::Queued { send_ack: false };
+        }
+        let chat_key = (kind, chat.to_owned());
+        let (cur_count, cur_bytes) = self
+            .busy
+            .get(bot)
+            .and_then(|q| q.batches.get(&chat_key))
+            .map_or((0, 0), |b| (b.messages.len(), b.joined_bytes));
+        let mut next_count = cur_count;
+        let mut next_bytes = cur_bytes;
+        for msg in &messages {
+            next_bytes = joined_bytes_after(next_bytes, next_count == 0, msg.len());
+            next_count += 1;
+            if next_count > MAX_COALESCE_MESSAGES || next_bytes > MAX_COALESCE_BYTES {
+                return BusyEnqueue::QueueFull;
+            }
+        }
+        let bot_queue = self.busy.entry(bot.to_owned()).or_default();
+        let batch = bot_queue
+            .batches
+            .entry(chat_key.clone())
+            .or_insert_with(|| {
+                bot_queue.order.push_back(chat_key);
+                BusyBatch {
+                    messages: Vec::new(),
+                    joined_bytes: 0,
+                    ack_sent: false,
+                }
+            });
+        for msg in messages {
+            batch.joined_bytes =
+                joined_bytes_after(batch.joined_bytes, batch.messages.is_empty(), msg.len());
+            batch.messages.push(msg);
+        }
+        let send_ack = !batch.ack_sent;
+        batch.ack_sent = true;
+        BusyEnqueue::Queued { send_ack }
+    }
+
+    /// Pops and joins all queued busy messages for the head `(kind, chat)` of `bot`, preserving
+    /// FIFO across distinct `(kind, chat)` pairs and resetting the ack flag for that chat.
+    pub fn drain_busy(&mut self, bot: &str) -> Option<(&'static str, String, String)> {
+        let bot_queue = self.busy.get_mut(bot)?;
+        let key = bot_queue.order.pop_front()?;
+        let batch = bot_queue.batches.remove(&key)?;
+        if bot_queue.order.is_empty() {
+            self.busy.remove(bot);
+        }
+        Some((key.0, key.1, batch.messages.join("\n")))
+    }
+
+    /// Submits an inbound text message while `bot` is idle at fake-clock timestamp `now_ms`.
+    pub fn push_idle(
+        &mut self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        text: String,
+        now_ms: u64,
+    ) -> IdleEnqueue {
+        if self.debounce_ms == 0 {
+            return IdleEnqueue::Ready(text);
+        }
+        let key = (bot.to_owned(), kind, chat.to_owned());
+        if let Some(existing) = self.idle.get_mut(&key) {
+            let next_bytes = joined_bytes_after(existing.joined_bytes, false, text.len());
+            if next_bytes > MAX_COALESCE_BYTES {
+                // Flush the accumulated batch now and start a fresh idle window with `text`.
+                let ready = existing.messages.join("\n");
+                let text_len = text.len();
+                *existing = IdleBatch {
+                    messages: vec![text],
+                    joined_bytes: text_len,
+                    first_at_ms: now_ms,
+                    flush_at_ms: now_ms.saturating_add(self.debounce_ms),
+                };
+                return IdleEnqueue::Ready(ready);
+            }
+            existing.joined_bytes = next_bytes;
+            existing.messages.push(text);
+            let max_flush = existing
+                .first_at_ms
+                .saturating_add(self.debounce_ms.saturating_mul(4).min(MAX_DEBOUNCE_MS));
+            existing.flush_at_ms = now_ms.saturating_add(self.debounce_ms).min(max_flush);
+            if existing.messages.len() >= MAX_COALESCE_MESSAGES {
+                let batch = self.idle.remove(&key).expect("entry present");
+                return IdleEnqueue::Ready(batch.messages.join("\n"));
+            }
+            return IdleEnqueue::Buffered;
+        }
+        if text.len() > MAX_COALESCE_BYTES {
+            return IdleEnqueue::Ready(text);
+        }
+        let text_len = text.len();
+        self.idle.insert(
+            key,
+            IdleBatch {
+                messages: vec![text],
+                joined_bytes: text_len,
+                first_at_ms: now_ms,
+                flush_at_ms: now_ms.saturating_add(self.debounce_ms),
+            },
+        );
+        IdleEnqueue::Buffered
+    }
+
+    /// Earliest `flush_at_ms` across all buffered idle batches, or `None` when none are waiting.
+    pub fn next_flush_ms(&self) -> Option<u64> {
+        self.idle.values().map(|b| b.flush_at_ms).min()
+    }
+
+    /// Removes and returns all idle batches whose `flush_at_ms <= now_ms`, ordered FIFO by first
+    /// arrival time.
+    pub fn take_due_idle(&mut self, now_ms: u64) -> Vec<CoalescedBatch> {
+        if self.idle.is_empty() {
+            return Vec::new();
+        }
+        let mut due_keys: Vec<(u64, IdleKey)> = self
+            .idle
+            .iter()
+            .filter(|(_, batch)| batch.flush_at_ms <= now_ms)
+            .map(|(k, b)| (b.first_at_ms, k.clone()))
+            .collect();
+        due_keys.sort();
+        let mut out = Vec::with_capacity(due_keys.len());
+        for (_, key) in due_keys {
+            if let Some(batch) = self.idle.remove(&key) {
+                out.push(CoalescedBatch {
+                    bot: key.0,
+                    kind: key.1,
+                    chat: key.2,
+                    messages: batch.messages,
+                });
+            }
+        }
+        out
+    }
+
+    /// Clears all busy and idle state held for `bot`.
+    pub fn remove_bot(&mut self, bot: &str) {
+        self.busy.remove(bot);
+        self.idle.retain(|(b, _, _), _| b != bot);
+    }
+
+    /// Counts pending coalesced batches (busy + idle-debounce) waiting for `bot`.
+    pub fn pending_count(&self, bot: &str) -> usize {
+        let busy = self.busy.get(bot).map_or(0, |q| q.batches.len());
+        let idle = self.idle.keys().filter(|(b, _, _)| b == bot).count();
+        busy + idle
+    }
+
+    /// Clears pending busy and idle-debounce batches for `(bot, kind, chat)`.
+    pub fn clear_chat(&mut self, bot: &str, kind: &'static str, chat: &str) {
+        if let Some(q) = self.busy.get_mut(bot) {
+            let chat_key = (kind, chat.to_owned());
+            q.batches.remove(&chat_key);
+            q.order.retain(|k| k != &chat_key);
+            if q.order.is_empty() {
+                self.busy.remove(bot);
+            }
+        }
+        self.idle.remove(&(bot.to_owned(), kind, chat.to_owned()));
+    }
+}
+
 /// How long a code lets a chat in, and how many wrong guesses end it sooner.
 pub const CODE_LIFE: Duration = Duration::from_secs(5 * 60);
 pub const CODE_TRIES: u8 = 5;
@@ -392,6 +771,8 @@ pub enum Note {
     },
     /// The channel works (`None`), or why it does not.
     State(Option<String>),
+    /// The reader exited permanently (for example on a fatal gateway close) and will not reconnect.
+    Stopped,
 }
 
 /// Reads one bot's channel until `stop` is set.
@@ -763,7 +1144,7 @@ struct DiscordResumeState {
     bot_user_id: Option<String>,
 }
 
-fn scrub_token(text: String, token: &str) -> String {
+pub fn scrub_token(text: String, token: &str) -> String {
     if token.is_empty() {
         text
     } else {
@@ -892,8 +1273,11 @@ fn connect_gateway(
     Ok(socket)
 }
 
-fn discord(mut r: Reader) {
-    let api = api(DISCORD);
+fn discord(r: Reader) {
+    discord_with_api(r, api(DISCORD));
+}
+
+fn discord_with_api(mut r: Reader, api: String) {
     let agent = agent(Duration::from_secs(30));
     let mut resume: Option<DiscordResumeState> = None;
     while !r.stopped() {
@@ -982,7 +1366,13 @@ fn discord_session(
                 // the tries: none until the token is set anew.
                 if matches!(code, 4004 | 4010..=4014) {
                     r.state(Some(why));
-                    r.wait_for_stop();
+                    r.stop.store(true, Ordering::SeqCst);
+                    log!(
+                        "bot {}: discord: fatal gateway close {}; stopping reader",
+                        r.bot,
+                        code
+                    );
+                    r.note(Note::Stopped);
                     return Ok(());
                 }
                 return Err(why);
@@ -1093,20 +1483,48 @@ fn discord_session(
     }
 }
 
-/// Sends `text` to `chat`, in as many messages as it takes. Does not wait for it.
-pub fn send(kind: &'static str, token: &str, chat: &str, text: &str) {
-    let (token, chat) = (token.to_owned(), chat.to_owned());
+fn split_pieces(text: &str) -> Vec<String> {
     // shortcut: Telegram takes 4096 UTF-16 units and Discord 2000 characters; counting
     // characters with room to spare keeps every piece under both.
     let all: Vec<char> = text.chars().collect();
-    let pieces: Vec<String> = all
-        .chunks(1900)
+    all.chunks(1900)
         .map(|piece| piece.iter().collect())
-        .collect();
+        .collect()
+}
+
+/// Sends `text` to `chat`, in as many messages as it takes. Does not wait for it.
+pub fn send(kind: &'static str, token: &str, chat: &str, text: &str) {
+    let (token, chat) = (token.to_owned(), chat.to_owned());
+    let pieces = split_pieces(text);
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
-        deliver(kind, &token, &chat, pieces);
+        if let Err(e) = deliver(kind, &token, &chat, pieces) {
+            log!("{kind}: a message was not sent: {e}");
+        }
         SENDING.fetch_sub(1, Ordering::SeqCst);
+    });
+}
+
+/// Sends `text` to `chat` off `Core::run` and posts `Msg::OutboxResult` with the outcome
+/// (with `token` scrubbed on error).
+pub fn send_tracked(
+    outbox_id: i64,
+    kind: &'static str,
+    token: &str,
+    chat: &str,
+    text: &str,
+    tx: Sender<Msg>,
+) {
+    let (token, chat) = (token.to_owned(), chat.to_owned());
+    let pieces = split_pieces(text);
+    SENDING.fetch_add(1, Ordering::SeqCst);
+    thread::spawn(move || {
+        let result = deliver(kind, &token, &chat, pieces).map_err(|e| scrub_token(e, &token));
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+        let _ = tx.send(Msg::OutboxResult {
+            id: outbox_id,
+            result,
+        });
     });
 }
 
@@ -1620,49 +2038,42 @@ fn run_bounded_transcriber_with_timeout(
     if text.is_empty() { None } else { Some(text) }
 }
 
-fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>) {
-    {
-        let agent = agent(Duration::from_secs(30));
-        for (n, piece) in pieces.into_iter().enumerate() {
-            // Both let a bot write about once a second to one chat.
-            if n > 0 {
-                thread::sleep(Duration::from_secs(1));
-            }
-            if kind == "imessage" {
-                if let Err(e) = send_imessage(chat, &piece) {
-                    log!("imessage: a message was not sent: {e}");
-                    return;
-                }
-                continue;
-            }
-            let sent = if kind == "telegram" {
-                let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
-                agent
-                    .post(format!("{}/bot{token}/sendMessage", api(TELEGRAM)))
-                    .header("Content-Type", "application/json")
-                    .send(
-                        json!({"chat_id": chat_id, "text": piece})
-                            .to_string()
-                            .as_bytes(),
-                    )
-            } else {
-                // The chat's id becomes part of the address: digits or nothing.
-                if !chat.bytes().all(|b| b.is_ascii_digit()) {
-                    return;
-                }
-                agent
-                    .post(format!("{}/channels/{chat}/messages", api(DISCORD)))
-                    .header("Authorization", format!("Bot {token}"))
-                    .header("User-Agent", DISCORD_AGENT)
-                    .header("Content-Type", "application/json")
-                    .send(json!({"content": piece}).to_string().as_bytes())
-            };
-            if let Err(e) = answer(sent, token) {
-                log!("{kind}: a message was not sent: {e}");
-                return;
-            }
+fn deliver(kind: &str, token: &str, chat: &str, pieces: Vec<String>) -> Result<(), String> {
+    let agent = agent(Duration::from_secs(30));
+    for (n, piece) in pieces.into_iter().enumerate() {
+        // Both let a bot write about once a second to one chat.
+        if n > 0 {
+            thread::sleep(Duration::from_secs(1));
         }
+        if kind == "imessage" {
+            send_imessage(chat, &piece).map_err(|e| scrub_token(e, token))?;
+            continue;
+        }
+        let sent = if kind == "telegram" {
+            let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
+            agent
+                .post(format!("{}/bot{token}/sendMessage", api(TELEGRAM)))
+                .header("Content-Type", "application/json")
+                .send(
+                    json!({"chat_id": chat_id, "text": piece})
+                        .to_string()
+                        .as_bytes(),
+                )
+        } else {
+            // The chat's id becomes part of the address: digits or nothing.
+            if !chat.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("invalid discord chat id".to_owned());
+            }
+            agent
+                .post(format!("{}/channels/{chat}/messages", api(DISCORD)))
+                .header("Authorization", format!("Bot {token}"))
+                .header("User-Agent", DISCORD_AGENT)
+                .header("Content-Type", "application/json")
+                .send(json!({"content": piece}).to_string().as_bytes())
+        };
+        answer(sent, token)?;
     }
+    Ok(())
 }
 
 /// Polls macOS Messages (`~/Library/Messages/chat.db` or `$BATE_IMESSAGE_DB`) read-only for
@@ -2911,6 +3322,361 @@ mod tests {
                 Duration::from_secs(5),
             ),
             Some("hello world".to_owned())
+        );
+    }
+
+    #[test]
+    fn coalescer_busy_burst_sends_single_ack_and_coalesces_fifo_across_chats() {
+        let mut c = ChannelCoalescer::new(0);
+
+        // 3 rapid messages from the same (bot, kind, chat) while busy -> 1 ack, 1 coalesced turn.
+        assert_eq!(
+            c.enqueue_busy("b1", "telegram", "7", "first".into()),
+            BusyEnqueue::Queued { send_ack: true }
+        );
+        assert_eq!(
+            c.enqueue_busy("b1", "telegram", "7", "second".into()),
+            BusyEnqueue::Queued { send_ack: false }
+        );
+        assert_eq!(
+            c.enqueue_busy("b1", "telegram", "7", "third".into()),
+            BusyEnqueue::Queued { send_ack: false }
+        );
+
+        // A second chat on the same bot gets its own single ack and preserves FIFO behind chat 7.
+        assert_eq!(
+            c.enqueue_busy("b1", "discord", "99", "other-1".into()),
+            BusyEnqueue::Queued { send_ack: true }
+        );
+        assert_eq!(
+            c.enqueue_busy("b1", "discord", "99", "other-2".into()),
+            BusyEnqueue::Queued { send_ack: false }
+        );
+        // Another message from chat 7 joins chat 7's head batch without a second ack.
+        assert_eq!(
+            c.enqueue_busy("b1", "telegram", "7", "fourth".into()),
+            BusyEnqueue::Queued { send_ack: false }
+        );
+
+        // First drain pops chat 7 coalesced.
+        assert_eq!(
+            c.drain_busy("b1"),
+            Some((
+                "telegram",
+                "7".to_owned(),
+                "first\nsecond\nthird\nfourth".to_owned()
+            ))
+        );
+        // Second drain pops discord chat 99 coalesced.
+        assert_eq!(
+            c.drain_busy("b1"),
+            Some(("discord", "99".to_owned(), "other-1\nother-2".to_owned()))
+        );
+        assert_eq!(c.drain_busy("b1"), None);
+
+        // After draining, the ack flag for (b1, telegram, 7) is reset for the next busy turn.
+        assert_eq!(
+            c.enqueue_busy("b1", "telegram", "7", "next-turn".into()),
+            BusyEnqueue::Queued { send_ack: true }
+        );
+        c.remove_bot("b1");
+        assert_eq!(c.drain_busy("b1"), None);
+    }
+
+    #[test]
+    fn coalescer_enforces_20_message_and_32_kib_byte_caps() {
+        // Count cap: 20 messages succeed, 21st returns QueueFull.
+        let mut c = ChannelCoalescer::new(0);
+        for i in 0..MAX_COALESCE_MESSAGES {
+            assert_eq!(
+                c.enqueue_busy("b1", "telegram", "7", format!("m{i}")),
+                BusyEnqueue::Queued { send_ack: i == 0 }
+            );
+        }
+        assert_eq!(
+            c.enqueue_busy("b1", "telegram", "7", "overflow".into()),
+            BusyEnqueue::QueueFull
+        );
+        // Distinct chat on the same bot is isolated and still accepted.
+        assert_eq!(
+            c.enqueue_busy("b1", "telegram", "8", "isolated".into()),
+            BusyEnqueue::Queued { send_ack: true }
+        );
+
+        // Joined-byte cap: two 16 KiB messages plus '\n' = 32 KiB + 1 -> second overflows.
+        let mut bytes_c = ChannelCoalescer::new(0);
+        let half = "a".repeat(16 * 1024);
+        assert_eq!(
+            bytes_c.enqueue_busy("b1", "telegram", "7", half.clone()),
+            BusyEnqueue::Queued { send_ack: true }
+        );
+        assert_eq!(
+            bytes_c.enqueue_busy("b1", "telegram", "7", half),
+            BusyEnqueue::QueueFull
+        );
+        // Exact boundary (16 KiB + '\n' + (16 KiB - 1) == 32 KiB) fits.
+        let exact_fit = "b".repeat(16 * 1024 - 1);
+        assert_eq!(
+            bytes_c.enqueue_busy("b1", "telegram", "7", exact_fit),
+            BusyEnqueue::Queued { send_ack: false }
+        );
+        let (_, _, joined) = bytes_c.drain_busy("b1").unwrap();
+        assert_eq!(joined.len(), MAX_COALESCE_BYTES);
+    }
+
+    #[test]
+    fn coalescer_idle_debounce_zero_immediate_and_fake_clock_window() {
+        // Default 0ms debounce passes through immediately with no scheduled flush.
+        let mut immediate = ChannelCoalescer::new(0);
+        assert_eq!(
+            immediate.push_idle("b1", "telegram", "7", "hi".into(), 1_000),
+            IdleEnqueue::Ready("hi".into())
+        );
+        assert_eq!(immediate.next_flush_ms(), None);
+
+        // 500ms debounce buffers at t0 and flushes at t0 + 500 (never before).
+        let t0 = 10_000;
+        let mut debounced = ChannelCoalescer::new(500);
+        assert_eq!(
+            debounced.push_idle("b1", "telegram", "7", "part 1".into(), t0),
+            IdleEnqueue::Buffered
+        );
+        assert_eq!(debounced.next_flush_ms(), Some(t0 + 500));
+        assert!(debounced.take_due_idle(t0 + 499).is_empty());
+
+        let due = debounced.take_due_idle(t0 + 500);
+        assert_eq!(
+            due,
+            vec![CoalescedBatch {
+                bot: "b1".to_owned(),
+                kind: "telegram",
+                chat: "7".to_owned(),
+                messages: vec!["part 1".to_owned()],
+            }]
+        );
+        assert_eq!(debounced.next_flush_ms(), None);
+
+        // Multi-message burst extends trailing edge and promotes cleanly if bot becomes busy.
+        assert_eq!(
+            debounced.push_idle("b1", "telegram", "7", "a".into(), t0),
+            IdleEnqueue::Buffered
+        );
+        assert_eq!(
+            debounced.push_idle("b1", "telegram", "7", "b".into(), t0 + 200),
+            IdleEnqueue::Buffered
+        );
+        assert_eq!(debounced.next_flush_ms(), Some(t0 + 700));
+        assert!(debounced.take_due_idle(t0 + 500).is_empty());
+        assert_eq!(
+            debounced.enqueue_busy("b1", "telegram", "7", "c".into()),
+            BusyEnqueue::Queued { send_ack: true }
+        );
+        assert_eq!(debounced.next_flush_ms(), None);
+        assert_eq!(
+            debounced.drain_busy("b1"),
+            Some(("telegram", "7".to_owned(), "a\nb\nc".to_owned()))
+        );
+
+        // remove_bot clears idle buffers too.
+        assert_eq!(
+            debounced.push_idle("b2", "telegram", "7", "drop me".into(), t0),
+            IdleEnqueue::Buffered
+        );
+        debounced.remove_bot("b2");
+        assert_eq!(debounced.next_flush_ms(), None);
+    }
+
+    #[test]
+    fn parse_outbox_retry_delays_handles_single_triple_clamp_and_invalid() {
+        assert_eq!(parse_outbox_retry_delays("25"), Some([25, 25, 25]));
+        assert_eq!(parse_outbox_retry_delays("10, 20, 30"), Some([10, 20, 30]));
+        assert_eq!(
+            parse_outbox_retry_delays("99999999"),
+            Some([
+                MAX_OUTBOX_RETRY_MS,
+                MAX_OUTBOX_RETRY_MS,
+                MAX_OUTBOX_RETRY_MS
+            ])
+        );
+        assert_eq!(parse_outbox_retry_delays(""), None);
+        assert_eq!(parse_outbox_retry_delays("10,20"), None);
+        assert_eq!(parse_outbox_retry_delays("abc"), None);
+    }
+
+    #[test]
+    fn parse_channel_command_covers_all_commands_mentions_case_and_ignores_paths_or_extra_args() {
+        assert_eq!(parse_channel_command("/help"), Some(ChannelCommand::Help));
+        assert_eq!(
+            parse_channel_command("/status"),
+            Some(ChannelCommand::Status)
+        );
+        assert_eq!(parse_channel_command("/usage"), Some(ChannelCommand::Usage));
+        assert_eq!(
+            parse_channel_command("/compact"),
+            Some(ChannelCommand::Compact)
+        );
+        assert_eq!(parse_channel_command("/new"), Some(ChannelCommand::New));
+        assert_eq!(parse_channel_command("/stop"), Some(ChannelCommand::Stop));
+        assert_eq!(
+            parse_channel_command("/btw what is the port?"),
+            Some(ChannelCommand::Btw("what is the port?".to_owned()))
+        );
+
+        // Case-insensitivity and surrounding whitespace.
+        assert_eq!(
+            parse_channel_command("  /STATUS \n"),
+            Some(ChannelCommand::Status)
+        );
+        assert_eq!(parse_channel_command("\t/Help"), Some(ChannelCommand::Help));
+        assert_eq!(parse_channel_command("/USAGE"), Some(ChannelCommand::Usage));
+        assert_eq!(
+            parse_channel_command("/CoMpAcT"),
+            Some(ChannelCommand::Compact)
+        );
+        assert_eq!(parse_channel_command("/NEW"), Some(ChannelCommand::New));
+        assert_eq!(parse_channel_command("/STOP"), Some(ChannelCommand::Stop));
+
+        // Telegram-style @bot_username suffix stripping.
+        assert_eq!(
+            parse_channel_command("/status@my_bot"),
+            Some(ChannelCommand::Status)
+        );
+        assert_eq!(
+            parse_channel_command("/Usage@BateBot  "),
+            Some(ChannelCommand::Usage)
+        );
+        assert_eq!(
+            parse_channel_command("/btw@my_bot   keep  inner\nspacing  "),
+            Some(ChannelCommand::Btw("keep  inner\nspacing".to_owned()))
+        );
+        assert_eq!(
+            parse_channel_command("/btw"),
+            Some(ChannelCommand::Btw(String::new()))
+        );
+        assert_eq!(
+            parse_channel_command("/BTW@my_bot   "),
+            Some(ChannelCommand::Btw(String::new()))
+        );
+
+        // Paths, unknown commands, extra args on argument-less commands, and malformed tokens pass through.
+        for ignored in [
+            "",
+            "hello",
+            "status",
+            "/",
+            "/foo",
+            "/run daily",
+            "/usr/bin/ls",
+            "/etc/hosts",
+            "/status/sub",
+            "/new project plan",
+            "/status extra",
+            "/usage today",
+            "/compact now",
+            "/stop everything",
+            "/help me",
+            "/@bot",
+            "/status@",
+            "/status@a@b",
+            "/btw@a/b question",
+        ] {
+            assert_eq!(
+                parse_channel_command(ignored),
+                None,
+                "expected None for {ignored:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn discord_reader_exits_cleanly_without_reconnecting_on_fatal_close_4004() {
+        let token = synthetic_token();
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", api_listener.local_addr().unwrap());
+        let ws_url = format!("ws://{}", ws_listener.local_addr().unwrap());
+
+        let api_hits = Arc::new(AtomicUsize::new(0));
+        let api_hits_srv = api_hits.clone();
+        let ws_url_for_api = ws_url.clone();
+        let api_server = thread::spawn(move || {
+            let (mut stream, _) = api_listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            if first.starts_with("GET /gateway/bot ") {
+                api_hits_srv.fetch_add(1, Ordering::SeqCst);
+            }
+            let body = json!({"url": ws_url_for_api, "shards": 1}).to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            stream.flush().unwrap();
+        });
+
+        let ws_hits = Arc::new(AtomicUsize::new(0));
+        let ws_hits_srv = ws_hits.clone();
+        let ws_server = thread::spawn(move || {
+            let (stream, _) = ws_listener.accept().unwrap();
+            ws_hits_srv.fetch_add(1, Ordering::SeqCst);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            ws_send(
+                &mut ws,
+                &json!({"op": 10, "d": {"heartbeat_interval": 60_000}}),
+            );
+            let identify = ws_read_json(&mut ws);
+            let _ = ws.close(Some(CloseFrame {
+                code: 4004u16.into(),
+                reason: "Authentication failed".into(),
+            }));
+            let _ = ws.flush();
+            while ws.read().is_ok() {}
+            identify
+        });
+
+        let (reader, rx) = test_reader(&token);
+        let stop = reader.stop.clone();
+        let reader_thread = thread::spawn(move || discord_with_api(reader, api_base));
+
+        reader_thread.join().unwrap();
+        let identify = ws_server.join().unwrap();
+        api_server.join().unwrap();
+
+        assert!(stop.load(Ordering::SeqCst));
+        assert_eq!(identify["op"], 2);
+        assert_eq!(api_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(ws_hits.load(Ordering::SeqCst), 1);
+
+        let notes: Vec<Note> = rx
+            .try_iter()
+            .filter_map(|msg| match msg {
+                Msg::Channel { note, .. } => Some(note),
+                _ => None,
+            })
+            .collect();
+        let state_pos = notes.iter().position(|n| {
+            matches!(n, Note::State(Some(err)) if err.contains("4004") && !err.contains(&token))
+        });
+        let stopped_pos = notes.iter().position(|n| matches!(n, Note::Stopped));
+        assert!(
+            matches!((state_pos, stopped_pos), (Some(s), Some(e)) if s < e),
+            "expected State(4004) before Stopped"
         );
     }
 }

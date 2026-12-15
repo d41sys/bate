@@ -81,7 +81,14 @@ export function FirstRun({ needed, hasBots, refresh, later, opened }: {
     });
   }, [needed]);
   // Signed in: the screen is gone, but a failure while making the bot is still said.
-  if (!needed) return error ? <p className="banner error" role="alert" onClick={() => setError("")}>{error}</p> : null;
+  if (!needed) {
+    return error ? (
+      <p className="banner error actions" role="alert">
+        {error}
+        <button type="button" className="small" onClick={() => setError("")}>Dismiss</button>
+      </p>
+    ) : null;
+  }
   const run = (p: Promise<unknown>) =>
     p.then(
       () => {

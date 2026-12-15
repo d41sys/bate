@@ -277,7 +277,14 @@ fn memory(service: &Fixture, held: &Arc<Mutex<Held>>) {
             .get(&whose(request))
             .into_iter()
             .flatten()
-            .map(|n| json!({"name": n.name, "bytes": n.text.len(), "modifiedMs": n.modified_ms}))
+            .map(|n| {
+                json!({
+                    "name": n.name,
+                    "bytes": n.text.len(),
+                    "modifiedMs": n.modified_ms,
+                    "first": crate::memory::first_line(&n.text),
+                })
+            })
             .collect();
         json!({"notes": notes})
     });
@@ -383,6 +390,74 @@ fn memory(service: &Fixture, held: &Arc<Mutex<Held>>) {
         Reply {
             data: json!({}),
             then: vec![changed(&whose)],
+        }
+    });
+    let h = Arc::clone(held);
+    service.answer_with("forget_memory", move |_, request| {
+        let mut h = h.lock().expect("lock");
+        let bot = text(request, "bot").to_owned();
+        let query = text(request, "text").trim().to_ascii_lowercase();
+        let dry_run = request["dryRun"].as_bool().unwrap_or(false);
+        let whose = format!("bot:{bot}");
+        let matched: Vec<Note> = h
+            .notes
+            .get(&whose)
+            .into_iter()
+            .flatten()
+            .filter(|n| {
+                !query.is_empty()
+                    && (n.name.to_ascii_lowercase().contains(&query)
+                        || n.text.to_ascii_lowercase().contains(&query))
+            })
+            .cloned()
+            .collect();
+        let removed_notes: Vec<String> = matched.iter().map(|n| n.name.clone()).collect();
+        let redacted_transcripts = if query.is_empty() {
+            0
+        } else {
+            h.mail
+                .iter()
+                .filter(|m| {
+                    (m["from"] == bot || m["to"] == bot)
+                        && m.to_string().to_ascii_lowercase().contains(&query)
+                })
+                .count() as u64
+        };
+        let mut then = Vec::new();
+        if !dry_run && !matched.is_empty() {
+            if let Some(list) = h.notes.get_mut(&whose) {
+                list.retain(|n| !removed_notes.contains(&n.name));
+            }
+            for gone in &matched {
+                h.serial += 1;
+                let id = format!("v-made-{}", h.serial);
+                let version = json!({
+                    "id": id,
+                    "atMs": picture_now(),
+                    "bytes": gone.text.len(),
+                    "by": "user",
+                });
+                h.versions
+                    .entry(format!("{whose}/{}", gone.name))
+                    .or_default()
+                    .insert(0, version);
+                h.deleted.entry(whose.clone()).or_default().push(json!({
+                    "name": gone.name,
+                    "bytes": gone.text.len(),
+                    "atMs": picture_now(),
+                    "by": "user",
+                    "id": id,
+                }));
+            }
+            then.push(changed(&whose));
+        }
+        Reply {
+            data: json!({
+                "removedNotes": removed_notes,
+                "redactedTranscripts": redacted_transcripts,
+                "dryRun": dry_run,
+            }),
+            then,
         }
     });
 }

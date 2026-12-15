@@ -2,8 +2,9 @@
 //! only by the service. Each change is its own committed transaction, so a
 //! row is on disk before the service acts on it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::keychain;
 use crate::oauth::Tokens;
@@ -48,6 +49,8 @@ pub struct Kept {
     /// On a call's first copy: how many copies the call kept, this one included (1 for a
     /// call that kept one). An undo of the call needs every one of them.
     pub copies: u32,
+    /// The turn nonce during which a bot made this copy (`None` for user versions or legacy rows).
+    pub turn_id: Option<String>,
     /// Output only: the bot whose copy it is, and whether the change was undone.
     pub bot: Option<String>,
     pub undone: bool,
@@ -55,7 +58,7 @@ pub struct Kept {
 
 /// The columns `kept_row` reads.
 const KEPT_COLUMNS: &str =
-    "id, bot, conversation, path, earlier, after_sum, who, at, undone_at, change, copies";
+    "id, bot, conversation, path, earlier, after_sum, who, at, undone_at, change, copies, turn_id";
 
 fn kept_row(r: &rusqlite::Row) -> Result<Kept> {
     Ok(Kept {
@@ -74,6 +77,7 @@ fn kept_row(r: &rusqlite::Row) -> Result<Kept> {
         undone: r.get::<_, Option<u64>>(8)?.is_some(),
         change: r.get(9)?,
         copies: r.get(10)?,
+        turn_id: r.get(11)?,
     })
 }
 
@@ -85,6 +89,14 @@ pub struct Version {
     pub at_ms: u64,
     pub bytes: u64,
     pub by: String,
+}
+
+/// Recorded provenance for one bot memory note (`memory_provenance`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryProvenance {
+    pub sha256: String,
+    pub origin: String,
+    pub updated_at: u64,
 }
 
 /// One recorded thumbnail frame in a bot's visual step audit filmstrip.
@@ -102,6 +114,41 @@ pub struct StepFrame {
     pub bytes: u64,
     pub sha256: String,
     pub at_ms: u64,
+}
+
+/// Maximum byte length of a routine notepad key.
+pub const MAX_NOTEPAD_KEY: usize = 64;
+/// Maximum byte length of a single routine notepad value (16 KiB).
+pub const MAX_NOTEPAD_VALUE: usize = 16_384;
+/// Maximum combined byte length of all values in one routine's notepad (64 KiB).
+pub const MAX_NOTEPAD_TOTAL: usize = 65_536;
+/// Maximum number of distinct keys in one routine's notepad.
+pub const MAX_NOTEPAD_KEYS: usize = 32;
+
+/// One key-value entry in a routine's durable local notepad.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotepadEntry {
+    pub key: String,
+    pub value: String,
+    pub updated_at: u64,
+}
+
+/// Error returned when mutating a routine's notepad.
+#[derive(Debug)]
+pub enum NotepadError {
+    Invalid(String),
+    NotFound,
+    Db(rusqlite::Error),
+}
+
+/// Returns `true` when `key` is 1..=64 ASCII bytes in `[A-Za-z0-9._-]`.
+pub fn valid_notepad_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_NOTEPAD_KEY
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn step_frame_row(r: &rusqlite::Row) -> Result<StepFrame> {
@@ -126,6 +173,9 @@ pub struct BotRow {
     pub created_at: u64,
 }
 
+/// Default sliding lifetime for off-the-record conversations (24 hours in milliseconds).
+pub const DEFAULT_EPHEMERAL_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+
 /// One of a bot's conversations. The engine's session it works in is the store's own.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -141,10 +191,12 @@ pub struct Conversation {
     pub name: String,
     pub pinned: bool,
     pub archived: bool,
+    pub ephemeral: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
-const CONVERSATION: &str =
-    "SELECT id, bot, created_at, touched_at, title, name, pinned, archived FROM conversations";
+const CONVERSATION: &str = "SELECT id, bot, created_at, touched_at, title, name, pinned, archived, ephemeral, expires_at FROM conversations";
 
 fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
     Ok(Conversation {
@@ -156,6 +208,8 @@ fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
         name: r.get(5)?,
         pinned: r.get(6)?,
         archived: r.get(7)?,
+        ephemeral: r.get(8)?,
+        expires_at: r.get(9)?,
     })
 }
 
@@ -176,6 +230,7 @@ pub struct Queued {
     pub conversation: String,
     pub nonce: String,
     pub text: String,
+    pub mode: proto::TurnMode,
 }
 
 /// A later turn a bot set itself with `check_back`: one more turn in `conversation` that starts
@@ -386,12 +441,12 @@ impl Ledger {
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, project TEXT REFERENCES projects(id) ON DELETE SET NULL);
 CREATE INDEX IF NOT EXISTS bots_project ON bots(project);
-CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, touched_at INTEGER NOT NULL, session TEXT, title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, touched_at INTEGER NOT NULL, session TEXT, title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, ephemeral INTEGER NOT NULL DEFAULT 0, expires_at INTEGER);
 CREATE INDEX IF NOT EXISTS conversations_bot ON conversations(bot, touched_at);
 CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
 CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, text_hash TEXT, PRIMARY KEY(bot, nonce));
-CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(conversation, nonce));
+CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'act', UNIQUE(conversation, nonce));
 CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS later_due ON later(due_ms);
 CREATE TABLE IF NOT EXISTS questions(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, question TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(conversation, question));
@@ -402,12 +457,19 @@ CREATE TABLE IF NOT EXISTS permissions(bot TEXT NOT NULL REFERENCES bots(id) ON 
 CREATE TABLE IF NOT EXISTS grants(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'exact', PRIMARY KEY(bot, kind, target));
 CREATE TABLE IF NOT EXISTS conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'exact', PRIMARY KEY(conversation, kind, target));
 CREATE TABLE IF NOT EXISTS usage(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, day TEXT NOT NULL, conversation TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, day, conversation));
+CREATE TABLE IF NOT EXISTS token_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, source TEXT NOT NULL, model TEXT NOT NULL, input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_token_events_bot_at ON token_events(bot, at);
 CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, day INTEGER, month INTEGER, everything INTEGER NOT NULL DEFAULT 0, daily_spend_cents INTEGER DEFAULT 200);
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
-CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, PRIMARY KEY(bot, id));
+CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, webhook_hmac_header TEXT, webhook_rate_limit INTEGER, PRIMARY KEY(bot, id));
 CREATE TABLE IF NOT EXISTS routine_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, run TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_runs_of ON routine_runs(bot, routine, seq);
+CREATE TABLE IF NOT EXISTS webhook_deliveries(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, delivery_id TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(bot, routine, delivery_id));
+CREATE INDEX IF NOT EXISTS webhook_deliveries_seen ON webhook_deliveries(bot, routine, seen_at);
+CREATE TABLE IF NOT EXISTS routine_dedup(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, hash TEXT NOT NULL, at_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS routine_dedup_of ON routine_dedup(bot, routine, seq);
+CREATE TABLE IF NOT EXISTS routine_notepad(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, routine, key));
 CREATE TABLE IF NOT EXISTS oauth(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, tokens TEXT, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS secrets(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, site TEXT NOT NULL, profile TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, project TEXT NOT NULL, lead TEXT REFERENCES bots(id) ON DELETE SET NULL);
@@ -418,10 +480,10 @@ CREATE TABLE IF NOT EXISTS skills_off(bot TEXT NOT NULL REFERENCES bots(id) ON D
 CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER);
 CREATE TABLE IF NOT EXISTS models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
 CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL DEFAULT '', auto_route INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS brief_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
-CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL, snooze_until_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
@@ -438,7 +500,7 @@ CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project T
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
 CREATE INDEX IF NOT EXISTS mail_to ON mail(to_bot, state, seq);
 CREATE INDEX IF NOT EXISTS mail_from ON mail(from_bot);
-CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1, turn_id TEXT);
 CREATE INDEX IF NOT EXISTS file_copies_path ON file_copies(path);
 CREATE TABLE IF NOT EXISTS seen(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS search_items(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
@@ -456,6 +518,11 @@ CREATE TRIGGER IF NOT EXISTS memory_index_ad AFTER DELETE ON memory_index BEGIN 
 CREATE TRIGGER IF NOT EXISTS memory_index_au AFTER UPDATE ON memory_index BEGIN INSERT INTO memory_fts(memory_fts, rowid, name, text) VALUES('delete', old.id, old.name, old.text); INSERT INTO memory_fts(rowid, name, text) VALUES (new.id, new.name, new.text); END;
 CREATE TABLE IF NOT EXISTS step_frames(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, routine_id TEXT, step_index INTEGER NOT NULL, label TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS step_frames_bot_at ON step_frames(bot, at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine_id TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS delivery_outbox_due ON delivery_outbox(dead_lettered, next_retry_ms, id);
+CREATE INDEX IF NOT EXISTS delivery_outbox_bot ON delivery_outbox(bot, dead_lettered, id);
+CREATE TABLE IF NOT EXISTS memory_provenance(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, name));
+CREATE TABLE IF NOT EXISTS conversation_drafts(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, updated_at INTEGER NOT NULL);
 ";
 
 /// What `PRAGMA user_version` holds: 0 before relations were foreign keys, 1 for those, 2 once
@@ -477,6 +544,9 @@ const BOT_TABLES: &[&str] = &[
     "read_tools",
     "routines",
     "routine_runs",
+    "webhook_deliveries",
+    "routine_dedup",
+    "routine_notepad",
     "oauth",
     "connectors",
     "skills_off",
@@ -492,11 +562,15 @@ const BOT_TABLES: &[&str] = &[
     "channels",
     "chats",
     "usage",
+    "token_events",
     "token_limits",
     "secrets",
     "later",
     "bot_providers",
     "step_frames",
+    "delivery_outbox",
+    "memory_provenance",
+    "conversation_drafts",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -643,6 +717,13 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // Notification preferences gained temporary snooze expiry (`snooze_until_ms`, 0 = off).
+    if !has_column(&tx, "notification_prefs", "snooze_until_ms")? {
+        tx.execute(
+            "ALTER TABLE notification_prefs ADD COLUMN snooze_until_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     // Paired chats record the paired owner's sender ID so group messages can verify sender identity.
     if !has_column(&tx, "chats", "sender")? {
         tx.execute(
@@ -663,6 +744,55 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     tx.execute(
         "CREATE INDEX IF NOT EXISTS file_copies_change ON file_copies(change)",
+        [],
+    )?;
+    // Queued prompts remember their turn mode (`act` or `plan`).
+    if !has_column(&tx, "queue", "mode")? {
+        tx.execute(
+            "ALTER TABLE queue ADD COLUMN mode TEXT NOT NULL DEFAULT 'act'",
+            [],
+        )?;
+    }
+    // Off-the-record conversations carry `ephemeral` and a sliding `expires_at` deadline.
+    if !has_column(&tx, "conversations", "ephemeral")? {
+        tx.execute(
+            "ALTER TABLE conversations ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !has_column(&tx, "conversations", "expires_at")? {
+        tx.execute(
+            "ALTER TABLE conversations ADD COLUMN expires_at INTEGER",
+            [],
+        )?;
+    }
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS conversations_expires ON conversations(expires_at) WHERE expires_at IS NOT NULL",
+        [],
+    )?;
+    if !has_column(&tx, "fast_models", "auto_route")? {
+        tx.execute(
+            "ALTER TABLE fast_models ADD COLUMN auto_route INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !has_column(&tx, "routines", "webhook_hmac_header")? {
+        tx.execute(
+            "ALTER TABLE routines ADD COLUMN webhook_hmac_header TEXT",
+            [],
+        )?;
+    }
+    if !has_column(&tx, "routines", "webhook_rate_limit")? {
+        tx.execute(
+            "ALTER TABLE routines ADD COLUMN webhook_rate_limit INTEGER",
+            [],
+        )?;
+    }
+    if !has_column(&tx, "file_copies", "turn_id")? {
+        tx.execute("ALTER TABLE file_copies ADD COLUMN turn_id TEXT", [])?;
+    }
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS file_copies_turn ON file_copies(bot, turn_id, n)",
         [],
     )?;
     if let Some(version) = rebuild {
@@ -733,20 +863,23 @@ fn migrate(conn: &Connection) -> Result<()> {
     tx.commit()
 }
 
-/// Populates `search_items` (and via its trigger, `search_fts`) from existing `transcript` rows.
-/// Uses the same reply-coalescing rules as `append` so upgraded databases search identically.
-fn rebuild_search_index(conn: &Connection) -> Result<()> {
-    conn.execute("DELETE FROM search_items", [])?;
-    let mut read = conn.prepare(
-        "SELECT seq, conversation, at, entry FROM transcript ORDER BY conversation, seq",
+/// Indexes `transcript` rows for a single conversation into `search_items` (and via its trigger,
+/// `search_fts`), using the same reply-coalescing rules as `append`.
+fn index_conversation_search(conn: &Connection, conversation: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM search_items WHERE conversation = ?1",
+        [conversation],
     )?;
-    let mut insert = conn.prepare(
+    let mut read = conn.prepare_cached(
+        "SELECT seq, at, entry FROM transcript WHERE conversation = ?1 ORDER BY seq",
+    )?;
+    let mut insert = conn.prepare_cached(
         "INSERT INTO search_items(seq, conversation, at, kind, text) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
-    let mut rows = read.query([])?;
-    let mut item: Option<(i64, String, u64, &'static str, String)> = None;
-    let mut flush = |item: Option<(i64, String, u64, &'static str, String)>| -> Result<()> {
-        if let Some((seq, conversation, at, kind, text)) = item
+    let mut rows = read.query([conversation])?;
+    let mut item: Option<(i64, u64, &'static str, String)> = None;
+    let mut flush = |item: Option<(i64, u64, &'static str, String)>| -> Result<()> {
+        if let Some((seq, at, kind, text)) = item
             && matches!(kind, "user" | "reply")
         {
             insert.execute(params![seq, conversation, at, kind, text])?;
@@ -754,17 +887,13 @@ fn rebuild_search_index(conn: &Connection) -> Result<()> {
         Ok(())
     };
     while let Some(row) = rows.next()? {
-        let (seq, row_conversation, at): (i64, String, u64) =
-            (row.get(0)?, row.get(1)?, row.get(2)?);
-        let entry: Value = parse(row.get(3)?)?;
-        let same = item
-            .as_ref()
-            .is_some_and(|(_, c, ..)| *c == row_conversation);
+        let (seq, at): (i64, u64) = (row.get(0)?, row.get(1)?);
+        let entry: Value = parse(row.get(2)?)?;
         let text = |key: &str| entry[key].as_str().unwrap_or("").to_owned();
         let next = match entry["type"].as_str() {
             Some("prompt") => Some(("user", text("text"))),
             Some("text") => {
-                if let Some((_, _, _, "reply", so_far)) = item.as_mut().filter(|_| same) {
+                if let Some((_, _, "reply", so_far)) = item.as_mut() {
                     so_far.push_str(entry["delta"].as_str().unwrap_or(""));
                     continue;
                 }
@@ -774,14 +903,28 @@ fn rebuild_search_index(conn: &Connection) -> Result<()> {
             Some("turn_end") if entry["reason"] != "done" => Some(("other", String::new())),
             _ => None,
         };
-        if !same {
-            flush(item.take())?;
-        }
         if let Some((kind, text)) = next {
-            flush(item.replace((seq, row_conversation, at, kind, text)))?;
+            flush(item.replace((seq, at, kind, text)))?;
         }
     }
     flush(item)
+}
+
+/// Populates `search_items` (and via its trigger, `search_fts`) from existing `transcript` rows
+/// of non-ephemeral conversations. Uses the same reply-coalescing rules as `append` so upgraded
+/// databases search identically while keeping off-the-record conversations excluded.
+fn rebuild_search_index(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM search_items", [])?;
+    let mut read = conn.prepare(
+        "SELECT DISTINCT t.conversation FROM transcript t \
+         JOIN conversations c ON c.id = t.conversation \
+         WHERE c.ephemeral = 0 ORDER BY t.conversation",
+    )?;
+    let ids: Vec<String> = read.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
+    for id in ids {
+        index_conversation_search(conn, &id)?;
+    }
+    Ok(())
 }
 
 fn has_table(conn: &Connection, name: &str) -> Result<bool> {
@@ -930,6 +1073,11 @@ fn copy_old_projects(tx: &Connection) -> Result<()> {
 
 /// Past runs kept per routine.
 const MAX_RUNS: u32 = 50;
+/// How long a webhook delivery ID is remembered for replay deduplication (24 hours).
+pub const WEBHOOK_DELIVERY_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+/// Maximum stored webhook delivery IDs per routine (oldest evicted first).
+pub const MAX_WEBHOOK_DELIVERIES_PER_ROUTINE: usize = 1000;
+const MAX_DEDUP_HISTORY: usize = 50;
 
 /// A place `search` found the words.
 #[derive(Debug, Serialize)]
@@ -958,6 +1106,15 @@ pub struct MemoryHit {
     pub snippet: String,
 }
 
+/// Maximum tokens parsed from one search query (within the 200-byte `text` cap).
+const MAX_QUERY_TOKENS: usize = 16;
+/// 14-day half-life in milliseconds for smooth recency weighting in `search_memory`.
+const RECENCY_HALF_LIFE_MS: f64 = 14.0 * proto::memory::DAY_MS as f64;
+/// Maximum character length for fallback snippets on filter-only queries.
+const FILTER_ONLY_SNIPPET_CHARS: usize = 80;
+/// Maximum matching memory rows ranked in memory before truncating to `limit`.
+const MEMORY_RANK_CANDIDATE_CAP: usize = 2_000;
+
 /// Whether `needle` can be answered directly by SQLite FTS5's `trigram` tokenizer without
 /// missing Unicode case-folded matches.
 fn can_use_trigram(needle: &str) -> bool {
@@ -971,8 +1128,217 @@ fn can_use_trigram(needle: &str) -> bool {
         .all(|c| c.is_ascii() || (!c.is_uppercase() && !c.is_lowercase()))
 }
 
+/// Wraps a single search term as a safe FTS5 literal phrase (double-quoted, `"` -> `""`, NUL stripped).
 fn fts_phrase(needle: &str) -> String {
-    format!("\"{}\"", needle.replace('"', "\"\""))
+    let clean = needle.replace('\0', "").replace('"', "\"\"");
+    format!("\"{clean}\"")
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ParsedQuery {
+    positive: Vec<String>,
+    positive_lower: Vec<String>,
+    excluded_lower: Vec<String>,
+    file_filters_lower: Vec<String>,
+    after_ms: Option<u64>,
+    before_ms: Option<u64>,
+}
+
+impl ParsedQuery {
+    fn is_empty(&self) -> bool {
+        self.positive.is_empty()
+            && self.excluded_lower.is_empty()
+            && self.file_filters_lower.is_empty()
+            && self.after_ms.is_none()
+            && self.before_ms.is_none()
+    }
+
+    fn can_use_fts(&self) -> bool {
+        !self.positive.is_empty() && self.positive.iter().all(|t| can_use_trigram(t))
+    }
+
+    fn fts_match_query(&self) -> String {
+        self.positive
+            .iter()
+            .map(|t| fts_phrase(t))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn matches_time(&self, ts_ms: u64) -> bool {
+        if let Some(after) = self.after_ms
+            && ts_ms < after
+        {
+            return false;
+        }
+        if let Some(before) = self.before_ms
+            && ts_ms >= before
+        {
+            return false;
+        }
+        true
+    }
+}
+
+enum RawToken {
+    Quoted(String),
+    NegQuoted(String),
+    FileQuoted(String),
+    Bare(String),
+}
+
+fn tokenize_query(raw: &str) -> Vec<RawToken> {
+    let mut tokens = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && tokens.len() < MAX_QUERY_TOKENS {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            let inner = &raw[start..i];
+            if i < bytes.len() {
+                i += 1;
+                if !inner.is_empty() {
+                    tokens.push(RawToken::Quoted(inner.to_owned()));
+                }
+            } else if !inner.is_empty() {
+                tokens.push(RawToken::Quoted(inner.to_owned()));
+            } else {
+                tokens.push(RawToken::Bare("\"".to_owned()));
+            }
+            continue;
+        }
+        if bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+            let start = i + 2;
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            let inner = &raw[start..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            if !inner.is_empty() {
+                tokens.push(RawToken::NegQuoted(inner.to_owned()));
+            }
+            continue;
+        }
+        if bytes.len().saturating_sub(i) >= 6 && bytes[i..i + 6].eq_ignore_ascii_case(b"file:\"") {
+            let start = i + 6;
+            i += 6;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            let inner = &raw[start..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            if !inner.is_empty() {
+                tokens.push(RawToken::FileQuoted(inner.to_owned()));
+            }
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        tokens.push(RawToken::Bare(raw[start..i].to_owned()));
+    }
+    tokens
+}
+
+fn parse_search_query(raw: &str, allow_file_filter: bool) -> ParsedQuery {
+    let mut parsed = ParsedQuery::default();
+    let push_pos = |p: &mut ParsedQuery, term: String| {
+        if !term.is_empty() {
+            p.positive_lower.push(term.to_lowercase());
+            p.positive.push(term);
+        }
+    };
+
+    for tok in tokenize_query(raw) {
+        match tok {
+            RawToken::Quoted(s) => push_pos(&mut parsed, s),
+            RawToken::NegQuoted(s) => {
+                if !s.is_empty() {
+                    parsed.excluded_lower.push(s.to_lowercase());
+                }
+            }
+            RawToken::FileQuoted(s) => {
+                if allow_file_filter {
+                    parsed.file_filters_lower.push(s.to_lowercase());
+                } else {
+                    push_pos(&mut parsed, format!("file:{s}"));
+                }
+            }
+            RawToken::Bare(s) => {
+                if let Some((prefix, rest)) = s.split_once(':') {
+                    if prefix.eq_ignore_ascii_case("after") {
+                        if let Some(ms) = proto::memory::utc_day_start_ms(rest) {
+                            parsed.after_ms = Some(parsed.after_ms.map_or(ms, |cur| cur.max(ms)));
+                            continue;
+                        }
+                    } else if prefix.eq_ignore_ascii_case("before") {
+                        if let Some(ms) = proto::memory::utc_next_day_start_ms(rest) {
+                            parsed.before_ms = Some(parsed.before_ms.map_or(ms, |cur| cur.min(ms)));
+                            continue;
+                        }
+                    } else if allow_file_filter
+                        && prefix.eq_ignore_ascii_case("file")
+                        && !rest.is_empty()
+                    {
+                        parsed.file_filters_lower.push(rest.to_lowercase());
+                        continue;
+                    }
+                }
+                if let Some(neg) = s.strip_prefix('-')
+                    && !neg.is_empty()
+                {
+                    parsed.excluded_lower.push(neg.to_lowercase());
+                    continue;
+                }
+                push_pos(&mut parsed, s);
+            }
+        }
+    }
+    parsed
+}
+
+/// Bounded 80-char fallback snippet for filter-only queries (0 positive terms).
+fn fallback_snippet(text: &str, strip_frontmatter: bool) -> String {
+    let source = if strip_frontmatter {
+        let body = proto::memory::parse_frontmatter(text).body;
+        if body.trim().is_empty() { text } else { body }
+    } else {
+        text
+    };
+    let collapsed = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(FILTER_ONLY_SNIPPET_CHARS).collect();
+    if chars.next().is_some() {
+        let cut: String = head.chars().take(FILTER_ONLY_SNIPPET_CHARS - 1).collect();
+        format!("{cut}…")
+    } else {
+        head
+    }
+}
+
+fn memory_recency_score(pinned: bool, modified_ms: u64, now_ms: u64) -> f64 {
+    if pinned {
+        1.0
+    } else {
+        let age_ms = now_ms.saturating_sub(modified_ms) as f64;
+        0.5_f64.powf(age_ms / RECENCY_HALF_LIFE_MS)
+    }
 }
 
 fn owner_parts(owner: Owner<'_>) -> (String, Option<&str>, Option<&str>) {
@@ -1006,6 +1372,18 @@ fn snippet(text: &str, needle: &str) -> Option<String> {
         shown.push('…');
     }
     Some(shown.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Retention window for per-call `token_events` rows (90 days in milliseconds).
+pub const TOKEN_EVENTS_RETENTION_MS: u64 = 90 * 24 * 60 * 60 * 1000;
+
+/// Aggregated token counts for one attribution key (`source` or `model`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TokenBreakdownRow {
+    pub key: String,
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
 }
 
 /// What a bot may use, in tokens and daily USD cents; a missing number is no limit.
@@ -1085,6 +1463,21 @@ struct StoredRoutine {
     routine: Routine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hook_token_hash: Option<String>,
+}
+
+fn parse_stored_routine(
+    raw: String,
+    hmac_header: Option<String>,
+    rate_limit: Option<i64>,
+) -> Result<StoredRoutine> {
+    let mut stored: StoredRoutine = parse(raw)?;
+    if hmac_header.is_some() {
+        stored.routine.webhook_hmac_header = hmac_header;
+    }
+    if let Some(limit) = rate_limit.and_then(|v| u32::try_from(v).ok()) {
+        stored.routine.webhook_rate_limit = Some(limit);
+    }
+    Ok(stored)
 }
 
 fn connector_secret_account(bot: &str, name: &str, kind: ConnectorSecret) -> String {
@@ -1429,20 +1822,28 @@ impl Store {
             .map(drop)
     }
 
-    /// Optional Fast-slot model for `bot` (used for auto-compaction, summaries, and read-only `fan_out`).
+    /// Optional Fast-slot model for `bot` (used for auto-compaction, summaries, read-only `fan_out`,
+    /// and opt-in simple-turn routing).
     pub fn fast_model(&self, bot: &str) -> Result<Option<String>> {
-        self.0
+        Ok(self
+            .0
             .query_row("SELECT model FROM fast_models WHERE bot = ?1", [bot], |r| {
-                r.get(0)
+                r.get::<_, String>(0)
             })
-            .optional()
+            .optional()?
+            .filter(|m| !m.is_empty()))
     }
 
     pub fn set_fast_model(&self, bot: &str, model: &str) -> Result<()> {
         if model.is_empty() {
+            self.0
+                .execute("UPDATE fast_models SET model = '' WHERE bot = ?1", [bot])?;
             return self
                 .0
-                .execute("DELETE FROM fast_models WHERE bot = ?1", [bot])
+                .execute(
+                    "DELETE FROM fast_models WHERE bot = ?1 AND model = '' AND auto_route = 0",
+                    [bot],
+                )
                 .map(drop);
         }
         self.0
@@ -1452,6 +1853,42 @@ impl Store {
                 params![bot, model],
             )
             .map(drop)
+    }
+
+    /// Whether simple round-0 turns automatically route to the bot's Fast model slot.
+    pub fn auto_route_fast(&self, bot: &str) -> Result<bool> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT auto_route FROM fast_models WHERE bot = ?1",
+                [bot],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some_and(|v| v != 0))
+    }
+
+    pub fn set_auto_route_fast(&self, bot: &str, on: bool) -> Result<()> {
+        if on {
+            self.0
+                .execute(
+                    "INSERT INTO fast_models(bot, model, auto_route) VALUES (?1, '', 1) \
+                     ON CONFLICT(bot) DO UPDATE SET auto_route = 1",
+                    [bot],
+                )
+                .map(drop)
+        } else {
+            self.0.execute(
+                "UPDATE fast_models SET auto_route = 0 WHERE bot = ?1",
+                [bot],
+            )?;
+            self.0
+                .execute(
+                    "DELETE FROM fast_models WHERE bot = ?1 AND model = '' AND auto_route = 0",
+                    [bot],
+                )
+                .map(drop)
+        }
     }
 
     /// Stores or replaces an Actionable Brief Card for `bot`.
@@ -1486,33 +1923,36 @@ impl Store {
 
     /// Notification policy (`approvals_only` + quiet hours `22:00-08:00` by default).
     pub fn notification_policy(&self) -> Result<crate::notify::Policy> {
-        let row: Option<(String, String, String)> = self
+        let row: Option<(String, String, String, i64)> = self
             .0
             .query_row(
-                "SELECT level, quiet_start, quiet_end FROM notification_prefs WHERE id = 1",
+                "SELECT level, quiet_start, quiet_end, snooze_until_ms FROM notification_prefs WHERE id = 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         Ok(match row {
-            Some((level, quiet_start, quiet_end)) => crate::notify::Policy {
+            Some((level, quiet_start, quiet_end, snooze_until_ms)) => crate::notify::Policy {
                 level: crate::notify::NotificationLevel::parse(&level).unwrap_or_default(),
                 quiet_start,
                 quiet_end,
+                snooze_until_ms: u64::try_from(snooze_until_ms).unwrap_or(0),
             },
             None => crate::notify::Policy::default(),
         })
     }
 
     pub fn set_notification_policy(&self, policy: &crate::notify::Policy) -> Result<()> {
+        let snooze = i64::try_from(policy.snooze_until_ms).unwrap_or(i64::MAX);
         self.0
             .execute(
-                "INSERT INTO notification_prefs(id, level, quiet_start, quiet_end) VALUES (1, ?1, ?2, ?3) \
-                 ON CONFLICT(id) DO UPDATE SET level = ?1, quiet_start = ?2, quiet_end = ?3",
+                "INSERT INTO notification_prefs(id, level, quiet_start, quiet_end, snooze_until_ms) VALUES (1, ?1, ?2, ?3, ?4) \
+                 ON CONFLICT(id) DO UPDATE SET level = ?1, quiet_start = ?2, quiet_end = ?3, snooze_until_ms = ?4",
                 params![
                     policy.level.as_str(),
                     policy.quiet_start,
-                    policy.quiet_end
+                    policy.quiet_end,
+                    snooze,
                 ],
             )
             .map(drop)
@@ -1703,6 +2143,90 @@ impl Store {
                 Ok((used, r.get(3)?))
             },
         )
+    }
+
+    /// Records one attributed model-call usage delta in `token_events` and prunes events for
+    /// `bot` older than `TOKEN_EVENTS_RETENTION_MS` (90 days).
+    pub fn add_token_event(
+        &self,
+        bot: &str,
+        source: &str,
+        model: &str,
+        used: proto::Tokens,
+        at_ms: u64,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO token_events(bot, source, model, input, cached, output, at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                bot,
+                source,
+                model,
+                used.input,
+                used.cached,
+                used.output,
+                at_ms
+            ],
+        )?;
+        if let Some(cutoff) = at_ms.checked_sub(TOKEN_EVENTS_RETENTION_MS) {
+            self.0.execute(
+                "DELETE FROM token_events WHERE bot = ?1 AND at < ?2",
+                params![bot, cutoff],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Deletes all `token_events` rows older than `cutoff_ms` across all bots.
+    pub fn prune_token_events(&self, cutoff_ms: u64) -> Result<usize> {
+        self.0
+            .execute("DELETE FROM token_events WHERE at < ?1", params![cutoff_ms])
+    }
+
+    /// Per-source and per-model token usage totals for `bot` from `since_ms` onward, ordered by
+    /// total (`input + output`) descending, then key ascending.
+    pub fn token_breakdown(
+        &self,
+        bot: &str,
+        since_ms: u64,
+    ) -> Result<(Vec<TokenBreakdownRow>, Vec<TokenBreakdownRow>)> {
+        let mut by_source_stmt = self.0.prepare_cached(
+            "SELECT source, COALESCE(SUM(input), 0), COALESCE(SUM(cached), 0), COALESCE(SUM(output), 0) \
+             FROM token_events \
+             WHERE bot = ?1 AND at >= ?2 \
+             GROUP BY source \
+             ORDER BY (SUM(input) + SUM(output)) DESC, source ASC",
+        )?;
+        let by_source = by_source_stmt
+            .query_map(params![bot, since_ms], |r| {
+                Ok(TokenBreakdownRow {
+                    key: r.get(0)?,
+                    input: r.get(1)?,
+                    cached: r.get(2)?,
+                    output: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+
+        let mut by_model_stmt = self.0.prepare_cached(
+            "SELECT model, COALESCE(SUM(input), 0), COALESCE(SUM(cached), 0), COALESCE(SUM(output), 0) \
+             FROM token_events \
+             WHERE bot = ?1 AND at >= ?2 \
+             GROUP BY model \
+             ORDER BY (SUM(input) + SUM(output)) DESC, model ASC",
+        )?;
+        let by_model = by_model_stmt
+            .query_map(params![bot, since_ms], |r| {
+                Ok(TokenBreakdownRow {
+                    key: r.get(0)?,
+                    input: r.get(1)?,
+                    cached: r.get(2)?,
+                    output: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+
+        Ok((by_source, by_model))
     }
 
     /// The token and daily spend limit of `bot`; defaults to $2.00/day spend cap unless changed.
@@ -2197,6 +2721,9 @@ impl Store {
                     bot, &id,
                 )))?;
             }
+            if stored.routine.has_webhook_secret {
+                kc(keychain::delete_webhook_secret(bot, &id))?;
+            }
         }
         self.0
             .execute("DELETE FROM bots WHERE id = ?1", [bot])
@@ -2264,22 +2791,29 @@ impl Store {
             .optional()
     }
 
-    /// The bot's current conversation: the one a prompt that names none goes to. The one last
-    /// used, but not an archived one while another is not archived.
+    /// The bot's current conversation: the one a prompt that names none goes to. Prefers
+    /// non-ephemeral conversations over off-the-record ones, and non-archived over archived.
     pub fn current_conversation(&self, bot: &str) -> Result<String> {
         self.0.query_row(
-            "SELECT id FROM conversations WHERE bot = ?1 ORDER BY archived, touched_at DESC, rowid DESC LIMIT 1",
+            "SELECT id FROM conversations WHERE bot = ?1 ORDER BY ephemeral, archived, touched_at DESC, rowid DESC LIMIT 1",
             [bot],
             |r| r.get(0),
         )
     }
 
-    /// A new conversation of the bot, which is then the one last used.
-    pub fn new_conversation(&self, bot: &str, now: u64) -> Result<Conversation> {
+    /// A new conversation of the bot, optionally off the record with a sliding expiry window.
+    pub fn new_conversation_ephemeral(
+        &self,
+        bot: &str,
+        now: u64,
+        ephemeral: bool,
+    ) -> Result<Conversation> {
         let id = random_hex(4);
+        let expires_at = ephemeral.then(|| now.saturating_add(DEFAULT_EPHEMERAL_TTL_MS));
         self.0.execute(
-            "INSERT INTO conversations(id, bot, created_at, touched_at) VALUES (?1, ?2, ?3, ?3)",
-            params![id, bot, now],
+            "INSERT INTO conversations(id, bot, created_at, touched_at, ephemeral, expires_at) \
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
+            params![id, bot, now, ephemeral, expires_at],
         )?;
         Ok(self.conversation(&id)?.expect("just inserted"))
     }
@@ -2303,11 +2837,17 @@ impl Store {
     }
 
     /// A prompt went into the conversation: it is the one last used, and no longer archived.
+    /// Slides `expires_at` forward when the conversation is off the record, and keeps it `NULL`
+    /// otherwise.
     pub fn touch_conversation(&self, id: &str, now: u64) -> Result<()> {
+        let expires_at = now.saturating_add(DEFAULT_EPHEMERAL_TTL_MS);
         self.0
             .execute(
-                "UPDATE conversations SET touched_at = ?2, archived = 0 WHERE id = ?1",
-                params![id, now],
+                "UPDATE conversations \
+                 SET touched_at = ?2, archived = 0, \
+                     expires_at = CASE WHEN ephemeral != 0 THEN ?3 ELSE NULL END \
+                 WHERE id = ?1",
+                params![id, now, expires_at],
             )
             .map(drop)
     }
@@ -2319,13 +2859,14 @@ impl Store {
     }
 
     /// A new conversation of the bot that begins as a copy of `from` up to, but not with, its
-    /// prompt `nonce`: "fork from here". `from` is left as it was.
+    /// prompt `nonce`: "fork from here". `from` is left as it was, and the fork inherits
+    /// `ephemeral` and `expires_at`.
     pub fn fork_conversation(&self, from: &str, nonce: &str, now: u64) -> Result<Conversation> {
         let tx = self.0.unchecked_transaction()?;
         let id = random_hex(4);
         tx.execute(
-            "INSERT INTO conversations(id, bot, created_at, touched_at) \
-             SELECT ?1, bot, ?3, ?3 FROM conversations WHERE id = ?2",
+            "INSERT INTO conversations(id, bot, created_at, touched_at, ephemeral, expires_at) \
+             SELECT ?1, bot, ?3, ?3, ephemeral, expires_at FROM conversations WHERE id = ?2",
             params![id, from, now],
         )?;
         tx.execute(
@@ -2339,6 +2880,79 @@ impl Store {
         Ok(self.conversation(&id)?.expect("just inserted"))
     }
 
+    /// Saves an off-the-record conversation permanently in a single transaction: clears
+    /// `ephemeral` and `expires_at` and backfills `search_items` for only this conversation.
+    /// Returns `Ok(false)` idempotently if already saved or not owned by `bot`.
+    pub fn promote_conversation(&self, bot: &str, id: &str) -> Result<bool> {
+        let tx = self.0.unchecked_transaction()?;
+        let ephemeral: Option<bool> = tx
+            .query_row(
+                "SELECT ephemeral FROM conversations WHERE id = ?1 AND bot = ?2",
+                [id, bot],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if ephemeral != Some(true) {
+            tx.commit()?;
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE conversations SET ephemeral = 0, expires_at = NULL WHERE id = ?1 AND bot = ?2",
+            [id, bot],
+        )?;
+        index_conversation_search(&tx, id)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Deletes expired off-the-record conversations (`ephemeral != 0`, `expires_at <= now`) that
+    /// are not listed in `skip`, while never deleting a bot's last remaining conversation.
+    /// Returns the deleted `(bot, conversation_id, session)` tuples.
+    pub fn sweep_expired_conversations(
+        &self,
+        now: u64,
+        skip: &[&str],
+    ) -> Result<Vec<(String, String, Option<String>)>> {
+        let tx = self.0.unchecked_transaction()?;
+        let candidates: Vec<(String, String, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT bot, id, session FROM conversations \
+                 WHERE ephemeral != 0 AND expires_at IS NOT NULL AND expires_at <= ?1 \
+                 ORDER BY expires_at ASC, rowid ASC",
+            )?;
+            stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_>>()?
+        };
+        let mut deleted = Vec::new();
+        for (bot, id, session) in candidates {
+            if skip.contains(&id.as_str()) {
+                continue;
+            }
+            let remaining: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM conversations WHERE bot = ?1",
+                [&bot],
+                |r| r.get(0),
+            )?;
+            if remaining <= 1 {
+                continue;
+            }
+            tx.execute("DELETE FROM conversations WHERE id = ?1", [&id])?;
+            deleted.push((bot, id, session));
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    /// Earliest future `expires_at` strictly after `now` among off-the-record conversations.
+    pub fn next_ephemeral_expiry(&self, now: u64) -> Result<Option<u64>> {
+        self.0.query_row(
+            "SELECT MIN(expires_at) FROM conversations \
+             WHERE ephemeral != 0 AND expires_at IS NOT NULL AND expires_at > ?1",
+            [now],
+            |r| r.get(0),
+        )
+    }
+
     /// Appends one transcript entry; returns its sequence number.
     pub fn append(&self, conversation: &str, at: u64, entry: &Value) -> Result<i64> {
         self.0.execute(
@@ -2346,6 +2960,14 @@ impl Store {
             params![conversation, at, json(entry)],
         )?;
         let seq = self.0.last_insert_rowid();
+        // Layer 1 FTS5 exclusion: off-the-record conversations never enter `search_items`.
+        let ephemeral: bool = self
+            .0
+            .prepare_cached("SELECT ephemeral FROM conversations WHERE id = ?1")?
+            .query_row([conversation], |r| r.get(0))?;
+        if ephemeral {
+            return Ok(seq);
+        }
         match entry["type"].as_str() {
             Some("prompt") => {
                 let text = entry["text"].as_str().unwrap_or("");
@@ -2394,9 +3016,9 @@ impl Store {
         Ok(seq)
     }
 
-    /// The newest `limit` prompts and replies holding `needle` (any case), of one conversation,
-    /// of the conversations of `bot`, or of all. A reply is searched whole, as the chat shows
-    /// it: a run of text pieces, found at the `seq` of its first.
+    /// The newest `limit` prompts and replies matching structured query `needle` (any case), of
+    /// one conversation, of the conversations of `bot`, or of all. A reply is searched whole, as
+    /// the chat shows it: a run of text pieces, found at the `seq` of its first.
     pub fn search(
         &self,
         bot: Option<&str>,
@@ -2407,7 +3029,17 @@ impl Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let needle_lower = needle.to_lowercase();
+        let parsed = parse_search_query(needle, false);
+        if parsed.is_empty() {
+            return Ok(Vec::new());
+        }
+        if let (Some(after), Some(before)) = (parsed.after_ms, parsed.before_ms)
+            && after >= before
+        {
+            return Ok(Vec::new());
+        }
+        let after_sql = parsed.after_ms.map(|v| v as i64);
+        let before_sql = parsed.before_ms.map(|v| v as i64);
         let mut hits = Vec::new();
         let make_hit = |seq: i64,
                         conv: String,
@@ -2421,7 +3053,29 @@ impl Store {
                 "reply" => "reply",
                 _ => return None,
             };
-            let shown = snippet(&text, &needle_lower)?;
+            if !parsed.matches_time(at_ms) {
+                return None;
+            }
+            let text_lower = text.to_lowercase();
+            if parsed
+                .excluded_lower
+                .iter()
+                .any(|ex| text_lower.contains(ex.as_str()))
+            {
+                return None;
+            }
+            if !parsed
+                .positive_lower
+                .iter()
+                .all(|pos| text_lower.contains(pos.as_str()))
+            {
+                return None;
+            }
+            let shown = if let Some(first) = parsed.positive_lower.first() {
+                snippet(&text, first)?
+            } else {
+                fallback_snippet(&text, false)
+            };
             Some(Hit {
                 bot: bot_id,
                 conversation: conv,
@@ -2431,20 +3085,22 @@ impl Store {
                 snippet: shown,
             })
         };
-        if can_use_trigram(needle) {
-            let query = fts_phrase(needle);
+        if parsed.can_use_fts() {
+            let query = parsed.fts_match_query();
             let mut stmt = self.0.prepare_cached(
                 "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
                  FROM search_fts f \
                  JOIN search_items s ON s.seq = f.rowid \
                  JOIN conversations c ON c.id = s.conversation \
                  WHERE search_fts MATCH ?1 \
+                   AND c.ephemeral = 0 \
                    AND (?2 IS NULL OR c.bot = ?2) \
                    AND (?3 IS NULL OR s.conversation = ?3) \
-                 ORDER BY s.seq DESC \
-                 LIMIT ?4",
+                   AND (?4 IS NULL OR s.at >= ?4) \
+                   AND (?5 IS NULL OR s.at < ?5) \
+                 ORDER BY s.seq DESC",
             )?;
-            let mut rows = stmt.query(params![query, bot, conversation, limit as i64])?;
+            let mut rows = stmt.query(params![query, bot, conversation, after_sql, before_sql])?;
             while let Some(row) = rows.next()? {
                 if let Some(hit) = make_hit(
                     row.get(0)?,
@@ -2455,6 +3111,9 @@ impl Store {
                     row.get(5)?,
                 ) {
                     hits.push(hit);
+                    if hits.len() >= limit {
+                        break;
+                    }
                 }
             }
         } else {
@@ -2462,10 +3121,14 @@ impl Store {
                 "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
                  FROM search_items s \
                  JOIN conversations c ON c.id = s.conversation \
-                 WHERE (?1 IS NULL OR c.bot = ?1) AND (?2 IS NULL OR s.conversation = ?2) \
+                 WHERE c.ephemeral = 0 \
+                   AND (?1 IS NULL OR c.bot = ?1) \
+                   AND (?2 IS NULL OR s.conversation = ?2) \
+                   AND (?3 IS NULL OR s.at >= ?3) \
+                   AND (?4 IS NULL OR s.at < ?4) \
                  ORDER BY s.seq DESC",
             )?;
-            let mut rows = stmt.query(params![bot, conversation])?;
+            let mut rows = stmt.query(params![bot, conversation, after_sql, before_sql])?;
             while let Some(row) = rows.next()? {
                 if let Some(hit) = make_hit(
                     row.get(0)?,
@@ -2523,7 +3186,8 @@ impl Store {
         rows.collect()
     }
 
-    /// Searches indexed memory notes across bots and projects, newest modified first.
+    /// Searches indexed memory notes across bots and projects with structured filters, pinned
+    /// preservation, and smooth 14-day half-life recency weighting.
     pub fn search_memory(
         &self,
         bot: Option<&str>,
@@ -2531,28 +3195,105 @@ impl Store {
         needle: &str,
         limit: usize,
     ) -> Result<Vec<MemoryHit>> {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        self.search_memory_at(bot, project, needle, limit, now_ms)
+    }
+
+    fn search_memory_at(
+        &self,
+        bot: Option<&str>,
+        project: Option<&str>,
+        needle: &str,
+        limit: usize,
+        now_ms: u64,
+    ) -> Result<Vec<MemoryHit>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let needle_lower = needle.to_lowercase();
-        let mut hits = Vec::new();
-        let make_hit = |bot_id: Option<String>,
-                        project_id: Option<String>,
-                        name: String,
-                        text: String,
-                        modified_ms: u64|
-         -> Option<MemoryHit> {
-            let shown = snippet(&text, &needle_lower).or_else(|| snippet(&name, &needle_lower))?;
-            Some(MemoryHit {
-                bot: bot_id,
-                project: project_id,
-                name,
-                modified_ms,
-                snippet: shown,
-            })
-        };
-        if can_use_trigram(needle) {
-            let query = fts_phrase(needle);
+        let parsed = parse_search_query(needle, true);
+        if parsed.is_empty() {
+            return Ok(Vec::new());
+        }
+        if let (Some(after), Some(before)) = (parsed.after_ms, parsed.before_ms)
+            && after >= before
+        {
+            return Ok(Vec::new());
+        }
+        let after_sql = parsed.after_ms.map(|v| v as i64);
+        let before_sql = parsed.before_ms.map(|v| v as i64);
+        let candidate_cap = MEMORY_RANK_CANDIDATE_CAP.max(limit);
+
+        struct RankedMemoryHit {
+            score: f64,
+            pinned: bool,
+            hit: MemoryHit,
+        }
+
+        let mut ranked: Vec<RankedMemoryHit> = Vec::new();
+        let make_hit =
+            |bot_id: Option<String>,
+             project_id: Option<String>,
+             name: String,
+             text: String,
+             modified_ms: u64|
+             -> Option<RankedMemoryHit> {
+                if !parsed.matches_time(modified_ms) {
+                    return None;
+                }
+                let name_lower = name.to_lowercase();
+                if !parsed
+                    .file_filters_lower
+                    .iter()
+                    .all(|f| name_lower.contains(f.as_str()))
+                {
+                    return None;
+                }
+                let text_lower = text.to_lowercase();
+                if parsed
+                    .excluded_lower
+                    .iter()
+                    .any(|ex| text_lower.contains(ex.as_str()) || name_lower.contains(ex.as_str()))
+                {
+                    return None;
+                }
+                if !parsed.positive_lower.iter().all(|pos| {
+                    text_lower.contains(pos.as_str()) || name_lower.contains(pos.as_str())
+                }) {
+                    return None;
+                }
+                let shown = if parsed.positive_lower.is_empty() {
+                    let s = fallback_snippet(&text, true);
+                    if s.is_empty() { name.clone() } else { s }
+                } else {
+                    parsed
+                        .positive_lower
+                        .iter()
+                        .find_map(|pos| snippet(&text, pos))
+                        .or_else(|| {
+                            parsed
+                                .positive_lower
+                                .iter()
+                                .find_map(|pos| snippet(&name, pos))
+                        })?
+                };
+                let pinned = proto::memory::parse_frontmatter(&text).meta.pinned;
+                let score = memory_recency_score(pinned, modified_ms, now_ms);
+                Some(RankedMemoryHit {
+                    score,
+                    pinned,
+                    hit: MemoryHit {
+                        bot: bot_id,
+                        project: project_id,
+                        name,
+                        modified_ms,
+                        snippet: shown,
+                    },
+                })
+            };
+        if parsed.can_use_fts() {
+            let query = parsed.fts_match_query();
             let mut stmt = self.0.prepare_cached(
                 "SELECT m.bot, m.project, m.name, m.text, m.modified_ms \
                  FROM memory_fts f \
@@ -2560,45 +3301,60 @@ impl Store {
                  WHERE memory_fts MATCH ?1 \
                    AND (?2 IS NULL OR m.bot = ?2) \
                    AND (?3 IS NULL OR m.project = ?3) \
-                 ORDER BY m.modified_ms DESC, m.id DESC \
-                 LIMIT ?4",
+                   AND (?4 IS NULL OR m.modified_ms >= ?4) \
+                   AND (?5 IS NULL OR m.modified_ms < ?5) \
+                 ORDER BY m.modified_ms DESC, m.id DESC",
             )?;
-            let mut rows = stmt.query(params![query, bot, project, limit as i64])?;
+            let mut rows = stmt.query(params![query, bot, project, after_sql, before_sql])?;
             while let Some(row) = rows.next()? {
-                if let Some(hit) = make_hit(
+                if let Some(item) = make_hit(
                     row.get(0)?,
                     row.get(1)?,
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
                 ) {
-                    hits.push(hit);
+                    ranked.push(item);
+                    if ranked.len() >= candidate_cap {
+                        break;
+                    }
                 }
             }
         } else {
             let mut stmt = self.0.prepare_cached(
                 "SELECT bot, project, name, text, modified_ms \
                  FROM memory_index \
-                 WHERE (?1 IS NULL OR bot = ?1) AND (?2 IS NULL OR project = ?2) \
+                 WHERE (?1 IS NULL OR bot = ?1) \
+                   AND (?2 IS NULL OR project = ?2) \
+                   AND (?3 IS NULL OR modified_ms >= ?3) \
+                   AND (?4 IS NULL OR modified_ms < ?4) \
                  ORDER BY modified_ms DESC, id DESC",
             )?;
-            let mut rows = stmt.query(params![bot, project])?;
+            let mut rows = stmt.query(params![bot, project, after_sql, before_sql])?;
             while let Some(row) = rows.next()? {
-                if let Some(hit) = make_hit(
+                if let Some(item) = make_hit(
                     row.get(0)?,
                     row.get(1)?,
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
                 ) {
-                    hits.push(hit);
-                    if hits.len() >= limit {
+                    ranked.push(item);
+                    if ranked.len() >= candidate_cap {
                         break;
                     }
                 }
             }
         }
-        Ok(hits)
+        ranked.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| b.pinned.cmp(&a.pinned))
+                .then_with(|| b.hit.modified_ms.cmp(&a.hit.modified_ms))
+                .then_with(|| a.hit.name.cmp(&b.hit.name))
+        });
+        ranked.truncate(limit);
+        Ok(ranked.into_iter().map(|r| r.hit).collect())
     }
 
     /// Removes the prompt entry with `nonce` and everything after it. Does nothing if there is none.
@@ -2709,14 +3465,16 @@ impl Store {
     /// Prompts waiting for the bot, in the conversations of the bot, in the order they go.
     pub fn queue(&self, bot: &str) -> Result<Vec<Queued>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT q.conversation, q.nonce, q.text FROM queue q JOIN conversations c ON c.id = q.conversation \
+            "SELECT q.conversation, q.nonce, q.text, q.mode FROM queue q JOIN conversations c ON c.id = q.conversation \
              WHERE c.bot = ?1 ORDER BY q.seq",
         )?;
         stmt.query_map([bot], |r| {
+            let mode: String = r.get(3)?;
             Ok(Queued {
                 conversation: r.get(0)?,
                 nonce: r.get(1)?,
                 text: r.get(2)?,
+                mode: proto::TurnMode::parse(&mode).unwrap_or_default(),
             })
         })?
         .collect()
@@ -2731,7 +3489,14 @@ impl Store {
     }
 
     /// Adds a prompt to a conversation, at the back, or (`front`) as the next one to go.
-    pub fn enqueue(&self, conversation: &str, nonce: &str, text: &str, front: bool) -> Result<()> {
+    pub fn enqueue(
+        &self,
+        conversation: &str,
+        nonce: &str,
+        text: &str,
+        mode: proto::TurnMode,
+        front: bool,
+    ) -> Result<()> {
         let seq = if front {
             "(SELECT COALESCE(MIN(seq), 1) - 1 FROM queue)"
         } else {
@@ -2740,9 +3505,9 @@ impl Store {
         self.0
             .execute(
                 &format!(
-                    "INSERT INTO queue(seq, conversation, nonce, text) VALUES ({seq}, ?1, ?2, ?3)"
+                    "INSERT INTO queue(seq, conversation, nonce, text, mode) VALUES ({seq}, ?1, ?2, ?3, ?4)"
                 ),
-                [conversation, nonce, text],
+                [conversation, nonce, text, mode.as_str()],
             )
             .map(drop)
     }
@@ -2758,6 +3523,48 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()
+    }
+
+    /// Reads the saved draft text and last-updated timestamp for `conversation`, if any.
+    pub fn draft(&self, conversation: &str) -> Result<Option<(String, i64)>> {
+        self.0
+            .query_row(
+                "SELECT text, updated_at FROM conversation_drafts WHERE conversation = ?1",
+                [conversation],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
+    /// Saves or replaces the draft for `conversation`; an empty `text` deletes the row.
+    pub fn set_draft(
+        &self,
+        bot: &str,
+        conversation: &str,
+        text: &str,
+        updated_at: i64,
+    ) -> Result<()> {
+        if text.is_empty() {
+            self.delete_draft(conversation)?;
+            return Ok(());
+        }
+        self.0
+            .execute(
+                "INSERT INTO conversation_drafts(conversation, bot, text, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(conversation) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+                params![conversation, bot, text, updated_at],
+            )
+            .map(drop)
+    }
+
+    /// Deletes the saved draft for `conversation`, returning whether a row was removed.
+    pub fn delete_draft(&self, conversation: &str) -> Result<bool> {
+        let removed = self.0.execute(
+            "DELETE FROM conversation_drafts WHERE conversation = ?1",
+            [conversation],
+        )?;
+        Ok(removed > 0)
     }
 
     /// Stores a later turn; its id.
@@ -2848,13 +3655,17 @@ impl Store {
 
     /// The bots that asked for the work the message `seq` is: its sender, then the sender of the
     /// message that sender was working on, and so on; nearest first. A bot that was deleted is
-    /// not in it (its messages went with it).
+    /// not in it (its messages went with it). Bounded at 32 hops so even a corrupted cycle ends.
     pub fn mail_askers(&self, seq: i64) -> Result<Vec<String>> {
         let mut stmt = self.0.prepare_cached(
-            "WITH RECURSIVE up(seq, bot, parent) AS (\
-                 SELECT seq, from_bot, parent FROM mail WHERE seq = ?1 \
-                 UNION ALL SELECT m.seq, m.from_bot, m.parent FROM mail m JOIN up ON m.seq = up.parent) \
-             SELECT bot FROM up ORDER BY seq DESC",
+            "WITH RECURSIVE up(seq, bot, parent, depth) AS (\
+                 SELECT seq, from_bot, parent, 1 FROM mail WHERE seq = ?1 \
+                 UNION ALL \
+                 SELECT m.seq, m.from_bot, m.parent, up.depth + 1 \
+                 FROM mail m JOIN up ON m.seq = up.parent \
+                 WHERE up.depth < 32\
+             ) \
+             SELECT bot FROM up ORDER BY depth ASC",
         )?;
         stmt.query_map([seq], |r| r.get(0))?.collect()
     }
@@ -3035,11 +3846,13 @@ impl Store {
 
     pub fn routines(&self, bot: &str) -> Result<Vec<Routine>> {
         let rows: Vec<StoredRoutine> = {
-            let mut stmt = self
-                .0
-                .prepare_cached("SELECT routine FROM routines WHERE bot = ?1")?;
-            stmt.query_map([bot], |r| parse(r.get(0)?))?
-                .collect::<Result<_>>()?
+            let mut stmt = self.0.prepare_cached(
+                "SELECT routine, webhook_hmac_header, webhook_rate_limit FROM routines WHERE bot = ?1",
+            )?;
+            stmt.query_map([bot], |r| {
+                parse_stored_routine(r.get(0)?, r.get(1)?, r.get(2)?)
+            })?
+            .collect::<Result<_>>()?
         };
         let mut migrated = false;
         let mut out = Vec::with_capacity(rows.len());
@@ -3069,18 +3882,25 @@ impl Store {
 
     /// Like `routines`, without reading webhook tokens from the Keychain.
     pub fn routines_without_tokens(&self, bot: &str) -> Result<Vec<Routine>> {
-        let mut stmt = self
-            .0
-            .prepare_cached("SELECT routine FROM routines WHERE bot = ?1")?;
-        stmt.query_map([bot], |r| Ok(parse::<StoredRoutine>(r.get(0)?)?.routine))?
-            .collect()
+        let mut stmt = self.0.prepare_cached(
+            "SELECT routine, webhook_hmac_header, webhook_rate_limit FROM routines WHERE bot = ?1",
+        )?;
+        stmt.query_map([bot], |r| {
+            Ok(parse_stored_routine(r.get(0)?, r.get(1)?, r.get(2)?)?.routine)
+        })?
+        .collect()
     }
 
     /// Every routine across all bots, without reading webhook tokens from the Keychain.
     pub fn all_routines(&self) -> Result<Vec<(String, Routine)>> {
-        let mut stmt = self.0.prepare_cached("SELECT bot, routine FROM routines")?;
+        let mut stmt = self.0.prepare_cached(
+            "SELECT bot, routine, webhook_hmac_header, webhook_rate_limit FROM routines",
+        )?;
         stmt.query_map([], |r| {
-            Ok((r.get(0)?, parse::<StoredRoutine>(r.get(1)?)?.routine))
+            Ok((
+                r.get(0)?,
+                parse_stored_routine(r.get(1)?, r.get(2)?, r.get(3)?)?.routine,
+            ))
         })?
         .collect()
     }
@@ -3093,9 +3913,16 @@ impl Store {
         }
         let want = token_hash(token);
         let rows: Vec<(String, StoredRoutine)> = {
-            let mut stmt = self.0.prepare_cached("SELECT bot, routine FROM routines")?;
-            stmt.query_map([], |r| Ok((r.get(0)?, parse(r.get(1)?)?)))?
-                .collect::<Result<_>>()?
+            let mut stmt = self.0.prepare_cached(
+                "SELECT bot, routine, webhook_hmac_header, webhook_rate_limit FROM routines",
+            )?;
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    parse_stored_routine(r.get(1)?, r.get(2)?, r.get(3)?)?,
+                ))
+            })?
+            .collect::<Result<_>>()?
         };
         for (bot, mut stored) in rows {
             if !stored.routine.enabled || !stored.routine.webhook {
@@ -3126,17 +3953,78 @@ impl Store {
         Ok(None)
     }
 
+    /// Stores a routine's webhook HMAC signing secret strictly in the Keychain (never in `app.db`).
+    pub fn set_routine_webhook_secret(&self, bot: &str, id: &str, secret: &str) -> Result<()> {
+        kc(keychain::put_webhook_secret(bot, id, secret))
+    }
+
+    /// Deletes a routine's webhook HMAC signing secret from the Keychain.
+    pub fn delete_routine_webhook_secret(&self, bot: &str, id: &str) -> Result<()> {
+        kc(keychain::delete_webhook_secret(bot, id))
+    }
+
+    /// Whether `delivery_id` was already processed for `(bot, routine)` within the deduplication
+    /// TTL window (`WEBHOOK_DELIVERY_TTL_MS`).
+    pub fn has_webhook_delivery(
+        &self,
+        bot: &str,
+        routine: &str,
+        delivery_id: &str,
+        now_ms: u64,
+    ) -> Result<bool> {
+        let cutoff = now_ms.saturating_sub(WEBHOOK_DELIVERY_TTL_MS) as i64;
+        let seen: Option<i64> = self
+            .0
+            .query_row(
+                "SELECT 1 FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2 AND delivery_id = ?3 AND seen_at > ?4",
+                params![bot, routine, delivery_id, cutoff],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(seen.is_some())
+    }
+
+    /// Records `delivery_id` for `(bot, routine)` at `now_ms`, pruning entries older than
+    /// `WEBHOOK_DELIVERY_TTL_MS` and capping rows per routine at `MAX_WEBHOOK_DELIVERIES_PER_ROUTINE`.
+    pub fn record_webhook_delivery(
+        &self,
+        bot: &str,
+        routine: &str,
+        delivery_id: &str,
+        now_ms: u64,
+    ) -> Result<()> {
+        let cutoff = now_ms.saturating_sub(WEBHOOK_DELIVERY_TTL_MS) as i64;
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO webhook_deliveries(bot, routine, delivery_id, seen_at) VALUES (?1, ?2, ?3, ?4)",
+            params![bot, routine, delivery_id, now_ms as i64],
+        )?;
+        tx.execute(
+            "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2 AND seen_at <= ?3",
+            params![bot, routine, cutoff],
+        )?;
+        tx.execute(
+            "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2 AND rowid NOT IN (\
+                SELECT rowid FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2 \
+                ORDER BY seen_at DESC, rowid DESC LIMIT ?3\
+            )",
+            params![bot, routine, MAX_WEBHOOK_DELIVERIES_PER_ROUTINE as i64],
+        )?;
+        tx.commit()
+    }
+
     /// Creates or replaces by `routine.id`, which must be set.
     pub fn put_routine(&self, bot: &str, routine: &Routine) -> Result<()> {
         let id = routine.id.as_deref().expect("stored routines have an id");
         let old: Option<StoredRoutine> = self
             .0
             .query_row(
-                "SELECT routine FROM routines WHERE bot = ?1 AND id = ?2",
+                "SELECT routine, webhook_hmac_header, webhook_rate_limit FROM routines WHERE bot = ?1 AND id = ?2",
                 [bot, id],
-                |r| parse(r.get(0)?),
+                |r| parse_stored_routine(r.get(0)?, r.get(1)?, r.get(2)?),
             )
             .optional()?;
+        let old_hash = old.as_ref().and_then(|o| o.hook_token_hash.clone());
         let mut stored_routine = routine.clone();
         let hook_token_hash = if routine.webhook {
             if let Some(tok) = routine.hook_token.as_deref().filter(|t| !t.is_empty()) {
@@ -3146,7 +4034,7 @@ impl Store {
                 Some(hash)
             } else {
                 stored_routine.hook_token = old.as_ref().and_then(|o| o.routine.hook_token.clone());
-                old.and_then(|o| o.hook_token_hash)
+                old_hash.clone()
             }
         } else {
             if old
@@ -3155,22 +4043,38 @@ impl Store {
             {
                 keep(&keychain::routine_hook_token_account(bot, id), "")?;
             }
+            if old.as_ref().is_some_and(|o| o.routine.has_webhook_secret) {
+                kc(keychain::delete_webhook_secret(bot, id))?;
+            }
             stored_routine.hook_token = None;
+            stored_routine.has_webhook_secret = false;
+            stored_routine.webhook_hmac_header = None;
+            stored_routine.webhook_rate_limit = None;
             None
         };
+        let clear_deliveries =
+            !routine.webhook || (old_hash.is_some() && old_hash != hook_token_hash);
+        if clear_deliveries {
+            self.0.execute(
+                "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2",
+                [bot, id],
+            )?;
+        }
+        let hmac_header = stored_routine.webhook_hmac_header.clone();
+        let rate_limit = stored_routine.webhook_rate_limit.map(i64::from);
         let stored = StoredRoutine {
             routine: stored_routine,
             hook_token_hash,
         };
         self.0
             .execute(
-                "INSERT OR REPLACE INTO routines(bot, id, routine) VALUES (?1, ?2, ?3)",
-                params![bot, id, json(&stored)],
+                "INSERT OR REPLACE INTO routines(bot, id, routine, webhook_hmac_header, webhook_rate_limit) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![bot, id, json(&stored), hmac_header, rate_limit],
             )
             .map(drop)
     }
 
-    /// Deletes a routine and its past runs, and forgets any webhook token in the Keychain.
+    /// Deletes a routine, its past runs and webhook deliveries, and forgets its Keychain secrets.
     pub fn delete_routine(&self, bot: &str, id: &str) -> Result<bool> {
         let row: Option<String> = self
             .0
@@ -3183,21 +4087,137 @@ impl Store {
         let Some(raw) = row else {
             return Ok(false);
         };
-        if let Ok(stored) = parse::<StoredRoutine>(raw)
-            && (stored.hook_token_hash.is_some() || stored.routine.webhook)
-        {
-            kc(keychain::delete(&keychain::routine_hook_token_account(
-                bot, id,
-            )))?;
+        if let Ok(stored) = parse::<StoredRoutine>(raw) {
+            if stored.hook_token_hash.is_some() || stored.routine.webhook {
+                kc(keychain::delete(&keychain::routine_hook_token_account(
+                    bot, id,
+                )))?;
+            }
+            if stored.routine.has_webhook_secret {
+                kc(keychain::delete_webhook_secret(bot, id))?;
+            }
         }
         self.0.execute(
             "DELETE FROM routine_runs WHERE bot = ?1 AND routine = ?2",
+            [bot, id],
+        )?;
+        self.0.execute(
+            "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2",
+            [bot, id],
+        )?;
+        self.0.execute(
+            "DELETE FROM routine_dedup WHERE bot = ?1 AND routine = ?2",
+            [bot, id],
+        )?;
+        self.0.execute(
+            "DELETE FROM routine_notepad WHERE bot = ?1 AND routine = ?2",
             [bot, id],
         )?;
         Ok(self
             .0
             .execute("DELETE FROM routines WHERE bot = ?1 AND id = ?2", [bot, id])?
             > 0)
+    }
+
+    /// Reads all notepad entries for `(bot, routine)`, sorted by key ascending.
+    pub fn routine_notepad(&self, bot: &str, routine: &str) -> Result<Vec<NotepadEntry>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT key, value, updated_at FROM routine_notepad \
+             WHERE bot = ?1 AND routine = ?2 ORDER BY key ASC",
+        )?;
+        stmt.query_map([bot, routine], |r| {
+            Ok(NotepadEntry {
+                key: r.get(0)?,
+                value: r.get(1)?,
+                updated_at: r.get(2)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// Sets (`Some(value)`) or deletes (`None`, idempotent) one key in a routine's durable
+    /// notepad, enforcing key syntax, per-value/total byte limits, 32-key cap, and routine
+    /// existence inside a transaction.
+    pub fn set_routine_notepad(
+        &self,
+        bot: &str,
+        routine: &str,
+        key: &str,
+        value: Option<&str>,
+        now: u64,
+    ) -> std::result::Result<(), NotepadError> {
+        if !valid_notepad_key(key) {
+            return Err(NotepadError::Invalid(format!(
+                "notepad `key` must be 1 to {MAX_NOTEPAD_KEY} ASCII characters in [A-Za-z0-9._-]"
+            )));
+        }
+        if let Some(val) = value
+            && val.len() > MAX_NOTEPAD_VALUE
+        {
+            return Err(NotepadError::Invalid(format!(
+                "notepad `value` exceeds {MAX_NOTEPAD_VALUE} bytes"
+            )));
+        }
+        let tx = self.0.unchecked_transaction().map_err(NotepadError::Db)?;
+        let exists: bool = tx
+            .prepare_cached("SELECT 1 FROM routines WHERE bot = ?1 AND id = ?2")
+            .map_err(NotepadError::Db)?
+            .exists([bot, routine])
+            .map_err(NotepadError::Db)?;
+        if !exists {
+            return Err(NotepadError::NotFound);
+        }
+        let Some(val) = value else {
+            tx.execute(
+                "DELETE FROM routine_notepad WHERE bot = ?1 AND routine = ?2 AND key = ?3",
+                params![bot, routine, key],
+            )
+            .map_err(NotepadError::Db)?;
+            tx.commit().map_err(NotepadError::Db)?;
+            return Ok(());
+        };
+        let mut existing_count: usize = 0;
+        let mut existing_total: usize = 0;
+        let mut replacing_len: Option<usize> = None;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "SELECT key, value FROM routine_notepad WHERE bot = ?1 AND routine = ?2",
+                )
+                .map_err(NotepadError::Db)?;
+            let mut rows = stmt.query([bot, routine]).map_err(NotepadError::Db)?;
+            while let Some(row) = rows.next().map_err(NotepadError::Db)? {
+                let k: String = row.get(0).map_err(NotepadError::Db)?;
+                let v: String = row.get(1).map_err(NotepadError::Db)?;
+                existing_count += 1;
+                existing_total += v.len();
+                if k == key {
+                    replacing_len = Some(v.len());
+                }
+            }
+        }
+        if replacing_len.is_none() && existing_count >= MAX_NOTEPAD_KEYS {
+            return Err(NotepadError::Invalid(format!(
+                "routine notepad has at most {MAX_NOTEPAD_KEYS} keys"
+            )));
+        }
+        let new_total = existing_total
+            .saturating_sub(replacing_len.unwrap_or(0))
+            .saturating_add(val.len());
+        if new_total > MAX_NOTEPAD_TOTAL {
+            return Err(NotepadError::Invalid(format!(
+                "routine notepad total exceeds {MAX_NOTEPAD_TOTAL} bytes"
+            )));
+        }
+        tx.execute(
+            "INSERT INTO routine_notepad(bot, routine, key, value, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(bot, routine, key) DO UPDATE SET value = ?4, updated_at = ?5",
+            params![bot, routine, key, val, now],
+        )
+        .map_err(NotepadError::Db)?;
+        tx.commit().map_err(NotepadError::Db)?;
+        Ok(())
     }
 
     /// Stores `routine` together with its `last_run` as a past run, in one transaction: a crash
@@ -3248,6 +4268,77 @@ impl Store {
         )?;
         stmt.query_map([bot, routine], |r| parse(r.get(0)?))?
             .collect()
+    }
+
+    /// Whether `hash` (a SHA-256 hex digest) appears in the newest `keep` dedup entries for
+    /// `(bot, routine)`.
+    pub fn has_dedup_hash(
+        &self,
+        bot: &str,
+        routine: &str,
+        hash: &str,
+        keep: usize,
+    ) -> Result<bool> {
+        let keep = keep.min(MAX_DEDUP_HISTORY);
+        if keep == 0 {
+            return Ok(false);
+        }
+        let found: i64 = self.0.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM (
+                    SELECT hash FROM routine_dedup
+                    WHERE bot = ?1 AND routine = ?2
+                    ORDER BY seq DESC
+                    LIMIT ?3
+                ) WHERE hash = ?4
+            )",
+            params![bot, routine, keep as i64, hash],
+            |r| r.get(0),
+        )?;
+        Ok(found != 0)
+    }
+
+    /// Records a SHA-256 watch digest for `(bot, routine)` and prunes older rows to keep at most
+    /// `keep` (`1..=50`) newest entries.
+    pub fn record_dedup_hash(
+        &self,
+        bot: &str,
+        routine: &str,
+        hash: &str,
+        at_ms: u64,
+        keep: usize,
+    ) -> Result<()> {
+        let keep = keep.clamp(1, MAX_DEDUP_HISTORY) as i64;
+        self.0.execute(
+            "INSERT INTO routine_dedup(bot, routine, hash, at_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![bot, routine, hash, at_ms as i64],
+        )?;
+        self.0
+            .execute(
+                "DELETE FROM routine_dedup WHERE bot = ?1 AND routine = ?2 AND seq <=
+                 (SELECT seq FROM routine_dedup WHERE bot = ?1 AND routine = ?2 ORDER BY seq DESC LIMIT 1 OFFSET ?3)",
+                params![bot, routine, keep],
+            )
+            .map(drop)
+    }
+
+    /// Deletes all dedup digests recorded for `(bot, routine)`.
+    pub fn clear_dedup(&self, bot: &str, routine: &str) -> Result<()> {
+        self.0
+            .execute(
+                "DELETE FROM routine_dedup WHERE bot = ?1 AND routine = ?2",
+                [bot, routine],
+            )
+            .map(drop)
+    }
+
+    /// Dedup digests for `(bot, routine)`, newest first.
+    #[cfg(test)]
+    pub fn dedup_hashes(&self, bot: &str, routine: &str) -> Result<Vec<String>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT hash FROM routine_dedup WHERE bot = ?1 AND routine = ?2 ORDER BY seq DESC",
+        )?;
+        stmt.query_map([bot, routine], |r| r.get(0))?.collect()
     }
 
     /// Whether the bot may reach the whole disk. Unless the user said so, it is kept in its folder.
@@ -3938,15 +5029,21 @@ impl Store {
             .collect()
     }
 
-    /// What `bot` has not seen of the project's room, newest first: lines since its own last
-    /// one, not its own and not addressed to it (those reach it as prompts).
-    pub fn room_unseen(&self, project: &str, bot: &str, limit: usize) -> Result<Vec<RoomEntry>> {
+    /// What `bot` has not seen of the project's room before `before_seq`, newest first: lines
+    /// since its own last one, not its own and not addressed to it (those reach it as prompts).
+    pub fn room_unseen(
+        &self,
+        project: &str,
+        bot: &str,
+        before_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<RoomEntry>> {
         let mut stmt = self.0.prepare_cached(&format!(
-            "{ROOM} WHERE project = ?1 AND author != ?2 AND to_bot != ?2 AND seq > \
+            "{ROOM} WHERE project = ?1 AND author != ?2 AND to_bot != ?2 AND seq < ?4 AND seq > \
              (SELECT COALESCE(MAX(seq), 0) FROM room WHERE project = ?1 AND author = ?2) \
              ORDER BY seq DESC LIMIT ?3"
         ))?;
-        stmt.query_map(params![project, bot, limit as i64], room_row)?
+        stmt.query_map(params![project, bot, limit as i64, before_seq], room_row)?
             .collect()
     }
 
@@ -4126,9 +5223,22 @@ impl Store {
         };
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO file_copies(id, bot, project, conversation, path, earlier, after_sum, who, at, change, copies) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![k.id, bot, project, k.conversation, k.path, k.earlier, k.after, k.who, k.at, k.change, k.copies],
+            "INSERT INTO file_copies(id, bot, project, conversation, path, earlier, after_sum, who, at, change, copies, turn_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                k.id,
+                bot,
+                project,
+                k.conversation,
+                k.path,
+                k.earlier,
+                k.after,
+                k.who,
+                k.at,
+                k.change,
+                k.copies,
+                k.turn_id
+            ],
         )?;
         tx.execute(
             "DELETE FROM file_copies WHERE n IN (SELECT n FROM (SELECT n, \
@@ -4185,6 +5295,39 @@ impl Store {
                 params![id, at],
             )
             .map(drop)
+    }
+
+    /// Every bot copy kept during `turn_id` for `bot`, oldest first (`n ASC`).
+    pub fn turn_copies(&self, bot: &str, turn_id: &str) -> Result<Vec<Kept>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "SELECT {KEPT_COLUMNS} FROM file_copies \
+             WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 ORDER BY n ASC"
+        ))?;
+        stmt.query_map([bot, turn_id], kept_row)?.collect()
+    }
+
+    /// Marks every not-yet-undone bot copy of `turn_id` for `bot` as undone, and marks later
+    /// touches of the same path within the turn as already told so `untold()` emits one accurate
+    /// notice per reverted file (using the earliest row's `earlier IS NULL`).
+    pub fn set_turn_undone(&self, bot: &str, turn_id: &str, at: u64) -> Result<usize> {
+        let tx = self.0.unchecked_transaction()?;
+        let updated = tx.execute(
+            "UPDATE file_copies SET undone_at = ?3 \
+             WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 AND undone_at IS NULL",
+            params![bot, turn_id, at],
+        )?;
+        tx.execute(
+            "UPDATE file_copies SET told = 1 \
+             WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 \
+               AND n NOT IN ( \
+                   SELECT MIN(n) FROM file_copies \
+                   WHERE who = 'bot' AND bot = ?1 AND turn_id = ?2 \
+                   GROUP BY path \
+               )",
+            params![bot, turn_id],
+        )?;
+        tx.commit()?;
+        Ok(updated)
     }
 
     /// The earlier versions of the file at `path` (those with content), newest first.
@@ -4385,6 +5528,277 @@ impl Store {
         tx.commit()?;
         Ok(evicted)
     }
+
+    /// Enqueues a secret-scrubbed routine delivery for `bot` and enforces `MAX_OUTBOX_PER_BOT`
+    /// by pruning the oldest dead-lettered rows first.
+    pub fn enqueue_outbox(
+        &self,
+        bot: &str,
+        routine_id: &str,
+        kind: &str,
+        chat: &str,
+        text: &str,
+        now_ms: u64,
+    ) -> Result<i64> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, '', 0, ?6)",
+            params![bot, routine_id, kind, chat, text, now_ms],
+        )?;
+        let id = tx.last_insert_rowid();
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM delivery_outbox WHERE bot = ?1",
+            [bot],
+            |r| r.get(0),
+        )?;
+        let excess = (count as usize).saturating_sub(MAX_OUTBOX_PER_BOT);
+        if excess > 0 {
+            tx.execute(
+                "DELETE FROM delivery_outbox \
+                 WHERE id IN ( \
+                     SELECT id FROM delivery_outbox \
+                     WHERE bot = ?1 AND id != ?2 \
+                     ORDER BY dead_lettered DESC, id ASC \
+                     LIMIT ?3 \
+                 )",
+                params![bot, id, excess as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Reads one `delivery_outbox` row by id.
+    pub fn outbox_row(&self, id: i64) -> Result<Option<OutboxRow>> {
+        self.0
+            .query_row(
+                "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+                 FROM delivery_outbox WHERE id = ?1",
+                [id],
+                outbox_row_from,
+            )
+            .optional()
+    }
+
+    /// Non-dead-lettered outbox rows whose `next_retry_ms <= now_ms`, soonest first.
+    pub fn due_outbox(&self, now_ms: u64, limit: usize) -> Result<Vec<OutboxRow>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+             FROM delivery_outbox \
+             WHERE dead_lettered = 0 AND next_retry_ms <= ?1 \
+             ORDER BY next_retry_ms ASC, id ASC \
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![now_ms, limit as i64], outbox_row_from)?;
+        rows.collect()
+    }
+
+    /// Earliest `next_retry_ms` among non-dead-lettered outbox rows whose `id` is not in
+    /// `exclude_ids`.
+    pub fn next_outbox_due(&self, exclude_ids: &HashSet<i64>) -> Result<Option<u64>> {
+        let fetch = (exclude_ids.len() + 1) as i64;
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, next_retry_ms FROM delivery_outbox \
+             WHERE dead_lettered = 0 \
+             ORDER BY next_retry_ms ASC, id ASC \
+             LIMIT ?1",
+        )?;
+        let mut rows = stmt.query([fetch])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            if !exclude_ids.contains(&id) {
+                return Ok(Some(row.get(1)?));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Deletes a delivered outbox row.
+    pub fn delete_outbox(&self, id: i64) -> Result<()> {
+        self.0
+            .execute("DELETE FROM delivery_outbox WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Records a failed delivery attempt with scrubbed/truncated `error` and schedules the next
+    /// backoff delay from `backoff_ms`, or marks `dead_lettered = 1` once all retries are spent.
+    /// Returns `Ok(true)` when the row transitioned to dead-lettered.
+    pub fn record_outbox_failure(
+        &self,
+        id: i64,
+        error: &str,
+        now_ms: u64,
+        backoff_ms: &[u64; 3],
+    ) -> Result<bool> {
+        let tx = self.0.unchecked_transaction()?;
+        let current: Option<u32> = tx
+            .query_row(
+                "SELECT attempts FROM delivery_outbox WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(prev_attempts) = current else {
+            tx.commit()?;
+            return Ok(false);
+        };
+        let next_attempts = prev_attempts.saturating_add(1);
+        let dead = if let Some(&delay) = backoff_ms.get(prev_attempts as usize) {
+            let next_retry = now_ms.saturating_add(delay);
+            tx.execute(
+                "UPDATE delivery_outbox \
+                 SET attempts = ?2, next_retry_ms = ?3, last_error = ?4, dead_lettered = 0 \
+                 WHERE id = ?1",
+                params![id, next_attempts, next_retry, error],
+            )?;
+            false
+        } else {
+            tx.execute(
+                "UPDATE delivery_outbox \
+                 SET attempts = ?2, next_retry_ms = 0, last_error = ?3, dead_lettered = 1 \
+                 WHERE id = ?1",
+                params![id, next_attempts, error],
+            )?;
+            true
+        };
+        tx.commit()?;
+        Ok(dead)
+    }
+
+    /// Permanently marks an outbox row dead-lettered (e.g. missing channel token or unpaired chat).
+    pub fn dead_letter_outbox(&self, id: i64, error: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE delivery_outbox \
+             SET dead_lettered = 1, next_retry_ms = 0, last_error = ?2 \
+             WHERE id = ?1",
+            params![id, error],
+        )?;
+        Ok(())
+    }
+
+    /// All outbox rows belonging to `bot`, oldest first.
+    #[cfg(test)]
+    pub fn outbox_for_bot(&self, bot: &str) -> Result<Vec<OutboxRow>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+             FROM delivery_outbox WHERE bot = ?1 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([bot], outbox_row_from)?;
+        rows.collect()
+    }
+
+    /// Inserts or updates provenance metadata for one bot memory note.
+    pub fn upsert_memory_provenance(
+        &self,
+        bot: &str,
+        name: &str,
+        sha256: &str,
+        origin: &str,
+        updated_at: u64,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO memory_provenance(bot, name, sha256, origin, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(bot, name) DO UPDATE SET \
+                 sha256 = excluded.sha256, \
+                 origin = excluded.origin, \
+                 updated_at = excluded.updated_at",
+            params![bot, name, sha256, origin, updated_at],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the recorded provenance row for one bot memory note, if any.
+    #[cfg(test)]
+    pub fn memory_provenance(&self, bot: &str, name: &str) -> Result<Option<MemoryProvenance>> {
+        self.0
+            .query_row(
+                "SELECT sha256, origin, updated_at FROM memory_provenance \
+                 WHERE bot = ?1 AND name = ?2",
+                params![bot, name],
+                |r| {
+                    Ok(MemoryProvenance {
+                        sha256: r.get(0)?,
+                        origin: r.get(1)?,
+                        updated_at: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// Returns all recorded memory provenance rows for `bot`, keyed by note name.
+    pub fn all_memory_provenance(&self, bot: &str) -> Result<BTreeMap<String, MemoryProvenance>> {
+        let mut stmt = self.0.prepare(
+            "SELECT name, sha256, origin, updated_at FROM memory_provenance WHERE bot = ?1",
+        )?;
+        let rows = stmt
+            .query_map([bot], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    MemoryProvenance {
+                        sha256: r.get(1)?,
+                        origin: r.get(2)?,
+                        updated_at: r.get(3)?,
+                    },
+                ))
+            })?
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        Ok(rows)
+    }
+
+    /// Removes the provenance row for one bot memory note.
+    pub fn delete_memory_provenance(&self, bot: &str, name: &str) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM memory_provenance WHERE bot = ?1 AND name = ?2",
+            params![bot, name],
+        )?;
+        Ok(())
+    }
+}
+
+/// Maximum number of `delivery_outbox` rows retained per bot.
+pub const MAX_OUTBOX_PER_BOT: usize = 100;
+
+/// One row of `delivery_outbox`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutboxRow {
+    pub id: i64,
+    pub bot: String,
+    pub routine_id: String,
+    pub kind: String,
+    pub chat: String,
+    pub text: String,
+    #[allow(dead_code)]
+    pub attempts: u32,
+    #[allow(dead_code)]
+    pub next_retry_ms: u64,
+    #[allow(dead_code)]
+    pub last_error: String,
+    #[allow(dead_code)]
+    pub dead_lettered: bool,
+    #[allow(dead_code)]
+    pub created_at: u64,
+}
+
+fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
+    Ok(OutboxRow {
+        id: r.get(0)?,
+        bot: r.get(1)?,
+        routine_id: r.get(2)?,
+        kind: r.get(3)?,
+        chat: r.get(4)?,
+        text: r.get(5)?,
+        attempts: r.get(6)?,
+        next_retry_ms: r.get(7)?,
+        last_error: r.get(8)?,
+        dead_lettered: r.get::<_, i64>(9)? != 0,
+        created_at: r.get(10)?,
+    })
 }
 
 #[cfg(test)]
@@ -4482,6 +5896,7 @@ mod tests {
             bot: None,
             change: None,
             copies: 1,
+            turn_id: None,
             undone: false,
         };
         store.keep(Owner::Bot("b2"), &copy("other", 1)).unwrap();
@@ -4515,6 +5930,9 @@ mod tests {
             detail: None,
             by: None,
             tokens: None,
+            structured_output: None,
+            missed_count: None,
+            first_missed_at_ms: None,
         };
         for at in 1..=MAX_RUNS as u64 + 5 {
             store
@@ -4630,7 +6048,10 @@ mod tests {
                 .append(&c, 1, &serde_json::json!({"type": "prompt"}))
                 .unwrap();
             store.put_question(&c, "q", &serde_json::json!({})).unwrap();
-            store.enqueue(&c, "n", "text", false).unwrap();
+            store
+                .enqueue(&c, "n", "text", proto::TurnMode::Act, false)
+                .unwrap();
+            store.set_draft(id, &c, "draft", 1).unwrap();
             store.add_later(id, &c, 5, "note", 1).unwrap();
             conversation.insert(id, c);
             store
@@ -4660,6 +6081,7 @@ mod tests {
             store
                 .add_usage(id, "2026-01-01", &conversation[id], true, used)
                 .unwrap();
+            store.add_token_event(id, "chat", "m", used, 1).unwrap();
             let limit = TokenLimit {
                 day: Some(1),
                 ..TokenLimit::default()
@@ -4704,6 +6126,29 @@ mod tests {
                     &format!("sf_{id}.png"),
                 )
                 .unwrap();
+            store
+                .put_routine(
+                    id,
+                    &Routine {
+                        id: Some("r1".into()),
+                        name: "Routine".into(),
+                        prompt: "hi".into(),
+                        ..Routine::default()
+                    },
+                )
+                .unwrap();
+            store
+                .record_webhook_delivery(id, "r1", &format!("d_{id}"), 1_000)
+                .unwrap();
+            store
+                .set_routine_notepad(id, "r1", "cursor", Some("42"), 1)
+                .unwrap();
+            store
+                .enqueue_outbox(id, "r1", "telegram", "7", "digest", 1)
+                .unwrap();
+            store
+                .upsert_memory_provenance(id, "notes.md", &"a".repeat(64), "user", 1)
+                .unwrap();
         }
         store
             .put_mail(NewMail {
@@ -4744,7 +6189,13 @@ mod tests {
             assert_eq!(count(&store, table, "bot", "a"), 0, "{table}");
         }
         assert_eq!(count(&store, "conversations", "bot", "a"), 0);
+        assert_eq!(count(&store, "webhook_deliveries", "bot", "b"), 1);
+        assert_eq!(count(&store, "token_events", "bot", "b"), 1);
         assert_eq!(count(&store, "step_frames", "bot", "b"), 1);
+        assert_eq!(count(&store, "routine_notepad", "bot", "b"), 1);
+        assert_eq!(count(&store, "delivery_outbox", "bot", "b"), 1);
+        assert_eq!(count(&store, "memory_provenance", "bot", "b"), 1);
+        assert_eq!(count(&store, "conversation_drafts", "bot", "b"), 1);
         assert_eq!(count(&store, "memory_index", "bot", "a"), 0);
         assert_eq!(count(&store, "memory_index", "bot", "b"), 1);
         // Made after version 1, so not among the tables a version 1 database moves.
@@ -5745,6 +7196,1490 @@ mod tests {
             store.list_step_frames("b", None, None, 50).unwrap().len(),
             1
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ephemeral_conversations_fts_exclusion_promote_sweep_fork_and_current() {
+        let dir = std::env::temp_dir().join(format!(
+            "appd-store-ephemeral-convos-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1_000).unwrap();
+        store.create_bot("b", "Ben", 1_000).unwrap();
+
+        let normal_id = store.current_conversation("a").unwrap();
+        let normal = store.conversation(&normal_id).unwrap().unwrap();
+        assert!(!normal.ephemeral);
+        assert_eq!(normal.expires_at, None);
+
+        // Creating an off-the-record conversation later does NOT hijack `current_conversation`.
+        let eph1 = store.new_conversation_ephemeral("a", 2_000, true).unwrap();
+        assert!(eph1.ephemeral);
+        assert_eq!(eph1.expires_at, Some(2_000 + DEFAULT_EPHEMERAL_TTL_MS));
+        assert_eq!(store.current_conversation("a").unwrap(), normal_id);
+
+        let eph2 = store.new_conversation_ephemeral("a", 3_000, true).unwrap();
+
+        // Touching slides `expires_at` for ephemeral, and keeps `None` for normal.
+        store.touch_conversation(&normal_id, 5_000).unwrap();
+        assert_eq!(
+            store.conversation(&normal_id).unwrap().unwrap().expires_at,
+            None
+        );
+        store.touch_conversation(&eph1.id, 5_000).unwrap();
+        assert_eq!(
+            store.conversation(&eph1.id).unwrap().unwrap().expires_at,
+            Some(5_000 + DEFAULT_EPHEMERAL_TTL_MS)
+        );
+
+        // Layer 1: `append` skips `search_items` for ephemeral conversations.
+        store
+            .append(
+                &normal_id,
+                10,
+                &serde_json::json!({"type": "prompt", "nonce": "n0", "text": "regular zebra zx"}),
+            )
+            .unwrap();
+        store
+            .append(
+                &eph1.id,
+                20,
+                &serde_json::json!({"type": "prompt", "nonce": "n1", "text": "secret quartz qx"}),
+            )
+            .unwrap();
+        store
+            .append(
+                &eph1.id,
+                21,
+                &serde_json::json!({"type": "text", "delta": "part one "}),
+            )
+            .unwrap();
+        store
+            .append(
+                &eph1.id,
+                22,
+                &serde_json::json!({"type": "text", "delta": "cobalt vy"}),
+            )
+            .unwrap();
+        store
+            .append(
+                &eph1.id,
+                23,
+                &serde_json::json!({"type": "prompt", "nonce": "n2", "text": "second prompt"}),
+            )
+            .unwrap();
+        store
+            .append(
+                &eph2.id,
+                30,
+                &serde_json::json!({"type": "prompt", "nonce": "n3", "text": "other onyx ox"}),
+            )
+            .unwrap();
+
+        // Both trigram (>=3 chars) and short (<3 chars) queries exclude ephemeral conversations.
+        assert_eq!(store.search(Some("a"), None, "zebra", 10).unwrap().len(), 1);
+        assert_eq!(store.search(Some("a"), None, "zx", 10).unwrap().len(), 1);
+        assert!(
+            store
+                .search(Some("a"), None, "quartz", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.search(Some("a"), None, "qx", 10).unwrap().is_empty());
+        assert!(
+            store
+                .search(Some("a"), None, "cobalt", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.search(Some("a"), None, "vy", 10).unwrap().is_empty());
+
+        // Layer 2: `rebuild_search_index` keeps ephemeral conversations excluded.
+        rebuild_search_index(&store.0).unwrap();
+        assert_eq!(store.search(Some("a"), None, "zebra", 10).unwrap().len(), 1);
+        assert!(
+            store
+                .search(Some("a"), None, "quartz", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.search(Some("a"), None, "qx", 10).unwrap().is_empty());
+
+        // Layer 3: even if a row were somehow present in `search_items`, `search()` filters `c.ephemeral = 0` in both branches.
+        store
+            .0
+            .execute(
+                "INSERT INTO search_items(seq, conversation, at, kind, text) VALUES (99999, ?1, 99, 'user', 'leaked topaz tx')",
+                [&eph2.id],
+            )
+            .unwrap();
+        assert!(
+            store
+                .search(Some("a"), None, "topaz", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.search(Some("a"), None, "tx", 10).unwrap().is_empty());
+        store
+            .0
+            .execute("DELETE FROM search_items WHERE seq = 99999", [])
+            .unwrap();
+
+        // `fork_conversation` inherits `ephemeral` and `expires_at` from `from`.
+        let forked = store.fork_conversation(&eph1.id, "n2", 6_000).unwrap();
+        assert!(forked.ephemeral);
+        assert_eq!(forked.expires_at, Some(5_000 + DEFAULT_EPHEMERAL_TTL_MS));
+
+        // `promote_conversation`: rejects wrong bot, backfills ONLY this conversation, and is idempotent.
+        assert!(!store.promote_conversation("b", &eph1.id).unwrap());
+        assert!(store.conversation(&eph1.id).unwrap().unwrap().ephemeral);
+
+        assert!(store.promote_conversation("a", &eph1.id).unwrap());
+        let promoted = store.conversation(&eph1.id).unwrap().unwrap();
+        assert!(!promoted.ephemeral);
+        assert_eq!(promoted.expires_at, None);
+        // Idempotent second call returns false.
+        assert!(!store.promote_conversation("a", &eph1.id).unwrap());
+
+        // Promoted conversation is now searchable in both trigram and short-query branches,
+        // including its coalesced reply, while `eph2` and `forked` remain excluded.
+        let hits = store.search(Some("a"), None, "quartz", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].conversation, eph1.id);
+        let reply_hits = store
+            .search(Some("a"), None, "part one cobalt", 10)
+            .unwrap();
+        assert_eq!(reply_hits.len(), 1);
+        assert_eq!(reply_hits[0].kind, "reply");
+        assert_eq!(store.search(Some("a"), None, "qx", 10).unwrap().len(), 1);
+        assert_eq!(store.search(Some("a"), None, "vy", 10).unwrap().len(), 1);
+        assert!(
+            store
+                .search(Some("a"), None, "onyx", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.search(Some("a"), None, "ox", 10).unwrap().is_empty());
+
+        // `sweep_expired_conversations`: respects expiry, `skip`, and last-conversation guard.
+        store.set_session(&eph2.id, "sess-eph2").unwrap();
+        store.set_session(&forked.id, "sess-forked").unwrap();
+        let eph2_exp = store
+            .conversation(&eph2.id)
+            .unwrap()
+            .unwrap()
+            .expires_at
+            .unwrap();
+        let forked_exp = store
+            .conversation(&forked.id)
+            .unwrap()
+            .unwrap()
+            .expires_at
+            .unwrap();
+
+        // Next expiry before `eph2_exp` is `eph2_exp`.
+        assert_eq!(store.next_ephemeral_expiry(1_000).unwrap(), Some(eph2_exp));
+
+        // Sweeping at `eph2_exp` with `eph2` skipped deletes nothing.
+        let skipped = store
+            .sweep_expired_conversations(eph2_exp, &[eph2.id.as_str()])
+            .unwrap();
+        assert!(skipped.is_empty());
+        assert!(store.conversation(&eph2.id).unwrap().is_some());
+
+        // Sweeping at `eph2_exp` without skipping deletes `eph2` (and returns its session), leaving `forked` (expires later).
+        let swept = store.sweep_expired_conversations(eph2_exp, &[]).unwrap();
+        assert_eq!(
+            swept,
+            vec![(
+                "a".to_owned(),
+                eph2.id.clone(),
+                Some("sess-eph2".to_owned())
+            )]
+        );
+        assert!(store.conversation(&eph2.id).unwrap().is_none());
+        assert!(store.conversation(&forked.id).unwrap().is_some());
+
+        // Sweeping at `forked_exp` deletes `forked` too, keeping `normal` and promoted `eph1`.
+        let swept2 = store.sweep_expired_conversations(forked_exp, &[]).unwrap();
+        assert_eq!(
+            swept2,
+            vec![(
+                "a".to_owned(),
+                forked.id.clone(),
+                Some("sess-forked".to_owned())
+            )]
+        );
+        assert!(store.conversation(&normal_id).unwrap().is_some());
+        assert!(store.conversation(&eph1.id).unwrap().is_some());
+
+        // Last-conversation guard: bot `b` has 2 expired ephemeral conversations and 0 normal ones -> deletes 1, keeps 1.
+        let b_default = store.current_conversation("b").unwrap();
+        let b_eph = store.new_conversation_ephemeral("b", 100, true).unwrap();
+        store
+            .0
+            .execute(
+                "UPDATE conversations SET ephemeral = 1, expires_at = 200 WHERE id = ?1",
+                [&b_default],
+            )
+            .unwrap();
+        let b_swept = store
+            .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[])
+            .unwrap();
+        assert_eq!(b_swept.len(), 1);
+        assert_eq!(store.conversations("b").unwrap().len(), 1);
+        // Sweeping again never deletes bot `b`'s last remaining conversation.
+        let b_swept_again = store
+            .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[])
+            .unwrap();
+        assert!(b_swept_again.is_empty());
+        assert_eq!(store.conversations("b").unwrap().len(), 1);
+        let _ = b_eph;
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn auto_route_fast_migrates_legacy_table_and_survives_fast_model_changes() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-auto-route-fast-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("app.db");
+
+        // Simulate a v3 database created before `fast_models.auto_route` existed.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "PRAGMA user_version = 3;
+                 CREATE TABLE bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, project TEXT);
+                 CREATE TABLE fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
+                 INSERT INTO bots(id, name, created_at) VALUES ('a', 'Ada', 1);
+                 INSERT INTO fast_models(bot, model) VALUES ('a', 'legacy-fast');",
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(&db).unwrap();
+        assert_eq!(
+            store.fast_model("a").unwrap().as_deref(),
+            Some("legacy-fast")
+        );
+        assert!(!store.auto_route_fast("a").unwrap());
+
+        // Enabling auto_route preserves the existing fast model.
+        store.set_auto_route_fast("a", true).unwrap();
+        assert!(store.auto_route_fast("a").unwrap());
+        assert_eq!(
+            store.fast_model("a").unwrap().as_deref(),
+            Some("legacy-fast")
+        );
+
+        // Changing and clearing fast_model never wipes auto_route.
+        store.set_fast_model("a", "fast-v2").unwrap();
+        assert!(store.auto_route_fast("a").unwrap());
+        assert_eq!(store.fast_model("a").unwrap().as_deref(), Some("fast-v2"));
+
+        store.set_fast_model("a", "").unwrap();
+        assert!(store.auto_route_fast("a").unwrap());
+        assert_eq!(store.fast_model("a").unwrap(), None);
+
+        // Disabling auto_route with empty model removes the row cleanly.
+        store.set_auto_route_fast("a", false).unwrap();
+        assert!(!store.auto_route_fast("a").unwrap());
+        assert_eq!(store.fast_model("a").unwrap(), None);
+
+        // Enabling auto_route before a fast_model is set works even on a migrated table.
+        store.set_auto_route_fast("a", true).unwrap();
+        assert!(store.auto_route_fast("a").unwrap());
+        assert_eq!(store.fast_model("a").unwrap(), None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fts5_structured_filters_sanitization_and_recency_ranking() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-fts-filters-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Bot A", 1).unwrap();
+        let conv = store.current_conversation("a").unwrap();
+
+        let jan10 = proto::memory::utc_day_start_ms("2026-01-10").unwrap() + 1000;
+        let feb10 = proto::memory::utc_day_start_ms("2026-02-10").unwrap() + 1000;
+        let mar10 = proto::memory::utc_day_start_ms("2026-03-10").unwrap() + 1000;
+
+        let p_cpp = store
+            .append(
+                &conv,
+                jan10,
+                &serde_json::json!({"type": "prompt", "nonce": "n1", "text": "Using C++ with foo-bar and a:b syntax"}),
+            )
+            .unwrap();
+        let p_ops = store
+            .append(
+                &conv,
+                feb10,
+                &serde_json::json!({"type": "prompt", "nonce": "n2", "text": "Boolean AND OR ( NEAR * ^ tokens here"}),
+            )
+            .unwrap();
+        let p_excl = store
+            .append(
+                &conv,
+                mar10,
+                &serde_json::json!({"type": "prompt", "nonce": "n3", "text": "Deploy checklist skip staging"}),
+            )
+            .unwrap();
+
+        // Special FTS5 characters never error and return exact matches.
+        assert_eq!(store.search(None, None, "C++", 10).unwrap()[0].seq, p_cpp);
+        assert_eq!(
+            store.search(None, None, "foo-bar", 10).unwrap()[0].seq,
+            p_cpp
+        );
+        assert_eq!(store.search(None, None, "a:b", 10).unwrap()[0].seq, p_cpp);
+        assert_eq!(
+            store.search(None, None, "AND OR (", 10).unwrap()[0].seq,
+            p_ops
+        );
+        assert_eq!(
+            store.search(None, None, "AND OR NEAR", 10).unwrap()[0].seq,
+            p_ops
+        );
+        assert_eq!(store.search(None, None, "* ^ (", 10).unwrap()[0].seq, p_ops);
+
+        // Structured filters in transcript search: after/before/exclusion/invalid date literal.
+        let after_feb = store.search(None, None, "after:2026-02-01", 10).unwrap();
+        assert_eq!(after_feb.len(), 2);
+        assert_eq!(after_feb[0].seq, p_excl);
+        assert_eq!(after_feb[1].seq, p_ops);
+
+        let before_jan = store.search(None, None, "before:2026-01-10", 10).unwrap();
+        assert_eq!(before_jan.len(), 1);
+        assert_eq!(before_jan[0].seq, p_cpp);
+
+        let excl = store.search(None, None, "Deploy -staging", 10).unwrap();
+        assert!(excl.is_empty());
+        let invalid_date = store.search(None, None, "after:2026-02-30", 10).unwrap();
+        assert!(invalid_date.is_empty());
+
+        // Memory notes: file filter, filter-only fallback snippet, pinned vs stale recency ranking.
+        let old_pinned = "---\npinned: true\n---\nArchitecture note about C++ foo-bar a:b AND OR (";
+        let mid_regular = "Architecture note about C++ in mid february for production";
+        let fresh_regular = "Architecture note about C++ staging deploy";
+        let long_body = format!("---\npinned: false\n---\n{}", "word ".repeat(30));
+
+        store
+            .upsert_memory(Owner::Bot("a"), "arch.md", old_pinned, jan10)
+            .unwrap();
+        store
+            .upsert_memory(Owner::Bot("a"), "mid.md", mid_regular, feb10)
+            .unwrap();
+        store
+            .upsert_memory(Owner::Bot("a"), "fresh.md", fresh_regular, mar10)
+            .unwrap();
+        store
+            .upsert_memory(Owner::Bot("a"), "long.md", &long_body, mar10)
+            .unwrap();
+
+        // Filter-only query produces bounded <= 80-char snippet.
+        let filter_only = store
+            .search_memory_at(Some("a"), None, "file:long.md after:2026-03-01", 10, mar10)
+            .unwrap();
+        assert_eq!(filter_only.len(), 1);
+        assert!(filter_only[0].snippet.chars().count() <= FILTER_ONLY_SNIPPET_CHARS);
+        assert!(filter_only[0].snippet.ends_with('…'));
+
+        // Pinned note from Jan 10 outranks stale non-pinned note from Feb 10 when now is Mar 20.
+        let mar20 = proto::memory::utc_day_start_ms("2026-03-20").unwrap();
+        let ranked = store
+            .search_memory_at(Some("a"), None, "Architecture -staging", 10, mar20)
+            .unwrap();
+        assert_eq!(
+            ranked.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+            vec!["arch.md", "mid.md"]
+        );
+
+        // `file:` + special chars in memory search.
+        let file_hits = store
+            .search_memory_at(
+                Some("a"),
+                None,
+                "file:arch C++ foo-bar a:b AND OR (",
+                10,
+                mar20,
+            )
+            .unwrap();
+        assert_eq!(file_hits.len(), 1);
+        assert_eq!(file_hits[0].name, "arch.md");
+
+        // Regression tests for UTF-8 char-boundary safety in `tokenize_query`, NUL bytes,
+        // empty quotes, malformed dates, and short (<3 char) non-ASCII queries.
+        let p_utf8 = store
+            .append(
+                &conv,
+                mar10,
+                &serde_json::json!({
+                    "type": "prompt",
+                    "nonce": "n_utf8",
+                    "text": "Tokens: 12345é a日本語 test 😀 café 日本"
+                }),
+            )
+            .unwrap();
+        for q in ["12345é", "a日本語", "test 😀", "é", "日本"] {
+            let hits = store.search(None, None, q, 10).unwrap();
+            assert_eq!(hits.len(), 1, "query `{q}`");
+            assert_eq!(hits[0].seq, p_utf8);
+        }
+        for safe_empty in ["", "\"\"", "foo\0bar", "after:9999-99-99", "after:notadate"] {
+            assert!(
+                store.search(None, None, safe_empty, 10).unwrap().is_empty(),
+                "query `{safe_empty}` should not panic or error"
+            );
+            assert!(
+                store
+                    .search_memory_at(Some("a"), None, safe_empty, 10, mar20)
+                    .unwrap()
+                    .is_empty(),
+                "memory query `{safe_empty}` should not panic or error"
+            );
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn webhook_deliveries_dedup_prunes_by_ttl_cap_and_delete_bot() {
+        let dir = std::env::temp_dir().join(format!(
+            "appd-store-webhook-deliveries-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        // Verify idempotent migration adds webhook_hmac_header and webhook_rate_limit to an older
+        // `routines` table without losing rows.
+        {
+            let store = Store::open(&db_path).unwrap();
+            store.create_bot("legacy", "Legacy", 1).unwrap();
+            store
+                .0
+                .execute_batch(
+                    "DROP TABLE routines;
+                     CREATE TABLE routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, PRIMARY KEY(bot, id));",
+                )
+                .unwrap();
+        }
+        let store = Store::open(&db_path).unwrap();
+        assert!(has_column(&store.0, "routines", "webhook_hmac_header").unwrap());
+        assert!(has_column(&store.0, "routines", "webhook_rate_limit").unwrap());
+        store.delete_bot("legacy").unwrap();
+
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bob", 1).unwrap();
+
+        let base = 10_000_000_u64;
+        assert!(!store.has_webhook_delivery("a", "r1", "d1", base).unwrap());
+        store
+            .record_webhook_delivery("a", "r1", "d1", base)
+            .unwrap();
+        assert!(
+            store
+                .has_webhook_delivery("a", "r1", "d1", base + 1_000)
+                .unwrap()
+        );
+        // Different routine or bot does not collide.
+        assert!(
+            !store
+                .has_webhook_delivery("a", "r2", "d1", base + 1_000)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_webhook_delivery("b", "r1", "d1", base + 1_000)
+                .unwrap()
+        );
+
+        // After 24h TTL, `d1` is expired and pruned on next write.
+        let after_ttl = base + WEBHOOK_DELIVERY_TTL_MS;
+        assert!(
+            !store
+                .has_webhook_delivery("a", "r1", "d1", after_ttl)
+                .unwrap()
+        );
+        store
+            .record_webhook_delivery("a", "r1", "d2", after_ttl)
+            .unwrap();
+        assert_eq!(count(&store, "webhook_deliveries", "bot", "a"), 1);
+
+        // Per-routine cap at 1000 evicts oldest entries first.
+        let cap = MAX_WEBHOOK_DELIVERIES_PER_ROUTINE;
+        for i in 0..(cap + 5) {
+            store
+                .record_webhook_delivery("a", "r2", &format!("id-{i}"), after_ttl + i as u64)
+                .unwrap();
+        }
+        let r2_count: i64 = store
+            .0
+            .query_row(
+                "SELECT count(*) FROM webhook_deliveries WHERE bot = 'a' AND routine = 'r2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(r2_count as usize, cap);
+        // Oldest 5 evicted; newest retained.
+        assert!(
+            !store
+                .has_webhook_delivery("a", "r2", "id-0", after_ttl + cap as u64 + 10)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_webhook_delivery("a", "r2", "id-4", after_ttl + cap as u64 + 10)
+                .unwrap()
+        );
+        assert!(
+            store
+                .has_webhook_delivery("a", "r2", "id-5", after_ttl + cap as u64 + 10)
+                .unwrap()
+        );
+        assert!(
+            store
+                .has_webhook_delivery(
+                    "a",
+                    "r2",
+                    &format!("id-{}", cap + 4),
+                    after_ttl + cap as u64 + 10
+                )
+                .unwrap()
+        );
+
+        // `delete_bot` removes all webhook_deliveries rows for bot `a` and keeps bot `b`.
+        store
+            .record_webhook_delivery("b", "r1", "keep-b", after_ttl)
+            .unwrap();
+        store.delete_bot("a").unwrap();
+        assert_eq!(count(&store, "webhook_deliveries", "bot", "a"), 0);
+        assert_eq!(count(&store, "webhook_deliveries", "bot", "b"), 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn disabling_or_rotating_webhook_deletes_keychain_secret_and_stale_deliveries() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-webhook-disable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+        let kc_path = dir.join("test.keychain");
+
+        keychain::with_test_keychain(kc_path, || {
+            let store = Store::open(&db_path).unwrap();
+            store.create_bot("a", "Ada", 1).unwrap();
+
+            let secret = format!("test-whsec-{}", std::process::id());
+            store
+                .set_routine_webhook_secret("a", "r1", &secret)
+                .unwrap();
+            let mut r1 = Routine {
+                id: Some("r1".into()),
+                name: "Hook 1".into(),
+                prompt: "Run.".into(),
+                enabled: true,
+                webhook: true,
+                chat: true,
+                hook_token: Some("tok-1".into()),
+                has_webhook_secret: true,
+                webhook_hmac_header: Some("X-Hub-Signature-256".into()),
+                webhook_rate_limit: Some(15),
+                ..Routine::default()
+            };
+            store.put_routine("a", &r1).unwrap();
+            let r2 = Routine {
+                id: Some("r2".into()),
+                name: "Hook 2".into(),
+                prompt: "Run.".into(),
+                enabled: true,
+                webhook: true,
+                hook_token: Some("tok-2".into()),
+                ..Routine::default()
+            };
+            store.put_routine("a", &r2).unwrap();
+
+            let now = 5_000_000_u64;
+            store.record_webhook_delivery("a", "r1", "d1", now).unwrap();
+            store.record_webhook_delivery("a", "r2", "d2", now).unwrap();
+            assert_eq!(
+                keychain::get_webhook_secret("a", "r1").unwrap().as_deref(),
+                Some(secret.as_str())
+            );
+            assert!(
+                store
+                    .has_webhook_delivery("a", "r1", "d1", now + 1)
+                    .unwrap()
+            );
+
+            // Same-token update preserves deliveries.
+            r1.name = "Hook 1 Renamed".into();
+            store.put_routine("a", &r1).unwrap();
+            assert!(
+                store
+                    .has_webhook_delivery("a", "r1", "d1", now + 2)
+                    .unwrap()
+            );
+
+            // Rotating the webhook token clears stale deliveries for `r1` only.
+            r1.hook_token = Some("tok-1-rotated".into());
+            store.put_routine("a", &r1).unwrap();
+            assert!(
+                !store
+                    .has_webhook_delivery("a", "r1", "d1", now + 3)
+                    .unwrap()
+            );
+            assert!(
+                store
+                    .has_webhook_delivery("a", "r2", "d2", now + 3)
+                    .unwrap()
+            );
+
+            // Record another delivery on `r1`, then disable `webhook: false`.
+            store
+                .record_webhook_delivery("a", "r1", "d-before-off", now + 4)
+                .unwrap();
+            assert!(
+                store
+                    .has_webhook_delivery("a", "r1", "d-before-off", now + 5)
+                    .unwrap()
+            );
+            r1.webhook = false;
+            store.put_routine("a", &r1).unwrap();
+
+            // Keychain signing secret AND `webhook_deliveries` for `r1` are both deleted,
+            // while `r2`'s deliveries remain untouched.
+            assert_eq!(keychain::get_webhook_secret("a", "r1").unwrap(), None);
+            assert!(
+                !store
+                    .has_webhook_delivery("a", "r1", "d-before-off", now + 6)
+                    .unwrap()
+            );
+            assert!(
+                store
+                    .has_webhook_delivery("a", "r2", "d2", now + 6)
+                    .unwrap()
+            );
+            let loaded = store
+                .routines_without_tokens("a")
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id.as_deref() == Some("r1"))
+                .unwrap();
+            assert!(!loaded.has_webhook_secret);
+            assert_eq!(loaded.webhook_hmac_header, None);
+            assert_eq!(loaded.webhook_rate_limit, None);
+        });
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn routine_dedup_prunes_and_cleans_up_on_delete_routine_and_delete_bot() {
+        assert!(BOT_TABLES.contains(&"routine_dedup"));
+
+        let dir = std::env::temp_dir().join(format!("appd-store-dedup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bob", 1).unwrap();
+
+        let make_routine = |id: &str| Routine {
+            id: Some(id.into()),
+            name: format!("Watch {id}"),
+            prompt: "Look.".into(),
+            enabled: true,
+            chat: true,
+            ..Routine::default()
+        };
+        store.put_routine("a", &make_routine("r1")).unwrap();
+        store.put_routine("a", &make_routine("r2")).unwrap();
+        store.put_routine("b", &make_routine("r1")).unwrap();
+
+        // Ring pruning keeps at most N newest digests.
+        for (i, h) in ["h1", "h2", "h3", "h4", "h5"].iter().enumerate() {
+            store
+                .record_dedup_hash("a", "r1", h, (i as u64 + 1) * 100, 3)
+                .unwrap();
+        }
+        assert_eq!(
+            store.dedup_hashes("a", "r1").unwrap(),
+            vec!["h5", "h4", "h3"]
+        );
+        assert!(store.has_dedup_hash("a", "r1", "h3", 3).unwrap());
+        assert!(store.has_dedup_hash("a", "r1", "h5", 3).unwrap());
+        assert!(!store.has_dedup_hash("a", "r1", "h2", 3).unwrap());
+        assert!(!store.has_dedup_hash("a", "r1", "h3", 2).unwrap());
+
+        store.record_dedup_hash("a", "r2", "other", 10, 5).unwrap();
+        store.record_dedup_hash("b", "r1", "bob", 10, 5).unwrap();
+
+        // delete_routine deletes routine_dedup for (bot, id) only.
+        assert!(store.delete_routine("a", "r1").unwrap());
+        assert!(store.dedup_hashes("a", "r1").unwrap().is_empty());
+        assert_eq!(store.dedup_hashes("a", "r2").unwrap(), vec!["other"]);
+        assert_eq!(store.dedup_hashes("b", "r1").unwrap(), vec!["bob"]);
+
+        // delete_bot cascades routine_dedup rows for that bot.
+        store.delete_bot("a").unwrap();
+        assert!(store.dedup_hashes("a", "r2").unwrap().is_empty());
+        assert_eq!(store.dedup_hashes("b", "r1").unwrap(), vec!["bob"]);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn routine_notepad_crud_bounds_and_cascade_deletes() {
+        let dir = std::env::temp_dir().join(format!("appd-store-notepad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+        let mk_routine = |id: &str| Routine {
+            id: Some(id.into()),
+            name: format!("Routine {id}"),
+            prompt: "check".into(),
+            ..Routine::default()
+        };
+        store.put_routine("b1", &mk_routine("r1")).unwrap();
+        store.put_routine("b1", &mk_routine("r2")).unwrap();
+
+        // Missing bot or routine returns NotFound.
+        assert!(matches!(
+            store.set_routine_notepad("ghost", "r1", "k", Some("v"), 1),
+            Err(NotepadError::NotFound)
+        ));
+        assert!(matches!(
+            store.set_routine_notepad("b1", "missing", "k", Some("v"), 1),
+            Err(NotepadError::NotFound)
+        ));
+
+        // Invalid keys are rejected; 64-byte valid key is accepted.
+        for bad in [
+            "",
+            "a b",
+            "a/b",
+            "a=b",
+            "café",
+            &"k".repeat(MAX_NOTEPAD_KEY + 1),
+        ] {
+            assert!(
+                matches!(
+                    store.set_routine_notepad("b1", "r1", bad, Some("v"), 1),
+                    Err(NotepadError::Invalid(_))
+                ),
+                "expected invalid key for {bad:?}"
+            );
+        }
+        let max_key = "A".repeat(MAX_NOTEPAD_KEY);
+        store
+            .set_routine_notepad("b1", "r1", &max_key, Some("ok"), 10)
+            .unwrap();
+        store
+            .set_routine_notepad("b1", "r1", "a.b-c_1", Some("first"), 20)
+            .unwrap();
+
+        // Reads come back sorted by key.
+        let entries = store.routine_notepad("b1", "r1").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].key, max_key);
+        assert_eq!(entries[0].value, "ok");
+        assert_eq!(entries[0].updated_at, 10);
+        assert_eq!(entries[1].key, "a.b-c_1");
+        assert_eq!(entries[1].value, "first");
+        assert_eq!(entries[1].updated_at, 20);
+
+        // Update existing key and idempotent delete.
+        store
+            .set_routine_notepad("b1", "r1", "a.b-c_1", Some("second"), 30)
+            .unwrap();
+        assert_eq!(
+            store.routine_notepad("b1", "r1").unwrap()[1].value,
+            "second"
+        );
+        store
+            .set_routine_notepad("b1", "r1", &max_key, None, 40)
+            .unwrap();
+        store
+            .set_routine_notepad("b1", "r1", "never-existed", None, 41)
+            .unwrap();
+        store
+            .set_routine_notepad("b1", "r1", "a.b-c_1", None, 42)
+            .unwrap();
+        assert!(store.routine_notepad("b1", "r1").unwrap().is_empty());
+
+        // Value limit (16 KiB) and per-routine total limit (64 KiB = 4 * 16 KiB).
+        let over_val = "x".repeat(MAX_NOTEPAD_VALUE + 1);
+        assert!(matches!(
+            store.set_routine_notepad("b1", "r1", "big", Some(&over_val), 50),
+            Err(NotepadError::Invalid(_))
+        ));
+        let full_val = "v".repeat(MAX_NOTEPAD_VALUE);
+        for i in 0..4 {
+            store
+                .set_routine_notepad("b1", "r1", &format!("chunk_{i}"), Some(&full_val), 50)
+                .unwrap();
+        }
+        assert!(matches!(
+            store.set_routine_notepad("b1", "r1", "overflow", Some("x"), 51),
+            Err(NotepadError::Invalid(_))
+        ));
+        // Updating an existing key while at 64 KiB succeeds when the new total stays <= 64 KiB.
+        store
+            .set_routine_notepad("b1", "r1", "chunk_0", Some(&full_val), 52)
+            .unwrap();
+        for i in 0..4 {
+            store
+                .set_routine_notepad("b1", "r1", &format!("chunk_{i}"), None, 53)
+                .unwrap();
+        }
+
+        // 32-key cap per routine.
+        for i in 0..MAX_NOTEPAD_KEYS {
+            store
+                .set_routine_notepad("b1", "r1", &format!("k{i:02}"), Some("1"), 60)
+                .unwrap();
+        }
+        assert!(matches!(
+            store.set_routine_notepad("b1", "r1", "k32", Some("1"), 61),
+            Err(NotepadError::Invalid(_))
+        ));
+        // Updating an existing key at 32 keys succeeds.
+        store
+            .set_routine_notepad("b1", "r1", "k00", Some("updated"), 62)
+            .unwrap();
+        // Deleting one key frees a slot.
+        store
+            .set_routine_notepad("b1", "r1", "k00", None, 63)
+            .unwrap();
+        store
+            .set_routine_notepad("b1", "r1", "k32", Some("ok"), 64)
+            .unwrap();
+
+        // Deleting a routine cascades its notepad rows without affecting other routines.
+        store
+            .set_routine_notepad("b1", "r2", "keep", Some("yes"), 70)
+            .unwrap();
+        assert!(store.delete_routine("b1", "r1").unwrap());
+        assert!(store.routine_notepad("b1", "r1").unwrap().is_empty());
+        assert_eq!(store.routine_notepad("b1", "r2").unwrap().len(), 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn delivery_outbox_enqueue_retry_backoff_dead_letter_and_cap_pruning() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-delivery-outbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bo", 1).unwrap();
+
+        let backoff = [30_000, 120_000, 600_000];
+        let id = store
+            .enqueue_outbox("a", "r1", "telegram", "7", "daily summary", 1_000)
+            .unwrap();
+        let due = store.due_outbox(1_000, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, id);
+        assert_eq!(due[0].attempts, 0);
+        assert!(!due[0].dead_lettered);
+
+        // Excluded in-flight id is skipped by next_outbox_due.
+        let mut inflight = HashSet::new();
+        inflight.insert(id);
+        assert_eq!(store.next_outbox_due(&inflight).unwrap(), None);
+        assert_eq!(store.next_outbox_due(&HashSet::new()).unwrap(), Some(1_000));
+
+        // Initial send fails -> retry #1 scheduled +30_000 ms.
+        assert!(
+            !store
+                .record_outbox_failure(id, "err-1", 1_000, &backoff)
+                .unwrap()
+        );
+        let row = store.outbox_row(id).unwrap().unwrap();
+        assert_eq!(row.attempts, 1);
+        assert_eq!(row.next_retry_ms, 31_000);
+        assert_eq!(row.last_error, "err-1");
+        assert!(!row.dead_lettered);
+        assert!(store.due_outbox(30_999, 10).unwrap().is_empty());
+        assert_eq!(store.due_outbox(31_000, 10).unwrap().len(), 1);
+
+        // Retry #1 fails -> retry #2 scheduled +120_000 ms.
+        assert!(
+            !store
+                .record_outbox_failure(id, "err-2", 31_000, &backoff)
+                .unwrap()
+        );
+        let row = store.outbox_row(id).unwrap().unwrap();
+        assert_eq!(row.attempts, 2);
+        assert_eq!(row.next_retry_ms, 151_000);
+        assert!(!row.dead_lettered);
+
+        // Retry #2 fails -> retry #3 scheduled +600_000 ms.
+        assert!(
+            !store
+                .record_outbox_failure(id, "err-3", 151_000, &backoff)
+                .unwrap()
+        );
+        let row = store.outbox_row(id).unwrap().unwrap();
+        assert_eq!(row.attempts, 3);
+        assert_eq!(row.next_retry_ms, 751_000);
+        assert!(!row.dead_lettered);
+
+        // Retry #3 fails -> dead_lettered = true and no longer returned as due.
+        assert!(
+            store
+                .record_outbox_failure(id, "err-4", 751_000, &backoff)
+                .unwrap()
+        );
+        let row = store.outbox_row(id).unwrap().unwrap();
+        assert_eq!(row.attempts, 4);
+        assert!(row.dead_lettered);
+        assert_eq!(row.last_error, "err-4");
+        assert!(store.due_outbox(9_999_999, 10).unwrap().is_empty());
+        assert_eq!(store.next_outbox_due(&HashSet::new()).unwrap(), None);
+
+        // Successful delivery deletes its row.
+        let ok_id = store
+            .enqueue_outbox("a", "r1", "telegram", "7", "ok msg", 2_000)
+            .unwrap();
+        store.delete_outbox(ok_id).unwrap();
+        assert!(store.outbox_row(ok_id).unwrap().is_none());
+
+        // Cap enforcement: 100 rows max per bot, pruning oldest dead-lettered rows first
+        // without touching bot "b".
+        let b_id = store
+            .enqueue_outbox("b", "rb", "telegram", "9", "other bot", 2_000)
+            .unwrap();
+        // Currently bot "a" has 1 dead-lettered row (`id`). Add 2 more dead-lettered rows,
+        // then 100 live rows -> all 3 oldest dead-lettered rows must be pruned, keeping the
+        // 100 newest live rows.
+        let dl2 = store
+            .enqueue_outbox("a", "r1", "telegram", "7", "dl-2", 3_000)
+            .unwrap();
+        store.dead_letter_outbox(dl2, "missing token").unwrap();
+        let dl3 = store
+            .enqueue_outbox("a", "r1", "telegram", "7", "dl-3", 3_001)
+            .unwrap();
+        store.dead_letter_outbox(dl3, "unpaired chat").unwrap();
+        for i in 0..MAX_OUTBOX_PER_BOT {
+            store
+                .enqueue_outbox(
+                    "a",
+                    "r1",
+                    "telegram",
+                    "7",
+                    &format!("live-{i}"),
+                    4_000 + i as u64,
+                )
+                .unwrap();
+        }
+        let remaining = store.outbox_for_bot("a").unwrap();
+        assert_eq!(remaining.len(), MAX_OUTBOX_PER_BOT);
+        assert!(store.outbox_row(id).unwrap().is_none());
+        assert!(store.outbox_row(dl2).unwrap().is_none());
+        assert!(store.outbox_row(dl3).unwrap().is_none());
+        assert!(remaining.iter().all(|r| !r.dead_lettered));
+        assert_eq!(remaining[0].text, "live-0");
+        assert_eq!(remaining[MAX_OUTBOX_PER_BOT - 1].text, "live-99");
+        assert!(store.outbox_row(b_id).unwrap().is_some());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn memory_provenance_upsert_get_delete_and_cascade() {
+        let dir = std::env::temp_dir().join(format!("appd-store-mem-prov-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bo", 1).unwrap();
+
+        assert_eq!(store.memory_provenance("a", "prefs.md").unwrap(), None);
+
+        let sha1 = "1".repeat(64);
+        let sha2 = "2".repeat(64);
+        store
+            .upsert_memory_provenance("a", "prefs.md", &sha1, "user", 100)
+            .unwrap();
+        assert_eq!(
+            store.memory_provenance("a", "prefs.md").unwrap(),
+            Some(MemoryProvenance {
+                sha256: sha1.clone(),
+                origin: "user".into(),
+                updated_at: 100,
+            })
+        );
+
+        // Upsert replaces sha256, origin, and updated_at.
+        store
+            .upsert_memory_provenance("a", "prefs.md", &sha2, "untrusted_turn", 200)
+            .unwrap();
+        assert_eq!(
+            store.memory_provenance("a", "prefs.md").unwrap(),
+            Some(MemoryProvenance {
+                sha256: sha2.clone(),
+                origin: "untrusted_turn".into(),
+                updated_at: 200,
+            })
+        );
+
+        store
+            .upsert_memory_provenance("a", "other.md", &sha1, "bot", 150)
+            .unwrap();
+        store
+            .upsert_memory_provenance("b", "prefs.md", &sha1, "user", 120)
+            .unwrap();
+
+        let all_a = store.all_memory_provenance("a").unwrap();
+        assert_eq!(all_a.len(), 2);
+        assert_eq!(all_a["prefs.md"].origin, "untrusted_turn");
+        assert_eq!(all_a["other.md"].origin, "bot");
+
+        store.delete_memory_provenance("a", "other.md").unwrap();
+        assert_eq!(store.memory_provenance("a", "other.md").unwrap(), None);
+        assert_eq!(store.all_memory_provenance("a").unwrap().len(), 1);
+
+        // Deleting bot "a" cascades only its own rows.
+        store.delete_bot("a").unwrap();
+        assert!(store.all_memory_provenance("a").unwrap().is_empty());
+        assert_eq!(store.all_memory_provenance("b").unwrap().len(), 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_copies_turn_id_migrates_scopes_and_cascades_on_bot_delete() {
+        let dir = std::env::temp_dir().join(format!("appd-store-turn-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        // Create a real database, then downgrade `file_copies` to pre-`turn_id` schema to exercise
+        // the additive migration path on reopen.
+        drop(Store::open(&db_path).unwrap());
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "DROP INDEX IF EXISTS file_copies_turn;
+                 DROP TABLE file_copies;
+                 CREATE TABLE file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, \
+                 bot TEXT REFERENCES bots(id) ON DELETE CASCADE, \
+                 project TEXT REFERENCES projects(id) ON DELETE CASCADE, \
+                 conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, \
+                 who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, \
+                 told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1);",
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(&db_path).unwrap();
+        assert!(has_column(&store.0, "file_copies", "turn_id").unwrap());
+        let has_turn_index: i64 = store
+            .0
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'file_copies_turn'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_turn_index, 1);
+
+        store.create_bot("b1", "Ada", 1).unwrap();
+        store.create_bot("b2", "Bo", 1).unwrap();
+        let make = |id: &str,
+                    path: &str,
+                    who: &'static str,
+                    earlier: Option<&[u8]>,
+                    turn: Option<&str>| {
+            Kept {
+                id: id.into(),
+                conversation: "c1".into(),
+                path: path.into(),
+                earlier: earlier.map(|b| b.to_vec()),
+                after: Some("sum".into()),
+                who,
+                at: 10,
+                change: None,
+                copies: 1,
+                turn_id: turn.map(str::to_owned),
+                bot: None,
+                undone: false,
+            }
+        };
+        // a.txt edited twice in t1; b.txt created then edited in t1.
+        store
+            .keep(
+                Owner::Bot("b1"),
+                &make("k1", "/w/a.txt", "bot", Some(b"v0"), Some("t1")),
+            )
+            .unwrap();
+        store
+            .keep(
+                Owner::Bot("b1"),
+                &make("k2", "/w/b.txt", "bot", None, Some("t1")),
+            )
+            .unwrap();
+        store
+            .keep(
+                Owner::Bot("b1"),
+                &make("k2b", "/w/b.txt", "bot", Some(b"b1"), Some("t1")),
+            )
+            .unwrap();
+        store
+            .keep(
+                Owner::Bot("b1"),
+                &make("k1b", "/w/a.txt", "bot", Some(b"v1"), Some("t1")),
+            )
+            .unwrap();
+        // User version with the same turn_id must be excluded from turn_copies.
+        store
+            .keep(
+                Owner::Bot("b1"),
+                &make("k-user", "/w/a.txt", "user", Some(b"u"), Some("t1")),
+            )
+            .unwrap();
+        store
+            .keep(
+                Owner::Bot("b1"),
+                &make("k3", "/w/c.txt", "bot", Some(b"old"), Some("t2")),
+            )
+            .unwrap();
+        store
+            .keep(
+                Owner::Bot("b2"),
+                &make("k4", "/w/a.txt", "bot", Some(b"old"), Some("t1")),
+            )
+            .unwrap();
+
+        let t1 = store.turn_copies("b1", "t1").unwrap();
+        assert_eq!(
+            t1.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(),
+            ["k1", "k2", "k2b", "k1b"]
+        );
+        assert!(t1.iter().all(|k| k.turn_id.as_deref() == Some("t1")));
+
+        assert_eq!(store.set_turn_undone("b1", "t1", 99).unwrap(), 4);
+        assert_eq!(store.set_turn_undone("b1", "t1", 100).unwrap(), 0);
+        assert!(
+            store
+                .turn_copies("b1", "t1")
+                .unwrap()
+                .iter()
+                .all(|k| k.undone)
+        );
+        // untold() emits exactly one notice per distinct path using the earliest touch's `created` flag.
+        assert_eq!(
+            store.untold("b1").unwrap(),
+            vec![
+                ("k1".into(), "/w/a.txt".into(), false),
+                ("k2".into(), "/w/b.txt".into(), true),
+            ]
+        );
+        // Other turns and other bots stay untouched.
+        assert!(!store.turn_copies("b1", "t2").unwrap()[0].undone);
+        assert!(!store.turn_copies("b2", "t1").unwrap()[0].undone);
+
+        // Deleting b1 cascades its file_copies rows while leaving b2's intact.
+        store.delete_bot("b1").unwrap();
+        assert!(store.turn_copies("b1", "t1").unwrap().is_empty());
+        assert!(store.turn_copies("b1", "t2").unwrap().is_empty());
+        assert_eq!(store.turn_copies("b2", "t1").unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn token_events_insert_aggregate_prune_and_cascade() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-token-events-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bea", 1).unwrap();
+
+        assert!(BOT_TABLES.contains(&"token_events"));
+
+        let now = 200 * 24 * 60 * 60 * 1000u64;
+        let old = now - TOKEN_EVENTS_RETENTION_MS - 1_000;
+        let recent = now - 1_000;
+        let tok = |input, cached, output| proto::Tokens {
+            input,
+            cached,
+            cache_write: 0,
+            output,
+        };
+
+        // Insert an expired row first, then recent rows; inserting at `now` auto-prunes the old row.
+        store
+            .add_token_event("a", "chat", "m-old", tok(500, 0, 500), old)
+            .unwrap();
+        store
+            .add_token_event("a", "chat", "m1", tok(100, 40, 20), recent)
+            .unwrap();
+        store
+            .add_token_event("a", "routine:r1", "m1", tok(200, 100, 50), now)
+            .unwrap();
+        store
+            .add_token_event("a", "check", "m2", tok(50, 0, 10), now)
+            .unwrap();
+        store
+            .add_token_event("b", "chat", "m1", tok(30, 10, 5), old)
+            .unwrap();
+
+        let (by_source, by_model) = store
+            .token_breakdown("a", now - TOKEN_EVENTS_RETENTION_MS)
+            .unwrap();
+        assert_eq!(
+            by_source,
+            vec![
+                TokenBreakdownRow {
+                    key: "routine:r1".into(),
+                    input: 200,
+                    cached: 100,
+                    output: 50,
+                },
+                TokenBreakdownRow {
+                    key: "chat".into(),
+                    input: 100,
+                    cached: 40,
+                    output: 20,
+                },
+                TokenBreakdownRow {
+                    key: "check".into(),
+                    input: 50,
+                    cached: 0,
+                    output: 10,
+                },
+            ]
+        );
+        assert_eq!(
+            by_model,
+            vec![
+                TokenBreakdownRow {
+                    key: "m1".into(),
+                    input: 300,
+                    cached: 140,
+                    output: 70,
+                },
+                TokenBreakdownRow {
+                    key: "m2".into(),
+                    input: 50,
+                    cached: 0,
+                    output: 10,
+                },
+            ]
+        );
+
+        // Explicit prune removes expired rows for other bots too.
+        let pruned = store
+            .prune_token_events(now - TOKEN_EVENTS_RETENTION_MS)
+            .unwrap();
+        assert_eq!(pruned, 1);
+        assert_eq!(count(&store, "token_events", "bot", "b"), 0);
+
+        // Deleting a bot cascades its token_events rows.
+        store.delete_bot("a").unwrap();
+        assert_eq!(count(&store, "token_events", "bot", "a"), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn conversation_drafts_crud_empty_delete_and_cascade() {
+        let dir = std::env::temp_dir().join(format!("appd-store-drafts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bo", 1).unwrap();
+        let c1 = store.current_conversation("a").unwrap();
+        let c2 = store.new_conversation_ephemeral("a", 2, false).unwrap().id;
+        let cb = store.current_conversation("b").unwrap();
+
+        // Initially absent, and deleting a missing draft returns false.
+        assert_eq!(store.draft(&c1).unwrap(), None);
+        assert!(!store.delete_draft(&c1).unwrap());
+
+        // Insert and update per conversation without clobbering sibling conversations.
+        store.set_draft("a", &c1, "first draft", 100).unwrap();
+        store.set_draft("a", &c2, "second draft", 200).unwrap();
+        store.set_draft("b", &cb, "other bot draft", 300).unwrap();
+        assert_eq!(store.draft(&c1).unwrap(), Some(("first draft".into(), 100)));
+        assert_eq!(
+            store.draft(&c2).unwrap(),
+            Some(("second draft".into(), 200))
+        );
+
+        store.set_draft("a", &c1, "updated draft", 150).unwrap();
+        assert_eq!(
+            store.draft(&c1).unwrap(),
+            Some(("updated draft".into(), 150))
+        );
+
+        // Empty text deletes the row cleanly.
+        store.set_draft("a", &c1, "", 160).unwrap();
+        assert_eq!(store.draft(&c1).unwrap(), None);
+        assert!(!store.delete_draft(&c1).unwrap());
+
+        // Explicit delete returns true once, then false.
+        assert!(store.delete_draft(&c2).unwrap());
+        assert!(!store.delete_draft(&c2).unwrap());
+        assert_eq!(store.draft(&c2).unwrap(), None);
+
+        // Re-populate `a` and verify `delete_bot` cascades only `a`'s drafts.
+        store.set_draft("a", &c1, "temp", 400).unwrap();
+        store.delete_bot("a").unwrap();
+        assert_eq!(store.draft(&c1).unwrap(), None);
+        assert_eq!(
+            store.draft(&cb).unwrap(),
+            Some(("other bot draft".into(), 300))
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mail_askers_bounds_cycles_and_deep_chains() {
+        let dir = std::env::temp_dir().join(format!(
+            "appd-store-mail-askers-bound-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        for id in ["a", "b"] {
+            store.create_bot(id, id, 1).unwrap();
+        }
+
+        // Synthetic 2-node parent cycle terminates cleanly at the 32-hop CTE bound.
+        let m1 = store
+            .put_mail(NewMail {
+                from: "a",
+                to: "b",
+                text: "one",
+                state: "working",
+                at: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        let m2 = store
+            .put_mail(NewMail {
+                from: "b",
+                to: "a",
+                text: "two",
+                state: "working",
+                at: 2,
+                parent: Some(m1),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .0
+            .execute(
+                "UPDATE mail SET parent = ?1 WHERE seq = ?2",
+                params![m2, m1],
+            )
+            .unwrap();
+        let cyclic = store.mail_askers(m2).unwrap();
+        assert_eq!(cyclic.len(), 32);
+        assert_eq!(&cyclic[..4], ["b", "a", "b", "a"]);
+
+        // Deep chain (>32) terminates cleanly at 32 rows, nearest first.
+        let mut prev = None;
+        for i in 0..40 {
+            let (from, to) = if i % 2 == 0 { ("a", "b") } else { ("b", "a") };
+            let seq = store
+                .put_mail(NewMail {
+                    from,
+                    to,
+                    text: "hop",
+                    state: "working",
+                    at: i as u64 + 10,
+                    parent: prev,
+                    ..Default::default()
+                })
+                .unwrap();
+            prev = Some(seq);
+        }
+        let deep = store.mail_askers(prev.unwrap()).unwrap();
+        assert_eq!(deep.len(), 32);
+        assert_eq!(deep[0], "b");
+        assert_eq!(deep[1], "a");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn notification_policy_migrates_v3_table_without_snooze_column_and_persists_snooze() {
+        let dir = std::env::temp_dir().join(format!(
+            "appd-store-notify-snooze-migrate-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.db");
+
+        // Simulate an existing schema-v3 database created before `snooze_until_ms` existed.
+        drop(Store::open(&path).unwrap());
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE notification_prefs;
+                 CREATE TABLE notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL);
+                 INSERT INTO notification_prefs(id, level, quiet_start, quiet_end) VALUES (1, 'briefs_and_approvals', '21:30', '07:15');",
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(&path).unwrap();
+        assert!(has_column(&store.0, "notification_prefs", "snooze_until_ms").unwrap());
+        let loaded = store.notification_policy().unwrap();
+        assert_eq!(
+            loaded,
+            crate::notify::Policy {
+                level: crate::notify::NotificationLevel::BriefsAndApprovals,
+                quiet_start: "21:30".to_owned(),
+                quiet_end: "07:15".to_owned(),
+                snooze_until_ms: 0,
+            }
+        );
+
+        let updated = crate::notify::Policy {
+            level: crate::notify::NotificationLevel::Silent,
+            quiet_start: String::new(),
+            quiet_end: String::new(),
+            snooze_until_ms: 1_765_432_100_000,
+        };
+        store.set_notification_policy(&updated).unwrap();
+        assert_eq!(store.notification_policy().unwrap(), updated);
+
+        // Re-opening is idempotent and preserves `snooze_until_ms`.
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.notification_policy().unwrap(), updated);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -338,10 +338,10 @@ fn a_heading_of_notes_has_its_margins_its_gap_and_its_two_lines() {
         ".head .what > small",
     );
     close(about.y - bottom(title), 0.0, ".head h2 margin");
-    let first = by_key(&mut w.rt, "bot:b1-firmware-layout.md");
+    let filter = by_key(&mut w.rt, "bot:b1-filter-bar");
     let margin_under = words(&rule(".head", "margin-block"))[1].clone();
     close(
-        first.y - bottom(about),
+        filter.y - bottom(about),
         px(&margin_under),
         ".head margin-bottom",
     );

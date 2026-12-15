@@ -335,6 +335,9 @@ impl Harness {
             text: text.into(),
             check: false,
             check_back: false,
+            mode: proto::TurnMode::Act,
+            ephemeral: false,
+            output_schema: None,
         };
         assert_eq!(self.request(op), None);
         assert_eq!(
@@ -523,12 +526,12 @@ fn half_open_probes_primary_after_cooldown_and_recovers() {
         ("BATE_FALLBACK_URL", secondary.url.as_str()),
         ("BATE_FALLBACK_MODEL", "secondary-model"),
         ("BATE_FALLBACK_THRESHOLD", "1"),
-        ("BATE_FALLBACK_COOLDOWN_MS", "50"),
+        ("BATE_FALLBACK_COOLDOWN_MS", "25"),
     ];
     let mut h = Harness::start(&dir, &primary.url, None, &env);
     h.open_new("primary-model");
 
-    // Turn 1: primary fails -> opens circuit for 50ms and fails over to secondary.
+    // Turn 1: primary fails -> opens circuit for 25ms and fails over to secondary.
     let ev1 = h.run_prompt("n1", "first");
     assert!(
         ev1.contains(&Event::Text {
@@ -540,7 +543,7 @@ fn half_open_probes_primary_after_cooldown_and_recovers() {
     let primary_hits_after_turn1 = primary.request_count();
 
     // Wait for cooldown to elapse, then restore primary to healthy 200.
-    thread::sleep(Duration::from_millis(100));
+    thread::sleep(Duration::from_millis(60));
     primary.set_mode(Mode::OkText("primary recovered".into()));
 
     // Turn 2: circuit enters HalfOpen, probes primary, succeeds, and closes circuit.

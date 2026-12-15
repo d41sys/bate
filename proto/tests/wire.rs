@@ -14,6 +14,9 @@ fn a_prompt_request_is_one_flat_json_object() {
             text: "hi".into(),
             check: false,
             check_back: false,
+            mode: proto::TurnMode::Act,
+            ephemeral: false,
+            output_schema: None,
         },
     };
     assert_eq!(
@@ -35,7 +38,34 @@ fn a_prompt_request_is_one_flat_json_object() {
         back.op,
         Op::Rewind {
             entry: "e3".into(),
-            fork: true
+            fork: true,
+            keep_lesson: false,
+        }
+    );
+    let with_lesson = Request {
+        id: "10".into(),
+        op: Op::Rewind {
+            entry: "e3".into(),
+            fork: false,
+            keep_lesson: true,
+        },
+    };
+    let encoded_lesson = serde_json::to_value(&with_lesson).unwrap();
+    assert_eq!(
+        encoded_lesson,
+        json!({"id": "10", "type": "rewind", "entry": "e3", "fork": false, "keepLesson": true})
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(encoded_lesson).unwrap(),
+        with_lesson
+    );
+    let ev: Event =
+        serde_json::from_value(json!({"type": "rewind_lesson", "lesson": "Tried A; use B."}))
+            .unwrap();
+    assert_eq!(
+        ev,
+        Event::RewindLesson {
+            lesson: "Tried A; use B.".into()
         }
     );
 }
@@ -343,5 +373,52 @@ fn browser_result_omits_empty_images_and_round_trips_inline_images() {
     assert_eq!(
         serde_json::from_value::<Request>(img_json).unwrap(),
         with_img
+    );
+}
+
+#[test]
+fn prompt_ephemeral_omits_when_false_and_round_trips_when_true() {
+    let normal = Request {
+        id: "12".into(),
+        op: Op::Prompt {
+            nonce: "n2".into(),
+            text: "hello".into(),
+            check: false,
+            check_back: false,
+            mode: proto::TurnMode::Act,
+            ephemeral: false,
+            output_schema: None,
+        },
+    };
+    let normal_json = serde_json::to_value(&normal).unwrap();
+    assert_eq!(
+        normal_json,
+        json!({"id": "12", "type": "prompt", "nonce": "n2", "text": "hello"})
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(normal_json).unwrap(),
+        normal
+    );
+
+    let off_record = Request {
+        id: "13".into(),
+        op: Op::Prompt {
+            nonce: "n3".into(),
+            text: "off the record".into(),
+            check: false,
+            check_back: false,
+            mode: proto::TurnMode::Act,
+            ephemeral: true,
+            output_schema: None,
+        },
+    };
+    let off_json = serde_json::to_value(&off_record).unwrap();
+    assert_eq!(
+        off_json,
+        json!({"id": "13", "type": "prompt", "nonce": "n3", "text": "off the record", "ephemeral": true})
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(off_json).unwrap(),
+        off_record
     );
 }

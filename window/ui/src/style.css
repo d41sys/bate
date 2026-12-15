@@ -126,7 +126,7 @@ button.title:focus-visible, button.crumb:focus-visible { outline-offset: -2px; }
 .note { color: var(--fg-muted); }
 .error { color: var(--danger); }
 .banner { background: var(--bg-soft); border-radius: var(--radius-m); padding: var(--space-3) var(--space-4); }
-.banner.error { background: var(--warn-soft); color: var(--warn); cursor: pointer; }
+.banner.error { background: var(--warn-soft); color: var(--warn); --fill: color-mix(in oklab, var(--fg) 8%, transparent); --fill-hover: color-mix(in oklab, var(--fg) 14%, transparent); }
 /* Messages with other bots: closed, with the count of the open ones; the rows are the list-row component. */
 .mail { margin-bottom: var(--space-2); }
 .mail > summary { font-weight: var(--weight-strong); }

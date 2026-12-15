@@ -298,6 +298,47 @@ fn a_call_the_service_says_was_undone_shows_undone_also_after_a_reload() {
     assert!(has_key(&mut w.rt, "undo-26"));
 }
 
+#[test]
+fn undo_outcome_shows_a_dismissible_status_in_the_changes_pane_for_success_and_conflict() {
+    let mut w = world_at((1400.0, 900.0));
+    open_runs(&mut w);
+    open_pane(&mut w);
+    assert!(!has_key(&mut w.rt, "changes-undo-status"));
+
+    press(&mut w, "undo-19");
+    w.service.wait_request(|r| r["type"] == "undo_change");
+    settle(&mut w.rt, |a| {
+        a.state.pages.saves.saved("undo:k6") && !a.state.pages.saves.busy("undo:k6")
+    });
+    w.rt.finish_rows();
+    let status = node(&mut w.rt, "changes-undo-status");
+    assert_eq!(status["role"], "status");
+    assert!(shows(&mut w.rt, "Undid the file change."));
+    assert_eq!(node(&mut w.rt, "changes-undo-dismiss")["role"], "button");
+    press(&mut w, "changes-undo-dismiss");
+    assert!(!has_key(&mut w.rt, "changes-undo-status"));
+
+    press(&mut w, "undo-26");
+    w.service
+        .wait_request(|r| r["type"] == "undo_change" && r["change"] == "k7");
+    settle(&mut w.rt, |a| {
+        a.state
+            .pages
+            .saves
+            .failure("undo:k7")
+            .is_some_and(|f| f.code == "changed")
+    });
+    w.rt.finish_rows();
+    let alert = node(&mut w.rt, "changes-undo-status");
+    assert_eq!(alert["role"], "alert");
+    assert!(shows(
+        &mut w.rt,
+        "File changed since the bot wrote it. Use Undo anyway on that call to force it."
+    ));
+    press(&mut w, "changes-undo-dismiss");
+    assert!(!has_key(&mut w.rt, "changes-undo-status"));
+}
+
 // ---- The line under a run, and how the pane opens ----
 
 #[test]

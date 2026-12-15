@@ -13,6 +13,28 @@ use std::path::{Path, PathBuf};
 /// Most skills listed, and most bytes read of one `SKILL.md` to find its description.
 const MOST: usize = 50;
 const MAX_FILE: u64 = 64 * 1024;
+/// Default token cap for the skills section of the system prompt.
+pub const DEFAULT_TOKEN_BUDGET: usize = 4_096;
+const HEADER: &str = "\n\nYou have skills: instructions for kinds of task. Before you start a task that one \
+     of them is for, read its file with the read tool and follow it.";
+
+fn estimate_tokens(bytes: usize) -> usize {
+    bytes.div_ceil(4)
+}
+
+fn trigger_score(skill: &proto::skills::Skill, prompt_lower: &str) -> usize {
+    if prompt_lower.is_empty() {
+        return 0;
+    }
+    skill
+        .triggers
+        .iter()
+        .filter(|t| {
+            let needle = t.trim().to_lowercase();
+            !needle.is_empty() && prompt_lower.contains(&needle)
+        })
+        .count()
+}
 
 fn is_plain_file(meta: &fs::Metadata) -> bool {
     #[cfg(unix)]
@@ -78,6 +100,21 @@ fn found(folder: &Path, named: &Path) -> Vec<(proto::skills::Skill, String)> {
 /// other folders with a `skills/` (a workplace's), named by their full paths. `off`: names of
 /// the bot's own skills left out.
 pub fn prompt(folder: &Path, named: &Path, more: &[PathBuf], off: &[String]) -> String {
+    prompt_budgeted(folder, named, more, off, None, None)
+}
+
+/// Like `prompt`, with optional case-insensitive trigger scoring against `user_prompt` and an
+/// optional deterministic token cap (`bytes.div_ceil(4)`). Skills are ordered by
+/// `(score DESC, name ASC)` — preserving alphabetical order when all scores are 0 — and capped
+/// by both `MOST` (50) and `token_budget`.
+pub fn prompt_budgeted(
+    folder: &Path,
+    named: &Path,
+    more: &[PathBuf],
+    off: &[String],
+    user_prompt: Option<&str>,
+    token_budget: Option<usize>,
+) -> String {
     let mut found = found(folder, named);
     found.retain(|(skill, _)| !off.contains(&skill.name));
     for other in more {
@@ -86,22 +123,48 @@ pub fn prompt(folder: &Path, named: &Path, more: &[PathBuf], off: &[String]) -> 
     if found.is_empty() {
         return String::new();
     }
-    found.sort_by(|a, b| a.0.name.cmp(&b.0.name));
-    let more = found.len().saturating_sub(MOST);
-    found.truncate(MOST);
-    let mut text = String::from(
-        "\n\nYou have skills: instructions for kinds of task. Before you start a task that one \
-         of them is for, read its file with the read tool and follow it.",
-    );
-    for (skill, shown) in found {
-        text.push_str(&format!(
+    let prompt_lower = user_prompt
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    let mut scored: Vec<(usize, proto::skills::Skill, String)> = found
+        .into_iter()
+        .map(|(skill, shown)| (trigger_score(&skill, &prompt_lower), skill, shown))
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+
+    let total = scored.len();
+    let mut used_tokens = estimate_tokens(HEADER.len());
+    let mut selected = Vec::new();
+    for (_, skill, shown) in scored {
+        if selected.len() >= MOST {
+            break;
+        }
+        let line = format!(
             "\n- {} ({shown}/{}/{FILE}): {}",
             skill.name, skill.name, skill.description
-        ));
+        );
+        if let Some(budget) = token_budget {
+            let cost = estimate_tokens(line.len());
+            if used_tokens.saturating_add(cost) > budget {
+                continue;
+            }
+            used_tokens += cost;
+        }
+        selected.push(line);
     }
-    if more > 0 {
+    if selected.is_empty() {
+        return String::new();
+    }
+    let omitted = total.saturating_sub(selected.len());
+    let mut text = String::from(HEADER);
+    for line in selected {
+        text.push_str(&line);
+    }
+    if omitted > 0 {
         text.push_str(&format!(
-            "\n({more} more are not listed; their folders are beside the listed ones.)"
+            "\n({omitted} more are not listed; their folders are beside the listed ones.)"
         ));
     }
     text
@@ -238,5 +301,79 @@ mod tests {
         );
         assert!(read_skill_head(std::io::Cursor::new(b"abc\xffdef"), 100).is_none());
         assert!(read_skill_head(std::io::Cursor::new(b"abc\xf0\x9f"), 100).is_none());
+    }
+
+    #[test]
+    fn prompt_budgeted_prioritizes_trigger_matches_breaks_ties_and_emits_footer() {
+        let folder =
+            std::env::temp_dir().join(format!("agentcore-skills-budget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let write_skill = |name: &str, desc: &str, triggers: &[&str]| {
+            fs::create_dir_all(folder.join(DIR).join(name)).unwrap();
+            let trig = if triggers.is_empty() {
+                String::new()
+            } else {
+                format!("triggers: [{}]\n", triggers.join(", "))
+            };
+            fs::write(
+                folder.join(DIR).join(name).join(FILE),
+                format!("---\nname: {name}\ndescription: {desc}\n{trig}---\nBody.\n"),
+            )
+            .unwrap();
+        };
+
+        let pad = "d".repeat(160);
+        write_skill("alpha", &format!("Alpha {pad}"), &[]);
+        write_skill("beta", &format!("Beta {pad}"), &["deploy"]);
+        write_skill("zeta", &format!("Zeta {pad}"), &["DEPLOY", "rollback"]);
+        write_skill("gamma", &format!("Gamma {pad}"), &["deploy"]);
+
+        // With no matching triggers, alphabetical order is preserved.
+        let unscored = prompt_budgeted(&folder, Path::new(""), &[], &[], Some("hello"), None);
+        let alpha_pos = unscored.find("- alpha ").unwrap();
+        let beta_pos = unscored.find("- beta ").unwrap();
+        let gamma_pos = unscored.find("- gamma ").unwrap();
+        let zeta_pos = unscored.find("- zeta ").unwrap();
+        assert!(alpha_pos < beta_pos && beta_pos < gamma_pos && gamma_pos < zeta_pos);
+
+        // Case-insensitive trigger scoring puts zeta (score 2) first, then beta & gamma (score 1,
+        // tied -> alphabetical beta before gamma), then alpha (score 0).
+        let full_scored = prompt_budgeted(
+            &folder,
+            Path::new(""),
+            &[],
+            &[],
+            Some("Please DEPLOY with a rollback plan"),
+            None,
+        );
+        let z = full_scored.find("- zeta ").unwrap();
+        let b = full_scored.find("- beta ").unwrap();
+        let g = full_scored.find("- gamma ").unwrap();
+        let a = full_scored.find("- alpha ").unwrap();
+        assert!(z < b && b < g && g < a, "{full_scored}");
+
+        // Under a tight token cap (~header 38 tokens + 2 lines of ~52 tokens each = ~142 tokens),
+        // only the top 2 skills (zeta and beta) fit and the footer reports 2 omitted.
+        let header_tokens = estimate_tokens(HEADER.len());
+        let line_sample = format!("\n- zeta (skills/zeta/{FILE}): Zeta {pad}");
+        let budget = header_tokens + 2 * estimate_tokens(line_sample.len()) + 4;
+        let tight = prompt_budgeted(
+            &folder,
+            Path::new(""),
+            &[],
+            &[],
+            Some("Please DEPLOY with a rollback plan"),
+            Some(budget),
+        );
+        assert!(tight.contains("- zeta "), "{tight}");
+        assert!(tight.contains("- beta "), "{tight}");
+        assert!(!tight.contains("- gamma "), "{tight}");
+        assert!(!tight.contains("- alpha "), "{tight}");
+        assert!(
+            tight.ends_with("\n(2 more are not listed; their folders are beside the listed ones.)"),
+            "{tight}"
+        );
+
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

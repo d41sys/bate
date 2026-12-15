@@ -3,11 +3,13 @@
 //! - `{"mark":"prompt","nonce"}` comes before the user message of that prompt; `rewind` cuts there.
 //! - `{"mark":"compaction","summary","kept"}`: from here the model sees the summary, then the
 //!   `kept` messages before the marker, then what follows.
+//! - `{"mark":"rewind_lesson","content"}`: untrusted note from a rewound branch, replayed as a
+//!   `user` message so it survives restart and disappears if rewound earlier.
 //!
 //! The file keeps everything; `messages` is what the model sees.
 
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -34,6 +36,11 @@ pub struct Session {
     measured: Option<(usize, usize)>,
     /// Calibrated EMA bytes-per-token estimate, clamped to `[1.5, 8.0]`.
     bytes_per_token: f64,
+    /// Recently touched files (`read`, `write`, `edit`, `apply_patch`), capped at 24 paths.
+    pub touched_files: BTreeSet<PathBuf>,
+    touched_order: VecDeque<PathBuf>,
+    /// Conditional memory notes already injected into this conversation (injected at most once).
+    pub injected_memory: HashSet<String>,
 }
 
 pub fn new_id() -> io::Result<String> {
@@ -42,9 +49,41 @@ pub fn new_id() -> io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// What the model sees after reading the log `text`.
-fn replay(text: &str) -> Vec<Value> {
+fn push_touched(
+    touched_files: &mut BTreeSet<PathBuf>,
+    touched_order: &mut VecDeque<PathBuf>,
+    path: PathBuf,
+) {
+    if touched_files.contains(&path) {
+        if let Some(pos) = touched_order.iter().position(|p| p == &path) {
+            touched_order.remove(pos);
+        }
+        touched_order.push_back(path);
+        return;
+    }
+    while touched_files.len() >= crate::outline::MAX_TOUCHED_FILES {
+        let Some(oldest) = touched_order.pop_front() else {
+            break;
+        };
+        touched_files.remove(&oldest);
+    }
+    touched_order.push_back(path.clone());
+    touched_files.insert(path);
+}
+
+struct Replayed {
+    messages: Vec<Value>,
+    touched_files: BTreeSet<PathBuf>,
+    touched_order: VecDeque<PathBuf>,
+    injected_memory: HashSet<String>,
+}
+
+/// What the model sees after reading the log `text`, plus touched files and injected memory keys.
+fn replay_full(text: &str) -> Replayed {
     let mut messages = Vec::new();
+    let mut touched_files = BTreeSet::new();
+    let mut touched_order = VecDeque::new();
+    let mut injected_memory = HashSet::new();
     // A kill mid-write can leave a partial last line: it does not parse and is skipped.
     for line in text
         .lines()
@@ -55,12 +94,40 @@ fn replay(text: &str) -> Vec<Value> {
                 let kept = line["kept"].as_u64().unwrap_or(0) as usize;
                 summarise(&mut messages, line["summary"].as_str().unwrap_or(""), kept);
             }
+            Some("rewind_lesson") => {
+                messages.push(json!({
+                    "role": "user",
+                    "content": line["content"].as_str().unwrap_or("")
+                }));
+            }
+            Some("touched") => {
+                if let Some(path) = line["path"].as_str()
+                    && !path.is_empty()
+                {
+                    push_touched(&mut touched_files, &mut touched_order, PathBuf::from(path));
+                }
+            }
+            Some("injected_memory") => {
+                if let Some(key) = line["key"].as_str().filter(|k| !k.is_empty()) {
+                    injected_memory.insert(key.to_owned());
+                }
+            }
             Some(_) => {}
             None if line.is_object() && line["role"].is_string() => messages.push(line),
             None => {}
         }
     }
-    messages
+    Replayed {
+        messages,
+        touched_files,
+        touched_order,
+        injected_memory,
+    }
+}
+
+#[cfg(test)]
+fn replay(text: &str) -> Vec<Value> {
+    replay_full(text).messages
 }
 
 /// Replaces all but the last `kept` messages with `summary`.
@@ -81,7 +148,7 @@ fn summarise(messages: &mut Vec<Value>, summary: &str, kept: usize) {
 /// Approximate byte weight of one message for context-size estimation.
 /// Attached images are counted at ~1,024 tokens (4,096 bytes) each rather than their raw base64
 /// payload length, and opaque reasoning/signature blobs are excluded from the text estimate.
-fn size_one(m: &Value) -> usize {
+pub(crate) fn size_one(m: &Value) -> usize {
     let has_heavy = m.get("images").is_some()
         || m.get("reasoning_items").is_some()
         || m.get("thinking_blocks").is_some()
@@ -159,6 +226,9 @@ impl Session {
             bytes: 0,
             measured: None,
             bytes_per_token: DEFAULT_BYTES_PER_TOKEN,
+            touched_files: BTreeSet::new(),
+            touched_order: VecDeque::new(),
+            injected_memory: HashSet::new(),
         })
     }
 
@@ -172,22 +242,39 @@ impl Session {
         }
         let path = dir.join(".agentcore/sessions").join(format!("{id}.jsonl"));
         let log = fs::read(&path)?;
-        let messages = replay(&String::from_utf8_lossy(&log));
+        let replayed = replay_full(&String::from_utf8_lossy(&log));
         let mut file = OpenOptions::new().append(true).open(&path)?;
         // A line cut by a kill, even inside a character, is ended so the next line starts clean.
         if log.last().is_some_and(|&b| b != b'\n') {
             file.write_all(b"\n")?;
         }
-        let bytes = size(&messages);
+        let bytes = size(&replayed.messages);
         Ok(Session {
             id: id.to_owned(),
             path,
             file,
-            messages,
+            messages: replayed.messages,
             bytes,
             measured: None,
             bytes_per_token: DEFAULT_BYTES_PER_TOKEN,
+            touched_files: replayed.touched_files,
+            touched_order: replayed.touched_order,
+            injected_memory: replayed.injected_memory,
         })
+    }
+
+    /// Records a file touched by an authorized, successful `read`, `write`, `edit`, or
+    /// `apply_patch` call, persisting a `{"mark":"touched","path"}` marker so reopened sessions
+    /// keep only authorized paths and `rewind` drops files from rewound turns.
+    pub fn record_touched_file(&mut self, path: PathBuf) -> io::Result<()> {
+        if self.touched_order.back() == Some(&path) {
+            return Ok(());
+        }
+        if let Some(path_str) = path.to_str() {
+            self.write(&json!({"mark": "touched", "path": path_str}))?;
+        }
+        push_touched(&mut self.touched_files, &mut self.touched_order, path);
+        Ok(())
     }
 
     fn write(&mut self, line: &Value) -> io::Result<usize> {
@@ -211,11 +298,28 @@ impl Session {
             .map(drop)
     }
 
+    /// Records that conditional memory note `key` has been injected in this conversation.
+    pub fn mark_injected_memory(&mut self, key: &str) -> io::Result<()> {
+        self.injected_memory.insert(key.to_owned());
+        self.write(&json!({"mark": "injected_memory", "key": key}))
+            .map(drop)
+    }
+
     /// Replaces all but the last `kept` messages with `summary`, for the model only.
     pub fn compact(&mut self, summary: &str, kept: usize) -> io::Result<()> {
         self.write(&json!({"mark": "compaction", "summary": summary, "kept": kept}))?;
         summarise(&mut self.messages, summary, kept);
         self.bytes = size(&self.messages);
+        self.measured = None;
+        Ok(())
+    }
+
+    /// Appends a rewound-branch lesson marker so it survives restart and disappears if rewound earlier.
+    pub fn append_lesson(&mut self, content: &str) -> io::Result<()> {
+        self.write(&json!({"mark": "rewind_lesson", "content": content}))?;
+        let msg = json!({"role": "user", "content": content});
+        self.bytes += size_one(&msg);
+        self.messages.push(msg);
         self.measured = None;
         Ok(())
     }
@@ -281,26 +385,21 @@ impl Session {
         self.estimate(self.bytes)
     }
 
+    /// Returns the messages that would be discarded by rewinding to `nonce`, without mutating
+    /// the session. Returns `io::ErrorKind::NotFound` if `nonce` is not in the log.
+    pub fn discarded_from(&self, nonce: &str) -> io::Result<Vec<Value>> {
+        let log = fs::read(&self.path)?;
+        let text = String::from_utf8_lossy(&log);
+        let cut = find_prompt_cut(&text, nonce)?;
+        Ok(replay_full(&text[cut..]).messages)
+    }
+
     /// Goes back to just before the prompt `nonce`: in this file, or in a new one when `fork`
     /// (`id` changes and the old file is left as it was).
     pub fn rewind(&mut self, nonce: &str, fork: bool) -> io::Result<()> {
         let log = fs::read(&self.path)?;
         let text = String::from_utf8_lossy(&log);
-        let mut end = 0;
-        let cut = text
-            .split_inclusive('\n')
-            .find_map(|line| {
-                let start = end;
-                end += line.len();
-                let line: Value = serde_json::from_str(line).ok()?;
-                (line["mark"] == "prompt" && line["nonce"] == nonce).then_some(start)
-            })
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("this conversation has no prompt {nonce}"),
-                )
-            })?;
+        let cut = find_prompt_cut(&text, nonce)?;
         let kept = &text[..cut];
         if fork {
             let id = new_id()?;
@@ -320,7 +419,11 @@ impl Session {
             fs::rename(&tmp, &self.path)?;
             self.file = file;
         }
-        self.messages = replay(kept);
+        let replayed = replay_full(kept);
+        self.messages = replayed.messages;
+        self.touched_files = replayed.touched_files;
+        self.touched_order = replayed.touched_order;
+        self.injected_memory = replayed.injected_memory;
         self.bytes = size(&self.messages);
         self.measured = None;
         Ok(())
@@ -348,6 +451,23 @@ impl Session {
         }
         Ok(open)
     }
+}
+
+fn find_prompt_cut(text: &str, nonce: &str) -> io::Result<usize> {
+    let mut end = 0;
+    text.split_inclusive('\n')
+        .find_map(|line| {
+            let start = end;
+            end += line.len();
+            let line: Value = serde_json::from_str(line).ok()?;
+            (line["mark"] == "prompt" && line["nonce"] == nonce).then_some(start)
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("this conversation has no prompt {nonce}"),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -671,5 +791,113 @@ mod tests {
             "reasoning_model": "claude-sonnet-4-5"
         });
         assert_eq!(size_one(&only_model), size_one(&plain));
+    }
+
+    #[test]
+    fn rewind_lesson_survives_reopen_and_disappears_if_rewound_earlier() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentcore-session-rewind-lesson-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        s.mark_prompt("n1").unwrap();
+        s.push(json!({"role": "user", "content": "Q1"})).unwrap();
+        s.push(json!({"role": "assistant", "content": "A1"}))
+            .unwrap();
+        s.mark_prompt("n2").unwrap();
+        s.push(json!({"role": "user", "content": "Q2-branch"}))
+            .unwrap();
+        s.push(json!({"role": "assistant", "content": "A2-branch"}))
+            .unwrap();
+
+        let missing = s.discarded_from("missing").unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        let discarded = s.discarded_from("n2").unwrap();
+        assert_eq!(
+            discarded,
+            vec![
+                json!({"role": "user", "content": "Q2-branch"}),
+                json!({"role": "assistant", "content": "A2-branch"}),
+            ]
+        );
+
+        s.rewind("n2", false).unwrap();
+        s.append_lesson("Branch lesson note").unwrap();
+        let id = s.id.clone();
+        drop(s);
+
+        let mut reopened = Session::open(&dir, &id).unwrap();
+        assert_eq!(
+            reopened.messages,
+            vec![
+                json!({"role": "user", "content": "Q1"}),
+                json!({"role": "assistant", "content": "A1"}),
+                json!({"role": "user", "content": "Branch lesson note"}),
+            ]
+        );
+
+        // Rewinding earlier than where the lesson was appended drops it cleanly.
+        reopened.rewind("n1", false).unwrap();
+        assert!(reopened.messages.is_empty());
+        drop(reopened);
+        assert!(Session::open(&dir, &id).unwrap().messages.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn touched_markers_survive_reopen_and_drop_on_rewind() {
+        let dir =
+            std::env::temp_dir().join(format!("agentcore-session-touched-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        s.mark_prompt("p1").unwrap();
+        s.push(json!({"role": "user", "content": "read a"}))
+            .unwrap();
+        s.record_touched_file(PathBuf::from("src/a.rs")).unwrap();
+        s.mark_prompt("p2").unwrap();
+        s.push(json!({"role": "user", "content": "read b"}))
+            .unwrap();
+        s.record_touched_file(PathBuf::from("src/b.rs")).unwrap();
+        let id = s.id.clone();
+        drop(s);
+
+        let mut reopened = Session::open(&dir, &id).unwrap();
+        assert!(reopened.touched_files.contains(&PathBuf::from("src/a.rs")));
+        assert!(reopened.touched_files.contains(&PathBuf::from("src/b.rs")));
+
+        reopened.rewind("p2", false).unwrap();
+        assert!(reopened.touched_files.contains(&PathBuf::from("src/a.rs")));
+        assert!(!reopened.touched_files.contains(&PathBuf::from("src/b.rs")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn injected_memory_persists_across_open_and_resets_on_rewind() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentcore-session-injected-mem-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        s.mark_prompt("p1").unwrap();
+        s.mark_injected_memory("memory/first.md").unwrap();
+        s.push(json!({"role": "user", "content": "turn 1"}))
+            .unwrap();
+        s.mark_prompt("p2").unwrap();
+        s.mark_injected_memory("memory/second.md").unwrap();
+        s.push(json!({"role": "user", "content": "turn 2"}))
+            .unwrap();
+        let id = s.id.clone();
+        drop(s);
+
+        let mut reopened = Session::open(&dir, &id).unwrap();
+        assert!(reopened.injected_memory.contains("memory/first.md"));
+        assert!(reopened.injected_memory.contains("memory/second.md"));
+
+        reopened.rewind("p2", false).unwrap();
+        assert!(reopened.injected_memory.contains("memory/first.md"));
+        assert!(!reopened.injected_memory.contains("memory/second.md"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

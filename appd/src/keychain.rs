@@ -73,6 +73,26 @@ pub fn routine_hook_token_account(bot: &str, id: &str) -> String {
     format!("routine:{bot}:{id}:hook_token")
 }
 
+/// Keychain account for a routine's webhook HMAC signing secret.
+pub fn webhook_secret_account(bot: &str, id: &str) -> String {
+    format!("webhook:{bot}:{id}")
+}
+
+/// Stores a routine's webhook HMAC signing secret in the Keychain (an empty value deletes it).
+pub fn put_webhook_secret(bot: &str, id: &str, secret: &str) -> Result<()> {
+    put(&webhook_secret_account(bot, id), secret)
+}
+
+/// Loads a routine's webhook HMAC signing secret from the Keychain, if present and non-empty.
+pub fn get_webhook_secret(bot: &str, id: &str) -> Result<Option<String>> {
+    get(&webhook_secret_account(bot, id)).map(|opt| opt.filter(|s| !s.is_empty()))
+}
+
+/// Deletes a routine's webhook HMAC signing secret from the Keychain.
+pub fn delete_webhook_secret(bot: &str, id: &str) -> Result<()> {
+    delete(&webhook_secret_account(bot, id))
+}
+
 /// Keychain account name for a named provider profile's API key.
 pub fn provider_profile_account(id: &str) -> String {
     format!("provider:{id}")
@@ -112,7 +132,39 @@ fn classify(code: i32) -> Code {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_KEYCHAIN: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` on this thread with all Keychain operations pointed at a temporary keychain file,
+/// never touching the user's login keychain or mutating process-global env vars.
+#[cfg(test)]
+pub(crate) fn with_test_keychain<T>(path: PathBuf, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<PathBuf>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_KEYCHAIN.with(|cell| *cell.borrow_mut() = self.0.take());
+        }
+    }
+    let prev = TEST_KEYCHAIN.with(|cell| cell.borrow_mut().replace(path));
+    let _reset = Reset(prev);
+    f()
+}
+
 fn open() -> base::Result<(SecKeychain, Option<SecKeychain>)> {
+    #[cfg(test)]
+    if let Some(file) = TEST_KEYCHAIN.with(|cell| cell.borrow().clone()) {
+        let own = match CreateOptions::new().password(FILE_PASSWORD).create(&file) {
+            Err(e) if e.code() == DUPLICATE_KEYCHAIN => {
+                let mut keychain = SecKeychain::open(&file)?;
+                keychain.unlock(Some(FILE_PASSWORD))?;
+                keychain
+            }
+            made => made?,
+        };
+        return Ok((own, None));
+    }
     let (file, before) = match std::env::var_os("APPD_KEYCHAIN") {
         Some(file) => (PathBuf::from(file), None),
         // Ad hoc: a new program to the file's items at every build too, and to allow it macOS
@@ -329,6 +381,10 @@ fn marker(account: &str, suffix: &str) -> Option<PathBuf> {
 
 #[cfg(debug_assertions)]
 fn hook(account: &str) -> base::Result<()> {
+    #[cfg(test)]
+    if TEST_KEYCHAIN.with(|cell| cell.borrow().is_some()) {
+        return Ok(());
+    }
     match marker(account, "") {
         Some(yes) if !yes.exists() => Err(base::Error::from_code(INTERACTION_NOT_ALLOWED)),
         _ => Ok(()),
@@ -380,6 +436,10 @@ mod tests {
         assert_eq!(
             routine_hook_token_account("b1", "abcd1234"),
             "routine:b1:abcd1234:hook_token"
+        );
+        assert_eq!(
+            webhook_secret_account("b1", "abcd1234"),
+            "webhook:b1:abcd1234"
         );
     }
 

@@ -123,31 +123,32 @@ generic @0,0,900,720
      text @40,684,208,18 t="Settings"
  generic @264,0,636,720
   generic #sheet @264,8,628,704
-   generic #header @264,8,628,52
-    generic @280,19,406.95,30
-     generic @280,19,77.44,30
-      button #crumb @280,19,65.1,30 lb="Orchard" tab
-       text @288,25,49.1,18 t="Orchard"
-      text @345.1,24,12.34,20 t="/"
-     button #page-menu @357.44,19,106.68,30 lb="Maple" tab
-      generic @365.44,24,20,20
-       text @370.07,26.5,10.74,15 t="M"
-      text @393.44,24,42.68,20 t="Maple"
-      image @444.11,28,12,12 deco
-    button #conversation-chip @694.95,21,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
-     text @702.95,26,141.05,16 t="Notes about the orchard"
-     image @848,28,12,12 deco
-   generic #find-box @264,60,628,38
-    generic @264,60,628,38
-     group #find @288,60,580,38 lb="Find"
-      textbox #find-input @288,64,351.3,30 lb="Find in this conversation" v="plumzz" ph="Find in this conversation" sel=[6,6] caret=6 foc tab sc=0,0,0,0 end
-      text #find-count @647.3,70,60.28,18 t="Not found"
-      button #find-newer @715.58,64,40,30 lb="Newer" dis
-       image @727.58,71,16,16 deco dis
-      button #find-older @763.58,64,40,30 lb="Older" dis
-       image @775.58,71,16,16 deco dis
-      button #find-done @811.58,64,56.42,30 lb="Done" tab
-       text @823.58,70,32.42,18 t="Done"
+   generic @264,8,628,90
+    generic #header @264,8,628,52
+     generic @280,19,406.95,30
+      generic @280,19,77.44,30
+       button #crumb @280,19,65.1,30 lb="Orchard" tab
+        text @288,25,49.1,18 t="Orchard"
+       text @345.1,24,12.34,20 t="/"
+      button #page-menu @357.44,19,106.68,30 lb="Maple" tab
+       generic @365.44,24,20,20
+        text @370.07,26.5,10.74,15 t="M"
+       text @393.44,24,42.68,20 t="Maple"
+       image @444.11,28,12,12 deco
+     button #conversation-chip @694.95,21,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
+      text @702.95,26,141.05,16 t="Notes about the orchard"
+      image @848,28,12,12 deco
+    generic #find-box @264,60,628,38
+     generic @264,60,628,38
+      group #find @288,60,580,38 lb="Find"
+       textbox #find-input @288,64,351.3,30 lb="Find in this conversation" v="plumzz" ph="Find in this conversation" sel=[6,6] caret=6 foc tab sc=0,0,0,0 end
+       text #find-count @647.3,70,60.28,18 t="Not found"
+       button #find-newer @715.58,64,40,30 lb="Newer" dis
+        image @727.58,71,16,16 deco dis
+       button #find-older @763.58,64,40,30 lb="Older" dis
+        image @775.58,71,16,16 deco dis
+       button #find-done @811.58,64,56.42,30 lb="Done" tab
+        text @823.58,70,32.42,18 t="Done"
    generic #log @264,98,628,492 sc=0,671,0,671 end
     list #rows-b1-c-b1 @264,-573,628,1163 ls=8,3,7
      generic #14 @264,-317,628,625 i=3

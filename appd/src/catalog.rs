@@ -396,23 +396,23 @@ pub fn unpacked<T>(
 }
 
 /// Downloads `entry`'s pinned skill archive, validates it under `skills` limits, and returns
-/// its parsed skill, entry count, and unpacked byte count without installing it.
-pub fn skill_preview(entry: &SkillEntry) -> Result<(proto::skills::Skill, usize, u64), Refusal> {
+/// its parsed skill, entry/byte counts, and any safety warnings without installing it.
+pub fn skill_preview(entry: &SkillEntry) -> Result<skills::SkillPreview, Refusal> {
     let scratch = skills::staging().map_err(failed)?;
     let result = (|| {
         sys::create_private_dir(&scratch).map_err(failed)?;
         let archive = scratch.join("archive");
         download_pinned((&entry.url, entry.size, &entry.sha256), &archive)?;
         let invalid = |e: String| ("invalid_skill", e);
-        let (skill, entries, bytes) =
+        let preview =
             skills::preview_archive(&archive, entry.size, &entry.sha256).map_err(invalid)?;
-        if skill.name != entry.name {
+        if preview.skill.name != entry.name {
             return Err(failed(format!(
                 "the archive holds the skill {}, not the {} the catalog says",
-                skill.name, entry.name
+                preview.skill.name, entry.name
             )));
         }
-        Ok((skill, entries, bytes))
+        Ok(preview)
     })();
     skills::discard(Some(scratch));
     result

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkFields, checkValue } from "./check.ts";
-import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, planSteps, type Entry, type Part } from "./chat.ts";
+import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, mergeOpenQuestions, planSteps, upsertQuestion, type Entry, type Part, type Question } from "./chat.ts";
 
 test("a transcript becomes the chat the user reads", () => {
   const entries: Entry[] = [
@@ -366,4 +366,37 @@ test("how full the model is comes from the newest context entry, and is said in 
   assert.equal(fullnessText({ used: 900, size: 800 }).part, 1);
   // The entry makes no line of its own in the chat.
   assert.deepEqual(build(rows), [{ id: 2, kind: "reply", text: "hi" }]);
+});
+
+test("upsertQuestion appends new questions and updates matching ids in place without duplicates", () => {
+  const q1: Question = { question: "q1", title: "Run ls", options: ["Approve", "Deny"] };
+  const q2: Question = { question: "q2", title: "Write a.txt", options: ["Approve", "Deny"] };
+  const q1Updated: Question = { question: "q1", title: "Run ls -la", options: ["Approve", "Always", "Deny"] };
+
+  const first = upsertQuestion([], q1);
+  assert.deepEqual(first, [q1]);
+
+  const both = upsertQuestion(first, q2);
+  assert.deepEqual(both, [q1, q2]);
+  assert.deepEqual(first, [q1]);
+
+  const replaced = upsertQuestion(both, q1Updated);
+  assert.deepEqual(replaced, [q1Updated, q2]);
+  assert.deepEqual(both, [q1, q2]);
+});
+
+test("mergeOpenQuestions reconciles open_bot snapshots with live arrivals and closes", () => {
+  const q1: Question = { question: "q1", title: "Run ls", options: ["Approve", "Deny"] };
+  const q1Live: Question = { question: "q1", title: "Run ls (updated)", options: ["Approve", "Deny"] };
+  const q2: Question = { question: "q2", title: "Read notes.md", options: ["Approve", "Deny"] };
+  const q3: Question = { question: "q3", title: "Edit main.rs", options: ["Approve", "Deny"] };
+
+  // Overlapping live question updates in place with no duplicate keys; newer live questions append.
+  assert.deepEqual(mergeOpenQuestions([q1, q2], [q1Live, q3], new Set()), [q1Live, q2, q3]);
+
+  // Questions closed while open_bot was in flight are excluded from both snapshot and live lists.
+  assert.deepEqual(mergeOpenQuestions([q1, q2], [q2, q3], new Set(["q1", "q2"])), [q3]);
+
+  // Duplicate entries in the snapshot itself collapse to one item.
+  assert.deepEqual(mergeOpenQuestions([q1, q1Live], [], new Set()), [q1Live]);
 });
