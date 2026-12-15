@@ -39,6 +39,8 @@ pub struct Session {
     /// Recently touched files (`read`, `write`, `edit`, `apply_patch`), capped at 24 paths.
     pub touched_files: BTreeSet<PathBuf>,
     touched_order: VecDeque<PathBuf>,
+    /// Conditional memory notes already injected into this conversation (injected at most once).
+    pub injected_memory: HashSet<String>,
 }
 
 pub fn new_id() -> io::Result<String> {
@@ -73,13 +75,15 @@ struct Replayed {
     messages: Vec<Value>,
     touched_files: BTreeSet<PathBuf>,
     touched_order: VecDeque<PathBuf>,
+    injected_memory: HashSet<String>,
 }
 
-/// What the model sees (and which authorized files were touched) after reading the log `text`.
+/// What the model sees after reading the log `text`, plus touched files and injected memory keys.
 fn replay_full(text: &str) -> Replayed {
     let mut messages = Vec::new();
     let mut touched_files = BTreeSet::new();
     let mut touched_order = VecDeque::new();
+    let mut injected_memory = HashSet::new();
     // A kill mid-write can leave a partial last line: it does not parse and is skipped.
     for line in text
         .lines()
@@ -103,6 +107,11 @@ fn replay_full(text: &str) -> Replayed {
                     push_touched(&mut touched_files, &mut touched_order, PathBuf::from(path));
                 }
             }
+            Some("injected_memory") => {
+                if let Some(key) = line["key"].as_str().filter(|k| !k.is_empty()) {
+                    injected_memory.insert(key.to_owned());
+                }
+            }
             Some(_) => {}
             None if line.is_object() && line["role"].is_string() => messages.push(line),
             None => {}
@@ -112,6 +121,7 @@ fn replay_full(text: &str) -> Replayed {
         messages,
         touched_files,
         touched_order,
+        injected_memory,
     }
 }
 
@@ -218,6 +228,7 @@ impl Session {
             bytes_per_token: DEFAULT_BYTES_PER_TOKEN,
             touched_files: BTreeSet::new(),
             touched_order: VecDeque::new(),
+            injected_memory: HashSet::new(),
         })
     }
 
@@ -248,6 +259,7 @@ impl Session {
             bytes_per_token: DEFAULT_BYTES_PER_TOKEN,
             touched_files: replayed.touched_files,
             touched_order: replayed.touched_order,
+            injected_memory: replayed.injected_memory,
         })
     }
 
@@ -283,6 +295,13 @@ impl Session {
     /// Marks where the prompt `nonce` begins, so `rewind` can return here.
     pub fn mark_prompt(&mut self, nonce: &str) -> io::Result<()> {
         self.write(&json!({"mark": "prompt", "nonce": nonce}))
+            .map(drop)
+    }
+
+    /// Records that conditional memory note `key` has been injected in this conversation.
+    pub fn mark_injected_memory(&mut self, key: &str) -> io::Result<()> {
+        self.injected_memory.insert(key.to_owned());
+        self.write(&json!({"mark": "injected_memory", "key": key}))
             .map(drop)
     }
 
@@ -404,6 +423,7 @@ impl Session {
         self.messages = replayed.messages;
         self.touched_files = replayed.touched_files;
         self.touched_order = replayed.touched_order;
+        self.injected_memory = replayed.injected_memory;
         self.bytes = size(&self.messages);
         self.measured = None;
         Ok(())
@@ -774,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn rewind_lesson_survives_reopen_and_disappears_if_rewound_earlier() {
+fn rewind_lesson_survives_reopen_and_disappears_if_rewound_earlier() {
         let dir = std::env::temp_dir().join(format!(
             "agentcore-session-rewind-lesson-{}",
             std::process::id()
@@ -849,6 +869,35 @@ mod tests {
         reopened.rewind("p2", false).unwrap();
         assert!(reopened.touched_files.contains(&PathBuf::from("src/a.rs")));
         assert!(!reopened.touched_files.contains(&PathBuf::from("src/b.rs")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn injected_memory_persists_across_open_and_resets_on_rewind() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentcore-session-injected-mem-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        s.mark_prompt("p1").unwrap();
+        s.mark_injected_memory("memory/first.md").unwrap();
+        s.push(json!({"role": "user", "content": "turn 1"}))
+            .unwrap();
+        s.mark_prompt("p2").unwrap();
+        s.mark_injected_memory("memory/second.md").unwrap();
+        s.push(json!({"role": "user", "content": "turn 2"}))
+            .unwrap();
+        let id = s.id.clone();
+        drop(s);
+
+        let mut reopened = Session::open(&dir, &id).unwrap();
+        assert!(reopened.injected_memory.contains("memory/first.md"));
+        assert!(reopened.injected_memory.contains("memory/second.md"));
+
+        reopened.rewind("p2", false).unwrap();
+        assert!(reopened.injected_memory.contains("memory/first.md"));
+        assert!(!reopened.injected_memory.contains("memory/second.md"));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

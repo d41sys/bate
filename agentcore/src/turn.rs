@@ -1081,21 +1081,127 @@ fn attached_images(work: &Path, text: &str) -> Vec<Value> {
 
 /// Today's UTC calendar date (`YYYY-MM-DD`) without sub-day fields so prompt caching stays stable.
 fn utc_date_iso() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs()) as i64;
-    // Howard Hinnant's civil-from-days algorithm.
-    let z = secs.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = y + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
+    proto::memory::today_utc_iso()
+}
+
+/// Normalizes a file path (relative to `work` or absolute inside `work`) to a clean POSIX
+/// relative path for conditional memory `paths` glob matching.
+fn normalize_rel_path(work: &Path, raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
+    }
+    let p = Path::new(raw);
+    let rel = if p.is_absolute() {
+        if let Ok(stripped) = p.strip_prefix(work) {
+            stripped.to_path_buf()
+        } else if let (Ok(w_canon), Ok(p_canon)) =
+            (std::fs::canonicalize(work), std::fs::canonicalize(p))
+        {
+            p_canon.strip_prefix(&w_canon).ok()?.to_path_buf()
+        } else {
+            return None;
+        }
+    } else {
+        p.to_path_buf()
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                parts.pop()?;
+            }
+            std::path::Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if !s.is_empty() {
+                    parts.push(s.into_owned());
+                }
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Extracts normalized relative paths touched or referenced by file tools (`read`, `edit`,
+/// `write`, `apply_patch`, `find_files`) for lazy conditional memory injection.
+fn extract_tool_rel_paths(work: &Path, tool: &str, args_json: &str, output: &str) -> Vec<String> {
+    const MAX_EXTRACTED: usize = 200;
+    let mut out = Vec::new();
+    let args = serde_json::from_str::<Value>(args_json).ok();
+    let arg_str = |key: &str| {
+        args.as_ref()
+            .and_then(|v| v.get(key))
+            .and_then(Value::as_str)
+    };
+    match tool {
+        "read" | "edit" | "write" => {
+            if let Some(raw) = arg_str("path")
+                && let Some(rel) = normalize_rel_path(work, raw)
+            {
+                out.push(rel);
+            }
+        }
+        "apply_patch" => {
+            for line in output.lines().take(MAX_EXTRACTED + 1) {
+                if let Some(rel_raw) = line
+                    .strip_prefix("A ")
+                    .or_else(|| line.strip_prefix("M "))
+                    .or_else(|| line.strip_prefix("D "))
+                    && let Some(rel) = normalize_rel_path(work, rel_raw)
+                {
+                    out.push(rel);
+                    if out.len() >= MAX_EXTRACTED {
+                        break;
+                    }
+                }
+            }
+        }
+        "find_files" => {
+            let base = arg_str("path").unwrap_or(".").trim();
+            let base_prefix = if base.is_empty() || base == "." {
+                None
+            } else {
+                normalize_rel_path(work, base)
+            };
+            if let Some(ref bp) = base_prefix {
+                out.push(bp.clone());
+            }
+            for line in output.lines() {
+                let line = line.trim();
+                if line.is_empty() || line == "no files found" || line.starts_with('[') {
+                    continue;
+                }
+                let joined = match &base_prefix {
+                    Some(bp) => format!("{bp}/{line}"),
+                    None => line.to_owned(),
+                };
+                if let Some(rel) = normalize_rel_path(work, &joined) {
+                    out.push(rel);
+                    if out.len() >= MAX_EXTRACTED {
+                        break;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn append_conditional_blocks(msg: &mut Value, blocks: &[(String, String)]) {
+    if blocks.is_empty() {
+        return;
+    }
+    let mut content = msg["content"].as_str().unwrap_or("").to_owned();
+    for (_, block) in blocks {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(block);
+    }
+    msg["content"] = Value::String(content);
 }
 
 /// Load workspace instruction files (`AGENTS.md`, `CLAUDE.md`) from `work` up to 16 KiB total,
@@ -1510,18 +1616,31 @@ impl Turn {
             done: 0,
             until: None,
         };
+        let mut turn_injected_bytes: usize = 0;
+        let cond_prompt = crate::memory::match_conditional_keywords(
+            &self.dir,
+            &self.work,
+            &text,
+            &self.session_nonce,
+            &mut session.injected_memory,
+            &mut turn_injected_bytes,
+        );
+        for (key, _) in &cond_prompt {
+            session.mark_injected_memory(key).map_err(saved)?;
+        }
         let mut user_msg = json!({"role": "user", "content": text});
         let imgs = attached_images(&self.work, user_msg["content"].as_str().unwrap_or(""));
         let has_attachments = !imgs.is_empty() || check.request.contains("Attached:\n- ");
         if !imgs.is_empty() {
             user_msg["images"] = Value::Array(imgs);
         }
+        append_conditional_blocks(&mut user_msg, &cond_prompt);
         session.push(user_msg).map_err(saved)?;
         self.refresh_context_snapshot(session, mcp, None);
         loop {
             let tools = self.tools(mcp, 0);
             while let Ok(text) = lock(&self.steer).try_recv() {
-                self.steered(session, text)?;
+                self.steered(session, text, &mut turn_injected_bytes)?;
             }
             if self.control.aborted() {
                 return Ok((TurnEnd::Aborted, None));
@@ -1760,7 +1879,7 @@ impl Turn {
                     }
                 }
                 for text in late {
-                    self.steered(session, text)?;
+                    self.steered(session, text, &mut turn_injected_bytes)?;
                 }
             }
             rounds += u32::from(!calls.is_empty());
@@ -1772,9 +1891,19 @@ impl Turn {
                     session.record_touched_file(path).map_err(saved)?;
                 }
                 check.note(call, &result);
+                let rel_paths = if !is_error && loop_break.is_none() && !self.control.aborted() {
+                    extract_tool_rel_paths(
+                        &self.work,
+                        &call.name,
+                        &call.arguments,
+                        result["content"].as_str().unwrap_or(""),
+                    )
+                } else {
+                    Vec::new()
+                };
                 // The window got the whole result in `ToolEnd`; the model gets what fits.
                 let fitted = fit(result, window);
-                let msg = if loop_break.is_some() || self.control.aborted() {
+                let mut msg = if loop_break.is_some() || self.control.aborted() {
                     fitted
                 } else {
                     match loop_guard.record(
@@ -1792,6 +1921,20 @@ impl Turn {
                         }
                     }
                 };
+                if !rel_paths.is_empty() {
+                    let cond_paths = crate::memory::match_conditional_paths(
+                        &self.dir,
+                        &self.work,
+                        &rel_paths,
+                        &self.session_nonce,
+                        &mut session.injected_memory,
+                        &mut turn_injected_bytes,
+                    );
+                    for (key, _) in &cond_paths {
+                        session.mark_injected_memory(key).map_err(saved)?;
+                    }
+                    append_conditional_blocks(&mut msg, &cond_paths);
+                }
                 session.push(msg).map_err(saved)?;
                 self.refresh_context_snapshot(session, mcp, holds);
             }
@@ -1920,12 +2063,29 @@ impl Turn {
     }
 
     /// Puts a `steer` message into the conversation and tells the service where it was taken.
-    fn steered(&self, session: &mut Session, text: String) -> Result<(), String> {
+    fn steered(
+        &self,
+        session: &mut Session,
+        text: String,
+        turn_injected_bytes: &mut usize,
+    ) -> Result<(), String> {
+        let cond = crate::memory::match_conditional_keywords(
+            &self.dir,
+            &self.work,
+            &text,
+            &self.session_nonce,
+            &mut session.injected_memory,
+            turn_injected_bytes,
+        );
+        for (key, _) in &cond {
+            session.mark_injected_memory(key).map_err(saved)?;
+        }
         let mut user_msg = json!({"role": "user", "content": text});
         let imgs = attached_images(&self.work, user_msg["content"].as_str().unwrap_or(""));
         if !imgs.is_empty() {
             user_msg["images"] = Value::Array(imgs);
         }
+        append_conditional_blocks(&mut user_msg, &cond);
         session.push(user_msg).map_err(saved)?;
         self.out.send(&Event::Steered { text });
         Ok(())
@@ -2860,7 +3020,7 @@ impl Turn {
                 .get("patch")
                 .and_then(Value::as_str)
                 .ok_or("`patch` must be text")?;
-            let approved = tools::patch_targets(&self.work, patch)?;
+            let approved = tools::patch_targets(&self.work, &self.dir, patch)?;
             if self.ephemeral
                 && approved
                     .iter()
@@ -2873,7 +3033,7 @@ impl Turn {
                 self.allowed(Kind::Write, path.clone(), title)?;
             }
             // Planned again: written only if it still changes exactly the files approved.
-            let res = tools::apply_patch(&self.work, patch, &approved, &self.control);
+            let res = tools::apply_patch(&self.work, &self.dir, patch, &approved, &self.control);
             if res.is_ok() {
                 let mut touched = lock(&self.control.touched);
                 for path in approved {
@@ -2914,7 +3074,7 @@ impl Turn {
         match connector {
             Some(_) => mcp.call(tool, args, &self.control),
             None => {
-                let res = tools::run(tool, args, &self.work, &self.control);
+                let res = tools::run(tool, args, &self.work, &self.dir, &self.control);
                 if res.is_ok()
                     && matches!(tool, "read" | "write" | "edit")
                     && let Some(raw) = args.get("path").and_then(Value::as_str)
@@ -3277,7 +3437,7 @@ impl Turn {
                 if let Some((kind, target, title)) = tools::action(&call.name, &args) {
                     self.allowed(kind, target, title)?;
                 }
-                tools::run(&call.name, &args, &self.work, &self.control)
+                tools::run(&call.name, &args, &self.work, &self.dir, &self.control)
             })
         };
         let (output, is_error) = match result {

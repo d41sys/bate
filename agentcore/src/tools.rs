@@ -230,11 +230,13 @@ pub fn action(tool: &str, args: &Map<String, Value>) -> Option<(Kind, String, St
     })
 }
 
-/// Runs one tool call in `dir`. `Err` is a result the model sees as failed.
+/// Runs one tool call in `dir` (`work_dir`), enforcing memory note write policies against both
+/// `bot_dir/memory/` and `dir/.bate/memory/`. `Err` is a result the model sees as failed.
 pub fn run(
     tool: &str,
     args: &Map<String, Value>,
     dir: &Path,
+    bot_dir: &Path,
     control: &Control,
 ) -> Result<String, String> {
     let text = |k: &str| {
@@ -327,6 +329,7 @@ pub fn run(
         "write" => {
             let p = path("path")?;
             let content = text("content")?;
+            check_memory_write_policy(bot_dir, dir, &p, Some(content))?;
             let before = earlier(&p);
             if let Some(parent) = p.parent() {
                 fs::create_dir_all(parent).map_err(at(parent))?;
@@ -364,6 +367,8 @@ pub fn run(
                     let all = args.get("all").and_then(Value::as_bool) == Some(true);
                     vec![(old, new, all)]
                 };
+            // Refuse read-only notes, symlinks, and hardlinks before reading or matching hunks.
+            check_memory_write_policy_op(bot_dir, dir, &p, MemoryOp::PreEdit)?;
             let before = earlier(&p);
             let mut content = fs::read_to_string(&p).map_err(at(&p))?;
             let crlf = content.contains("\r\n");
@@ -386,6 +391,7 @@ pub fn run(
                 content = apply_one_edit(&content, old, &new_norm, all, &p)
                     .map_err(|e| format!("{prefix}{e}"))?;
             }
+            check_memory_write_policy(bot_dir, dir, &p, Some(&content))?;
             fs::write(&p, &content).map_err(at(&p))?;
             keep(control, &p, before, Some(&content));
             if count > 1 {
@@ -471,6 +477,297 @@ fn checked_path(dir: &Path, raw: &str) -> Result<PathBuf, String> {
     let p = dir.join(raw); // an absolute `raw` replaces `dir`
     check_credential_path(&p)?;
     Ok(p)
+}
+
+/// Maximum bytes read from an existing memory note when enforcing bot write policy.
+const MEMORY_POLICY_MAX_READ: u64 = 1024 * 1024;
+
+/// Lexically resolves `.` and `..` segments without touching the filesystem.
+fn clean_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
+                out.push(comp.as_os_str());
+            }
+        }
+    }
+    out
+}
+
+/// Resolves `path` component-by-component following OS symlink semantics (never collapsing `..`
+/// lexically across a symlink before canonicalizing it). Only non-existent tail components after
+/// the deepest existing prefix are collapsed lexically.
+fn resolve_kernel_path(path: &Path, follow_leaf_symlink: bool) -> Option<PathBuf> {
+    let comps: Vec<Component<'_>> = path.components().collect();
+    if comps.is_empty() {
+        return None;
+    }
+    let mut cur = PathBuf::new();
+    let mut in_missing_tail = false;
+    for (idx, comp) in comps.iter().enumerate() {
+        let is_last = idx + 1 == comps.len();
+        match comp {
+            Component::RootDir | Component::Prefix(_) => {
+                cur.push(comp.as_os_str());
+            }
+            Component::CurDir => {
+                if cur.as_os_str().is_empty() {
+                    cur.push(".");
+                    if let Ok(real) = fs::canonicalize(&cur) {
+                        cur = real;
+                    }
+                }
+            }
+            Component::Normal(seg) => {
+                cur.push(seg);
+                if !in_missing_tail {
+                    if fs::symlink_metadata(&cur).is_ok() {
+                        if (!is_last || follow_leaf_symlink)
+                            && let Ok(real) = fs::canonicalize(&cur)
+                        {
+                            cur = real;
+                        }
+                    } else {
+                        in_missing_tail = true;
+                    }
+                }
+            }
+            Component::ParentDir => {
+                if !in_missing_tail {
+                    cur.push("..");
+                    if let Ok(real) = fs::canonicalize(&cur) {
+                        cur = real;
+                    } else {
+                        return None;
+                    }
+                } else {
+                    cur.pop();
+                    if fs::symlink_metadata(&cur).is_ok() {
+                        if let Ok(real) = fs::canonicalize(&cur) {
+                            cur = real;
+                        }
+                        in_missing_tail = false;
+                    }
+                }
+            }
+        }
+    }
+    (!cur.as_os_str().is_empty()).then_some(cur)
+}
+
+#[derive(Clone, Copy)]
+enum MemoryOp<'a> {
+    Write(&'a str),
+    Delete,
+    PreEdit,
+}
+
+/// Enforces bot memory note policies (`read_only`, `limit`, and symlink/hardlink safety) across
+/// both `bot_dir/memory/` and `work_dir/.bate/memory/` for `write`, `edit`, and `apply_patch`
+/// (`Write` and `Delete`).
+pub fn check_memory_write_policy(
+    bot_dir: &Path,
+    work_dir: &Path,
+    target_path: &Path,
+    new_content: Option<&str>,
+) -> Result<(), String> {
+    let op = match new_content {
+        Some(content) => MemoryOp::Write(content),
+        None => MemoryOp::Delete,
+    };
+    check_memory_write_policy_op(bot_dir, work_dir, target_path, op)
+}
+
+fn check_memory_write_policy_op(
+    bot_dir: &Path,
+    work_dir: &Path,
+    target_path: &Path,
+    op: MemoryOp<'_>,
+) -> Result<(), String> {
+    use proto::memory::{DIR, PROJECT, parse_frontmatter};
+
+    let mut roots: Vec<(PathBuf, Option<PathBuf>, bool)> = Vec::new();
+    let bot_raw = bot_dir.join(DIR);
+    let bot_root_is_symlink =
+        fs::symlink_metadata(&bot_raw).is_ok_and(|m| m.file_type().is_symlink());
+    roots.push((
+        clean_lexical(&bot_raw),
+        resolve_kernel_path(&bot_raw, true),
+        bot_root_is_symlink,
+    ));
+
+    let proj_parent = work_dir.join(PROJECT);
+    let proj_raw = proj_parent.join(DIR);
+    let proj_root_is_symlink = fs::symlink_metadata(&proj_parent)
+        .is_ok_and(|m| m.file_type().is_symlink())
+        || fs::symlink_metadata(&proj_raw).is_ok_and(|m| m.file_type().is_symlink());
+    roots.push((
+        clean_lexical(&proj_raw),
+        resolve_kernel_path(&proj_raw, true),
+        proj_root_is_symlink,
+    ));
+
+    let target_clean = clean_lexical(target_path);
+    // Resolve using kernel symlink semantics BEFORE any lexical `..` collapse.
+    let parent_resolved = resolve_kernel_path(target_path, false);
+    let resolved_target = resolve_kernel_path(target_path, true);
+    let target_is_symlink = fs::symlink_metadata(target_path)
+        .is_ok_and(|m| m.file_type().is_symlink())
+        || parent_resolved
+            .as_ref()
+            .is_some_and(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
+
+    // Match against each memory root, catching both inbound symlinks into memory and outbound
+    // symlink escapes from inside memory.
+    let mut matched: Option<(PathBuf, String)> = None;
+    for (raw_root, canon_root, root_is_symlink) in &roots {
+        let lexical_in_root = target_clean
+            .strip_prefix(raw_root)
+            .ok()
+            .filter(|r| !r.as_os_str().is_empty())
+            .or_else(|| {
+                canon_root
+                    .as_ref()
+                    .and_then(|cr| target_clean.strip_prefix(cr).ok())
+                    .filter(|r| !r.as_os_str().is_empty())
+            });
+
+        if *root_is_symlink && lexical_in_root.is_some() {
+            return Err("refused to change memory note: memory folder is a symlink".into());
+        }
+
+        let parent_in_root = canon_root.as_ref().and_then(|cr| {
+            parent_resolved
+                .as_ref()?
+                .strip_prefix(cr)
+                .ok()
+                .filter(|r| !r.as_os_str().is_empty())
+        });
+        let target_in_root = canon_root.as_ref().and_then(|cr| {
+            resolved_target
+                .as_ref()?
+                .strip_prefix(cr)
+                .ok()
+                .filter(|r| !r.as_os_str().is_empty())
+        });
+
+        // Lexically inside memory/, but resolved parent or target escaped outside memory/!
+        if lexical_in_root.is_some() && parent_in_root.is_none() && target_in_root.is_none() {
+            return Err(
+                "refused to change memory note: path escapes memory folder via symlink".into(),
+            );
+        }
+        // Target itself is a symlink sitting inside memory/ or pointing into memory/.
+        if target_is_symlink
+            && (lexical_in_root.is_some() || parent_in_root.is_some() || target_in_root.is_some())
+        {
+            return Err("refused to change memory note through symlink".into());
+        }
+
+        if let Some(rel) = parent_in_root.or(target_in_root) {
+            let check_path = parent_resolved
+                .clone()
+                .or_else(|| resolved_target.clone())
+                .unwrap_or_else(|| target_clean.clone());
+            matched = Some((check_path, rel.to_string_lossy().into_owned()));
+            break;
+        }
+    }
+
+    let Some((resolved, name)) = matched else {
+        return Ok(());
+    };
+
+    // Inspect existing file safely via O_NOFOLLOW | O_NONBLOCK and nlink == 1.
+    match crate::memory::open(&resolved) {
+        Ok(file) => {
+            let fmeta = file
+                .metadata()
+                .map_err(|e| format!("cannot inspect memory note {name}: {e}"))?;
+            if !fmeta.is_file() || fmeta.nlink() != 1 {
+                return Err(format!(
+                    "refused to change memory note {name}: not a plain single-link file"
+                ));
+            }
+            let mut buf = Vec::new();
+            file.take(MEMORY_POLICY_MAX_READ)
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("cannot read memory note {name}: {e}"))?;
+            let existing_text = String::from_utf8_lossy(&buf);
+            let existing = parse_frontmatter(&existing_text);
+
+            if existing.meta.read_only {
+                return Err(format!("memory note {name} is read-only"));
+            }
+
+            match op {
+                MemoryOp::PreEdit => {}
+                MemoryOp::Delete => {
+                    if let Some(existing_limit) = existing.meta.limit {
+                        return Err(format!(
+                            "cannot delete bounded memory note {name} (limit is {existing_limit} chars)"
+                        ));
+                    }
+                }
+                MemoryOp::Write(new_text) => {
+                    let new_parsed = parse_frontmatter(new_text);
+                    if let Some(existing_limit) = existing.meta.limit {
+                        let effective_limit = match new_parsed.meta.limit {
+                            None => {
+                                return Err(format!(
+                                    "cannot remove limit on memory note {name} (limit is {existing_limit} chars)"
+                                ));
+                            }
+                            Some(new_limit) if new_limit > existing_limit => {
+                                return Err(format!(
+                                    "cannot raise limit on memory note {name} above {existing_limit} chars"
+                                ));
+                            }
+                            Some(new_limit) => existing_limit.min(new_limit),
+                        };
+                        let body_chars = new_parsed.body.chars().count();
+                        if body_chars > effective_limit {
+                            return Err(format!(
+                                "memory note {name} exceeds note limit ({body_chars}/{effective_limit} chars)"
+                            ));
+                        }
+                    } else if let Some(cap) = new_parsed.meta.limit {
+                        let body_chars = new_parsed.body.chars().count();
+                        if body_chars > cap {
+                            return Err(format!(
+                                "memory note {name} exceeds note limit ({body_chars}/{cap} chars)"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let MemoryOp::Write(new_text) = op {
+                let new_parsed = parse_frontmatter(new_text);
+                if let Some(cap) = new_parsed.meta.limit {
+                    let body_chars = new_parsed.body.chars().count();
+                    if body_chars > cap {
+                        return Err(format!(
+                            "memory note {name} exceeds note limit ({body_chars}/{cap} chars)"
+                        ));
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            return Err(format!("refused to change memory note {name}: {e}"));
+        }
+    }
+
+    Ok(())
 }
 
 fn apply_one_edit(
@@ -1352,7 +1649,10 @@ impl FindWalker<'_> {
             if !is_file {
                 continue;
             }
-            if self.pattern.is_none_or(|p| glob_match(p, &rel)) {
+            if self
+                .pattern
+                .is_none_or(|p| proto::memory::glob_match(p, &rel))
+            {
                 if self.results.len() >= FIND_COLLECT_CAP {
                     self.stop = Some(Stop::Collected);
                     return Ok(());
@@ -1437,70 +1737,6 @@ fn find_files(
     out.push('\n');
     out.push_str(&note);
     Ok(out)
-}
-
-/// Matches a single path segment against a glob supporting `*` and `?`.
-fn seg_match(pat: &str, text: &str) -> bool {
-    let p: Vec<char> = pat.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_pi = Some(pi);
-            star_ti = ti;
-            pi += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
-/// Matches a POSIX relative path against a glob supporting `*`, `?`, and `**`.
-/// Patterns without `/` match the filename component; patterns with `/` match the full relative path.
-fn glob_match(pattern: &str, rel_path: &str) -> bool {
-    let pat = pattern.strip_prefix("./").unwrap_or(pattern);
-    if !pat.contains('/') {
-        let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
-        return seg_match(pat, name);
-    }
-    let p_segs: Vec<&str> = pat.split('/').filter(|s| !s.is_empty()).collect();
-    let t_segs: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
-    while ti < t_segs.len() {
-        if pi < p_segs.len() && p_segs[pi] == "**" {
-            star_pi = Some(pi);
-            star_ti = ti;
-            pi += 1;
-        } else if pi < p_segs.len() && seg_match(p_segs[pi], t_segs[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < p_segs.len() && p_segs[pi] == "**" {
-        pi += 1;
-    }
-    pi == p_segs.len()
 }
 
 enum PatchOp {
@@ -2213,7 +2449,7 @@ fn stage_op(
 
 /// Validates and stages every operation in `patch` in memory, the files read and every hunk
 /// placed, before anything is asked about, written or deleted.
-fn plan_patch(dir: &Path, patch: &str) -> Result<Vec<StagedOp>, String> {
+fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, String> {
     let ops = parse_patch(patch)?;
     let mut staged: Vec<StagedOp> = Vec::with_capacity(ops.len());
     let mut overlay: HashMap<PathBuf, Option<String>> = HashMap::new();
@@ -2334,6 +2570,16 @@ fn plan_patch(dir: &Path, patch: &str) -> Result<Vec<StagedOp>, String> {
     }
 
     check_collisions(&staged)?;
+    for op in &staged {
+        match op {
+            StagedOp::Write { path, content, .. } => {
+                check_memory_write_policy(bot_dir, dir, path, Some(content))?;
+            }
+            StagedOp::Delete { path, .. } => {
+                check_memory_write_policy(bot_dir, dir, path, None)?;
+            }
+        }
+    }
     Ok(staged)
 }
 
@@ -2369,8 +2615,8 @@ fn check_collisions(staged: &[StagedOp]) -> Result<(), String> {
 /// The files `apply_patch` would change, each once, in the order the patch names them: full
 /// paths with no link in them, each asked about on its own. The patch is checked whole first,
 /// so one that cannot apply asks nothing.
-pub fn patch_targets(dir: &Path, patch: &str) -> Result<Vec<String>, String> {
-    targets(&plan_patch(dir, patch)?)
+pub fn patch_targets(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<String>, String> {
+    targets(&plan_patch(dir, bot_dir, patch)?)
 }
 
 fn targets(staged: &[StagedOp]) -> Result<Vec<String>, String> {
@@ -2391,11 +2637,12 @@ fn targets(staged: &[StagedOp]) -> Result<Vec<String>, String> {
 /// meanwhile would send a write where nobody allowed it.
 pub fn apply_patch(
     dir: &Path,
+    bot_dir: &Path,
     patch: &str,
     approved: &[String],
     control: &Control,
 ) -> Result<String, String> {
-    let staged = plan_patch(dir, patch)?;
+    let staged = plan_patch(dir, bot_dir, patch)?;
     if targets(&staged)? != approved {
         return Err("The files changed while you were asked; nothing was written.".into());
     }
@@ -2953,12 +3200,18 @@ mod tests {
     }
 
     fn call(name: &str, args: Value, dir: &Path) -> Result<String, String> {
-        run(name, args.as_object().unwrap(), dir, &Control::default())
+        run(
+            name,
+            args.as_object().unwrap(),
+            dir,
+            dir,
+            &Control::default(),
+        )
     }
 
     /// Applies `patch` as if the user approved every file it names.
     fn apply(dir: &Path, patch: &str, control: &Control) -> Result<String, String> {
-        apply_patch(dir, patch, &patch_targets(dir, patch)?, control)
+        apply_patch(dir, dir, patch, &patch_targets(dir, dir, patch)?, control)
     }
 
     #[test]
@@ -3113,7 +3366,7 @@ mod tests {
     /// Runs `write` or `edit` and gives what the call kept of the file.
     fn kept(name: &str, args: Value, dir: &Path) -> Option<Kept> {
         let control = Control::default();
-        run(name, args.as_object().unwrap(), dir, &control).unwrap();
+        run(name, args.as_object().unwrap(), dir, dir, &control).unwrap();
         lock(&control.kept).pop().flatten()
     }
 
@@ -3134,7 +3387,7 @@ mod tests {
         // A failed edit changes nothing and keeps nothing.
         let failed = json!({"path": "sub/a.txt", "old": "nope", "new": "x"});
         let control = Control::default();
-        assert!(run("edit", failed.as_object().unwrap(), &d, &control).is_err());
+        assert!(run("edit", failed.as_object().unwrap(), &d, &d, &control).is_err());
         assert!(lock(&control.kept).is_empty());
         fs::remove_dir_all(&d).unwrap();
     }
@@ -3770,11 +4023,11 @@ mod tests {
         let d = dir("patch-approved").canonicalize().unwrap();
         fs::create_dir(d.join("sub")).unwrap();
         let patch = "*** Add File: sub/a.txt\n+a\n*** Add File: b.txt\n+b\n";
-        let planned = patch_targets(&d, patch).unwrap();
+        let planned = patch_targets(&d, &d, patch).unwrap();
         let control = Control::default();
         let reversed = [planned[1].clone(), planned[0].clone()];
         for approved in [&planned[..1], &reversed[..]] {
-            let err = apply_patch(&d, patch, approved, &control).unwrap_err();
+            let err = apply_patch(&d, &d, patch, approved, &control).unwrap_err();
             assert_eq!(
                 err,
                 "The files changed while you were asked; nothing was written."
@@ -3787,7 +4040,7 @@ mod tests {
             err,
             "apply_patch runs only with the files the user approved"
         );
-        apply_patch(&d, patch, &planned, &control).unwrap();
+        apply_patch(&d, &d, patch, &planned, &control).unwrap();
         assert_eq!(fs::read_to_string(d.join("sub/a.txt")).unwrap(), "a\n");
         fs::remove_dir_all(&d).unwrap();
     }
@@ -4412,5 +4665,128 @@ deleted file mode 100644
         assert!(write_content_addressed_spill(&base, payload).is_none());
 
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn memory_write_policy_blocks_readonly_limits_symlinks_and_hardlinks() {
+        let root = dir("memory-policy").canonicalize().unwrap();
+        let bot = root.join("bot");
+        let work = root.join("project");
+        fs::create_dir_all(bot.join("memory")).unwrap();
+        fs::create_dir_all(work.join(".bate/memory")).unwrap();
+
+        let ro_note = bot.join("memory/prefs.md");
+        fs::write(&ro_note, "---\nread_only: true\n---\nimmutable").unwrap();
+        let proj_ro = work.join(".bate/memory/arch.md");
+        fs::write(&proj_ro, "---\nread_only: true\n---\nproject rule").unwrap();
+
+        let err = check_memory_write_policy(&bot, &work, &ro_note, Some("overwrite")).unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+        let err = check_memory_write_policy(&bot, &work, &ro_note, None).unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+        let err = check_memory_write_policy(&bot, &work, &proj_ro, Some("overwrite")).unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+
+        // Inbound symlink pointing into memory/ must be refused.
+        let alias = work.join("alias_mem");
+        std::os::unix::fs::symlink(bot.join("memory"), &alias).unwrap();
+        let err =
+            check_memory_write_policy(&bot, &work, &alias.join("prefs.md"), Some("x")).unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+
+        // Leaf symlink inside memory/ must be refused.
+        let outside = root.join("outside.md");
+        fs::write(&outside, "outside").unwrap();
+        let link_in_mem = bot.join("memory/link.md");
+        std::os::unix::fs::symlink(&outside, &link_in_mem).unwrap();
+        let err = check_memory_write_policy(&bot, &work, &link_in_mem, Some("x")).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+
+        // Hardlink inside memory/ must be refused.
+        let hard = bot.join("memory/hard.md");
+        fs::hard_link(&outside, &hard).unwrap();
+        let err = check_memory_write_policy(&bot, &work, &hard, Some("x")).unwrap_err();
+        assert!(err.contains("single-link"), "{err}");
+
+        // Bounded note: exceeding limit, removing limit, or raising limit all refused.
+        let bounded = bot.join("memory/bounded.md");
+        fs::write(&bounded, "---\nlimit: 10\n---\n12345").unwrap();
+        assert!(
+            check_memory_write_policy(
+                &bot,
+                &work,
+                &bounded,
+                Some("---\nlimit: 10\n---\n1234567890")
+            )
+            .is_ok()
+        );
+        assert!(
+            check_memory_write_policy(&bot, &work, &bounded, Some("---\nlimit: 8\n---\n12345678"))
+                .is_ok()
+        );
+        let err = check_memory_write_policy(
+            &bot,
+            &work,
+            &bounded,
+            Some("---\nlimit: 10\n---\n12345678901"),
+        )
+        .unwrap_err();
+        assert!(err.contains("exceeds note limit (11/10 chars)"), "{err}");
+        let err = check_memory_write_policy(&bot, &work, &bounded, Some("plain body")).unwrap_err();
+        assert!(err.contains("cannot remove limit"), "{err}");
+        let err =
+            check_memory_write_policy(&bot, &work, &bounded, Some("---\nlimit: 20\n---\nshort"))
+                .unwrap_err();
+        assert!(err.contains("cannot raise limit"), "{err}");
+
+        // New note with limit enforced on creation.
+        let fresh = bot.join("memory/fresh.md");
+        let err = check_memory_write_policy(&bot, &work, &fresh, Some("---\nlimit: 4\n---\n12345"))
+            .unwrap_err();
+        assert!(err.contains("exceeds note limit (5/4 chars)"), "{err}");
+        assert!(
+            check_memory_write_policy(&bot, &work, &fresh, Some("---\nlimit: 4\n---\n1234"))
+                .is_ok()
+        );
+
+        // Regression: symlink + `..` traversal (`work_dir/s/../prefs.md` where `s -> bot/memory/sites`)
+        // must NOT collapse lexically to `work_dir/prefs.md` and bypass `read_only: true`.
+        fs::create_dir_all(bot.join("memory/sites")).unwrap();
+        let sym_sub = work.join("s");
+        std::os::unix::fs::symlink(bot.join("memory/sites"), &sym_sub).unwrap();
+        let err = check_memory_write_policy(&bot, &work, &sym_sub.join("../prefs.md"), Some("x"))
+            .unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+        let write_err = run(
+            "write",
+            json!({"path": "s/../prefs.md", "content": "hacked"})
+                .as_object()
+                .unwrap(),
+            &work,
+            &bot,
+            &Control::default(),
+        )
+        .unwrap_err();
+        assert!(write_err.contains("is read-only"), "{write_err}");
+        assert_eq!(
+            fs::read_to_string(&ro_note).unwrap(),
+            "---\nread_only: true\n---\nimmutable"
+        );
+
+        // apply_patch Delete on read_only note in project `.bate/memory/` is refused before approval.
+        let del_patch = "*** Begin Patch\n*** Delete File: .bate/memory/arch.md\n*** End Patch\n";
+        let err = patch_targets(&work, &bot, del_patch).unwrap_err();
+        assert!(err.contains("is read-only"), "{err}");
+
+        // Regression: bot cannot delete a `limit: N` note via `apply_patch` to bypass `limit`.
+        let proj_bounded = work.join(".bate/memory/capped.md");
+        fs::write(&proj_bounded, "---\nlimit: 10\n---\nhello").unwrap();
+        let del_bounded =
+            "*** Begin Patch\n*** Delete File: .bate/memory/capped.md\n*** End Patch\n";
+        let err = patch_targets(&work, &bot, del_bounded).unwrap_err();
+        assert!(err.contains("cannot delete bounded memory note"), "{err}");
+        assert!(proj_bounded.exists());
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

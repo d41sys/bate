@@ -24350,3 +24350,167 @@ fn rewind_keep_lesson_sets_busy_scrubs_secrets_preserves_memory_and_works_over_l
     assert!(!lan_lesson.contains(&secret_val), "{lan_lesson}");
     assert!(lan_lesson.contains("[secret site_pw]"), "{lan_lesson}");
 }
+
+#[test]
+fn search_and_search_memory_sanitize_fts5_apply_structured_filters_and_rank_pinned_notes() {
+    let home = home("search-fts-filters");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // Seed two prompts in transcript for `search`.
+    for (nonce, prompt) in [
+        ("n1", "Investigate C++ foo-bar a:b AND OR ( parser issue"),
+        ("n2", "Investigate C++ foo-bar excluded_token issue"),
+    ] {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": prompt}),
+        );
+        w.wait_for(|f| {
+            f["type"] == "transcript"
+                && f["bot"] == bot.as_str()
+                && f["entry"]["type"] == "turn_end"
+        });
+    }
+
+    let today = proto::memory::today_utc_iso();
+    for query in [
+        "C++",
+        "foo-bar",
+        "a:b",
+        "AND OR (",
+        "C++ -excluded_token",
+        &format!("C++ after:{today} before:{today}"),
+    ] {
+        let hits = w.ok("search", json!({"bot": bot, "text": query}))["hits"].clone();
+        let arr = hits.as_array().unwrap();
+        assert!(
+            !arr.is_empty(),
+            "expected hits for transcript query `{query}`, got {hits}"
+        );
+        if query.contains("-excluded_token") || query.contains("a:b") || query.contains("AND OR (")
+        {
+            assert_eq!(arr.len(), 1, "query `{query}`: {hits}");
+        }
+    }
+
+    // Seed memory notes with distinct mtimes to verify pinned vs stale non-pinned ranking,
+    // `file:`, `after:`, `before:`, `-excluded`, and FTS5 special-character safety.
+    let mem_dir = home.join("bots").join(&bot).join("memory");
+    fs::create_dir_all(&mem_dir).unwrap();
+    let now = std::time::SystemTime::now();
+    let day = Duration::from_secs(86_400);
+    let write_aged = |name: &str, text: &str, days_ago: u64| {
+        let path = mem_dir.join(name);
+        fs::write(&path, text).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(now - day * days_ago as u32)
+            .unwrap();
+    };
+    write_aged(
+        "pinned.md",
+        "---\npinned: true\n---\nRelease guide for C++ foo-bar a:b AND OR ( billing.",
+        90,
+    );
+    write_aged(
+        "stale.md",
+        "Release guide for C++ billing for production.",
+        30,
+    );
+    write_aged(
+        "excluded.md",
+        "Release guide for C++ billing with excluded_token.",
+        1,
+    );
+
+    // Pinned 90-day-old note outranks non-pinned 30-day-old note (`-excluded_token` removes 1-day-old).
+    let ranked = w.ok(
+        "search_memory",
+        json!({"bot": bot, "text": "billing -excluded_token"}),
+    )["hits"]
+        .clone();
+    let names: Vec<&str> = ranked
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["pinned.md", "stale.md"], "{ranked}");
+
+    // FTS5 special characters + `file:` filter never error and return exact match.
+    for query in [
+        "C++ foo-bar a:b AND OR (",
+        "file:pinned.md C++",
+        "file:pinned.md",
+    ] {
+        let hits = w.ok("search_memory", json!({"bot": bot, "text": query}))["hits"].clone();
+        let arr = hits.as_array().unwrap();
+        assert_eq!(arr.len(), 1, "memory query `{query}`: {hits}");
+        assert_eq!(arr[0]["name"], "pinned.md");
+    }
+
+    // Date range filters (`after:` / `before:`) split the 90-day-old note from the 30-day-old note.
+    let now_days = (now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 86_400) as i64;
+    let cutoff = proto::memory::civil_iso_from_days(now_days - 60);
+    let recent = w.ok(
+        "search_memory",
+        json!({"bot": bot, "text": format!("billing after:{cutoff} -excluded_token")}),
+    )["hits"]
+        .clone();
+    assert_eq!(recent.as_array().unwrap().len(), 1, "{recent}");
+    assert_eq!(recent[0]["name"], "stale.md");
+
+    let older = w.ok(
+        "search_memory",
+        json!({"bot": bot, "text": format!("billing before:{cutoff}")}),
+    )["hits"]
+        .clone();
+    assert_eq!(older.as_array().unwrap().len(), 1, "{older}");
+    assert_eq!(older[0]["name"], "pinned.md");
+}
+
+#[test]
+fn person_can_edit_and_delete_read_only_memory_note_via_panel_rpcs() {
+    let home = home("person-readonly-memory");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    w.ok(
+        "write_memory",
+        json!({
+            "bot": bot,
+            "name": "locked.md",
+            "text": "---\nread_only: true\nlimit: 20\n---\nInitial text"
+        }),
+    );
+    w.ok(
+        "write_memory",
+        json!({
+            "bot": bot,
+            "name": "locked.md",
+            "text": "---\nread_only: true\nlimit: 20\n---\nUpdated text by person exceeding twenty chars"
+        }),
+    );
+    let read = w.ok("read_memory", json!({"bot": bot, "name": "locked.md"}));
+    assert!(
+        read["text"]
+            .as_str()
+            .unwrap()
+            .contains("Updated text by person"),
+        "{read}"
+    );
+    w.ok("delete_memory", json!({"bot": bot, "name": "locked.md"}));
+    assert_eq!(
+        refusal(
+            &mut w,
+            "read_memory",
+            json!({"bot": bot, "name": "locked.md"})
+        ),
+        "no_such_note"
+    );
+}

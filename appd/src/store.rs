@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::keychain;
 use crate::oauth::Tokens;
@@ -1009,6 +1010,15 @@ pub struct MemoryHit {
     pub snippet: String,
 }
 
+/// Maximum tokens parsed from one search query (within the 200-byte `text` cap).
+const MAX_QUERY_TOKENS: usize = 16;
+/// 14-day half-life in milliseconds for smooth recency weighting in `search_memory`.
+const RECENCY_HALF_LIFE_MS: f64 = 14.0 * proto::memory::DAY_MS as f64;
+/// Maximum character length for fallback snippets on filter-only queries.
+const FILTER_ONLY_SNIPPET_CHARS: usize = 80;
+/// Maximum matching memory rows ranked in memory before truncating to `limit`.
+const MEMORY_RANK_CANDIDATE_CAP: usize = 2_000;
+
 /// Whether `needle` can be answered directly by SQLite FTS5's `trigram` tokenizer without
 /// missing Unicode case-folded matches.
 fn can_use_trigram(needle: &str) -> bool {
@@ -1022,8 +1032,217 @@ fn can_use_trigram(needle: &str) -> bool {
         .all(|c| c.is_ascii() || (!c.is_uppercase() && !c.is_lowercase()))
 }
 
+/// Wraps a single search term as a safe FTS5 literal phrase (double-quoted, `"` -> `""`, NUL stripped).
 fn fts_phrase(needle: &str) -> String {
-    format!("\"{}\"", needle.replace('"', "\"\""))
+    let clean = needle.replace('\0', "").replace('"', "\"\"");
+    format!("\"{clean}\"")
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ParsedQuery {
+    positive: Vec<String>,
+    positive_lower: Vec<String>,
+    excluded_lower: Vec<String>,
+    file_filters_lower: Vec<String>,
+    after_ms: Option<u64>,
+    before_ms: Option<u64>,
+}
+
+impl ParsedQuery {
+    fn is_empty(&self) -> bool {
+        self.positive.is_empty()
+            && self.excluded_lower.is_empty()
+            && self.file_filters_lower.is_empty()
+            && self.after_ms.is_none()
+            && self.before_ms.is_none()
+    }
+
+    fn can_use_fts(&self) -> bool {
+        !self.positive.is_empty() && self.positive.iter().all(|t| can_use_trigram(t))
+    }
+
+    fn fts_match_query(&self) -> String {
+        self.positive
+            .iter()
+            .map(|t| fts_phrase(t))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn matches_time(&self, ts_ms: u64) -> bool {
+        if let Some(after) = self.after_ms
+            && ts_ms < after
+        {
+            return false;
+        }
+        if let Some(before) = self.before_ms
+            && ts_ms >= before
+        {
+            return false;
+        }
+        true
+    }
+}
+
+enum RawToken {
+    Quoted(String),
+    NegQuoted(String),
+    FileQuoted(String),
+    Bare(String),
+}
+
+fn tokenize_query(raw: &str) -> Vec<RawToken> {
+    let mut tokens = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && tokens.len() < MAX_QUERY_TOKENS {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            let inner = &raw[start..i];
+            if i < bytes.len() {
+                i += 1;
+                if !inner.is_empty() {
+                    tokens.push(RawToken::Quoted(inner.to_owned()));
+                }
+            } else if !inner.is_empty() {
+                tokens.push(RawToken::Quoted(inner.to_owned()));
+            } else {
+                tokens.push(RawToken::Bare("\"".to_owned()));
+            }
+            continue;
+        }
+        if bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+            let start = i + 2;
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            let inner = &raw[start..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            if !inner.is_empty() {
+                tokens.push(RawToken::NegQuoted(inner.to_owned()));
+            }
+            continue;
+        }
+        if bytes.len().saturating_sub(i) >= 6 && bytes[i..i + 6].eq_ignore_ascii_case(b"file:\"") {
+            let start = i + 6;
+            i += 6;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            let inner = &raw[start..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            if !inner.is_empty() {
+                tokens.push(RawToken::FileQuoted(inner.to_owned()));
+            }
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        tokens.push(RawToken::Bare(raw[start..i].to_owned()));
+    }
+    tokens
+}
+
+fn parse_search_query(raw: &str, allow_file_filter: bool) -> ParsedQuery {
+    let mut parsed = ParsedQuery::default();
+    let push_pos = |p: &mut ParsedQuery, term: String| {
+        if !term.is_empty() {
+            p.positive_lower.push(term.to_lowercase());
+            p.positive.push(term);
+        }
+    };
+
+    for tok in tokenize_query(raw) {
+        match tok {
+            RawToken::Quoted(s) => push_pos(&mut parsed, s),
+            RawToken::NegQuoted(s) => {
+                if !s.is_empty() {
+                    parsed.excluded_lower.push(s.to_lowercase());
+                }
+            }
+            RawToken::FileQuoted(s) => {
+                if allow_file_filter {
+                    parsed.file_filters_lower.push(s.to_lowercase());
+                } else {
+                    push_pos(&mut parsed, format!("file:{s}"));
+                }
+            }
+            RawToken::Bare(s) => {
+                if let Some((prefix, rest)) = s.split_once(':') {
+                    if prefix.eq_ignore_ascii_case("after") {
+                        if let Some(ms) = proto::memory::utc_day_start_ms(rest) {
+                            parsed.after_ms = Some(parsed.after_ms.map_or(ms, |cur| cur.max(ms)));
+                            continue;
+                        }
+                    } else if prefix.eq_ignore_ascii_case("before") {
+                        if let Some(ms) = proto::memory::utc_next_day_start_ms(rest) {
+                            parsed.before_ms = Some(parsed.before_ms.map_or(ms, |cur| cur.min(ms)));
+                            continue;
+                        }
+                    } else if allow_file_filter
+                        && prefix.eq_ignore_ascii_case("file")
+                        && !rest.is_empty()
+                    {
+                        parsed.file_filters_lower.push(rest.to_lowercase());
+                        continue;
+                    }
+                }
+                if let Some(neg) = s.strip_prefix('-')
+                    && !neg.is_empty()
+                {
+                    parsed.excluded_lower.push(neg.to_lowercase());
+                    continue;
+                }
+                push_pos(&mut parsed, s);
+            }
+        }
+    }
+    parsed
+}
+
+/// Bounded 80-char fallback snippet for filter-only queries (0 positive terms).
+fn fallback_snippet(text: &str, strip_frontmatter: bool) -> String {
+    let source = if strip_frontmatter {
+        let body = proto::memory::parse_frontmatter(text).body;
+        if body.trim().is_empty() { text } else { body }
+    } else {
+        text
+    };
+    let collapsed = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(FILTER_ONLY_SNIPPET_CHARS).collect();
+    if chars.next().is_some() {
+        let cut: String = head.chars().take(FILTER_ONLY_SNIPPET_CHARS - 1).collect();
+        format!("{cut}…")
+    } else {
+        head
+    }
+}
+
+fn memory_recency_score(pinned: bool, modified_ms: u64, now_ms: u64) -> f64 {
+    if pinned {
+        1.0
+    } else {
+        let age_ms = now_ms.saturating_sub(modified_ms) as f64;
+        0.5_f64.powf(age_ms / RECENCY_HALF_LIFE_MS)
+    }
 }
 
 fn owner_parts(owner: Owner<'_>) -> (String, Option<&str>, Option<&str>) {
@@ -2584,9 +2803,9 @@ impl Store {
         Ok(seq)
     }
 
-    /// The newest `limit` prompts and replies holding `needle` (any case), of one conversation,
-    /// of the conversations of `bot`, or of all. A reply is searched whole, as the chat shows
-    /// it: a run of text pieces, found at the `seq` of its first.
+    /// The newest `limit` prompts and replies matching structured query `needle` (any case), of
+    /// one conversation, of the conversations of `bot`, or of all. A reply is searched whole, as
+    /// the chat shows it: a run of text pieces, found at the `seq` of its first.
     pub fn search(
         &self,
         bot: Option<&str>,
@@ -2597,7 +2816,17 @@ impl Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let needle_lower = needle.to_lowercase();
+        let parsed = parse_search_query(needle, false);
+        if parsed.is_empty() {
+            return Ok(Vec::new());
+        }
+        if let (Some(after), Some(before)) = (parsed.after_ms, parsed.before_ms)
+            && after >= before
+        {
+            return Ok(Vec::new());
+        }
+        let after_sql = parsed.after_ms.map(|v| v as i64);
+        let before_sql = parsed.before_ms.map(|v| v as i64);
         let mut hits = Vec::new();
         let make_hit = |seq: i64,
                         conv: String,
@@ -2611,7 +2840,29 @@ impl Store {
                 "reply" => "reply",
                 _ => return None,
             };
-            let shown = snippet(&text, &needle_lower)?;
+            if !parsed.matches_time(at_ms) {
+                return None;
+            }
+            let text_lower = text.to_lowercase();
+            if parsed
+                .excluded_lower
+                .iter()
+                .any(|ex| text_lower.contains(ex.as_str()))
+            {
+                return None;
+            }
+            if !parsed
+                .positive_lower
+                .iter()
+                .all(|pos| text_lower.contains(pos.as_str()))
+            {
+                return None;
+            }
+            let shown = if let Some(first) = parsed.positive_lower.first() {
+                snippet(&text, first)?
+            } else {
+                fallback_snippet(&text, false)
+            };
             Some(Hit {
                 bot: bot_id,
                 conversation: conv,
@@ -2621,8 +2872,8 @@ impl Store {
                 snippet: shown,
             })
         };
-        if can_use_trigram(needle) {
-            let query = fts_phrase(needle);
+        if parsed.can_use_fts() {
+            let query = parsed.fts_match_query();
             let mut stmt = self.0.prepare_cached(
                 "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text \
                  FROM search_fts f \
@@ -2632,10 +2883,11 @@ impl Store {
                    AND c.ephemeral = 0 \
                    AND (?2 IS NULL OR c.bot = ?2) \
                    AND (?3 IS NULL OR s.conversation = ?3) \
-                 ORDER BY s.seq DESC \
-                 LIMIT ?4",
+                   AND (?4 IS NULL OR s.at >= ?4) \
+                   AND (?5 IS NULL OR s.at < ?5) \
+                 ORDER BY s.seq DESC",
             )?;
-            let mut rows = stmt.query(params![query, bot, conversation, limit as i64])?;
+            let mut rows = stmt.query(params![query, bot, conversation, after_sql, before_sql])?;
             while let Some(row) = rows.next()? {
                 if let Some(hit) = make_hit(
                     row.get(0)?,
@@ -2646,6 +2898,9 @@ impl Store {
                     row.get(5)?,
                 ) {
                     hits.push(hit);
+                    if hits.len() >= limit {
+                        break;
+                    }
                 }
             }
         } else {
@@ -2656,9 +2911,11 @@ impl Store {
                  WHERE c.ephemeral = 0 \
                    AND (?1 IS NULL OR c.bot = ?1) \
                    AND (?2 IS NULL OR s.conversation = ?2) \
+                   AND (?3 IS NULL OR s.at >= ?3) \
+                   AND (?4 IS NULL OR s.at < ?4) \
                  ORDER BY s.seq DESC",
             )?;
-            let mut rows = stmt.query(params![bot, conversation])?;
+            let mut rows = stmt.query(params![bot, conversation, after_sql, before_sql])?;
             while let Some(row) = rows.next()? {
                 if let Some(hit) = make_hit(
                     row.get(0)?,
@@ -2716,7 +2973,8 @@ impl Store {
         rows.collect()
     }
 
-    /// Searches indexed memory notes across bots and projects, newest modified first.
+    /// Searches indexed memory notes across bots and projects with structured filters, pinned
+    /// preservation, and smooth 14-day half-life recency weighting.
     pub fn search_memory(
         &self,
         bot: Option<&str>,
@@ -2724,28 +2982,105 @@ impl Store {
         needle: &str,
         limit: usize,
     ) -> Result<Vec<MemoryHit>> {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        self.search_memory_at(bot, project, needle, limit, now_ms)
+    }
+
+    fn search_memory_at(
+        &self,
+        bot: Option<&str>,
+        project: Option<&str>,
+        needle: &str,
+        limit: usize,
+        now_ms: u64,
+    ) -> Result<Vec<MemoryHit>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let needle_lower = needle.to_lowercase();
-        let mut hits = Vec::new();
-        let make_hit = |bot_id: Option<String>,
-                        project_id: Option<String>,
-                        name: String,
-                        text: String,
-                        modified_ms: u64|
-         -> Option<MemoryHit> {
-            let shown = snippet(&text, &needle_lower).or_else(|| snippet(&name, &needle_lower))?;
-            Some(MemoryHit {
-                bot: bot_id,
-                project: project_id,
-                name,
-                modified_ms,
-                snippet: shown,
-            })
-        };
-        if can_use_trigram(needle) {
-            let query = fts_phrase(needle);
+        let parsed = parse_search_query(needle, true);
+        if parsed.is_empty() {
+            return Ok(Vec::new());
+        }
+        if let (Some(after), Some(before)) = (parsed.after_ms, parsed.before_ms)
+            && after >= before
+        {
+            return Ok(Vec::new());
+        }
+        let after_sql = parsed.after_ms.map(|v| v as i64);
+        let before_sql = parsed.before_ms.map(|v| v as i64);
+        let candidate_cap = MEMORY_RANK_CANDIDATE_CAP.max(limit);
+
+        struct RankedMemoryHit {
+            score: f64,
+            pinned: bool,
+            hit: MemoryHit,
+        }
+
+        let mut ranked: Vec<RankedMemoryHit> = Vec::new();
+        let make_hit =
+            |bot_id: Option<String>,
+             project_id: Option<String>,
+             name: String,
+             text: String,
+             modified_ms: u64|
+             -> Option<RankedMemoryHit> {
+                if !parsed.matches_time(modified_ms) {
+                    return None;
+                }
+                let name_lower = name.to_lowercase();
+                if !parsed
+                    .file_filters_lower
+                    .iter()
+                    .all(|f| name_lower.contains(f.as_str()))
+                {
+                    return None;
+                }
+                let text_lower = text.to_lowercase();
+                if parsed
+                    .excluded_lower
+                    .iter()
+                    .any(|ex| text_lower.contains(ex.as_str()) || name_lower.contains(ex.as_str()))
+                {
+                    return None;
+                }
+                if !parsed.positive_lower.iter().all(|pos| {
+                    text_lower.contains(pos.as_str()) || name_lower.contains(pos.as_str())
+                }) {
+                    return None;
+                }
+                let shown = if parsed.positive_lower.is_empty() {
+                    let s = fallback_snippet(&text, true);
+                    if s.is_empty() { name.clone() } else { s }
+                } else {
+                    parsed
+                        .positive_lower
+                        .iter()
+                        .find_map(|pos| snippet(&text, pos))
+                        .or_else(|| {
+                            parsed
+                                .positive_lower
+                                .iter()
+                                .find_map(|pos| snippet(&name, pos))
+                        })?
+                };
+                let pinned = proto::memory::parse_frontmatter(&text).meta.pinned;
+                let score = memory_recency_score(pinned, modified_ms, now_ms);
+                Some(RankedMemoryHit {
+                    score,
+                    pinned,
+                    hit: MemoryHit {
+                        bot: bot_id,
+                        project: project_id,
+                        name,
+                        modified_ms,
+                        snippet: shown,
+                    },
+                })
+            };
+        if parsed.can_use_fts() {
+            let query = parsed.fts_match_query();
             let mut stmt = self.0.prepare_cached(
                 "SELECT m.bot, m.project, m.name, m.text, m.modified_ms \
                  FROM memory_fts f \
@@ -2753,45 +3088,60 @@ impl Store {
                  WHERE memory_fts MATCH ?1 \
                    AND (?2 IS NULL OR m.bot = ?2) \
                    AND (?3 IS NULL OR m.project = ?3) \
-                 ORDER BY m.modified_ms DESC, m.id DESC \
-                 LIMIT ?4",
+                   AND (?4 IS NULL OR m.modified_ms >= ?4) \
+                   AND (?5 IS NULL OR m.modified_ms < ?5) \
+                 ORDER BY m.modified_ms DESC, m.id DESC",
             )?;
-            let mut rows = stmt.query(params![query, bot, project, limit as i64])?;
+            let mut rows = stmt.query(params![query, bot, project, after_sql, before_sql])?;
             while let Some(row) = rows.next()? {
-                if let Some(hit) = make_hit(
+                if let Some(item) = make_hit(
                     row.get(0)?,
                     row.get(1)?,
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
                 ) {
-                    hits.push(hit);
+                    ranked.push(item);
+                    if ranked.len() >= candidate_cap {
+                        break;
+                    }
                 }
             }
         } else {
             let mut stmt = self.0.prepare_cached(
                 "SELECT bot, project, name, text, modified_ms \
                  FROM memory_index \
-                 WHERE (?1 IS NULL OR bot = ?1) AND (?2 IS NULL OR project = ?2) \
+                 WHERE (?1 IS NULL OR bot = ?1) \
+                   AND (?2 IS NULL OR project = ?2) \
+                   AND (?3 IS NULL OR modified_ms >= ?3) \
+                   AND (?4 IS NULL OR modified_ms < ?4) \
                  ORDER BY modified_ms DESC, id DESC",
             )?;
-            let mut rows = stmt.query(params![bot, project])?;
+            let mut rows = stmt.query(params![bot, project, after_sql, before_sql])?;
             while let Some(row) = rows.next()? {
-                if let Some(hit) = make_hit(
+                if let Some(item) = make_hit(
                     row.get(0)?,
                     row.get(1)?,
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
                 ) {
-                    hits.push(hit);
-                    if hits.len() >= limit {
+                    ranked.push(item);
+                    if ranked.len() >= candidate_cap {
                         break;
                     }
                 }
             }
         }
-        Ok(hits)
+        ranked.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| b.pinned.cmp(&a.pinned))
+                .then_with(|| b.hit.modified_ms.cmp(&a.hit.modified_ms))
+                .then_with(|| a.hit.name.cmp(&b.hit.name))
+        });
+        ranked.truncate(limit);
+        Ok(ranked.into_iter().map(|r| r.hit).collect())
     }
 
     /// Removes the prompt entry with `nonce` and everything after it. Does nothing if there is none.
@@ -6251,6 +6601,159 @@ mod tests {
         store.set_auto_route_fast("a", true).unwrap();
         assert!(store.auto_route_fast("a").unwrap());
         assert_eq!(store.fast_model("a").unwrap(), None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fts5_structured_filters_sanitization_and_recency_ranking() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-fts-filters-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Bot A", 1).unwrap();
+        let conv = store.current_conversation("a").unwrap();
+
+        let jan10 = proto::memory::utc_day_start_ms("2026-01-10").unwrap() + 1000;
+        let feb10 = proto::memory::utc_day_start_ms("2026-02-10").unwrap() + 1000;
+        let mar10 = proto::memory::utc_day_start_ms("2026-03-10").unwrap() + 1000;
+
+        let p_cpp = store
+            .append(
+                &conv,
+                jan10,
+                &serde_json::json!({"type": "prompt", "nonce": "n1", "text": "Using C++ with foo-bar and a:b syntax"}),
+            )
+            .unwrap();
+        let p_ops = store
+            .append(
+                &conv,
+                feb10,
+                &serde_json::json!({"type": "prompt", "nonce": "n2", "text": "Boolean AND OR ( NEAR * ^ tokens here"}),
+            )
+            .unwrap();
+        let p_excl = store
+            .append(
+                &conv,
+                mar10,
+                &serde_json::json!({"type": "prompt", "nonce": "n3", "text": "Deploy checklist skip staging"}),
+            )
+            .unwrap();
+
+        // Special FTS5 characters never error and return exact matches.
+        assert_eq!(store.search(None, None, "C++", 10).unwrap()[0].seq, p_cpp);
+        assert_eq!(
+            store.search(None, None, "foo-bar", 10).unwrap()[0].seq,
+            p_cpp
+        );
+        assert_eq!(store.search(None, None, "a:b", 10).unwrap()[0].seq, p_cpp);
+        assert_eq!(
+            store.search(None, None, "AND OR (", 10).unwrap()[0].seq,
+            p_ops
+        );
+        assert_eq!(
+            store.search(None, None, "AND OR NEAR", 10).unwrap()[0].seq,
+            p_ops
+        );
+        assert_eq!(store.search(None, None, "* ^ (", 10).unwrap()[0].seq, p_ops);
+
+        // Structured filters in transcript search: after/before/exclusion/invalid date literal.
+        let after_feb = store.search(None, None, "after:2026-02-01", 10).unwrap();
+        assert_eq!(after_feb.len(), 2);
+        assert_eq!(after_feb[0].seq, p_excl);
+        assert_eq!(after_feb[1].seq, p_ops);
+
+        let before_jan = store.search(None, None, "before:2026-01-10", 10).unwrap();
+        assert_eq!(before_jan.len(), 1);
+        assert_eq!(before_jan[0].seq, p_cpp);
+
+        let excl = store.search(None, None, "Deploy -staging", 10).unwrap();
+        assert!(excl.is_empty());
+        let invalid_date = store.search(None, None, "after:2026-02-30", 10).unwrap();
+        assert!(invalid_date.is_empty());
+
+        // Memory notes: file filter, filter-only fallback snippet, pinned vs stale recency ranking.
+        let old_pinned = "---\npinned: true\n---\nArchitecture note about C++ foo-bar a:b AND OR (";
+        let mid_regular = "Architecture note about C++ in mid february for production";
+        let fresh_regular = "Architecture note about C++ staging deploy";
+        let long_body = format!("---\npinned: false\n---\n{}", "word ".repeat(30));
+
+        store
+            .upsert_memory(Owner::Bot("a"), "arch.md", old_pinned, jan10)
+            .unwrap();
+        store
+            .upsert_memory(Owner::Bot("a"), "mid.md", mid_regular, feb10)
+            .unwrap();
+        store
+            .upsert_memory(Owner::Bot("a"), "fresh.md", fresh_regular, mar10)
+            .unwrap();
+        store
+            .upsert_memory(Owner::Bot("a"), "long.md", &long_body, mar10)
+            .unwrap();
+
+        // Filter-only query produces bounded <= 80-char snippet.
+        let filter_only = store
+            .search_memory_at(Some("a"), None, "file:long.md after:2026-03-01", 10, mar10)
+            .unwrap();
+        assert_eq!(filter_only.len(), 1);
+        assert!(filter_only[0].snippet.chars().count() <= FILTER_ONLY_SNIPPET_CHARS);
+        assert!(filter_only[0].snippet.ends_with('…'));
+
+        // Pinned note from Jan 10 outranks stale non-pinned note from Feb 10 when now is Mar 20.
+        let mar20 = proto::memory::utc_day_start_ms("2026-03-20").unwrap();
+        let ranked = store
+            .search_memory_at(Some("a"), None, "Architecture -staging", 10, mar20)
+            .unwrap();
+        assert_eq!(
+            ranked.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+            vec!["arch.md", "mid.md"]
+        );
+
+        // `file:` + special chars in memory search.
+        let file_hits = store
+            .search_memory_at(
+                Some("a"),
+                None,
+                "file:arch C++ foo-bar a:b AND OR (",
+                10,
+                mar20,
+            )
+            .unwrap();
+        assert_eq!(file_hits.len(), 1);
+        assert_eq!(file_hits[0].name, "arch.md");
+
+        // Regression tests for UTF-8 char-boundary safety in `tokenize_query`, NUL bytes,
+        // empty quotes, malformed dates, and short (<3 char) non-ASCII queries.
+        let p_utf8 = store
+            .append(
+                &conv,
+                mar10,
+                &serde_json::json!({
+                    "type": "prompt",
+                    "nonce": "n_utf8",
+                    "text": "Tokens: 12345é a日本語 test 😀 café 日本"
+                }),
+            )
+            .unwrap();
+        for q in ["12345é", "a日本語", "test 😀", "é", "日本"] {
+            let hits = store.search(None, None, q, 10).unwrap();
+            assert_eq!(hits.len(), 1, "query `{q}`");
+            assert_eq!(hits[0].seq, p_utf8);
+        }
+        for safe_empty in ["", "\"\"", "foo\0bar", "after:9999-99-99", "after:notadate"] {
+            assert!(
+                store.search(None, None, safe_empty, 10).unwrap().is_empty(),
+                "query `{safe_empty}` should not panic or error"
+            );
+            assert!(
+                store
+                    .search_memory_at(Some("a"), None, safe_empty, 10, mar20)
+                    .unwrap()
+                    .is_empty(),
+                "memory query `{safe_empty}` should not panic or error"
+            );
+        }
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
