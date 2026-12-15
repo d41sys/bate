@@ -1,6 +1,8 @@
 //! The service log, `logs/appd.log`: capped in size, with a bounded number of
 //! older files (`appd.1.log` is the newest of them).
 
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
@@ -482,10 +484,10 @@ impl Log {
         })
     }
 
-    /// Appends `line` (with secrets redacted) and a newline, first rotating when the line would
-    /// take the file over the cap.
+    /// Appends `line` (scrubbed against active secrets and credential patterns) and a newline,
+    /// first rotating when the line would take the file over the cap.
     pub fn write_line(&mut self, line: &str) -> io::Result<()> {
-        let redacted = redact_secrets(line);
+        let redacted = redact_secrets(&redact(line));
         let len = (redacted.len() as u64).saturating_add(1);
         let current_size = self
             .file
@@ -579,6 +581,74 @@ fn open_current(dir: &Path, onto_stderr: bool) -> io::Result<(File, u64)> {
 }
 
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
+/// Active secret values held in memory (keyed by Keychain account name, e.g. `secret:<bot>:<name>`)
+/// so daemon logs and persisted transcripts never write a raw or encoded secret.
+static SECRETS: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
+
+/// Registers an active secret so write-time log and transcript scrubbers redact its raw and
+/// encoded forms. Empty values remove the entry.
+pub fn register_secret(key: impl Into<String>, name: impl Into<String>, value: impl Into<String>) {
+    let key = key.into();
+    let value = value.into();
+    let mut guard = SECRETS.lock().unwrap_or_else(|e| e.into_inner());
+    if value.is_empty() {
+        guard.remove(&key);
+    } else {
+        guard.insert(key, (name.into(), value));
+    }
+}
+
+/// Removes a secret from the active redaction set.
+pub fn unregister_secret(key: &str) {
+    SECRETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(key);
+}
+
+/// Scrubs `text` against all active secrets currently registered in this process.
+pub fn redact(text: &str) -> String {
+    let guard = SECRETS.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_empty() {
+        return text.to_owned();
+    }
+    proto::secrets::scrub(text, guard.values().map(|(n, v)| (n.as_str(), v.as_str())))
+}
+
+/// Scrubs `text` against active secrets belonging to `bot`.
+pub fn redact_for_bot(bot: &str, text: &str) -> String {
+    let prefix = format!("secret:{bot}:");
+    let guard = SECRETS.lock().unwrap_or_else(|e| e.into_inner());
+    let pairs: Vec<(&str, &str)> = guard
+        .iter()
+        .filter(|(k, _)| k.starts_with(&prefix))
+        .map(|(_, (n, v))| (n.as_str(), v.as_str()))
+        .collect();
+    if pairs.is_empty() {
+        return text.to_owned();
+    }
+    proto::secrets::scrub(text, pairs)
+}
+
+/// Recursively scrubs every string inside `value` against active secrets belonging to `bot`.
+pub fn redact_json_for_bot(bot: &str, value: &mut Value) {
+    let prefix = format!("secret:{bot}:");
+    let secrets: Vec<(String, String)> = {
+        let guard = SECRETS.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(_, pair)| pair.clone())
+            .collect()
+    };
+    if !secrets.is_empty() {
+        let pairs: Vec<(&str, &str)> = secrets
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.as_str()))
+            .collect();
+        proto::secrets::scrub_value(value, &pairs);
+    }
+}
 
 /// From now on `log!` writes to `<dir>/appd.log`, rotated; stderr points there too.
 pub fn init(dir: &Path) -> io::Result<()> {
@@ -588,7 +658,7 @@ pub fn init(dir: &Path) -> io::Result<()> {
 }
 
 /// One log line at `level`; skipped if `level` is more verbose than `APPD_LOG_LEVEL`,
-/// redacted before writing to the log file or stderr.
+/// scrubbed against active secrets and credential patterns before writing to the log file or stderr.
 pub fn write_level(level: Level, line: &str) {
     if !should_log(configured_level(), level) {
         return;
@@ -597,12 +667,12 @@ pub fn write_level(level: Level, line: &str) {
     match guard.as_mut() {
         Some(log) => {
             if let Err(e) = log.write_line(line) {
-                let redacted = redact_secrets(line);
+                let redacted = redact_secrets(&redact(line));
                 eprintln!("{redacted} (log file: {e})");
             }
         }
         None => {
-            let redacted = redact_secrets(line);
+            let redacted = redact_secrets(&redact(line));
             eprintln!("{redacted}");
         }
     }
@@ -979,5 +1049,43 @@ mod tests {
 
         assert!(should_log(Level::Debug, Level::Error));
         assert!(should_log(Level::Debug, Level::Debug));
+    }
+
+    #[test]
+    fn write_time_redaction_scrubs_raw_and_encoded_active_secrets_from_log_file() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-log-vault-redact-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let key = format!("secret:b-log-{}:portal", std::process::id());
+        // Synthetic runtime-built secret with characters that change across encodings.
+        let secret = format!("pw {}/\"&\\", std::process::id());
+        register_secret(&key, "portal", &secret);
+
+        let mut log = Log::open(&dir, 8192, 2, false).unwrap();
+        let encoded_json = serde_json::to_string(&secret).unwrap();
+        let encoded_json_inner = &encoded_json[1..encoded_json.len() - 1];
+        log.write_line(&format!(
+            "raw={secret} json={encoded_json_inner} slash={}",
+            encoded_json_inner.replace('/', "\\/")
+        ))
+        .unwrap();
+
+        let bot = format!("b-log-{}", std::process::id());
+        let mut entry = serde_json::json!({"output": format!("saw {secret}")});
+        redact_json_for_bot(&bot, &mut entry);
+        assert_eq!(entry["output"], "saw [secret portal]");
+        assert_eq!(redact_for_bot("other-bot", &secret), secret);
+
+        unregister_secret(&key);
+
+        let written = fs::read_to_string(dir.join("appd.log")).unwrap();
+        assert!(!written.contains(&secret), "{written}");
+        assert!(!written.contains(encoded_json_inner), "{written}");
+        assert!(
+            written.contains("raw=[secret portal] json=[secret portal] slash=[secret portal]"),
+            "{written}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

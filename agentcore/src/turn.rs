@@ -415,6 +415,8 @@ const SUB_AGENT: &str = "\n\nYou are a sub-agent: another agent handed you the o
 /// The tool that messages another bot.
 const MESSAGE: &str = "message_bot";
 const BROWSER: &str = proto::permissions::BROWSER_TARGET;
+/// Selector-targeted blind autofill using opaque `vault:<name>` references.
+const BROWSER_VAULT_FILL: &str = "browser_vault_fill";
 /// The tool that sees and controls other apps through the helper app.
 const DESKTOP: &str = "desktop";
 /// The tool that states a task's steps; the window shows them as a checklist.
@@ -589,7 +591,7 @@ fn browser_schema() -> &'static Value {
     static SCHEMA: OnceLock<Value> = OnceLock::new();
     SCHEMA.get_or_init(|| {
         json!({"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["open", "look", "click", "click_at", "type", "scroll", "press", "select", "back", "forward", "reload", "wait", "wait_for", "screenshot", "tabs", "open_tab", "switch_tab", "close_tab", "hover", "page_watch_hash"]},
+            "action": {"type": "string", "enum": ["open", "look", "click", "click_at", "type", "vault_fill", "scroll", "press", "select", "back", "forward", "reload", "wait", "wait_for", "screenshot", "tabs", "open_tab", "switch_tab", "close_tab", "hover", "page_watch_hash"]},
             "url": {"type": "string", "description": "For `open`, `open_tab`, `page_watch_hash`: an http or https address"},
             "element": {"type": "integer", "description": "For `click`, `type`, `select`, `hover`, and optionally `press`: the element's number"},
             "x": {"type": "number", "description": "For `click_at`: horizontal viewport coordinate (0 to 16384)"},
@@ -597,9 +599,10 @@ fn browser_schema() -> &'static Value {
             "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "For `click_at`: mouse button (default `left`)"},
             "clickCount": {"type": "integer", "minimum": 1, "maximum": 2, "description": "For `click_at`: 1 for single click (default) or 2 for double click"},
             "text": {"type": "string", "description": "For `type` or `wait_for`: text to type or wait for"},
-            "selector": {"type": "string", "description": "For `wait_for` or `page_watch_hash`: CSS selector"},
+            "selector": {"type": "string", "description": "For `vault_fill`, `wait_for`, or `page_watch_hash`: CSS selector"},
             "secret": {"type": "string", "description": "For `type`, instead of `text`: the name of a secret the person gave you with request_secret; the service types its value, and only on the site it was saved for, and only into a password field (shown as `password field`; never a text field, a text area or an editable page). You never see it, and it is hidden if the page shows it back."},
-            "submit": {"type": "boolean", "description": "For `type`: send the form afterwards (Tier-3 hard-stop)"},
+            "secret_ref": {"type": "string", "description": "For `vault_fill`: opaque `vault:<name>` reference to a saved Secret; resolved in the service only on its saved host (HTTPS or localhost/127.0.0.1)"},
+            "submit": {"type": "boolean", "description": "For `type` and `vault_fill`: send the form afterwards (Tier-3 hard-stop)"},
             "direction": {"type": "string", "enum": ["up", "down"], "description": "For `scroll`"},
             "key": {"type": "string", "enum": ["Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown"], "description": "For `press`"},
             "option": {"type": "string", "description": "For `select`: the option's visible text"},
@@ -749,8 +752,15 @@ fn tool_list(
                     "required": ["names"]}}}));
         }
         list.push(json!({"type": "function", "function": {"name": BROWSER,
-            "description": "Use your own web browser, which the user can watch. Read actions (`open`, `look`, `scroll`, `back`, `forward`, `reload`, `wait`, `wait_for`, `screenshot` (PNG attached inline), `tabs`, `page_watch_hash`) are Tier-1; mutating actions (`click`, `click_at` viewport coordinates `(x, y)` for canvas or custom controls, `type`, `press`, `select`, `hover`, `open_tab`, `switch_tab`, `close_tab`) are Tier-2; form submits and payment/delete/send actions are Tier-3 hard-stops. Supports named `profile` (`default`, `work`, `ephemeral`).",
+            "description": "Use your own web browser, which the user can watch. Read actions (`open`, `look`, `scroll`, `back`, `forward`, `reload`, `wait`, `wait_for`, `screenshot` (PNG attached inline), `tabs`, `page_watch_hash`) are Tier-1; mutating actions (`click`, `click_at` viewport coordinates `(x, y)` for canvas or custom controls, `type`, `vault_fill` with opaque `vault:<name>` secret ref, `press`, `select`, `hover`, `open_tab`, `switch_tab`, `close_tab`) are Tier-2; form submits and payment/delete/send actions are Tier-3 hard-stops. Supports named `profile` (`default`, `work`, `ephemeral`).",
             "parameters": browser_schema()}}));
+        list.push(json!({"type": "function", "function": {"name": BROWSER_VAULT_FILL,
+            "description": "Blindly fill an editable web form input or textarea matched by CSS `selector` using an opaque `vault:<name>` reference to a saved Secret. The service resolves the value from the Keychain and fills it only on its saved host (HTTPS or localhost/127.0.0.1). You never see the value.",
+            "parameters": {"type": "object", "properties": {
+                "selector": {"type": "string", "description": "CSS selector of an editable input (password, email, text, tel, or search) or textarea"},
+                "secret_ref": {"type": "string", "description": "Opaque `vault:<name>` reference to a saved Secret"},
+                "submit": {"type": "boolean", "description": "Send the form afterwards"}},
+                "required": ["selector", "secret_ref"]}}}));
         list.push(json!({"type": "function", "function": {"name": REQUEST_SECRET,
             "description": "Ask the person for a secret, such as a password, to use on one site. They type it in a card; it goes to the Keychain and you never see it. You are told only whether it was saved. Then use the browser's `type` with `secret` set to the name. Ask only when a page needs a sign-in that you cannot do otherwise.",
             "parameters": {"type": "object", "properties": {
@@ -1065,6 +1075,7 @@ fn wrap_untrusted(source: &str, nonce: &str, body: &str) -> String {
 fn is_untrusted_tool(mcp: &Servers, tool: &str) -> bool {
     tool == "web_fetch"
         || tool == BROWSER
+        || tool == BROWSER_VAULT_FILL
         || tool == DESKTOP
         || proto::apple::app(tool).is_some()
         || mcp.title(tool).is_some()
@@ -3152,6 +3163,11 @@ impl Turn {
         if tool == BROWSER {
             return self.browse(args);
         }
+        if tool == BROWSER_VAULT_FILL {
+            let mut forwarded = args.clone();
+            forwarded.insert("action".into(), Value::String("vault_fill".into()));
+            return self.browse(&forwarded);
+        }
         if tool == DESKTOP {
             return self.desktop(args);
         }
@@ -3290,6 +3306,28 @@ impl Turn {
                     arg("text")
                 ),
             },
+            "vault_fill" => {
+                let secret_ref = args
+                    .get("secret_ref")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if proto::secrets::parse_vault_ref(secret_ref).is_none() {
+                    return Err("`secret_ref` must be an opaque `vault:<name>` reference.".into());
+                }
+                let raw_selector = args.get("selector").and_then(Value::as_str).unwrap_or("");
+                let selector = raw_selector.trim();
+                if selector.is_empty()
+                    || selector.chars().count() > 512
+                    || raw_selector.chars().any(char::is_control)
+                {
+                    return Err(
+                        "`selector` must be a non-empty CSS selector (at most 512 characters)."
+                            .into(),
+                    );
+                }
+                format!("Browser: fill secret {secret_ref} into {selector}")
+            }
             "back" => "Browser: go back".to_owned(),
             "forward" => "Browser: go forward".to_owned(),
             "reload" => "Browser: reload the page".to_owned(),
@@ -3317,7 +3355,7 @@ impl Turn {
             "page_watch_hash" => format!("Browser: watch hash {}", arg("url")),
             other => {
                 return Err(format!(
-                    "`{other}` is not an action: open, look, click, click_at, type, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash."
+                    "`{other}` is not an action: open, look, click, click_at, type, vault_fill, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash."
                 ));
             }
         };
@@ -3742,7 +3780,8 @@ impl Turn {
         });
         match self.answer(&id) {
             Some(Ok(choice)) if choice == APPROVE => Ok(format!(
-                "Saved. You never see the value. Give the browser's `type` action `secret: \"{name}\"` instead of `text`; it types the value only on {host}, and only into a password field."
+                "Saved. You never see the value. Use `browser_vault_fill` with `secret_ref: \"{}\"` (or the browser's `type` action with `secret: \"{name}\"`); it fills the value only on {host}.",
+                proto::secrets::vault_ref(name)
             )),
             Some(_) => Err("The person refused to give the secret.".into()),
             None => Err("Aborted by the user".into()),

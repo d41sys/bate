@@ -881,7 +881,7 @@ pub(crate) fn tool_schemas() -> Value {
         },
         {
             "name": "browser",
-            "description": "Drive this bot's isolated Chrome browser (supports model-blind Secrets via `secret`, coordinate `click_at`, and `screenshot`).",
+            "description": "Drive this bot's isolated Chrome browser (supports model-blind Secrets via `secret` or `vault_fill` with `vault:<name>`, coordinate `click_at`, and `screenshot`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -894,6 +894,8 @@ pub(crate) fn tool_schemas() -> Value {
                     "clickCount": {"type": "integer"},
                     "text": {"type": "string"},
                     "secret": {"type": "string"},
+                    "selector": {"type": "string"},
+                    "secret_ref": {"type": "string"},
                     "submit": {"type": "boolean"},
                     "direction": {"type": "string"},
                     "key": {"type": "string"},
@@ -901,6 +903,19 @@ pub(crate) fn tool_schemas() -> Value {
                     "seconds": {"type": "integer"}
                 },
                 "required": ["action"]
+            }
+        },
+        {
+            "name": "browser_vault_fill",
+            "description": "Blindly fill an editable input or textarea matched by CSS `selector` using an opaque `vault:<name>` Secret reference.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "selector": {"type": "string"},
+                    "secret_ref": {"type": "string"},
+                    "submit": {"type": "boolean"}
+                },
+                "required": ["selector", "secret_ref"]
             }
         },
         {

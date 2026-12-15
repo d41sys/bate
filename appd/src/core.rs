@@ -1279,6 +1279,7 @@ impl Core {
         egress: Option<egress::Proxy>,
         lan: Arc<crate::lan::Lan>,
     ) -> Core {
+        store.hydrate_log_secrets();
         if hook_port.is_none() {
             // Whoever holds the port instead is handed the token of every request meant for
             // us. New tokens make those worthless.
@@ -1846,6 +1847,7 @@ impl Core {
             Msg::KeychainAsked => {
                 // What was not started for want of a secret is started now; a turn that failed
                 // for it is not replayed: the window sends it again.
+                self.store.hydrate_log_secrets();
                 self.start_channels();
                 self.warm_secret_cache();
                 // Asks Tailscale and may make a certificate: not on this thread.
@@ -2254,10 +2256,11 @@ impl Core {
     }
 
     /// Appends an entry to the conversation's transcript and sends it to the windows.
-    /// Every entry passes through the outbound secret scrubber so no known bot secret can ever
+    /// Every entry passes through the outbound secret scrubbers so no known bot secret can ever
     /// appear in transcripts, logs, or window frames.
     fn record(&mut self, bot: &str, conversation: &str, mut entry: Value) {
         self.scrub_for_bot(bot, &mut entry);
+        crate::log::redact_json_for_bot(bot, &mut entry);
         let at = now_ms();
         match self.store.append(conversation, at, &entry) {
             Ok(seq) => self.broadcast(&json!({
@@ -2587,6 +2590,61 @@ impl Core {
                     })
                     .collect();
                 Ok(Some(json!({"secrets": secrets})))
+            }
+            // Stores a secret directly in the Keychain + `secrets` table on this Mac (refused over
+            // LAN) without waiting for a bot `request_secret` card. Never echoes `value`.
+            "put_secret" => {
+                let bot = self.bot_of(f)?;
+                let name = str_field(f, "name")?.trim();
+                if !proto::secrets::name_ok(name) {
+                    return Err(bad(
+                        "`name` must be 1 to 64 letters, digits, `-`, `_` or `.`",
+                    ));
+                }
+                let site = str_field(f, "site")?;
+                let Some(host) = proto::secrets::host(site) else {
+                    return Err(bad(
+                        "`site` must be the site's host name, such as example.com, or its web address",
+                    ));
+                };
+                let value = str_field(f, "value")?;
+                if value.is_empty()
+                    || value.chars().count() > proto::secrets::MAX_VALUE
+                    || value.contains(char::is_control)
+                {
+                    return Err(bad(format!(
+                        "`value` must be one line of 1 to {} characters",
+                        proto::secrets::MAX_VALUE
+                    )));
+                }
+                let profile_scope = match f.get("profile").filter(|v| !v.is_null()) {
+                    None => String::new(),
+                    Some(v) => {
+                        let raw = v
+                            .as_str()
+                            .ok_or_else(|| bad("`profile` must be a string"))?
+                            .trim();
+                        if raw.is_empty() {
+                            String::new()
+                        } else {
+                            proto::browser::normalize_profile(raw).map_err(bad)?
+                        }
+                    }
+                };
+                self.store
+                    .put_secret_scoped(&bot, name, &host, &profile_scope, value)
+                    .map_err(internal)?;
+                self.cache_secret(&bot, name, value);
+                self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
+                let mut reply = json!({
+                    "name": name,
+                    "site": host,
+                    "ref": proto::secrets::vault_ref(name),
+                });
+                if !profile_scope.is_empty() {
+                    reply["profile"] = json!(profile_scope);
+                }
+                Ok(Some(reply))
             }
             "remove_secret" => {
                 let bot = self.bot_of(f)?;
@@ -9664,6 +9722,28 @@ impl Core {
                 };
                 Ok((kind, target, parsed.describe()))
             }
+            "browser_vault_fill" => {
+                let mut forwarded = arguments.clone();
+                forwarded.insert("action".into(), Value::String("vault_fill".into()));
+                let browser::Action::VaultFill {
+                    selector,
+                    secret_ref,
+                    submit,
+                } = browser::Action::parse(&forwarded)?
+                else {
+                    unreachable!("vault_fill parses as VaultFill");
+                };
+                let target = if submit {
+                    "browser_act:submit:true:vault_fill".to_owned()
+                } else {
+                    "browser_act:vault_fill".to_owned()
+                };
+                Ok((
+                    Kind::BrowserAct,
+                    target,
+                    format!("Browser: fill secret {secret_ref} into {selector}"),
+                ))
+            }
             "apple" => {
                 let apple_tool = arg_str("tool").ok_or("`tool` is required")?;
                 let app = proto::apple::app(apple_tool)
@@ -10031,8 +10111,12 @@ impl Core {
                 });
                 self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
             }
-            "browser" => {
-                let prepared = browser::Action::parse(&arguments).and_then(|action| {
+            "browser" | "browser_vault_fill" => {
+                let mut args = arguments;
+                if tool == "browser_vault_fill" {
+                    args.insert("action".into(), Value::String("vault_fill".into()));
+                }
+                let prepared = browser::Action::parse(&args).and_then(|action| {
                     let secrets = self.secrets_of(bot)?;
                     self.start_browser(bot)?;
                     Ok((action, secrets))
@@ -10111,7 +10195,8 @@ impl Core {
                         thread::spawn(move || {
                             let result = helper
                                 .call(&bot, call, full_path)
-                                .map(|text| browser::redact(&text, &secrets));
+                                .map(|text| browser::redact(&text, &secrets))
+                                .map_err(|err| browser::redact(&err, &secrets));
                             let _ = tx.send(Msg::McpBridgeDone {
                                 bot,
                                 generation,
@@ -10246,6 +10331,9 @@ impl Core {
         result: Result<String, String>,
         reply: Sender<Result<String, String>>,
     ) {
+        let result = result
+            .map(|out| crate::log::redact_for_bot(bot, &out))
+            .map_err(|err| crate::log::redact_for_bot(bot, &err));
         let (output, is_error) = match &result {
             Ok(out) => (out.clone(), false),
             Err(err) => (err.clone(), true),
@@ -10869,7 +10957,8 @@ impl Core {
                 .map(|(text, png)| {
                     let png = png.filter(|b| b.len() <= filmstrip::MAX_FRAME_BYTES);
                     (browser::redact(&text, &secrets), png)
-                });
+                })
+                .map_err(|err| browser::redact(&err, &secrets));
             let _ = tx.send(Msg::Desktopped {
                 bot,
                 generation,
@@ -12188,7 +12277,8 @@ impl Core {
                 if let Some(typing) = r.typing.take() {
                     typing.store(true, Ordering::SeqCst);
                 }
-                let entry = with_context(&ev);
+                let mut entry = with_context(&ev);
+                crate::log::redact_json_for_bot(bot, &mut entry);
                 let conversation = r.conversation.clone();
                 if let Err(e) = self.store.put_question(&conversation, question, &entry) {
                     log!("bot {bot}: question not stored: {e}");
