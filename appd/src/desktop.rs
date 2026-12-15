@@ -463,6 +463,12 @@ impl ReplyKind {
 
 /// Refuses fail-closed at the service boundary before contacting the helper if `call` targets a
 /// denylisted application.
+/// Enforces the built-in and local sensitive-app denylist for `call` before risk gating or IPC.
+pub fn check_call_allowed_for_home(call: &Call) -> Result<(), String> {
+    let denylist = Denylist::load_local(&crate::paths::home());
+    check_call_allowed(call, &denylist)
+}
+
 fn check_call_allowed(call: &Call, denylist: &Denylist) -> Result<(), String> {
     match call {
         Call::Look { app, .. }

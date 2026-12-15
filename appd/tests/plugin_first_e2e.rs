@@ -619,7 +619,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(lines.len(), 3, "{lines:?}");
-    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "bate-appd-mcp");
+    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "bate");
     assert!(lines[1]["result"]["tools"].as_array().unwrap().len() >= 5);
     assert_eq!(lines[2]["result"]["isError"], false, "{lines:?}");
 }

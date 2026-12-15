@@ -432,7 +432,7 @@ mod tests {
         let pct_hi = percent_encode(token, false, true);
         let pct_lo = percent_encode(token, false, false);
         let payload = format!("raw={token} url1={pct_hi} url2={pct_lo} b64={b64} short={short}");
-        let scrubbed = scrub(&payload, &[("short", short), ("api", token)]);
+        let scrubbed = scrub(&payload, [("short", short), ("api", token)]);
         assert!(!scrubbed.contains(token), "{scrubbed}");
         assert!(!scrubbed.contains(&b64), "{scrubbed}");
         assert!(!scrubbed.contains(&pct_hi), "{scrubbed}");

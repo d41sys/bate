@@ -11563,6 +11563,7 @@ impl Core {
         let prepared = proto::desktop::Call::parse(action).and_then(|call| {
             let target = proto::desktop::permission_target(action)?;
             self.authorize_privileged(bot, Kind::Desktop, &target)?;
+            desktop::check_call_allowed_for_home(&call)?;
             let app = action.get("app").and_then(Value::as_str);
             let ctx = self
                 .desktop_ctx

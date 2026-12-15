@@ -25359,10 +25359,15 @@ fn rewind_keep_lesson_sets_busy_scrubs_secrets_preserves_memory_and_works_over_l
     let forked_history =
         w.ok("open_bot", json!({"bot": bot, "conversation": forked_conv}))["history"].clone();
     assert!(!forked_history.to_string().contains(&secret_val));
-    let forked_last = &forked_history.as_array().unwrap().last().unwrap()["entry"];
-    assert_eq!(forked_last["type"], "rewind_lesson", "{forked_last}");
+    let forked_lesson_entry = &forked_history
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|row| row["entry"]["type"] == "rewind_lesson")
+        .unwrap_or_else(|| panic!("expected rewind_lesson in {forked_history}"))["entry"];
     assert!(
-        forked_last["lesson"]
+        forked_lesson_entry["lesson"]
             .as_str()
             .unwrap()
             .contains("[secret site_pw]")

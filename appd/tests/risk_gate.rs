@@ -378,7 +378,7 @@ for line in sys.stdin:
                 "request": f"d-{nonce}",
                 "action": {
                     "action": "set_value",
-                    "app": "1Password",
+                    "app": "System Settings",
                     "element": 2,
                     "value": "new-pass",
                 },

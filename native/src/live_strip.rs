@@ -212,7 +212,7 @@ mod ui {
     pub fn view(app: &App, bot: &Bot, k: &Tokens) -> Option<V> {
         if !app.state.loaded
             || !app.working()
-            || !app.state.open.as_ref().is_some_and(|o| o.bot == bot.id)
+            || app.state.open.as_ref().is_none_or(|o| o.bot != bot.id)
         {
             return None;
         }
