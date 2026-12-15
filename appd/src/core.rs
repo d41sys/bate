@@ -715,6 +715,8 @@ enum Waiter {
         prompt: Outgoing,
         /// How many starts after another bot's turn led to this one.
         depth: u32,
+        /// True when started from an untrusted external trigger (webhook or watch).
+        untrusted: bool,
     },
     /// The service's own `start` or `open` of this conversation.
     Open(String),
@@ -740,6 +742,11 @@ enum Waiter {
     Quiet,
     /// The service's own `answer` to a question its permissions decided.
     Decision,
+    /// A short-code `approve <code>` / `deny <code>` answer from a paired channel chat.
+    RemoteAnswer {
+        question: String,
+        approved_action: Option<(Kind, String)>,
+    },
     /// An inline `Allow once` / `Deny` answer from a paired channel chat.
     ChannelAnswer {
         question: String,
@@ -882,6 +889,15 @@ struct Running {
     /// One-shot `(kind, target)` approvals granted by the user during the running turn; each
     /// entry is consumed once by `authorize_privileged` and cleared on turn end, abort, or exit.
     approved_once: Vec<(Kind, String)>,
+    /// Open question ids with an `Op::Answer` already in flight to the engine, preventing
+    /// duplicate approvals across Window, LAN, or Channel replays.
+    answering_questions: HashSet<String>,
+    /// True when the running turn began from an untrusted external trigger (webhook or watch) or
+    /// invoked an untrusted external-data tool.
+    untrusted_turn: bool,
+    /// Carried from an admitted untrusted routine prompt into `Event::TurnStart` so `TurnStart`
+    /// resets `untrusted_turn` cleanly without losing webhook/watch origin.
+    pending_untrusted_turn: bool,
 }
 
 /// A loopback MCP tool call waiting for the person to answer its `Needs you` approval card.
@@ -2193,6 +2209,8 @@ impl Core {
                 if let Some(Value::Number(_)) = asked.get("handoff") {
                     return self.answer_handoff(&bot, &conversation, question, choice);
                 }
+                let asked =
+                    self.validate_live_approval(&bot, &conversation, question, choice, None)?;
                 if asked.get("mcpBridge").is_some() {
                     return self.answer_mcp_bridge(
                         &bot,
@@ -2247,7 +2265,10 @@ impl Core {
                     question: question.into(),
                     choice: if saves { APPROVE } else { choice }.into(),
                 };
-                self.send_op(
+                if let Some(r) = self.engines.get_mut(&bot) {
+                    r.answering_questions.insert(question.to_owned());
+                }
+                if let Err(e) = self.send_op(
                     &bot,
                     op,
                     Waiter::Window {
@@ -2256,7 +2277,12 @@ impl Core {
                         command: command.into(),
                         settles: Settles::Question(question.into(), grant, approved.clone()),
                     },
-                )?;
+                ) {
+                    if let Some(r) = self.engines.get_mut(&bot) {
+                        r.answering_questions.remove(question);
+                    }
+                    return Err(e);
+                }
                 if let Some((kind, target)) = approved {
                     self.record_approval(&bot, kind, target);
                 }
@@ -3175,10 +3201,22 @@ impl Core {
                 Ok(Some(json!({})))
             }
             "list_memory" => {
-                let (place, ..) = self.notes_of(f)?;
-                Ok(Some(
-                    json!({"notes": memory::list(&place).map_err(|e| ("internal", e.to_string()))?}),
-                ))
+                let (place, _, owner) = self.notes_of(f)?;
+                let mut notes = memory::list(&place).map_err(|e| ("internal", e.to_string()))?;
+                if let Owner::Bot(bot) = owner {
+                    let prov = self.store.all_memory_provenance(bot).map_err(internal)?;
+                    for note in &mut notes {
+                        if let Some(p) = prov.get(&note.name) {
+                            note.origin = Some(p.origin.clone());
+                            let disk_sha = memory::sha256(&place, &note.name)
+                                .map_err(|e| ("internal", e.to_string()))?;
+                            if disk_sha.as_deref() != Some(p.sha256.as_str()) {
+                                note.tampered = Some(true);
+                            }
+                        }
+                    }
+                }
+                Ok(Some(json!({"notes": notes})))
             }
             "read_memory" | "write_memory" | "delete_memory" => {
                 let (place, changed, owner) = self.notes_of(f)?;
@@ -3201,7 +3239,14 @@ impl Core {
                         }
                         self.keep_note(owner, &place, name)?;
                         memory::write(&place, name, text.as_bytes()).map_err(failed)?;
-                        let _ = self.store.upsert_memory(owner, name, text, now_ms());
+                        let now = now_ms();
+                        let _ = self.store.upsert_memory(owner, name, text, now);
+                        if let Owner::Bot(bot) = owner {
+                            let sha = proto::undo::digest(text.as_bytes());
+                            let _ = self
+                                .store
+                                .upsert_memory_provenance(bot, name, &sha, "user", now);
+                        }
                         self.broadcast(&changed);
                         Ok(Some(json!({})))
                     }
@@ -3211,6 +3256,9 @@ impl Core {
                             return Err(missing());
                         }
                         let _ = self.store.delete_memory_entry(owner, name);
+                        if let Owner::Bot(bot) = owner {
+                            let _ = self.store.delete_memory_provenance(bot, name);
+                        }
                         self.broadcast(&changed);
                         Ok(Some(json!({})))
                     }
@@ -3236,7 +3284,14 @@ impl Core {
                 self.keep_note(owner, &place, name)?;
                 memory::write(&place, name, &bytes).map_err(|e| ("internal", e.to_string()))?;
                 let restored = String::from_utf8_lossy(&bytes);
-                let _ = self.store.upsert_memory(owner, name, &restored, now_ms());
+                let now = now_ms();
+                let _ = self.store.upsert_memory(owner, name, &restored, now);
+                if let Owner::Bot(bot) = owner {
+                    let sha = proto::undo::digest(&bytes);
+                    let _ = self
+                        .store
+                        .upsert_memory_provenance(bot, name, &sha, "user", now);
+                }
                 self.broadcast(&changed);
                 Ok(Some(json!({})))
             }
@@ -4936,6 +4991,7 @@ impl Core {
                         }
                         let _ = memory::delete(&place, name);
                         let _ = self.store.delete_memory_entry(Owner::Bot(&bot), name);
+                        let _ = self.store.delete_memory_provenance(&bot, name);
                     }
                     if !matched_notes.is_empty() {
                         self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
@@ -5854,6 +5910,9 @@ impl Core {
                 was: String::new(),
                 mcp_bridge,
                 approved_once: Vec::new(),
+                answering_questions: HashSet::new(),
+                untrusted_turn: false,
+                pending_untrusted_turn: false,
             },
         );
         // Send connectors before start/open so installed ACP agents receive `mcpServers`
@@ -6495,6 +6554,23 @@ impl Core {
             Err(undo::Failure::Other(e)) => return Err(("internal", e)),
         }
         self.store.set_undone(id, now_ms()).map_err(internal)?;
+        let place = memory::Place::bot(&bot);
+        let now = now_ms();
+        for copy in &copies {
+            if let Some(name) = place.note_name_of(&copy.path) {
+                match &copy.earlier {
+                    Some(bytes) => {
+                        let sha = proto::undo::digest(bytes);
+                        let _ = self
+                            .store
+                            .upsert_memory_provenance(&bot, &name, &sha, "user", now);
+                    }
+                    None => {
+                        let _ = self.store.delete_memory_provenance(&bot, &name);
+                    }
+                }
+            }
+        }
         self.record(
             &bot,
             &kept.conversation,
@@ -7953,17 +8029,9 @@ impl Core {
         let run = first
             .strip_prefix("/run")
             .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
-        // A paused bot takes no prompt; `/run` is let through to record that its routine was skipped.
-        let paused = self.is_paused(bot);
-        if paused && run.is_none() {
-            return self.say(
-                bot,
-                kind,
-                chat,
-                "The bot is paused. Write again when it is resumed.",
-            );
-        }
         // Remote Tier-2 short-code approval (`approve <code>` / `deny <code>`).
+        // Checked before the paused guard so `deny <code>` is never blocked while paused, and
+        // `approve <code>` is re-evaluated through `validate_live_approval`.
         // Tier-3 hard-stops and Secrets NEVER have remote codes and remain strictly Mac-only.
         let trimmed = text.trim();
         let mut parts = trimmed.split_whitespace();
@@ -7979,55 +8047,93 @@ impl Core {
             if let Some((qbot, qconv, qid)) = self.remote_codes.get(&lookup).cloned()
                 && qbot == bot
             {
-                self.remote_codes.remove(&lookup);
-                let open = self.store.questions(&qconv).unwrap_or_default();
-                if let Some(asked) = open.iter().find(|q| q["question"] == qid) {
-                    let is_secret = asked.get("secret").is_some();
-                    let is_tier3 = serde_json::from_value::<Kind>(asked["kind"].clone())
-                        .ok()
-                        .is_some_and(|k| {
-                            self.is_hard_stop_action(
-                                bot,
-                                k,
-                                asked["target"].as_str().unwrap_or(""),
-                                asked["title"].as_str().unwrap_or(""),
-                            )
-                        });
-                    if is_secret || is_tier3 {
-                        return self.say(
-                            bot,
-                            kind,
-                            chat,
-                            "Tier-3 hard-stops and Secrets can only be approved on your Mac.",
-                        );
+                let asked = match self.validate_live_approval(bot, &qconv, &qid, choice, None) {
+                    Ok(asked) => asked,
+                    Err(("no_such_question", _)) => {
+                        self.remote_codes.remove(&lookup);
+                        return self.say(bot, kind, chat, "That approval code has expired.");
                     }
-                    let op = Op::Answer {
-                        question: qid.clone(),
-                        choice: choice.into(),
-                    };
-                    let ok = self.send_op(bot, op, Waiter::Decision).is_ok();
-                    if ok {
-                        let _ = self.store.take_question(&qconv, &qid);
-                        self.broadcast(&json!({
-                            "type": "question_closed",
-                            "bot": bot,
-                            "conversation": qconv,
-                            "question": qid,
-                        }));
-                        return self.say(
-                            bot,
-                            kind,
-                            chat,
-                            if choice == APPROVE {
-                                "Approved remotely (once)."
-                            } else {
-                                "Denied remotely."
-                            },
-                        );
+                    Err((_, why)) => {
+                        return self.say(bot, kind, chat, &format!("Could not approve: {why}"));
                     }
+                };
+                let is_secret = asked.get("secret").is_some();
+                let is_tier3 = serde_json::from_value::<Kind>(asked["kind"].clone())
+                    .ok()
+                    .is_some_and(|k| {
+                        self.is_hard_stop_action(
+                            bot,
+                            k,
+                            asked["target"].as_str().unwrap_or(""),
+                            asked["title"].as_str().unwrap_or(""),
+                        )
+                    });
+                if is_secret || is_tier3 {
+                    self.remote_codes.remove(&lookup);
+                    return self.say(
+                        bot,
+                        kind,
+                        chat,
+                        "Tier-3 hard-stops and Secrets can only be approved on your Mac.",
+                    );
                 }
+                let approved_action = if choice == APPROVE {
+                    serde_json::from_value::<Kind>(asked["kind"].clone())
+                        .ok()
+                        .zip(asked["target"].as_str().map(str::to_owned))
+                } else {
+                    None
+                };
+                let op = Op::Answer {
+                    question: qid.clone(),
+                    choice: choice.into(),
+                };
+                if let Some(r) = self.engines.get_mut(bot) {
+                    r.answering_questions.insert(qid.clone());
+                }
+                let ok = self
+                    .send_op(
+                        bot,
+                        op,
+                        Waiter::RemoteAnswer {
+                            question: qid.clone(),
+                            approved_action: approved_action.clone(),
+                        },
+                    )
+                    .is_ok();
+                if ok {
+                    if let Some((action_kind, target)) = approved_action {
+                        self.record_approval(bot, action_kind, target);
+                    }
+                    let _ = self.take_question(bot, &qconv, &qid);
+                    self.broadcast(&json!({"type": "bots_changed"}));
+                    return self.say(
+                        bot,
+                        kind,
+                        chat,
+                        if choice == APPROVE {
+                            "Approved remotely (once)."
+                        } else {
+                            "Denied remotely."
+                        },
+                    );
+                }
+                if let Some(r) = self.engines.get_mut(bot) {
+                    r.answering_questions.remove(&qid);
+                }
+                self.remote_codes.remove(&lookup);
                 return self.say(bot, kind, chat, "That approval code has expired.");
             }
+        }
+        // A paused bot takes no prompt; `/run` is let through to record that its routine was skipped.
+        let paused = self.is_paused(bot);
+        if paused && run.is_none() {
+            return self.say(
+                bot,
+                kind,
+                chat,
+                "The bot is paused. Write again when it is resumed.",
+            );
         }
         // Queue incoming messages when the bot is busy instead of dropping them.
         if !paused && !self.free(bot) {
@@ -8469,21 +8575,26 @@ impl Core {
                 "That question is no longer open.",
             );
         };
-        let open = match self.store.questions(&conversation) {
-            Ok(open) => open,
-            Err(e) => {
-                log!("bot {bot}: questions not read: {e}");
-                return;
+        let asked = match self.validate_live_approval(bot, &conversation, question, choice, None) {
+            Ok(asked) => asked,
+            Err(("no_such_question", _)) => {
+                return self.ack_chat(
+                    bot,
+                    kind,
+                    callback_id,
+                    callback_token,
+                    "That question is no longer open.",
+                );
             }
-        };
-        let Some(asked) = open.iter().find(|q| q["question"] == question) else {
-            return self.ack_chat(
-                bot,
-                kind,
-                callback_id,
-                callback_token,
-                "That question is no longer open.",
-            );
+            Err((_, why)) => {
+                return self.ack_chat(
+                    bot,
+                    kind,
+                    callback_id,
+                    callback_token,
+                    &format!("Could not answer: {why}"),
+                );
+            }
         };
         // Secret prompts can never be answered from a chat channel.
         if asked.get("secret").is_some() {
@@ -8534,6 +8645,9 @@ impl Core {
             question: question.to_owned(),
             choice: choice.to_owned(),
         };
+        if let Some(r) = self.engines.get_mut(bot) {
+            r.answering_questions.insert(question.to_owned());
+        }
         if let Err((_, e)) = self.send_op(
             bot,
             op,
@@ -8548,6 +8662,9 @@ impl Core {
                 approved_action: approved_action.clone(),
             },
         ) {
+            if let Some(r) = self.engines.get_mut(bot) {
+                r.answering_questions.remove(question);
+            }
             self.ack_chat(
                 bot,
                 kind,
@@ -8770,12 +8887,8 @@ impl Core {
                 format!("question `{question}` is not open"),
             ));
         }
-        self.store
-            .take_question(conversation, question)
+        self.take_question(bot, conversation, question)
             .map_err(internal)?;
-        self.broadcast(&json!({
-            "type": "question_closed", "bot": bot, "conversation": conversation, "question": question,
-        }));
         self.broadcast(&json!({"type": "bots_changed"}));
         if choice == DENY {
             self.end_check(bot, "not_run", "the person denied it", "");
@@ -9067,28 +9180,29 @@ impl Core {
                 format!("question `{question}` is not open"),
             ));
         }
-        if saves && self.is_hard_stop_action(bot, pending.kind, &pending.target, "") {
+        let (pending_kind, pending_target) = (pending.kind, pending.target.clone());
+        self.validate_live_approval(
+            bot,
+            conversation,
+            question,
+            choice,
+            Some((pending_kind, &pending_target)),
+        )?;
+        if saves && self.is_hard_stop_action(bot, pending_kind, &pending_target, "") {
             return Err(bad(
                 "this action is a Tier-3 hard-stop and is asked about every time",
             ));
         }
         let saved_grant = if saves {
             let (grant_target, scope) =
-                validate_grant_for_question(pending.kind, &pending.target, scope, override_target)?;
+                validate_grant_for_question(pending_kind, &pending_target, scope, override_target)?;
             Some((grant_target, scope))
         } else {
             None
         };
         let pending = self.mcp_pending.remove(question).expect("checked above");
-        self.store
-            .take_question(conversation, question)
+        self.take_question(bot, conversation, question)
             .map_err(internal)?;
-        self.broadcast(&json!({
-            "type": "question_closed",
-            "bot": bot,
-            "conversation": conversation,
-            "question": question,
-        }));
         self.broadcast(&json!({"type": "bots_changed"}));
         if let Some((grant_target, scope)) = saved_grant {
             let grant = Grant {
@@ -9150,12 +9264,18 @@ impl Core {
         reply: Sender<Result<String, String>>,
     ) {
         let call_id = format!("mcp-{}", sys::random_hex(6));
+        let full_tool = format!("bate__{tool}");
+        if is_untrusted_tool(&full_tool)
+            && let Some(r) = self.engines.get_mut(bot)
+        {
+            r.untrusted_turn = true;
+        }
         self.record(
             bot,
             conversation,
             serde_json::to_value(Event::ToolStart {
                 call: call_id.clone(),
-                tool: format!("bate__{tool}"),
+                tool: full_tool,
                 args: arguments.clone(),
             })
             .expect("serializable"),
@@ -9199,10 +9319,16 @@ impl Core {
                     .unwrap_or("")
                     .trim();
                 let text = arguments.get("text").and_then(Value::as_str).unwrap_or("");
+                let untrusted = self.engines.get(bot).is_some_and(|r| r.untrusted_turn);
                 let res = memory::check_name(name).and_then(|()| {
                     let place = memory::Place::bot(bot);
                     memory::write(&place, name, text.as_bytes())
                         .map_err(|e| format!("could not write `{name}`: {e}"))?;
+                    let sha = proto::undo::digest(text.as_bytes());
+                    let origin = if untrusted { "untrusted_turn" } else { "bot" };
+                    let _ = self
+                        .store
+                        .upsert_memory_provenance(bot, name, &sha, origin, now_ms());
                     self.sync_memory_place(Owner::Bot(bot), &place);
                     self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
                     Ok(format!("Saved memory note `{name}`."))
@@ -10935,6 +11061,9 @@ impl Core {
             return self.on_check_back(bot, request.clone(), args);
         }
         if let Event::Browser { request, action } = &ev {
+            if let Some(r) = self.engines.get_mut(bot) {
+                r.untrusted_turn = true;
+            }
             // Not for the transcript either: the tool call is there.
             return self.on_browser(bot, request.clone(), action);
         }
@@ -10952,6 +11081,7 @@ impl Core {
                 .engines
                 .get(bot)
                 .map_or_else(String::new, |r| r.conversation.clone());
+            let now = now_ms();
             let copy = Kept {
                 id: id.clone(),
                 conversation,
@@ -10959,7 +11089,7 @@ impl Core {
                 earlier: earlier.clone().map(String::into_bytes),
                 after: after.clone(),
                 who: "bot",
-                at: now_ms(),
+                at: now,
                 bot: None,
                 change: change.clone(),
                 copies: copies.unwrap_or(1),
@@ -10973,6 +11103,27 @@ impl Core {
                 log!("bot {bot}: a copy over the bound was not kept");
             } else if let Err(e) = self.store.keep(Owner::Bot(bot), &copy) {
                 log!("bot {bot}: copy not kept: {e}");
+            }
+            let place = memory::Place::bot(bot);
+            if let Some(name) = place.note_name_of(path) {
+                let origin = if self.engines.get(bot).is_some_and(|r| r.untrusted_turn) {
+                    "untrusted_turn"
+                } else {
+                    "bot"
+                };
+                let sha = after
+                    .clone()
+                    .or_else(|| memory::sha256(&place, &name).ok().flatten());
+                match sha {
+                    Some(sha) => {
+                        let _ = self
+                            .store
+                            .upsert_memory_provenance(bot, &name, &sha, origin, now);
+                    }
+                    None => {
+                        let _ = self.store.delete_memory_provenance(bot, &name);
+                    }
+                }
             }
             return;
         }
@@ -11050,7 +11201,13 @@ impl Core {
         let mut ended = None;
         let r = self.engines.get_mut(bot).expect("checked by generation");
         match &ev {
-            Event::TurnStart { .. } | Event::ToolStart { .. } => r.said.clear(),
+            Event::TurnStart { .. } => r.said.clear(),
+            Event::ToolStart { tool, .. } => {
+                r.said.clear();
+                if is_untrusted_tool(tool) {
+                    r.untrusted_turn = true;
+                }
+            }
             Event::Text { delta } => r.said.push_str(delta),
             _ => {}
         }
@@ -11097,7 +11254,9 @@ impl Core {
             Event::TurnStart { .. } | Event::TurnEnd { .. } => {
                 r.busy = matches!(ev, Event::TurnStart { .. });
                 r.approved_once.clear();
+                r.answering_questions.clear();
                 if r.busy {
+                    r.untrusted_turn = std::mem::take(&mut r.pending_untrusted_turn);
                     r.limited = None;
                     r.silent = None;
                     r.structured_output = None;
@@ -11105,6 +11264,8 @@ impl Core {
                     r.filmstrip_step = 0;
                 } else {
                     r.mode = TurnMode::Act;
+                    r.untrusted_turn = false;
+                    r.pending_untrusted_turn = false;
                 }
                 if let Some(browsing) = r.browsing.take() {
                     browsing.store(true, Ordering::SeqCst);
@@ -11603,6 +11764,86 @@ impl Core {
         })
     }
 
+    /// Re-evaluates whether `question` in `conversation` for `bot` is still open, not already
+    /// in-flight, and permitted under live policy before dispatching `choice`.
+    /// Denying an open question is never blocked by pause, token limits, or permission rules.
+    fn validate_live_approval(
+        &self,
+        bot: &str,
+        conversation: &str,
+        question: &str,
+        choice: &str,
+        action_override: Option<(Kind, &str)>,
+    ) -> Result<Value, Refusal> {
+        let open = self.store.questions(conversation).map_err(internal)?;
+        let Some(asked) = open.into_iter().find(|q| q["question"] == question) else {
+            return Err((
+                "no_such_question",
+                format!("question `{question}` is not open"),
+            ));
+        };
+        if self
+            .engines
+            .get(bot)
+            .is_some_and(|r| r.answering_questions.contains(question))
+        {
+            return Err((
+                "no_such_question",
+                format!("question `{question}` is not open"),
+            ));
+        }
+        let approving = matches!(choice, APPROVE | ALWAYS | CONVERSATION);
+        if !approving {
+            return Ok(asked);
+        }
+        if self.is_paused(bot) {
+            return Err(("paused", "the bot is paused".into()));
+        }
+        if let Some(why) = self.token_stop(bot, self.unattended(bot)) {
+            return Err(("token_limit", why));
+        }
+        let action = match action_override {
+            Some((kind, target)) => Some((kind, target.to_owned())),
+            None => serde_json::from_value::<Kind>(asked["kind"].clone())
+                .ok()
+                .map(|kind| {
+                    (
+                        kind,
+                        asked["target"].as_str().unwrap_or_default().to_owned(),
+                    )
+                }),
+        };
+        if let Some((kind, target)) = action {
+            if self.store.level(bot, kind).map_err(internal)? == Level::Never {
+                return Err(("denied", "not allowed by this bot's permissions".into()));
+            }
+            if kind == Kind::Connector && self.store.is_blocked(bot, &target).map_err(internal)? {
+                return Err(("denied", "that connector tool is blocked".into()));
+            }
+        }
+        Ok(asked)
+    }
+
+    /// Closes `question` in `conversation`, purges any remote approval short-codes for it, and
+    /// broadcasts `question_closed`.
+    fn take_question(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        question: &str,
+    ) -> rusqlite::Result<()> {
+        self.remote_codes
+            .retain(|_, (b, c, q)| !(b == bot && c == conversation && q == question));
+        self.store.take_question(conversation, question)?;
+        self.broadcast(&json!({
+            "type": "question_closed",
+            "bot": bot,
+            "conversation": conversation,
+            "question": question,
+        }));
+        Ok(())
+    }
+
     fn close_questions(&mut self, bot: &str, conversation: &str) {
         let open = match self.store.questions(conversation) {
             Ok(open) => open,
@@ -11610,13 +11851,12 @@ impl Core {
         };
         for q in open {
             let q = q["question"].as_str().unwrap_or_default();
-            match self.store.take_question(conversation, q) {
-                Ok(_) => self.broadcast(&json!({
-                    "type": "question_closed", "bot": bot, "conversation": conversation, "question": q,
-                })),
-                Err(e) => log!("bot {bot}: question not closed: {e}"),
+            if let Err(e) = self.take_question(bot, conversation, q) {
+                log!("bot {bot}: question not closed: {e}");
             }
         }
+        self.remote_codes
+            .retain(|_, (b, c, _)| !(b == bot && c == conversation));
     }
 
     /// "Fork from here": the engine went on in a copy of its conversation `from`. The bot goes on
@@ -11664,13 +11904,11 @@ impl Core {
                     }
                     // A question is closed only once the engine took the answer.
                     (Settles::Question(q, grant, _), None) => {
-                        match self.store.take_question(&conversation, q) {
-                            Ok(_) => {
-                                self.broadcast(&json!({
-                                    "type": "question_closed", "bot": bot, "conversation": conversation, "question": q,
-                                }));
-                                self.broadcast(&json!({"type": "bots_changed"}));
-                            }
+                        if let Some(r) = self.engines.get_mut(bot) {
+                            r.answering_questions.remove(q);
+                        }
+                        match self.take_question(bot, &conversation, q) {
+                            Ok(()) => self.broadcast(&json!({"type": "bots_changed"})),
                             Err(e) => log!("bot {bot}: question not closed: {e}"),
                         }
                         if let Some((kind, target, scope, here)) = grant {
@@ -11692,8 +11930,13 @@ impl Core {
                             }
                         }
                     }
-                    (Settles::Question(_, _, Some((kind, target))), Some(_)) => {
-                        self.revoke_approval(bot, *kind, target);
+                    (Settles::Question(q, _, approved), Some(_)) => {
+                        if let Some(r) = self.engines.get_mut(bot) {
+                            r.answering_questions.remove(q);
+                        }
+                        if let Some((kind, target)) = approved {
+                            self.revoke_approval(bot, *kind, target);
+                        }
                     }
                     // A fork goes on in a new conversation and leaves this one as it was.
                     // In place, the engine's conversation no longer has these entries, so history must not show them.
@@ -11777,6 +12020,7 @@ impl Core {
                 routine,
                 prompt,
                 depth,
+                untrusted,
             } => {
                 self.settle_prompt(bot, &prompt, error.is_none());
                 match error {
@@ -11786,6 +12030,8 @@ impl Core {
                         if let Some(r) = self.engines.get_mut(bot) {
                             r.routine = Some(routine);
                             r.depth = depth;
+                            r.pending_untrusted_turn = untrusted;
+                            r.untrusted_turn = untrusted;
                         }
                     }
                 }
@@ -11940,6 +12186,20 @@ impl Core {
                     log!("bot {bot}: engine refused the decision: {e}");
                 }
             }
+            Waiter::RemoteAnswer {
+                question,
+                approved_action,
+            } => {
+                if let Some(r) = self.engines.get_mut(bot) {
+                    r.answering_questions.remove(&question);
+                }
+                if let Some(e) = error {
+                    log!("bot {bot}: engine refused the remote answer: {e}");
+                    if let Some((action_kind, target)) = approved_action {
+                        self.revoke_approval(bot, action_kind, &target);
+                    }
+                }
+            }
             Waiter::ChannelAnswer {
                 question,
                 kind,
@@ -11949,46 +12209,43 @@ impl Core {
                 label,
                 approved,
                 approved_action,
-            } => match error {
-                None => {
-                    match self.store.take_question(&conversation, &question) {
-                        Ok(_) => {
-                            self.broadcast(&json!({
-                                "type": "question_closed",
-                                "bot": bot,
-                                "conversation": conversation,
-                                "question": question,
-                            }));
-                            self.broadcast(&json!({"type": "bots_changed"}));
+            } => {
+                if let Some(r) = self.engines.get_mut(bot) {
+                    r.answering_questions.remove(&question);
+                }
+                match error {
+                    None => {
+                        match self.take_question(bot, &conversation, &question) {
+                            Ok(()) => self.broadcast(&json!({"type": "bots_changed"})),
+                            Err(e) => log!("bot {bot}: question not closed: {e}"),
                         }
-                        Err(e) => log!("bot {bot}: question not closed: {e}"),
-                    }
-                    if approved {
-                        let typing = self.start_typing(bot, kind, &chat);
-                        if let Some(r) = self.engines.get_mut(bot) {
-                            if let Some(prev) = r.typing.take() {
-                                prev.store(true, Ordering::SeqCst);
+                        if approved {
+                            let typing = self.start_typing(bot, kind, &chat);
+                            if let Some(r) = self.engines.get_mut(bot) {
+                                if let Some(prev) = r.typing.take() {
+                                    prev.store(true, Ordering::SeqCst);
+                                }
+                                r.typing = typing;
+                            } else if let Some(t) = typing {
+                                t.store(true, Ordering::SeqCst);
                             }
-                            r.typing = typing;
-                        } else if let Some(t) = typing {
-                            t.store(true, Ordering::SeqCst);
                         }
+                        self.ack_chat(bot, kind, &callback_id, &callback_token, label);
                     }
-                    self.ack_chat(bot, kind, &callback_id, &callback_token, label);
-                }
-                Some(e) => {
-                    if let Some((action_kind, target)) = approved_action {
-                        self.revoke_approval(bot, action_kind, &target);
+                    Some(e) => {
+                        if let Some((action_kind, target)) = approved_action {
+                            self.revoke_approval(bot, action_kind, &target);
+                        }
+                        self.ack_chat(
+                            bot,
+                            kind,
+                            &callback_id,
+                            &callback_token,
+                            &format!("Could not answer: {e}"),
+                        );
                     }
-                    self.ack_chat(
-                        bot,
-                        kind,
-                        &callback_id,
-                        &callback_token,
-                        &format!("Could not answer: {e}"),
-                    );
                 }
-            },
+            }
             Waiter::Open(opened) => {
                 if let Some(r) = self.engines.get_mut(bot) {
                     r.opening = r.opening.saturating_sub(1);
@@ -12107,6 +12364,7 @@ impl Core {
             typing.store(true, Ordering::SeqCst);
         }
         self.cancel_mcp_bridge(bot);
+        self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
         let _ = r.child.kill();
         let status = r.child.wait();
         log!("bot {bot}: engine stopped ({status:?})");
@@ -12246,6 +12504,7 @@ impl Core {
                 Waiter::Open(_)
                 | Waiter::Connectors
                 | Waiter::Decision
+                | Waiter::RemoteAnswer { .. }
                 | Waiter::Quiet
                 | Waiter::Later { .. }
                 | Waiter::Queued { .. } => {}
@@ -12670,7 +12929,10 @@ impl Core {
         if !self.free(&bot) {
             return hooks::HookReply::Answer((409, "the bot is busy".into()));
         }
-        let start = Start::new(r, None, "hook", "webhook request", data, None, Notify::None);
+        let start = Start {
+            untrusted: true,
+            ..Start::new(r, None, "hook", "webhook request", data, None, Notify::None)
+        };
         match self.start_routine(&bot, start) {
             // Whether a precheck, then the engine, took it shows in the routine's runs.
             Started::Run | Started::Waiting => {
@@ -12779,6 +13041,7 @@ impl Core {
             depth,
             last,
             seen,
+            untrusted,
         } = start;
         if scheduled
             && r.schedule
@@ -12827,6 +13090,7 @@ impl Core {
                         routine: id,
                         prompt,
                         depth,
+                        untrusted,
                     },
                 };
                 let output_schema = r.output_schema.clone();
@@ -13381,6 +13645,7 @@ impl Core {
         let start = Start {
             scheduled: true,
             seen: Some(shown),
+            untrusted: true,
             ..Start::new(r, Some("watch"), "watch", "watch", "", None, Notify::None)
         };
         self.start_routine(bot, start);
@@ -14342,6 +14607,8 @@ struct Start {
     last: Option<(String, String)>,
     /// A watch's answer that came before the prompt.
     seen: Option<String>,
+    /// True when the routine was triggered by untrusted external data (webhook or watch).
+    untrusted: bool,
 }
 
 impl Start {
@@ -14372,8 +14639,17 @@ impl Start {
             depth: 0,
             last: None,
             seen: None,
+            untrusted: false,
         }
     }
+}
+
+/// True when `tool` brings untrusted external data into the running turn.
+fn is_untrusted_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "browser" | "bate__browser" | "web_fetch" | "web_search"
+    ) || (tool.contains("__") && !tool.starts_with("bate__"))
 }
 
 /// A hand-off whose worker has done and whose acceptance command is not over: the worker's
