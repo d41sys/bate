@@ -23,6 +23,18 @@ fn id() -> String {
     launch::BASE_LABEL.to_owned()
 }
 
+/// Whether `$BATE_LOGIN_ITEM_FAKE` is set (debug builds only, for tests).
+pub fn is_fake() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        fake().is_some()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
 /// Whether `$BATE_LOGIN_ITEM_ID` names an id of its own (debug builds).
 pub fn custom_id() -> bool {
     id() != launch::BASE_LABEL
@@ -175,7 +187,11 @@ const LOCK_POLL: Duration = Duration::from_millis(50);
 /// Waits up to `timeout` for `path`'s advisory lock to become available, polling at `poll`
 /// intervals. Returns `Ok(Some(file))` holding the lock once acquired, or `Ok(None)` if it
 /// stayed held past `timeout`.
-fn wait_for_lock(path: &Path, timeout: Duration, poll: Duration) -> io::Result<Option<fs::File>> {
+pub(crate) fn wait_for_lock(
+    path: &Path,
+    timeout: Duration,
+    poll: Duration,
+) -> io::Result<Option<fs::File>> {
     wait_for_lock_with(path, timeout, poll, || {})
 }
 
@@ -203,7 +219,11 @@ fn wait_for_lock_with(
 
 /// Waits up to `timeout` for `path`'s advisory lock to become free (briefly taking and
 /// immediately releasing it). Returns `Ok(true)` once free, `Ok(false)` on timeout.
-fn wait_for_lock_free(path: &Path, timeout: Duration, poll: Duration) -> io::Result<bool> {
+pub(crate) fn wait_for_lock_free(
+    path: &Path,
+    timeout: Duration,
+    poll: Duration,
+) -> io::Result<bool> {
     Ok(wait_for_lock(path, timeout, poll)?.is_some())
 }
 
