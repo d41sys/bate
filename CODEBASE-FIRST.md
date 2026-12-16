@@ -20,7 +20,7 @@ The gate proves a change on macOS. The `engine-linux` job proves only that `agen
 
 | # | Layer | What it is in bate | Enforced by |
 |---|---|---|---|
-| 1 | Codebase shape | Six crates (`proto`, `appd`, `agentcore`, `window`, `helper`, `native`); the core thread never waits (`Core::run`); a per-bot table is in `BOT_TABLES` | clippy `dead_code` under `-D warnings`; `docs/adr/`; `GLOSSARY.md` |
+| 1 | Codebase shape | Five crates (`proto`, `appd`, `agentcore`, `helper`, `native`); the core thread never waits (`Core::run`); a per-bot table is in `BOT_TABLES` | clippy `dead_code` under `-D warnings`; `docs/adr/`; `GLOSSARY.md` |
 | 2 | Static analysis | rustfmt; clippy on every target with warnings as errors; `disallowed_methods` bans `std::env::set_current_dir` and `std::process::exit` (`clippy.toml`); `undocumented_unsafe_blocks` requires a `// SAFETY:` comment above every `unsafe` block and impl; `tsc --noEmit` for the page; Rust pinned to 1.92.0, Node to 24 | `make fmt`, `make lint`, `make ui` |
 | 3 | Testing | Service behaviour through the socket (`appd/tests/service.rs`); engine behaviour against a model server that replays recorded replies (`agentcore/tests/engine.rs`); UI logic and the stand-in's answers (`window/ui`). No timing, no network, no real secret | `make test`, `make ui` |
 | 4 | Formal methods | None | Nothing |

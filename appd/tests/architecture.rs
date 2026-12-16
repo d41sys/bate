@@ -83,7 +83,7 @@ fn every_workspace_member_inherits_workspace_lints() {
         }
     }
     assert!(
-        members.len() >= 6,
+        members.len() >= 5,
         "expected all workspace crates in Cargo.toml, found {members:?}"
     );
     for member in members {

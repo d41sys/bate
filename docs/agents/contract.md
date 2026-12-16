@@ -6,7 +6,7 @@ What every change to this repo follows, whoever makes it. `PROTOCOL.md` says wha
 
 - One git worktree and one branch per issue, made from `origin/main`. The main checkout is not edited.
 - A build folder of its own per worktree (`CARGO_TARGET_DIR`), removed after the merge.
-- The window crate needs the page built first: `cd window/ui && npm ci && npm run build`.
+- The service embeds the page at build time: `cd window/ui && npm ci && npm run build`.
 
 ## What a change must hold to
 

@@ -5,7 +5,7 @@
 
 check: ui fmt lint test
 
-# The window's page is built first: the shell takes its files in at compile time.
+# The page is built first: appd embeds it at compile time for other devices.
 ui:
 	cd window/ui && npm ci && npm run build && npm test
 

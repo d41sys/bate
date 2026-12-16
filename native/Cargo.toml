@@ -4,8 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-# The drawing: what the `native` program is made of. The web-view window shares only the connection
-# and the rules (`bridge`, `chat`, `state`, ...), so it builds without it.
+# The drawing: what the `native` program is made of. Building with `--no-default-features`
+# compiles only the connection and state rules (`bridge`, `chat`, `state`, ...).
 default = ["gui"]
 gui = ["dep:weft", "dep:weft-gfx", "dep:weft-kit", "dep:weft-md", "dep:weft-platform", "dep:weft-text", "dep:objc2", "dep:objc2-app-kit", "dep:block2", "dep:objc2-foundation", "dep:objc2-user-notifications"]
 
@@ -21,9 +21,8 @@ weft-md = { git = "https://github.com/d41sys/weft", rev = "146aa5345f8f7043268ff
 weft-platform = { git = "https://github.com/d41sys/weft", rev = "146aa5345f8f7043268ffc41cf9e064559793614", optional = true }
 weft-text = { git = "https://github.com/d41sys/weft", rev = "146aa5345f8f7043268ffc41cf9e064559793614", optional = true }
 
-# What the window asks of macOS itself, as the web-view window's shell does (`window/Cargo.toml`):
-# a notification for a bot that needs the person, and the system's Dictation. The Dock's badge,
-# the menus and the window's panel options are weft's.
+# What the window asks of macOS itself: a notification for a bot that needs the person, and the
+# system's Dictation. The Dock's badge, the menus and the window's panel options are weft's.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder"], optional = true }

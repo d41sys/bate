@@ -1,16 +1,10 @@
 #!/bin/sh
-# Builds and signs Bate.app (#37): the window (bate), the service (appd) and the engine
-# (agentcore) in Contents/MacOS, the service's login item in Contents/Library/LaunchAgents,
-# and Bate Helper.app (helper/bundle.sh) in Contents/Helpers.
+# Builds and signs Bate.app (#37, #355): the native window (copied as bate), the service (appd)
+# and the engine (agentcore) in Contents/MacOS, the service's login item in
+# Contents/Library/LaunchAgents, and Bate Helper.app (helper/bundle.sh) in Contents/Helpers.
+# The web page (window/ui) is still built first so appd can serve it to other devices.
 #
-#   window/bundle.sh [--native] [folder]
-#                                 folder defaults to target/release; Bate.app is made in it
-#
-# --native makes the trial bundle: the same app (the same bundle id, Info.plist, service, engine,
-# helper and signing), but with the native window (`native`, #355) as its main program in place
-# of the web-view one. It is made in target/release/native-trial by default, so that it never
-# replaces the usual build; nothing is installed or opened. The page is still built: the service
-# serves it to other devices.
+#   window/bundle.sh [folder]     folder defaults to target/release; Bate.app is made in it
 #
 # SIGN_IDENTITY names the certificate to sign with. Unset: "Bate Dev" if window/dev-identity.sh
 # has made it on this Mac (#21; run it once), else "-", an ad-hoc signature. A Developer ID
@@ -30,17 +24,7 @@ trap 'rm -rf -- "${tmp_icon:-}" "${tmp_zip:-}"' EXIT INT TERM
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 target=${CARGO_TARGET_DIR:-target}
-# The window the app opens with: the program that is copied in as `bate`.
-window=window
-program=bate
-folder=$target/release
-if [ "${1:-}" = "--native" ]; then
-    shift
-    window=native
-    program=native
-    folder=$target/release/native-trial
-fi
-app="${1:-$folder}/Bate.app"
+app="${1:-$target/release}/Bate.app"
 
 identity=${SIGN_IDENTITY:-}
 # The keychain file "Bate Dev" is in; a named identity is looked for in the user's own.
@@ -59,9 +43,9 @@ fi
 sign_options="--options runtime"
 [ -z "${BATE_NOTARIZE_PROFILE:-}" ] || sign_options="--options runtime --timestamp"
 
-# The page is compiled into the window.
+# The page is built first: appd embeds it to serve other devices on the local network.
 (cd window/ui && { [ -d node_modules ] || npm ci; } && npm run build)
-cargo build --release --locked -p appd -p agentcore -p "$window"
+cargo build --release --locked -p appd -p agentcore -p native
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # Distinct monotonic CFBundleVersion per build (two 32-bit integers: commit count + Unix seconds),
 # so LaunchServices and backgroundtaskmanagementd can tell a replaced app from the build before (#167).
@@ -93,8 +77,8 @@ fi
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Library/LaunchAgents"
-# `CFBundleExecutable` is `bate` either way.
-cp "$target/release/$program" "$app/Contents/MacOS/bate"
+# `CFBundleExecutable` is `bate`: copy the native window binary in as `bate`.
+cp "$target/release/native" "$app/Contents/MacOS/bate"
 for helper in appd agentcore; do
     cp "$target/release/$helper" "$app/Contents/MacOS/$helper"
 done
