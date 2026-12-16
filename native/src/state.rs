@@ -22,6 +22,24 @@ use std::fmt;
 const PROTOCOL: u64 = 1;
 /// How many of a conversation's newest entries `open_bot` is asked for.
 const PAGE: usize = 2000;
+/// The version compiled into this window (`Cargo.toml`).
+pub const WINDOW_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Whether the window and the service report different non-empty versions (matches `window/ui/src/version.ts`).
+pub fn version_mismatch(window: Option<&str>, service: Option<&str>) -> bool {
+    let win = window.map(str::trim).unwrap_or("");
+    let svc = service.map(str::trim).unwrap_or("");
+    !win.is_empty() && !svc.is_empty() && win != svc
+}
+
+/// A short notice shown when the window and the service are not on the same version.
+pub fn mismatch_message(window: &str, service: &str) -> String {
+    let win = window.trim();
+    let svc = service.trim();
+    format!(
+        "This window ({win}) and the service ({svc}) are on different versions. Restart Bate so they match."
+    )
+}
 
 /// A bot as the service lists it (`Bot` in PROTOCOL.md). Fields the service leaves out are empty;
 /// fields this version does not know are ignored.
@@ -116,6 +134,8 @@ pub struct Open {
 #[derive(Debug)]
 pub struct State {
     pub connection: Connection,
+    /// The version the service reported in its `hello` frame; `None` if absent or blank.
+    pub service_version: Option<String>,
     pub projects: Vec<Project>,
     pub bots: Vec<Bot>,
     /// Both lists, of bots and of projects, have come since the last `hello`: until then the
@@ -504,6 +524,7 @@ impl State {
     pub fn new() -> State {
         State {
             connection: Connection::Connecting,
+            service_version: None,
             projects: Vec::new(),
             bots: Vec::new(),
             open: None,
@@ -899,6 +920,12 @@ impl State {
         self.asked.is_empty()
     }
 
+    /// The `(window_version, service_version)` pair when both are non-empty and differ.
+    pub fn version_mismatch(&self) -> Option<(&'static str, &str)> {
+        let svc = self.service_version.as_deref()?;
+        version_mismatch(Some(WINDOW_VERSION), Some(svc)).then_some((WINDOW_VERSION, svc))
+    }
+
     /// A change to the conversation is unanswered: going back, forking or compacting. Another is
     /// not made meanwhile.
     pub fn changing(&self) -> bool {
@@ -1261,6 +1288,12 @@ impl State {
         }
         // Nothing asked on the old connection is answered on this one.
         self.connection = Connection::Connecting;
+        self.service_version = frame
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
         self.asked.clear();
         self.latest.clear();
         self.pages.reset();
@@ -2608,5 +2641,47 @@ mod tests {
         ));
         assert!(state.browser_taken("b1"));
         assert!(!state.browser_taken("b2"));
+    }
+
+    #[test]
+    fn service_hello_tracks_version_and_matches_window_ui_mismatch_rules() {
+        assert!(!version_mismatch(Some("0.1.0"), Some("0.1.0")));
+        assert!(!version_mismatch(Some(" 0.1.0 "), Some("\t0.1.0\n")));
+        assert!(!version_mismatch(Some(""), Some("0.1.0")));
+        assert!(!version_mismatch(Some("0.1.0"), Some("   ")));
+        assert!(!version_mismatch(None, Some("0.1.0")));
+        assert!(!version_mismatch(Some("0.1.0"), None));
+        assert!(version_mismatch(Some("0.1.0"), Some("0.2.0")));
+        assert!(version_mismatch(Some(" 0.1.0 "), Some(" 0.2.0 ")));
+        assert_eq!(
+            mismatch_message(" 0.1.0 ", " 0.2.0 "),
+            "This window (0.1.0) and the service (0.2.0) are on different versions. Restart Bate so they match."
+        );
+
+        let mut state = State::new();
+        assert_eq!(state.service_version, None);
+        assert_eq!(state.version_mismatch(), None);
+
+        // Omitted version stays `None` (fixtures and older services).
+        state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":7}"#);
+        assert_eq!(state.service_version, None);
+        assert_eq!(state.version_mismatch(), None);
+
+        // Matching version reports no mismatch.
+        state.line(&format!(
+            r#"{{"type":"hello","app":"appd","protocols":[1],"pid":7,"version":" {WINDOW_VERSION} "}}"#
+        ));
+        assert_eq!(state.service_version.as_deref(), Some(WINDOW_VERSION));
+        assert_eq!(state.version_mismatch(), None);
+
+        // Differing version reports the trimmed mismatch pair.
+        state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":8,"version":" 9.9.9 "}"#);
+        assert_eq!(state.service_version.as_deref(), Some("9.9.9"));
+        assert_eq!(state.version_mismatch(), Some((WINDOW_VERSION, "9.9.9")));
+
+        // Blank version on reconnect clears the mismatch.
+        state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":9,"version":"   "}"#);
+        assert_eq!(state.service_version, None);
+        assert_eq!(state.version_mismatch(), None);
     }
 }

@@ -43,6 +43,29 @@ impl Zone {
     pub fn minutes(self, ms: i64) -> u16 {
         minutes_with(ms, |t| self.offset(t))
     }
+
+    /// Local calendar date of `ms` as `YYYY-MM-DD` in this zone.
+    pub fn iso_date(self, ms: i64) -> String {
+        self.at(ms).iso_date(ms)
+    }
+
+    /// Unix milliseconds for a local civil date and time in this zone.
+    pub fn local_ms(self, year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
+        local_ms_with(year, month, day, hour, minute, |t| self.offset(t))
+    }
+}
+
+fn local_ms_with(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    offset_at: impl Fn(i64) -> i32,
+) -> i64 {
+    let utc = Fixed(0).ms(year, month, day, hour, minute);
+    let guess = utc - i64::from(offset_at(utc)) * 60_000;
+    utc - i64::from(offset_at(guess)) * 60_000
 }
 
 /// Local minutes since midnight (`0..1440`) at `ms` given the zone's UTC offset in minutes at `ms`.
@@ -215,5 +238,14 @@ mod tests {
             minutes_with(Fixed(120).ms(2025, 3, 30, 23, 30), off),
             23 * 60 + 30
         );
+    }
+
+    #[test]
+    fn local_ms_and_iso_date_round_trip_for_fixed_zones() {
+        let zone = Zone::Fixed(-300);
+        let ms = zone.local_ms(2026, 12, 1, 14, 30);
+        assert_eq!(ms, Fixed(-300).ms(2026, 12, 1, 14, 30));
+        assert_eq!(zone.iso_date(ms), "2026-12-01");
+        assert_eq!(zone.clock(ms), "14:30");
     }
 }

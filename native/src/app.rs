@@ -219,6 +219,8 @@ pub struct App {
     pub shell: crate::shell::Shell,
     /// This window is Quick Ask's panel: what only it keeps.
     pub panel: Option<crate::quick_ask::Panel>,
+    /// Version pair (`"{win}\0{svc}"`) whose mismatch banner the person dismissed.
+    pub dismissed_version: Option<String>,
     /// The id of this window when it is one the person opened beside the first (`new_window`);
     /// `None` for the first window. What a chord of the window does to bring "the window" forward
     /// is this window, not the first.
@@ -279,6 +281,7 @@ impl App {
             palette: Default::default(),
             shell: Default::default(),
             panel: None,
+            dismissed_version: None,
             window: None,
             voice: Box::new(SystemVoice::default()),
             proxy: OnceCell::new(),
@@ -318,6 +321,17 @@ impl App {
 
     pub fn bridge(&self) -> &Bridge {
         &self.bridge
+    }
+
+    /// Notice text and dismissal key when the window and service report different versions
+    /// and the person has not dismissed this pair yet.
+    pub fn version_notice(&self) -> Option<(String, String)> {
+        let (win, svc) = self.state.version_mismatch()?;
+        let key = format!("{win}\0{svc}");
+        if self.dismissed_version.as_deref() == Some(key.as_str()) {
+            return None;
+        }
+        Some((crate::state::mismatch_message(win, svc), key))
     }
 
     /// The way in for other threads: what a file read, a voice or a panel has to say comes

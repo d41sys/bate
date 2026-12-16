@@ -70,6 +70,38 @@ impl Fixed {
             + (i64::from(hour) * 60 + i64::from(minute)) * MINUTE
             - self.offset()
     }
+
+    /// The local calendar date of `ms` as `YYYY-MM-DD`.
+    pub fn iso_date(&self, ms: i64) -> String {
+        let (year, month, day) = civil_from_days(self.days(ms));
+        format!("{year:04}-{month:02}-{day:02}")
+    }
+}
+
+/// Parses a strict `YYYY-MM-DD` calendar date (`year` 1970 to 9999, valid month and day).
+pub fn parse_date(text: &str) -> Option<(i32, u32, u32)> {
+    let b = text.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    if !b[..4]
+        .iter()
+        .chain(&b[5..7])
+        .chain(&b[8..10])
+        .all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let year: i32 = text[..4].parse().ok()?;
+    let month: u32 = text[5..7].parse().ok()?;
+    let day: u32 = text[8..10].parse().ok()?;
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let days = days_from_civil(i64::from(year), i64::from(month), i64::from(day));
+    let (ry, rm, rd) = civil_from_days(days);
+    (ry == i64::from(year) && rm == i64::from(month) && rd == i64::from(day))
+        .then_some((year, month, day))
 }
 
 impl Calendar for Fixed {
@@ -433,5 +465,22 @@ mod tests {
         assert!(days_apart(&Fixed(0), i64::MAX, 0) > 6);
         assert_eq!(day(&Raw, i64::MAX, i64::MIN), "date");
         assert_eq!(day_time(&Raw, i64::MIN, i64::MAX), "date");
+    }
+
+    #[test]
+    fn parse_date_accepts_valid_iso_dates_and_rejects_invalid_calendar_days() {
+        assert_eq!(parse_date("2026-11-30"), Some((2026, 11, 30)));
+        assert_eq!(parse_date("2024-02-29"), Some((2024, 2, 29)));
+        assert_eq!(parse_date("2026-02-29"), None);
+        assert_eq!(parse_date("2026-04-31"), None);
+        assert_eq!(parse_date("2026-13-01"), None);
+        assert_eq!(parse_date("2026-00-10"), None);
+        assert_eq!(parse_date("2026-1-01"), None);
+        assert_eq!(parse_date("1969-12-31"), None);
+        assert_eq!(parse_date(""), None);
+        assert_eq!(
+            Fixed(0).iso_date(Fixed(0).ms(2026, 11, 30, 14, 30)),
+            "2026-11-30"
+        );
     }
 }

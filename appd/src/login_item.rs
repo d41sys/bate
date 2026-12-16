@@ -166,6 +166,46 @@ const APPROVAL: &str = "requires approval: switch on Bate in System Settings > G
 const TRIES: u32 = 6;
 const START: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_secs(3);
+/// Bounded waits for `login-item.lock` (another `appd launch`) and `appd.lock` (an outgoing
+/// `appd` still releasing its lock before launchd spawns the replacement).
+const LOGIN_ITEM_LOCK_WAIT: Duration = Duration::from_secs(30);
+const APP_LOCK_WAIT: Duration = Duration::from_secs(5);
+const LOCK_POLL: Duration = Duration::from_millis(50);
+
+/// Waits up to `timeout` for `path`'s advisory lock to become available, polling at `poll`
+/// intervals. Returns `Ok(Some(file))` holding the lock once acquired, or `Ok(None)` if it
+/// stayed held past `timeout`.
+fn wait_for_lock(path: &Path, timeout: Duration, poll: Duration) -> io::Result<Option<fs::File>> {
+    wait_for_lock_with(path, timeout, poll, || {})
+}
+
+fn wait_for_lock_with(
+    path: &Path,
+    timeout: Duration,
+    poll: Duration,
+    mut on_contended: impl FnMut(),
+) -> io::Result<Option<fs::File>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(lock) = sys::try_lock(path)? {
+            return Ok(Some(lock));
+        }
+        on_contended();
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Ok(None);
+        };
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(poll.min(remaining));
+    }
+}
+
+/// Waits up to `timeout` for `path`'s advisory lock to become free (briefly taking and
+/// immediately releasing it). Returns `Ok(true)` once free, `Ok(false)` on timeout.
+fn wait_for_lock_free(path: &Path, timeout: Duration, poll: Duration) -> io::Result<bool> {
+    Ok(wait_for_lock(path, timeout, poll)?.is_some())
+}
 
 /// `appd launch` from `app`: registers its service, and says where that stands: `enabled`, or
 /// `requires approval: …`, in which case the pane where the user gives it opens (once). A service
@@ -191,17 +231,26 @@ pub fn start(app: &Path) -> io::Result<String> {
         )));
     }
     sys::create_private_dir(&paths::run_dir())?;
-    // One registration at a time: the window and an update may both ask.
-    let Some(_lock) = sys::try_lock(&paths::run_dir().join("login-item.lock"))? else {
-        return Ok("enabled".into());
+    // One registration at a time: the window and an update may both ask. Wait boundedly for an
+    // active `appd launch` to finish so we re-check the real status instead of dropping approval
+    // notes or errors while the other registration is still running.
+    let login_lock = paths::run_dir().join("login-item.lock");
+    let Some(_lock) = wait_for_lock(&login_lock, LOGIN_ITEM_LOCK_WAIT, LOCK_POLL)? else {
+        return match status() {
+            Status::Enabled if seen() != Some(false) => Ok("enabled".into()),
+            Status::RequiresApproval => Ok(APPROVAL.into()),
+            _ => Err(io::Error::other(
+                "another login item registration is still in progress and the service is not running yet; open Bate again",
+            )),
+        };
     };
     let build = build_of(app)?;
     let marker = paths::run_dir().join("login-item");
     let known = fs::read_to_string(&marker).is_ok_and(|seen| seen == build);
     if known {
         match status() {
-            // Enabled, yet refused its start: what a registration that failed for another
-            // build in between leaves behind. Only a new registration ends it.
+            // Enabled, yet refused its start or exited cleanly (not running): only a new
+            // registration recovers it under `KeepAlive { SuccessfulExit: false }`.
             Status::Enabled if seen() != Some(false) => return Ok("enabled".into()),
             Status::Enabled => {}
             Status::RequiresApproval => return Ok(APPROVAL.into()),
@@ -214,6 +263,11 @@ pub fn start(app: &Path) -> io::Result<String> {
     for _ in 0..TRIES {
         let _ = unregister();
         pause(PAUSE);
+        // Wait boundedly for an exiting `appd` to release `run/appd.lock` before launchd starts
+        // the replacement; otherwise the new `appd` would see the lock held and exit 0 (#167).
+        if !wait_for_lock_free(&paths::lock(), APP_LOCK_WAIT, LOCK_POLL)? {
+            sys::log!("appd.lock is still held before registering login item; continuing");
+        }
         register()?;
         match status() {
             Status::Enabled if started() => {
@@ -248,8 +302,7 @@ pub fn start(app: &Path) -> io::Result<String> {
     ))
 }
 
-/// Waits for launchd to start the service: `true` once it runs (or has run to a clean end: a
-/// copy of `appd` that was already serving).
+/// Waits for launchd to start the service: `true` only once it is actually running.
 fn started() -> bool {
     #[cfg(debug_assertions)]
     if let Some(dir) = fake() {
@@ -286,13 +339,22 @@ fn seen() -> Option<bool> {
 }
 
 fn judged(print: &str) -> Option<bool> {
-    if print.contains("state = running") || print.contains("last exit code = 0") {
-        Some(true)
-    } else if print.contains("job state = spawn failed") {
-        Some(false)
-    } else {
-        None
+    if print
+        .lines()
+        .map(str::trim)
+        .any(|line| line == "state = running")
+    {
+        return Some(true);
     }
+    let failed_or_exited = print.contains("job state = spawn failed")
+        || print.contains("OS_REASON_CODESIGNING")
+        || print.contains("Launch Constraint Violation")
+        || print.lines().map(str::trim).any(|line| {
+            line == "last exit code = 0"
+                || line == "last exit code = 78"
+                || line.starts_with("last exit code = 78:")
+        });
+    if failed_or_exited { Some(false) } else { None }
 }
 
 fn pause(time: Duration) {
@@ -497,6 +559,114 @@ mod tests {
         assert_eq!(judged(&print(given_up)), Some(false));
         // No such job: taken out, or never registered.
         assert_eq!(judged("Bad request.\n"), None);
+    }
+
+    #[test]
+    fn judged_requires_running_state_and_rejects_stopped_exit_zero_and_launch_failures() {
+        let print = |lines: &[&str]| {
+            lines
+                .iter()
+                .map(|line| format!("\t{line}\n"))
+                .collect::<String>()
+        };
+        // A stopped job with `last exit code = 0` will NOT be restarted under
+        // `KeepAlive { SuccessfulExit: false }`, so it must never report `Some(true)`.
+        let exited_zero = print(&[
+            "state = not running",
+            "runs = 1",
+            "last exit code = 0",
+            "job state = exited",
+        ]);
+        assert_eq!(judged(&exited_zero), Some(false));
+
+        // Running overrides an earlier clean exit.
+        let running_after_zero = print(&[
+            "state = running",
+            "runs = 2",
+            "last exit code = 0",
+            "job state = running",
+        ]);
+        assert_eq!(judged(&running_after_zero), Some(true));
+
+        // Codesigning, Launch Constraint Violation, and exit 78 all report failure even
+        // without the `job state = spawn failed` line.
+        assert_eq!(
+            judged(&print(&[
+                "state = spawn scheduled",
+                "last exit reason = OS_REASON_CODESIGNING",
+            ])),
+            Some(false)
+        );
+        assert_eq!(
+            judged(&print(&[
+                "state = not running",
+                "last exit reason = Launch Constraint Violation",
+            ])),
+            Some(false)
+        );
+        assert_eq!(
+            judged(&print(&["state = not running", "last exit code = 78"])),
+            Some(false)
+        );
+        assert_eq!(
+            judged(&print(&[
+                "state = spawn scheduled",
+                "last exit code = 78: EX_CONFIG",
+            ])),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn wait_for_lock_succeeds_when_unlocked_or_released_and_times_out_when_held() {
+        let dir = std::env::temp_dir().join(format!(
+            "bate-login-item-lock-{}-{}",
+            std::process::id(),
+            sys::random_hex(4)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let lock_path = dir.join("test.lock");
+
+        // Already unlocked: succeeds immediately and releases cleanly via `wait_for_lock_free`.
+        assert!(wait_for_lock_free(&lock_path, Duration::ZERO, Duration::from_millis(1)).unwrap());
+        assert!(sys::try_lock(&lock_path).unwrap().is_some());
+
+        // Held by another handle: times out cleanly without acquiring.
+        let held = sys::try_lock(&lock_path).unwrap().expect("initial lock");
+        assert!(
+            wait_for_lock(&lock_path, Duration::ZERO, Duration::from_millis(1))
+                .unwrap()
+                .is_none()
+        );
+        assert!(!wait_for_lock_free(&lock_path, Duration::ZERO, Duration::from_millis(1)).unwrap());
+
+        // Released from another thread once contention is observed: acquires cleanly with no
+        // test-side sleep.
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _ = release_rx.recv();
+            drop(held);
+        });
+        let mut notified = false;
+        let acquired = wait_for_lock_with(
+            &lock_path,
+            Duration::from_secs(5),
+            Duration::from_millis(2),
+            || {
+                if !notified {
+                    notified = true;
+                    let _ = release_tx.send(());
+                }
+            },
+        )
+        .unwrap();
+        holder.join().unwrap();
+        assert!(notified, "lock should have contended before release");
+        assert!(acquired.is_some(), "lock should acquire once released");
+        drop(acquired);
+        assert!(wait_for_lock_free(&lock_path, Duration::ZERO, Duration::from_millis(1)).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
