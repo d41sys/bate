@@ -1,7 +1,7 @@
 //! The service core: one thread that owns the store, the window connections
 //! and one engine per active bot. Everything reaches it as a `Msg`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -18,6 +18,7 @@ use proto::permissions::{
     ALWAYS, APPROVE, BROWSER_TARGET, CONVERSATION, DENY, Grant, GrantScope, Kind, Level,
 };
 use proto::projects::{Peer, Project, ProjectConnector};
+use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::routines::{
     After, AfterOutcome, Backoff, Check, Frequency, Routine, RoutineRun, RunOutcome, Watch,
 };
@@ -38,7 +39,8 @@ use crate::clients::ClientHandle;
 use crate::hooks::{self, Hit};
 use crate::keychain;
 use crate::mcp_bridge::{
-    BridgeCall, BridgeEvent, BridgeHandle, BridgeSecretRequest, SecretError, resolve_bot_secret,
+    BridgeCall, BridgeEvent, BridgeHandle, BridgeSecretRequest, McpMode, SecretError,
+    resolve_bot_secret, tool_schemas_for,
 };
 use crate::proxy::{self, Upstream};
 use crate::store::{
@@ -249,6 +251,7 @@ pub enum Msg {
         kind: &'static str,
         chat: String,
         text: String,
+        reply_to: Option<String>,
         saved: Vec<SavedAttachment>,
         skipped: Vec<String>,
     },
@@ -263,13 +266,6 @@ pub enum Msg {
     McpBridgeEvent(BridgeEvent),
     /// A scoped `bate/resolve_secret` request arriving over a bot's loopback bridge.
     McpBridgeResolveSecret(BridgeSecretRequest),
-    /// Async completion of an `appd mcp --bot <id>` (`mcp_call`) daemon request.
-    McpCliReplied {
-        client: u64,
-        id: Value,
-        bot: String,
-        result: Result<String, String>,
-    },
     /// Async completion of a Layer-1 plugin MCP tool call (`call_plugin_tool`).
     PluginToolDone {
         client: u64,
@@ -287,14 +283,13 @@ pub enum Msg {
         orig_args: serde_json::Map<String, Value>,
         result: Result<Value, String>,
     },
-    /// An async loopback MCP bridge tool call finished off the core's thread.
+    /// An async MCP tool call finished off the core's thread.
     McpBridgeDone {
         bot: String,
-        generation: u64,
         conversation: String,
         call_id: String,
         result: Result<String, String>,
-        reply: Sender<Result<String, String>>,
+        reply: McpReply,
     },
     /// A turn undo finished off the core thread.
     TurnUndone {
@@ -781,6 +776,8 @@ enum Waiter {
         depth: u32,
         /// True when started from an untrusted external trigger (webhook or watch).
         untrusted: bool,
+        /// True when started by a local webhook (`POST /hooks/<token>`).
+        webhook: bool,
     },
     /// The service's own `start` or `open` of this conversation.
     Open(String),
@@ -821,6 +818,7 @@ enum Waiter {
         label: &'static str,
         approved: bool,
         approved_action: Option<(Kind, String)>,
+        risk_approval: Option<RiskApproval>,
     },
     /// The service's own `call_tool`, for the watch of a routine; the answer, when it came.
     Watch {
@@ -852,6 +850,116 @@ enum Waiter {
     },
 }
 
+/// A single-use explicit human approval for one high-risk browser or desktop action, bound to
+/// the exact user-visible title and target approved on the card so a compromised engine cannot
+/// substitute a different element, app, or text payload in the same turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RiskApproval {
+    kind: Kind,
+    summary: RiskSummary,
+    title: String,
+    target: String,
+}
+
+/// Derives the canonical user-visible `(title, target)` pair for a parsed browser action so
+/// single-use high-risk approvals bind strictly to the exact action approved on the card.
+fn browser_risk_binding(action: &browser::Action) -> Option<(String, String)> {
+    match action {
+        browser::Action::Click(element) => Some((
+            format!("Browser: click element {element}"),
+            "browser_act:click".to_owned(),
+        )),
+        browser::Action::ClickAt {
+            x,
+            y,
+            button,
+            click_count,
+        } => {
+            let x = if *x == 0.0 { 0.0 } else { *x };
+            let y = if *y == 0.0 { 0.0 } else { *y };
+            let kind = if *click_count == 2 {
+                "double-click"
+            } else {
+                "click"
+            };
+            Some((
+                format!("Browser: {} {kind} at ({x}, {y})", button.as_str()),
+                "browser_act:click_at".to_owned(),
+            ))
+        }
+        browser::Action::Hover(element) => Some((
+            format!("Browser: hover element {element}"),
+            "browser_act:hover".to_owned(),
+        )),
+        browser::Action::Type {
+            element,
+            text: browser::Typed::Secret(secret),
+            submit,
+        } => Some((
+            format!("Browser: type the secret {secret} into element {element}"),
+            if *submit {
+                "browser_act:submit:true:type"
+            } else {
+                "browser_act:type"
+            }
+            .to_owned(),
+        )),
+        browser::Action::Type {
+            element,
+            text: browser::Typed::Text(text),
+            submit,
+        } => Some((
+            format!("Browser: type into element {element}: {text}"),
+            if *submit {
+                "browser_act:submit:true:type"
+            } else {
+                "browser_act:type"
+            }
+            .to_owned(),
+        )),
+        browser::Action::VaultFill {
+            selector,
+            secret_ref,
+            submit,
+        } => Some((
+            format!("Browser: fill secret {secret_ref} into {selector}"),
+            if *submit {
+                "browser_act:submit:true:vault_fill"
+            } else {
+                "browser_act:vault_fill"
+            }
+            .to_owned(),
+        )),
+        browser::Action::Press {
+            key,
+            element: Some(element),
+        } => Some((
+            format!("Browser: press {key} on element {element}"),
+            "browser_act:press".to_owned(),
+        )),
+        browser::Action::Press { key, element: None } => Some((
+            format!("Browser: press {key}"),
+            "browser_act:press".to_owned(),
+        )),
+        _ => None,
+    }
+}
+
+/// Derives the canonical user-visible `(title, target)` pair for a parsed high-risk desktop call.
+fn desktop_risk_binding(call: &proto::desktop::Call) -> Option<(String, String)> {
+    call.risk_binding()
+}
+
+/// Formats the fail-closed refusal message for a high-risk action lacking one-shot approval.
+fn risk_blocked_error(summary: &RiskSummary) -> String {
+    format!(
+        "High-risk {} blocked ({} on {}): explicit one-shot approval is required before execution.",
+        summary.category.action_phrase(),
+        summary.action,
+        summary.target,
+    )
+}
+
 /// What a window's request changes in the store once the engine has accepted it.
 enum Settles {
     Nothing,
@@ -860,11 +968,13 @@ enum Settles {
     /// The answered question is closed, and an "Always" answer is remembered as this grant; with
     /// `true`, an "Allow in this conversation" answer, which is kept for that conversation only.
     /// The third field carries any one-shot `(kind, target)` approval recorded on send so an
-    /// engine error rolls it back.
+    /// engine error rolls it back. For high-risk questions, `grant` is always `None` and an
+    /// `Approve` answer mints one single-use `RiskApproval`.
     Question(
         String,
         Option<(Kind, String, GrantScope, bool)>,
         Option<(Kind, String)>,
+        Option<RiskApproval>,
     ),
     /// The transcript goes back to before the prompt with this nonce; or, for a fork (true),
     /// the bot goes on in a new conversation that is a copy up to that prompt. The third field
@@ -907,6 +1017,8 @@ struct Running {
     routine: Option<String>,
     /// Next step index for visual audit filmstrip frames recorded in the running turn.
     filmstrip_step: u32,
+    /// True when the running routine turn was triggered by a webhook (`POST /hooks/<token>`).
+    routine_webhook: bool,
     /// Set when the engine's model request was refused for the bot's token limit, with the
     /// reason: the turn then ends as `limit`, not as an error.
     limited: Option<String>,
@@ -969,26 +1081,74 @@ struct Running {
     /// Attribution source for the in-flight `token` request (`chat`, `routine:<id>`,
     /// `channel:<kind>`, `compact`, or `check`).
     last_token_source: Option<String>,
+    /// Single-use approvals granted by the user for high-risk actions in the current turn.
+    risk_approvals: VecDeque<RiskApproval>,
 }
 
-/// A loopback MCP tool call waiting for the person to answer its `Needs you` approval card.
+/// Where an authorized MCP tool call's answer goes: either a bot's loopback ACP bridge or a
+/// local Unix socket client (`appd mcp serve` / `appd browser`).
+pub enum McpReply {
+    Bridge {
+        generation: u64,
+        reply: Sender<Result<String, String>>,
+    },
+    Client {
+        client: u64,
+        id: Value,
+        command: String,
+    },
+}
+
+impl McpReply {
+    fn generation(&self) -> Option<u64> {
+        match self {
+            McpReply::Bridge { generation, .. } => Some(*generation),
+            McpReply::Client { .. } => None,
+        }
+    }
+
+    fn is_client(&self, id: u64) -> bool {
+        matches!(self, McpReply::Client { client, .. } if *client == id)
+    }
+}
+
+/// An MCP tool call waiting for the person to answer its `Needs you` approval card.
 struct McpPending {
     bot: String,
-    generation: u64,
     conversation: String,
     tool: String,
     arguments: serde_json::Map<String, Value>,
     kind: Kind,
     target: String,
-    reply: Sender<Result<String, String>>,
+    risk: Option<RiskSummary>,
+    reply: McpReply,
 }
 
-/// An in-flight async browser call initiated by the loopback MCP bridge.
+/// An in-flight async browser call initiated by an MCP tool call.
 struct McpInflight {
     bot: String,
     conversation: String,
     call_id: String,
-    reply: Sender<Result<String, String>>,
+    cancelled: Arc<AtomicBool>,
+    reply: McpReply,
+}
+
+/// Downloaded attachments for a paired chat message ready to resume on `Core::run`.
+struct ChatAttachments {
+    chat: String,
+    text: String,
+    reply_to: Option<String>,
+    saved: Vec<SavedAttachment>,
+    skipped: Vec<String>,
+}
+
+/// Text already scrubbed of all active bot secrets (or fail-closed withheld placeholder).
+struct Scrubbed(String);
+
+impl Scrubbed {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Who, other than the windows, a turn's last words go to.
@@ -1010,11 +1170,13 @@ enum Caller {
     Answer { mail: i64 },
     /// A message the person wrote in the room of `project`: the reply goes into the room.
     Room { project: String },
-    /// A chat on one of the bot's own channels; `routine` when its message started one.
+    /// A chat on one of the bot's own channels; `routine` when its message started one,
+    /// `reply_to` is the inbound message/thread id for in-thread replies.
     Chat {
         kind: &'static str,
         chat: String,
         routine: Option<String>,
+        reply_to: Option<String>,
     },
 }
 
@@ -1072,6 +1234,7 @@ struct InboundChat {
     mentioned: bool,
     reply_to_bot: bool,
     attachments: Vec<Attachment>,
+    reply_to: Option<String>,
 }
 
 /// Resolves the owner's sender ID from a paired `chats` row.
@@ -1196,8 +1359,12 @@ pub struct Core {
     /// `delivery_outbox` row ids currently being sent off `Core::run`.
     outbox_inflight: HashSet<i64>,
     /// Short approval codes for remote Tier-2 channel approvals (`code -> (bot, conversation, question)`).
-    /// Tier-3 hard-stops and Secrets NEVER receive remote codes (Mac-only).
+    /// Tier-3 hard-stops, high-risk actions, and Secrets NEVER receive remote codes (Mac-only).
     remote_codes: HashMap<String, (String, String, String)>,
+    /// Last browser page snapshot seen per bot, for fail-closed high-risk classification.
+    browser_ctx: HashMap<String, BrowserContext>,
+    /// Last desktop accessibility tree seen per bot and lowercased app name.
+    desktop_ctx: HashMap<String, HashMap<String, DesktopContext>>,
     /// The helper app that sees and controls other apps for the bots.
     desktop: desktop::Link,
     store: Store,
@@ -1279,6 +1446,7 @@ impl Core {
         egress: Option<egress::Proxy>,
         lan: Arc<crate::lan::Lan>,
     ) -> Core {
+        store.hydrate_log_secrets();
         if hook_port.is_none() {
             // Whoever holds the port instead is handed the token of every request meant for
             // us. New tokens make those worthless.
@@ -1330,6 +1498,8 @@ impl Core {
             coalescer: channels::ChannelCoalescer::new(channels::channel_debounce_ms()),
             outbox_inflight: HashSet::new(),
             remote_codes: HashMap::new(),
+            browser_ctx: HashMap::new(),
+            desktop_ctx: HashMap::new(),
             desktop: desktop::Link::start(tx.clone()),
             store,
             tx,
@@ -1454,6 +1624,7 @@ impl Core {
             Msg::ClientGone { id } => {
                 self.clients.remove(&id);
                 self.cancel_tests(None, None, Some(id));
+                self.cancel_client_mcp(id);
             }
             Msg::HookLookup { token, answer } => {
                 let reply = self.lookup_hook(&token);
@@ -1554,17 +1725,6 @@ impl Core {
             Msg::McpBridgeCall(call) => self.on_mcp_bridge_call(call),
             Msg::McpBridgeEvent(event) => self.on_mcp_bridge_event(event),
             Msg::McpBridgeResolveSecret(req) => self.on_mcp_bridge_resolve_secret(req),
-            Msg::McpCliReplied {
-                client,
-                id,
-                bot,
-                result,
-            } => {
-                let mapped = result
-                    .map(|output| json!({"output": self.scrub_text_for_bot(&bot, &output)}))
-                    .map_err(|err| ("mcp_failed", self.scrub_text_for_bot(&bot, &err)));
-                self.reply(client, &id, "mcp_call", mapped);
-            }
             Msg::PluginToolDone {
                 client,
                 id,
@@ -1636,16 +1796,29 @@ impl Core {
             }
             Msg::McpBridgeDone {
                 bot,
-                generation,
                 conversation,
                 call_id,
                 result,
                 reply,
             } => {
-                if generation != 0
-                    && self.engines.get(&bot).map(|r| r.generation) != Some(generation)
+                if let Ok(output) = &result
+                    && let Some(ctx) = DesktopContext::from_output(output)
                 {
-                    let _ = reply.send(Err("the bot stopped".into()));
+                    self.desktop_ctx
+                        .entry(bot.clone())
+                        .or_default()
+                        .insert(ctx.app.to_ascii_lowercase(), ctx);
+                }
+                if let McpReply::Bridge { generation, .. } = &reply
+                    && self.engines.get(&bot).map(|r| r.generation) != Some(*generation)
+                {
+                    self.deliver_mcp_reply(reply, Err("the bot stopped".into()));
+                    return;
+                }
+                if matches!(reply, McpReply::Client { .. })
+                    && self.store.bot(&bot).ok().flatten().is_none()
+                {
+                    self.deliver_mcp_reply(reply, Err("the bot was deleted".into()));
                     return;
                 }
                 self.finish_mcp_bridge(&bot, &conversation, call_id, result, reply);
@@ -1671,6 +1844,11 @@ impl Core {
                 request,
                 result,
             } => {
+                if let Ok(output) = &result
+                    && let Some(ctx) = BrowserContext::from_output(&output.text)
+                {
+                    self.browser_ctx.insert(bot.clone(), ctx);
+                }
                 if let Some(inflight) = self.mcp_inflight.remove(&request) {
                     self.finish_mcp_bridge(
                         &inflight.bot,
@@ -1722,6 +1900,7 @@ impl Core {
             }
             Msg::BrowserTaken { bot } => {
                 log!("bot {bot}: the user took over its browser");
+                self.browser_ctx.remove(&bot);
                 self.broadcast(&json!({"type": "bots_changed"}));
             }
             Msg::RecordingStarted {
@@ -1746,6 +1925,14 @@ impl Core {
                 label,
                 result,
             } => {
+                if let Ok((output, _)) = &result
+                    && let Some(ctx) = DesktopContext::from_output(output)
+                {
+                    self.desktop_ctx
+                        .entry(bot.clone())
+                        .or_default()
+                        .insert(ctx.app.to_ascii_lowercase(), ctx);
+                }
                 let Some((conversation, routine, step_index)) = self
                     .engines
                     .get_mut(&bot)
@@ -1846,6 +2033,7 @@ impl Core {
             Msg::KeychainAsked => {
                 // What was not started for want of a secret is started now; a turn that failed
                 // for it is not replayed: the window sends it again.
+                self.store.hydrate_log_secrets();
                 self.start_channels();
                 self.warm_secret_cache();
                 // Asks Tailscale and may make a certificate: not on this thread.
@@ -1948,15 +2136,26 @@ impl Core {
                     .map_err(|e| ("trash_failed", e))
                     .and_then(|()| self.forget_bot(&bot));
                 match gone {
-                    // Its Chrome has closed: the profile follows, and then the answer.
-                    Ok(()) => {
-                        let profile = paths::home().join("browsers").join(&bot);
+                    // Close its Chrome instances off `Core::run`, then move all of its browser
+                    // profiles to the Trash before replying.
+                    Ok(browsers) => {
+                        let home = paths::home();
                         self.reply_later(client, &id, "delete_bot", move || {
-                            if let Err(e) = trash(&profile, &format!("{label} browser")) {
-                                log!(
-                                    "bot {bot}: {} not moved to the Trash: {e}",
-                                    profile.display()
-                                );
+                            for browser in browsers {
+                                browser.close_and_wait();
+                            }
+                            for (slug, profile) in browser::bot_profile_dirs(&home, &bot) {
+                                let trash_name = if slug == proto::browser::DEFAULT_PROFILE {
+                                    format!("{label} browser")
+                                } else {
+                                    format!("{label} browser ({slug})")
+                                };
+                                if let Err(e) = trash(&profile, &trash_name) {
+                                    log!(
+                                        "bot {bot}: {} not moved to the Trash: {e}",
+                                        profile.display()
+                                    );
+                                }
                             }
                             Ok(json!({}))
                         });
@@ -2040,6 +2239,7 @@ impl Core {
                         mentioned,
                         reply_to_bot,
                         attachments,
+                        reply_to,
                     } => self.on_chat(
                         &key.0,
                         kind,
@@ -2052,6 +2252,7 @@ impl Core {
                             mentioned,
                             reply_to_bot,
                             attachments,
+                            reply_to,
                         },
                     ),
                     Note::Callback {
@@ -2074,9 +2275,20 @@ impl Core {
                 kind,
                 chat,
                 text,
+                reply_to,
                 saved,
                 skipped,
-            } => self.on_chat_attachments(&bot, kind, &chat, &text, saved, skipped),
+            } => self.on_chat_attachments(
+                &bot,
+                kind,
+                ChatAttachments {
+                    chat,
+                    text,
+                    reply_to,
+                    saved,
+                    skipped,
+                },
+            ),
             Msg::OutboxResult { id, result } => self.on_outbox_result(id, result),
             Msg::SignIn { client, id, result } => {
                 let reply = match result {
@@ -2243,10 +2455,11 @@ impl Core {
     }
 
     /// Appends an entry to the conversation's transcript and sends it to the windows.
-    /// Every entry passes through the outbound secret scrubber so no known bot secret can ever
+    /// Every entry passes through the outbound secret scrubbers so no known bot secret can ever
     /// appear in transcripts, logs, or window frames.
     fn record(&mut self, bot: &str, conversation: &str, mut entry: Value) {
         self.scrub_for_bot(bot, &mut entry);
+        crate::log::redact_json_for_bot(bot, &mut entry);
         let at = now_ms();
         match self.store.append(conversation, at, &entry) {
             Ok(seq) => self.broadcast(&json!({
@@ -2444,6 +2657,14 @@ impl Core {
                         "a secret is given with `answer_secret`; here it can only be refused with `Deny`",
                     ));
                 }
+                let risk: Option<RiskSummary> = asked
+                    .get("risk")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                if risk.is_some() && choice != APPROVE && choice != DENY {
+                    return Err(bad(
+                        "a high-risk action is asked about every time; choose `Approve` or `Deny`",
+                    ));
+                }
                 // "Always" and "Conversation" are the service's own choices: the engine gets
                 // "Approve", and the action (or a valid enclosing folder / command prefix) is
                 // remembered once the engine has taken it (for good, or for this conversation).
@@ -2458,7 +2679,7 @@ impl Core {
                 let action = serde_json::from_value::<Kind>(asked["kind"].clone())
                     .ok()
                     .zip(asked["target"].as_str().map(str::to_owned));
-                let grant = if saves && !peer {
+                let grant = if saves && !peer && risk.is_none() {
                     let (kind, asked_target) = action.clone().ok_or(bad(format!(
                         "`{choice}` is only for a question about an action"
                     )))?;
@@ -2479,6 +2700,16 @@ impl Core {
                 } else {
                     None
                 };
+                let risk_approval = risk.filter(|_| choice == APPROVE).map(|summary| {
+                    let kind = serde_json::from_value::<Kind>(asked["kind"].clone())
+                        .unwrap_or(Kind::BrowserAct);
+                    RiskApproval {
+                        kind,
+                        summary,
+                        title: asked["title"].as_str().unwrap_or("").to_owned(),
+                        target: asked["target"].as_str().unwrap_or("").to_owned(),
+                    }
+                });
                 let op = Op::Answer {
                     question: question.into(),
                     choice: if saves { APPROVE } else { choice }.into(),
@@ -2493,7 +2724,12 @@ impl Core {
                         client,
                         id: id.clone(),
                         command: command.into(),
-                        settles: Settles::Question(question.into(), grant, approved.clone()),
+                        settles: Settles::Question(
+                            question.into(),
+                            grant,
+                            approved.clone(),
+                            risk_approval,
+                        ),
                     },
                 ) {
                     if let Some(r) = self.engines.get_mut(&bot) {
@@ -2558,7 +2794,7 @@ impl Core {
                         client,
                         id: id.clone(),
                         command: command.into(),
-                        settles: Settles::Question(question.into(), None, None),
+                        settles: Settles::Question(question.into(), None, None, None),
                     },
                 )?;
                 Ok(None)
@@ -2576,6 +2812,61 @@ impl Core {
                     })
                     .collect();
                 Ok(Some(json!({"secrets": secrets})))
+            }
+            // Stores a secret directly in the Keychain + `secrets` table on this Mac (refused over
+            // LAN) without waiting for a bot `request_secret` card. Never echoes `value`.
+            "put_secret" => {
+                let bot = self.bot_of(f)?;
+                let name = str_field(f, "name")?.trim();
+                if !proto::secrets::name_ok(name) {
+                    return Err(bad(
+                        "`name` must be 1 to 64 letters, digits, `-`, `_` or `.`",
+                    ));
+                }
+                let site = str_field(f, "site")?;
+                let Some(host) = proto::secrets::host(site) else {
+                    return Err(bad(
+                        "`site` must be the site's host name, such as example.com, or its web address",
+                    ));
+                };
+                let value = str_field(f, "value")?;
+                if value.is_empty()
+                    || value.chars().count() > proto::secrets::MAX_VALUE
+                    || value.contains(char::is_control)
+                {
+                    return Err(bad(format!(
+                        "`value` must be one line of 1 to {} characters",
+                        proto::secrets::MAX_VALUE
+                    )));
+                }
+                let profile_scope = match f.get("profile").filter(|v| !v.is_null()) {
+                    None => String::new(),
+                    Some(v) => {
+                        let raw = v
+                            .as_str()
+                            .ok_or_else(|| bad("`profile` must be a string"))?
+                            .trim();
+                        if raw.is_empty() {
+                            String::new()
+                        } else {
+                            proto::browser::normalize_profile(raw).map_err(bad)?
+                        }
+                    }
+                };
+                self.store
+                    .put_secret_scoped(&bot, name, &host, &profile_scope, value)
+                    .map_err(internal)?;
+                self.cache_secret(&bot, name, value);
+                self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
+                let mut reply = json!({
+                    "name": name,
+                    "site": host,
+                    "ref": proto::secrets::vault_ref(name),
+                });
+                if !profile_scope.is_empty() {
+                    reply["profile"] = json!(profile_scope);
+                }
+                Ok(Some(reply))
             }
             "remove_secret" => {
                 let bot = self.bot_of(f)?;
@@ -3059,6 +3350,58 @@ impl Core {
                 let mut routines = self.store.routines(&bot).map_err(internal)?;
                 routines.iter_mut().for_each(|r| self.decorate(&bot, r));
                 Ok(Some(json!({"routines": routines})))
+            }
+            "preview_schedule" => {
+                let now = match f.get("nowMs") {
+                    None | Some(Value::Null) => now_ms(),
+                    Some(v) => v
+                        .as_u64()
+                        .ok_or_else(|| bad("`nowMs` must be a non-negative integer"))?,
+                };
+                let preview = if let Some(text) = f.get("text").and_then(Value::as_str) {
+                    if text.len() > proto::routines::MAX_NATURAL_SCHEDULE_LEN {
+                        return Err((
+                            "invalid_schedule",
+                            format!(
+                                "Schedule description is too long (maximum {} bytes).",
+                                proto::routines::MAX_NATURAL_SCHEDULE_LEN
+                            ),
+                        ));
+                    }
+                    let default_tz = f
+                        .get("timezone")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if default_tz.len() > proto::routines::MAX_TIMEZONE_LEN {
+                        return Err((
+                            "invalid_schedule",
+                            format!(
+                                "Time zone name is too long (maximum {} bytes).",
+                                proto::routines::MAX_TIMEZONE_LEN
+                            ),
+                        ));
+                    }
+                    schedule::preview_natural(text, default_tz, now)
+                        .map_err(|e| ("invalid_schedule", e))?
+                } else if let Some(raw) = f.get("schedule") {
+                    if let Some(tz) = raw.get("timezone").and_then(Value::as_str)
+                        && tz.len() > proto::routines::MAX_TIMEZONE_LEN
+                    {
+                        return Err((
+                            "invalid_schedule",
+                            format!(
+                                "Time zone name is too long (maximum {} bytes).",
+                                proto::routines::MAX_TIMEZONE_LEN
+                            ),
+                        ));
+                    }
+                    let sched: proto::routines::Schedule = serde_json::from_value(raw.clone())
+                        .map_err(|e| ("invalid_schedule", e.to_string()))?;
+                    schedule::preview(&sched, now).map_err(|e| ("invalid_schedule", e))?
+                } else {
+                    return Err(bad("provide `text` or `schedule` to preview"));
+                };
+                Ok(Some(serde_json::to_value(&preview).expect("serializable")))
             }
             "set_routine" => {
                 let bot = self.bot_of(f)?;
@@ -3756,6 +4099,7 @@ impl Core {
                 // Chrome closes with the handle.
                 if switched {
                     self.browsers.remove(&bot);
+                    self.browser_ctx.remove(&bot);
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
@@ -3794,9 +4138,19 @@ impl Core {
                     && handle.taken()
                 {
                     handle.hand_back();
+                    self.browser_ctx.remove(&bot);
                     self.broadcast(&json!({"type": "bots_changed"}));
                 }
                 Ok(Some(json!({})))
+            }
+            "list_browser_profiles" => {
+                let bot = self.bot_of(f)?;
+                let active = self.store.browser_profile(&bot).map_err(internal)?;
+                let profiles = browser::list_profiles(&paths::home(), &bot, &active);
+                Ok(Some(json!({
+                    "active": active,
+                    "profiles": profiles,
+                })))
             }
             "start_recording" => {
                 let bot = self.bot_of(f)?;
@@ -4425,6 +4779,16 @@ impl Core {
                             .ok_or_else(|| bad("`autoRouteFast` must be true or false"))?,
                     ),
                 };
+                let browser_profile = match f.get("browserProfile") {
+                    None => None,
+                    Some(Value::Null) => Some(proto::browser::DEFAULT_PROFILE.to_owned()),
+                    Some(v) => {
+                        let raw = v
+                            .as_str()
+                            .ok_or_else(|| bad("`browserProfile` must be a string"))?;
+                        Some(proto::browser::normalize_profile(raw).map_err(bad)?)
+                    }
+                };
                 let check = match f.get("check").filter(|v| !v.is_null()) {
                     None => None,
                     Some(v) => Some(match v.as_str() {
@@ -4532,6 +4896,18 @@ impl Core {
                         .unwrap_or_default();
                     let auto_route = self.store.auto_route_fast(&bot).map_err(internal)?;
                     self.send_op(&bot, Op::FastModel { model, auto_route }, Waiter::Quiet)?;
+                }
+                if let Some(next_profile) = browser_profile {
+                    let current = self.store.browser_profile(&bot).map_err(internal)?;
+                    if current != next_profile {
+                        self.store
+                            .set_browser_profile(&bot, &next_profile)
+                            .map_err(internal)?;
+                        // Shut down any idle or running browser for this bot so the next open
+                        // launches with the new isolated `--user-data-dir`.
+                        self.browsers.remove(&bot);
+                        self.profile_browsers.remove(&(bot.clone(), next_profile));
+                    }
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
@@ -5505,50 +5881,51 @@ impl Core {
                 Ok(Some(json!(policy)))
             }
             "mcp_tools" => {
-                let _bot = self.bot_of(f)?;
-                Ok(Some(json!({"tools": crate::mcp_bridge::tool_schemas()})))
+                if matches!(f.get("bot"), Some(v) if !v.is_null()) {
+                    let _ = self.bot_of(f)?;
+                }
+                let mode = match f.get("mode") {
+                    None | Some(Value::Null) => McpMode::All,
+                    Some(_) => McpMode::parse(str_field(f, "mode")?).map_err(bad)?,
+                };
+                Ok(Some(json!({
+                    "mode": mode.as_str(),
+                    "tools": tool_schemas_for(mode),
+                })))
             }
             "mcp_call" => {
                 let bot = self.bot_of(f)?;
-                let tool = str_field(f, "tool")?.to_owned();
+                let conversation = self.working_conversation(f, &bot)?;
+                let mode = match f.get("mode") {
+                    None | Some(Value::Null) => McpMode::All,
+                    Some(_) => McpMode::parse(str_field(f, "mode")?).map_err(bad)?,
+                };
+                let tool = str_field(f, "tool")?.trim().to_owned();
+                if tool.is_empty() {
+                    return Err(bad("`tool` must not be empty"));
+                }
+                if !mode.allows(&tool) {
+                    return Err(bad(format!(
+                        "tool `{tool}` is not available in `{}` mode",
+                        mode.as_str()
+                    )));
+                }
                 let arguments = match f.get("arguments") {
                     None | Some(Value::Null) => serde_json::Map::new(),
                     Some(Value::Object(map)) => map.clone(),
-                    Some(_) => {
-                        return Err(("bad_request", "`arguments` must be a JSON object".into()));
-                    }
+                    Some(_) => return Err(bad("`arguments` must be a JSON object")),
                 };
-                let known = crate::mcp_bridge::tool_schemas()
-                    .as_array()
-                    .is_some_and(|list| list.iter().any(|t| t["name"].as_str() == Some(&tool)));
-                if !known {
-                    return Err(("bad_request", format!("unknown MCP tool `{tool}`")));
-                }
-                let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-                let tx = self.tx.clone();
-                let req_id = id.clone();
-                let reply_bot = bot.clone();
-                std::thread::spawn(move || {
-                    let result = match reply_rx.recv_timeout(Duration::from_secs(180)) {
-                        Ok(res) => res,
-                        Err(_) => {
-                            Err("MCP tool call timed out waiting for approval or result".into())
-                        }
-                    };
-                    let _ = tx.send(Msg::McpCliReplied {
-                        client,
-                        id: req_id,
-                        bot: reply_bot,
-                        result,
-                    });
-                });
-                self.on_mcp_bridge_call(BridgeCall {
+                self.dispatch_mcp_call(
                     bot,
-                    generation: 0,
+                    conversation,
                     tool,
                     arguments,
-                    reply: reply_tx,
-                });
+                    McpReply::Client {
+                        client,
+                        id: id.clone(),
+                        command: command.to_owned(),
+                    },
+                );
                 Ok(None)
             }
             "list_plugins" => {
@@ -5814,8 +6191,9 @@ impl Core {
 
     /// What `delete_bot` does once the bot's folder is in the Trash: its engine, what waits for
     /// it, its browser and its rows go.
-    fn forget_bot(&mut self, bot: &str) -> Result<(), Refusal> {
+    fn forget_bot(&mut self, bot: &str) -> Result<Vec<browser::Handle>, Refusal> {
         self.on_engine_gone(bot);
+        self.cancel_mcp_bridge(bot, "the bot was deleted");
         // Its acceptance command, if one still runs, ends with it; whoever waits is told.
         self.stop_check(bot);
         if let Some(hold) = self.holds.remove(bot) {
@@ -5827,9 +6205,25 @@ impl Core {
         for mail in self.store.mail_in("waiting", Some(bot)).map_err(internal)? {
             self.answer_mail(mail.seq, Err("the bot was deleted".into()), None);
         }
-        // Its Chrome closes with the handle, and its per-bot egress listener stops cleanly.
-        self.browsers.remove(bot);
-        self.profile_browsers.retain(|(b, _), _| b.as_str() != bot);
+        // Detached here; the caller closes every Chrome instance off `Core::run` before trashing
+        // its profiles. Its per-bot egress listener stops cleanly.
+        let mut browsers = Vec::new();
+        if let Some(handle) = self.browsers.remove(bot) {
+            browsers.push(handle);
+        }
+        let extra_profiles: Vec<(String, String)> = self
+            .profile_browsers
+            .keys()
+            .filter(|(b, _)| b.as_str() == bot)
+            .cloned()
+            .collect();
+        for key in extra_profiles {
+            if let Some(handle) = self.profile_browsers.remove(&key) {
+                browsers.push(handle);
+            }
+        }
+        self.browser_ctx.remove(bot);
+        self.desktop_ctx.remove(bot);
         self.secret_cache.remove(bot);
         self.coalescer.remove_bot(bot);
         self.outbox_due = 0;
@@ -5848,7 +6242,7 @@ impl Core {
             self.projects_changed(&[bot.to_owned()]);
         }
         self.broadcast(&json!({"type": "bots_changed"}));
-        Ok(())
+        Ok(browsers)
     }
 
     fn bot_of(&self, f: &Value) -> Result<String, Refusal> {
@@ -5874,6 +6268,11 @@ impl Core {
         // Unreadable counts as limited: that is also what a start would refuse to go beyond.
         row["wholeDisk"] = json!(self.store.whole_disk(bot).unwrap_or(false));
         row["network"] = json!(self.store.network(bot).unwrap_or(None));
+        row["browserProfile"] = json!(
+            self.store
+                .browser_profile(bot)
+                .unwrap_or_else(|_| proto::browser::DEFAULT_PROFILE.to_owned())
+        );
         if self.browsers.get(bot).is_some_and(browser::Handle::taken) {
             row["browserTaken"] = json!(true);
         }
@@ -6366,6 +6765,7 @@ impl Core {
                 call: None,
                 routine: None,
                 filmstrip_step: 0,
+                routine_webhook: false,
                 limited: None,
                 silent: None,
                 structured_output: None,
@@ -6389,6 +6789,7 @@ impl Core {
                 pending_untrusted_turn: false,
                 last_model: None,
                 last_token_source: None,
+                risk_approvals: VecDeque::new(),
             },
         );
         // Send connectors before start/open so installed ACP agents receive `mcpServers`
@@ -6584,7 +6985,11 @@ impl Core {
             Ok(None) => None,
             Err(e) => return Err(format!("the bot's network limit could not be read: {e}")),
         };
-        let profile = browser::profile(&paths::home(), bot);
+        let profile_name = self
+            .store
+            .browser_profile(bot)
+            .map_err(|e| format!("the bot's browser profile could not be read: {e}"))?;
+        let profile = browser::profile_dir(&paths::home(), bot, &profile_name)?;
         let handle = browser::Handle::start(bot, profile, self.tx.clone(), proxy);
         self.browsers.insert(bot.to_owned(), handle);
         Ok(())
@@ -7686,10 +8091,11 @@ impl Core {
             self.queue_paused.remove(bot);
             self.drain_queue(bot);
         } else {
-            // A routine that waits for its precheck does not start, and an acceptance command
-            // that runs ends.
+            // A routine that waits for its precheck does not start, an acceptance command that
+            // runs ends, and pending/in-flight MCP calls are cancelled cleanly.
             self.cancel_starts(bot, None, Some("paused"));
             self.stop_check(bot);
+            self.cancel_mcp_bridge(bot, "the bot is paused");
             if self.occupied(bot) {
                 self.send_op(bot, Op::Abort, Waiter::Quiet)?;
             }
@@ -7759,7 +8165,7 @@ impl Core {
             }) = first
             else {
                 if let Some((kind, chat, text)) = self.coalescer.drain_busy(bot) {
-                    self.send_chat_prompt(bot, kind, &chat, text);
+                    self.send_chat_prompt(bot, kind, &chat, text, None);
                     return;
                 }
                 self.deliver_mail(bot);
@@ -8188,32 +8594,103 @@ impl Core {
         self.chat_codes.remove(key);
     }
 
-    /// Sends `text` to a chat on the bot's channel, scrubbing any known bot secrets first.
-    fn say(&self, bot: &str, kind: &'static str, chat: &str, text: &str) {
-        let scrubbed;
-        let out = if let Some(cached) = self.secret_cache.get(bot)
-            && !cached.is_empty()
-        {
-            let pairs: Vec<(&str, &str)> = cached
-                .iter()
-                .map(|(n, v)| (n.as_str(), v.as_str()))
-                .collect();
-            scrubbed = proto::secrets::scrub(text, &pairs);
-            scrubbed.as_str()
-        } else {
-            text
+    /// Scrubs all of `bot`'s active secrets (raw, URL-encoded, base64, JSON-escaped, etc.) from
+    /// `text` before sending to any remote channel or webhook status reply, reading strictly from
+    /// `self.secret_cache` (never blocking `Core::run` on Keychain reads). Fail-closed: if the
+    /// bot has registered secrets missing from `secret_cache` or the store cannot be read,
+    /// withholds the reply instead of emitting unscrubbed text.
+    fn scrub_outbound_for_bot(&self, bot: &str, text: &str) -> Scrubbed {
+        if text.is_empty() {
+            return Scrubbed(String::new());
+        }
+        let clean = match self.store.secrets_scoped(bot) {
+            Ok(list) if list.is_empty() => crate::log::redact_for_bot(bot, text),
+            Ok(list) => {
+                let cached = self.secret_cache.get(bot).map(Vec::as_slice).unwrap_or(&[]);
+                let all_cached = list
+                    .iter()
+                    .all(|(name, _, _)| cached.iter().any(|(n, _)| n == name));
+                if all_cached {
+                    let pairs: Vec<(&str, &str)> = cached
+                        .iter()
+                        .map(|(n, v)| (n.as_str(), v.as_str()))
+                        .collect();
+                    let scrubbed = proto::secrets::scrub(text, &pairs);
+                    crate::log::redact_for_bot(bot, &scrubbed)
+                } else {
+                    log!(
+                        "bot {bot}: outbound secret check failed (uncached secret); withholding reply"
+                    );
+                    "[reply withheld: secrets could not be checked]".to_owned()
+                }
+            }
+            Err(e) => {
+                log!("bot {bot}: secrets list not read; withholding reply: {e}");
+                "[reply withheld: secrets could not be checked]".to_owned()
+            }
         };
+        Scrubbed(clean)
+    }
+
+    /// Sends already-scrubbed `clean` text to a chat on the bot's channel without re-querying
+    /// Keychain.
+    fn say_scrubbed_in_thread(
+        &self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        clean: &Scrubbed,
+        reply_to: Option<&str>,
+    ) {
         match self.store.channel(bot, kind) {
-            Ok(Some(token)) => channels::send(kind, &token, chat, out),
+            Ok(Some(token)) => {
+                channels::send_in_thread(kind, &token, chat, clean.as_str(), reply_to)
+            }
             Ok(None) => {}
             Err(e) => log!("bot {bot}: {kind} token not read: {e}"),
         }
     }
 
-    /// Sends an inline `Allow once` / `Deny` approval card to a paired chat.
-    fn ask_chat(&self, bot: &str, kind: &'static str, chat: &str, question: &str, text: &str) {
+    /// Sends `text` to a chat on the bot's channel, scrubbing all active bot secrets first.
+    fn say(&self, bot: &str, kind: &'static str, chat: &str, text: &str) {
+        self.say_in_thread(bot, kind, chat, text, None);
+    }
+
+    /// Sends `text` to a chat on the bot's channel (in-thread when `reply_to` is present),
+    /// scrubbing all active bot secrets first.
+    fn say_in_thread(
+        &self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        text: &str,
+        reply_to: Option<&str>,
+    ) {
+        let clean = self.scrub_outbound_for_bot(bot, text);
+        self.say_scrubbed_in_thread(bot, kind, chat, &clean, reply_to);
+    }
+
+    /// Sends an inline `Allow once` / `Deny` approval card to a paired chat, scrubbing all active
+    /// bot secrets first.
+    fn ask_chat_in_thread(
+        &self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        question: &str,
+        text: &str,
+        reply_to: Option<&str>,
+    ) {
+        let clean = self.scrub_outbound_for_bot(bot, text);
         match self.store.channel(bot, kind) {
-            Ok(Some(token)) => channels::send_question(kind, &token, chat, question, text),
+            Ok(Some(token)) => channels::send_question_in_thread(
+                kind,
+                &token,
+                chat,
+                question,
+                clean.as_str(),
+                reply_to,
+            ),
             Ok(None) => {}
             Err(e) => log!("bot {bot}: {kind} token not read: {e}"),
         }
@@ -8228,9 +8705,10 @@ impl Core {
         callback_token: &str,
         note: &str,
     ) {
+        let clean = self.scrub_outbound_for_bot(bot, note);
         match self.store.channel(bot, kind) {
             Ok(Some(token)) => {
-                channels::answer_callback(kind, &token, callback_id, callback_token, note)
+                channels::answer_callback(kind, &token, callback_id, callback_token, clean.as_str())
             }
             Ok(None) => {}
             Err(e) => log!("bot {bot}: {kind} token not read: {e}"),
@@ -8249,8 +8727,22 @@ impl Core {
         }
     }
 
-    /// Returns a routine's paired delivery channel target if set and still paired.
-    fn routine_delivery(&self, bot: &str, routine_id: &str) -> Option<(&'static str, String)> {
+    /// Returns a routine's name, if it still exists in the store.
+    fn routine_name(&self, bot: &str, routine_id: &str) -> Option<String> {
+        self.store
+            .routines_without_tokens(bot)
+            .ok()?
+            .into_iter()
+            .find(|r| r.id.as_deref() == Some(routine_id))
+            .map(|r| r.name)
+    }
+
+    /// Returns a routine's paired delivery channel target and routine name if set and still paired.
+    fn routine_delivery_info(
+        &self,
+        bot: &str,
+        routine_id: &str,
+    ) -> Option<(&'static str, String, String)> {
         let routine = self
             .store
             .routines_without_tokens(bot)
@@ -8270,16 +8762,22 @@ impl Core {
             .ok()?
             .iter()
             .any(|(known, _)| known == &chat);
-        paired.then_some((kind, chat))
+        paired.then_some((kind, chat, routine.name))
     }
 
-    /// Posts a finished routine's final reply to its paired delivery chat via the durable
-    /// `delivery_outbox` (secret-scrubbed before persisting or sending; retried off-thread).
+    /// Returns a routine's paired delivery channel target if set and still paired.
+    fn routine_delivery(&self, bot: &str, routine_id: &str) -> Option<(&'static str, String)> {
+        self.routine_delivery_info(bot, routine_id)
+            .map(|(kind, chat, _)| (kind, chat))
+    }
+
+    /// Posts a finished routine's pre-scrubbed final reply to its paired delivery chat via the
+    /// durable `delivery_outbox` (secret-scrubbed before persisting or sending; retried off-thread).
     fn deliver_routine_reply(
         &mut self,
         bot: &str,
         routine_id: &str,
-        summary: &str,
+        scrubbed_summary: &Scrubbed,
         already_sent_to: Option<(&'static str, &str)>,
     ) {
         let Some((kind, chat)) = self.routine_delivery(bot, routine_id) else {
@@ -8288,15 +8786,16 @@ impl Core {
         if already_sent_to == Some((kind, chat.as_str())) {
             return;
         }
-        let body = summary.trim();
+        let body = scrubbed_summary.as_str().trim();
         if body.is_empty() {
             return;
         }
-        // Scrub secrets BEFORE formatting, persisting, or sending.
-        let scrubbed = self.scrub_bot_secrets(bot, body);
-        let marked = proto::reveal::mark_plain(&scrubbed);
-        let mut out: String = marked.chars().take(3500).collect();
-        if marked.chars().count() > 3500 {
+        let marked = proto::reveal::mark_plain(body);
+        let mut out: String = marked
+            .chars()
+            .take(channels::MAX_STATUS_SUMMARY_CHARS)
+            .collect();
+        if marked.chars().count() > channels::MAX_STATUS_SUMMARY_CHARS {
             out.push('…');
         }
         let mut out = self.scrub_bot_secrets(bot, &out);
@@ -8312,6 +8811,36 @@ impl Core {
         }
         self.outbox_due = 0;
         let _ = self.run_due_outbox();
+    }
+
+    /// Posts a structured completion status summary for a webhook-triggered routine to its paired
+    /// delivery channel using non-blocking secret scrubbing.
+    fn deliver_webhook_routine_finished(
+        &self,
+        bot: &str,
+        routine_id: &str,
+        outcome: &str,
+        summary: &str,
+        pre_scrubbed: Option<&Scrubbed>,
+    ) {
+        let Some((kind, chat, routine_name)) = self.routine_delivery_info(bot, routine_id) else {
+            return;
+        };
+        let owned;
+        let clean = match pre_scrubbed {
+            Some(s) => s,
+            None => {
+                owned = self.scrub_outbound_for_bot(bot, summary);
+                &owned
+            }
+        };
+        let formatted = Scrubbed(channels::format_run_finished(
+            &routine_name,
+            outcome,
+            clean.as_str(),
+            &[],
+        ));
+        self.say_scrubbed_in_thread(bot, kind, &chat, &formatted, None);
     }
 
     fn scrub_bot_secrets(&self, bot: &str, text: &str) -> String {
@@ -8388,6 +8917,7 @@ impl Core {
                 batch.kind,
                 &batch.chat,
                 batch.messages.join("\n"),
+                None,
             );
         }
         match self.coalescer.next_flush_ms() {
@@ -8634,12 +9164,14 @@ impl Core {
         let chat = msg.chat.as_str();
         let text = msg.text.as_str();
         let attachments = msg.attachments;
+        let reply_to = msg.reply_to;
         if text.trim().is_empty() && attachments.is_empty() {
-            return self.say(
+            return self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 "Only text, files, or voice notes are read here.",
+                reply_to.as_deref(),
             );
         }
         // Built-in channel slash commands (strictly after owner-only trust acceptance, and before
@@ -8683,6 +9215,7 @@ impl Core {
                     }
                 };
                 let is_secret = asked.get("secret").is_some();
+                let is_risk = asked.get("risk").is_some();
                 let is_tier3 = serde_json::from_value::<Kind>(asked["kind"].clone())
                     .ok()
                     .is_some_and(|k| {
@@ -8693,13 +9226,13 @@ impl Core {
                             asked["title"].as_str().unwrap_or(""),
                         )
                     });
-                if is_secret || is_tier3 {
+                if is_secret || is_tier3 || is_risk {
                     self.remote_codes.remove(&lookup);
                     return self.say(
                         bot,
                         kind,
                         chat,
-                        "Tier-3 hard-stops and Secrets can only be approved on your Mac.",
+                        "High-risk actions, Tier-3 hard-stops, and Secrets can only be approved on your Mac.",
                     );
                 }
                 let approved_action = if choice == APPROVE {
@@ -8753,21 +9286,23 @@ impl Core {
         // A paused bot takes no prompt; `/run` is let through to record that its routine was skipped.
         let paused = self.is_paused(bot);
         if paused && run.is_none() {
-            return self.say(
+            return self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 "The bot is paused. Write again when it is resumed.",
+                reply_to.as_deref(),
             );
         }
         // Queue incoming messages when the bot is busy instead of dropping them.
         if !paused && !self.free(bot) {
             if run.is_some() || !attachments.is_empty() {
-                return self.say(
+                return self.say_in_thread(
                     bot,
                     kind,
                     chat,
                     "The bot is busy. Write again when it is done.",
+                    reply_to.as_deref(),
                 );
             }
             match self
@@ -8775,26 +9310,28 @@ impl Core {
                 .enqueue_busy(bot, kind, chat, text.to_owned())
             {
                 channels::BusyEnqueue::Queued { send_ack: true } => {
-                    return self.say(
+                    return self.say_in_thread(
                         bot,
                         kind,
                         chat,
                         "The bot is busy; queued your message and will reply when done.",
+                        reply_to.as_deref(),
                     );
                 }
                 channels::BusyEnqueue::Queued { send_ack: false } => return,
                 channels::BusyEnqueue::QueueFull => {
-                    return self.say(
+                    return self.say_in_thread(
                         bot,
                         kind,
                         chat,
                         "The bot is busy and its queue is full. Write again when it is done.",
+                        reply_to.as_deref(),
                     );
                 }
             }
         }
         if let Some(name) = run {
-            return self.run_from_chat(bot, kind, chat, name.trim(), data);
+            return self.run_from_chat(bot, kind, chat, name.trim(), data, reply_to);
         }
         if !attachments.is_empty() {
             let token = match self.store.channel(bot, kind) {
@@ -8803,12 +9340,15 @@ impl Core {
                 Err(e) => return log!("bot {bot}: {kind} token not read: {e}"),
             };
             channels::fetch_attachments(
-                bot.to_owned(),
-                kind,
-                token,
-                chat.to_owned(),
-                text.to_owned(),
-                attachments,
+                channels::AttachmentJob {
+                    bot: bot.to_owned(),
+                    kind,
+                    token,
+                    chat: chat.to_owned(),
+                    text: text.to_owned(),
+                    reply_to,
+                    attachments,
+                },
                 self.tx.clone(),
             );
             return;
@@ -8817,11 +9357,18 @@ impl Core {
             self.coalescer
                 .push_idle(bot, kind, chat, text.to_owned(), now_ms())
         {
-            self.send_chat_prompt(bot, kind, chat, prompt_text);
+            self.send_chat_prompt(bot, kind, chat, prompt_text, reply_to);
         }
     }
 
-    fn send_chat_prompt(&mut self, bot: &str, kind: &'static str, chat: &str, text: String) {
+    fn send_chat_prompt(
+        &mut self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        text: String,
+        reply_to: Option<String>,
+    ) {
         let prompt = Outgoing {
             nonce: format!("chat-{}", sys::random_hex(6)),
             text,
@@ -8831,13 +9378,15 @@ impl Core {
             kind,
             chat: chat.to_owned(),
             routine: None,
+            reply_to: reply_to.clone(),
         };
         if let Err((_, e)) = self.send_prompt(bot, prompt, |p| Waiter::Peer { caller, prompt: p }) {
-            self.say(
+            self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 &format!("The bot could not be started: {e}"),
+                reply_to.as_deref(),
             );
         }
     }
@@ -9097,32 +9646,34 @@ impl Core {
 
     /// Continues a paired chat message once its attachments have been downloaded (and any voice
     /// notes transcribed locally on-device) off `Core::run`.
-    fn on_chat_attachments(
-        &mut self,
-        bot: &str,
-        kind: &'static str,
-        chat: &str,
-        text: &str,
-        saved: Vec<SavedAttachment>,
-        skipped: Vec<String>,
-    ) {
+    fn on_chat_attachments(&mut self, bot: &str, kind: &'static str, msg: ChatAttachments) {
+        let ChatAttachments {
+            chat,
+            text,
+            reply_to,
+            saved,
+            skipped,
+        } = msg;
+        let (chat, text) = (chat.as_str(), text.as_str());
         if self.store.bot(bot).ok().flatten().is_none() {
             return;
         }
         if self.is_paused(bot) {
-            return self.say(
+            return self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 "The bot is paused. Write again when it is resumed.",
+                reply_to.as_deref(),
             );
         }
         if !self.free(bot) {
-            return self.say(
+            return self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 "The bot is busy. Write again when it is done.",
+                reply_to.as_deref(),
             );
         }
         if text.trim().is_empty() && saved.is_empty() {
@@ -9131,7 +9682,7 @@ impl Core {
             } else {
                 format!("Attachment skipped: {}", skipped.join("; "))
             };
-            return self.say(bot, kind, chat, &reason);
+            return self.say_in_thread(bot, kind, chat, &reason, reply_to.as_deref());
         }
         let mut parts = Vec::new();
         if !text.trim().is_empty() {
@@ -9158,7 +9709,7 @@ impl Core {
         for reason in &skipped {
             parts.push(format!("[Attachment skipped: {reason}]"));
         }
-        self.send_chat_prompt(bot, kind, chat, parts.join("\n"));
+        self.send_chat_prompt(bot, kind, chat, parts.join("\n"), reply_to);
     }
 
     /// Handles an inline `Allow once` / `Deny` button tap from a paired channel chat.
@@ -9267,6 +9818,23 @@ impl Core {
         } else {
             None
         };
+        let risk_approval = if approved {
+            asked
+                .get("risk")
+                .and_then(|v| serde_json::from_value::<RiskSummary>(v.clone()).ok())
+                .map(|summary| {
+                    let kind = serde_json::from_value::<Kind>(asked["kind"].clone())
+                        .unwrap_or(Kind::BrowserAct);
+                    RiskApproval {
+                        kind,
+                        summary,
+                        title: asked["title"].as_str().unwrap_or("").to_owned(),
+                        target: asked["target"].as_str().unwrap_or("").to_owned(),
+                    }
+                })
+        } else {
+            None
+        };
         let op = Op::Answer {
             question: question.to_owned(),
             choice: choice.to_owned(),
@@ -9286,6 +9854,7 @@ impl Core {
                 label,
                 approved,
                 approved_action: approved_action.clone(),
+                risk_approval,
             },
         ) {
             if let Some(r) = self.engines.get_mut(bot) {
@@ -9332,9 +9901,14 @@ impl Core {
                 mail,
             } => self.answer_mail(mail, reply, Some((generation, message))),
             Caller::Mail { seq } => self.answer_mail(seq, reply, None),
-            Caller::Chat { kind, chat, .. } => {
+            Caller::Chat {
+                kind,
+                chat,
+                reply_to,
+                ..
+            } => {
                 let text = reply.unwrap_or_else(no_reply);
-                self.say(bot, kind, &chat, &text);
+                self.say_in_thread(bot, kind, &chat, &text, reply_to.as_deref());
             }
             Caller::Answer { .. } => {}
             Caller::Room { project } => {
@@ -9412,7 +9986,7 @@ impl Core {
         };
         let choice = match approved {
             true => Some(APPROVE),
-            false => self.decide_for(bot, &askers, Kind::Run, &command),
+            false => self.decide_for(bot, &askers, Kind::Run, &command, false),
         };
         match choice {
             Some(DENY) => {
@@ -9477,6 +10051,7 @@ impl Core {
             kind: Some(Kind::Run),
             target: Some(command.clone()),
             secret: None,
+            risk: None,
         };
         let mut entry = serde_json::to_value(&ev).expect("serializable");
         entry["folder"] = json!(self.work_folder(bot));
@@ -9599,6 +10174,28 @@ impl Core {
                 };
                 Ok((kind, target, parsed.describe()))
             }
+            "browser_vault_fill" => {
+                let mut forwarded = arguments.clone();
+                forwarded.insert("action".into(), Value::String("vault_fill".into()));
+                let browser::Action::VaultFill {
+                    selector,
+                    secret_ref,
+                    submit,
+                } = browser::Action::parse(&forwarded)?
+                else {
+                    unreachable!("vault_fill parses as VaultFill");
+                };
+                let target = if submit {
+                    "browser_act:submit:true:vault_fill".to_owned()
+                } else {
+                    "browser_act:vault_fill".to_owned()
+                };
+                Ok((
+                    Kind::BrowserAct,
+                    target,
+                    format!("Browser: fill secret {secret_ref} into {selector}"),
+                ))
+            }
             "apple" => {
                 let apple_tool = arg_str("tool").ok_or("`tool` is required")?;
                 let app = proto::apple::app(apple_tool)
@@ -9680,59 +10277,99 @@ impl Core {
             };
             c
         };
-        if self.is_paused(&call.bot) {
-            let _ = call.reply.send(Err("the bot is paused".into()));
+        self.dispatch_mcp_call(
+            call.bot,
+            conversation,
+            call.tool,
+            call.arguments,
+            McpReply::Bridge {
+                generation: call.generation,
+                reply: call.reply,
+            },
+        );
+    }
+
+    /// Authorizes and dispatches a local MCP tool call (either from an installed agent's loopback
+    /// bridge or from a local `appd mcp serve` / `appd browser` socket client) through Bate's
+    /// permissions, `Needs you` approval cards, pause/token limits, and transcript audit trail.
+    fn dispatch_mcp_call(
+        &mut self,
+        bot: String,
+        conversation: String,
+        tool: String,
+        arguments: serde_json::Map<String, Value>,
+        reply: McpReply,
+    ) {
+        if self.is_paused(&bot) {
+            self.deliver_mcp_reply(reply, Err("the bot is paused".into()));
             return;
         }
-        if let Some(why) = self.token_stop(&call.bot, false) {
-            let _ = call.reply.send(Err(why));
+        if let Some(why) = self.token_stop(&bot, false) {
+            self.deliver_mcp_reply(reply, Err(why));
             return;
         }
-        let (kind, target, title) =
-            match self.classify_mcp_bridge(&call.bot, &call.tool, &call.arguments) {
-                Ok(parsed) => parsed,
-                Err(why) => {
-                    let _ = call.reply.send(Err(why));
-                    return;
-                }
-            };
-        let decision = if call.tool != "list_peers"
-            && self.plan_mode_denies(&call.bot, kind, &target, &title)
+        let (kind, target, title) = match self.classify_mcp_bridge(&bot, &tool, &arguments) {
+            Ok(parsed) => parsed,
+            Err(why) => {
+                self.deliver_mcp_reply(reply, Err(why));
+                return;
+            }
+        };
+        let risk = match tool.as_str() {
+            "browser" => {
+                proto::risk::classify_browser_action(&arguments, self.browser_ctx.get(&bot))
+            }
+            "browser_vault_fill" => {
+                let mut forwarded = arguments.clone();
+                forwarded.insert("action".into(), Value::String("vault_fill".into()));
+                proto::risk::classify_browser_action(&forwarded, self.browser_ctx.get(&bot))
+            }
+            "desktop" => {
+                let app = arguments.get("app").and_then(Value::as_str);
+                let ctx = self
+                    .desktop_ctx
+                    .get(&bot)
+                    .and_then(|apps| app.and_then(|a| apps.get(&a.trim().to_ascii_lowercase())));
+                proto::risk::classify_desktop_action(&arguments, ctx)
+            }
+            _ => None,
+        };
+        let decision = if tool != "list_peers" && self.plan_mode_denies(&bot, kind, &target, &title)
         {
             Some(DENY)
         } else {
-            self.decide_alone_with_title(&call.bot, kind, &target, &title, Some(&conversation))
+            self.decide_alone_with_title(
+                &bot,
+                kind,
+                &target,
+                &title,
+                Some(&conversation),
+                risk.is_some(),
+            )
         };
         match decision {
             Some(DENY) => {
                 let call_id = format!("mcp-{}", sys::random_hex(6));
                 self.record(
-                    &call.bot,
+                    &bot,
                     &conversation,
                     serde_json::to_value(Event::ToolStart {
                         call: call_id.clone(),
-                        tool: format!("bate__{}", call.tool),
-                        args: call.arguments,
+                        tool: format!("bate__{tool}"),
+                        args: arguments,
                     })
                     .expect("serializable"),
                 );
                 self.finish_mcp_bridge(
-                    &call.bot,
+                    &bot,
                     &conversation,
                     call_id,
                     Err("not allowed by this bot's permissions".into()),
-                    call.reply,
+                    reply,
                 );
             }
             Some(APPROVE) => {
-                self.run_mcp_bridge_tool(
-                    &call.bot,
-                    call.generation,
-                    &conversation,
-                    call.tool,
-                    call.arguments,
-                    call.reply,
-                );
+                self.run_mcp_bridge_tool(&bot, &conversation, tool, arguments, reply);
             }
             _ => {
                 let qid = format!("mcp-{}", sys::random_hex(6));
@@ -9743,35 +10380,36 @@ impl Core {
                     kind: Some(kind),
                     target: Some(target.clone()),
                     secret: None,
+                    risk: risk.clone(),
                 })
                 .expect("serializable");
                 entry["mcpBridge"] = json!(true);
-                let mut inspect = vec![title.as_str(), target.as_str(), call.tool.as_str()];
-                if let Some(url) = call.arguments.get("url").and_then(Value::as_str) {
+                let mut inspect = vec![title.as_str(), target.as_str(), tool.as_str()];
+                if let Some(url) = arguments.get("url").and_then(Value::as_str) {
                     inspect.push(url);
                 }
                 attach_question_warnings(&mut entry, &inspect);
                 if let Err(e) = self.store.put_question(&conversation, &qid, &entry) {
-                    log!("bot {}: mcp question not stored: {e}", call.bot);
-                    let _ = call.reply.send(Err("could not open approval card".into()));
+                    log!("bot {bot}: mcp question not stored: {e}");
+                    self.deliver_mcp_reply(reply, Err("could not open approval card".into()));
                     return;
                 }
-                self.record(&call.bot, &conversation, entry);
+                self.record(&bot, &conversation, entry);
                 self.broadcast(&json!({"type": "bots_changed"}));
                 self.maybe_notify_push(crate::notify::EventKind::Approval, || {
-                    crate::push::payload_for_question(&self.name_of(&call.bot), &title, false)
+                    crate::push::payload_for_question(&self.name_of(&bot), &title, false)
                 });
                 self.mcp_pending.insert(
                     qid,
                     McpPending {
-                        bot: call.bot,
-                        generation: call.generation,
+                        bot,
                         conversation,
-                        tool: call.tool,
-                        arguments: call.arguments,
+                        tool,
+                        arguments,
                         kind,
                         target,
-                        reply: call.reply,
+                        risk,
+                        reply,
                     },
                 );
             }
@@ -9812,6 +10450,7 @@ impl Core {
             ));
         }
         let (pending_kind, pending_target) = (pending.kind, pending.target.clone());
+        let pending_high_risk = pending.risk.is_some();
         self.validate_live_approval(
             bot,
             conversation,
@@ -9819,10 +10458,18 @@ impl Core {
             choice,
             Some((pending_kind, &pending_target)),
         )?;
+        if saves && pending_high_risk {
+            return Err(bad(
+                "a high-risk action is asked about every time; choose `Approve` or `Deny`",
+            ));
+        }
         if saves && self.is_hard_stop_action(bot, pending_kind, &pending_target, "") {
             return Err(bad(
                 "this action is a Tier-3 hard-stop and is asked about every time",
             ));
+        }
+        if choice != DENY && self.is_paused(bot) {
+            return Err(refuse_paused());
         }
         let saved_grant = if saves {
             let (grant_target, scope) =
@@ -9874,7 +10521,6 @@ impl Core {
         } else {
             self.run_mcp_bridge_tool(
                 bot,
-                pending.generation,
                 conversation,
                 pending.tool,
                 pending.arguments,
@@ -9884,15 +10530,14 @@ impl Core {
         Ok(Some(json!({})))
     }
 
-    /// Executes an authorized loopback MCP bridge tool call and records its audit events.
+    /// Executes an authorized MCP tool call and records its audit events.
     fn run_mcp_bridge_tool(
         &mut self,
         bot: &str,
-        generation: u64,
         conversation: &str,
         tool: String,
         arguments: serde_json::Map<String, Value>,
-        reply: Sender<Result<String, String>>,
+        reply: McpReply,
     ) {
         let call_id = format!("mcp-{}", sys::random_hex(6));
         let full_tool = format!("bate__{tool}");
@@ -9966,8 +10611,12 @@ impl Core {
                 });
                 self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
             }
-            "browser" => {
-                let prepared = browser::Action::parse(&arguments).and_then(|action| {
+            "browser" | "browser_vault_fill" => {
+                let mut args = arguments;
+                if tool == "browser_vault_fill" {
+                    args.insert("action".into(), Value::String("vault_fill".into()));
+                }
+                let prepared = browser::Action::parse(&args).and_then(|action| {
                     let secrets = self.secrets_of(bot)?;
                     self.start_browser(bot)?;
                     Ok((action, secrets))
@@ -9976,12 +10625,14 @@ impl Core {
                     Ok((action, secrets)) => {
                         let req_id = format!("mcp-browser-{call_id}");
                         let cancelled = Arc::new(AtomicBool::new(false));
+                        let generation = reply.generation().unwrap_or(0);
                         self.mcp_inflight.insert(
                             req_id.clone(),
                             McpInflight {
                                 bot: bot.to_owned(),
                                 conversation: conversation.to_owned(),
                                 call_id,
+                                cancelled: Arc::clone(&cancelled),
                                 reply,
                             },
                         );
@@ -10023,7 +10674,6 @@ impl Core {
                     };
                     let _ = tx.send(Msg::McpBridgeDone {
                         bot,
-                        generation,
                         conversation,
                         call_id,
                         result,
@@ -10046,10 +10696,10 @@ impl Core {
                         thread::spawn(move || {
                             let result = helper
                                 .call(&bot, call, full_path)
-                                .map(|text| browser::redact(&text, &secrets));
+                                .map(|text| browser::redact(&text, &secrets))
+                                .map_err(|err| browser::redact(&err, &secrets));
                             let _ = tx.send(Msg::McpBridgeDone {
                                 bot,
-                                generation,
                                 conversation,
                                 call_id,
                                 result,
@@ -10113,7 +10763,6 @@ impl Core {
                     };
                     let _ = tx.send(Msg::McpBridgeDone {
                         bot,
-                        generation,
                         conversation,
                         call_id,
                         result,
@@ -10173,14 +10822,62 @@ impl Core {
         }
     }
 
+    fn scrub_mcp_result(
+        &self,
+        bot: &str,
+        result: Result<String, String>,
+    ) -> Result<String, String> {
+        let registered = match self.store.secrets_scoped(bot) {
+            Ok(rows) => rows,
+            Err(e) => return Err(format!("could not read secrets to scrub output: {e}")),
+        };
+        if !registered.is_empty() {
+            let cached = self.secret_cache.get(bot);
+            let missing = registered
+                .iter()
+                .any(|(name, _, _)| cached.is_none_or(|m| !m.iter().any(|(n, _)| n == name)));
+            if missing {
+                return Err("could not read secrets to scrub output: secrets are not ready".into());
+            }
+        }
+        let scrub = |text: &str| {
+            let after_cache = self.scrub_text_for_bot(bot, text);
+            crate::log::redact_for_bot(bot, &after_cache)
+        };
+        match result {
+            Ok(out) => Ok(scrub(&out)),
+            Err(err) => Err(scrub(&err)),
+        }
+    }
+
+    fn deliver_mcp_reply(&mut self, reply: McpReply, result: Result<String, String>) {
+        match reply {
+            McpReply::Bridge { reply, .. } => {
+                let _ = reply.send(result);
+            }
+            McpReply::Client {
+                client,
+                id,
+                command,
+            } => {
+                let wire = match result {
+                    Ok(output) => Ok(json!({"output": output, "isError": false})),
+                    Err(err) => Err(("tool_error", err)),
+                };
+                self.reply(client, &id, &command, wire);
+            }
+        }
+    }
+
     fn finish_mcp_bridge(
         &mut self,
         bot: &str,
         conversation: &str,
         call_id: String,
         result: Result<String, String>,
-        reply: Sender<Result<String, String>>,
+        reply: McpReply,
     ) {
+        let result = self.scrub_mcp_result(bot, result);
         let (output, is_error) = match &result {
             Ok(out) => (out.clone(), false),
             Err(err) => (err.clone(), true),
@@ -10196,21 +10893,39 @@ impl Core {
             })
             .expect("serializable"),
         );
-        let _ = reply.send(result);
+        self.deliver_mcp_reply(reply, result);
     }
 
-    /// Cancels all pending/in-flight loopback MCP bridge calls for `bot` when its engine stops.
-    fn cancel_mcp_bridge(&mut self, bot: &str) {
+    /// Cancels all pending/in-flight MCP tool calls for `bot` when it is paused, its engine stops,
+    /// or it is deleted.
+    fn cancel_mcp_bridge(&mut self, bot: &str, reason: &str) {
         let pending_ids: Vec<String> = self
             .mcp_pending
             .iter()
             .filter(|(_, p)| p.bot == bot)
             .map(|(k, _)| k.clone())
             .collect();
+        let mut closed_any = false;
         for qid in pending_ids {
             if let Some(p) = self.mcp_pending.remove(&qid) {
-                let _ = p.reply.send(Err("the bot stopped".into()));
+                if self
+                    .store
+                    .take_question(&p.conversation, &qid)
+                    .unwrap_or(false)
+                {
+                    self.broadcast(&json!({
+                        "type": "question_closed",
+                        "bot": p.bot,
+                        "conversation": p.conversation,
+                        "question": qid,
+                    }));
+                    closed_any = true;
+                }
+                self.deliver_mcp_reply(p.reply, Err(reason.to_owned()));
             }
+        }
+        if closed_any {
+            self.broadcast(&json!({"type": "bots_changed"}));
         }
         let inflight_ids: Vec<String> = self
             .mcp_inflight
@@ -10220,7 +10935,49 @@ impl Core {
             .collect();
         for rid in inflight_ids {
             if let Some(i) = self.mcp_inflight.remove(&rid) {
-                let _ = i.reply.send(Err("the bot stopped".into()));
+                i.cancelled.store(true, Ordering::SeqCst);
+                self.deliver_mcp_reply(i.reply, Err(reason.to_owned()));
+            }
+        }
+    }
+
+    /// Cleans up pending approval cards and in-flight browser calls owned by a disconnected socket client.
+    fn cancel_client_mcp(&mut self, client_id: u64) {
+        let pending_ids: Vec<String> = self
+            .mcp_pending
+            .iter()
+            .filter(|(_, p)| p.reply.is_client(client_id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut closed_any = false;
+        for qid in pending_ids {
+            if let Some(p) = self.mcp_pending.remove(&qid)
+                && self
+                    .store
+                    .take_question(&p.conversation, &qid)
+                    .unwrap_or(false)
+            {
+                self.broadcast(&json!({
+                    "type": "question_closed",
+                    "bot": p.bot,
+                    "conversation": p.conversation,
+                    "question": qid,
+                }));
+                closed_any = true;
+            }
+        }
+        if closed_any {
+            self.broadcast(&json!({"type": "bots_changed"}));
+        }
+        let inflight_ids: Vec<String> = self
+            .mcp_inflight
+            .iter()
+            .filter(|(_, i)| i.reply.is_client(client_id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for rid in inflight_ids {
+            if let Some(i) = self.mcp_inflight.remove(&rid) {
+                i.cancelled.store(true, Ordering::SeqCst);
             }
         }
     }
@@ -10546,7 +11303,7 @@ impl Core {
                 return Err("not approved by user or bot permissions".into());
             }
         };
-        let decision = self.decide_for(bot, &askers, kind, target);
+        let decision = self.decide_for(bot, &askers, kind, target, false);
         if decision == Some(DENY) {
             log!("bot {bot}: refused denied {kind:?} action `{target}`");
             return Err("not approved by user or bot permissions".into());
@@ -10567,31 +11324,70 @@ impl Core {
         Err("not approved by user or bot permissions".into())
     }
 
+    /// Consumes a matching single-use explicit human approval for a high-risk action.
+    fn consume_risk_approval(
+        &mut self,
+        bot: &str,
+        kind: Kind,
+        summary: &RiskSummary,
+        title: &str,
+        target: &str,
+    ) -> bool {
+        let Some(r) = self.engines.get_mut(bot) else {
+            return false;
+        };
+        if let Some(pos) = r.risk_approvals.iter().position(|a| {
+            a.kind == kind && a.summary == *summary && a.title == title && a.target == target
+        }) {
+            r.risk_approvals.remove(pos);
+            return true;
+        }
+        false
+    }
+
     /// The engine asks for an action in the bot's browser: checked here, run on the browser's
     /// own thread, and answered with `browser_result` when done.
     fn on_browser(&mut self, bot: &str, request: String, action: &serde_json::Map<String, Value>) {
         if !self.engines.contains_key(bot) {
             return;
         }
-        let profile_name = action
+        let explicit_profile = action
             .get("profile")
             .and_then(Value::as_str)
-            .filter(|p| !p.is_empty())
-            .unwrap_or("default")
-            .to_owned();
+            .filter(|p| !p.is_empty());
         let prepared = self
             .authorize_privileged(bot, Kind::Connector, BROWSER_TARGET)
             .and_then(|()| browser::Action::parse(action))
-            .and_then(|action| {
-                let secrets = self.secrets_of(bot)?;
-                if profile_name == "default" {
-                    self.start_browser(bot)?;
-                } else {
-                    self.start_browser_profile(bot, &profile_name)?;
+            .and_then(|parsed| {
+                if let Some(summary) =
+                    proto::risk::classify_browser_action(action, self.browser_ctx.get(bot))
+                {
+                    let approved = browser_risk_binding(&parsed).is_some_and(|(title, target)| {
+                        self.consume_risk_approval(bot, Kind::BrowserAct, &summary, &title, &target)
+                    });
+                    if !approved {
+                        return Err(risk_blocked_error(&summary));
+                    }
                 }
-                Ok((action, secrets))
+                let secrets = self.secrets_of(bot)?;
+                let active = self
+                    .store
+                    .browser_profile(bot)
+                    .map_err(|e| format!("the bot's browser profile could not be read: {e}"))?;
+                let sub_profile = match explicit_profile {
+                    None => None,
+                    Some(raw) => {
+                        let slug = proto::browser::normalize_profile(raw)?;
+                        if slug == active { None } else { Some(slug) }
+                    }
+                };
+                match &sub_profile {
+                    None => self.start_browser(bot)?,
+                    Some(profile_name) => self.start_browser_profile(bot, profile_name)?,
+                }
+                Ok((parsed, secrets, sub_profile))
             });
-        let (action, secrets) = match prepared {
+        let (action, secrets, sub_profile) = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {
                 let op = Op::BrowserResult {
@@ -10612,10 +11408,9 @@ impl Core {
             old.store(true, Ordering::SeqCst);
         }
         let generation = r.generation;
-        let handle = if profile_name == "default" {
-            &self.browsers[bot]
-        } else {
-            &self.profile_browsers[&(bot.to_owned(), profile_name)]
+        let handle = match sub_profile {
+            None => &self.browsers[bot],
+            Some(profile_name) => &self.profile_browsers[&(bot.to_owned(), profile_name)],
         };
         handle.act(browser::Job {
             request,
@@ -10631,8 +11426,14 @@ impl Core {
         if self.profile_browsers.contains_key(&key) {
             return Ok(());
         }
-        let dir = browser::profile_dir(&paths::home().join("browsers"), bot, profile_name);
-        let proxy = self.browser_proxies.get(bot).map(egress::Proxy::port);
+        let proxy = match self.store.network(bot) {
+            Ok(Some(_)) => Some(self.browser_proxy(bot).map_err(|e| {
+                format!("the browser was not started: the network limit's proxy failed: {e}")
+            })?),
+            Ok(None) => None,
+            Err(e) => return Err(format!("the bot's network limit could not be read: {e}")),
+        };
+        let dir = browser::profile_dir(&paths::home(), bot, profile_name)?;
         let handle = browser::Handle::start(bot, dir, self.tx.clone(), proxy);
         self.profile_browsers.insert(key, handle);
         Ok(())
@@ -10726,7 +11527,7 @@ impl Core {
                 continue;
             };
             for (name, _, _) in scoped {
-                if let Ok(Some(value)) = self.store.secret_value(&b.id, &name) {
+                if let Ok(Some(value)) = self.store.secret_value_silent(&b.id, &name) {
                     self.cache_secret(&b.id, &name, &value);
                 }
             }
@@ -10762,6 +11563,20 @@ impl Core {
         let prepared = proto::desktop::Call::parse(action).and_then(|call| {
             let target = proto::desktop::permission_target(action)?;
             self.authorize_privileged(bot, Kind::Desktop, &target)?;
+            desktop::check_call_allowed_for_home(&call)?;
+            let app = action.get("app").and_then(Value::as_str);
+            let ctx = self
+                .desktop_ctx
+                .get(bot)
+                .and_then(|apps| app.and_then(|a| apps.get(&a.trim().to_ascii_lowercase())));
+            if let Some(summary) = proto::risk::classify_desktop_action(action, ctx) {
+                let approved = desktop_risk_binding(&call).is_some_and(|(title, target)| {
+                    self.consume_risk_approval(bot, Kind::Desktop, &summary, &title, &target)
+                });
+                if !approved {
+                    return Err(risk_blocked_error(&summary));
+                }
+            }
             Ok((call, self.secrets_of(bot)?))
         });
         let (call, secrets) = match prepared {
@@ -10791,7 +11606,8 @@ impl Core {
                 .map(|(text, png)| {
                     let png = png.filter(|b| b.len() <= filmstrip::MAX_FRAME_BYTES);
                     (browser::redact(&text, &secrets), png)
-                });
+                })
+                .map_err(|err| browser::redact(&err, &secrets));
             let _ = tx.send(Msg::Desktopped {
                 bot,
                 generation,
@@ -11644,6 +12460,7 @@ impl Core {
             options,
             kind: Some(kind),
             target,
+            risk,
             ..
         } = &mut ev
         {
@@ -11660,7 +12477,8 @@ impl Core {
                 return;
             }
             let hard_stop = self.is_hard_stop_action(bot, *kind, target, title);
-            if let Some(choice) = self.decide_with_title(bot, *kind, target, title) {
+            if let Some(choice) = self.decide_with_title(bot, *kind, target, title, risk.is_some())
+            {
                 let op = Op::Answer {
                     question: question.clone(),
                     choice: choice.into(),
@@ -11670,12 +12488,13 @@ impl Core {
                 }
                 return;
             }
-            // A Tier-3 hard-stop shows its card every time: there is no `Always` for it. Nor is
-            // there for work another bot asked for: that is answered once. A routine's run
-            // is not in a conversation the person is in, so it has no grant for one either.
+            // A Tier-3 hard-stop, or any high-risk action, shows its card every time: there is no
+            // `Always` or `Conversation` grant for it. Nor is there for work another bot asked
+            // for: that is answered once. A routine's run is not in a conversation the person is
+            // in, so it has no grant for one either.
             let held = self.askers(bot).map_or(true, |askers| !askers.is_empty());
             let routine = self.engines.get(bot).is_some_and(|r| r.routine.is_some());
-            let choices: &[&str] = if hard_stop || held {
+            let choices: &[&str] = if hard_stop || risk.is_some() || held {
                 &[APPROVE, DENY]
             } else if routine {
                 &[APPROVE, ALWAYS, DENY]
@@ -11683,6 +12502,14 @@ impl Core {
                 &[APPROVE, CONVERSATION, ALWAYS, DENY]
             };
             *options = choices.iter().map(|c| c.to_string()).collect();
+        } else if let Event::Question {
+            options,
+            secret: None,
+            risk: Some(_),
+            ..
+        } = &mut ev
+        {
+            *options = vec![APPROVE.to_owned(), DENY.to_owned()];
         }
         if let Event::Question {
             question,
@@ -11826,6 +12653,7 @@ impl Core {
                 title,
                 target,
                 secret,
+                risk,
                 ..
             } = ev
             {
@@ -11835,6 +12663,10 @@ impl Core {
                 }
                 if let Some(wanted) = secret.as_ref() {
                     inspect.push(wanted.site.as_str());
+                }
+                if let Some(summary) = risk.as_ref() {
+                    inspect.push(summary.action.as_str());
+                    inspect.push(summary.target.as_str());
                 }
                 attach_question_warnings(&mut entry, &inspect);
             }
@@ -11960,11 +12792,17 @@ impl Core {
                     r.structured_output.take()
                 };
                 let structured = raw_structured.filter(|_| silent.is_none());
+                let routine_webhook = if r.busy {
+                    false
+                } else {
+                    std::mem::take(&mut r.routine_webhook)
+                };
                 let used = if r.busy { None } else { r.used.take() };
                 if !r.busy {
                     r.later = None;
                     r.last_model = None;
                     r.last_token_source = None;
+                    r.risk_approvals.clear();
                     ended = Some((
                         std::mem::take(&mut r.said),
                         std::mem::take(&mut r.depth),
@@ -12012,7 +12850,75 @@ impl Core {
                     if let Some(used) = used {
                         self.routine_tokens(bot, id, used);
                     }
-                    if matches!(
+                    if routine_webhook {
+                        let is_done = matches!(
+                            ev,
+                            Event::TurnEnd {
+                                reason: proto::TurnEnd::Done,
+                                ..
+                            }
+                        );
+                        if is_done && let Some(reason) = silent {
+                            self.routine_ended(bot, id, RunOutcome::Silent, reason);
+                        } else {
+                            if is_done && let Some(output) = structured.clone() {
+                                self.routine_structured_output(bot, id, output);
+                            }
+                            let (outcome, detail) = match &ev {
+                                Event::TurnEnd {
+                                    reason: proto::TurnEnd::Done,
+                                    ..
+                                } => (
+                                    "done",
+                                    ended
+                                        .as_ref()
+                                        .map(|(s, ..)| s.as_str())
+                                        .unwrap_or("")
+                                        .to_owned(),
+                                ),
+                                Event::TurnEnd {
+                                    reason: proto::TurnEnd::Limit,
+                                    error,
+                                } => (
+                                    "limit",
+                                    error.clone().unwrap_or_else(|| {
+                                        "Reached its step or token limit.".into()
+                                    }),
+                                ),
+                                Event::TurnEnd {
+                                    reason: proto::TurnEnd::Aborted,
+                                    ..
+                                } => ("aborted", "Stopped by user.".into()),
+                                Event::TurnEnd {
+                                    reason: proto::TurnEnd::Error,
+                                    error,
+                                } => (
+                                    "failed",
+                                    error.clone().unwrap_or_else(|| "No reason given.".into()),
+                                ),
+                                _ => ("done", String::new()),
+                            };
+                            let pre_scrubbed = if is_done {
+                                let scrubbed = self.scrub_outbound_for_bot(bot, &detail);
+                                self.maybe_notify_push(crate::notify::EventKind::Brief, || {
+                                    crate::push::payload_for_done(
+                                        &self.name_of(bot),
+                                        scrubbed.as_str(),
+                                    )
+                                });
+                                Some(scrubbed)
+                            } else {
+                                None
+                            };
+                            self.deliver_webhook_routine_finished(
+                                bot,
+                                id,
+                                outcome,
+                                &detail,
+                                pre_scrubbed.as_ref(),
+                            );
+                        }
+                    } else if matches!(
                         ev,
                         Event::TurnEnd {
                             reason: proto::TurnEnd::Done,
@@ -12026,13 +12932,14 @@ impl Core {
                                 self.routine_structured_output(bot, id, output);
                             }
                             let summary = ended.as_ref().map(|(s, ..)| s.as_str()).unwrap_or("");
+                            let scrubbed = self.scrub_outbound_for_bot(bot, summary);
                             self.maybe_notify_push(crate::notify::EventKind::Brief, || {
-                                crate::push::payload_for_done(&self.name_of(bot), summary)
+                                crate::push::payload_for_done(&self.name_of(bot), scrubbed.as_str())
                             });
                             self.deliver_routine_reply(
                                 bot,
                                 id,
-                                summary,
+                                &scrubbed,
                                 already_sent_to
                                     .as_ref()
                                     .map(|(kind, chat)| (*kind, chat.as_str())),
@@ -12106,70 +13013,108 @@ impl Core {
                 kind: kind_opt,
                 target,
                 secret,
+                risk,
             } => {
                 if let Some(typing) = r.typing.take() {
                     typing.store(true, Ordering::SeqCst);
                 }
-                let entry = with_context(&ev);
+                let mut entry = with_context(&ev);
+                crate::log::redact_json_for_bot(bot, &mut entry);
                 let conversation = r.conversation.clone();
                 if let Err(e) = self.store.put_question(&conversation, question, &entry) {
                     log!("bot {bot}: question not stored: {e}");
                 }
                 let chat_call = match &r.call {
                     Some(Call {
-                        caller: Caller::Chat { kind, chat, .. },
+                        caller:
+                            Caller::Chat {
+                                kind,
+                                chat,
+                                reply_to,
+                                ..
+                            },
                         ..
-                    }) => Some((*kind, chat.clone())),
+                    }) => Some((*kind, chat.clone(), reply_to.clone())),
                     _ => None,
                 };
                 let routine_id = r.routine.clone();
+                let routine_name = routine_id
+                    .as_deref()
+                    .and_then(|rid| self.routine_name(bot, rid));
                 let notify_chat = chat_call.or_else(|| {
                     routine_id
                         .as_deref()
                         .and_then(|rid| self.routine_delivery(bot, rid))
+                        .map(|(kind, chat)| (kind, chat, None))
                 });
-                if let Some((kind, chat)) = notify_chat {
+                if let Some((kind, chat, reply_to)) = notify_chat {
+                    let inline_actions = secret.is_none()
+                        && options.iter().any(|o| o == APPROVE)
+                        && options.iter().any(|o| o == DENY);
                     if secret.is_some() {
                         // Secret prompts are never sent as approval cards and never name the secret.
-                        self.say(
+                        self.say_in_thread(
                             bot,
                             kind,
                             &chat,
                             "The bot needs a secret in Bate on your Mac.",
+                            reply_to.as_deref(),
                         );
-                    } else if options.iter().any(|o| o == APPROVE)
-                        && options.iter().any(|o| o == DENY)
-                    {
-                        let marked_title = proto::reveal::mark_plain(title);
-                        let mut card = format!("Needs you: {marked_title}");
-                        if let Some(t) = target.as_deref().filter(|t| !t.trim().is_empty()) {
-                            let marked_target = proto::reveal::mark_plain(t.trim());
-                            let mut truncated: String = marked_target.chars().take(500).collect();
-                            if marked_target.chars().count() > 500 {
-                                truncated.push('…');
+                    } else if inline_actions {
+                        let is_tier3 = kind_opt.is_some_and(|k| {
+                            self.is_hard_stop_action(bot, k, target.as_deref().unwrap_or(""), title)
+                        });
+                        let mut card = match risk {
+                            Some(r) => {
+                                let marked_title = proto::reveal::mark_plain(title);
+                                let mut c = format!(
+                                    "Needs you [High risk — {}]: {marked_title}\nAction: {}\nTarget: {}\nImpact: {}",
+                                    r.category.label(),
+                                    proto::reveal::mark_plain(&r.action),
+                                    proto::reveal::mark_plain(&r.target),
+                                    r.impact,
+                                );
+                                if let Some(t) = target.as_deref().filter(|t| !t.trim().is_empty())
+                                {
+                                    let marked_target = proto::reveal::mark_plain(t.trim());
+                                    let mut truncated: String =
+                                        marked_target.chars().take(500).collect();
+                                    if marked_target.chars().count() > 500 {
+                                        truncated.push('…');
+                                    }
+                                    c.push('\n');
+                                    c.push_str(&truncated);
+                                }
+                                if proto::reveal::has_hidden(
+                                    [title.as_str()].into_iter().chain(target.as_deref()),
+                                ) {
+                                    c.push_str(
+                                        "\n(Hidden or reordering characters are shown in brackets.)",
+                                    );
+                                }
+                                c
                             }
-                            card.push('\n');
-                            card.push_str(&truncated);
-                        }
-                        if proto::reveal::has_hidden(
-                            [title.as_str()].into_iter().chain(target.as_deref()),
-                        ) {
-                            card.push_str(
-                                "\n(Hidden or reordering characters are shown in brackets.)",
-                            );
-                        }
+                            None => channels::format_run_approval_needed(
+                                routine_name.as_deref(),
+                                title,
+                                target.as_deref(),
+                                false,
+                                true,
+                            ),
+                        };
                         if let Some(warnings) = entry.get("warnings").and_then(Value::as_array) {
                             for warning in warnings.iter().filter_map(Value::as_str) {
                                 card.push_str("\nWarning: ");
                                 card.push_str(warning);
                             }
                         }
-                        let is_tier3 = kind_opt.is_some_and(|k| {
-                            self.is_hard_stop_action(bot, k, target.as_deref().unwrap_or(""), title)
-                        });
-                        if is_tier3 {
-                            card.push_str("\n(Tier-3 hard-stop: approve on your Mac.)");
-                            self.say(bot, kind, &chat, &card);
+                        if is_tier3 || risk.is_some() {
+                            card.push_str(if is_tier3 {
+                                "\n(Tier-3 hard-stop: approve on your Mac.)"
+                            } else {
+                                "\n(High-risk action: approve on your Mac.)"
+                            });
+                            self.say_in_thread(bot, kind, &chat, &card, reply_to.as_deref());
                         } else {
                             let short_code = sys::random_hex(2);
                             self.remote_codes.insert(
@@ -12179,12 +13124,22 @@ impl Core {
                             card.push_str(&format!(
                                 "\nReply \"approve {short_code}\" or \"deny {short_code}\"."
                             ));
-                            self.ask_chat(bot, kind, &chat, question, &card);
+                            self.ask_chat_in_thread(
+                                bot,
+                                kind,
+                                &chat,
+                                question,
+                                &card,
+                                reply_to.as_deref(),
+                            );
                         }
                     } else {
-                        let mut note = format!(
-                            "The bot waits for your answer in Bate: {}",
-                            proto::reveal::mark_plain(title)
+                        let mut note = channels::format_run_approval_needed(
+                            routine_name.as_deref(),
+                            title,
+                            target.as_deref(),
+                            false,
+                            false,
                         );
                         if let Some(warnings) = entry.get("warnings").and_then(Value::as_array) {
                             for warning in warnings.iter().filter_map(Value::as_str) {
@@ -12192,7 +13147,7 @@ impl Core {
                                 note.push_str(warning);
                             }
                         }
-                        self.say(bot, kind, &chat, &note);
+                        self.say_in_thread(bot, kind, &chat, &note, reply_to.as_deref());
                     }
                 }
             }
@@ -12369,6 +13324,7 @@ impl Core {
         kind: Kind,
         target: &str,
         title: &str,
+        high_risk: bool,
     ) -> Option<&'static str> {
         let askers = match self.askers(bot) {
             Ok(askers) => askers,
@@ -12378,7 +13334,7 @@ impl Core {
                 return None;
             }
         };
-        self.decide_for_with_title(bot, &askers, kind, target, title)
+        self.decide_for_with_title(bot, &askers, kind, target, title, high_risk)
     }
 
     /// `decide` for the work `bot` does for `askers`, nearest first.
@@ -12388,8 +13344,9 @@ impl Core {
         askers: &[String],
         kind: Kind,
         target: &str,
+        high_risk: bool,
     ) -> Option<&'static str> {
-        self.decide_for_with_title(bot, askers, kind, target, "")
+        self.decide_for_with_title(bot, askers, kind, target, "", high_risk)
     }
 
     fn decide_for_with_title(
@@ -12399,6 +13356,7 @@ impl Core {
         kind: Kind,
         target: &str,
         title: &str,
+        high_risk: bool,
     ) -> Option<&'static str> {
         // A grant for one conversation holds in that conversation, for the person's own work in
         // it: not for work another bot asked for, and not in a routine's run.
@@ -12409,7 +13367,7 @@ impl Core {
             .map(|r| r.conversation.as_str());
         let mut choice = Some(APPROVE);
         for who in std::iter::once(bot).chain(askers.iter().map(String::as_str)) {
-            match self.decide_alone_with_title(who, kind, target, title, conversation) {
+            match self.decide_alone_with_title(who, kind, target, title, conversation, high_risk) {
                 Some(DENY) => return Some(DENY),
                 Some(_) => {}
                 None => choice = None,
@@ -12419,16 +13377,6 @@ impl Core {
     }
 
     /// What the permissions of the one bot `bot` say; `conversation` is the one whose grants count.
-    fn decide_alone(
-        &self,
-        bot: &str,
-        kind: Kind,
-        target: &str,
-        conversation: Option<&str>,
-    ) -> Option<&'static str> {
-        self.decide_alone_with_title(bot, kind, target, "", conversation)
-    }
-
     fn decide_alone_with_title(
         &self,
         bot: &str,
@@ -12436,6 +13384,7 @@ impl Core {
         target: &str,
         title: &str,
         conversation: Option<&str>,
+        high_risk: bool,
     ) -> Option<&'static str> {
         let hard_stop = self.is_hard_stop_action(bot, kind, target, title);
         let known = self.store.level(bot, kind).and_then(|level| {
@@ -12444,8 +13393,8 @@ impl Core {
                 // A blocked tool is refused whatever the level and whatever was granted.
                 _ if blocked => Some(DENY),
                 Level::Never => Some(DENY),
-                // Tier-3 hard-stops ALWAYS ask, overriding Level::Always and any grants.
-                _ if hard_stop => None,
+                // Tier-3 hard-stops and high-risk actions ALWAYS ask, overriding Level::Always and any grants.
+                _ if hard_stop || high_risk => None,
                 Level::Always => Some(APPROVE),
                 Level::ReadOnly
                     if kind == Kind::Connector && self.store.is_confirmed_read(bot, target)? =>
@@ -12607,7 +13556,7 @@ impl Core {
                         }
                     }
                     // A question is closed only once the engine took the answer.
-                    (Settles::Question(q, grant, _), None) => {
+                    (Settles::Question(q, grant, _, risk_approval), None) => {
                         if let Some(r) = self.engines.get_mut(bot) {
                             r.answering_questions.remove(q);
                         }
@@ -12615,7 +13564,11 @@ impl Core {
                             Ok(()) => self.broadcast(&json!({"type": "bots_changed"})),
                             Err(e) => log!("bot {bot}: question not closed: {e}"),
                         }
-                        if let Some((kind, target, scope, here)) = grant {
+                        if let Some(approval) = risk_approval
+                            && let Some(r) = self.engines.get_mut(bot)
+                        {
+                            r.risk_approvals.push_back(approval.clone());
+                        } else if let Some((kind, target, scope, here)) = grant {
                             let grant = Grant {
                                 kind: *kind,
                                 target: target.clone(),
@@ -12634,7 +13587,7 @@ impl Core {
                             }
                         }
                     }
-                    (Settles::Question(q, _, approved), Some(_)) => {
+                    (Settles::Question(q, _, approved, _), Some(_)) => {
                         if let Some(r) = self.engines.get_mut(bot) {
                             r.answering_questions.remove(q);
                         }
@@ -12725,6 +13678,7 @@ impl Core {
                 prompt,
                 depth,
                 untrusted,
+                webhook,
             } => {
                 self.settle_prompt(bot, &prompt, error.is_none());
                 match error {
@@ -12732,10 +13686,22 @@ impl Core {
                     // Told at the end of the turn, if it stopped at its step limit.
                     None => {
                         if let Some(r) = self.engines.get_mut(bot) {
-                            r.routine = Some(routine);
+                            r.routine = Some(routine.clone());
+                            r.routine_webhook = webhook;
                             r.depth = depth;
                             r.pending_untrusted_turn = untrusted;
                             r.untrusted_turn = untrusted;
+                        }
+                        if webhook
+                            && let Some((kind, chat, routine_name)) =
+                                self.routine_delivery_info(bot, &routine)
+                        {
+                            let started = channels::format_run_started(
+                                &routine_name,
+                                "webhook",
+                                Some(&prompt.nonce),
+                            );
+                            self.say(bot, kind, &chat, &started);
                         }
                     }
                 }
@@ -12913,12 +13879,18 @@ impl Core {
                 label,
                 approved,
                 approved_action,
+                risk_approval,
             } => {
                 if let Some(r) = self.engines.get_mut(bot) {
                     r.answering_questions.remove(&question);
                 }
                 match error {
                     None => {
+                        if let Some(approval) = risk_approval
+                            && let Some(r) = self.engines.get_mut(bot)
+                        {
+                            r.risk_approvals.push_back(approval);
+                        }
                         match self.take_question(bot, &conversation, &question) {
                             Ok(()) => self.broadcast(&json!({"type": "bots_changed"})),
                             Err(e) => log!("bot {bot}: question not closed: {e}"),
@@ -13067,7 +14039,7 @@ impl Core {
         if let Some(typing) = r.typing.take() {
             typing.store(true, Ordering::SeqCst);
         }
-        self.cancel_mcp_bridge(bot);
+        self.cancel_mcp_bridge(bot, "the bot stopped");
         self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
         let _ = r.child.kill();
         let status = r.child.wait();
@@ -13637,7 +14609,7 @@ impl Core {
             untrusted: true,
             ..Start::new(r, None, "hook", "webhook request", data, None, Notify::None)
         };
-        match self.start_routine(&bot, start) {
+        let (status, line) = match self.start_routine(&bot, start) {
             // Whether a precheck, then the engine, took it shows in the routine's runs.
             Started::Run | Started::Waiting => {
                 if let Some(did) = delivery_id
@@ -13645,15 +14617,14 @@ impl Core {
                 {
                     log!("bot {bot}: webhook delivery {did} not recorded: {e}");
                 }
-                hooks::HookReply::Answer((202, "accepted".into()))
+                (202, "accepted".into())
             }
-            Started::Skipped(why) => hooks::HookReply::Answer((409, format!("skipped: {why}"))),
-            Started::Paused => hooks::HookReply::Answer((409, "the bot is paused".into())),
-            Started::Gone => hooks::HookReply::Answer((404, "not found".into())),
-            Started::Failed(_) => {
-                hooks::HookReply::Answer((503, "the bot could not be started".into()))
-            }
-        }
+            Started::Skipped(why) => (409, format!("skipped: {why}")),
+            Started::Paused => (409, "the bot is paused".into()),
+            Started::Gone => (404, "not found".into()),
+            Started::Failed(_) => (503, "the bot could not be started".into()),
+        };
+        hooks::HookReply::Answer((status, self.scrub_outbound_for_bot(&bot, &line).0))
     }
 
     /// Starts a routine that something started: through its checks, then its prompt, and
@@ -13788,6 +14759,7 @@ impl Core {
                     ));
                 }
                 let id = r.id.clone().unwrap_or_default();
+                let is_webhook = from == "webhook request";
                 let waiter = |prompt| match caller {
                     Some(caller) => Waiter::Peer { caller, prompt },
                     None => Waiter::Routine {
@@ -13795,6 +14767,7 @@ impl Core {
                         prompt,
                         depth,
                         untrusted,
+                        webhook: is_webhook,
                     },
                 };
                 let output_schema = r.output_schema.clone();
@@ -13847,7 +14820,11 @@ impl Core {
                 };
                 self.reply(*client, id, command, result);
             }
-            Notify::Chat { kind, chat } => {
+            Notify::Chat {
+                kind,
+                chat,
+                reply_to,
+            } => {
                 let told = match how {
                     Started::Run | Started::Waiting => return,
                     Started::Skipped(why) => format!("The routine was skipped: {why}."),
@@ -13855,14 +14832,22 @@ impl Core {
                     Started::Paused => "The bot is paused, so the routine was skipped.".into(),
                     Started::Gone => "That routine is gone.".into(),
                 };
-                self.say(bot, kind, chat, &told);
+                self.say_in_thread(bot, kind, chat, &told, reply_to.as_deref());
             }
         }
     }
 
     /// `/run <name>` came from a paired chat: starts the routine of that name, if it may be
     /// started so; if not, says which may.
-    fn run_from_chat(&mut self, bot: &str, kind: &'static str, chat: &str, name: &str, data: &str) {
+    fn run_from_chat(
+        &mut self,
+        bot: &str,
+        kind: &'static str,
+        chat: &str,
+        name: &str,
+        data: &str,
+        reply_to: Option<String>,
+    ) {
         let mut allowed: Vec<Routine> = match self.store.routines_without_tokens(bot) {
             Ok(all) => all.into_iter().filter(|r| r.enabled && r.chat).collect(),
             Err(e) => return log!("bot {bot}: routines not read: {e}"),
@@ -13874,26 +14859,29 @@ impl Core {
                 true => "This bot has no routine to run from a chat.".to_owned(),
                 false => format!("Write /run and one of: {}", names.join(", ")),
             };
-            return self.say(bot, kind, chat, &told);
+            return self.say_in_thread(bot, kind, chat, &told, reply_to.as_deref());
         };
         let r = allowed.swap_remove(at);
         if self.is_paused(bot) {
             self.skip_run(bot, r, "paused", None, None);
-            return self.say(
+            return self.say_in_thread(
                 bot,
                 kind,
                 chat,
                 "The bot is paused, so the routine was skipped.",
+                reply_to.as_deref(),
             );
         }
         let caller = Caller::Chat {
             kind,
             chat: chat.to_owned(),
             routine: r.id.clone(),
+            reply_to: reply_to.clone(),
         };
         let reply = Notify::Chat {
             kind,
             chat: chat.to_owned(),
+            reply_to,
         };
         let start = Start::new(r, None, "chat", "chat message", data, Some(caller), reply);
         self.start_routine(bot, start);
@@ -14240,7 +15228,7 @@ impl Core {
         if self.store.is_blocked(bot, &tool).map_err(unread)? {
             return Err(format!("the tool `{}` is blocked for this bot", w.tool));
         }
-        match self.decide_alone(bot, Kind::Connector, &tool, None) {
+        match self.decide_alone_with_title(bot, Kind::Connector, &tool, "", None, false) {
             Some(APPROVE) => Ok(tool),
             Some(_) => Err("the bot may not use connector tools".into()),
             None => Err(format!(
@@ -15324,7 +16312,11 @@ enum Notify {
         command: &'static str,
     },
     /// A chat asked with `/run`.
-    Chat { kind: &'static str, chat: String },
+    Chat {
+        kind: &'static str,
+        chat: String,
+        reply_to: Option<String>,
+    },
 }
 
 /// How a start went.

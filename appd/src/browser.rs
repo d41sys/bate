@@ -37,21 +37,7 @@ pub fn idle_hibernate_duration() -> Duration {
 
 /// Validates a named browser sub-profile (`default`, `work`, `ephemeral`, or plain 1..=32 char id).
 pub fn profile_name_ok(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 32
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// Resolves the Chrome `--user-data-dir` path for `(bot, profile_name)` under `browsers/`.
-/// `"default"` maps to `browsers/<bot>` for backwards compatibility.
-pub fn profile_dir(base_dir: &Path, bot: &str, profile_name: &str) -> PathBuf {
-    if profile_name.is_empty() || profile_name == "default" {
-        base_dir.join(bot)
-    } else {
-        base_dir.join(format!("{bot}--{profile_name}"))
-    }
+    proto::browser::normalize_profile(name).is_ok()
 }
 
 /// How long Chrome may take over one DevTools call.
@@ -248,6 +234,12 @@ pub enum Action {
         text: Typed,
         submit: bool,
     },
+    /// Selector-targeted blind autofill using an opaque `vault:<name>` reference.
+    VaultFill {
+        selector: String,
+        secret_ref: String,
+        submit: bool,
+    },
     Back,
     Forward,
     Reload,
@@ -351,6 +343,11 @@ impl Action {
                 text: Typed::Text(text),
                 ..
             } => format!("Browser: type into element {element}: {text}"),
+            Action::VaultFill {
+                selector,
+                secret_ref,
+                ..
+            } => format!("Browser: fill secret {secret_ref} into {selector}"),
             Action::Back => "Browser: go back".to_owned(),
             Action::Forward => "Browser: go forward".to_owned(),
             Action::Reload => "Browser: reload the page".to_owned(),
@@ -449,6 +446,33 @@ impl Action {
                     submit,
                 })
             }
+            Some("vault_fill") => {
+                let raw_selector = args.get("selector").and_then(Value::as_str).unwrap_or("");
+                let selector = raw_selector.trim();
+                if selector.is_empty()
+                    || selector.chars().count() > 512
+                    || raw_selector.chars().any(char::is_control)
+                {
+                    return Err(
+                        "`selector` must be a non-empty CSS selector (at most 512 characters)"
+                            .into(),
+                    );
+                }
+                let secret_ref = args
+                    .get("secret_ref")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if proto::secrets::parse_vault_ref(secret_ref).is_none() {
+                    return Err("`secret_ref` must be an opaque `vault:<name>` reference".into());
+                }
+                let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+                Ok(Action::VaultFill {
+                    selector: selector.to_owned(),
+                    secret_ref: secret_ref.to_owned(),
+                    submit,
+                })
+            }
             Some("back") => Ok(Action::Back),
             Some("forward") => Ok(Action::Forward),
             Some("reload") => Ok(Action::Reload),
@@ -544,7 +568,7 @@ impl Action {
                     selector,
                 })
             }
-            _ => Err("`action` must be open, look, click, click_at, type, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash".into()),
+            _ => Err("`action` must be open, look, click, click_at, type, vault_fill, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash".into()),
         }
     }
 }
@@ -856,33 +880,13 @@ pub struct Secret {
     pub value: String,
 }
 
-/// `value` as a form or an address writes it: letters, digits and a few marks as they are,
-/// the rest as `%XX`, and a space as `+` in a form.
-fn percent(value: &str, form: bool) -> String {
-    let mut out = String::new();
-    for b in value.bytes() {
-        match b {
-            b'*' if form => out.push('*'),
-            b'~' if !form => out.push('~'),
-            b' ' if form => out.push('+'),
-            b'-' | b'.' | b'_' => out.push(b as char),
-            b if b.is_ascii_alphanumeric() => out.push(b as char),
-            b => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-/// `text` with each secret's value, as it is and as a form or an address would write it,
-/// replaced by a marker: text that goes back to the model must not hold one.
-// shortcut: other forms (base64, a value split by markup) are not recognised; upgrade if a
-// page is seen to show one back.
+/// `text` with each secret's value (raw, URL/form-encoded, JSON-escaped, and base64)
+/// replaced by `[secret <name>]`: text that goes back to the model must not hold one.
 pub fn redact(text: &str, secrets: &[Secret]) -> String {
-    let pairs: Vec<(&str, &str)> = secrets
-        .iter()
-        .map(|s| (s.name.as_str(), s.value.as_str()))
-        .collect();
-    proto::secrets::scrub(text, &pairs)
+    proto::secrets::scrub(
+        text,
+        secrets.iter().map(|s| (s.name.as_str(), s.value.as_str())),
+    )
 }
 
 /// One action, and whom to tell what came of it.
@@ -904,6 +908,7 @@ enum Work {
         url: Option<String>,
         reply: Sender<Result<(), String>>,
     },
+    Close,
 }
 
 /// The service's side of a bot's browser: the thread that drives it runs until the service
@@ -914,6 +919,7 @@ pub struct Handle {
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
+    thread: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
 }
 
 impl Handle {
@@ -952,12 +958,13 @@ impl Handle {
             takeover_wait,
             last_used: Instant::now(),
         };
-        thread::spawn(move || browser.serve(jobs));
+        let handle = thread::spawn(move || browser.serve(jobs));
         Handle {
             work,
             taken,
             recording,
             steps,
+            thread: Arc::new(Mutex::new(Some(handle))),
         }
     }
 
@@ -1009,6 +1016,17 @@ impl Handle {
             let _ = self.work.send(Work::HandBack);
         }
     }
+
+    /// Signals the browser thread to close Chrome gracefully and waits for it to exit.
+    /// Call off `Core::run`.
+    pub fn close_and_wait(self) {
+        let _ = self.work.send(Work::Close);
+        let thread = self.thread.clone();
+        drop(self);
+        if let Some(handle) = thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 /// Formats recorded browser steps as a clean, editable `SKILL.md` draft. Password fields and any
@@ -1058,10 +1076,9 @@ pub fn draft_skill(
             }
             "type" => {
                 if step.password {
-                    let host = proto::secrets::host(&step.url);
-                    let secret_ref = host
-                        .as_deref()
-                        .and_then(|h| secrets.iter().find(|s| s.site == h))
+                    let secret_ref = secrets
+                        .iter()
+                        .find(|s| proto::secrets::origin_allowed(&s.site, &step.url))
                         .map(|s| format!("Secret: {}", s.name))
                         .unwrap_or_else(|| "Secret: <secret-name>".to_owned());
                     lines.push(format!("Type `{secret_ref}` into password field {target}."));
@@ -1083,26 +1100,14 @@ pub fn draft_skill(
     out
 }
 
-/// Replaces any exact or embedded bot Secret value with `Secret: <name>` so recorded skill drafts
-/// never contain raw secret values.
+/// Replaces any exact or embedded bot Secret value (raw or encoded) with `Secret: <name>`
+/// so recorded skill drafts never contain raw secret values.
 fn redact_step_value(value: &str, secrets: &[Secret]) -> String {
-    let mut longest_first: Vec<&Secret> = secrets.iter().filter(|s| !s.value.is_empty()).collect();
-    longest_first.sort_by_key(|s| std::cmp::Reverse(s.value.len()));
-    let mut out = value.to_owned();
-    for s in longest_first {
-        let placeholder = format!("Secret: {}", s.name);
-        for form in [
-            s.value.clone(),
-            percent(&s.value, true),
-            percent(&s.value, false),
-        ] {
-            if out == form {
-                return placeholder;
-            }
-            out = out.replace(&form, &placeholder);
-        }
-    }
-    out
+    proto::secrets::scrub_with_marker(
+        value,
+        secrets.iter().map(|s| (s.name.as_str(), s.value.as_str())),
+        |name| format!("Secret: {name}"),
+    )
 }
 
 /// Tracks the attached page's `WORLD` isolated execution context across CDP events so
@@ -1218,7 +1223,7 @@ fn kill_process_group(child: &mut Child) {
 /// A running Chrome, and the page it is driven on.
 struct Chrome {
     child: Child,
-    to: File,
+    to: Option<File>,
     replies: Receiver<Value>,
     /// Set by the reader when Chrome closed its end.
     gone: Arc<AtomicBool>,
@@ -1317,6 +1322,7 @@ impl Browser {
                     let result = self.begin_recording(url.as_deref());
                     let _ = reply.send(result);
                 }
+                Ok(Work::Close) => break,
                 Err(RecvTimeoutError::Timeout) => {
                     if self.chrome.is_some()
                         && waiting.is_none()
@@ -1346,7 +1352,7 @@ impl Browser {
                 let tabs_file = self.profile.with_extension("tabs.json");
                 let _ = std::fs::write(&tabs_file, json!({"tabs": tabs}).to_string());
             }
-            chrome.stop();
+            chrome.close_gracefully();
             if self.profile_name == "ephemeral" {
                 let _ = std::fs::remove_dir_all(&self.profile);
             }
@@ -1441,8 +1447,8 @@ impl Browser {
         let program = program().ok_or(
             "No Chrome or Chromium is installed in /Applications, so there is no browser. Bate does not install one.",
         )?;
-        crate::sys::create_private_dir(&self.profile)
-            .map_err(|e| format!("cannot make the browser's folder: {e}"))?;
+        prepare_profile_dir(&self.profile)?;
+        recover_stale_lock(&self.profile)?;
         // Until Chrome has its ends and they are closed here, no other program may start:
         // it would keep them, and with them the whole browser.
         let spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -1530,6 +1536,47 @@ fn gone(n: u32) -> String {
     format!("There is no element {n} on the page now: look again.")
 }
 
+/// Atomic JS guard checking `location.hostname === site` and HTTPS (or loopback HTTP).
+/// Uses `===` and `||` only so page scripts cannot tamper with prototype methods.
+fn site_guard_js(site: &str) -> String {
+    let host = serde_json::to_string(site).expect("a string");
+    format!(
+        "location.hostname === {host} && (location.protocol === 'https:' || (location.protocol === 'http:' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1')))"
+    )
+}
+
+/// Atomic in-page script for selector-targeted blind autofill (`Action::VaultFill`),
+/// evaluated inside the `WORLD` isolated execution context so `window.__bateSecret` stays
+/// unreachable by untrusted page scripts.
+fn vault_fill_script(site: &str, selector: &str, value: &str, submit: bool) -> String {
+    let guard = site_guard_js(site);
+    let selector = serde_json::to_string(selector).expect("a string");
+    let text = serde_json::to_string(value).expect("a string");
+    format!(
+        "(() => {{ \
+            if (!({guard})) return 'other site'; \
+            let e; \
+            try {{ e = document.querySelector({selector}); }} catch (_) {{ return 'bad selector'; }} \
+            if (!e || !e.isConnected) return 'not found'; \
+            const isInput = e.tagName === 'INPUT' && (e.type === 'password' || e.type === 'email' || e.type === 'text' || e.type === 'tel' || e.type === 'search'); \
+            const isTextarea = e.tagName === 'TEXTAREA'; \
+            if ((!isInput && !isTextarea) || e.disabled || e.readOnly) return 'not editable'; \
+            (window.__bateSecret = window.__bateSecret || new WeakSet()).add(e); \
+            e.focus(); \
+            const kind = isTextarea ? HTMLTextAreaElement : HTMLInputElement; \
+            const set = Object.getOwnPropertyDescriptor(kind.prototype, 'value').set; \
+            set.call(e, {text}); \
+            e.dispatchEvent(new Event('input', {{bubbles: true}})); \
+            e.dispatchEvent(new Event('change', {{bubbles: true}})); \
+            if ({submit}) {{ \
+                if (e.form) e.form.requestSubmit(); \
+                else e.dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', bubbles: true}})); \
+            }} \
+            return true; \
+        }})()"
+    )
+}
+
 impl Chrome {
     #[allow(clippy::too_many_arguments)]
     fn from_pipes(
@@ -1609,7 +1656,7 @@ impl Chrome {
         });
         Chrome {
             child,
-            to,
+            to: Some(to),
             replies,
             gone,
             next: 0,
@@ -1633,6 +1680,37 @@ impl Chrome {
             .reset(None);
     }
 
+    /// Closes Chrome cleanly via DevTools (`Browser.close`) so its cookie store flushes and its
+    /// `SingletonLock` is released, falling back to `kill_process_group` if it does not exit in
+    /// time.
+    fn close_gracefully(mut self) {
+        if !self.gone.load(Ordering::SeqCst)
+            && let Some(to) = self.to.as_mut()
+        {
+            self.next += 1;
+            let mut bytes = json!({"id": self.next, "method": "Browser.close", "params": {}})
+                .to_string()
+                .into_bytes();
+            bytes.push(0);
+            let _ = to.write_all(&bytes);
+            let _ = to.flush();
+        }
+        self.to.take();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                _ => {
+                    kill_process_group(&mut self.child);
+                    return;
+                }
+            }
+        }
+    }
+
     /// One DevTools call; `session`: on that page, else on the browser.
     fn call(
         &mut self,
@@ -1649,6 +1727,8 @@ impl Chrome {
         let mut bytes = message.to_string().into_bytes();
         bytes.push(0);
         self.to
+            .as_mut()
+            .ok_or_else(|| "the browser was closed".to_owned())?
             .write_all(&bytes)
             .map_err(|_| "the browser was closed".to_owned())?;
         let deadline = Instant::now() + CALL;
@@ -2028,10 +2108,7 @@ impl Chrome {
                                 secret.profile
                             ));
                         }
-                        let host = serde_json::to_string(&secret.site).expect("a string");
-                        let guard = format!(
-                            "location.hostname === {host} && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')"
-                        );
+                        let guard = site_guard_js(&secret.site);
                         let mark = "if (!(e.tagName === 'INPUT' && e.type === 'password')) return 'not password'; (window.__bateSecret = window.__bateSecret || new WeakSet()).add(e);".to_owned();
                         (secret.value.as_str(), guard, mark, secret.site.as_str())
                     }
@@ -2048,6 +2125,53 @@ impl Chrome {
                 }
                 if done != true {
                     return Err(gone(*element));
+                }
+                thread::sleep(Duration::from_millis(300));
+            }
+            Action::VaultFill {
+                selector,
+                secret_ref,
+                submit,
+            } => {
+                let name = proto::secrets::parse_vault_ref(secret_ref).ok_or_else(|| {
+                    "`secret_ref` must be an opaque `vault:<name>` reference".to_owned()
+                })?;
+                let secret = secrets.iter().find(|s| s.name == name).ok_or_else(|| {
+                    format!("You have no secret named {name}. Ask the person for it with request_secret.")
+                })?;
+                if !secret.profile.is_empty() && secret.profile != active_profile {
+                    return Err(format!(
+                        "Nothing was filled: secret `{name}` is scoped to browser profile `{}` (active profile is `{active_profile}`).",
+                        secret.profile
+                    ));
+                }
+                let script = vault_fill_script(&secret.site, selector, &secret.value, *submit);
+                let done = self.eval(page, &script)?;
+                if done == "other site" {
+                    return Err(format!(
+                        "Nothing was filled: this page is not on {} with https, the one place that secret may be filled.",
+                        secret.site
+                    ));
+                }
+                if done == "bad selector" {
+                    return Err(format!(
+                        "Nothing was filled: `{selector}` is not a valid CSS selector."
+                    ));
+                }
+                if done == "not found" {
+                    return Err(format!(
+                        "Nothing was filled: no element matched `{selector}` on the page."
+                    ));
+                }
+                if done == "not editable" {
+                    return Err(format!(
+                        "Nothing was filled: `{selector}` must be an editable input (password, email, text, tel, or search) or textarea."
+                    ));
+                }
+                if done != true {
+                    return Err(format!(
+                        "Nothing was filled: `{selector}` could not be filled."
+                    ));
                 }
                 thread::sleep(Duration::from_millis(300));
             }
@@ -2246,7 +2370,7 @@ impl Chrome {
             const shown = all.filter(e => {{ const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.disabled && e.type !== 'hidden'; }}).slice(0, {MAX_ELEMENTS});
             window.__bate = shown;
             const secret = e => e.type === 'password' || e.autocomplete === 'one-time-code' || (window.__bateSecret && window.__bateSecret.has(e)) === true;
-            const name = e => (e.getAttribute('aria-label') || e.innerText || (secret(e) ? '' : e.value) || e.placeholder || e.title || e.name || e.getAttribute('href') || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
+            const name = e => (e.getAttribute('aria-label') || (secret(e) ? '' : (e.innerText || e.value)) || e.placeholder || e.title || e.name || e.getAttribute('href') || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
             const kind = e => e.tagName === 'A' ? 'link' : e.tagName === 'SELECT' ? 'select' + (e.multiple || !e.selectedOptions.length ? '' : ' (' + e.selectedOptions[0].text.trim().replace(/\\s+/g, ' ') + ')') : e.tagName === 'TEXTAREA' || e.isContentEditable ? 'field' : e.tagName === 'INPUT' ? (['submit', 'button', 'reset', 'image'].includes(e.type) ? 'button' : ['checkbox', 'radio'].includes(e.type) ? e.type + (e.checked ? ' (checked)' : '') : secret(e) ? 'password field' : 'field') : 'button';
             const text = (document.body ? document.body.innerText : '').replace(/\\n{{3,}}/g, '\\n\\n');
             return {{title: document.title.slice(0, 300), url: location.href.slice(0, 2000), text: text.slice(0, {MAX_TEXT}), cut: text.length > {MAX_TEXT},
@@ -2276,10 +2400,183 @@ impl Chrome {
     }
 }
 
-/// Where a bot's browser keeps its profile: in the service's folder, not the bot's, so that
-/// the bot's own programs cannot read its cookies.
-pub fn profile(home: &Path, bot: &str) -> PathBuf {
-    home.join("browsers").join(bot)
+/// Summary of one available browser profile for a bot (`list_browser_profiles`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileInfo {
+    pub id: String,
+    pub label: String,
+    pub preset: bool,
+    pub exists: bool,
+}
+
+/// Resolves a bot's named browser profile directory strictly confined under `<home>/browsers`.
+pub fn profile_dir(home: &Path, bot: &str, name: &str) -> Result<PathBuf, String> {
+    crate::paths::browser_profile_dir(home, bot, name)
+}
+
+/// Returns all on-disk browser profile directories belonging to `bot`, as `(slug, path)` pairs.
+pub fn bot_profile_dirs(home: &Path, bot: &str) -> Vec<(String, PathBuf)> {
+    if !crate::paths::valid_browser_bot_id(bot) {
+        return Vec::new();
+    }
+    let base = crate::paths::browsers_dir_in(home);
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let prefix = format!("{bot}--");
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name == bot {
+            found.push((proto::browser::DEFAULT_PROFILE.to_owned(), entry.path()));
+        } else if let Some(rest) = name.strip_prefix(&prefix)
+            && let Ok(slug) = proto::browser::normalize_profile(rest)
+            && slug != proto::browser::DEFAULT_PROFILE
+            && slug == rest
+        {
+            found.push((slug, entry.path()));
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+/// Lists all canonical preset profiles plus any existing on-disk or active custom profiles for `bot`.
+pub fn list_profiles(home: &Path, bot: &str, active: &str) -> Vec<ProfileInfo> {
+    let on_disk: std::collections::BTreeSet<String> = bot_profile_dirs(home, bot)
+        .into_iter()
+        .map(|(slug, _)| slug)
+        .collect();
+    let mut out = Vec::new();
+    for &preset in proto::browser::PRESET_PROFILES {
+        out.push(ProfileInfo {
+            id: preset.to_owned(),
+            label: proto::browser::label(preset),
+            preset: true,
+            exists: on_disk.contains(preset),
+        });
+    }
+    let mut extras: std::collections::BTreeSet<String> = on_disk
+        .iter()
+        .filter(|slug| !proto::browser::is_preset(slug))
+        .cloned()
+        .collect();
+    if let Ok(slug) = proto::browser::normalize_profile(active)
+        && !proto::browser::is_preset(&slug)
+    {
+        extras.insert(slug);
+    }
+    for slug in extras {
+        let exists = on_disk.contains(&slug);
+        out.push(ProfileInfo {
+            label: proto::browser::label(&slug),
+            id: slug,
+            preset: false,
+            exists,
+        });
+    }
+    out
+}
+
+/// Ensures `profile_dir` and its parent `browsers/` folder exist with mode `0700`, are not
+/// symlinks, and stay strictly confined under the parent folder after canonicalization.
+pub(crate) fn prepare_profile_dir(profile_dir: &Path) -> Result<(), String> {
+    let base = profile_dir
+        .parent()
+        .ok_or_else(|| "browser profile path has no parent directory".to_owned())?;
+    if !crate::paths::is_direct_child(base, profile_dir) {
+        return Err("browser profile path escapes browsers directory".into());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(base)
+        && meta.file_type().is_symlink()
+    {
+        return Err("browsers directory must not be a symlink".into());
+    }
+    crate::sys::create_private_dir(base)
+        .map_err(|e| format!("cannot make the browsers folder: {e}"))?;
+    if let Ok(meta) = std::fs::symlink_metadata(profile_dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err("browser profile folder must not be a symlink".into());
+    }
+    crate::sys::create_private_dir(profile_dir)
+        .map_err(|e| format!("cannot make the browser's folder: {e}"))?;
+    let canon_base = std::fs::canonicalize(base)
+        .map_err(|e| format!("cannot resolve the browsers folder: {e}"))?;
+    let canon_profile = std::fs::canonicalize(profile_dir)
+        .map_err(|e| format!("cannot resolve the browser's folder: {e}"))?;
+    if canon_profile.parent() != Some(canon_base.as_path()) {
+        return Err("browser profile folder escapes the browsers directory".into());
+    }
+    Ok(())
+}
+
+/// Inspects Chromium's `SingletonLock` inside `profile_dir` before spawning Chrome.
+///
+/// On Unix/macOS, `SingletonLock` is a symlink targeting `<hostname>-<pid>`. If the referenced
+/// process is dead (`kill(pid, 0)` returns `ESRCH`), stale `SingletonLock`, `SingletonCookie`,
+/// and `SingletonSocket` entries are removed so crashed sessions recover automatically. If the
+/// process is still alive (or owned by another user), the lock is preserved and an actionable
+/// error is returned.
+pub(crate) fn recover_stale_lock(profile_dir: &Path) -> Result<(), String> {
+    let lock_path = profile_dir.join("SingletonLock");
+    let meta = match std::fs::symlink_metadata(&lock_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("cannot inspect browser profile lock: {e}")),
+    };
+    if !meta.file_type().is_symlink() {
+        return Err(
+            "the browser profile has an unexpected SingletonLock file; close any browser using this profile before retrying"
+                .into(),
+        );
+    }
+    let target = std::fs::read_link(&lock_path)
+        .map_err(|e| format!("cannot read browser profile lock target: {e}"))?;
+    let target_str = target.to_string_lossy();
+    let pid = target_str
+        .rsplit_once('-')
+        .and_then(|(_, pid_part)| pid_part.parse::<libc::pid_t>().ok())
+        .filter(|&pid| pid > 0)
+        .ok_or_else(|| {
+            format!(
+                "the browser profile lock ({target_str}) has no valid process id; close any browser using this profile before retrying"
+            )
+        })?;
+    // SAFETY: `pid > 0` checked above; signal 0 probes existence without delivering a signal.
+    let rc = unsafe { libc::kill(pid, 0) };
+    if rc == 0 {
+        return Err(format!(
+            "this browser profile is already open in Chrome (pid {pid}); close that browser window first or switch to another profile"
+        ));
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(libc::ESRCH) => {
+            for name in ["SingletonLock", "SingletonCookie", "SingletonSocket"] {
+                let p = profile_dir.join(name);
+                if let Err(e) = std::fs::remove_file(&p)
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(format!("cannot clear stale browser lock {name}: {e}"));
+                }
+            }
+            Ok(())
+        }
+        Some(libc::EPERM) => Err(format!(
+            "this browser profile is already open in another process (pid {pid}); close it first or switch to another profile"
+        )),
+        Some(code) => Err(format!(
+            "cannot check browser profile lock process {pid}: {}",
+            io::Error::from_raw_os_error(code)
+        )),
+        None => Err(format!(
+            "cannot check browser profile lock process {pid}: unknown error"
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -2604,7 +2901,7 @@ mod tests {
             "bate-browser-profile-{}",
             crate::sys::random_hex(8)
         ));
-        let dir = profile(&root, "bot-a");
+        let dir = profile_dir(&root, "bot-a", "default").unwrap();
         crate::sys::create_private_dir(&dir).unwrap();
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
@@ -2614,6 +2911,99 @@ mod tests {
         crate::sys::create_private_dir(&dir).unwrap();
         let tightened = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(tightened, 0o700);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bate-browser-{tag}-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(4)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn prepare_profile_dir_enforces_0700_and_rejects_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = temp_dir("perms");
+        let work = profile_dir(&root, "bot1", "Work").unwrap();
+        assert_eq!(work, root.join("browsers/bot1--work"));
+        prepare_profile_dir(&work).unwrap();
+        let base_mode = std::fs::metadata(root.join("browsers"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let prof_mode = std::fs::metadata(&work).unwrap().permissions().mode() & 0o777;
+        assert_eq!(base_mode, 0o700);
+        assert_eq!(prof_mode, 0o700);
+
+        // Even if permissions were loosened, prepare_profile_dir tightens back to 0700.
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o755)).unwrap();
+        prepare_profile_dir(&work).unwrap();
+        assert_eq!(
+            std::fs::metadata(&work).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        // A symlinked profile directory is refused.
+        let outside = temp_dir("outside");
+        let link = profile_dir(&root, "bot1", "personal").unwrap();
+        symlink(&outside, &link).unwrap();
+        let err = prepare_profile_dir(&link).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn recover_stale_lock_clears_dead_pid_and_preserves_live_pid() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("lock");
+        let prof = profile_dir(&root, "bot1", "work").unwrap();
+        prepare_profile_dir(&prof).unwrap();
+
+        // Missing lock is fine.
+        recover_stale_lock(&prof).unwrap();
+
+        // Spawn and wait for a short-lived process so we have a guaranteed-dead PID.
+        let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+        let dead_pid = child.id();
+        let _ = child.wait();
+
+        let lock = prof.join("SingletonLock");
+        let cookie = prof.join("SingletonCookie");
+        let socket = prof.join("SingletonSocket");
+        symlink(format!("mac.local-{dead_pid}"), &lock).unwrap();
+        std::fs::write(&cookie, "cookie").unwrap();
+        std::fs::write(&socket, "socket").unwrap();
+
+        recover_stale_lock(&prof).unwrap();
+        assert!(std::fs::symlink_metadata(&lock).is_err());
+        assert!(!cookie.exists());
+        assert!(!socket.exists());
+
+        // Live PID (our own test process) must NOT be clobbered and must return an error.
+        let live_pid = std::process::id();
+        symlink(format!("mac.local-{live_pid}"), &lock).unwrap();
+        std::fs::write(&cookie, "live-cookie").unwrap();
+        std::fs::write(&socket, "live-socket").unwrap();
+        let err = recover_stale_lock(&prof).unwrap_err();
+        assert!(err.contains(&live_pid.to_string()), "{err}");
+        assert!(std::fs::symlink_metadata(&lock).is_ok());
+        assert!(cookie.exists());
+        assert!(socket.exists());
+
+        // Non-positive PID targets are safely refused without probing process groups.
+        std::fs::remove_file(&lock).unwrap();
+        symlink("mac.local-0", &lock).unwrap();
+        assert!(recover_stale_lock(&prof).is_err());
+        assert!(std::fs::symlink_metadata(&lock).is_ok());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3447,11 +3837,157 @@ mod tests {
         assert!(parse(json!({"action": "tabs", "profile": "../escape"})).is_err());
         assert_eq!(
             profile_dir(Path::new("/b"), "bot1", "default"),
-            PathBuf::from("/b/bot1")
+            Ok(PathBuf::from("/b/browsers/bot1"))
         );
         assert_eq!(
             profile_dir(Path::new("/b"), "bot1", "work"),
-            PathBuf::from("/b/bot1--work")
+            Ok(PathBuf::from("/b/browsers/bot1--work"))
+        );
+    }
+
+    #[test]
+    fn list_profiles_and_bot_profile_dirs_scope_strictly_to_one_bot() {
+        let root = temp_dir("list");
+        let d1 = profile_dir(&root, "bot1", "default").unwrap();
+        let d2 = profile_dir(&root, "bot1", "work").unwrap();
+        let d3 = profile_dir(&root, "bot1", "client-a").unwrap();
+        let other = profile_dir(&root, "bot2", "personal").unwrap();
+        for p in [&d1, &d2, &d3, &other] {
+            prepare_profile_dir(p).unwrap();
+        }
+
+        let dirs = bot_profile_dirs(&root, "bot1");
+        assert_eq!(
+            dirs,
+            vec![
+                ("client-a".into(), d3.clone()),
+                ("default".into(), d1.clone()),
+                ("work".into(), d2.clone()),
+            ]
+        );
+        // Synthetic bot IDs containing the `--` separator never match another bot's `<bot>--<slug>` folder.
+        assert!(bot_profile_dirs(&root, "bot1--work").is_empty());
+        assert!(profile_dir(&root, "a--work", "default").is_err());
+
+        let listed = list_profiles(&root, "bot1", "qa_1");
+        assert_eq!(
+            listed,
+            vec![
+                ProfileInfo {
+                    id: "default".into(),
+                    label: "Default".into(),
+                    preset: true,
+                    exists: true,
+                },
+                ProfileInfo {
+                    id: "work".into(),
+                    label: "Work".into(),
+                    preset: true,
+                    exists: true,
+                },
+                ProfileInfo {
+                    id: "personal".into(),
+                    label: "Personal".into(),
+                    preset: true,
+                    exists: false,
+                },
+                ProfileInfo {
+                    id: "dev".into(),
+                    label: "Dev".into(),
+                    preset: true,
+                    exists: false,
+                },
+                ProfileInfo {
+                    id: "client-a".into(),
+                    label: "client-a".into(),
+                    preset: false,
+                    exists: true,
+                },
+                ProfileInfo {
+                    id: "qa_1".into(),
+                    label: "qa_1".into(),
+                    preset: false,
+                    exists: false,
+                },
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vault_fill_parses_opaque_refs_and_rejects_raw_or_malformed_inputs() {
+        let parse = |value: Value| Action::parse(&args(value));
+        assert_eq!(
+            parse(json!({
+                "action": "vault_fill",
+                "selector": " #password ",
+                "secret_ref": "vault:portal-login.1"
+            })),
+            Ok(Action::VaultFill {
+                selector: "#password".into(),
+                secret_ref: "vault:portal-login.1".into(),
+                submit: false,
+            })
+        );
+        assert_eq!(
+            parse(json!({
+                "action": "vault_fill",
+                "selector": "input[name=\"pw\"]",
+                "secret_ref": "vault:shop",
+                "submit": true
+            })),
+            Ok(Action::VaultFill {
+                selector: "input[name=\"pw\"]".into(),
+                secret_ref: "vault:shop".into(),
+                submit: true,
+            })
+        );
+        let too_long_sel = "a".repeat(513);
+        for bad in [
+            json!({"action": "vault_fill", "selector": "", "secret_ref": "vault:shop"}),
+            json!({"action": "vault_fill", "selector": "   ", "secret_ref": "vault:shop"}),
+            json!({"action": "vault_fill", "selector": "#pw\n", "secret_ref": "vault:shop"}),
+            json!({"action": "vault_fill", "selector": too_long_sel, "secret_ref": "vault:shop"}),
+            json!({"action": "vault_fill", "selector": "#pw", "secret_ref": "shop"}),
+            json!({"action": "vault_fill", "selector": "#pw", "secret_ref": "vault:"}),
+            json!({"action": "vault_fill", "selector": "#pw", "secret_ref": "vault:bad name"}),
+            json!({"action": "vault_fill", "selector": "#pw", "secret_ref": "raw-password-value"}),
+            json!({"action": "vault_fill", "selector": "#pw"}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn site_guard_enforces_exact_host_and_https_or_loopback_http_only() {
+        let guard = site_guard_js("example.com");
+        assert!(guard.contains("location.hostname === \"example.com\""));
+        assert!(guard.contains("location.protocol === 'https:'"));
+        assert!(guard.contains(
+            "location.protocol === 'http:' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1')"
+        ));
+
+        let script = vault_fill_script("example.com", "#pw", "val", false);
+        assert!(script.contains("window.__bateSecret"));
+        assert!(script.contains("return 'other site'"));
+        assert!(script.contains("return 'not editable'"));
+    }
+
+    #[test]
+    fn redact_scrubs_json_escaped_and_base64_encoded_secrets() {
+        let secrets = [Secret {
+            name: "portal".into(),
+            site: "example.com".into(),
+            profile: String::new(),
+            value: r#"ab/c"d\e"#.into(),
+        }];
+        // Base64 of `ab/c"d\e` (8 bytes: 61 62 2f 63 22 64 5c 65) = `YWIvYyJkXGU=`
+        let text =
+            r#"raw=ab/c"d\e json=ab/c\"d\\e slash=ab\/c\"d\\e b64=YWIvYyJkXGU= b64np=YWIvYyJkXGU"#;
+        assert_eq!(
+            redact(text, &secrets),
+            "raw=[secret portal] json=[secret portal] slash=[secret portal] b64=[secret portal] b64np=[secret portal]"
         );
     }
 }

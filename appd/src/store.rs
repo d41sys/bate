@@ -439,7 +439,7 @@ impl Ledger {
 /// Every relation is a foreign key: the rows of a bot go with it (`ON DELETE CASCADE`), and a
 /// bot's project and a project's lead are cleared when what they point at is deleted.
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, project TEXT REFERENCES projects(id) ON DELETE SET NULL);
+CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, project TEXT REFERENCES projects(id) ON DELETE SET NULL, browser_profile TEXT NOT NULL DEFAULT 'default');
 CREATE INDEX IF NOT EXISTS bots_project ON bots(project);
 CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, touched_at INTEGER NOT NULL, session TEXT, title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, ephemeral INTEGER NOT NULL DEFAULT 0, expires_at INTEGER);
 CREATE INDEX IF NOT EXISTS conversations_bot ON conversations(bot, touched_at);
@@ -795,6 +795,13 @@ fn migrate(conn: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS file_copies_turn ON file_copies(bot, turn_id, n)",
         [],
     )?;
+    // And one before a bot chose a named browser profile.
+    if !has_column(&tx, "bots", "browser_profile")? {
+        tx.execute(
+            "ALTER TABLE bots ADD COLUMN browser_profile TEXT NOT NULL DEFAULT 'default'",
+            [],
+        )?;
+    }
     if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
         let known = "IN (SELECT id FROM bots)";
@@ -1748,6 +1755,31 @@ impl Store {
             .map(drop)
     }
 
+    /// The named browser profile chosen for `bot`; defaults to `"default"`.
+    pub fn browser_profile(&self, bot: &str) -> Result<String> {
+        let row: Option<String> = self
+            .0
+            .query_row(
+                "SELECT browser_profile FROM bots WHERE id = ?1",
+                [bot],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(row
+            .and_then(|raw| proto::browser::normalize_profile(&raw).ok())
+            .unwrap_or_else(|| proto::browser::DEFAULT_PROFILE.to_owned()))
+    }
+
+    /// Sets the named browser profile for `bot`. Caller must pass a normalized profile slug.
+    pub fn set_browser_profile(&self, bot: &str, profile: &str) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE bots SET browser_profile = ?2 WHERE id = ?1",
+                [bot, profile],
+            )
+            .map(drop)
+    }
+
     /// The bot's instructions, avatar and colour; empty when never set.
     pub fn profile(&self, bot: &str) -> Result<Profile> {
         self.0
@@ -2691,7 +2723,9 @@ impl Store {
                 .query_map([bot], |r| r.get(0))?
                 .collect::<Result<_>>()?;
             for name in names {
-                kc(keychain::delete(&account(bot, &name)))?;
+                let key = account(bot, &name);
+                kc(keychain::delete(&key))?;
+                crate::log::unregister_secret(&key);
             }
         }
         let connectors: Vec<(String, StoredConnector)> = {
@@ -5125,12 +5159,57 @@ impl Store {
             .collect()
     }
 
+    /// Pre-hydrates `crate::log` with every stored bot secret that can be read immediately from
+    /// the Keychain without blocking or prompting interactively. Missing items, items waiting for
+    /// macOS authorization (`Error::Waiting`), and Keychain OS errors are silently skipped.
+    pub fn hydrate_log_secrets(&self) -> usize {
+        let rows: Vec<(String, String)> = match self
+            .0
+            .prepare("SELECT bot, name FROM secrets ORDER BY bot, name")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            }) {
+            Ok(rows) => rows,
+            Err(_) => return 0,
+        };
+        let mut hydrated = 0;
+        for (bot, name) in rows {
+            let key = secret_account(&bot, &name);
+            if let Ok(Some(value)) = keychain::get_silent(&key)
+                && !value.is_empty()
+            {
+                crate::log::register_secret(key, name, value);
+                hydrated += 1;
+            }
+        }
+        hydrated
+    }
+
     /// The value of the bot's secret `name`, from the Keychain; `None` when it has none.
     pub fn secret_value(&self, bot: &str, name: &str) -> Result<Option<String>> {
-        kc(keychain::get(&secret_account(bot, name)))
+        let key = secret_account(bot, name);
+        let value = kc(keychain::get(&key))?;
+        if let Some(ref v) = value {
+            crate::log::register_secret(key, name, v);
+        }
+        Ok(value)
+    }
+
+    /// Non-interactive variant of [`Self::secret_value`] used for startup cache warming:
+    /// never spawns a Keychain authorization prompt (`Error::Waiting` is returned immediately).
+    pub fn secret_value_silent(&self, bot: &str, name: &str) -> Result<Option<String>> {
+        let key = secret_account(bot, name);
+        let value = kc(keychain::get_silent(&key))?;
+        if let Some(ref v) = value {
+            crate::log::register_secret(key, name, v);
+        }
+        Ok(value)
     }
 
     /// Keeps a secret the person typed, for `(site, profile?)`, and forgets an earlier one of that name.
+    /// The value goes to the Keychain and nowhere else: unlike `keep`, a Keychain that refuses
+    /// it fails the call, since a value in `app.db` is what this must never be.
     pub fn put_secret_scoped(
         &self,
         bot: &str,
@@ -5139,14 +5218,15 @@ impl Store {
         profile: &str,
         value: &str,
     ) -> Result<()> {
-        kc(keychain::put(&secret_account(bot, name), value))?;
-        self.0
-            .execute(
-                "INSERT INTO secrets(bot, name, site, profile) VALUES (?1, ?2, ?3, ?4) \
+        let key = secret_account(bot, name);
+        kc(keychain::put(&key, value))?;
+        self.0.execute(
+            "INSERT INTO secrets(bot, name, site, profile) VALUES (?1, ?2, ?3, ?4) \
                  ON CONFLICT(bot, name) DO UPDATE SET site = ?3, profile = ?4",
-                [bot, name, site, profile],
-            )
-            .map(drop)
+            [bot, name, site, profile],
+        )?;
+        crate::log::register_secret(key, name, value);
+        Ok(())
     }
 
     /// Forgets one secret. False when the bot has none of that name.
@@ -5159,7 +5239,9 @@ impl Store {
         if known.optional()?.is_none() {
             return Ok(false);
         }
-        kc(keychain::delete(&secret_account(bot, name)))?;
+        let key = secret_account(bot, name);
+        kc(keychain::delete(&key))?;
+        crate::log::unregister_secret(&key);
         self.0.execute(
             "DELETE FROM secrets WHERE bot = ?1 AND name = ?2",
             [bot, name],
@@ -8680,6 +8762,36 @@ mod tests {
         let reopened = Store::open(&path).unwrap();
         assert_eq!(reopened.notification_policy().unwrap(), updated);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn browser_profile_migrates_existing_bots_and_persists_across_reopen() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-browser-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        let store = Store::open(&db_path).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+        assert_eq!(store.browser_profile("b1").unwrap(), "default");
+
+        // Simulate a v2 database created before `browser_profile` existed on `bots`.
+        store
+            .0
+            .execute_batch("ALTER TABLE bots DROP COLUMN browser_profile")
+            .unwrap();
+        drop(store);
+
+        let migrated = Store::open(&db_path).unwrap();
+        assert_eq!(migrated.browser_profile("b1").unwrap(), "default");
+        migrated.set_browser_profile("b1", "work").unwrap();
+        assert_eq!(migrated.browser_profile("b1").unwrap(), "work");
+        drop(migrated);
+
+        let reopened = Store::open(&db_path).unwrap();
+        assert_eq!(reopened.browser_profile("b1").unwrap(), "work");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

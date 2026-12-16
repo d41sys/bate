@@ -6,9 +6,17 @@ group #quick @0,0,560,340 lb="Quick Ask"
   button #quick-open @457.81,12,90.19,26 lb="Open in Bate" tab
    text @465.81,17.5,74.19,15 t="Open in Bate"
  text @12,46,536,18 t="Which plums keep their shape in the pan?"
- generic #quick-answer @12,72,536,224 sc=0,0,0,0 end
+ generic #quick-answer @12,72,536,214 sc=0,0,0,0 end
   generic @12,72,402,72
    generic #m0 @28,80,370,56
     text #m0/b1 @28,80,370,56 t="Use the late blue plums: they hold their shape in the pan."
- generic @12,304,536,0
- text @12,312,536,16 t="Esc closes"
+ generic @12,294,536,0
+ generic @12,302,536,26
+  text @12,307,59.78,16 t="Esc closes"
+  generic #quick-refinements @362.25,302,185.75,26
+   button #quick-refine-shorter @362.25,302,59.52,26 lb="Shorter" tab tip="Make that shorter and more concise."
+    text @370.25,307,43.52,16 t="Shorter"
+   button #quick-refine-deeper @425.77,302,58.06,26 lb="Deeper" tab tip="Go deeper with more detail and concrete specifics."
+    text @433.77,307,42.06,16 t="Deeper"
+   button #quick-refine-simpler @487.83,302,60.17,26 lb="Simpler" tab tip="Explain that more simply in plain language."
+    text @495.83,307,44.17,16 t="Simpler"

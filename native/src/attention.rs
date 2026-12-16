@@ -79,18 +79,39 @@ pub fn changes_attention(frame: &Value) -> bool {
     }
 }
 
-/// The groups that have a card, in order, each with its newest first.
+/// Whether `item` has any pending high-risk approval question.
+pub fn has_high_risk(item: &AttentionItem) -> bool {
+    item.questions.iter().any(|q| q.risk.is_some())
+}
+
+/// The first pending high-risk category on `item`, if any.
+pub fn risk_category(item: &AttentionItem) -> Option<proto::risk::RiskCategory> {
+    item.questions
+        .iter()
+        .find_map(|q| q.risk.as_ref().map(|r| r.category))
+}
+
+/// The groups that have a card, in order, each with its newest first. High-risk pending approvals
+/// surface first within "Needs you".
 pub fn grouped(items: &[AttentionItem]) -> Vec<(Section, &'static str, Vec<&AttentionItem>)> {
     let mut newest: Vec<&AttentionItem> = items.iter().collect();
     newest.sort_by_key(|i| std::cmp::Reverse(i.at_ms));
     SECTIONS
         .iter()
         .filter_map(|(section, title)| {
-            let members: Vec<&AttentionItem> = newest
+            let mut members: Vec<&AttentionItem> = newest
                 .iter()
                 .copied()
                 .filter(|i| section_of(i) == Some(*section))
                 .collect();
+            if *section == Section::Needs {
+                members.sort_by_key(|i| {
+                    (
+                        std::cmp::Reverse(has_high_risk(i)),
+                        std::cmp::Reverse(i.at_ms),
+                    )
+                });
+            }
             (!members.is_empty()).then_some((*section, *title, members))
         })
         .collect()
@@ -316,5 +337,46 @@ mod tests {
         assert!(ago(i64::MIN, 0).ends_with(" days ago"));
         assert_eq!(ago(i64::MAX, i64::MIN), "Just now");
         assert!(ago(i64::MIN, i64::MAX).ends_with(" days ago"));
+    }
+
+    #[test]
+    fn high_risk_questions_surface_first_in_needs_you() {
+        let high_risk: Vec<Question> = serde_json::from_value(json!([{
+            "question": "q-pay",
+            "title": "Browser: click element 2",
+            "options": ["Approve", "Deny"],
+            "kind": "browser_act",
+            "target": "browser_act:click",
+            "risk": {
+                "category": "payment",
+                "action": "Click \"Place order\"",
+                "target": "shop.example/checkout",
+                "impact": "May charge money."
+            }
+        }]))
+        .unwrap();
+        let items = [
+            AttentionItem {
+                questions: asking(),
+                at_ms: 20,
+                ..item("regular")
+            },
+            AttentionItem {
+                questions: high_risk,
+                at_ms: 10,
+                ..item("checkout")
+            },
+        ];
+        assert!(has_high_risk(&items[1]));
+        assert!(!has_high_risk(&items[0]));
+        assert_eq!(
+            risk_category(&items[1]),
+            Some(proto::risk::RiskCategory::Payment)
+        );
+        let groups = grouped(&items);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, Section::Needs);
+        let order: Vec<_> = groups[0].2.iter().map(|i| i.bot.as_str()).collect();
+        assert_eq!(order, ["checkout", "regular"]);
     }
 }

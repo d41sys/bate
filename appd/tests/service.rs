@@ -4026,6 +4026,7 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // Secrets are typed in the window on this Mac: a device can neither read, set nor remove one.
         "answer_secret",
         "list_secrets",
+        "put_secret",
         "remove_secret",
         // What a connector marks read-only is confirmed by the person who was shown it, in the window on this Mac.
         "confirm_read_tools",
@@ -8642,6 +8643,371 @@ fn a_secret_goes_only_into_a_password_field_and_a_page_that_unmasks_it_does_not_
 }
 
 #[test]
+fn put_secret_and_blind_vault_fill_authenticate_loopback_form_with_zero_leaks() {
+    build_engine();
+    let pid = std::process::id();
+    let login_pw = format!("kettle pw/{pid}/\"&\\");
+    let api_tok = format!("kettle-tok/{pid}/?+end");
+    let other_host_pw = format!("kettle-other-{pid}");
+
+    // Helper encodings to verify zero leakage in every representation.
+    let all_encodings = |val: &str| -> Vec<String> {
+        let mut forms = vec![val.to_owned()];
+        let pct = |form: bool| -> String {
+            let mut out = String::new();
+            for b in val.bytes() {
+                match b {
+                    b'*' if form => out.push('*'),
+                    b'~' if !form => out.push('~'),
+                    b' ' if form => out.push('+'),
+                    b'-' | b'.' | b'_' => out.push(b as char),
+                    b if b.is_ascii_alphanumeric() => out.push(b as char),
+                    b => out.push_str(&format!("%{b:02X}")),
+                }
+            }
+            out
+        };
+        forms.push(pct(false));
+        forms.push(pct(true));
+        let j = serde_json::to_string(val).unwrap();
+        let j_inner = j[1..j.len() - 1].to_owned();
+        forms.push(j_inner.replace('/', "\\/"));
+        forms.push(j_inner);
+        let b64 = |alpha: &[u8; 64], pad: bool| -> String {
+            let mut out = String::new();
+            for chunk in val.as_bytes().chunks(3) {
+                let b0 = u32::from(chunk[0]);
+                let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+                let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+                let t = (b0 << 16) | (b1 << 8) | b2;
+                out.push(alpha[((t >> 18) & 0x3f) as usize] as char);
+                out.push(alpha[((t >> 12) & 0x3f) as usize] as char);
+                if chunk.len() > 1 {
+                    out.push(alpha[((t >> 6) & 0x3f) as usize] as char);
+                } else if pad {
+                    out.push('=');
+                }
+                if chunk.len() > 2 {
+                    out.push(alpha[(t & 0x3f) as usize] as char);
+                } else if pad {
+                    out.push('=');
+                }
+            }
+            out
+        };
+        const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        forms.push(b64(STD, true));
+        forms.push(b64(STD, false));
+        forms.push(b64(URL, true));
+        forms.push(b64(URL, false));
+        forms
+    };
+
+    // Local loopback HTTP login server serving a real form and echoing submitted values back
+    // in raw, URL-encoded, form-encoded, JSON-escaped, and base64 forms.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let site = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let received_bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let captured = received_bodies.clone();
+    let echo_pw_forms = all_encodings(&login_pw);
+    let echo_tok_forms = all_encodings(&api_tok);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            if reader.read_line(&mut first).is_err() || first.is_empty() {
+                continue;
+            }
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body);
+            }
+            let path = first.split(' ').nth(1).unwrap_or("");
+            if path == "/favicon.ico" {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                continue;
+            }
+            let html = if path == "/login" {
+                "<title>Loopback Login</title>\
+                 <script>addEventListener('input', e => { if (e.target.id === 'password') e.target.type = 'text'; });</script>\
+                 <form method='POST' action='/auth'>\
+                   <input id='username' name='user' type='text' value='alice'>\
+                   <input id='password' name='pw' type='password'>\
+                   <textarea id='api_key' name='tok'></textarea>\
+                   <button type='submit'>Sign in</button>\
+                 </form>\
+                 <div id='notes'>not editable</div>"
+                    .to_owned()
+            } else if path == "/auth" {
+                let body_str = String::from_utf8_lossy(&body).into_owned();
+                captured.lock().unwrap().push(body_str.clone());
+                // Deliberately echo raw + all encoded forms in the page body to verify scrubbing.
+                format!(
+                    "<title>Authenticated</title><p>body={body_str}</p><p>pw_forms={}</p><p>tok_forms={}</p>",
+                    echo_pw_forms.join(" "),
+                    echo_tok_forms.join(" "),
+                )
+            } else {
+                "<title>Other</title>".to_owned()
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
+                html.len()
+            );
+        }
+    });
+
+    let call = |id: &str, tool: &str, args: Value| {
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": id, "type": "function",
+            "function": {"name": tool, "arguments": args.to_string()}}]}}]})
+    };
+    let (model_url, requests) = scripted_model(vec![
+        call(
+            "c1",
+            "browser",
+            json!({"action": "open", "url": format!("{site}/login")}),
+        ),
+        // Domain mismatch: secret is for example.com, page is 127.0.0.1.
+        call(
+            "c2",
+            "browser_vault_fill",
+            json!({"selector": "#password", "secret_ref": "vault:other_host"}),
+        ),
+        // Non-editable DOM node refused.
+        call(
+            "c3",
+            "browser_vault_fill",
+            json!({"selector": "#notes", "secret_ref": "vault:login_pw"}),
+        ),
+        // Non-opaque reference rejected before reaching browser.
+        call(
+            "c4",
+            "browser_vault_fill",
+            json!({"selector": "#password", "secret_ref": "login_pw"}),
+        ),
+        // Valid selector-targeted blind fill into password field (which page JS unmasks to text).
+        call(
+            "c5",
+            "browser_vault_fill",
+            json!({"selector": "#password", "secret_ref": "vault:login_pw"}),
+        ),
+        // Backspace read-back on the filled secret element is blocked.
+        call(
+            "c6",
+            "browser",
+            json!({"action": "press", "key": "Backspace"}),
+        ),
+        // Valid blind fill into textarea + form submit via `browser` action `vault_fill`.
+        call(
+            "c7",
+            "browser",
+            json!({"action": "vault_fill", "selector": "#api_key", "secret_ref": "vault:api_tok", "submit": true}),
+        ),
+        call("c8", "browser", json!({"action": "look"})),
+        json!({"choices": [{"index": 0, "delta": {"content": "Signed in."}}]}),
+    ]);
+
+    let home = home("vault-fill-loopback");
+    let chrome = headless_chrome(&home);
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &model_url)
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let mut other = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
+    );
+
+    // Mac-only `put_secret` RPC validation and registration (never echoes value).
+    for bad in [
+        json!({"bot": bot, "name": "bad name", "site": "127.0.0.1", "value": "x"}),
+        json!({"bot": bot, "name": "ok", "site": "ftp://example.com", "value": "x"}),
+        json!({"bot": bot, "name": "ok", "site": "127.0.0.1", "value": ""}),
+        json!({"bot": bot, "name": "ok", "site": "127.0.0.1", "value": "line1\nline2"}),
+    ] {
+        assert_eq!(refused(&mut w, "put_secret", bad), "bad_request");
+    }
+    let put1 = w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "login_pw", "site": format!("{site}/login"), "value": login_pw}),
+    );
+    assert_eq!(
+        put1,
+        json!({"name": "login_pw", "site": "127.0.0.1", "ref": "vault:login_pw"})
+    );
+    let put2 = w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "api_tok", "site": "127.0.0.1", "value": api_tok}),
+    );
+    assert_eq!(
+        put2,
+        json!({"name": "api_tok", "site": "127.0.0.1", "ref": "vault:api_tok"})
+    );
+    let put3 = w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "other_host", "site": "https://Example.COM:443/login", "value": other_host_pw}),
+    );
+    assert_eq!(
+        put3,
+        json!({"name": "other_host", "site": "example.com", "ref": "vault:other_host"})
+    );
+
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
+    loop {
+        let f = w.wait_for(|f| {
+            f["type"] == "transcript"
+                && matches!(f["entry"]["type"].as_str(), Some("question" | "turn_end"))
+        });
+        let entry = &f["entry"];
+        if entry["type"] == "turn_end" {
+            assert_eq!(entry["reason"], "done", "{f}");
+            break;
+        }
+        // `submit: true` on `vault_fill` is a Tier-3 hard-stop: Approve/Deny only.
+        assert_eq!(entry["kind"], "browser_act", "{f}");
+        assert_eq!(entry["options"], json!(["Approve", "Deny"]), "{f}");
+        w.send(
+            "answer",
+            json!({"bot": bot, "question": entry["question"], "choice": "Approve"}),
+        );
+    }
+
+    // Verify tool outcomes seen by the model.
+    let shown: Vec<Value> = requests.try_iter().collect();
+    assert_eq!(shown.len(), 9);
+    let result = |id: &str| {
+        shown[8]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["tool_call_id"] == id)
+            .unwrap_or_else(|| panic!("no result for {id}"))["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        result("c2").contains("Nothing was filled: this page is not on example.com"),
+        "{}",
+        result("c2")
+    );
+    assert!(
+        result("c3").contains("Nothing was filled: `#notes` must be an editable input"),
+        "{}",
+        result("c3")
+    );
+    assert!(result("c4").contains("vault:<name>"), "{}", result("c4"));
+    assert!(
+        result("c5").contains("[2] password field \"pw\""),
+        "{}",
+        result("c5")
+    );
+    assert!(
+        result("c6").contains("Nothing was pressed: the field holds a secret"),
+        "{}",
+        result("c6")
+    );
+    assert!(result("c7").contains("Authenticated"), "{}", result("c7"));
+    assert!(
+        result("c7").contains("[secret login_pw]"),
+        "{}",
+        result("c7")
+    );
+    assert!(
+        result("c7").contains("[secret api_tok]"),
+        "{}",
+        result("c7")
+    );
+    assert!(
+        result("c8").contains("[secret login_pw]"),
+        "{}",
+        result("c8")
+    );
+    assert!(
+        result("c8").contains("[secret api_tok]"),
+        "{}",
+        result("c8")
+    );
+
+    // Verify the loopback login server received the exact form-submitted secret values.
+    let bodies = received_bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    let form_pw = all_encodings(&login_pw)[2].clone();
+    let form_tok = all_encodings(&api_tok)[2].clone();
+    assert!(
+        bodies[0].contains(&format!("pw={form_pw}")),
+        "server did not receive exact password: {}",
+        bodies[0]
+    );
+    assert!(
+        bodies[0].contains(&format!("tok={form_tok}")),
+        "server did not receive exact api token: {}",
+        bodies[0]
+    );
+    assert!(!bodies[0].contains(&other_host_pw), "{}", bodies[0]);
+
+    // Zero-leak verification across model prompts/tool outputs, socket frames, stored transcript,
+    // SQLite DB, daemon logs, and all non-browser/non-keychain files in APPD_HOME.
+    let all_requests_text: String = shown.iter().map(Value::to_string).collect();
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+    let frames = format!("{}{}", frames_so_far(&mut other), frames_so_far(&mut w));
+    let daemon_log = fs::read_to_string(home.join("logs/appd.log")).unwrap_or_default();
+
+    for secret in [&login_pw, &api_tok, &other_host_pw] {
+        for encoded in all_encodings(secret) {
+            assert!(
+                !all_requests_text.contains(&encoded),
+                "leaked `{encoded}` in model requests"
+            );
+            assert!(
+                !history.contains(&encoded),
+                "leaked `{encoded}` in transcript history"
+            );
+            assert!(
+                !frames.contains(&encoded),
+                "leaked `{encoded}` in window frames"
+            );
+            assert!(
+                !daemon_log.contains(&encoded),
+                "leaked `{encoded}` in daemon log"
+            );
+            assert!(!db_holds(&home, &encoded), "leaked `{encoded}` in app.db");
+            assert_eq!(
+                files_holding(&home, &encoded),
+                Vec::<PathBuf>::new(),
+                "leaked `{encoded}` in APPD_HOME files"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_fill_while_macos_asks_about_the_secret_says_so_and_is_not_no_such_secret() {
     let home = home("secret-waits");
     let _service = start_asking(&home, |_| {});
@@ -8677,6 +9043,103 @@ fn a_fill_while_macos_asks_about_the_secret_says_so_and_is_not_no_such_secret() 
     );
     say_yes(&home, &account);
     w.wait_for(|f| f["type"] == "keychain_changed");
+}
+
+#[test]
+fn restarted_service_hydrates_keychain_secrets_into_log_redaction_at_boot_without_prompting() {
+    let home = home("boot-hydrate-secrets");
+    let pid = std::process::id();
+    let secret = format!("boot pw/{pid}/&");
+    let secret_pct = format!("boot%20pw%2F{pid}%2F%26");
+
+    // 1. Store a secret in Keychain on the first service instance, then stop it.
+    let bot = {
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let bot = w.create_bot();
+        w.ok(
+            "put_secret",
+            json!({
+                "bot": bot,
+                "name": "boot_pw",
+                "site": "127.0.0.1",
+                "value": secret,
+            }),
+        );
+        bot
+    };
+
+    // 2. Restart on the same home with an engine that immediately logs raw and percent-encoded
+    //    forms to stderr and echoes the secret in a reply, BEFORE any secret_value/put_secret call.
+    let leak_engine = home.join("leak-engine");
+    fs::write(
+        &leak_engine,
+        format!(
+            "#!/bin/sh\n\
+             echo '{{\"type\":\"ready\",\"protocol\":1}}'\n\
+             while IFS= read -r line; do\n\
+               id=$(printf '%s' \"$line\" | sed 's/^{{\"id\":\"\\([^\"]*\\)\".*/\\1/')\n\
+               ok=\"{{\\\"type\\\":\\\"response\\\",\\\"id\\\":\\\"$id\\\"}}\"\n\
+               case \"$line\" in\n\
+                 *'\"type\":\"start\"'*)\n\
+                   printf 'leak=%s pct=%s\\n' '{secret}' '{secret_pct}' >&2\n\
+                   echo \"$ok\"\n\
+                   echo '{{\"type\":\"session\",\"session\":\"s1\"}}' ;;\n\
+                 *'\"type\":\"prompt\"'*)\n\
+                   nonce=$(printf '%s' \"$line\" | sed 's/.*\"nonce\":\"\\([^\"]*\\)\".*/\\1/')\n\
+                   echo \"$ok\"\n\
+                   echo \"{{\\\"type\\\":\\\"turn_start\\\",\\\"nonce\\\":\\\"$nonce\\\"}}\"\n\
+                   printf '{{\"type\":\"text\",\"delta\":\"echo %s\"}}\\n' '{secret}'\n\
+                   echo '{{\"type\":\"turn_end\",\"reason\":\"done\"}}' ;;\n\
+                 *) echo \"$ok\" ;;\n\
+               esac\n\
+             done\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&leak_engine, fs::Permissions::from_mode(0o755)).unwrap();
+
+    {
+        let _service = Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", &leak_engine);
+        });
+        let mut w = Window::connect(&home);
+        w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ping"}));
+        let done = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+        assert_eq!(done["entry"]["reason"], "done", "{done}");
+
+        let log_path = home.join("logs/appd.log");
+        eventually("engine stderr line flushed to appd.log", || {
+            fs::read_to_string(&log_path)
+                .unwrap_or_default()
+                .contains("engine: leak=")
+        });
+        let daemon_log = fs::read_to_string(&log_path).unwrap();
+        assert!(
+            daemon_log.contains("engine: leak=[secret boot_pw] pct=[secret boot_pw]"),
+            "{daemon_log}"
+        );
+        assert!(!daemon_log.contains(&secret), "{daemon_log}");
+        assert!(!daemon_log.contains(&secret_pct), "{daemon_log}");
+
+        let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+        assert!(history.contains("echo [secret boot_pw]"), "{history}");
+        assert!(!history.contains(&secret), "{history}");
+    }
+
+    // 3. Restart under APPD_KEYCHAIN_ASK with no approval file: boot hydration must skip
+    //    Error::Waiting silently without blocking Core::run or spawning an interactive ask child.
+    {
+        let _service = start_asking(&home, |_| {});
+        let mut w = Window::connect(&home);
+        let bots = w.ok("list_bots", json!({}))["bots"].clone();
+        assert_eq!(bots.as_array().unwrap().len(), 1, "{bots}");
+        assert_eq!(
+            asked(&home, &format!("secret:{bot}:boot_pw")),
+            0,
+            "boot hydration must not spawn an interactive keychain prompt"
+        );
+    }
 }
 
 #[test]
@@ -10594,6 +11057,24 @@ impl FakeHelper {
                     ("apps", _) => {
                         json!({"type": "reply", "id": id, "output": "TextEdit\n  window 5 \"Untitled\" 500x400\n"})
                     }
+                    ("context", _) => {
+                        let ctx = serde_json::to_string(&proto::desktop::ActiveContext {
+                            app: Some("TextEdit".into()),
+                            bundle_id: Some("com.apple.TextEdit".into()),
+                            title: Some("Notes".into()),
+                            ax_summary: "[1] Window \"Notes\"\n".repeat(1200),
+                            truncated: false,
+                            permissions: proto::desktop::Permissions {
+                                accessibility,
+                                screen_recording,
+                            },
+                            permission_missing: (!accessibility).then(|| "accessibility".into()),
+                            guidance: (!accessibility)
+                                .then(|| "Allow Bate Helper in Accessibility.".into()),
+                        })
+                        .unwrap();
+                        json!({"type": "reply", "id": id, "output": ctx})
+                    }
                     ("look", Some("Gone")) => break,
                     ("screenshot", Some("FilmstripApp")) => {
                         json!({"type": "reply", "id": id, "output": "A picture of FilmstripApp.", "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})
@@ -10794,6 +11275,105 @@ fn a_bots_desktop_actions_go_to_the_helper_app_and_its_answers_come_back() {
     eventually("the helper to be gone", || {
         w.ok("get_helper", json!({}))["connected"] == false
     });
+    drop(helper);
+}
+
+#[test]
+fn denylisted_apps_cannot_be_targeted_via_desktop_and_context_is_bounded() {
+    let home = home("desktop-denylist");
+    // Add a local-only extra denylist entry inside APPD_HOME.
+    fs::write(
+        home.join(proto::desktop::DENYLIST_FILE),
+        "# local extra\nMyCorpVault\n",
+    )
+    .unwrap();
+    let opener = home.join("fake-open");
+    fs::write(
+        &opener,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+            home.join("open.log").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    let me = std::env::current_exe().unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", &me)
+            .env("APPD_OPEN", &opener);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "desktop", "level": "always"}),
+    );
+    let log = home.join("bots").join(&bot).join("desktop.log");
+    let results = || -> Vec<Value> {
+        let all = fs::read_to_string(&log).unwrap_or_default();
+        all.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let desk = |w: &mut Window, nonce: &str, what: &str| {
+        let before = results().len();
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": format!("desktop {what}")}),
+        );
+        eventually("the desktop result", || results().len() > before);
+        results().pop().unwrap()
+    };
+
+    // Built-in sensitive apps AND local extra denylist entries are refused before even starting
+    // the helper.
+    for (i, what) in [
+        "look 1Password",
+        "screenshot Bitwarden",
+        "press KeePassXC 1",
+        "type SecurityAgent secret",
+        "look MyCorpVault",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let r = desk(&mut w, &format!("d{i}"), what);
+        assert_eq!(
+            r["error"],
+            proto::desktop::SENSITIVE_APP_ERROR,
+            "must refuse `{what}`"
+        );
+    }
+    assert!(
+        !home.join("open.log").exists(),
+        "helper must not even be launched for denylisted apps"
+    );
+
+    // `desktop context` reaches the helper and returns a bounded ActiveContext strictly <= MAX_CONTEXT_BYTES.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "ctx1", "text": "desktop context"}),
+    );
+    eventually("the helper to be started", || {
+        fs::read_to_string(home.join("open.log")).is_ok_and(|log| log.ends_with('\n'))
+    });
+    let helper = FakeHelper::connect(&home, true, true, false);
+    eventually("context result", || results().len() == 6);
+    let ctx_output = results().pop().unwrap()["output"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        ctx_output.len() <= proto::desktop::MAX_CONTEXT_BYTES,
+        "len={}",
+        ctx_output.len()
+    );
+    let parsed: proto::desktop::ActiveContext = serde_json::from_str(&ctx_output).unwrap();
+    assert_eq!(parsed.app.as_deref(), Some("TextEdit"));
+    assert!(parsed.truncated);
+    assert!(parsed.ax_summary.contains("[truncated]"));
+    assert_eq!(helper.calls.lock().unwrap().len(), 1);
     drop(helper);
 }
 
@@ -24779,10 +25359,15 @@ fn rewind_keep_lesson_sets_busy_scrubs_secrets_preserves_memory_and_works_over_l
     let forked_history =
         w.ok("open_bot", json!({"bot": bot, "conversation": forked_conv}))["history"].clone();
     assert!(!forked_history.to_string().contains(&secret_val));
-    let forked_last = &forked_history.as_array().unwrap().last().unwrap()["entry"];
-    assert_eq!(forked_last["type"], "rewind_lesson", "{forked_last}");
+    let forked_lesson_entry = &forked_history
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|row| row["entry"]["type"] == "rewind_lesson")
+        .unwrap_or_else(|| panic!("expected rewind_lesson in {forked_history}"))["entry"];
     assert!(
-        forked_last["lesson"]
+        forked_lesson_entry["lesson"]
             .as_str()
             .unwrap()
             .contains("[secret site_pw]")
@@ -29496,4 +30081,673 @@ fn notifications_policy_validates_snooze_bounds_broadcasts_persists_and_allows_l
     let cleared = w2.ok("set_notifications", json!({"snoozeUntilMs": 0}));
     assert_eq!(cleared["snoozeUntilMs"], 0);
     assert_eq!(w2.ok("get_notifications", json!({}))["snoozeUntilMs"], 0);
+}
+
+/// Loopback HTTP server for live browser cookie persistence and cross-profile isolation tests:
+/// - `/set-cookie?val=<v>` sets a persistent cookie `bate_session=<v>` and renders `set:<v>`.
+/// - `/check-cookie` renders `cookie:<Cookie header or none>`.
+fn cookie_site() -> String {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let target = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .to_owned();
+            let mut cookie_header = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.trim().eq_ignore_ascii_case("cookie")
+                {
+                    cookie_header = value.trim().to_owned();
+                }
+            }
+            let (extra_headers, body) = if let Some(val) = target.strip_prefix("/set-cookie?val=") {
+                (
+                    format!("Set-Cookie: bate_session={val}; Path=/; Max-Age=3600\r\n"),
+                    format!("<!doctype html><title>Set</title><body>set:{val}</body>"),
+                )
+            } else if target == "/check-cookie" {
+                let shown = if cookie_header.is_empty() {
+                    "none".to_owned()
+                } else {
+                    cookie_header
+                };
+                (
+                    String::new(),
+                    format!("<!doctype html><title>Check</title><body>cookie:{shown}</body>"),
+                )
+            } else {
+                (
+                    String::new(),
+                    "<!doctype html><title>Home</title><body>ok</body>".to_owned(),
+                )
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    base
+}
+
+#[test]
+fn a_bot_keeps_cookies_across_restart_and_isolates_named_browser_profiles() {
+    if !Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() {
+        return;
+    }
+    let home = home("browser-profiles-live");
+    let trash = home.join("trash");
+    fs::create_dir_all(&trash).unwrap();
+    let chrome = headless_chrome(&home);
+    let site = cookie_site();
+
+    let start_service = |home: &Home| {
+        Service::start_with(home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env("APPD_CHROME", &chrome)
+                .env("APPD_TRASH", &trash)
+                .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+        })
+    };
+
+    // Session 1: set profile to `work` (uppercase normalized), store a cookie, verify it is read back.
+    let service = start_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "default");
+
+    // Path traversal / invalid profile slugs are refused.
+    let bad_id = w.send(
+        "set_bot",
+        json!({"bot": bot, "browserProfile": "../escape"}),
+    );
+    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == bad_id.as_str());
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+
+    w.ok("set_bot", json!({"bot": bot, "browserProfile": "Work"}));
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "work");
+    let listed = w.ok("list_browser_profiles", json!({"bot": bot}));
+    assert_eq!(listed["active"], "work", "{listed}");
+
+    let set_res = browse(
+        &mut w,
+        &home,
+        &bot,
+        "n1",
+        &format!("open {site}/set-cookie?val=work-cookie-42"),
+    );
+    assert!(page(&set_res).contains("set:work-cookie-42"), "{set_res}");
+    let check1 = browse(
+        &mut w,
+        &home,
+        &bot,
+        "n2",
+        &format!("open {site}/check-cookie"),
+    );
+    assert!(
+        page(&check1).contains("cookie:bate_session=work-cookie-42"),
+        "{check1}"
+    );
+
+    // Check 0700 mode on browsers root and `work` profile folder.
+    let work_dir = home.join("browsers").join(format!("{bot}--work"));
+    assert_eq!(
+        fs::metadata(home.join("browsers"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&work_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    // Full daemon + Chrome restart to prove persistent cookie storage across restarts.
+    drop(w);
+    drop(service);
+    eventually("work Chrome to exit cleanly", || {
+        fs::symlink_metadata(work_dir.join("SingletonLock")).is_err()
+    });
+
+    // Session 2: restart service on the same home, verify `work` profile & cookie persist.
+    let service = start_service(&home);
+    let mut w = Window::connect(&home);
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "work");
+    let check2 = browse(
+        &mut w,
+        &home,
+        &bot,
+        "n3",
+        &format!("open {site}/check-cookie"),
+    );
+    assert!(
+        page(&check2).contains("cookie:bate_session=work-cookie-42"),
+        "expected cookie to persist across browser/service restart: {check2}"
+    );
+
+    // Switch to `personal`: shuts down `work` Chrome and launches an isolated `--user-data-dir`.
+    w.ok("set_bot", json!({"bot": bot, "browserProfile": "personal"}));
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "personal");
+    eventually("previous work Chrome to close on profile switch", || {
+        fs::symlink_metadata(work_dir.join("SingletonLock")).is_err()
+    });
+
+    let check_personal = browse(
+        &mut w,
+        &home,
+        &bot,
+        "n4",
+        &format!("open {site}/check-cookie"),
+    );
+    assert!(
+        page(&check_personal).contains("cookie:none"),
+        "personal profile must be isolated from work cookies: {check_personal}"
+    );
+    assert!(
+        !page(&check_personal).contains("work-cookie-42"),
+        "work cookie leaked into personal profile: {check_personal}"
+    );
+
+    let personal_dir = home.join("browsers").join(format!("{bot}--personal"));
+    assert_eq!(
+        fs::metadata(&personal_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    // `list_browser_profiles` reports both on-disk profiles and active `personal`.
+    let listed = w.ok("list_browser_profiles", json!({"bot": bot}));
+    assert_eq!(listed["active"], "personal", "{listed}");
+    let profiles = listed["profiles"].as_array().unwrap();
+    let has_disk = |id: &str| {
+        profiles
+            .iter()
+            .any(|p| p["id"] == id && p["exists"] == true)
+    };
+    assert!(has_disk("work"), "{listed}");
+    assert!(has_disk("personal"), "{listed}");
+
+    // Also create a default profile folder so we verify `delete_bot` cleans up ALL profiles of the bot.
+    let default_dir = home.join("browsers").join(&bot);
+    fs::create_dir_all(&default_dir).unwrap();
+    w.ok("delete_bot", json!({"bot": bot}));
+    eventually("personal Chrome to exit on delete", || {
+        fs::symlink_metadata(personal_dir.join("SingletonLock")).is_err()
+    });
+    assert!(
+        !default_dir.exists(),
+        "default profile dir should be trashed"
+    );
+    assert!(!work_dir.exists(), "work profile dir should be trashed");
+    assert!(
+        !personal_dir.exists(),
+        "personal profile dir should be trashed"
+    );
+
+    drop(w);
+    drop(service);
+}
+
+#[test]
+fn a_device_cannot_switch_or_list_a_bots_browser_profile() {
+    let home = home("browser-profile-lan");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_bot", json!({"bot": bot, "browserProfile": "work"}));
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "work");
+
+    let port = w.ok("set_lan", json!({"on": true}))["port"]
+        .as_u64()
+        .unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let body = json!({"code": code, "name": "Phone"}).to_string();
+    let (status, _, cookie) = device.call("POST", "/api/pair", &body, true);
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let session: Value = serde_json::from_str(&device.post("/api/session", "").1).unwrap();
+    let session = session["session"].as_str().unwrap().to_owned();
+    let mut sent = 0;
+    let mut ask = |command: &str, mut frame: Value| -> Value {
+        sent += 1;
+        frame["id"] = sent.to_string().into();
+        frame["type"] = command.into();
+        let path = format!("/api/send?session={session}");
+        assert_eq!(device.post(&path, &frame.to_string()).0, 200);
+        for _ in 0..10 {
+            let path = format!("/api/recv?session={session}");
+            let (_, body, _) = device.call("GET", &path, "", true);
+            let lines: Vec<Value> = serde_json::from_str(&body).unwrap();
+            let id = sent.to_string();
+            if let Some(r) = lines
+                .into_iter()
+                .find(|v| v["type"] == "response" && v["id"] == id)
+            {
+                return r;
+            }
+        }
+        panic!("no answer");
+    };
+    ask("hello", json!({"protocol": 1}));
+
+    // Switching browserProfile via set_bot is refused over LAN.
+    for value in [json!("personal"), json!("default"), Value::Null] {
+        let answer = ask("set_bot", json!({"bot": bot, "browserProfile": value}));
+        assert_eq!(
+            (&answer["success"], &answer["code"]),
+            (&json!(false), &json!("forbidden")),
+            "{answer}"
+        );
+    }
+    assert_eq!(bot_row(&mut w, &bot)["browserProfile"], "work");
+
+    // Listing local browser profiles is refused over LAN.
+    let listed = ask("list_browser_profiles", json!({"bot": bot}));
+    assert_eq!(
+        (&listed["success"], &listed["code"]),
+        (&json!(false), &json!("forbidden")),
+        "{listed}"
+    );
+
+    // Other bot settings remain editable by the paired device.
+    let renamed = ask("set_bot", json!({"bot": bot, "name": "Renamed"}));
+    assert_eq!(renamed["success"], true, "{renamed}");
+}
+
+#[test]
+fn remote_channel_triggers_scrub_secrets_format_status_and_preview_schedule_over_socket_and_lan() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (home, telegram) = (home("as6-remote-channels"), Telegram::start());
+    // Build a synthetic secret at runtime with characters that URL-encode differently.
+    let secret_raw = format!("syn-{}/tok+val", std::process::id());
+    let secret_url = secret_raw.replace('/', "%2F").replace('+', "%2B");
+    let secret_url_lower = secret_raw.replace('/', "%2f").replace('+', "%2b");
+
+    // Local test engine that supports secret prompt capture, routine approval handoff, and
+    // intentionally echoes raw + URL-encoded secret values so we prove outbound scrubbing.
+    // The synthetic values are written into the temp engine script itself because `appd` strips
+    // non-allowlisted environment variables when spawning engines.
+    let engine = home.join("as6-engine");
+    let script = format!(
+        r#"#!/bin/sh
+AS6_RAW='{secret_raw}'
+AS6_URL='{secret_url}'
+AS6_URL_LO='{secret_url_lower}'
+echo '{{"type":"ready","protocol":1}}'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  ok="{{\"type\":\"response\",\"id\":\"$id\",\"ok\":true}}"
+  case "$line" in
+    *'"type":"start"'*|*'"type":"open"'*) echo "$ok" ;;
+    *'"type":"prompt"'*)
+      nonce=$(printf '%s' "$line" | sed -n 's/.*"nonce":"\([^"]*\)".*/\1/p')
+      case "$line" in
+        *'"text":"secret '*)
+          set -- $(printf '%s' "$line" | sed 's/.*"text":"secret \([^"]*\)".*/\1/')
+          echo "$ok"
+          echo "{{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}}"
+          echo "{{\"type\":\"question\",\"question\":\"s-$nonce\",\"title\":\"Sign in\",\"options\":[\"Deny\"],\"secret\":{{\"name\":\"$1\",\"site\":\"$2\"}}}}" ;;
+        *'NEED_APPROVAL'*)
+          echo "$ok"
+          echo "{{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}}"
+          echo '{{"type":"question","question":"q-deploy","title":"Deploy build to staging?","target":"deploy --env staging","options":["Approve","Deny"]}}' ;;
+        *)
+          echo "$ok"
+          echo "{{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}}"
+          printf '{{"type":"text","delta":"Summary raw=%s upper=%s lower=%s"}}\n' "$AS6_RAW" "$AS6_URL" "$AS6_URL_LO"
+          echo '{{"type":"turn_end","reason":"done"}}' ;;
+      esac ;;
+    *'"type":"answer"'*)
+      choice=$(printf '%s' "$line" | sed 's/.*"choice":"\([^"]*\)".*/\1/')
+      echo "$ok"
+      case "$line" in
+        *'q-deploy'*)
+          printf '{{"type":"text","delta":"Approved (%s) raw=%s upper=%s lower=%s"}}\n' "$choice" "$AS6_RAW" "$AS6_URL" "$AS6_URL_LO" ;;
+        *)
+          echo "{{\"type\":\"text\",\"delta\":\"chose $choice\"}}" ;;
+      esac
+      echo '{{"type":"turn_end","reason":"done"}}' ;;
+    *) echo "$ok" ;;
+  esac
+done
+"#
+    );
+    fs::write(&engine, script).unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", &engine)
+            .env("BATE_TELEGRAM_API", &telegram.base)
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // 1. Register synthetic Secret through the real `answer_secret` flow.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "sec-1", "text": "secret deploy-key example.com"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let qid = q["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": qid, "value": secret_raw}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    // 2. Configure Telegram channel and pair chat 7.
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+
+    // 3. Create webhook + chat routine with Telegram delivery.
+    let routine = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Deploy Check",
+                "prompt": "Report deploy status.",
+                "enabled": true,
+                "webhook": true,
+                "chat": true,
+                "deliverChannel": "telegram",
+                "deliverChat": "7",
+            }
+        }),
+    )["routine"]
+        .clone();
+    let hook_url = routine["hookUrl"].as_str().unwrap().to_owned();
+
+    // Trigger via local webhook `POST /hooks/<token>`.
+    let hook_body = "commit=abc123";
+    let head = format!("content-length: {}\r\n", hook_body.len());
+    assert_eq!(http(&hook_url, "POST", None, &head, hook_body), 202);
+
+    // Wait until both the run-started status (#2) and redacted completion summary (#3) arrive.
+    let finished_msg = telegram.heard(7, 3);
+    let sent_texts: Vec<String> = telegram
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(c, _)| *c == 7)
+        .map(|(_, t)| t.clone())
+        .collect();
+    assert!(
+        sent_texts
+            .iter()
+            .any(|m| m.contains("Running routine \"Deploy Check\"") && m.contains("webhook")),
+        "missing run-started status: {sent_texts:?}"
+    );
+    assert!(
+        sent_texts
+            .iter()
+            .any(|m| m.starts_with("[Routine: Deploy Check — Finished]\n")
+                && m.contains("[secret deploy-key]")),
+        "missing redacted finished summary: {sent_texts:?} (last={finished_msg})"
+    );
+    assert!(
+        !finished_msg.contains(&secret_raw)
+            && !finished_msg.contains(&secret_url)
+            && !finished_msg.contains(&secret_url_lower),
+        "secret leaked in webhook delivery: {finished_msg}"
+    );
+
+    // 4. Remote `/run` trigger with message_id correlation, approval handoff, and secret scrubbing.
+    w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Approve Deploy",
+                "prompt": "NEED_APPROVAL",
+                "enabled": true,
+                "chat": true,
+            }
+        }),
+    );
+    telegram.message(
+        7,
+        json!({"message_id": 555, "text": "/run Approve Deploy"}),
+        0,
+    );
+    let handoff = telegram.heard(7, 4);
+    assert!(
+        handoff.contains("Routine \"Approve Deploy\" paused")
+            && handoff.contains("Needs you: Deploy build to staging?")
+            && handoff.contains("Approve once or Deny"),
+        "{handoff}"
+    );
+    let handoff_raw = telegram.sent_raw.lock().unwrap().last().unwrap().clone();
+    assert_eq!(handoff_raw["reply_to_message_id"], 555, "{handoff_raw}");
+    assert!(!handoff_raw.to_string().contains("Always"), "{handoff_raw}");
+
+    // Approve once via callback -> final reply arrives in-thread and scrubbed of secrets.
+    telegram.callback(7, "cb-deploy", "approve:q-deploy");
+    let chat_done = telegram.heard(7, 5);
+    assert!(chat_done.contains("[secret deploy-key]"), "{chat_done}");
+    assert!(
+        !chat_done.contains(&secret_raw)
+            && !chat_done.contains(&secret_url)
+            && !chat_done.contains(&secret_url_lower),
+        "secret leaked in chat reply: {chat_done}"
+    );
+    let done_raw = telegram.sent_raw.lock().unwrap().last().unwrap().clone();
+    assert_eq!(done_raw["reply_to_message_id"], 555, "{done_raw}");
+
+    // Defense-in-depth: zero messages across the entire mock channel log ever held any secret form.
+    for raw_payload in telegram.sent_raw.lock().unwrap().iter() {
+        let serialized = raw_payload.to_string();
+        assert!(
+            !serialized.contains(&secret_raw)
+                && !serialized.contains(&secret_url)
+                && !serialized.contains(&secret_url_lower),
+            "secret leaked in outbound channel payload: {serialized}"
+        );
+    }
+
+    // 5. `preview_schedule` RPC over socket (normal + DST spring-forward gap + invalid IANA TZ).
+    let preview = w.ok(
+        "preview_schedule",
+        json!({
+            "text": "every weekday at 9:30 AM America/New_York",
+            "nowMs": 1_772_863_200_000u64, // 2026-03-07T06:00:00Z
+        }),
+    );
+    assert_eq!(preview["canonical"], "Weekdays at 09:30", "{preview}");
+    assert_eq!(preview["timezone"], "America/New_York", "{preview}");
+    assert_eq!(
+        preview["nextRuns"].as_array().unwrap().len(),
+        3,
+        "{preview}"
+    );
+    assert_eq!(
+        preview["nextRunsFormatted"].as_array().unwrap().len(),
+        3,
+        "{preview}"
+    );
+
+    let dst_preview = w.ok(
+        "preview_schedule",
+        json!({
+            "text": "every day at 2:30 AM America/New_York",
+            "nowMs": 1_772_863_200_000u64, // 2026-03-07T06:00:00Z
+        }),
+    );
+    let dst_note = dst_preview["dstNote"].as_str().unwrap_or("");
+    assert!(
+        dst_note.contains("spring-forward") && dst_note.contains("03:00"),
+        "{dst_preview}"
+    );
+
+    let bad_id = w.send(
+        "preview_schedule",
+        json!({"text": "every day at 9am Mars/Base"}),
+    );
+    let bad_resp = w.wait_for(|f| f["type"] == "response" && f["id"] == bad_id);
+    assert_eq!(bad_resp["success"], false, "{bad_resp}");
+    assert_eq!(bad_resp["code"], "invalid_schedule", "{bad_resp}");
+
+    // Oversized `preview_schedule` text (> 512 bytes) and timezone (> 64 bytes) are rejected
+    // with bounded error messages without echoing the giant inputs.
+    let huge_text = format!(
+        "every day at 9am {}",
+        "x".repeat(proto::routines::MAX_NATURAL_SCHEDULE_LEN)
+    );
+    let over_text_id = w.send("preview_schedule", json!({"text": huge_text}));
+    let over_text = w.wait_for(|f| f["type"] == "response" && f["id"] == over_text_id);
+    assert_eq!(over_text["success"], false, "{over_text}");
+    assert_eq!(over_text["code"], "invalid_schedule", "{over_text}");
+    let over_text_msg = over_text["error"].as_str().unwrap_or("");
+    assert!(
+        over_text_msg.contains("too long") && !over_text_msg.contains("xxxx"),
+        "{over_text}"
+    );
+
+    let huge_tz = format!("America/{}", "Z".repeat(proto::routines::MAX_TIMEZONE_LEN));
+    let over_tz_id = w.send(
+        "preview_schedule",
+        json!({"text": "every day at 9am", "timezone": huge_tz}),
+    );
+    let over_tz = w.wait_for(|f| f["type"] == "response" && f["id"] == over_tz_id);
+    assert_eq!(over_tz["success"], false, "{over_tz}");
+    assert_eq!(over_tz["code"], "invalid_schedule", "{over_tz}");
+    let over_tz_msg = over_tz["error"].as_str().unwrap_or("");
+    assert!(
+        over_tz_msg.contains("too long") && !over_tz_msg.contains("ZZZZ"),
+        "{over_tz}"
+    );
+
+    // 5b. Attachment messages and `Notify::Chat` routine notifications preserve `reply_to`.
+    telegram.add_file("att-thread-1", "docs/note.txt", b"hello".to_vec());
+    telegram.message(
+        7,
+        json!({
+            "message_id": 777,
+            "caption": "read this",
+            "document": {"file_id": "att-thread-1", "file_name": "note.txt", "file_size": 5},
+        }),
+        0,
+    );
+    let att_reply = telegram.heard(7, 6);
+    assert!(att_reply.contains("[secret deploy-key]"), "{att_reply}");
+    let att_raw = telegram.sent_raw.lock().unwrap().last().unwrap().clone();
+    assert_eq!(att_raw["reply_to_message_id"], 777, "{att_raw}");
+
+    w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "Precheck Skip",
+                "prompt": "Should not run.",
+                "enabled": true,
+                "chat": true,
+                "precheck": "echo nothing-new && exit 1",
+            }
+        }),
+    );
+    telegram.message(
+        7,
+        json!({"message_id": 888, "text": "/run Precheck Skip"}),
+        0,
+    );
+    let skip_reply = telegram.heard(7, 7);
+    assert!(
+        skip_reply.contains("skipped") && skip_reply.contains("precheck"),
+        "{skip_reply}"
+    );
+    let skip_raw = telegram.sent_raw.lock().unwrap().last().unwrap().clone();
+    assert_eq!(skip_raw["reply_to_message_id"], 888, "{skip_raw}");
+
+    // 6. `preview_schedule` is allowed over LAN for paired devices (read-only pure computation).
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let lan_code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": lan_code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body, _) = device.call("POST", "/api/session", "", true);
+    assert_eq!(status, 200);
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        device
+            .call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &json!({"id": "h1", "type": "hello", "protocol": 1}).to_string(),
+                true
+            )
+            .0,
+        200
+    );
+    let _ = device.call("GET", &format!("/api/recv?session={session}"), "", true);
+    assert_eq!(
+        device
+            .call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &json!({"id": "p1", "type": "preview_schedule", "text": "monthly on the 15th at 9am UTC"})
+                    .to_string(),
+                true
+            )
+            .0,
+        200
+    );
+    let (_, recv, _) = device.call("GET", &format!("/api/recv?session={session}"), "", true);
+    let batch: Value = serde_json::from_str(&recv).unwrap();
+    assert_eq!(batch[0]["success"], true, "{batch}");
+    assert_eq!(
+        batch[0]["data"]["canonical"], "Monthly on the 15th at 09:00",
+        "{batch}"
+    );
 }

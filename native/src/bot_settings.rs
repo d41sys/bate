@@ -72,6 +72,13 @@ pub fn enter(app: &mut App) -> Vec<String> {
     // A turn that ended has counted.
     app.watch(of_bot("usage", "get_usage", &["bots_changed"]));
     app.watch(of_bot("secrets", "list_secrets", &["secrets_changed"]));
+    if app.bot().is_some_and(|b| b.browser_profile.is_some()) {
+        app.watch(of_bot(
+            "browser-profiles",
+            "list_browser_profiles",
+            &["bots_changed"],
+        ));
+    }
     app.watch(Resource::new(
         key(&id, "agents"),
         "list_agents",

@@ -160,32 +160,94 @@ pub fn files_and_network(cx: Ctx<'_>) -> V {
     forms::group(k, "files", "Files and network", rows)
 }
 
-/// `Browser`: only while the person has the bot's browser.
+/// `Browser`: profile selector (when the service reports `browserProfile`) and hand-back while the
+/// person has the bot's browser.
 pub fn browser(cx: Ctx<'_>) -> Option<V> {
-    if !cx.bot.browser_taken {
-        return None;
+    let mut rows: Vec<V> = Vec::new();
+    if let Some(raw) = cx.bot.browser_profile.as_deref() {
+        let current = if raw.is_empty() {
+            proto::browser::DEFAULT_PROFILE
+        } else {
+            raw
+        };
+        let mut options: Vec<(String, String)> = proto::browser::PRESET_PROFILES
+            .iter()
+            .map(|&slug| (slug.to_owned(), proto::browser::label(slug)))
+            .collect();
+        if let Some(items) = cx
+            .app
+            .state
+            .pages
+            .get(&cx.key("browser-profiles"))
+            .and_then(|v| v["profiles"].as_array())
+        {
+            for item in items {
+                let Some(id) = item["id"].as_str().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                if !options.iter().any(|(existing, _)| existing == id) {
+                    let label = item["label"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| proto::browser::label(id));
+                    options.push((id.to_owned(), label));
+                }
+            }
+        }
+        if !options.iter().any(|(existing, _)| existing == current) {
+            options.push((current.to_owned(), proto::browser::label(current)));
+        }
+        let shown: Vec<(&str, &str)> = options
+            .iter()
+            .map(|(v, l)| (v.as_str(), l.as_str()))
+            .collect();
+        let id = cx.bot.id.clone();
+        let choice = cx.select(
+            "browser-profile",
+            "Browser profile",
+            &shown,
+            current,
+            move |app, value| {
+                run(
+                    app,
+                    &id,
+                    "browser-profile",
+                    "set_bot",
+                    json!({"bot": id, "browserProfile": value}),
+                );
+            },
+        );
+        rows.push(
+            row_of(cx, "Browser profile")
+                .hint("Each profile keeps its own cookies and sign-ins in a separate folder. Switching restarts this bot's browser.")
+                .saved("browser-profile")
+                .failing("browser-profile")
+                .control(choice),
+        );
     }
-    let id = cx.bot.id.clone();
-    let button = controls::small(
-        cx.k,
-        cx.key("hand-back"),
-        "Hand it back",
-        "Hand it back",
-        false,
-    )
-    .on_press(move |app: &mut App| {
-        run(app, &id, "browser", "hand_back_browser", json!({"bot": id}))
-    });
-    Some(forms::group(
-        cx.k,
-        "browser",
-        "Browser",
-        vec![
+    if cx.bot.browser_taken {
+        let id = cx.bot.id.clone();
+        let button = controls::small(
+            cx.k,
+            cx.key("hand-back"),
+            "Hand it back",
+            "Hand it back",
+            false,
+        )
+        .on_press(move |app: &mut App| {
+            run(app, &id, "browser", "hand_back_browser", json!({"bot": id}))
+        });
+        rows.push(
             row_of(cx, "You have the bot's browser")
                 .failing("browser")
                 .control(button),
-        ],
-    ))
+        );
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(forms::group(cx.k, "browser", "Browser", rows))
 }
 
 #[cfg(test)]

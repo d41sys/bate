@@ -160,6 +160,9 @@ pub struct Question {
     pub folder: Option<String>,
     /// The bots that asked for the work the question is about, nearest first. Absent for the user's own.
     pub asked_by: Option<Vec<String>>,
+    /// Set when the action is classified as high-risk (irreversible): forces one-shot approval.
+    #[serde(default)]
+    pub risk: Option<Box<proto::risk::RiskSummary>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

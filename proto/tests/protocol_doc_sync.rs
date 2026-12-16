@@ -340,6 +340,7 @@ impl EventKind {
                 kind: None,
                 target: None,
                 secret: None,
+                risk: None,
             },
             Self::Message => Event::Message {
                 message: String::new(),

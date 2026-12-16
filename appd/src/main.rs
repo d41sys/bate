@@ -11,6 +11,7 @@ mod catalog;
 mod changes;
 mod channels;
 mod chatgpt;
+mod cli;
 mod clients;
 mod core;
 mod desktop;
@@ -28,7 +29,7 @@ mod log;
 mod login_item;
 mod login_path;
 mod mcp_bridge;
-mod mcp_cli;
+mod mcp_server;
 mod memory;
 mod notify;
 mod oauth;
@@ -67,6 +68,12 @@ const USAGE: &str = "usage:
                     print whether the service is running, its version and bot count
   appd doctor [--json]
                     run read-only health checks on data folder, socket, database, engine, helper and logs
+  appd run --bot <id-or-name> [--json] [--timeout <secs>] [--detach] [--conversation <id>] <prompt>
+                    send a prompt to a bot and print its reply (cancels on timeout unless --detach)
+  appd browser --bot <id-or-name> <action> [args...] [--json] [--timeout <secs>]
+                    drive a bot's browser through its permission and approval rules
+  appd mcp [serve] --bot <id-or-name> [--mode all|browser|memory|desktop]
+                    serve a bot's local tools over stdio JSON-RPC 2.0 MCP
   appd launch       register this appd with launchd and start it; from Bate.app, as the app's login item
   appd unregister   stop the service and remove its registration
   appd gate chatgpt [model]
@@ -76,16 +83,19 @@ const USAGE: &str = "usage:
   appd update keygen
                     print a new key for signing releases (a private and a public half)
   appd update sign <archive> <version> [url]
-                    print the signed feed.json for a release archive; the private key is in $BATE_UPDATE_KEY
-  appd mcp --bot <id>
-                    expose a bot's sandboxed browser and tools as a local stdio MCP server";
+                    print the signed feed.json for a release archive; the private key is in $BATE_UPDATE_KEY";
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    let (arg, what) = (args.next(), args.next());
-    let result = match (arg.as_deref(), what.as_deref()) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let first = args.first().map(String::as_str);
+    let second = args.get(1).map(String::as_str);
+    let result = match (first, second) {
         (None, _) => serve(),
-        (Some("status"), flag) => match (flag, args.next()) {
+        (Some("-h" | "--help"), _) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        (Some("status"), flag) => match (flag, args.get(2)) {
             (None, None) => doctor::status(false),
             (Some("--json"), None) => doctor::status(true),
             _ => {
@@ -94,7 +104,7 @@ fn main() -> ExitCode {
             }
         },
         (Some("doctor"), flag) => {
-            let json = match (flag, args.next()) {
+            let json = match (flag, args.get(2)) {
                 (None, None) => false,
                 (Some("--json"), None) => true,
                 _ => {
@@ -111,23 +121,23 @@ fn main() -> ExitCode {
                 }
             };
         }
-        (Some("gate"), Some("chatgpt")) => gate::chatgpt(args.next()),
-        (Some("keychain"), Some("ask")) => match args.next() {
-            Some(account) => keychain::ask(&account).map_err(io::Error::other),
+        (Some("run"), _) => return cli::cmd_run(&args[1..]),
+        (Some("browser"), _) => return cli::cmd_browser(&args[1..]),
+        (Some("mcp"), _) => return cli::cmd_mcp(&args[1..]),
+        (Some("gate"), Some("chatgpt")) => gate::chatgpt(args.get(2).cloned()),
+        (Some("keychain"), Some("ask")) => match args.get(2) {
+            Some(account) => keychain::ask(account).map_err(io::Error::other),
             None => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
             }
         },
         (Some("update"), Some("keygen")) => update::keygen(),
-        (Some("update"), Some("sign")) => update::sign(args.next(), args.next(), args.next()),
-        (Some("mcp"), Some("--bot")) => match args.next() {
-            Some(bot) => mcp_cli::run(&bot),
-            None => {
-                eprintln!("{USAGE}");
-                return ExitCode::from(2);
-            }
-        },
+        (Some("update"), Some("sign")) => update::sign(
+            args.get(2).cloned(),
+            args.get(3).cloned(),
+            args.get(4).cloned(),
+        ),
         (Some("launch"), _) => launch::start(),
         (Some("unregister"), _) => launch::stop().map(|removed| {
             if !removed {
