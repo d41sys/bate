@@ -1,9 +1,6 @@
 use proto::{CheckResult, ConnectorHealthState, ContextReport, Event, Op, Tokens, TurnEnd};
 use serde_json::Map;
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const PROTOCOL_DOC: &str = include_str!("../../PROTOCOL.md");
 
@@ -529,14 +526,6 @@ fn parse_table_types(doc: &str, heading: &str) -> BTreeSet<String> {
     types
 }
 
-struct TempDir(PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn protocol_doc_tables_match_proto_op_and_event_variants() {
     let unique_ops: BTreeSet<OpKind> = OpKind::ALL.iter().copied().collect();
@@ -575,73 +564,4 @@ fn protocol_doc_tables_match_proto_op_and_event_variants() {
     }
     let doc_events = parse_table_types(PROTOCOL_DOC, "## Events (engine → service)");
     assert_eq!(proto_events, doc_events, "PROTOCOL.md Events table drifted");
-}
-
-#[test]
-fn check_frames_script_is_valid_and_hardened() {
-    let script_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../window/check-frames.sh");
-    let script = fs::read_to_string(&script_path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", script_path.display()));
-
-    assert!(
-        script.contains("set +e"),
-        "done_() must disable errexit before cleanup"
-    );
-    assert!(
-        script.contains("$APPD_HOME/opened.txt"),
-        "opener script must read $APPD_HOME instead of interpolating $home"
-    );
-    assert!(
-        script.contains(r#"-S "$home/run/appd.sock""#),
-        "check-frames.sh must poll appd.sock readiness instead of blind sleep"
-    );
-
-    let status = Command::new("sh")
-        .arg("-n")
-        .arg(&script_path)
-        .status()
-        .expect("failed to invoke sh -n");
-    assert!(
-        status.success(),
-        "sh -n failed on {}",
-        script_path.display()
-    );
-
-    let opener_line = script
-        .lines()
-        .find(|line| line.contains("$APPD_HOME/opened.txt"))
-        .expect("opener creation line not found in check-frames.sh");
-
-    let tmp_dir = TempDir(
-        std::env::temp_dir().join(format!("bate check-frames opener {}", std::process::id())),
-    );
-    let _ = fs::remove_dir_all(&tmp_dir.0);
-    fs::create_dir_all(&tmp_dir.0).expect("create temp dir with spaces");
-
-    let create_status = Command::new("sh")
-        .args(["-eu", "-c", opener_line])
-        .env("home", &tmp_dir.0)
-        .status()
-        .expect("run opener creation line");
-    assert!(create_status.success(), "opener creation command failed");
-
-    let opener_path = tmp_dir.0.join("opener");
-    let chmod_status = Command::new("chmod")
-        .arg("+x")
-        .arg(&opener_path)
-        .status()
-        .expect("chmod +x opener");
-    assert!(chmod_status.success(), "chmod +x opener failed");
-
-    for arg in ["-n", "-e", "https://example.com/?from=page&x=1"] {
-        let run_status = Command::new(&opener_path)
-            .arg(arg)
-            .env("APPD_HOME", &tmp_dir.0)
-            .status()
-            .expect("execute generated opener");
-        assert!(run_status.success(), "opener failed for arg `{arg}`");
-    }
-
-    let opened = fs::read_to_string(tmp_dir.0.join("opened.txt")).expect("read opened.txt");
-    assert_eq!(opened, "-n\n-e\nhttps://example.com/?from=page&x=1\n");
 }

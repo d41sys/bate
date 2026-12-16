@@ -2,18 +2,23 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn window_dir() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+fn window_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../window")
 }
 
 fn read_window_file(rel: &str) -> String {
-    let path: PathBuf = window_dir().join(rel);
+    let path = window_dir().join(rel);
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
 #[test]
 fn shell_scripts_pass_sh_syntax_check() {
-    for rel in ["sign-dev.sh", "bundle.sh", "dev-identity.sh"] {
+    for rel in [
+        "sign-dev.sh",
+        "bundle.sh",
+        "dev-identity.sh",
+        "smoke-bundle.sh",
+    ] {
         let path = window_dir().join(rel);
         let out = Command::new("sh")
             .arg("-n")
@@ -66,6 +71,10 @@ fn info_plist_lints_and_declares_tcc_keys() {
 #[test]
 fn sign_dev_enforces_hardened_runtime() {
     let script = read_window_file("sign-dev.sh");
+    assert!(
+        script.contains("for program in appd agentcore native; do"),
+        "sign-dev.sh should sign appd, agentcore, and native"
+    );
     let codesign_lines: Vec<&str> = script
         .lines()
         .filter(|line| line.trim_start().starts_with("codesign "))
@@ -145,7 +154,13 @@ fn bundle_script_validates_plist_cleans_temps_and_verifies_nested_code() {
         !script.contains("without it a program ignores"),
         "window/bundle.sh must not keep inverted Hardened Runtime comment"
     );
+    assert!(
+        !script.contains("--native") && !script.contains("native-trial"),
+        "window/bundle.sh should build the native window directly without the old trial flag"
+    );
     for required in [
+        "cargo build --release --locked -p appd -p agentcore -p native",
+        r#"cp "$target/release/native" "$app/Contents/MacOS/bate""#,
         r"^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$",
         r"^[0-9]+(\.[0-9]+){0,2}$",
         r#"trap 'rm -rf -- "${tmp_icon:-}" "${tmp_zip:-}"' EXIT INT TERM"#,

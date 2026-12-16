@@ -785,21 +785,13 @@ fn the_panel_is_raised_has_no_frame_does_not_bring_bate_forward_and_goes_with_th
     assert_ne!(again.id(), p.id());
 }
 
-/// The web-view window puts the panel's top edge a sixth of the screen down, in the middle of the
-/// width (`place` in `window/src/quick.rs`), and gives it this size. The same anchor and fraction,
-/// on screens of several sizes and places (the origin is the bottom left of the main screen, y
-/// going up), come to the same corner.
+/// The Quick Ask panel is 560x340, placed with its top edge a sixth of the pointer screen down
+/// and centred across the screen's width. The anchor and fraction come to the same corner across
+/// screens of several sizes and places (the origin is the bottom left of the main screen, y going
+/// up).
 #[test]
-fn the_panel_is_placed_where_the_web_view_window_places_it() {
-    let web = include_str!("../../window/src/quick.rs");
-    assert!(web.contains("const WIDTH: f64 = 560.0;"));
-    assert!(web.contains("const HEIGHT: f64 = 340.0;"));
+fn the_panel_is_placed_centred_one_sixth_down_the_pointer_screen() {
     assert_eq!((quick_ask::WIDTH, quick_ask::HEIGHT), (560.0, 340.0));
-    assert!(
-        web.contains("let x = origin.x + (area.width as i32 - size.width as i32) / 2;")
-            && web.contains("let y = origin.y + area.height as i32 / 6;"),
-        "the web-view window's rule has changed: change `quick_ask::PLACE` with it"
-    );
     let WindowPlace::PointerScreenAnchored { anchor, x, y } = quick_ask::PLACE else {
         panic!("placed by an anchor");
     };
@@ -812,7 +804,6 @@ fn the_panel_is_placed_where_the_web_view_window_places_it() {
     ] {
         let area = Area::new(screen_x, screen_y, w, h);
         let (left, bottom) = place_anchored(area, size, anchor, f64::from(x), f64::from(y));
-        // The web-view window works in whole physical pixels: less than one of them apart.
         let across = (w - size.0) / 2.0;
         let down = h / 6.0;
         assert!(

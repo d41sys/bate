@@ -1,5 +1,5 @@
-//! What the application has outside its windows, as the web-view window's shell has it
-//! (`window/src/main.rs`): the menu bar with its items and chords, and the item in the status bar.
+//! What the application has outside its windows: the menu bar with its items and chords, and the
+//! item in the status bar.
 //! Both are the first window's runtime's, made from its state (weft asks for them after every
 //! turn), so what is enabled follows what is open. The app runs on with no window open, and comes
 //! back from the Dock or from the status item (`prepare` in `window`).

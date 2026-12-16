@@ -2,8 +2,8 @@
 //! of a project's surfaces (`Pane.tsx`, `pane.ts`). Only one pane is open at a time, this one or
 //! the changes' (`changes.rs`), which it shares its keys, its width rules and its look with.
 //!
-//! A file is read off the bot's folder (or its project's) by the window itself, by the rules the
-//! web view's `botfile:` address has (`window/src/files.rs`): a bot's name made of letters and
+//! A file is read off the bot's folder (or its project's) by the window itself, by strict path
+//! rules: a bot's name made of letters and
 //! digits, no part of the path starting with a dot, and never out of the folder. What it shows
 //! is the file's text (a page, as `html` or `svg`, is its source, as text); a PNG or a JPEG is
 //! drawn, whole, in the middle of the pane; a document cannot be drawn here and says so.
@@ -147,7 +147,7 @@ fn decode(s: &str) -> Option<String> {
 }
 
 /// The file `path` names for `bot`, if it is inside the folder of its project, or inside the bot's
-/// own folder, once links are followed (`locate` of `window/src/files.rs`).
+/// own folder, once links are followed.
 pub fn locate(home: &Path, bot: &str, path: &str) -> Option<PathBuf> {
     if bot.is_empty() || !bot.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return None;

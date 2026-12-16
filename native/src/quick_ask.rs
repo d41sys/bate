@@ -1,4 +1,4 @@
-//! Quick Ask (PROTOCOL.md, "Quick Ask"; `QuickAsk.tsx`, `quick.ts`, `window/src/quick.rs`): a
+//! Quick Ask (PROTOCOL.md, "Quick Ask"; `QuickAsk.tsx`, `quick.ts`): a
 //! global shortcut opens a small window over any app, to ask a bot at once. A bot, one box and
 //! Send; the answer comes in the same window, with the card of a question the bot raises, and
 //! "Open in Bate" goes on in the main window.
@@ -8,7 +8,7 @@
 //! panel is a window of its own (weft's `Window`) over a second [`App`] with a connection of its
 //! own to the service and a [`Panel`] for what only it knows; the view is [`view`].
 //!
-//! The panel is what the web-view window's is (`window/src/quick.rs`): a window with no frame at a
+//! The panel is a window with no frame at a
 //! status level, so that it shows over the windows of every app and a full-screen one's; it does
 //! not take Bate forward (the app in front stays the active one, and keeps its window), it opens on
 //! the screen the pointer is on, and it goes away when another window or app is clicked. It takes no
@@ -351,8 +351,8 @@ fn prepare(rt: &mut Runtime<App>) {
     });
 }
 
-/// Where the panel goes, as the web-view window puts it (`place` in `window/src/quick.rs`): its top
-/// edge, in the middle of the width, a sixth of the pointer's screen down.
+/// Where the panel goes: its top edge, in the middle of the width, a sixth of the pointer's screen
+/// down.
 pub const PLACE: WindowPlace = WindowPlace::PointerScreenAnchored {
     anchor: Anchor::TOP,
     x: 0.5,
