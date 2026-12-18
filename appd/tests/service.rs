@@ -22946,7 +22946,17 @@ fn connector_secrets_and_routine_hook_tokens_live_in_keychain_and_never_in_app_d
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
     let engine_in = input_of(&home, &bot);
     assert!(engine_in.contains(&env_secret), "{engine_in}");
-    assert!(engine_in.contains(&hdr_secret), "{engine_in}");
+    // Remote HTTP connector headers route through the loopback credential proxy: the raw
+    // Keychain secret never reaches the engine process.
+    assert!(
+        !engine_in.contains(&hdr_secret),
+        "raw HTTP connector secret leaked into engine input: {engine_in}"
+    );
+    assert!(
+        engine_in.contains("http://127.0.0.1:") && engine_in.contains("/proxy/"),
+        "{engine_in}"
+    );
+    assert!(engine_in.contains("Bearer bate-cred-"), "{engine_in}");
     assert!(engine_in.contains("payload-1"), "{engine_in}");
 
     // Restart: everything still loads cleanly from the Keychain alone.
