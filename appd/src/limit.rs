@@ -108,13 +108,13 @@ pub struct Egress<'a> {
 
 /// The model server's key: no engine gets it in its environment. The service hands it over for
 /// each model call.
-const KEY: &str = "BATE_MODEL_API_KEY";
+pub(crate) const KEY: &str = "BATE_MODEL_API_KEY";
 
 /// The fallback model server's key: the engine reads it, nothing else the service starts may.
 pub const FALLBACK_KEY: &str = "BATE_FALLBACK_API_KEY";
 
 /// The release signing key: never crosses into any child process.
-const UPDATE_KEY: &str = "BATE_UPDATE_KEY";
+pub(crate) const UPDATE_KEY: &str = "BATE_UPDATE_KEY";
 
 /// What a limited engine gets of the service's environment, besides `ALLOWED_BATE`:
 /// the rest may hold the user's tokens.
@@ -146,7 +146,11 @@ const WORK: &str = "BATE_WORK_DIR";
 
 /// Whether environment variable `name` may cross from the service into a limited process.
 fn allowed_env(name: &str) -> bool {
-    PASSED.contains(&name) || ALLOWED_BATE.contains(&name)
+    if name == FALLBACK_KEY {
+        return true;
+    }
+    !proto::safety::is_sensitive_env_name(name)
+        && (PASSED.contains(&name) || ALLOWED_BATE.contains(&name))
 }
 
 /// Creates or opens `folder/.tmp` without following symlinks and forces mode `0o700` on the
@@ -320,7 +324,7 @@ pub fn command_with_extra_folders(
 }
 
 #[cfg(test)]
-fn command_with_app(
+pub(crate) fn command_with_app(
     program: &Path,
     folder: &Path,
     work: &Path,
@@ -359,9 +363,11 @@ fn command_inner(
             ));
         }
         let mut command = Command::new(program);
+        proto::safety::strip_sensitive_env(&mut command);
         command
             .current_dir(folder)
             .env_remove(KEY)
+            .env_remove(FALLBACK_KEY)
             .env_remove(UPDATE_KEY)
             .env(WORK, work);
         return Ok(command);
@@ -848,12 +854,23 @@ mod tests {
         ] {
             assert!(!allowed_env(blocked), "{blocked} should be blocked");
         }
-        // Even in whole-disk mode, both model and update signing keys are stripped.
+        // Even in whole-disk mode, model, fallback, update signing keys, and any ambient
+        // sensitive env vars are stripped.
         let tmp = TempDir::new("whole-disk-env");
         let cmd = command(Path::new("/bin/sh"), &tmp.0, &tmp.0, None, true, None).unwrap();
         let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
         assert!(envs.contains(&(OsStr::new("BATE_MODEL_API_KEY"), None)));
+        assert!(envs.contains(&(OsStr::new("BATE_FALLBACK_API_KEY"), None)));
         assert!(envs.contains(&(OsStr::new("BATE_UPDATE_KEY"), None)));
+        for (k, _) in std::env::vars_os() {
+            if proto::safety::is_sensitive_env_name(&k.to_string_lossy()) {
+                assert!(
+                    envs.contains(&(k.as_os_str(), None)),
+                    "whole-disk mode missed sensitive ambient var {:?}",
+                    k
+                );
+            }
+        }
     }
 
     #[test]

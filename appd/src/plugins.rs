@@ -2,14 +2,15 @@
 //! SHA-256 pinning, permission diff preview, lazy activation (`0` processes running at boot),
 //! and 10-minute idle hibernation.
 
-use crate::{egress, paths, sys};
+use crate::{egress, limit, paths, sys};
 use ring::digest;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -23,6 +24,8 @@ const MAX_ENTRIES: usize = 1024;
 const MAX_UNPACKED_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CENTRAL_DIR_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_NESTING_DEPTH: usize = 16;
+const MAX_UNZIP_OUTPUT_BYTES: u64 = 64 * 1024;
+const UNZIP_TIMEOUT: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn idle_duration() -> Duration {
@@ -418,25 +421,173 @@ fn validate_zip_entry_path(entry: &str) -> Result<(), String> {
     Ok(())
 }
 
+enum UnzipPipeEvent {
+    Done,
+    Abort,
+}
+
+fn kill_process_group(pid: u32) {
+    let pgid = pid as libc::pid_t;
+    if pgid > 0 {
+        // SAFETY: the child was spawned with `.process_group(0)`, so `pgid` names only its own
+        // process group (itself and any descendants it spawned).
+        unsafe {
+            libc::killpg(pgid, libc::SIGKILL);
+        }
+    }
+}
+
+fn read_unzip_pipe<R: Read>(
+    mut reader: R,
+    cap: u64,
+    tx: mpsc::Sender<UnzipPipeEvent>,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut total = 0u64;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => {
+                let _ = tx.send(UnzipPipeEvent::Done);
+                return Ok(out);
+            }
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                if total > cap {
+                    drop(reader);
+                    let _ = tx.send(UnzipPipeEvent::Abort);
+                    return Err(format!("unzip output exceeded {cap} bytes"));
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                drop(reader);
+                let _ = tx.send(UnzipPipeEvent::Abort);
+                return Err(format!("cannot read unzip output: {e}"));
+            }
+        }
+    }
+}
+
+/// Runs `cmd` while holding `sys::SPAWN`, bounding stdout/stderr bytes and wall-clock time and
+/// killing its process group if it times out or exceeds output caps.
+fn run_bounded_unzip(
+    cmd: &mut Command,
+    stdout_cap: u64,
+    stderr_cap: u64,
+    timeout: Duration,
+) -> Result<(), String> {
+    proto::safety::strip_sensitive_env(cmd);
+    let mut child = {
+        let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| format!("cannot unpack .mcpb archive: {e}"))?
+    };
+    let pid = child.id();
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+
+    let (tx, rx) = mpsc::channel();
+    let tx_out = tx.clone();
+    let tx_err = tx.clone();
+    let stdout_handle = thread::spawn(move || read_unzip_pipe(stdout, stdout_cap, tx_out));
+    let stderr_handle = thread::spawn(move || read_unzip_pipe(stderr, stderr_cap, tx_err));
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let mut wait_err: Option<io::Error> = None;
+    let status = loop {
+        let mut aborted = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, UnzipPipeEvent::Abort) {
+                aborted = true;
+                break;
+            }
+        }
+        if aborted {
+            kill_process_group(pid);
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {}
+            Err(e) => {
+                wait_err = Some(e);
+                kill_process_group(pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            timed_out = true;
+            kill_process_group(pid);
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        let slice = (deadline - now).min(Duration::from_millis(20));
+        if matches!(rx.recv_timeout(slice), Ok(UnzipPipeEvent::Abort)) {
+            kill_process_group(pid);
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+    };
+    drop(tx);
+
+    let stdout_res = stdout_handle
+        .join()
+        .unwrap_or_else(|_| Err("unzip stdout reader panicked".into()));
+    let stderr_res = stderr_handle
+        .join()
+        .unwrap_or_else(|_| Err("unzip stderr reader panicked".into()));
+
+    if let Some(e) = wait_err {
+        return Err(format!("cannot wait for /usr/bin/unzip: {e}"));
+    }
+    if timed_out {
+        return Err(format!(
+            "unpacking .mcpb timed out after {} seconds",
+            timeout.as_secs()
+        ));
+    }
+    stdout_res?;
+    let stderr_bytes = stderr_res?;
+    let Some(status) = status else {
+        return Err("failed to unpack .mcpb: unzip aborted unexpectedly".into());
+    };
+    if !status.success() {
+        return Err(format!(
+            "failed to unpack .mcpb: {}",
+            String::from_utf8_lossy(&stderr_bytes).trim()
+        ));
+    }
+    Ok(())
+}
+
 /// Safely unpacks an `.mcpb` ZIP bundle into `dest`, rejecting path traversal, symlinks, and
 /// zip bombs BEFORE extracting a single byte (plus post-extraction verification as defense in
 /// depth).
 pub fn unpack_mcpb(archive: &Path, dest: &Path) -> Result<PluginManifest, String> {
     inspect_zip_archive(archive)?;
     sys::create_private_dir(dest).map_err(|e| format!("cannot create staging dir: {e}"))?;
-    let extract = Command::new("/usr/bin/unzip")
-        .args(["-qq", "-o"])
-        .arg(archive)
-        .arg("-d")
-        .arg(dest)
-        .output()
-        .map_err(|e| format!("cannot unpack .mcpb archive: {e}"))?;
-    if !extract.status.success() {
-        return Err(format!(
-            "failed to unpack .mcpb: {}",
-            String::from_utf8_lossy(&extract.stderr).trim()
-        ));
-    }
+    let mut cmd = Command::new("/usr/bin/unzip");
+    cmd.args(["-qq", "-o"]).arg(archive).arg("-d").arg(dest);
+    run_bounded_unzip(
+        &mut cmd,
+        MAX_UNZIP_OUTPUT_BYTES,
+        MAX_UNZIP_OUTPUT_BYTES,
+        UNZIP_TIMEOUT,
+    )?;
     // Defense in depth: verify no symlinks and total extracted size stays within cap.
     let mut extracted_bytes = 0u64;
     check_no_symlinks(dest, 0, &mut extracted_bytes)?;
@@ -555,7 +706,7 @@ pub fn install(source: &Path, expected_sha256: Option<&str>) -> Result<Installed
     fs::rename(&stage, &target).map_err(|e| format!("cannot activate plugin folder: {e}"))?;
     guard.disarm();
     // Persist verified SHA-256 alongside manifest.
-    let _ = fs::write(target.join(".sha256"), &sha256);
+    let _ = sys::write_private_atomic(&target.join(".sha256"), sha256.as_bytes());
     Ok(InstalledPlugin {
         id: manifest.id.clone(),
         version: manifest.version.clone(),
@@ -673,6 +824,57 @@ pub fn resolve_server_args(plugin: &InstalledPlugin) -> Vec<String> {
         .collect()
 }
 
+/// Resolves a bare command name (such as `python3`) against `PATH` so Seatbelt can canonicalize
+/// and allow-list the real executable path.
+fn resolve_executable(program: &Path) -> Result<PathBuf, String> {
+    if program.components().count() > 1 {
+        return Ok(program.to_path_buf());
+    }
+    let path_var = std::env::var_os("PATH").unwrap_or_else(|| {
+        std::ffi::OsString::from("/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin")
+    });
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(program);
+        if let Ok(meta) = fs::metadata(&candidate)
+            && meta.is_file()
+            && (meta.permissions().mode() & 0o111) != 0
+        {
+            return Ok(candidate);
+        }
+    }
+    Err(format!(
+        "cannot locate plugin command `{}` on PATH",
+        program.display()
+    ))
+}
+
+fn spawn_stdout_reader<R: Read + Send + 'static>(stdout: R, max_frame: usize) -> Receiver<Value> {
+    // Bounded channel + bounded per-line frame reader prevent a rogue plugin from OOMing `appd`.
+    let (tx, replies) = mpsc::sync_channel(256);
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut buf = Vec::new();
+        loop {
+            match proto::read_frame::<Value>(&mut reader, max_frame, &mut buf) {
+                Ok(Some(val)) => {
+                    if tx.send(val).is_err() {
+                        break;
+                    }
+                }
+                // Non-JSON line within `max_frame`: skip and keep reading.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
+                // EOF, I/O error, or oversized line (`FileTooLarge`): terminate the reader.
+                _ => break,
+            }
+        }
+    });
+    replies
+}
+
+fn is_forbidden_plugin_env(name: &str) -> bool {
+    matches!(name, limit::KEY | limit::FALLBACK_KEY | limit::UPDATE_KEY)
+}
+
 /// Running stdio MCP plugin process managed by `PluginSupervisor`.
 struct RunningPlugin {
     child: Child,
@@ -687,47 +889,92 @@ impl RunningPlugin {
         plugin: &InstalledPlugin,
         workdir: &Path,
         extra_env: &[(String, String)],
+        #[cfg(test)] app_home: Option<&Path>,
     ) -> Result<Self, String> {
-        let program = resolve_server_command(plugin);
+        let raw_program = resolve_server_command(plugin);
+        let program = resolve_executable(&raw_program)?;
         let resolved_args = resolve_server_args(plugin);
-        let mut command = Command::new(&program);
-        command
-            .args(&resolved_args)
-            .current_dir(workdir)
-            .env("BATE_PLUGIN_DIR", &plugin.dir)
-            .env("BATE_WORKSPACE", workdir)
-            .envs(&plugin.manifest.server.env)
-            .envs(extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = command.spawn().map_err(|e| {
+        #[cfg(test)]
+        let mut command = match app_home {
+            Some(app) => limit::command_with_app(
+                &program,
+                workdir,
+                workdir,
+                app,
+                Some(&plugin.dir),
+                false,
+                None,
+            ),
+            None => limit::command(&program, workdir, workdir, Some(&plugin.dir), false, None),
+        }
+        .map_err(|e| {
             format!(
-                "cannot start plugin `{}` ({}): {e}",
+                "cannot sandbox plugin `{}` ({}): {e}",
                 plugin.id,
                 program.display()
             )
         })?;
+        #[cfg(not(test))]
+        let mut command =
+            limit::command(&program, workdir, workdir, Some(&plugin.dir), false, None).map_err(
+                |e| {
+                    format!(
+                        "cannot sandbox plugin `{}` ({}): {e}",
+                        plugin.id,
+                        program.display()
+                    )
+                },
+            )?;
+        command
+            .args(&resolved_args)
+            .env_remove(limit::KEY)
+            .env_remove(limit::FALLBACK_KEY)
+            .env_remove(limit::UPDATE_KEY)
+            .env("BATE_PLUGIN_DIR", &plugin.dir)
+            .env("BATE_WORKSPACE", workdir)
+            .envs(
+                plugin
+                    .manifest
+                    .server
+                    .env
+                    .iter()
+                    .filter(|(k, _)| !is_forbidden_plugin_env(k)),
+            )
+            .envs(
+                extra_env
+                    .iter()
+                    .filter(|(k, _)| !is_forbidden_plugin_env(k))
+                    .map(|(k, v)| (k.as_str(), v.as_str())),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0);
+        // Debug/test hook for `mail-calendar` plugin E2E tests: only forward a plain relative
+        // filename so writes stay confined inside the plugin's sandboxed working folder.
+        #[cfg(debug_assertions)]
+        if let Ok(log_name) = std::env::var("BATE_MAIL_SEND_LOG")
+            && !log_name.is_empty()
+            && !log_name.contains('/')
+            && !log_name.contains('\\')
+            && !log_name.contains("..")
+            && !log_name.contains('\0')
+        {
+            command.env("BATE_MAIL_SEND_LOG", log_name);
+        }
+        let mut child = {
+            let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+            command.spawn().map_err(|e| {
+                format!(
+                    "cannot start plugin `{}` ({}): {e}",
+                    plugin.id,
+                    program.display()
+                )
+            })?
+        };
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
-        let (tx, replies) = mpsc::channel();
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        if let Ok(val) = serde_json::from_str::<Value>(line.trim())
-                            && tx.send(val).is_err()
-                        {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
+        let replies = spawn_stdout_reader(stdout, proto::MAX_EVENT_FRAME);
         let mut proc = Self {
             child,
             stdin,
@@ -790,6 +1037,7 @@ impl RunningPlugin {
 
 impl Drop for RunningPlugin {
     fn drop(&mut self) {
+        kill_process_group(self.child.id());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -800,11 +1048,21 @@ impl Drop for RunningPlugin {
 #[derive(Default)]
 pub struct PluginSupervisor {
     running: HashMap<String, RunningPlugin>,
+    #[cfg(test)]
+    app_home: Option<PathBuf>,
 }
 
 impl PluginSupervisor {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(test)]
+    fn with_app_home(app_home: PathBuf) -> Self {
+        Self {
+            running: HashMap::new(),
+            app_home: Some(app_home),
+        }
     }
 
     /// Number of currently live plugin processes (`0` at daemon boot!).
@@ -855,6 +1113,10 @@ impl PluginSupervisor {
             None => true,
         };
         if need_spawn {
+            #[cfg(test)]
+            let started =
+                RunningPlugin::spawn(plugin, workdir, extra_env, self.app_home.as_deref())?;
+            #[cfg(not(test))]
             let started = RunningPlugin::spawn(plugin, workdir, extra_env)?;
             self.running.insert(plugin.id.clone(), started);
         }
@@ -937,7 +1199,10 @@ done
     fn mcpb_sha256_verification_permission_diff_lazy_boot_and_idle_hibernation() {
         let root = std::env::temp_dir().join(format!("bate-plugins-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let app = root.join("app");
+        let work = root.join("work");
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&work).unwrap();
 
         let bundle = make_mcpb(&root, "demo-plug", &["api.example.com"]);
         let sha = file_sha256(&bundle).unwrap();
@@ -957,15 +1222,15 @@ done
         };
 
         // Lazy boot invariant: 0 plugin processes running at startup!
-        let mut sup = PluginSupervisor::new();
+        let mut sup = PluginSupervisor::with_app_home(app);
         assert_eq!(sup.active_count(), 0);
 
         // First call activates lazily and runs live stdio MCP tool E2E.
-        let tools = sup.list_tools(&installed, &root, &[]).unwrap();
+        let tools = sup.list_tools(&installed, &work, &[]).unwrap();
         assert_eq!(sup.active_count(), 1);
         assert_eq!(tools["tools"][0]["name"], "ping");
         let res = sup
-            .call_tool(&installed, &root, "ping", &Map::new(), &[])
+            .call_tool(&installed, &work, "ping", &Map::new(), &[])
             .unwrap();
         assert_eq!(res["content"][0]["text"], "pong-ok");
 
@@ -977,7 +1242,7 @@ done
 
         // Next call transparently reactivates!
         let res2 = sup
-            .call_tool(&installed, &root, "ping", &Map::new(), &[])
+            .call_tool(&installed, &work, "ping", &Map::new(), &[])
             .unwrap();
         assert_eq!(res2["content"][0]["text"], "pong-ok");
         assert_eq!(sup.active_count(), 1);
@@ -1168,6 +1433,166 @@ with zipfile.ZipFile(sys.argv[1], "w", compression=zipfile.ZIP_DEFLATED) as zf:
         .unwrap();
         let inst = read_installed_in(&root, "valid-plug").unwrap();
         assert_eq!(inst.id, "valid-plug");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stdout_reader_stops_when_plugin_line_exceeds_frame_cap() {
+        let mut stream = Vec::new();
+        stream.extend_from_slice(br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#);
+        stream.push(b'\n');
+        // Oversized line exceeding max_frame=128 causes immediate reader termination.
+        stream.extend_from_slice(br#"{"jsonrpc":"2.0","id":2,"result":{"blob":""#);
+        stream.extend_from_slice(&vec![b'a'; 512]);
+        stream.extend_from_slice(br#""}}"#);
+        stream.push(b'\n');
+        stream.extend_from_slice(br#"{"jsonrpc":"2.0","id":3,"result":{"after":true}}"#);
+        stream.push(b'\n');
+
+        let rx = spawn_stdout_reader(io::Cursor::new(stream), 128);
+        let first = rx.recv().expect("first valid frame");
+        assert_eq!(first["id"], 1);
+        assert!(
+            rx.recv().is_err(),
+            "reader must close channel on oversized line without delivering later frames"
+        );
+    }
+
+    #[test]
+    fn run_bounded_unzip_rejects_excessive_output() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "head -c 4096 /dev/zero | tr '\\0' 'x'"]);
+        let err = run_bounded_unzip(&mut cmd, 256, 256, Duration::from_secs(5)).unwrap_err();
+        assert!(
+            err.contains("exceeded 256 bytes"),
+            "expected output cap error, got: {err}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn running_plugin_enforces_seatbelt_env_scrub_and_pgid_cleanup_on_drop() {
+        let root =
+            std::env::temp_dir().join(format!("bate-plugins-sandbox-pgid-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app = root.join("app");
+        let work = root.join("work");
+        let outside = root.join("outside");
+        let plug_dir = root.join("plug");
+        for d in [&app, &work, &outside, &plug_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let outside_secret = outside.join("secret.txt");
+        fs::write(&outside_secret, "OUTSIDE_SECRET").unwrap();
+        let outside_write = outside.join("pwn.txt");
+        let bg_pid_file = work.join("bg.pid");
+
+        let manifest = PluginManifest {
+            id: "probe-plug".into(),
+            name: "Probe".into(),
+            version: "1.0.0".into(),
+            description: "Sandbox and PGID probe".into(),
+            author: None,
+            scope: Scope::Bot,
+            server: PluginServer {
+                command: "./server.sh".into(),
+                args: Vec::new(),
+                env: BTreeMap::from([
+                    ("BATE_MODEL_API_KEY".into(), "must-not-pass".into()),
+                    ("BATE_FALLBACK_API_KEY".into(), "must-not-pass".into()),
+                    ("BATE_UPDATE_KEY".into(), "must-not-pass".into()),
+                ]),
+            },
+            needs: PluginNeeds::default(),
+        };
+        let server = plug_dir.join("server.sh");
+        fs::write(
+            &server,
+            format!(
+                r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2025-06-18","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"probe","version":"1"}}}}}}\n' "$id"
+      ;;
+    *'"tools/call"'*)
+      read_ok="denied"
+      if cat '{}' >/dev/null 2>&1; then read_ok="allowed"; fi
+      write_ok="denied"
+      if (printf x > '{}') 2>/dev/null; then write_ok="allowed"; fi
+      /bin/sleep 60 </dev/null >/dev/null 2>&1 &
+      bg=$!
+      printf '%s\n' "$bg" > '{}'
+      env_val="m=$BATE_MODEL_API_KEY:f=$BATE_FALLBACK_API_KEY:u=$BATE_UPDATE_KEY"
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"read":"%s","write":"%s","env":"%s","bg":%s}}}}\n' "$id" "$read_ok" "$write_ok" "$env_val" "$bg"
+      ;;
+  esac
+done
+"#,
+                outside_secret.display(),
+                outside_write.display(),
+                bg_pid_file.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let installed = InstalledPlugin {
+            id: manifest.id.clone(),
+            version: manifest.version.clone(),
+            sha256: String::new(),
+            manifest,
+            dir: plug_dir,
+        };
+
+        let mut sup = PluginSupervisor::with_app_home(app);
+        let res = sup
+            .call_tool(
+                &installed,
+                &work,
+                "probe",
+                &Map::new(),
+                &[
+                    ("BATE_MODEL_API_KEY".into(), "extra-forbidden".into()),
+                    ("BATE_FALLBACK_API_KEY".into(), "extra-forbidden".into()),
+                    ("BATE_UPDATE_KEY".into(), "extra-forbidden".into()),
+                ],
+            )
+            .unwrap();
+
+        assert_eq!(
+            res["read"], "denied",
+            "Seatbelt must deny outside read: {res}"
+        );
+        assert_eq!(
+            res["write"], "denied",
+            "Seatbelt must deny outside write: {res}"
+        );
+        assert!(!outside_write.exists(), "outside file must not be created");
+        assert_eq!(
+            res["env"], "m=:f=:u=",
+            "sensitive Bate keys must be scrubbed: {res}"
+        );
+
+        let bg_pid = res["bg"].as_i64().expect("background child pid") as libc::pid_t;
+        assert!(bg_pid > 0);
+        // Dropping the supervisor invokes `killpg`, killing both the plugin and its grandchild.
+        sup.stop_all();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut gone = false;
+        while Instant::now() < deadline {
+            // SAFETY: signal 0 only checks whether process `bg_pid` still exists.
+            let rc = unsafe { libc::kill(bg_pid, 0) };
+            if rc != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                gone = true;
+                break;
+            }
+            thread::yield_now();
+        }
+        assert!(gone, "grandchild pid {bg_pid} survived plugin drop");
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -7,6 +7,9 @@
 use crate::tools::{OUTPUT_CAP, kill_group, lock};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{APPROVE, DENY, Kind};
+#[cfg(test)]
+use proto::safety::is_sensitive_env_name;
+use proto::safety::strip_sensitive_env;
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -330,13 +333,19 @@ fn earlier_text(path: &Path) -> Option<Option<String>> {
     }
 }
 
-fn check_acp_path(raw: &str) -> Result<PathBuf, String> {
+fn check_acp_path_in(work: &Path, raw: &str, for_write: bool) -> Result<PathBuf, String> {
     if raw == "~" || raw.starts_with("~/") {
         crate::safety::check_credential_path(Path::new(raw))?;
+        crate::safety::check_workspace_path(Path::new(raw), work, for_write)?;
     }
-    let resolved = crate::work_dir().join(raw);
+    let resolved = work.join(raw);
     crate::safety::check_credential_path(&resolved)?;
+    crate::safety::check_workspace_path(&resolved, work, for_write)?;
     Ok(resolved)
+}
+
+fn check_acp_path(raw: &str, for_write: bool) -> Result<PathBuf, String> {
+    check_acp_path_in(&crate::work_dir(), raw, for_write)
 }
 
 fn shell_escape_token(tok: &str) -> String {
@@ -588,60 +597,17 @@ fn check_terminal_hardline_inner(
     Ok(())
 }
 
-fn is_sensitive_env_name(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    if upper.starts_with("AWS_") {
-        return true;
-    }
-    if matches!(
-        upper.as_str(),
-        "BATE_MODEL_API_KEY"
-            | "BATE_FALLBACK_API_KEY"
-            | "BATE_UPDATE_KEY"
-            | "GITHUB_TOKEN"
-            | "GH_TOKEN"
-            | "GITLAB_TOKEN"
-            | "NPM_TOKEN"
-            | "PYPI_TOKEN"
-            | "HF_TOKEN"
-            | "OPENAI_API_KEY"
-            | "ANTHROPIC_API_KEY"
-            | "GEMINI_API_KEY"
-            | "GOOGLE_API_KEY"
-            | "OPENROUTER_API_KEY"
-            | "STRIPE_SECRET_KEY"
-            | "SLACK_BOT_TOKEN"
-            | "DISCORD_TOKEN"
-            | "DATABASE_URL"
-            | "REDIS_URL"
-            | "PGPASSWORD"
-            | "MYSQL_PWD"
-    ) {
-        return true;
-    }
-    const SENSITIVE_SUFFIXES: &[&str] = &[
-        "_KEY",
-        "_API_KEY",
-        "_TOKEN",
-        "_SECRET",
-        "_PASSWORD",
-        "_PASSWD",
-        "_PWD",
-        "_CREDENTIAL",
-        "_CREDENTIALS",
-        "_PRIVATE_KEY",
-        "_AUTH",
-        "_BEARER",
-        "_COOKIE",
-        "_SIGNING_KEY",
-    ];
-    SENSITIVE_SUFFIXES
-        .iter()
-        .any(|suffix| upper.ends_with(suffix))
+fn read_text_file(path: &str, line: Option<u64>, limit: Option<u64>) -> Result<String, String> {
+    read_text_file_in(&crate::work_dir(), path, line, limit)
 }
 
-fn read_text_file(path: &str, line: Option<u64>, limit: Option<u64>) -> Result<String, String> {
-    let resolved = check_acp_path(path)?;
+fn read_text_file_in(
+    work: &Path,
+    path: &str,
+    line: Option<u64>,
+    limit: Option<u64>,
+) -> Result<String, String> {
+    let resolved = check_acp_path_in(work, path, false)?;
     let at = |e: io::Error| format!("{}: {e}", resolved.display());
     let file = fs::OpenOptions::new()
         .read(true)
@@ -691,18 +657,30 @@ fn read_text_file(path: &str, line: Option<u64>, limit: Option<u64>) -> Result<S
     if out.len() > OUTPUT_CAP {
         out.truncate(out.floor_char_boundary(OUTPUT_CAP));
     }
-    Ok(out)
+    Ok(crate::safety::redact_tool_output(out))
 }
 
 fn write_text_file(path: &str, content: &str) -> Result<Option<KeptWrite>, String> {
-    let resolved = check_acp_path(path)?;
+    write_text_file_in(&crate::work_dir(), path, content)
+}
+
+fn write_text_file_in(work: &Path, path: &str, content: &str) -> Result<Option<KeptWrite>, String> {
+    let resolved = check_acp_path_in(work, path, true)?;
     let before = earlier_text(&resolved);
     if let Some(parent) = resolved.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    fs::write(&resolved, content).map_err(|e| format!("{}: {e}", resolved.display()))?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&resolved)
+        .map_err(|e| format!("{}: {e}", resolved.display()))?;
+    file.write_all(content.as_bytes())
+        .map_err(|e| format!("{}: {e}", resolved.display()))?;
     let kept = before.and_then(|earlier| {
         let real = resolved
             .parent()?
@@ -1932,7 +1910,7 @@ impl Bridge {
                     Ok(v) => v,
                     Err(e) => return self.send_error(&id, -32602, &e),
                 };
-                if let Err(e) = check_acp_path(path) {
+                if let Err(e) = check_acp_path(path, false) {
                     return self.send_error(&id, -32000, &e);
                 }
                 let path = path.to_owned();
@@ -1958,7 +1936,7 @@ impl Bridge {
                 let Some(content) = params["content"].as_str() else {
                     return self.send_error(&id, -32602, "`content` must be a string");
                 };
-                if let Err(e) = check_acp_path(path) {
+                if let Err(e) = check_acp_path(path, true) {
                     return self.send_error(&id, -32000, &e);
                 }
                 let path = path.to_owned();
@@ -2035,7 +2013,7 @@ impl Bridge {
                     Err(e) => return self.send_error(&id, -32602, &e),
                 };
                 if let Some(dir) = cwd.as_deref().filter(|d| !d.is_empty())
-                    && let Err(e) = check_acp_path(dir)
+                    && let Err(e) = check_acp_path(dir, false)
                 {
                     return self.send_error(&id, -32000, &e);
                 }
@@ -2093,7 +2071,7 @@ impl Bridge {
                 let result = {
                     let state = lock(&term.shared.state);
                     json!({
-                        "output": state.buf.text(),
+                        "output": crate::safety::redact_tool_output(state.buf.text()),
                         "truncated": state.buf.truncated,
                         "exitStatus": state.exit.as_ref().map_or(Value::Null, exit_status_json),
                     })
@@ -2228,24 +2206,18 @@ impl Bridge {
         }
         check_terminal_hardline(command, args)?;
         let dir = match cwd.filter(|c| !c.is_empty()) {
-            Some(c) => check_acp_path(c)?,
+            Some(c) => check_acp_path(c, false)?,
             None => crate::work_dir(),
         };
         let mut cmd = Command::new(command);
+        strip_sensitive_env(&mut cmd);
         cmd.args(args)
             .current_dir(&dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0);
-        for (key, _) in std::env::vars_os() {
-            if let Some(name) = key.to_str()
-                && is_sensitive_env_name(name)
-            {
-                cmd.env_remove(&key);
-            }
-        }
-        cmd.env_remove(crate::model::KEY)
+            .process_group(0)
+            .env_remove(crate::model::KEY)
             .env_remove(crate::model::FALLBACK_KEY);
         for (name, value) in env {
             if name != crate::model::KEY && name != crate::model::FALLBACK_KEY {
@@ -2321,6 +2293,7 @@ impl Bridge {
 
 fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
     let mut command = Command::new(program);
+    strip_sensitive_env(&mut command);
     command
         .args(args)
         .env_remove(crate::model::KEY)
@@ -2881,5 +2854,90 @@ mod tests {
                 "expected {name} not to be sensitive"
             );
         }
+    }
+
+    #[test]
+    fn check_acp_path_enforces_workspace_secrets_and_bateignore() {
+        let root = std::env::temp_dir().join(format!("bate-acp-path-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join("secrets")).unwrap();
+        fs::write(root.join(".bateignore"), "secrets/\n*.secret\n").unwrap();
+        fs::write(root.join(".env"), "API_KEY=demo\n").unwrap();
+        fs::write(root.join("cert.pem"), "pem\n").unwrap();
+        fs::write(root.join("priv.key"), "key\n").unwrap();
+        fs::write(root.join(".git/config"), "[core]\n").unwrap();
+        fs::write(root.join("secrets/token.txt"), "hidden\n").unwrap();
+        fs::write(root.join("notes.secret"), "hidden\n").unwrap();
+        fs::write(root.join("hello.txt"), "visible\n").unwrap();
+
+        for blocked in [
+            ".env",
+            "cert.pem",
+            "priv.key",
+            ".git/config",
+            "secrets/token.txt",
+            "notes.secret",
+        ] {
+            assert!(
+                check_acp_path_in(&root, blocked, false).is_err(),
+                "expected read of {blocked} to be blocked"
+            );
+            assert!(
+                check_acp_path_in(&root, blocked, true).is_err(),
+                "expected write of {blocked} to be blocked"
+            );
+        }
+        // `.bateignore` itself is readable but cannot be overwritten by the agent.
+        assert!(check_acp_path_in(&root, ".bateignore", false).is_ok());
+        assert!(check_acp_path_in(&root, ".bateignore", true).is_err());
+        // Normal files remain accessible.
+        assert!(check_acp_path_in(&root, "hello.txt", false).is_ok());
+        assert!(check_acp_path_in(&root, "hello.txt", true).is_ok());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_text_file_uses_o_nofollow_and_read_text_file_redacts_secrets() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("bate-acp-fs-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        // Symlink clobber rejection via O_NOFOLLOW.
+        let target = root.join("target.txt");
+        fs::write(&target, "original").unwrap();
+        let link = root.join("link.txt");
+        symlink(&target, &link).unwrap();
+        assert!(
+            write_text_file_in(&root, "link.txt", "overwritten").is_err(),
+            "write_text_file must refuse writing through a symlink"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+
+        // Regular write succeeds.
+        assert!(write_text_file_in(&root, "plain.txt", "safe content\n").is_ok());
+        assert_eq!(
+            read_text_file_in(&root, "plain.txt", None, None).unwrap(),
+            "safe content\n"
+        );
+
+        // Secret redaction on read_text_file output (synthetic token built at runtime).
+        let synthetic_tok = ["ghp_", "A1b2C3d4E5f6G7h8I9j0", "K1l2M3n4O5p6Q7r8"].concat();
+        let leaked_doc = format!("prefix {synthetic_tok} suffix\n");
+        fs::write(root.join("doc.txt"), &leaked_doc).unwrap();
+        let read_back = read_text_file_in(&root, "doc.txt", None, None).unwrap();
+        assert!(
+            !read_back.contains(&synthetic_tok),
+            "secret leaked in read_text_file: {read_back:?}"
+        );
+        assert!(
+            read_back.contains("[secret redaction:"),
+            "expected redaction notice: {read_back:?}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

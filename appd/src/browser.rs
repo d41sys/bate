@@ -1350,7 +1350,10 @@ impl Browser {
                 && !tabs.is_empty()
             {
                 let tabs_file = self.profile.with_extension("tabs.json");
-                let _ = std::fs::write(&tabs_file, json!({"tabs": tabs}).to_string());
+                let _ = crate::sys::write_private_atomic(
+                    &tabs_file,
+                    json!({"tabs": tabs}).to_string().as_bytes(),
+                );
             }
             chrome.close_gracefully();
             if self.profile_name == "ephemeral" {

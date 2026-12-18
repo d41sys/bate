@@ -367,12 +367,11 @@ fn validate_subscription_with(
 fn save(list: &[Subscription]) -> Result<(), String> {
     let path = file_path();
     if let Some(parent) = path.parent() {
-        let _ = crate::sys::create_private_dir(parent);
+        crate::sys::create_private_dir(parent)
+            .map_err(|e| format!("push subscriptions not saved: {e}"))?;
     }
-    let tmp = path.with_extension("tmp");
     let bytes = serde_json::to_vec(list).map_err(|e| e.to_string())?;
-    fs::write(&tmp, bytes)
-        .and_then(|()| fs::rename(&tmp, &path))
+    crate::sys::write_private_atomic(&path, &bytes)
         .map_err(|e| format!("push subscriptions not saved: {e}"))
 }
 

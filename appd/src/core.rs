@@ -5965,7 +5965,11 @@ impl Core {
                 if !crate::plugins::id_ok(&plugin_id) {
                     return Err(bad("`plugin` must be a valid plugin id"));
                 }
-                let tool = str_field(f, "tool")?.to_owned();
+                let tool = str_field(f, "tool")?.trim().to_owned();
+                if tool.is_empty() {
+                    return Err(bad("`tool` must be non-empty"));
+                }
+                let approved = f.get("approved").and_then(Value::as_bool) == Some(true);
                 let arguments = f
                     .get("arguments")
                     .and_then(Value::as_object)
@@ -5973,6 +5977,7 @@ impl Core {
                     .unwrap_or_default();
                 let installed = crate::plugins::read_installed(&plugin_id)
                     .map_err(|e| ("no_such_plugin", e))?;
+                let exposed = format!("{plugin_id}__{tool}");
                 let bot_opt = match f.get("bot") {
                     None | Some(Value::Null) => None,
                     Some(_) => {
@@ -5983,13 +5988,54 @@ impl Core {
                         if self.store.bot(bot).map_err(internal)?.is_none() {
                             return Err(("no_such_bot", format!("no bot `{bot}`")));
                         }
+                        if self.store.paused(bot).map_err(internal)? {
+                            return Err(("paused", format!("bot `{bot}` is paused")));
+                        }
                         Some(bot.to_owned())
                     }
                 };
+                match bot_opt.as_deref() {
+                    Some(bot) => match self.decide_alone_with_title(
+                        bot,
+                        Kind::Connector,
+                        &exposed,
+                        &format!("{plugin_id}: {tool}"),
+                        None,
+                        false,
+                    ) {
+                        Some(DENY) => {
+                            return Err((
+                                "forbidden",
+                                format!(
+                                    "plugin tool `{exposed}` is blocked or denied for bot `{bot}`"
+                                ),
+                            ));
+                        }
+                        Some(_) => {}
+                        None if approved => {}
+                        None => {
+                            return Err((
+                                "approval_required",
+                                format!(
+                                    "plugin tool `{exposed}` requires explicit user approval or a connector permission grant"
+                                ),
+                            ));
+                        }
+                    },
+                    None if approved => {}
+                    None => {
+                        return Err((
+                            "approval_required",
+                            format!("plugin tool `{exposed}` requires explicit user approval"),
+                        ));
+                    }
+                }
                 let workdir = match &bot_opt {
                     Some(bot) => paths::bot_dir(bot),
-                    None => paths::home(),
+                    None => paths::home().join("plugin-data").join(&plugin_id),
                 };
+                sys::create_private_dir(&workdir)
+                    .map_err(|e| ("internal", format!("cannot prepare plugin folder: {e}")))?;
                 let mut extra_env = vec![(
                     "BATE_APPD_SOCK".to_owned(),
                     paths::socket().to_string_lossy().into_owned(),
