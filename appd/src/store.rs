@@ -9599,5 +9599,4 @@ mod tests {
         assert_eq!(count(&store, "bot_extra_folders", "bot", "b2"), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
 }

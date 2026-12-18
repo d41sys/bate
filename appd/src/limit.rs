@@ -281,11 +281,31 @@ pub fn validate_extra_folder(path: &Path) -> Result<String, String> {
     Ok(raw.trim_end_matches('/').to_owned())
 }
 
+/// Whether `folder` is above a known credential location (under the user's home, or the system's).
+fn holds_credentials(folder: &Path, user: Option<&Path>) -> bool {
+    let lower = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect()
+    };
+    let folder = lower(folder);
+    let roots = [user, Some(Path::new("/")), Some(Path::new("/private"))];
+    SENSITIVE_SEGMENTS.iter().any(|blocked| {
+        roots.iter().flatten().any(|root| {
+            let mut credential = lower(root);
+            credential.extend(blocked.iter().map(|part| (*part).to_owned()));
+            credential.starts_with(&folder)
+        })
+    })
+}
+
 /// Why `folder` cannot be mounted as an extra folder, for a user whose home is `user` and a
 /// service whose data is in `app`.
 fn refused_extra_folder(folder: &Path, user: Option<&Path>, app: &Path) -> Option<&'static str> {
     if folder.parent().is_none() || user.is_some_and(|home| home.starts_with(folder)) {
         Some("your home folder, or a folder above it, cannot be mounted as an extra folder")
+    } else if holds_credentials(folder, user) {
+        Some("that folder holds credential folders and cannot be mounted as an extra folder")
     } else if app.starts_with(folder) {
         Some("that folder holds Bate's own data")
     } else if folder.starts_with(app) {
@@ -492,6 +512,15 @@ fn sandbox_command_with_extra(
     for extra in extra_folders {
         validate_extra_folder(&extra.path).map_err(io::Error::other)?;
         let canonical = extra.path.canonicalize()?;
+        // The stored path was canonical when it was chosen. A different one now means a link
+        // was put in its place (or in a parent): the grant was for the folder the person saw.
+        if canonical != extra.path {
+            return Err(io::Error::other(format!(
+                "extra folder {} now resolves to {}: choose it again",
+                extra.path.display(),
+                canonical.display()
+            )));
+        }
         if !canonical.is_dir() {
             return Err(io::Error::other(format!(
                 "{} is not a folder",
@@ -1444,17 +1473,79 @@ for name in [
         }
     }
 
+    #[test]
+    fn extra_folder_above_credential_folders_is_refused() {
+        let root = TempDir::new("extra-above");
+        let canon = root.0.canonicalize().unwrap();
+        let home = canon.join("u");
+        let app = canon.join("app");
+        let (ssh, gcloud, keychains) = (
+            home.join(".ssh"),
+            home.join(".config/gcloud"),
+            home.join("Library/Keychains"),
+        );
+        let plain = home.join("projects");
+        for dir in [&ssh, &gcloud, &keychains, &plain, &app] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for above in [
+            home.join(".config"),
+            home.join("Library"),
+            home.join("LIBRARY"),
+        ] {
+            assert!(
+                refused_extra_folder(&above, Some(&home), &app).is_some(),
+                "{} holds credentials",
+                above.display()
+            );
+        }
+        for above in ["/etc", "/private/etc", "/private"] {
+            assert!(refused_extra_folder(Path::new(above), Some(&home), &app).is_some());
+        }
+        assert!(refused_extra_folder(&home.join("projects"), Some(&home), &app).is_none());
+        assert!(refused_extra_folder(&home.join(".config/other"), Some(&home), &app).is_none());
+        let chosen = home.join(".config");
+        assert!(
+            resolve_extra_folder_with_homes(chosen.to_str().unwrap(), Some(&home), &app).is_err()
+        );
+    }
+
+    #[test]
+    fn extra_folder_retargeted_after_it_was_chosen_is_refused_at_spawn() {
+        let root = TempDir::new("extra-swap");
+        let canon = root.0.canonicalize().unwrap();
+        let (app, bot) = (canon.join("app"), canon.join("bot"));
+        let parent = canon.join("mount");
+        let chosen = parent.join("shared");
+        let elsewhere = canon.join("elsewhere");
+        for dir in [&app, &bot, &chosen, &elsewhere.join("shared")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let extras = [ExtraFolder::read_only(&chosen)];
+        let spawn = |extras: &[ExtraFolder]| {
+            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, extras, &app, None)
+        };
+        assert!(spawn(&extras).is_ok());
+        // The bot can write the parent: it swaps the folder for a link to another one.
+        fs::rename(&parent, canon.join("moved")).unwrap();
+        symlink(&elsewhere, &parent).unwrap();
+        assert!(chosen.is_dir());
+        let err = spawn(&extras).unwrap_err().to_string();
+        assert!(err.contains("now resolves to"), "{err}");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_sandbox_exec_enforces_extra_folder_read_only_and_read_write() {
         let root = TempDir::new("extra-seatbelt");
-        let app = root.join("app");
-        let bot = root.join("bot");
-        let ro_dir = root.join("shared-ro");
-        let rw_dir = root.join("shared-rw");
-        let outside = root.join("outside");
-        let ssh_dir = root.join(".ssh");
-        let ssh_link = root.join("link-ssh");
+        let canon = root.0.canonicalize().unwrap();
+        let app = canon.join("app");
+        let bot = canon.join("bot");
+        let ro_dir = canon.join("shared-ro");
+        let rw_dir = canon.join("shared-rw");
+        let outside = canon.join("outside");
+        let ssh_dir = canon.join(".ssh");
+        let ssh_link = canon.join("link-ssh");
         for dir in [&app, &bot, &ro_dir, &rw_dir, &outside, &ssh_dir] {
             fs::create_dir_all(dir).unwrap();
         }
