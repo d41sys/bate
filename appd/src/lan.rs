@@ -2712,5 +2712,4 @@ mod tests {
             assert_eq!(parsed["command"], cmd);
         }
     }
-
 }
