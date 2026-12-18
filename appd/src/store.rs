@@ -1250,7 +1250,7 @@ pub struct Hit {
     pub snippet: String,
 }
 
-/// A memory note where `search_memory` found a lexical, semantic, or hybrid match.
+/// A memory note where `search_memory` found a lexical, fuzzy, or hybrid match.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryHit {
@@ -1273,6 +1273,8 @@ const RECENCY_HALF_LIFE_MS: f64 = 14.0 * proto::memory::DAY_MS as f64;
 const FILTER_ONLY_SNIPPET_CHARS: usize = 80;
 /// Maximum matching memory rows ranked in memory before truncating to `limit`.
 const MEMORY_RANK_CANDIDATE_CAP: usize = 2_000;
+/// Most notes whose text the vector pass reads, after ranking every vector by cosine alone.
+const MEMORY_VECTOR_CANDIDATE_CAP: usize = 200;
 
 /// Whether `needle` can be answered directly by SQLite FTS5's `trigram` tokenizer without
 /// missing Unicode case-folded matches.
@@ -3469,7 +3471,7 @@ impl Store {
             modified_ms: u64,
             name: String,
         }
-        struct SemanticRankRow {
+        struct VectorRankRow {
             key: NoteKey,
             similarity: f32,
             pinned: bool,
@@ -3637,14 +3639,16 @@ impl Store {
         });
         let lexical_keys: Vec<NoteKey> = lexical_ranked.into_iter().map(|r| r.key).collect();
 
-        let mut semantic_ranked: Vec<SemanticRankRow> = Vec::new();
+        let mut vector_ranked: Vec<VectorRankRow> = Vec::new();
         let mut query_vec: Option<Vec<f32>> = None;
         if !parsed.positive.is_empty() && !parsed.positive.iter().any(|t| t.contains('\0')) {
             let qv = memory_vec::embed_text(&parsed.positive.join(" "));
             if memory_vec::is_nonzero(&qv) {
                 let dims = memory_vec::DIM as i64;
+                // Rank by cosine from the stored BLOB alone: no text is read, nothing is
+                // allocated per row. The file filter needs only the name.
                 let mut stmt = self.0.prepare_cached(
-                    "SELECT m.owner_key, m.bot, m.project, m.name, m.text, m.modified_ms, v.embedding \
+                    "SELECT m.id, v.name, m.modified_ms, v.embedding \
                      FROM memory_vectors v \
                      JOIN memory_index m ON m.owner_key = v.owner_key AND m.name = v.name \
                      WHERE v.dims = ?1 \
@@ -3654,30 +3658,50 @@ impl Store {
                        AND (?5 IS NULL OR m.modified_ms < ?5)",
                 )?;
                 let mut rows = stmt.query(params![dims, bot, project, after_sql, before_sql])?;
+                let mut scored: Vec<(f32, u64, i64)> = Vec::new();
                 while let Some(row) = rows.next()? {
-                    let owner_key: String = row.get(0)?;
-                    let bot_id: Option<String> = row.get(1)?;
-                    let project_id: Option<String> = row.get(2)?;
-                    let name: String = row.get(3)?;
-                    let text: String = row.get(4)?;
-                    let modified_ms: u64 = row.get(5)?;
-                    let blob: Vec<u8> = row.get(6)?;
-                    if passes_filters(&name, &text, modified_ms).is_none() {
-                        continue;
-                    }
-                    let Some(doc_vec) = memory_vec::decode_f32_le(&blob) else {
+                    let blob = row.get_ref(3)?.as_blob()?;
+                    let Some(sim) = memory_vec::cosine_with_blob(&qv, blob) else {
                         continue;
                     };
-                    if doc_vec.len() != memory_vec::DIM {
+                    if sim < memory_vec::MIN_VECTOR_SIMILARITY {
                         continue;
                     }
-                    let sim = memory_vec::cosine_similarity(&qv, &doc_vec);
-                    if sim < memory_vec::MIN_SEMANTIC_SIMILARITY {
+                    if !parsed.file_filters_lower.is_empty() {
+                        let name = row.get_ref(1)?.as_str()?.to_lowercase();
+                        if !parsed
+                            .file_filters_lower
+                            .iter()
+                            .all(|f| name.contains(f.as_str()))
+                        {
+                            continue;
+                        }
+                    }
+                    scored.push((sim, row.get(2)?, row.get(0)?));
+                }
+                drop(rows);
+                scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+                // Only the best are read: at most `candidate_cap` rows of text are loaded.
+                scored.truncate(MEMORY_VECTOR_CANDIDATE_CAP.max(limit));
+                let mut by_id = self.0.prepare_cached(
+                    "SELECT owner_key, bot, project, name, text FROM memory_index WHERE id = ?1",
+                )?;
+                for (sim, modified_ms, id) in scored {
+                    let (owner_key, bot_id, project_id, name, text): (
+                        String,
+                        Option<String>,
+                        Option<String>,
+                        String,
+                        String,
+                    ) = by_id.query_row([id], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })?;
+                    if passes_filters(&name, &text, modified_ms).is_none() {
                         continue;
                     }
                     let key = (owner_key, name.clone());
                     let pinned = proto::memory::parse_frontmatter(&text).meta.pinned;
-                    semantic_ranked.push(SemanticRankRow {
+                    vector_ranked.push(VectorRankRow {
                         key: key.clone(),
                         similarity: sim,
                         pinned,
@@ -3698,20 +3722,19 @@ impl Store {
                         }
                     });
                 }
-                semantic_ranked.sort_by(|a, b| {
+                vector_ranked.sort_by(|a, b| {
                     b.similarity
                         .total_cmp(&a.similarity)
                         .then_with(|| b.pinned.cmp(&a.pinned))
                         .then_with(|| b.modified_ms.cmp(&a.modified_ms))
                         .then_with(|| a.name.cmp(&b.name))
                 });
-                semantic_ranked.truncate(candidate_cap);
                 query_vec = Some(qv);
             }
         }
-        let semantic_keys: Vec<NoteKey> = semantic_ranked.into_iter().map(|r| r.key).collect();
+        let vector_keys: Vec<NoteKey> = vector_ranked.into_iter().map(|r| r.key).collect();
 
-        let mut fused = memory_vec::rrf_fuse(&lexical_keys, &semantic_keys, memory_vec::RRF_K);
+        let mut fused = memory_vec::rrf_fuse(&lexical_keys, &vector_keys, memory_vec::RRF_K);
         // Quantize RRF scores at 1e-12 precision so symmetric rank ties (e.g. (1,2) vs (2,1))
         // compare identically under a strictly transitive ordering and fall through to recency/pinned.
         fused.sort_by(|a, b| {
@@ -9325,7 +9348,7 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_memory_vectors_rrf_semantic_recall_backfill_and_cleanup() {
+    fn hybrid_memory_vectors_rrf_fuzzy_recall_backfill_and_cleanup() {
         let dir =
             std::env::temp_dir().join(format!("appd-store-hybrid-mem-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -9391,14 +9414,14 @@ mod tests {
             .unwrap();
         assert!(
             !typo_hits.is_empty(),
-            "semantic vector recall must recover typo query"
+            "vector recall must recover typo query"
         );
         assert_eq!(typo_hits[0].name, "oauth-policy.md");
-        assert_eq!(typo_hits[0].match_kind, memory_vec::MatchKind::Semantic);
+        assert_eq!(typo_hits[0].match_kind, memory_vec::MatchKind::Fuzzy);
         assert!(typo_hits[0].score > 0.0);
         assert!(typo_hits[0].snippet.contains("authentication tokens"));
 
-        // 2. Exact match ranks highest as `hybrid`, ahead of partial/semantic-only match.
+        // 2. Exact match ranks highest as `hybrid`, ahead of partial/fuzzy-only match.
         let exact_hits = store
             .search_memory_at(Some("a"), None, "authentication tokens", 10, now)
             .unwrap();
@@ -9436,10 +9459,7 @@ mod tests {
             .search_memory_at(Some("a"), None, "authentcation tokens", 10, now)
             .unwrap();
         assert_eq!(after_backfill[0].name, "oauth-policy.md");
-        assert_eq!(
-            after_backfill[0].match_kind,
-            memory_vec::MatchKind::Semantic
-        );
+        assert_eq!(after_backfill[0].match_kind, memory_vec::MatchKind::Fuzzy);
 
         // 6. `delete_bot` cascades and deletes all `memory_vectors` rows for bot `a` only.
         reopened.delete_bot("a").unwrap();

@@ -31352,7 +31352,7 @@ fn search_memory_hybrid_rrf_recalls_typos_and_forget_removes_vectors() {
         }),
     );
 
-    // Exact match returns `hybrid` ranked first ahead of partial semantic matches.
+    // Exact match returns `hybrid` ranked first ahead of partial fuzzy matches.
     let exact = w.ok(
         "search_memory",
         json!({"bot": bot, "text": "authentication tokens"}),
@@ -31364,16 +31364,16 @@ fn search_memory_hybrid_rrf_recalls_typos_and_forget_removes_vectors() {
     assert_eq!(exact_arr[0]["matchKind"], "hybrid", "{exact}");
     assert!(exact_arr[0]["score"].as_f64().unwrap() > 0.0, "{exact}");
 
-    // Typo query misses FTS5 lexically, yet semantic vector BLOB + RRF recalls the right note.
+    // Typo query misses FTS5 lexically, yet vector BLOB + RRF recalls the right note.
     let typo = w.ok(
         "search_memory",
         json!({"bot": bot, "text": "authentcation tokens"}),
     )["hits"]
         .clone();
     let typo_arr = typo.as_array().unwrap();
-    assert!(!typo_arr.is_empty(), "expected semantic typo hit: {typo}");
+    assert!(!typo_arr.is_empty(), "expected fuzzy typo hit: {typo}");
     assert_eq!(typo_arr[0]["name"], "auth-policy.md", "{typo}");
-    assert_eq!(typo_arr[0]["matchKind"], "semantic", "{typo}");
+    assert_eq!(typo_arr[0]["matchKind"], "fuzzy", "{typo}");
     assert!(
         typo_arr[0]["snippet"]
             .as_str()
@@ -31393,7 +31393,7 @@ fn search_memory_hybrid_rrf_recalls_typos_and_forget_removes_vectors() {
     assert_eq!(camel_arr[0]["name"], "auth-policy.md", "{camel}");
     assert_eq!(camel_arr[0]["matchKind"], "hybrid", "{camel}");
 
-    // Morphological variant misses FTS5 lexically and is recalled semantically (`semantic`).
+    // Morphological variant misses FTS5 lexically and is recalled by vector similarity (`fuzzy`).
     let morph = w.ok(
         "search_memory",
         json!({"bot": bot, "text": "parsing http responses"}),
@@ -31402,10 +31402,10 @@ fn search_memory_hybrid_rrf_recalls_typos_and_forget_removes_vectors() {
     let morph_arr = morph.as_array().unwrap();
     assert!(
         !morph_arr.is_empty(),
-        "expected morphological semantic recall: {morph}"
+        "expected morphological fuzzy recall: {morph}"
     );
     assert_eq!(morph_arr[0]["name"], "auth-policy.md", "{morph}");
-    assert_eq!(morph_arr[0]["matchKind"], "semantic", "{morph}");
+    assert_eq!(morph_arr[0]["matchKind"], "fuzzy", "{morph}");
 
     // Unrelated query returns 0 hits (threshold suppresses false-positive noise).
     let unrelated = w.ok(
@@ -31418,7 +31418,7 @@ fn search_memory_hybrid_rrf_recalls_typos_and_forget_removes_vectors() {
         "expected no noise hits, got {unrelated}"
     );
 
-    // `forget_memory` removes both the note and its vector row so semantic search no longer recalls it.
+    // `forget_memory` removes both the note and its vector row so vector search no longer recalls it.
     let forgot = w.ok("forget_memory", json!({"bot": bot, "text": "OAuth2"}));
     let removed = forgot["removedNotes"].as_array().unwrap();
     assert_eq!(removed.len(), 2, "{forgot}");
@@ -31430,7 +31430,7 @@ fn search_memory_hybrid_rrf_recalls_typos_and_forget_removes_vectors() {
         .clone();
     assert!(
         after_forget.as_array().unwrap().is_empty(),
-        "forgotten note must not be recalled semantically: {after_forget}"
+        "forgotten note must not be recalled by vector similarity: {after_forget}"
     );
 
     // Verify directly in SQLite that `memory_vectors` only holds `kitchen.md` for this bot.

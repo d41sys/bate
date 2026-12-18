@@ -4,7 +4,8 @@
 //! Pure Rust, zero external dependencies, zero network calls. Each memory note is mapped
 //! to an L2-normalized [`DIM`]-dimensional `f32` vector using signed feature hashing over
 //! normalized word tokens (with camelCase / snake_case splitting) and boundary-padded
-//! character 3-grams and 4-grams.
+//! character 3-grams and 4-grams. Closeness is of spelling and word form (typos, plurals,
+//! camelCase), not of meaning: this is not a language-model embedding.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
@@ -19,9 +20,9 @@ const _: () = assert!(DIM.is_power_of_two());
 /// Standard Reciprocal Rank Fusion smoothing constant.
 pub const RRF_K: f64 = 60.0;
 
-/// Minimum cosine similarity required for a vector-only semantic candidate to enter fusion,
+/// Minimum cosine similarity required for a vector-only candidate to enter fusion,
 /// filtering out low-similarity noise on unrelated queries.
-pub const MIN_SEMANTIC_SIMILARITY: f32 = 0.22;
+pub const MIN_VECTOR_SIMILARITY: f32 = 0.22;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -51,7 +52,8 @@ const STOPWORDS: &[&str] = &[
 pub enum MatchKind {
     Hybrid,
     Lexical,
-    Semantic,
+    /// Found only by the vector: a near match in spelling or word form, not in meaning.
+    Fuzzy,
 }
 
 /// One fused item returned by [`rrf_fuse`].
@@ -61,7 +63,7 @@ pub struct RrfEntry<K> {
     pub score: f64,
     pub match_kind: MatchKind,
     pub lexical_rank: Option<usize>,
-    pub semantic_rank: Option<usize>,
+    pub vector_rank: Option<usize>,
 }
 
 /// Deterministic 64-bit FNV-1a hash with a SplitMix64 avalanche finalizer.
@@ -247,20 +249,28 @@ pub fn encode_f32_le(vec: &[f32]) -> Vec<u8> {
     out
 }
 
-/// Decodes a little-endian float32 `BLOB`. Returns `None` for empty, misaligned, or non-finite data.
-pub fn decode_f32_le(bytes: &[u8]) -> Option<Vec<f32>> {
-    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+/// Cosine similarity of `query` and a stored little-endian `f32` BLOB, computed in place without
+/// decoding into a vector. `None` for a BLOB of another length or with a non-finite component.
+pub fn cosine_with_blob(query: &[f32], blob: &[u8]) -> Option<f32> {
+    if query.is_empty() || blob.len() != query.len() * 4 {
         return None;
     }
-    let mut out = Vec::with_capacity(bytes.len() / 4);
-    for chunk in bytes.chunks_exact(4) {
-        let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        if !v.is_finite() {
+    let (mut dot, mut norm_a, mut norm_b) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (&x, chunk) in query.iter().zip(blob.chunks_exact(4)) {
+        let y = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        if !y.is_finite() {
             return None;
         }
-        out.push(v);
+        let (xf, yf) = (f64::from(x), f64::from(y));
+        dot += xf * yf;
+        norm_a += xf * xf;
+        norm_b += yf * yf;
     }
-    Some(out)
+    let denom = (norm_a * norm_b).sqrt();
+    if denom <= 0.0 || !denom.is_finite() {
+        return Some(0.0);
+    }
+    Some((dot / denom).clamp(-1.0, 1.0) as f32)
 }
 
 /// Cosine similarity between two equal-length float32 vectors in `[-1.0, 1.0]`.
@@ -286,12 +296,12 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     (dot / denom).clamp(-1.0, 1.0) as f32
 }
 
-/// Fuses ranked lexical and semantic lists using Reciprocal Rank Fusion (`1 / (k + rank)`).
+/// Fuses ranked lexical and vector lists using Reciprocal Rank Fusion (`1 / (k + rank)`).
 ///
 /// Ranks are 1-based. Duplicate keys within either input list are ignored after their first
 /// occurrence. Results are sorted by descending fused score, breaking ties by lexical rank
-/// then semantic rank.
-pub fn rrf_fuse<K>(lexical: &[K], semantic: &[K], k: f64) -> Vec<RrfEntry<K>>
+/// then vector rank.
+pub fn rrf_fuse<K>(lexical: &[K], vector: &[K], k: f64) -> Vec<RrfEntry<K>>
 where
     K: Eq + Hash + Clone,
 {
@@ -310,9 +320,9 @@ where
         entry.1 = Some(lex_rank);
     }
 
-    let mut seen_sem = HashSet::with_capacity(semantic.len());
+    let mut seen_sem = HashSet::with_capacity(vector.len());
     let mut sem_rank = 0usize;
-    for key in semantic {
+    for key in vector {
         if !seen_sem.insert(key) {
             continue;
         }
@@ -324,19 +334,19 @@ where
 
     let mut fused: Vec<RrfEntry<K>> = map
         .into_iter()
-        .map(|(key, (score, lexical_rank, semantic_rank))| {
-            let match_kind = match (lexical_rank, semantic_rank) {
+        .map(|(key, (score, lexical_rank, vector_rank))| {
+            let match_kind = match (lexical_rank, vector_rank) {
                 (Some(_), Some(_)) => MatchKind::Hybrid,
                 (Some(_), None) => MatchKind::Lexical,
-                (None, Some(_)) => MatchKind::Semantic,
-                (None, None) => unreachable!("every map entry came from lexical or semantic"),
+                (None, Some(_)) => MatchKind::Fuzzy,
+                (None, None) => unreachable!("every map entry came from lexical or vector"),
             };
             RrfEntry {
                 key,
                 score,
                 match_kind,
                 lexical_rank,
-                semantic_rank,
+                vector_rank,
             }
         })
         .collect();
@@ -350,15 +360,15 @@ where
                     .cmp(&b.lexical_rank.unwrap_or(usize::MAX))
             })
             .then_with(|| {
-                a.semantic_rank
+                a.vector_rank
                     .unwrap_or(usize::MAX)
-                    .cmp(&b.semantic_rank.unwrap_or(usize::MAX))
+                    .cmp(&b.vector_rank.unwrap_or(usize::MAX))
             })
     });
     fused
 }
 
-/// Selects the highest-similarity excerpt from a memory note's body for semantic-only matches,
+/// Selects the highest-similarity excerpt from a memory note's body for fuzzy-only matches,
 /// bounded to `max_chars` characters.
 pub fn best_excerpt(text: &str, query_vec: &[f32], max_chars: usize) -> String {
     if max_chars == 0 {
@@ -447,17 +457,16 @@ mod tests {
     }
 
     #[test]
-    fn encode_decode_f32_le_roundtrips_and_rejects_corrupt_blobs() {
+    fn cosine_with_blob_rejects_corrupt_blobs() {
         let orig = embed_text("hybrid memory vector storage");
         let bytes = encode_f32_le(&orig);
         assert_eq!(bytes.len(), DIM * 4);
-        let decoded = decode_f32_le(&bytes).expect("valid blob must decode");
-        assert_eq!(decoded, orig);
-
-        assert!(decode_f32_le(&[]).is_none());
-        assert!(decode_f32_le(&[1, 2, 3]).is_none());
-        assert!(decode_f32_le(&f32::NAN.to_le_bytes()).is_none());
-        assert!(decode_f32_le(&f32::INFINITY.to_le_bytes()).is_none());
+        assert!((cosine_with_blob(&orig, &bytes).unwrap() - 1.0).abs() < 1e-6);
+        assert!(cosine_with_blob(&orig, &[]).is_none());
+        assert!(cosine_with_blob(&orig, &bytes[..bytes.len() - 1]).is_none());
+        let mut bad = bytes.clone();
+        bad[..4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(cosine_with_blob(&orig, &bad).is_none());
     }
 
     #[test]
@@ -474,15 +483,15 @@ mod tests {
     }
 
     #[test]
-    fn semantic_vectorizer_recalls_typos_morphology_and_camelcase() {
+    fn vector_recalls_typos_morphology_and_camelcase() {
         let note_auth = embed_note(
             "auth.md",
             "Use exponential backoff when refreshing OAuth2 authentication tokens.",
         );
         let typo_sim = cosine_similarity(&embed_text("authentcation token"), &note_auth);
         assert!(
-            typo_sim >= MIN_SEMANTIC_SIMILARITY,
-            "expected typo query similarity >= {MIN_SEMANTIC_SIMILARITY}, got {typo_sim}"
+            typo_sim >= MIN_VECTOR_SIMILARITY,
+            "expected typo query similarity >= {MIN_VECTOR_SIMILARITY}, got {typo_sim}"
         );
 
         let note_camel = embed_note(
@@ -491,13 +500,13 @@ mod tests {
         );
         let camel_sim = cosine_similarity(&embed_text("http response header"), &note_camel);
         assert!(
-            camel_sim >= MIN_SEMANTIC_SIMILARITY,
-            "expected camelCase query similarity >= {MIN_SEMANTIC_SIMILARITY}, got {camel_sim}"
+            camel_sim >= MIN_VECTOR_SIMILARITY,
+            "expected camelCase query similarity >= {MIN_VECTOR_SIMILARITY}, got {camel_sim}"
         );
         let snake_sim = cosine_similarity(&embed_text("oauth token refresh"), &note_camel);
         assert!(
-            snake_sim >= MIN_SEMANTIC_SIMILARITY,
-            "expected snake_case query similarity >= {MIN_SEMANTIC_SIMILARITY}, got {snake_sim}"
+            snake_sim >= MIN_VECTOR_SIMILARITY,
+            "expected snake_case query similarity >= {MIN_VECTOR_SIMILARITY}, got {snake_sim}"
         );
 
         let note_morph = embed_note(
@@ -506,27 +515,37 @@ mod tests {
         );
         let morph_sim = cosine_similarity(&embed_text("configuring cached deploys"), &note_morph);
         assert!(
-            morph_sim >= MIN_SEMANTIC_SIMILARITY,
-            "expected morphological query similarity >= {MIN_SEMANTIC_SIMILARITY}, got {morph_sim}"
+            morph_sim >= MIN_VECTOR_SIMILARITY,
+            "expected morphological query similarity >= {MIN_VECTOR_SIMILARITY}, got {morph_sim}"
         );
 
         let unrelated_sim = cosine_similarity(&embed_text("sourdough bread recipe"), &note_auth);
         assert!(
-            unrelated_sim < MIN_SEMANTIC_SIMILARITY,
-            "expected unrelated similarity < {MIN_SEMANTIC_SIMILARITY}, got {unrelated_sim}"
+            unrelated_sim < MIN_VECTOR_SIMILARITY,
+            "expected unrelated similarity < {MIN_VECTOR_SIMILARITY}, got {unrelated_sim}"
         );
+    }
+
+    #[test]
+    fn cosine_with_blob_matches_decoded_cosine() {
+        let a = embed_text("hybrid memory vector storage");
+        let b = embed_text("hybrid memry storage");
+        let blob = encode_f32_le(&b);
+        let direct = cosine_with_blob(&a, &blob).unwrap();
+        assert!((direct - cosine_similarity(&a, &b)).abs() < 1e-6);
+        assert_eq!(cosine_with_blob(&a, &blob[..blob.len() - 4]), None);
     }
 
     #[test]
     fn rrf_fuse_ranks_hybrid_above_single_signal_and_deduplicates() {
         let lexical = vec!["lex_only", "both", "both"];
-        let semantic = vec!["sem_only", "both", "sem_second"];
-        let fused = rrf_fuse(&lexical, &semantic, RRF_K);
+        let vector = vec!["sem_only", "both", "sem_second"];
+        let fused = rrf_fuse(&lexical, &vector, RRF_K);
 
         assert_eq!(fused[0].key, "both");
         assert_eq!(fused[0].match_kind, MatchKind::Hybrid);
         assert_eq!(fused[0].lexical_rank, Some(2));
-        assert_eq!(fused[0].semantic_rank, Some(2));
+        assert_eq!(fused[0].vector_rank, Some(2));
         let expected_both = 2.0 / (RRF_K + 2.0);
         assert!((fused[0].score - expected_both).abs() < 1e-12);
 
@@ -534,9 +553,9 @@ mod tests {
         assert_eq!(fused[1].key, "lex_only");
         assert_eq!(fused[1].match_kind, MatchKind::Lexical);
         assert_eq!(fused[2].key, "sem_only");
-        assert_eq!(fused[2].match_kind, MatchKind::Semantic);
+        assert_eq!(fused[2].match_kind, MatchKind::Fuzzy);
         assert_eq!(fused[3].key, "sem_second");
-        assert_eq!(fused[3].match_kind, MatchKind::Semantic);
+        assert_eq!(fused[3].match_kind, MatchKind::Fuzzy);
     }
 
     #[test]
