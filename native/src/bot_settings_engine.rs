@@ -6,7 +6,7 @@ use crate::addons::Flow;
 use crate::app::App;
 use crate::bot_settings_rows::{
     Ctx, Hint, Place, code_span, key, row_of, run, sheet, sheet_danger, sheet_heading, sheet_list,
-    sheet_title,
+    sheet_title, switch_row,
 };
 use crate::brand_icons::{BrandNamespace, brand_glyph};
 use crate::controls::{self, words};
@@ -164,6 +164,163 @@ pub fn acp_engine_notice(engine_id: &str) -> Option<&'static str> {
 /// Renders the installed-agent enforcement notice as a quiet note, or `None` for Bate's own engine.
 pub fn acp_engine_notice_row(k: &Tokens, engine_id: &str) -> Option<V> {
     acp_engine_notice(engine_id).map(|message| forms::note(k, message))
+}
+
+/// Choice sentinel for entering a custom fast-model name not in the server's list.
+pub const CUSTOM_FAST_MODEL: &str = "__custom__";
+
+/// Builds the `set_bot` payload for updating or clearing `fastModel`.
+pub fn fast_model_fields(bot_id: &str, model: &str) -> Value {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        json!({"bot": bot_id, "fastModel": Value::Null})
+    } else {
+        json!({"bot": bot_id, "fastModel": trimmed})
+    }
+}
+
+/// Builds the `set_bot` payload for toggling `autoRouteFast`.
+pub fn auto_route_fast_fields(bot_id: &str, enabled: bool) -> Value {
+    json!({"bot": bot_id, "autoRouteFast": enabled})
+}
+
+fn save_fast_model(app: &mut App) {
+    let Some(bot) = app.bot().cloned() else {
+        return;
+    };
+    let saved = bot.fast_model.as_deref().unwrap_or("");
+    let typed = app
+        .forms
+        .value(&key(&bot.id, "fast-model-custom"), saved)
+        .to_owned();
+    run(
+        app,
+        &bot.id,
+        "fast-model",
+        "set_bot",
+        fast_model_fields(&bot.id, &typed),
+    );
+}
+
+/// Renders the per-bot `Fast model` picker/input and `Auto-route simple turns` toggle for Bate's
+/// own engine (an installed agent ignores `fast_model`).
+pub fn fast_routing_rows(cx: Ctx<'_>) -> Vec<V> {
+    if cx.bot.agent.is_some() {
+        return Vec::new();
+    }
+    let k = cx.k;
+    let bot = cx.bot;
+    let saved = bot.fast_model.as_deref().unwrap_or("");
+    let custom_open = cx.app.forms.is_open(&cx.key("fast-model-other"));
+    let choice = if custom_open {
+        CUSTOM_FAST_MODEL.to_owned()
+    } else {
+        saved.to_owned()
+    };
+    let mut options: Vec<(String, String)> = vec![(String::new(), "None".to_owned())];
+    let mut models: Vec<&str> = cx.app.state.models.iter().map(String::as_str).collect();
+    if !saved.is_empty() && !models.contains(&saved) {
+        models.push(saved);
+    }
+    for model in models {
+        options.push((model.to_owned(), model.to_owned()));
+    }
+    options.push((CUSTOM_FAST_MODEL.to_owned(), "Custom…".to_owned()));
+    let shown: Vec<(&str, &str)> = options
+        .iter()
+        .map(|(v, l)| (v.as_str(), l.as_str()))
+        .collect();
+    let bot_id = bot.id.clone();
+    let picker = cx.select(
+        "fast-model",
+        "Fast model",
+        &shown,
+        &choice,
+        move |app, value| {
+            let is_custom = value == CUSTOM_FAST_MODEL;
+            app.forms
+                .set_open(&key(&bot_id, "fast-model-other"), is_custom);
+            if is_custom {
+                app.state.pages.saves.edit(&key(&bot_id, "fast-model"));
+                return;
+            }
+            run(
+                app,
+                &bot_id,
+                "fast-model",
+                "set_bot",
+                fast_model_fields(&bot_id, value),
+            );
+        },
+    );
+    let mut rows = vec![
+        row_of(cx, "Fast model")
+            .hint("Used for compaction, summaries, read-only helper turns, and auto-routed simple turns.")
+            .saved_if("fast-model", !custom_open)
+            .failing("fast-model")
+            .control(picker),
+    ];
+    if custom_open {
+        let field = forms::field(
+            cx.app,
+            k,
+            &cx.key("fast-model-custom"),
+            "Custom fast model",
+            saved,
+        )
+        .placeholder("fast-model-name")
+        .on_submit(|app: &mut App, _| save_fast_model(app))
+        .grow(1.0)
+        .w(0.0);
+        let save = forms::action(
+            k,
+            cx.key("save-fast-model"),
+            "Save",
+            Kind::Primary,
+            false,
+            true,
+        )
+        .on_press(|app: &mut App| save_fast_model(app));
+        rows.push(
+            row_of(cx, "Custom fast model")
+                .hint("Leave empty and save to clear.")
+                .place(Place::Under)
+                .saved("fast-model")
+                .failing("fast-model")
+                .control(
+                    weft::row()
+                        .gap(SPACE_2)
+                        .align(weft::Align::Center)
+                        .child(field)
+                        .child(save),
+                ),
+        );
+    }
+    let id = bot.id.clone();
+    let auto_on = bot.auto_route_fast;
+    let route_hint = if bot.fast_model.as_deref().is_some_and(|m| !m.is_empty()) {
+        "Route simple first-round prompts to the fast model and escalate automatically when tools are needed."
+    } else {
+        "Choose a fast model to route simple first-round prompts automatically."
+    };
+    rows.push(switch_row(
+        cx,
+        "auto-route-fast",
+        "Auto-route simple turns",
+        Some(route_hint),
+        auto_on,
+        true,
+        move |app| {
+            run(
+                app,
+                &id,
+                "auto-route-fast",
+                "set_bot",
+                auto_route_fast_fields(&id, !auto_on),
+            );
+        },
+    ));
+    rows
 }
 
 /// Renders a compact per-bot provider profile selector row when named profiles exist, or `None`
@@ -610,6 +767,7 @@ pub fn engine(cx: Ctx<'_>) -> Option<V> {
             rows.push(row);
         }
     }
+    rows.extend(fast_routing_rows(cx));
     Some(forms::group(k, "engine", "Engine", rows))
 }
 
@@ -688,5 +846,25 @@ mod tests {
                 "notice must not contain `{forbidden}`: {notice}"
             );
         }
+    }
+
+    #[test]
+    fn fast_model_and_auto_route_payloads_match_set_bot_contract() {
+        assert_eq!(
+            fast_model_fields("b1", " small-model "),
+            json!({"bot": "b1", "fastModel": "small-model"})
+        );
+        assert_eq!(
+            fast_model_fields("b1", "   "),
+            json!({"bot": "b1", "fastModel": null})
+        );
+        assert_eq!(
+            auto_route_fast_fields("b1", true),
+            json!({"bot": "b1", "autoRouteFast": true})
+        );
+        assert_eq!(
+            auto_route_fast_fields("b1", false),
+            json!({"bot": "b1", "autoRouteFast": false})
+        );
     }
 }

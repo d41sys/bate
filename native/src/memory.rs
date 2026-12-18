@@ -195,10 +195,69 @@ struct Target {
     serial: u32,
 }
 
+/// Scope of an FTS5 `search_memory` query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchScope {
+    /// Scoped to the active bot or project.
+    #[default]
+    Current,
+    /// Searches all bots and projects globally.
+    All,
+}
+
+/// One ranked search hit returned by `search_memory`.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SearchHit {
+    pub bot: Option<String>,
+    pub project: Option<String>,
+    pub name: String,
+    pub modified_ms: i64,
+    pub snippet: String,
+}
+
+#[derive(Deserialize)]
+struct SearchResults {
+    #[serde(default)]
+    hits: Vec<SearchHit>,
+}
+
+/// Validates and constructs the `search_memory` request payload.
+pub fn search_memory_fields(
+    text: &str,
+    bot: Option<&str>,
+    project_id: Option<&str>,
+    limit: u64,
+) -> Result<Value, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 200 {
+        return Err("Search query must be 1 to 200 bytes.".to_owned());
+    }
+    if bot.is_some() && project_id.is_some() {
+        return Err("Specify either a bot or a project scope, not both.".to_owned());
+    }
+    let mut fields = serde_json::Map::new();
+    fields.insert("text".to_owned(), json!(trimmed));
+    fields.insert("limit".to_owned(), json!(limit.clamp(1, 200)));
+    if let Some(b) = bot {
+        fields.insert("bot".to_owned(), json!(b));
+    }
+    if let Some(p) = project_id {
+        fields.insert("projectId".to_owned(), json!(p));
+    }
+    Ok(Value::Object(fields))
+}
+
 #[derive(Debug, Default)]
 pub struct Page {
     targets: HashMap<String, Target>,
+    pub search_scope: SearchScope,
+    pub search_submitted: String,
+    pub search_error: Option<String>,
 }
+
+const SEARCH_INPUT: &str = "memory:search:query";
+const SEARCH_RES: &str = "memory:search:results";
 
 fn list_key(id: &str) -> String {
     format!("memory:{id}:list")
@@ -313,6 +372,9 @@ fn focus_later(app: &App, key: String) {
 
 /// The screen is shown: what it needs is asked for (`State::watch`, keys start `memory:`).
 pub fn enter(app: &mut App) -> Vec<String> {
+    app.memory.search_scope = SearchScope::Current;
+    app.memory.search_submitted.clear();
+    app.memory.search_error = None;
     for which in shown(app) {
         let id = which.id();
         let dirty = is_unsaved(app, &id);
@@ -810,6 +872,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             "Every bot in this project reads them, and can add to them.",
         );
     }
+    search_section(&mut flow, app, cx, k, Which::Bot(bot.id.clone()));
     page("memory-page", flow.col())
 }
 
@@ -823,7 +886,220 @@ pub fn project_body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         "Project notes",
         "Every bot in this project reads them, and can add to them.",
     );
+    search_section(&mut flow, app, cx, k, Which::Project(project.id.clone()));
     page("memory-page", flow.col())
+}
+
+fn run_search(app: &mut App, default_which: &Which) {
+    let query = app.forms.value(SEARCH_INPUT, "").to_owned();
+    let (bot, project_id) = match app.memory.search_scope {
+        SearchScope::Current => match default_which {
+            Which::Bot(b) => (Some(b.as_str()), None),
+            Which::Project(p) => (None, Some(p.as_str())),
+        },
+        SearchScope::All => (None, None),
+    };
+    match search_memory_fields(&query, bot, project_id, 50) {
+        Ok(fields) => {
+            app.memory.search_error = None;
+            app.memory.search_submitted = query.trim().to_owned();
+            app.state.unwatch(SEARCH_RES);
+            app.read_now(SEARCH_RES, "search_memory", fields);
+        }
+        Err(why) => {
+            app.memory.search_error = Some(why);
+        }
+    }
+}
+
+fn clear_search(app: &mut App) {
+    app.forms.set(SEARCH_INPUT, "");
+    app.memory.search_submitted.clear();
+    app.memory.search_error = None;
+    app.state.unwatch(SEARCH_RES);
+}
+
+fn hit_owner_label(app: &App, hit: &SearchHit) -> String {
+    if let Some(bot_id) = &hit.bot {
+        app.state
+            .bots
+            .iter()
+            .find(|b| b.id == *bot_id)
+            .map_or_else(|| bot_id.clone(), |b| b.name.clone())
+    } else if let Some(proj_id) = &hit.project {
+        app.state
+            .projects
+            .iter()
+            .find(|p| p.id == *proj_id)
+            .map_or_else(
+                || format!("Project {proj_id}"),
+                |p| format!("Project: {}", p.name),
+            )
+    } else {
+        "Memory".to_owned()
+    }
+}
+
+fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which: Which) {
+    let current_label = match &default_which {
+        Which::Bot(_) => "This bot",
+        Which::Project(_) => "This project",
+    };
+    let scope_val = match app.memory.search_scope {
+        SearchScope::Current => "current",
+        SearchScope::All => "all",
+    };
+    let w_scope = default_which.clone();
+    let scope_select = forms::select(
+        app,
+        cx,
+        "memory:search:scope",
+        "Search scope",
+        &[("current", current_label), ("all", "All memory")],
+        scope_val,
+        move |app, value| {
+            app.memory.search_scope = if value == "all" {
+                SearchScope::All
+            } else {
+                SearchScope::Current
+            };
+            if !app.forms.value(SEARCH_INPUT, "").trim().is_empty() {
+                run_search(app, &w_scope);
+            }
+        },
+    )
+    .w(CONTROL_W_SHORT + SPACE_5);
+
+    flow.push(
+        SPACE_5,
+        SPACE_2,
+        row()
+            .gap(SPACE_3)
+            .align(Align::Center)
+            .child(
+                col()
+                    .w(0.0)
+                    .grow(1.0)
+                    .child(
+                        words("Search memory", SIZE_UI, LEADING, k.fg_muted)
+                            .weight(500)
+                            .role(Role::Heading),
+                    )
+                    .child(addons::small(
+                        k,
+                        "Full-text search across note titles and contents.",
+                    )),
+            )
+            .child(scope_select),
+    );
+
+    let query = app.forms.value(SEARCH_INPUT, "");
+    let w_submit = default_which.clone();
+    let w_btn = default_which.clone();
+    let mut bar = row()
+        .key("memory-search-bar")
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(
+            forms::field(app, k, SEARCH_INPUT, "Search memory", "")
+                .placeholder("Search notes by keyword…")
+                .max_len(200)
+                .on_submit(move |app: &mut App, _| run_search(app, &w_submit))
+                .w(0.0)
+                .grow(1.0),
+        )
+        .child(
+            forms::action(
+                k,
+                "memory-search-go",
+                "Search",
+                Kind::Primary,
+                true,
+                !query.trim().is_empty(),
+            )
+            .on_press(move |app: &mut App| run_search(app, &w_btn)),
+        );
+    if !query.is_empty() || !app.memory.search_submitted.is_empty() {
+        bar = bar.child(
+            forms::action(k, "memory-search-clear", "Clear", Kind::Fill, true, true)
+                .on_press(|app: &mut App| clear_search(app)),
+        );
+    }
+    flow.push(SPACE_1, SPACE_2, bar);
+
+    if let Some(why) = app
+        .memory
+        .search_error
+        .as_deref()
+        .or_else(|| app.state.pages.error(SEARCH_RES))
+    {
+        flow.p(addons::error_line(k, why).key("memory-search-error"));
+        return;
+    }
+    if app.memory.search_submitted.is_empty() {
+        return;
+    }
+    let Some(res) = app.state.pages.value::<SearchResults>(SEARCH_RES) else {
+        flow.p(addons::note(k, "Searching memory…"));
+        return;
+    };
+    if res.hits.is_empty() {
+        flow.p(addons::note(
+            k,
+            &format!("No memory matches for “{}”.", app.memory.search_submitted),
+        ));
+        return;
+    }
+    let visible_targets = shown(app);
+    let tiles: Vec<V> = res
+        .hits
+        .iter()
+        .enumerate()
+        .map(|(idx, hit)| {
+            let owner = hit_owner_label(app, hit);
+            let when = times::day_time(&app.zone, hit.modified_ms, app.now);
+            let meta = format!("{owner} · {when}");
+            let mut lines = vec![addons::small(k, &meta)];
+            if !hit.snippet.trim().is_empty() {
+                lines.push(words(&hit.snippet, SIZE_SMALL, LEADING_SMALL, k.fg));
+            }
+            let hit_which = hit
+                .bot
+                .as_ref()
+                .map(|b| Which::Bot(b.clone()))
+                .or_else(|| hit.project.as_ref().map(|p| Which::Project(p.clone())));
+            let mut actions = Vec::new();
+            if let Some(w) = hit_which
+                && visible_targets.contains(&w)
+            {
+                let dirty = is_unsaved(app, &w.id());
+                let name = hit.name.clone();
+                actions.push(
+                    forms::action(
+                        k,
+                        format!("memory-search-open-{idx}"),
+                        "Open",
+                        Kind::Fill,
+                        true,
+                        !dirty,
+                    )
+                    .label(format!("Open {}", hit.name))
+                    .on_press(move |app: &mut App| read(app, &w, &name)),
+                );
+            }
+            addons::tile(
+                k,
+                format!("memory-search-hit-{idx}"),
+                addons::tile_line(addons::what(k, &hit.name, lines), actions),
+                Vec::new(),
+            )
+        })
+        .collect();
+    flow.push(
+        SPACE_2,
+        SPACE_2,
+        addons::rows(tiles).key("memory-search-hits"),
+    );
 }
 
 /// `.banner`: a line on a well.
@@ -1611,5 +1887,23 @@ mod tests {
             forget_summary(&["a.md".into(), "b.md".into()], 3, true),
             "Removed 2 notes and redacted 3 transcript entries."
         );
+    }
+
+    #[test]
+    fn search_memory_fields_builds_bot_project_and_global_queries() {
+        assert_eq!(
+            search_memory_fields("  orchard ", Some("b1"), None, 50).unwrap(),
+            json!({"text": "orchard", "bot": "b1", "limit": 50})
+        );
+        assert_eq!(
+            search_memory_fields("pruning", None, Some("p1"), 25).unwrap(),
+            json!({"text": "pruning", "projectId": "p1", "limit": 25})
+        );
+        assert_eq!(
+            search_memory_fields("frost", None, None, 500).unwrap(),
+            json!({"text": "frost", "limit": 200})
+        );
+        assert!(search_memory_fields("   ", Some("b1"), None, 50).is_err());
+        assert!(search_memory_fields("ok", Some("b1"), Some("p1"), 50).is_err());
     }
 }

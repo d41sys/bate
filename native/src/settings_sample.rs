@@ -44,6 +44,8 @@ pub fn answer(command: &str) -> Option<Value> {
         "export_report" => json!({"path": "/exports/report.zip"}),
         "set_lan"
         | "set_provider"
+        | "set_provider_profile"
+        | "delete_provider_profile"
         | "sign_out_chatgpt"
         | "ask_keychain"
         | "remove_device"

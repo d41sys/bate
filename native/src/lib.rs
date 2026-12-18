@@ -61,6 +61,8 @@ pub mod pages;
 #[cfg(feature = "gui")]
 pub mod pane;
 #[cfg(feature = "gui")]
+pub mod plugins;
+#[cfg(feature = "gui")]
 pub mod settings;
 #[cfg(feature = "gui")]
 pub mod settings_devices;

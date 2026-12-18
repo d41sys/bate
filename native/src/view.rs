@@ -660,7 +660,12 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     match app.screen {
         Screen::Activity => {
             return s
-                .child(forms::page_header(k, "Activity", None, Vec::new()))
+                .child(forms::page_header(
+                    k,
+                    "Activity",
+                    None,
+                    activity::header_tabs(app, k),
+                ))
                 .child(activity::body(app, k));
         }
         Screen::Settings => {

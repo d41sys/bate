@@ -333,6 +333,40 @@ fn fielded(field: V, k: &Tokens) -> V {
         .focus_ring(k.accent)
 }
 
+/// Overwrites the allocated bytes of `s` with NUL bytes and clears it so sensitive input
+/// never lingers in UI state after submit, cancel, or leaving a screen.
+pub fn wipe_string(s: &mut String) {
+    let cap = s.capacity();
+    if cap > 0 {
+        s.clear();
+        for _ in 0..cap {
+            s.push('\0');
+        }
+    }
+    s.clear();
+}
+
+/// A masked one-line secret field whose value lives in a dedicated caller-owned buffer rather than
+/// `App::forms`.
+pub fn secret_field(
+    k: &Tokens,
+    key: &str,
+    label: &str,
+    value: &str,
+    on_change: impl Fn(&mut App, &mut weft::Act, &str) + 'static,
+) -> V {
+    fielded(
+        text_field(key.to_owned())
+            .label(label)
+            .value(value)
+            .masked(true)
+            .on_change(on_change)
+            .h(CONTROL_H)
+            .pad_xy(SPACE_3, 0.0),
+        k,
+    )
+}
+
 /// `input`: one line, `--control-h` high. It shows what is typed under `key`, else `saved`; the
 /// caller sets the width, the placeholder and what Enter does.
 pub fn field(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> V {

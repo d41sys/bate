@@ -146,54 +146,59 @@ generic @0,0,1000,700
       text @288,290,76.64,18 t="Notifications"
      button #settings-nav-report @280,316,176,30 lb="Bug report" ck=false tab
       text @288,322,64.55,18 t="Bug report"
-    generic #settings-page @480,60,512,632 sc=0,460,0,1214
-     generic @480,-392,488,1814
-      generic @480,-392,488,1814
-       generic @480,-392,488,80
-        generic #anchor-appearance @480,-400,1,700
-        generic #group-appearance @480,-392,488,80
-         heading @480,-392,488,18 t="Appearance"
-         generic @480,-370,488,58
-          generic @480,-370,488,58
-           generic @480,-366,252,50
-            text @480,-366,252,18 t="Colours"
-            text @480,-348,252,32 t="Light or dark, or the same as macOS. Every Bate window changes at once."
-           generic @748,-356,220,30
-            generic @748,-356,220,30
-             generic @748,-356,220,30
-              combobox #settings-look @748,-356,220,30 lb="Same as macOS" tab
-               text @760,-349,174,16 t="Same as macOS"
-               image @942,-348,14,14 deco
-       generic @480,-288,488,64
-        generic #anchor-chatgpt @480,-296,1,700
-        generic #group-chatgpt @480,-288,488,64
-         heading @480,-288,488,18 t="ChatGPT"
-         generic @480,-266,488,42
-          generic @480,-266,488,42
-           generic @480,-262,408.12,34
-            text @480,-262,408.12,18 t="Signed in"
-            text @480,-244,408.12,16 t="Every bot runs on your ChatGPT plan, not on the model server."
-           generic @904.12,-258,63.88,26
-            button #settings-sign-out @904.12,-258,63.88,26 lb="Sign out" tab
-             text @912.12,-252.5,47.88,15 t="Sign out"
-       generic @480,-200,488,244
-        generic #anchor-model @480,-208,1,700
-        generic #group-model @480,-200,488,244
-         heading @480,-200,488,18 t="Model server"
-         generic @480,-178,488,222
-          generic @480,-178,488,96
-           generic @480,-174,488,50
-            text @480,-174,488,18 t="URL"
-            text @480,-156,488,32 t="For when you are not signed in to ChatGPT. http:// or https:// with a host, and no user name, password or query."
-           textbox #settings:url @480,-116,488,30 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
-          generic @480,-82,488,80
-           generic @480,-78,488,34
-            text @480,-78,488,18 t="API key"
-            text @480,-60,488,16 t="Optional. A saved key is never shown again; enter a new one to change it."
-           password #settings:key @480,-36,488,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
-          generic @480,-2,488,46
-           button #settings-save @480,6,53.79,30 lb="Save" tab
-            text @492,13,29.79,16 t="Save"
+    generic #settings-page @480,60,512,632 sc=0,502,0,1256
+     generic @480,-434,488,1856
+      generic @480,-434,488,1856
+       generic @480,-434,488,80
+        generic #anchor-appearance @480,-442,1,700
+        generic #group-appearance @480,-434,488,80
+         heading @480,-434,488,18 t="Appearance"
+         generic @480,-412,488,58
+          generic @480,-412,488,58
+           generic @480,-408,252,50
+            text @480,-408,252,18 t="Colours"
+            text @480,-390,252,32 t="Light or dark, or the same as macOS. Every Bate window changes at once."
+           generic @748,-398,220,30
+            generic @748,-398,220,30
+             generic @748,-398,220,30
+              combobox #settings-look @748,-398,220,30 lb="Same as macOS" tab
+               text @760,-391,174,16 t="Same as macOS"
+               image @942,-390,14,14 deco
+       generic @480,-330,488,64
+        generic #anchor-chatgpt @480,-338,1,700
+        generic #group-chatgpt @480,-330,488,64
+         heading @480,-330,488,18 t="ChatGPT"
+         generic @480,-308,488,42
+          generic @480,-308,488,42
+           generic @480,-304,408.12,34
+            text @480,-304,408.12,18 t="Signed in"
+            text @480,-286,408.12,16 t="Every bot runs on your ChatGPT plan, not on the model server."
+           generic @904.12,-300,63.88,26
+            button #settings-sign-out @904.12,-300,63.88,26 lb="Sign out" tab
+             text @912.12,-294.5,47.88,15 t="Sign out"
+       generic @480,-242,488,286
+        generic #anchor-model @480,-250,1,700
+        generic #group-model @480,-242,488,286
+         heading @480,-242,488,18 t="Model server"
+         generic @480,-220,488,264
+          generic @480,-220,488,96
+           generic @480,-216,488,50
+            text @480,-216,488,18 t="URL"
+            text @480,-198,488,32 t="For when you are not signed in to ChatGPT. http:// or https:// with a host, and no user name, password or query."
+           textbox #settings:url @480,-158,488,30 lb="URL" v="" ph="http://127.0.0.1:1234/v1" tab sc=0,0,0,0 end
+          generic @480,-124,488,80
+           generic @480,-120,488,34
+            text @480,-120,488,18 t="API key"
+            text @480,-102,488,16 t="Optional. A saved key is never shown again; enter a new one to change it."
+           password #settings:key @480,-78,488,30 lb="API key" mask len=0 ph="optional" tab sc=0,0,0,0 end
+          generic @480,-44,488,46
+           button #settings-save @480,-36,53.79,30 lb="Save" tab
+            text @492,-29,29.79,16 t="Save"
+          generic #settings-provider-profiles @480,2,488,42
+           generic @480,10,488,26
+            text @480,15,400.43,16 t="Saved profiles"
+            button #settings-provider-add @888.43,10,79.57,26 lb="Add profile" tab
+             text @896.43,15.5,63.57,15 t="Add profile"
        generic @480,68,488,494
         generic @480,68,488,406
          generic #anchor-devices @480,60,1,700

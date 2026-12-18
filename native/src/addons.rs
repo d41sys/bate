@@ -13,7 +13,7 @@ use crate::pages;
 use crate::resource::Resource;
 use crate::sheet;
 use crate::tokens::*;
-use crate::{connectors, skills, workplaces};
+use crate::{connectors, plugins, skills, workplaces};
 use serde_json::{Value, json};
 use weft::{Align, Cx, El, Role, col, el, row, wrap_row};
 
@@ -25,16 +25,18 @@ pub enum Tab {
     Connectors,
     Skills,
     Workplaces,
+    Plugins,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Connectors, Tab::Skills, Tab::Workplaces];
+    pub const ALL: [Tab; 4] = [Tab::Connectors, Tab::Skills, Tab::Workplaces, Tab::Plugins];
 
     pub fn name(self) -> &'static str {
         match self {
             Tab::Connectors => "Connectors",
             Tab::Skills => "Skills",
             Tab::Workplaces => "Workplaces",
+            Tab::Plugins => "Bundles & Recipes",
         }
     }
 }
@@ -56,6 +58,7 @@ fn watch(app: &mut App) -> Vec<String> {
         Tab::Connectors => connectors::enter(app),
         Tab::Skills => skills::enter(app),
         Tab::Workplaces => workplaces::enter(app),
+        Tab::Plugins => plugins::enter(app),
     }
 }
 
@@ -64,6 +67,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     app.connectors = connectors::Page::default();
     app.skills = skills::Page::default();
     app.workplaces = workplaces::Page::default();
+    app.plugins = plugins::Page::default();
     watch(app)
 }
 
@@ -81,6 +85,7 @@ pub fn show(app: &mut App, tab: Tab) {
     app.connectors = connectors::Page::default();
     app.skills = skills::Page::default();
     app.workplaces = workplaces::Page::default();
+    app.plugins = plugins::Page::default();
     let lines = watch(app);
     app.send_all(lines);
 }
@@ -97,13 +102,14 @@ pub fn after_lines(app: &mut App) {
     skills::opened(app);
     workplaces::opened(app);
     workplaces::refresh_catalog(app);
+    plugins::after_lines(app);
 }
 
 /// Asks for the lists of every bot there is now, again when the bots change.
 fn follow_bots(app: &mut App) {
     let tab = app.addons.tab;
     let bots: Vec<String> = app.state.bots.iter().map(|b| b.id.clone()).collect();
-    if tab == Tab::Workplaces || app.addons.watched == bots {
+    if matches!(tab, Tab::Workplaces | Tab::Plugins) || app.addons.watched == bots {
         return;
     }
     app.state.unwatch("addons:list:");
@@ -598,6 +604,7 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
         Tab::Connectors => connectors::body(app, cx, k),
         Tab::Skills => skills::body(app, cx, k),
         Tab::Workplaces => workplaces::body(app, cx, k),
+        Tab::Plugins => plugins::body(app, cx, k),
     };
     weft::col()
         .grow(1.0)

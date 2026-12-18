@@ -3,15 +3,15 @@
 //! `set_permission`, `delete_grant`, `block_tool`, `list_secrets`, `remove_secret`).
 
 use crate::app::App;
-use crate::bot_settings_rows::{Ctx, Hint, code_span, problem, row_of, run};
-use crate::controls;
-use crate::forms;
+use crate::bot_settings_rows::{Ctx, Hint, code_span, key, problem, row_of, run};
+use crate::controls::{self, words};
+use crate::forms::{self, Kind};
 use crate::reveal::{self, Piece};
 use crate::tokens::*;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::HashMap;
-use weft::{El, Span, span};
+use weft::{El, Shadow, Span, col, span};
 
 type V = El<App>;
 
@@ -300,7 +300,75 @@ pub fn blocked(cx: Ctx<'_>) -> Option<V> {
     Some(forms::group(k, "blocked", "Blocked tools", rows))
 }
 
-/// `Secrets`: the names of what the bot types into a page, and Remove for each.
+/// Validates inputs and builds the `put_secret` request payload.
+pub fn put_secret_payload(
+    bot_id: &str,
+    name: &str,
+    site: &str,
+    value: &str,
+) -> Result<Value, String> {
+    let name = name.trim();
+    if !proto::secrets::name_ok(name) {
+        return Err("Secret name must be 1 to 64 letters, digits, `-`, `_`, or `.`.".to_owned());
+    }
+    let Some(host) = proto::secrets::host(site) else {
+        return Err("Site must be a host name such as example.com, or its web address.".to_owned());
+    };
+    if value.is_empty()
+        || value.chars().count() > proto::secrets::MAX_VALUE
+        || value.contains(char::is_control)
+    {
+        return Err(format!(
+            "Secret value must be one line of 1 to {} characters.",
+            proto::secrets::MAX_VALUE
+        ));
+    }
+    Ok(json!({
+        "bot": bot_id,
+        "name": name,
+        "site": host,
+        "value": value,
+    }))
+}
+
+fn open_secret_form(app: &mut App, bot_id: &str) {
+    app.state.pages.saves.clear(&key(bot_id, "secret-put"));
+    app.state.pages.saves.edit(&key(bot_id, "secret-put"));
+    app.forms.set(&key(bot_id, "secret-name"), "");
+    app.forms.set(&key(bot_id, "secret-site"), "");
+    forms::wipe_string(&mut app.bot_settings.secret_value);
+    app.bot_settings.secret_error = None;
+    app.forms.set_open(&key(bot_id, "secret-add-open"), true);
+}
+
+fn close_secret_form(app: &mut App, bot_id: &str) {
+    forms::wipe_string(&mut app.bot_settings.secret_value);
+    app.bot_settings.secret_error = None;
+    app.forms.forget(&key(bot_id, "secret-name"));
+    app.forms.forget(&key(bot_id, "secret-site"));
+    app.forms.set_open(&key(bot_id, "secret-add-open"), false);
+}
+
+fn submit_secret_form(app: &mut App, bot_id: &str) {
+    let name = app.forms.value(&key(bot_id, "secret-name"), "").to_owned();
+    let site = app.forms.value(&key(bot_id, "secret-site"), "").to_owned();
+    let payload = put_secret_payload(bot_id, &name, &site, &app.bot_settings.secret_value);
+    match payload {
+        Ok(fields) => {
+            // The typed secret stays until the save succeeds, so a refusal can be retried.
+            app.bot_settings.secret_error = None;
+            let secrets_k = key(bot_id, "secrets");
+            let put_k = key(bot_id, "secret-put");
+            app.state.pages.saves.edit(&put_k);
+            app.run(&put_k, "put_secret", fields, &[&secrets_k]);
+        }
+        Err(why) => {
+            app.bot_settings.secret_error = Some(why);
+        }
+    }
+}
+
+/// `Secrets`: the names of what the bot types into a page, Remove for each, and a direct Add form.
 pub fn secrets(cx: Ctx<'_>) -> V {
     let k = cx.k;
     let listed: Secrets = cx
@@ -338,6 +406,105 @@ pub fn secrets(cx: Ctx<'_>) -> V {
             ),
         ));
     }
+    let add_open = cx.app.forms.is_open(&cx.key("secret-add-open"));
+    if add_open {
+        let bot_id = cx.bot.id.clone();
+        let b1 = bot_id.clone();
+        let b2 = bot_id.clone();
+        let b3 = bot_id.clone();
+        let b4 = bot_id.clone();
+        let b5 = bot_id.clone();
+        let mut card = col()
+            .key(cx.key("secret-add-form"))
+            .pad_xy(SPACE_3, SPACE_3)
+            .gap(SPACE_2)
+            .radius(RADIUS_M)
+            .fill(k.bg_soft)
+            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+            .child(words("Add secret", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
+            .child(
+                col()
+                    .gap(SPACE_1)
+                    .child(words("Name", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(
+                        forms::field(cx.app, k, &cx.key("secret-name"), "Secret name", "")
+                            .placeholder("portal_password")
+                            .max_len(64)
+                            .on_submit(move |app: &mut App, _| submit_secret_form(app, &b1))
+                            .w_full(),
+                    ),
+            )
+            .child(
+                col()
+                    .gap(SPACE_1)
+                    .child(words("Site", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(
+                        forms::field(cx.app, k, &cx.key("secret-site"), "Secret site", "")
+                            .placeholder("example.com")
+                            .on_submit(move |app: &mut App, _| submit_secret_form(app, &b2))
+                            .w_full(),
+                    ),
+            )
+            .child(
+                col()
+                    .gap(SPACE_1)
+                    .child(words("Value", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(
+                        forms::secret_field(
+                            k,
+                            &cx.key("secret-value"),
+                            "Secret value",
+                            &cx.app.bot_settings.secret_value,
+                            |app: &mut App, _, new| {
+                                app.bot_settings.secret_value.clear();
+                                app.bot_settings.secret_value.push_str(new);
+                            },
+                        )
+                        .placeholder("Stored in Keychain; never shown again")
+                        .on_submit(move |app: &mut App, _| submit_secret_form(app, &b3))
+                        .w_full(),
+                    ),
+            );
+        if let Some(err) = cx
+            .app
+            .bot_settings
+            .secret_error
+            .as_deref()
+            .or_else(|| cx.app.state.pages.saves.error(&cx.key("secret-put")))
+        {
+            card = card.child(forms::error(k, err));
+        }
+        card = card.child(forms::actions(vec![
+            forms::action(
+                k,
+                cx.key("secret-save"),
+                "Save secret",
+                Kind::Primary,
+                true,
+                true,
+            )
+            .on_press(move |app: &mut App| submit_secret_form(app, &b4)),
+            forms::action(k, cx.key("secret-cancel"), "Cancel", Kind::Fill, true, true)
+                .on_press(move |app: &mut App| close_secret_form(app, &b5)),
+        ]));
+        rows.push(card);
+    } else {
+        let id = cx.bot.id.clone();
+        rows.push(
+            forms::actions(vec![
+                forms::action(
+                    k,
+                    cx.key("secret-add"),
+                    "Add secret",
+                    Kind::Fill,
+                    true,
+                    true,
+                )
+                .on_press(move |app: &mut App| open_secret_form(app, &id)),
+            ])
+            .pad_xy(0.0, SPACE_1),
+        );
+    }
     let why = cx.failure("secrets").or_else(|| {
         cx.app
             .state
@@ -349,4 +516,38 @@ pub fn secrets(cx: Ctx<'_>) -> V {
         rows.push(forms::error(k, &why).pad_xy(0.0, SPACE_2));
     }
     forms::group(k, "secrets", "Secrets", rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn put_secret_payload_normalizes_site_and_rejects_bad_inputs() {
+        let val = format!("pw-{}", 9001);
+        let payload = put_secret_payload(
+            "b1",
+            "portal_pass",
+            "https://portal.example.net/login",
+            &val,
+        )
+        .expect("valid secret");
+        assert_eq!(
+            payload,
+            json!({
+                "bot": "b1",
+                "name": "portal_pass",
+                "site": "portal.example.net",
+                "value": val,
+            })
+        );
+        assert!(put_secret_payload("b1", "bad name", "example.com", &val).is_err());
+        assert!(put_secret_payload("b1", "ok", "not a host", &val).is_err());
+        assert!(put_secret_payload("b1", "ok", "example.com", "").is_err());
+        assert!(put_secret_payload("b1", "ok", "example.com", "line1\nline2").is_err());
+
+        let mut buf = format!("temp-{}", 77);
+        forms::wipe_string(&mut buf);
+        assert!(buf.is_empty());
+    }
 }

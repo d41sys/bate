@@ -124,8 +124,12 @@ generic @0,0,900,720
  generic @264,0,636,720
   generic #sheet @264,8,628,704
    generic #header @264,8,628,52
-    generic @288,24,580,20
+    generic @288,24,474.78,20
      heading @288,24,53.09,20 t="Activity"
+    button #activity-tab-live @770.78,21,39.5,26 lb="Live" tab
+     text @778.78,26.5,23.5,15 t="Live"
+    button #activity-tab-briefs @818.28,21,49.72,26 lb="Briefs" tab
+     text @826.28,26.5,33.72,15 t="Briefs"
    generic #activity @264,60,628,652 sc=0,0,0,36
     generic @264,60,628,688
      group #"group-Needs you" @288,60,580,286 lb="Needs you"

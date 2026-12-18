@@ -257,6 +257,20 @@ pub fn answer(
             frames.push(json!({"type": "connectors_changed", "bot": bot}));
             json!({})
         }
+        "retry_connector" => {
+            if let Some(c) = named(a.connectors.entry(bot.clone()).or_default(), &name)
+                && let Some(obj) = c.as_object_mut()
+            {
+                obj.remove("error");
+                obj.remove("health");
+                obj.remove("consecutiveFailures");
+                obj.remove("retryAfterMs");
+            }
+            frames.push(json!({"type": "connectors_changed", "bot": bot}));
+            json!({"name": name, "queued": true})
+        }
+        "list_plugins" => json!({"plugins": [], "running": [], "runningCount": 0}),
+        "list_recipes" => json!({"recipes": []}),
         "sign_in_connector" => json!({"url": format!("https://{name}.example.net/sign-in")}),
         "sign_out_connector" => {
             if let Some(c) = named(a.connectors.entry(bot.clone()).or_default(), &name) {

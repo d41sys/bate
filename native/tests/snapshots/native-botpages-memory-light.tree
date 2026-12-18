@@ -136,8 +136,8 @@ generic @0,0,900,760
       text @444.11,24,55.22,20 t="Memory"
       image @507.33,28,12,12 deco
    generic #memory-page @264,60,628,692 sc=0,0,0,0 end
-    generic @288,60,580,516
-     generic @288,60,580,516
+    generic @288,60,580,612
+     generic @288,60,580,612
       generic @288,60,580,24
       generic @288,84,580,34
        generic @288,84,433.67,34
@@ -224,5 +224,18 @@ generic @0,0,900,760
           generic @822,528,30,30
            button #project:p1-glossary.md-more @822,528,30,30 lb="More actions: glossary.md" tab tip="More actions"
             image @829,535,16,16 deco
-      generic @288,568,580,8
+      generic @288,568,580,24
+      generic @288,592,580,34
+       generic @288,592,432,34
+        heading @288,592,432,18 t="Search memory"
+        text @288,610,432,16 t="Full-text search across note titles and contents."
+       combobox #memory:search:scope @732,594,136,30 lb="This bot" tab
+        text @744,601,90,16 t="This bot"
+        image @842,602,14,14 deco
+      generic @288,626,580,8
+      generic #memory-search-bar @288,634,580,30
+       textbox #memory:search:query @288,634,515.68,30 lb="Search memory" v="" ph="Search notes by keyword…" tab sc=0,0,0,0 end
+       button #memory-search-go @811.68,636,56.32,26 lb="Search" dis
+        text @819.68,641,40.32,16 t="Search" dis
+      generic @288,664,580,8
   generic @892,8,8,744
