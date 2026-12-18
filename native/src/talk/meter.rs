@@ -11,7 +11,7 @@ use crate::controls::Tip;
 use crate::tokens::*;
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
-use weft::{Align, El, Icon, Role, el, icon, row};
+use weft::{Align, Cursor, El, Icon, Role, el, icon, row};
 
 type V = El<App>;
 
@@ -112,9 +112,12 @@ pub fn meter(app: &App, k: &Tokens) -> Option<V> {
             .shrink(0.0)
             .pad_xy(SPACE_1, 0.0)
             .radius(RADIUS_M)
+            .hover_fill(k.bg_hover)
+            .cursor(Cursor::Pointer)
             .align(Align::Center)
             .focusable()
             .focus_ring(k.accent)
+            .on_press(|app: &mut App| app.toggle(crate::app::Popover::Context))
             .child(ring),
     )
 }

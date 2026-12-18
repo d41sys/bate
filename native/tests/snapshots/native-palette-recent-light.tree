@@ -167,7 +167,12 @@ generic @0,0,1180,760
         image @307,697,16,16 deco
        button #dictate @334,690,30,30 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @341,697,16,16 deco
-       generic @368,705,635.22,0
+       checkbox #plan-mode-toggle @368,690,56.99,30 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
+        image @376,699,12,12 deco
+        text @392,697,24.99,16 t="Plan"
+       generic @428.99,705,508.75,0
+       button #context-button @941.74,690,61.47,30 lb="Inspect context window" tab
+        text @949.74,697,45.47,16 t="Context"
        button #model-chip @1007.22,690,94.78,30 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
         text @1015.22,697,62.78,16 t="model-one"
         image @1082,699,12,12 deco

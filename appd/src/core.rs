@@ -1930,11 +1930,39 @@ impl Core {
                     );
                     return;
                 }
-                if self.engines.get(&bot).map(|r| r.generation) != Some(generation) {
+                let Some((conversation, routine, mut step_index)) = self
+                    .engines
+                    .get(&bot)
+                    .filter(|r| r.generation == generation)
+                    .map(|r| (r.conversation.clone(), r.routine.clone(), r.filmstrip_step))
+                else {
                     return;
-                }
+                };
                 let (output, images, error) = match result {
-                    Ok(out) => (Some(out.text), out.images, None),
+                    Ok(out) => {
+                        if !out.images.is_empty() && !self.deleting.contains(&bot) {
+                            let recorded = record_browser_filmstrip(
+                                &self.store,
+                                &paths::bot_dir(&bot),
+                                &bot,
+                                (!conversation.is_empty()).then_some(conversation.as_str()),
+                                routine.as_deref(),
+                                &mut step_index,
+                                &out.text,
+                                &out.images,
+                                now_ms(),
+                            );
+                            if recorded > 0
+                                && let Some(r) = self
+                                    .engines
+                                    .get_mut(&bot)
+                                    .filter(|r| r.generation == generation)
+                            {
+                                r.filmstrip_step = step_index;
+                            }
+                        }
+                        (Some(out.text), out.images, None)
+                    }
                     Err(e) => (None, Vec::new(), Some(e)),
                 };
                 let op = Op::BrowserResult {
@@ -17566,6 +17594,78 @@ fn fetch_models(base_url: &str, key: Option<&str>) -> Vec<(String, Option<usize>
     parse_server_models(&val)
 }
 
+/// Builds a bounded, control-character-free label for a browser screenshot filmstrip frame.
+fn browser_filmstrip_label(output_text: &str) -> String {
+    let raw = BrowserContext::from_output(output_text)
+        .map(|ctx| {
+            if !ctx.title.trim().is_empty() {
+                format!("Browser: {}", ctx.title.trim())
+            } else if !ctx.url.trim().is_empty() {
+                format!("Browser: {}", ctx.url.trim())
+            } else {
+                "Browser screenshot".to_owned()
+            }
+        })
+        .unwrap_or_else(|| "Browser screenshot".to_owned());
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Browser screenshot".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Records inline browser screenshot images from `Msg::Browsed` into the bot's visual step
+/// filmstrip, advancing `step_index` for each frame accepted by [`filmstrip::record`].
+#[allow(clippy::too_many_arguments)]
+fn record_browser_filmstrip(
+    store: &Store,
+    bot_dir: &Path,
+    bot: &str,
+    conversation: Option<&str>,
+    routine_id: Option<&str>,
+    step_index: &mut u32,
+    output_text: &str,
+    images: &[proto::Image],
+    now: u64,
+) -> usize {
+    let label = browser_filmstrip_label(output_text);
+    let mut recorded = 0usize;
+    for image in images {
+        let Some(bytes) = attach::base64(&image.data) else {
+            continue;
+        };
+        if bytes.is_empty() || bytes.len() > filmstrip::MAX_FRAME_BYTES {
+            continue;
+        }
+        let mime = filmstrip::detect_image_mime(&bytes)
+            .map(|(m, _)| m)
+            .unwrap_or(image.media_type.as_str());
+        if filmstrip::record(
+            store,
+            bot_dir,
+            bot,
+            conversation,
+            routine_id,
+            *step_index,
+            &label,
+            mime,
+            &bytes,
+            now,
+        )
+        .is_ok()
+        {
+            *step_index = step_index.saturating_add(1);
+            recorded += 1;
+        }
+    }
+    recorded
+}
+
 /// The core thread never waits (`docs/agents/contract.md`). This reads the service's source and
 /// holds that as far as names show it: a call that waits, or a call of a function that does, is
 /// on a thread of its own or listed in `ALLOWED`. It cannot see a wait behind a closure kept for
@@ -17829,5 +17929,80 @@ mod waits {
                 ("plain-model".into(), None),
             ]
         );
+    }
+
+    #[test]
+    fn browser_screenshots_record_into_filmstrip_with_sanitized_label_and_step_indices() {
+        let dir = std::env::temp_dir().join(format!(
+            "appd-core-browser-filmstrip-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let store = super::Store::open(&dir.join("app.db")).expect("store");
+        let bot = store
+            .create_bot("b-browser", "BrowserBot", 1000)
+            .expect("bot");
+        let conv = store
+            .new_conversation_ephemeral(&bot.id, 1000, false)
+            .expect("conversation");
+        let bot_dir = dir.join("bot");
+        std::fs::create_dir_all(&bot_dir).expect("bot dir");
+
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&[0u8; 32]);
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        jpeg.extend_from_slice(&[1u8; 24]);
+
+        let images = vec![
+            proto::Image {
+                media_type: "image/png".into(),
+                data: super::filmstrip::encode_base64(&png),
+            },
+            // Malformed base64 is ignored cleanly without blocking valid frames.
+            proto::Image {
+                media_type: "image/png".into(),
+                data: "not valid base64!!!".into(),
+            },
+            proto::Image {
+                media_type: "image/jpeg".into(),
+                data: super::filmstrip::encode_base64(&jpeg),
+            },
+        ];
+
+        let mut step = 0u32;
+        let recorded = super::record_browser_filmstrip(
+            &store,
+            &bot_dir,
+            &bot.id,
+            Some(&conv.id),
+            None,
+            &mut step,
+            "Title: Orchard Dashboard\nAddress: https://orchard.example/status\nElements:\n",
+            &images,
+            2_000,
+        );
+        assert_eq!(recorded, 2);
+        assert_eq!(step, 2);
+
+        let frames = store
+            .list_step_frames(&bot.id, Some(&conv.id), None, 10)
+            .expect("list_step_frames");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].label, "Browser: Orchard Dashboard");
+        assert_eq!(frames[1].label, "Browser: Orchard Dashboard");
+        let indices: Vec<u32> = frames.iter().map(|f| f.step_index).collect();
+        assert!(indices.contains(&0) && indices.contains(&1));
+        for frame in &frames {
+            let (_, filename) = store
+                .step_frame_file(&bot.id, &frame.id)
+                .expect("step_frame_file")
+                .expect("stored file");
+            let bytes =
+                super::filmstrip::read_frame_bytes(&bot_dir, &filename).expect("read bytes");
+            assert!(bytes == png || bytes == jpeg);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

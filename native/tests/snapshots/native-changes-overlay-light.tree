@@ -248,6 +248,8 @@ generic @0,0,820,700
          text @288,222,85.95,18 t="Changed 1 file"
          button #see-changes-19 @381.95,218,90.05,26 lb="See changes" tab
           text @389.95,223.5,74.05,15 t="See changes"
+         button #turn-undo-19 @480.01,218,74.04,26 lb="Undo turn" tab tip="Preview and undo all file edits from this turn"
+          text @488.01,223.5,58.04,15 t="Undo turn"
      generic #21 @264,252,548,44 i=6
       generic @288,252,500,44
        generic #m21 @288,260,500,28
@@ -296,6 +298,8 @@ generic @0,0,820,700
          text @288,496,85.95,18 t="Changed 1 file"
          button #see-changes-26 @381.95,492,90.05,26 lb="See changes" tab
           text @389.95,497.5,74.05,15 t="See changes"
+         button #turn-undo-26 @480.01,492,74.04,26 lb="Undo turn" tab tip="Preview and undo all file edits from this turn"
+          text @488.01,497.5,58.04,15 t="Undo turn"
      generic #28 @264,526,548,44 i=10
       generic @288,526,500,44
        generic #m28 @288,534,500,28
@@ -317,7 +321,10 @@ generic @0,0,820,700
         image @307,637,16,16 deco
        button #dictate @334,630,30,30 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @341,637,16,16 deco
-       generic @368,645,247.22,0
+       checkbox #plan-mode-toggle @368,630,56.99,30 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
+        image @376,639,12,12 deco
+        text @392,637,24.99,16 t="Plan"
+       generic @428.99,645,186.22,0
        image #meter @619.22,630,24,30 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
         generic @623.22,637,16,16
          image @623.22,637,16,16 deco

@@ -61,6 +61,8 @@ const LIST: &str = "changes:list";
 const FILES: &str = "changes:file:";
 const SEND: &str = "changes:send";
 const COMPOSE: &str = "changes:compose:";
+const TURN_PREVIEW_KEY: &str = "turn-undo:preview";
+const TURN_UNDO_KEY: &str = "turn-undo:run";
 
 /// The conversation the pane is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +144,13 @@ pub struct Page {
     failed: Option<String>,
     undo_pending: Option<String>,
     undo_notice: Option<UndoNotice>,
+    turn_undo_id: Option<String>,
+    turn_undo_preview: Option<crate::state::TurnUndoPreview>,
+    turn_undo_loading: bool,
+    turn_undo_preview_replies: u64,
+    turn_undo_pending: Option<String>,
+    turn_undo_error: Option<String>,
+    turn_undo_notice: Option<String>,
 }
 
 impl Page {
@@ -263,12 +272,32 @@ pub fn close(app: &mut App) {
     app.state.unwatch("changes:");
     app.forms.forget_prefix("changes:");
     let page = &mut app.changes;
-    let (want, store, comments, undo_pending, undo_notice) = (
+    let (
+        want,
+        store,
+        comments,
+        undo_pending,
+        undo_notice,
+        turn_undo_id,
+        turn_undo_preview,
+        turn_undo_loading,
+        turn_undo_preview_replies,
+        turn_undo_pending,
+        turn_undo_error,
+        turn_undo_notice,
+    ) = (
         page.want,
         page.store.take(),
         std::mem::take(&mut page.comments),
         page.undo_pending.take(),
         page.undo_notice.take(),
+        page.turn_undo_id.take(),
+        page.turn_undo_preview.take(),
+        page.turn_undo_loading,
+        page.turn_undo_preview_replies,
+        page.turn_undo_pending.take(),
+        page.turn_undo_error.take(),
+        page.turn_undo_notice.take(),
     );
     *page = Page {
         want,
@@ -276,6 +305,13 @@ pub fn close(app: &mut App) {
         comments,
         undo_pending,
         undo_notice,
+        turn_undo_id,
+        turn_undo_preview,
+        turn_undo_loading,
+        turn_undo_preview_replies,
+        turn_undo_pending,
+        turn_undo_error,
+        turn_undo_notice,
         epoch: page.epoch + 1,
         made: page.made,
         ..Page::default()
@@ -287,11 +323,24 @@ pub fn forget(app: &mut App) {
     close(app);
     app.changes.undo_pending = None;
     app.changes.undo_notice = None;
+    app.changes.turn_undo_id = None;
+    app.changes.turn_undo_preview = None;
+    app.changes.turn_undo_loading = false;
+    app.changes.turn_undo_preview_replies = 0;
+    app.changes.turn_undo_pending = None;
+    app.changes.turn_undo_error = None;
+    app.changes.turn_undo_notice = None;
     app.state.unwatch("undo:");
+    app.state.unwatch("turn-undo:");
 }
 
-/// Escape ends the comment that is being written, else closes the pane. True when it did one.
+/// Escape ends the comment that is being written, else closes the turn-undo preview or the pane.
+/// True when it did one.
 pub fn escape(app: &mut App) -> bool {
+    if app.changes.turn_undo_id.is_some() {
+        cancel_turn_undo(app);
+        return true;
+    }
     let page = &mut app.changes;
     if page.open.is_none() {
         return false;
@@ -339,6 +388,42 @@ pub fn after(app: &mut App) {
             };
             app.changes.undo_notice = notice;
             app.changes.undo_pending = None;
+        }
+    }
+    if app.changes.turn_undo_id.is_some() {
+        let now_replies = app.state.pages.replies(TURN_PREVIEW_KEY);
+        if now_replies != app.changes.turn_undo_preview_replies {
+            app.changes.turn_undo_preview_replies = now_replies;
+            app.changes.turn_undo_loading = false;
+            if let Some(err) = app.state.pages.error(TURN_PREVIEW_KEY) {
+                app.changes.turn_undo_error = Some(err.to_owned());
+                app.changes.turn_undo_preview = None;
+            } else if let Some(preview) = app
+                .state
+                .pages
+                .value::<crate::state::TurnUndoPreview>(TURN_PREVIEW_KEY)
+            {
+                app.changes.turn_undo_preview = Some(preview);
+                app.changes.turn_undo_error = None;
+            }
+        }
+    }
+    if app.changes.turn_undo_pending.is_some() && !app.state.pages.saves.busy(TURN_UNDO_KEY) {
+        app.changes.turn_undo_pending = None;
+        if let Some(failure) = app.state.pages.saves.failure(TURN_UNDO_KEY) {
+            app.changes.turn_undo_error = Some(failure.message.clone());
+            if failure.code == "changed"
+                && let Some(preview) = &mut app.changes.turn_undo_preview
+            {
+                preview.can_undo = false;
+            }
+        } else if let Some(out) = app.state.pages.saves.output(TURN_UNDO_KEY) {
+            let reverted = out["reverted"].as_u64().unwrap_or(0);
+            let noun = if reverted == 1 { "file" } else { "files" };
+            app.changes.turn_undo_id = None;
+            app.changes.turn_undo_preview = None;
+            app.changes.turn_undo_error = None;
+            app.changes.turn_undo_notice = Some(format!("Undid {reverted} {noun} from that turn."));
         }
     }
     let Some(subject) = app.changes.open.clone() else {
@@ -1592,9 +1677,15 @@ fn send_comments(app: &mut App) {
 
 // ---- In the conversation ----
 
-/// `Run`'s quiet line under a run that wrote files: how many, and See changes. None while the bot
-/// works.
-pub fn changed(app: &App, id: i64, parts: &[chat::Part], k: &Tokens) -> Option<V> {
+/// `Run`'s quiet line under a run that wrote files: how many, See changes, and (when the turn has
+/// undoable file copies) Undo turn. None while the bot works.
+pub fn changed(
+    app: &App,
+    id: i64,
+    turn_id: Option<&str>,
+    parts: &[chat::Part],
+    k: &Tokens,
+) -> Option<V> {
     if app.working() {
         return None;
     }
@@ -1602,31 +1693,221 @@ pub fn changed(app: &App, id: i64, parts: &[chat::Part], k: &Tokens) -> Option<V
     if files == 0 {
         return None;
     }
-    Some(
-        row()
+    let mut r = row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(words(
+            if files == 1 {
+                "Changed 1 file".to_owned()
+            } else {
+                format!("Changed {files} files")
+            },
+            SIZE_UI,
+            LEADING,
+            k.fg_muted,
+        ))
+        .child(
+            controls::ghost(
+                k,
+                format!("see-changes-{id}"),
+                "See changes",
+                "See changes",
+                false,
+            )
+            .on_press(|app: &mut App| show(app)),
+        );
+    if let Some(turn) = turn_id.filter(|_| chat::has_undoable_changes(parts)) {
+        let owned = turn.to_owned();
+        r = r.child(
+            controls::ghost(
+                k,
+                format!("turn-undo-{id}"),
+                "Undo turn",
+                "Undo turn",
+                app.changes.turn_undo_pending.is_some(),
+            )
+            .tip("Preview and undo all file edits from this turn")
+            .on_press(move |app: &mut App| preview_turn_undo(app, &owned)),
+        );
+    }
+    Some(r)
+}
+
+/// Requests a pre-flight `preview_undo_turn` for `turn_id` and opens the confirmation drawer.
+pub fn preview_turn_undo(app: &mut App, turn_id: &str) {
+    let Some(bot) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
+        return;
+    };
+    app.changes.turn_undo_id = Some(turn_id.to_owned());
+    app.changes.turn_undo_preview = None;
+    app.changes.turn_undo_loading = true;
+    app.changes.turn_undo_error = None;
+    app.changes.turn_undo_notice = None;
+    app.changes.turn_undo_preview_replies = app.state.pages.replies(TURN_PREVIEW_KEY);
+    app.read_now(
+        TURN_PREVIEW_KEY,
+        "preview_undo_turn",
+        json!({"bot": bot, "turnId": turn_id}),
+    );
+}
+
+/// Confirms batch restoration for `turn_id` via `undo_turn`.
+pub fn run_turn_undo(app: &mut App, turn_id: &str, force: bool) {
+    let Some(bot) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
+        return;
+    };
+    app.changes.turn_undo_pending = Some(turn_id.to_owned());
+    app.changes.turn_undo_error = None;
+    let mut fields = json!({"bot": bot, "turnId": turn_id});
+    if force {
+        fields["force"] = json!(true);
+    }
+    app.run(TURN_UNDO_KEY, "undo_turn", fields, &[]);
+}
+
+/// Dismisses the turn-undo preview card.
+pub fn cancel_turn_undo(app: &mut App) {
+    app.changes.turn_undo_id = None;
+    app.changes.turn_undo_preview = None;
+    app.changes.turn_undo_loading = false;
+    app.changes.turn_undo_error = None;
+}
+
+/// Renders the inline turn-undo confirmation card or completion notice above the composer.
+pub fn turn_undo_panel(app: &App, k: &Tokens) -> Option<V> {
+    if let Some(turn_id) = &app.changes.turn_undo_id {
+        let busy = app.changes.turn_undo_pending.is_some();
+        let mut card = col()
+            .key("turn-undo-panel")
+            .role(Role::Group)
+            .label("Undo turn changes")
             .gap(SPACE_2)
-            .align(Align::Center)
-            .child(words(
-                if files == 1 {
-                    "Changed 1 file".to_owned()
-                } else {
-                    format!("Changed {files} files")
-                },
-                SIZE_UI,
-                LEADING,
+            .pad_xy(SPACE_4, SPACE_3)
+            .radius(RADIUS_L)
+            .fill(k.bg_raised)
+            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+            .child(words("Undo turn changes", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
+        if app.changes.turn_undo_loading {
+            card = card.child(words(
+                "Checking affected files…",
+                SIZE_SMALL,
+                LEADING_SMALL,
                 k.fg_muted,
-            ))
-            .child(
-                controls::ghost(
+            ));
+        } else if let Some(preview) = &app.changes.turn_undo_preview {
+            let mut list = col()
+                .key("turn-undo-files")
+                .gap(SPACE_1)
+                .pad_xy(SPACE_2, SPACE_2)
+                .radius(RADIUS_M)
+                .fill(k.bg_soft);
+            for file in &preview.files {
+                let action_word = if file.action == "delete" {
+                    "Delete"
+                } else {
+                    "Restore"
+                };
+                let mut frow = row()
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .child(
+                        mono(&file.path, SIZE_SMALL, LEADING_SMALL, k.fg)
+                            .w(0.0)
+                            .grow(1.0),
+                    )
+                    .child(words(action_word, SIZE_SMALL, LEADING_SMALL, k.fg_muted).shrink(0.0));
+                if file.conflict {
+                    let why = file.reason.as_deref().unwrap_or("Changed since turn");
+                    frow = frow.child(words(why, SIZE_SMALL, LEADING_SMALL, k.danger).shrink(0.0));
+                }
+                list = list.child(frow);
+            }
+            card = card.child(list);
+            if !preview.can_undo {
+                card = card.child(
+                    words(
+                        "One or more files changed after this turn. Undo anyway to overwrite them.",
+                        SIZE_SMALL,
+                        LEADING_SMALL,
+                        k.warn,
+                    )
+                    .role(Role::Alert),
+                );
+            }
+            let tid = turn_id.clone();
+            let count = preview.files.len();
+            let noun = if count == 1 { "file" } else { "files" };
+            let confirm = if preview.can_undo {
+                forms::action(
                     k,
-                    format!("see-changes-{id}"),
-                    "See changes",
-                    "See changes",
-                    false,
+                    "turn-undo-confirm",
+                    &format!("Undo {count} {noun}"),
+                    forms::Kind::Primary,
+                    true,
+                    !busy,
                 )
-                .on_press(|app: &mut App| show(app)),
-            ),
-    )
+                .on_press(move |app: &mut App| run_turn_undo(app, &tid, false))
+            } else {
+                forms::action(
+                    k,
+                    "turn-undo-force",
+                    "Undo anyway",
+                    forms::Kind::Danger,
+                    true,
+                    !busy,
+                )
+                .on_press(move |app: &mut App| run_turn_undo(app, &tid, true))
+            };
+            card = card.child(
+                row().gap(SPACE_2).child(confirm).child(
+                    controls::small(k, "turn-undo-cancel".to_owned(), "Cancel", "Cancel", busy)
+                        .on_press(|app: &mut App| cancel_turn_undo(app)),
+                ),
+            );
+        }
+        if let Some(err) = &app.changes.turn_undo_error {
+            card = card.child(
+                words(err.clone(), SIZE_SMALL, LEADING_SMALL, k.danger)
+                    .key("turn-undo-error")
+                    .role(Role::Alert),
+            );
+            if app.changes.turn_undo_preview.is_none() {
+                card = card.child(
+                    controls::small(k, "turn-undo-cancel".to_owned(), "Close", "Close", false)
+                        .on_press(|app: &mut App| cancel_turn_undo(app)),
+                );
+            }
+        }
+        return Some(card);
+    }
+    if let Some(notice) = &app.changes.turn_undo_notice {
+        return Some(
+            row()
+                .key("turn-undo-notice")
+                .role(Role::Status)
+                .gap(SPACE_2)
+                .align(Align::Center)
+                .pad_xy(SPACE_4, SPACE_2)
+                .radius(RADIUS_M)
+                .fill(k.bg_soft)
+                .child(
+                    words(notice.clone(), SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+                        .w(0.0)
+                        .grow(1.0),
+                )
+                .child(
+                    controls::ghost(
+                        k,
+                        "turn-undo-notice-dismiss".to_owned(),
+                        "Dismiss",
+                        "Dismiss",
+                        false,
+                    )
+                    .on_press(|app: &mut App| app.changes.turn_undo_notice = None),
+                ),
+        );
+    }
+    None
 }
 
 /// `.undo`: at the end of the row of a call that kept the earlier file, Undo; once used, "Undone";

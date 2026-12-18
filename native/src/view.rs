@@ -769,8 +769,33 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     waiting = waiting.children(crate::shell::dictation_error(app, k).map(|e| column_in(lane, e)));
     waiting = waiting.children(talk::banner(app, k, bot));
     waiting = waiting.children(talk::browser_banner(app, k, bot));
+    waiting = waiting.children(talk::ephemeral_banner(app, k));
+    if let Some(paused_queue) = ask::queue_paused_banner(app, k) {
+        waiting = waiting.child(
+            col()
+                .shrink(0.0)
+                .pad_xy(0.0, SPACE_1)
+                .child(column_in(lane, paused_queue)),
+        );
+    }
     if !app.state.queue.is_empty() {
         waiting = waiting.child(column_in(lane, ask::queue(&app.state.queue, k)));
+    }
+    if let Some(turn_undo) = changes::turn_undo_panel(app, k) {
+        waiting = waiting.child(
+            col()
+                .shrink(0.0)
+                .pad_xy(0.0, SPACE_1)
+                .child(column_in(lane, turn_undo)),
+        );
+    }
+    if let Some(strip_panel) = crate::filmstrip::panel(app, cx, k) {
+        waiting = waiting.child(
+            col()
+                .shrink(0.0)
+                .pad_xy(0.0, SPACE_1)
+                .child(column_in(lane, strip_panel)),
+        );
     }
     if let Some(attached) = lists::attached(app, k) {
         waiting = waiting.child(column_in(lane, attached));
@@ -1071,7 +1096,10 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                 .right(0.0),
             );
         }
-        Shown::Run { id, parts } => inner = inner.child(run(app, *id, parts, live, &k)),
+        Shown::Run { id, parts } => {
+            let turn_id = chat::turn_nonce_at(&app.shown, i);
+            inner = inner.child(run(app, *id, turn_id, parts, live, &k));
+        }
         Shown::Plan { steps, .. } => inner = inner.child(plan(steps, &k)),
         Shown::Item(item) => inner = inner.child(line(app, item, latest, &k)),
     }
@@ -1414,7 +1442,7 @@ fn detail(words: &str, k: &Tokens) -> V {
 }
 
 /// `.item.run`: one line that says what was done, which opens to a row for each call.
-fn run(app: &App, id: i64, parts: &[Part], live: bool, k: &Tokens) -> V {
+fn run(app: &App, id: i64, turn_id: Option<&str>, parts: &[Part], live: bool, k: &Tokens) -> V {
     let described = chat::describe(parts, live);
     let open = app.runs.get(&id).copied().unwrap_or(live);
     let mut summary = row()
@@ -1464,7 +1492,7 @@ fn run(app: &App, id: i64, parts: &[Part], live: bool, k: &Tokens) -> V {
         },
         body,
     ));
-    if let Some(changed) = changes::changed(app, id, parts, k) {
+    if let Some(changed) = changes::changed(app, id, turn_id, parts, k) {
         out = out.child(changed);
     }
     out
@@ -1640,6 +1668,26 @@ fn line(app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
             "Forked here. The bot goes on from before the greyed messages above; they are kept to read."
                 .to_owned(),
         ),
+        Item::RewindLesson { lesson, .. } => col()
+            .key("rewind-lesson")
+            .gap(SPACE_0)
+            .pad_xy(SPACE_3, SPACE_2)
+            .radius(RADIUS_M)
+            .fill(k.bg_soft)
+            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+            .child(
+                text("Lesson kept from rewound branch")
+                    .font_size(SIZE_SMALL)
+                    .line_height(LEADING_SMALL)
+                    .weight(WEIGHT_STRONG)
+                    .color(k.fg_muted),
+            )
+            .child(
+                text(lesson.clone())
+                    .font_size(SIZE_UI)
+                    .line_height(LEADING)
+                    .color(k.fg),
+            ),
         Item::Retrying {
             attempt,
             of,
@@ -1753,7 +1801,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let words = text_area(COMPOSER)
         .value(&app.text)
         .placeholder(&placeholder)
-        .on_change(|app: &mut App, _, new| app.text = new.to_owned())
+        .on_change(|app: &mut App, _, new| app.type_composer(new))
         .on_key_with(|app: &mut App, act, ev| app.composer_key(act, ev))
         .on_paste(|app: &mut App, _, item| {
             if !item.files.is_empty() {
@@ -1856,9 +1904,53 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         act.focus(COMPOSER);
         crate::shell::dictate(app);
     });
+    let plan_toggle = (!agent).then(|| {
+        let on = app.plan_mode;
+        let b = controls::button(
+            k,
+            "plan-mode-toggle".to_owned(),
+            if on {
+                "Plan mode on: read-only planning turn"
+            } else {
+                "Plan mode off"
+            },
+            false,
+        )
+        .role(Role::Checkbox)
+        .checked(on)
+        .h(CONTROL_H)
+        .pad_xy(SPACE_2, 0.0)
+        .gap(SPACE_1)
+        .fill(if on { k.bg_current } else { Color::TRANSPARENT })
+        .hover_fill(if on { k.bg_current } else { k.bg_hover })
+        .tip(if on {
+            "Plan mode on: read-only planning turn. Click to return to normal mode."
+        } else {
+            "Plan mode: read-only planning turn without mutating tools"
+        })
+        .on_press(|app: &mut App| app.toggle_plan_mode())
+        .child(sign(
+            Glyph::ListChecks,
+            SIZE_SMALL,
+            if on { k.accent } else { k.fg_muted },
+        ))
+        .child(
+            text("Plan")
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .weight(if on { WEIGHT_STRONG } else { 500 })
+                .color(if on { k.fg } else { k.fg_muted }),
+        );
+        if on {
+            b.shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.accent))
+        } else {
+            b
+        }
+    });
     // With no way to reach a model there is the sign-in instead of the model.
     let model = (crate::first_run::needed(app) != Some(true))
         .then(|| lists::model_chip(app, k).on_press(|app: &mut App| app.toggle(Popover::Model)));
+    let context_ctl = talk::meter(app, k).or_else(|| talk::context_button(app, k));
     col()
         .shrink(0.0)
         .child(el().h(SPACE_2).shrink(0.0))
@@ -1883,8 +1975,9 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                         .align(Align::Center)
                         .child(attach)
                         .child(dictate)
+                        .children(plan_toggle)
                         .child(el().grow(1.0))
-                        .children(talk::meter(app, k))
+                        .children(context_ctl)
                         .children(model)
                         .children(queue_send)
                         .child(button),
