@@ -490,6 +490,17 @@ impl Window {
         reply["data"].clone()
     }
 
+    /// A failed reply frame; other frames that arrive first are skipped.
+    fn err(&mut self, command: &str, fields: Value) -> Value {
+        let id = self.send(command, fields);
+        let reply = self.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+        assert_eq!(
+            reply["success"], false,
+            "{command} unexpectedly succeeded: {reply}"
+        );
+        reply
+    }
+
     fn wait_for(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
         loop {
             let f = self.frame();
@@ -15100,6 +15111,65 @@ fn text_of(path: impl AsRef<Path>) -> String {
     fs::read_to_string(path).unwrap()
 }
 
+/// Makes the store refuse every new kept copy, as a full disk would.
+fn refuse_kept_copies(home: &Path) {
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_copies BEFORE INSERT ON file_copies \
+         BEGIN SELECT RAISE(ABORT, 'no room'); END;",
+    )
+    .unwrap();
+}
+
+fn allow_kept_copies(home: &Path) {
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch("DROP TRIGGER no_copies;").unwrap();
+}
+
+#[test]
+fn undo_leaves_the_file_as_it_is_when_the_version_on_disk_cannot_be_kept() {
+    let home = home("undo-keep-fails");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let edited = dir.join("a.txt");
+    fs::write(&edited, "old").unwrap();
+    let id = change(&mut w, &bot, "n1", &edited, "new");
+
+    refuse_kept_copies(&home);
+    let args = json!({"bot": bot, "change": id});
+    assert_eq!(refused(&mut w, "undo_change", args.clone()), "internal");
+    assert_eq!(text_of(&edited), "new");
+
+    // Once it can be kept, the same undo goes through and the version it replaced is kept.
+    allow_kept_copies(&home);
+    w.ok("undo_change", args);
+    assert_eq!(text_of(&edited), "old");
+}
+
+#[test]
+fn forget_memory_deletes_no_note_when_its_version_cannot_be_kept() {
+    let home = home("forget-keep-fails");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "tea.md", "text": "tea is nice"}),
+    );
+
+    refuse_kept_copies(&home);
+    let args = json!({"bot": bot, "text": "tea", "dryRun": false});
+    assert_eq!(refused(&mut w, "forget_memory", args.clone()), "internal");
+    assert_eq!(names_of(&mut w, &bot), ["tea.md"]);
+
+    allow_kept_copies(&home);
+    let applied = w.ok("forget_memory", args);
+    assert_eq!(applied["removedNotes"], json!(["tea.md"]));
+    assert!(names_of(&mut w, &bot).is_empty());
+}
+
 #[test]
 fn undo_puts_back_the_earlier_text_or_removes_a_file_the_change_made_and_stays_undone_after_a_restart()
  {
@@ -20170,6 +20240,22 @@ const ANSWERS_LATER: &[&str] = &[
     "preview_plugin",
     "install_plugin",
     "call_plugin_tool",
+    "search_memory",
+    "install_skill",
+    "preview_skill",
+    "preview_bot_file",
+    "import_bot",
+    "export_bot",
+    "export_chat",
+    "attach",
+    "undo_change",
+    "approve_workplace",
+    "preview_workplace",
+    "forget_memory",
+    "get_step_frame",
+    "list_plugins",
+    "list_recipes",
+    "install_recipe",
 ];
 
 const WALK_SEED: u64 = 0x2026_0260;
@@ -22451,6 +22537,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
             "delivery_outbox",
             "engine",
             "helper",
+            "login_item",
             "logs",
             "prompt_cache",
             "skills",
@@ -22466,6 +22553,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     assert_eq!(check_status(&doc, "delivery_outbox"), "ok");
     assert_eq!(check_status(&doc, "engine"), "ok");
     assert_eq!(check_status(&doc, "helper"), "warn");
+    assert_eq!(check_status(&doc, "login_item"), "ok");
     assert_eq!(check_status(&doc, "logs"), "warn");
     assert_eq!(check_status(&doc, "prompt_cache"), "ok");
     assert_eq!(check_status(&doc, "skills"), "ok");
@@ -22529,6 +22617,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     assert_eq!(check_status(&live_doc, "database"), "ok");
     assert_eq!(check_status(&live_doc, "engine"), "ok");
     assert_eq!(check_status(&live_doc, "helper"), "warn");
+    assert_eq!(check_status(&live_doc, "login_item"), "ok");
     assert_eq!(check_status(&live_doc, "logs"), "ok");
     assert_eq!(check_status(&live_doc, "prompt_cache"), "ok");
     assert_eq!(check_status(&live_doc, "skills"), "ok");
@@ -30781,4 +30870,452 @@ fn serves_from_a_home_folder_that_is_a_link() {
             .file_type()
             .is_symlink()
     );
+}
+
+#[test]
+fn doctor_login_item_reports_enabled_and_warning_states_with_fake_service() {
+    let home = home("doctor-login-item");
+    fs::set_permissions(&*home, fs::Permissions::from_mode(0o700)).unwrap();
+    let fake_dir = home.join("fake-login-item");
+    fs::create_dir_all(&fake_dir).unwrap();
+
+    let run_doctor = |bundle: Option<&Path>| -> Value {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_appd"));
+        cmd.args(["doctor", "--json"])
+            .env("APPD_HOME", &*home)
+            .env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", home.join("no-helper"))
+            .env("APPD_KEYCHAIN", home.join("keychain"))
+            .env("BATE_LOGIN_ITEM_FAKE", &fake_dir);
+        if let Some(app) = bundle {
+            cmd.env("BATE_BUNDLE", app);
+        } else {
+            cmd.env_remove("BATE_BUNDLE");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let login_check = |doc: &Value| -> Value {
+        doc["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "login_item")
+            .cloned()
+            .expect("login_item check present")
+    };
+
+    // 1. Enabled fake login item (no bundle outside /Applications) -> ok.
+    fs::write(fake_dir.join("status"), "enabled").unwrap();
+    let doc = run_doctor(None);
+    assert_eq!(doc["healthy"], true);
+    let check = login_check(&doc);
+    assert_eq!(check["status"], "ok", "{check}");
+    assert!(
+        check["detail"].as_str().unwrap().contains("status=enabled"),
+        "{check}"
+    );
+
+    // 2. Requires approval -> warn with System Settings guidance.
+    fs::write(fake_dir.join("status"), "requires_approval").unwrap();
+    let doc = run_doctor(None);
+    assert_eq!(doc["healthy"], true);
+    let check = login_check(&doc);
+    assert_eq!(check["status"], "warn", "{check}");
+    assert!(
+        check["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Login Items & Extensions"),
+        "{check}"
+    );
+
+    // 3. Not registered -> warn with registration hint.
+    fs::write(fake_dir.join("status"), "not_registered").unwrap();
+    let doc = run_doctor(None);
+    let check = login_check(&doc);
+    assert_eq!(check["status"], "warn", "{check}");
+    assert!(
+        check["detail"].as_str().unwrap().contains("appd launch"),
+        "{check}"
+    );
+
+    // 4. Bundle outside /Applications warns even when status is enabled.
+    fs::write(fake_dir.join("status"), "enabled").unwrap();
+    let fake_app = home.join("Bate.app");
+    fs::create_dir_all(fake_app.join("Contents/MacOS")).unwrap();
+    fs::write(fake_app.join("Contents/MacOS/appd"), b"fake-binary").unwrap();
+    let doc = run_doctor(Some(&fake_app));
+    let check = login_check(&doc);
+    assert_eq!(check["status"], "warn", "{check}");
+    assert!(
+        check["detail"].as_str().unwrap().contains("/Applications"),
+        "{check}"
+    );
+}
+
+#[test]
+fn outbox_rpcs_list_retry_dismiss_and_lan_guard() {
+    let (home, telegram) = (home("outbox-rpcs"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base)
+            .env("BATE_OUTBOX_RETRY_MS", "50,50,50")
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let other_bot = w.create_bot();
+
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+
+    let test_secret = ["sec", "outbox", "rpc", "48291"].join("-");
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "sec-1", "text": "secret rpc_secret demo.example.com"}),
+    );
+    let q = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let qid = q["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": qid, "value": test_secret}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    let created = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "OutboxRpcRoutine",
+                "prompt": format!("say Summary {test_secret} done"),
+                "enabled": true,
+                "webhook": true,
+                "chat": false,
+                "deliverChannel": "telegram",
+                "deliverChat": "7",
+            }
+        }),
+    );
+    let routine_id = created["routine"]["id"].as_str().unwrap().to_owned();
+
+    // Fail delivery until dead-lettered.
+    telegram
+        .fail_send
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    w.ok("run_routine", json!({"bot": bot, "routineId": routine_id}));
+    eventually("outbox entry dead-lettered via list_outbox", || {
+        let listed = w.ok("list_outbox", json!({"bot": bot, "deadOnly": true}));
+        listed["entries"]
+            .as_array()
+            .is_some_and(|e| e.len() == 1 && e[0]["deadLettered"] == true)
+    });
+
+    // Verify list_outbox metadata, filters, and secret/body omission.
+    let listed = w.ok("list_outbox", json!({"deadOnly": true}));
+    let serialized = listed.to_string();
+    assert!(!serialized.contains(&test_secret), "{serialized}");
+    assert!(!serialized.contains(Telegram::TOKEN), "{serialized}");
+    assert!(!serialized.contains("Summary"), "{serialized}");
+    let entry = &listed["entries"][0];
+    let entry_id = entry["id"].as_i64().unwrap();
+    assert_eq!(entry["bot"], bot);
+    assert_eq!(entry["routineId"], routine_id);
+    assert_eq!(entry["channel"], "telegram");
+    assert_eq!(entry["attempts"], 4);
+    assert_eq!(entry["nextRetryMs"], 0);
+    assert_eq!(entry["deadLettered"], true);
+    assert!(entry["createdAt"].as_u64().unwrap() > 0);
+    assert!(!entry["lastError"].as_str().unwrap().is_empty());
+    assert!(entry.get("text").is_none());
+    assert!(entry.get("chat").is_none());
+
+    let other_listed = w.ok("list_outbox", json!({"bot": other_bot}));
+    assert_eq!(other_listed["entries"].as_array().unwrap().len(), 0);
+
+    // Paired LAN device can read `list_outbox` but is refused `retry_outbox` and `dismiss_outbox`.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let lan_code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": lan_code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body, _) = device.call("POST", "/api/session", "", true);
+    assert_eq!(status, 200);
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        device
+            .call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &json!({"id": "h1", "type": "hello", "protocol": 1}).to_string(),
+                true
+            )
+            .0,
+        200
+    );
+    let _ = device.call("GET", &format!("/api/recv?session={session}"), "", true);
+
+    assert_eq!(
+        device
+            .call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &json!({"id": "o1", "type": "list_outbox", "deadOnly": true}).to_string(),
+                true
+            )
+            .0,
+        200
+    );
+    let (_, recv, _) = device.call("GET", &format!("/api/recv?session={session}"), "", true);
+    let batch: Value = serde_json::from_str(&recv).unwrap();
+    assert_eq!(batch[0]["success"], true, "{batch}");
+    assert_eq!(batch[0]["data"]["entries"][0]["id"], entry_id, "{batch}");
+
+    for (req_id, cmd) in [("o2", "retry_outbox"), ("o3", "dismiss_outbox")] {
+        assert_eq!(
+            device
+                .call(
+                    "POST",
+                    &format!("/api/send?session={session}"),
+                    &json!({"id": req_id, "type": cmd, "entryId": entry_id}).to_string(),
+                    true
+                )
+                .0,
+            200
+        );
+        let (_, recv, _) = device.call("GET", &format!("/api/recv?session={session}"), "", true);
+        let batch: Value = serde_json::from_str(&recv).unwrap();
+        assert_eq!(batch[0]["success"], false, "{batch}");
+        assert_eq!(batch[0]["code"], "forbidden", "{batch}");
+    }
+
+    // Retry from local window once upstream recovers -> delivers immediately and clears outbox.
+    telegram
+        .fail_send
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    w.ok("retry_outbox", json!({"entryId": entry_id}));
+    let delivered = telegram.heard(7, 2);
+    assert!(
+        delivered.contains("Summary") && delivered.contains("[secret rpc_secret]"),
+        "{delivered}"
+    );
+    eventually("outbox cleared after retry_outbox", || {
+        w.ok("list_outbox", json!({"bot": bot}))["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+
+    // Dead-letter a second delivery, verify unknown id error, then dismiss it cleanly.
+    telegram
+        .fail_send
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    w.ok("run_routine", json!({"bot": bot, "routineId": routine_id}));
+    eventually("second outbox entry dead-lettered", || {
+        w.ok("list_outbox", json!({"bot": bot, "deadOnly": true}))["entries"]
+            .as_array()
+            .is_some_and(|e| e.len() == 1)
+    });
+    let dead_id = w.ok("list_outbox", json!({"bot": bot, "deadOnly": true}))["entries"][0]["id"]
+        .as_i64()
+        .unwrap();
+
+    let missing_retry = w.err("retry_outbox", json!({"entryId": 999_999}));
+    assert_eq!(missing_retry["code"], "no_such_outbox");
+    let missing_dismiss = w.err("dismiss_outbox", json!({"entryId": 999_999}));
+    assert_eq!(missing_dismiss["code"], "no_such_outbox");
+
+    w.ok("dismiss_outbox", json!({"entryId": dead_id}));
+    assert!(
+        w.ok("list_outbox", json!({"bot": bot}))["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn offloaded_rpcs_preserve_responses_and_keep_core_responsive() {
+    let home = home("offloaded-rpcs");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // 1. Multi-chunk `attach` offloads final save while pipelined `list_bots` stays responsive.
+    let part1 = w.ok(
+        "attach",
+        json!({"bot": bot, "name": "report.txt", "data": "SGVsbG8g", "last": false}),
+    );
+    let upload_id = part1["upload"].as_str().unwrap().to_owned();
+    let req_attach = w.send(
+        "attach",
+        json!({"bot": bot, "upload": upload_id, "data": "V29ybGQh", "last": true}),
+    );
+    let req_ping = w.send("list_bots", json!({}));
+    let mut attach_reply = None;
+    let mut ping_reply = None;
+    while attach_reply.is_none() || ping_reply.is_none() {
+        let f = w.wait_for(|f| f["type"] == "response");
+        if f["id"] == req_attach {
+            attach_reply = Some(f);
+        } else if f["id"] == req_ping {
+            ping_reply = Some(f);
+        }
+    }
+    assert_eq!(ping_reply.unwrap()["success"], true);
+    let attach_reply = attach_reply.unwrap();
+    assert_eq!(attach_reply["success"], true, "{attach_reply}");
+    let rel_path = attach_reply["data"]["path"].as_str().unwrap();
+    let saved = fs::read_to_string(home.join("bots").join(&bot).join(rel_path)).unwrap();
+    assert_eq!(saved, "Hello World!");
+
+    // 2. `search_memory` (cold disk sync + hot WAL fast path) and `forget_memory`.
+    let mem_dir = home.join("bots").join(&bot).join("memory");
+    fs::create_dir_all(&mem_dir).unwrap();
+    fs::write(
+        mem_dir.join("telemetry.md"),
+        "offloaded core nonblocking memory token\n",
+    )
+    .unwrap();
+    let cold = w.ok("search_memory", json!({"bot": bot, "text": "nonblocking"}));
+    assert_eq!(cold["hits"].as_array().unwrap().len(), 1, "{cold}");
+    assert_eq!(cold["hits"][0]["name"], "telemetry.md");
+    let hot = w.ok("search_memory", json!({"bot": bot, "text": "nonblocking"}));
+    assert_eq!(hot["hits"].as_array().unwrap().len(), 1, "{hot}");
+
+    let dry = w.ok(
+        "forget_memory",
+        json!({"bot": bot, "text": "nonblocking", "dryRun": true}),
+    );
+    assert_eq!(dry["removedNotes"], json!(["telemetry.md"]));
+    assert_eq!(dry["dryRun"], true);
+    assert!(mem_dir.join("telemetry.md").exists());
+
+    let forgot = w.ok(
+        "forget_memory",
+        json!({"bot": bot, "text": "nonblocking", "dryRun": false}),
+    );
+    assert_eq!(forgot["removedNotes"], json!(["telemetry.md"]));
+    assert!(!mem_dir.join("telemetry.md").exists());
+
+    // 3. `preview_skill` and `install_skill` offloaded.
+    let skill_src = home.join("src-skill");
+    fs::create_dir_all(&skill_src).unwrap();
+    fs::write(
+        skill_src.join("SKILL.md"),
+        "---\nname: quick-check\ndescription: Checks files cleanly\n---\nAlways check inputs.\n",
+    )
+    .unwrap();
+    let preview = w.ok(
+        "preview_skill",
+        json!({"path": skill_src.to_str().unwrap()}),
+    );
+    assert_eq!(preview["skill"]["name"], "quick-check", "{preview}");
+    let installed = w.ok(
+        "install_skill",
+        json!({"bot": bot, "path": skill_src.to_str().unwrap()}),
+    );
+    assert_eq!(installed["skill"]["name"], "quick-check", "{installed}");
+
+    // 4. `export_chat`, `export_bot`, `preview_bot_file`, and `import_bot` (with sha256 guard).
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "e1", "text": "say Exportable reply"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let exported_chat = w.ok("export_chat", json!({"bot": bot, "format": "markdown"}));
+    let chat_path = exported_chat["path"].as_str().unwrap();
+    assert!(
+        fs::read_to_string(chat_path)
+            .unwrap()
+            .contains("Exportable reply")
+    );
+
+    let exported_bot = w.ok("export_bot", json!({"bot": bot, "notes": false}));
+    let bot_file_path = exported_bot["path"].as_str().unwrap();
+    let bot_preview = w.ok("preview_bot_file", json!({"path": bot_file_path}));
+    let sha256 = bot_preview["sha256"].as_str().unwrap().to_owned();
+    let mismatch = w.err(
+        "import_bot",
+        json!({"path": bot_file_path, "sha256": "0".repeat(64)}),
+    );
+    assert_eq!(mismatch["code"], "bot_file_changed", "{mismatch}");
+    let imported = w.ok(
+        "import_bot",
+        json!({"path": bot_file_path, "sha256": sha256}),
+    );
+    assert_ne!(imported["bot"]["id"], bot);
+
+    // 5. `undo_change` offloaded (restores bot-written file and records `undone`).
+    let bot_dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let target_file = bot_dir.join("notes.txt");
+    fs::write(&target_file, "before").unwrap();
+    let undo_id = change(&mut w, &bot, "u1", &target_file, "after");
+    assert_eq!(fs::read_to_string(&target_file).unwrap(), "after");
+    w.ok("undo_change", json!({"bot": bot, "change": undo_id}));
+    assert_eq!(fs::read_to_string(&target_file).unwrap(), "before");
+
+    // 6. `list_plugins`, `list_recipes`, `install_recipe`, and `get_step_frame` offloaded.
+    let plugins = w.ok("list_plugins", json!({}));
+    assert!(plugins["plugins"].is_array());
+    let recipes = w.ok("list_recipes", json!({}));
+    assert!(recipes["recipes"].is_array());
+    let recipe_md =
+        "---\nid: daily-ping\nname: Daily Ping\ndescription: Short ping\n---\nSay hello.\n";
+    let installed_recipe = w.ok("install_recipe", json!({"bot": bot, "markdown": recipe_md}));
+    assert_eq!(installed_recipe["recipe"]["id"], "daily-ping");
+    assert!(installed_recipe["routine"]["id"].as_str().is_some());
+
+    let missing_frame = w.err("get_step_frame", json!({"bot": bot, "frameId": "missing"}));
+    assert_eq!(missing_frame["code"], "no_such_frame");
+
+    // 7. `preview_workplace` and `approve_workplace` offloaded.
+    let wp_src = home.join("wp-src");
+    fs::create_dir_all(&wp_src).unwrap();
+    let wp_bin = wp_src.join("run.sh");
+    fs::write(&wp_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&wp_bin, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        wp_src.join("workplace.json"),
+        json!({
+            "name": "offload-wp",
+            "version": "1.0.0",
+            "program": {"command": "run.sh"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let wp_preview = w.ok(
+        "preview_workplace",
+        json!({"path": wp_src.to_str().unwrap()}),
+    );
+    assert_eq!(wp_preview["manifest"]["name"], "offload-wp");
+    w.ok(
+        "install_workplace",
+        json!({"path": wp_src.to_str().unwrap()}),
+    );
+    w.ok("approve_workplace", json!({"name": "offload-wp"}));
 }

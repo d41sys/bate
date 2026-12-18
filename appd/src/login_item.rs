@@ -53,7 +53,6 @@ enum Status {
 }
 
 impl Status {
-    #[allow(dead_code)]
     fn as_str(self) -> &'static str {
         match self {
             Self::NotRegistered => "not_registered",
@@ -65,7 +64,6 @@ impl Status {
 }
 
 /// Structured, read-only diagnostic snapshot of Bate's `SMAppService` login item and launchd job.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnosis {
@@ -80,7 +78,6 @@ pub struct Diagnosis {
     pub hint: String,
 }
 
-#[allow(dead_code)]
 fn launchd_state(seen: Option<bool>) -> &'static str {
     match seen {
         Some(true) => "running",
@@ -89,7 +86,6 @@ fn launchd_state(seen: Option<bool>) -> &'static str {
     }
 }
 
-#[allow(dead_code)]
 fn diagnose_from(
     label: String,
     custom_id: bool,
@@ -148,7 +144,6 @@ fn diagnose_from(
 
 /// Inspects the login item, launchd state, and build marker without modifying registration state
 /// or opening System Settings.
-#[allow(dead_code)]
 pub fn diagnose(app: Option<&Path>) -> Diagnosis {
     let label = id();
     let custom_id = label != launch::BASE_LABEL;
