@@ -1593,7 +1593,16 @@ for name in [
         }
         let extras = [ExtraFolder::read_only(&chosen)];
         let spawn = |extras: &[ExtraFolder]| {
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, extras, &app, None)
+            sandbox_command_with_extra(
+                Path::new("/bin/sh"),
+                &bot,
+                &bot,
+                None,
+                extras,
+                &[],
+                &app,
+                None,
+            )
         };
         assert!(spawn(&extras).is_ok());
         // The bot can write the parent: it swaps the folder for a link to another one.
@@ -1636,9 +1645,17 @@ for name in [
         ];
 
         // 1. Reading RO extra folder succeeds.
-        let mut cmd =
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
-                .unwrap();
+        let mut cmd = sandbox_command_with_extra(
+            Path::new("/bin/sh"),
+            &bot,
+            &bot,
+            None,
+            &extras,
+            &[],
+            &app,
+            None,
+        )
+        .unwrap();
         let out = cmd
             .args(["-c", &format!("cat '{}'", ro_file.display())])
             .output()
@@ -1652,9 +1669,17 @@ for name in [
 
         // 2. Writing into RO extra folder is denied by Seatbelt.
         let ro_write = ro_dir.join("nope.txt");
-        let mut cmd =
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
-                .unwrap();
+        let mut cmd = sandbox_command_with_extra(
+            Path::new("/bin/sh"),
+            &bot,
+            &bot,
+            None,
+            &extras,
+            &[],
+            &app,
+            None,
+        )
+        .unwrap();
         let out = cmd
             .args(["-c", &format!("echo x > '{}'", ro_write.display())])
             .output()
@@ -1667,9 +1692,17 @@ for name in [
 
         // 3. Reading and writing RW extra folder both succeed.
         let rw_out = rw_dir.join("written.txt");
-        let mut cmd =
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
-                .unwrap();
+        let mut cmd = sandbox_command_with_extra(
+            Path::new("/bin/sh"),
+            &bot,
+            &bot,
+            None,
+            &extras,
+            &[],
+            &app,
+            None,
+        )
+        .unwrap();
         let out = cmd
             .args([
                 "-c",
@@ -1690,9 +1723,17 @@ for name in [
         assert_eq!(fs::read_to_string(&rw_out).unwrap().trim(), "OK");
 
         // 4. Unmounted sibling outside folder remains denied.
-        let mut cmd =
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
-                .unwrap();
+        let mut cmd = sandbox_command_with_extra(
+            Path::new("/bin/sh"),
+            &bot,
+            &bot,
+            None,
+            &extras,
+            &[],
+            &app,
+            None,
+        )
+        .unwrap();
         let out = cmd
             .args(["-c", &format!("cat '{}'", outside_file.display())])
             .output()
@@ -1702,8 +1743,17 @@ for name in [
         // 5. Symlink pointing to `.ssh` is refused before launching sandbox-exec.
         let bad = vec![ExtraFolder::read_only(&ssh_link)];
         assert!(
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &bad, &app, None)
-                .is_err()
+            sandbox_command_with_extra(
+                Path::new("/bin/sh"),
+                &bot,
+                &bot,
+                None,
+                &bad,
+                &[],
+                &app,
+                None
+            )
+            .is_err()
         );
     }
 
@@ -1790,5 +1840,4 @@ for name in [
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
     }
-
 }

@@ -2754,5 +2754,4 @@ mod tests {
             assert_eq!(parsed["command"], "set_agent");
         }
     }
-
 }
