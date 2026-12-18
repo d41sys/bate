@@ -30763,3 +30763,22 @@ done
         "{batch}"
     );
 }
+
+#[test]
+fn serves_from_a_home_folder_that_is_a_link() {
+    let base = home("linked-home");
+    let real = base.join("real");
+    fs::create_dir_all(&real).unwrap();
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let _service = Service::start_with(&link, |_| {});
+    let mut w = Window::connect(&link);
+    w.ok("list_bots", json!({}));
+    assert!(real.join("run/appd.sock").exists());
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}

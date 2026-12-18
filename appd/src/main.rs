@@ -160,7 +160,10 @@ fn main() -> ExitCode {
 
 fn serve() -> io::Result<()> {
     let home = paths::home();
-    for dir in [home.clone(), paths::run_dir(), paths::logs()] {
+    // The home folder may itself be a link (a folder kept on another disk); the folders Bate
+    // makes inside it are not. Private files are never written through a link.
+    sys::create_private_dir(&fs::canonicalize(&home).unwrap_or_else(|_| home.clone()))?;
+    for dir in [paths::run_dir(), paths::logs()] {
         sys::create_private_dir(&dir)?;
     }
     let Some(_lock) = sys::try_lock(&paths::lock())? else {
