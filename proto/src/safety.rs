@@ -1,9 +1,75 @@
-//! Pure-Rust prompt-injection scanning and LLM special-token stripping shared by the
-//! service (`appd`) and the built-in engine (`agentcore`).
+//! Pure-Rust prompt-injection scanning, LLM special-token stripping, and sensitive environment
+//! variable filtering shared by the service (`appd`) and the built-in engine (`agentcore`).
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fmt;
+use std::process::Command;
+
+/// Returns `true` when environment variable `name` matches a known or suffix-indicated secret,
+/// token, key, password, or credential that must not be inherited by child processes.
+pub fn is_sensitive_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if upper.starts_with("AWS_") {
+        return true;
+    }
+    if matches!(
+        upper.as_str(),
+        "BATE_MODEL_API_KEY"
+            | "BATE_FALLBACK_API_KEY"
+            | "BATE_UPDATE_KEY"
+            | "GITHUB_TOKEN"
+            | "GH_TOKEN"
+            | "GITLAB_TOKEN"
+            | "NPM_TOKEN"
+            | "PYPI_TOKEN"
+            | "HF_TOKEN"
+            | "OPENAI_API_KEY"
+            | "ANTHROPIC_API_KEY"
+            | "GEMINI_API_KEY"
+            | "GOOGLE_API_KEY"
+            | "OPENROUTER_API_KEY"
+            | "STRIPE_SECRET_KEY"
+            | "SLACK_BOT_TOKEN"
+            | "DISCORD_TOKEN"
+            | "DATABASE_URL"
+            | "REDIS_URL"
+            | "PGPASSWORD"
+            | "MYSQL_PWD"
+    ) {
+        return true;
+    }
+    const SENSITIVE_SUFFIXES: &[&str] = &[
+        "_KEY",
+        "_API_KEY",
+        "_TOKEN",
+        "_SECRET",
+        "_PASSWORD",
+        "_PASSWD",
+        "_PWD",
+        "_CREDENTIAL",
+        "_CREDENTIALS",
+        "_PRIVATE_KEY",
+        "_AUTH",
+        "_BEARER",
+        "_COOKIE",
+        "_SIGNING_KEY",
+    ];
+    SENSITIVE_SUFFIXES
+        .iter()
+        .any(|suffix| upper.ends_with(suffix))
+}
+
+/// Removes every currently-set ambient environment variable matching [`is_sensitive_env_name`]
+/// from `cmd` so child processes cannot inherit host credentials.
+pub fn strip_sensitive_env(cmd: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if is_sensitive_env_name(&name) {
+            cmd.env_remove(&key);
+        }
+    }
+}
 
 /// Replacement inserted where an LLM chat-template control token is stripped from untrusted data.
 pub const REMOVED_SPECIAL_TOKEN: &str = "[REMOVED_SPECIAL_TOKEN]";
@@ -739,5 +805,99 @@ mod tests {
             finding.excerpt
         );
         assert!(finding.excerpt.ends_with('…'), "{:?}", finding.excerpt);
+    }
+
+    #[test]
+    fn sensitive_env_name_matches_known_secrets_prefixes_and_suffixes() {
+        for sensitive in [
+            "BATE_MODEL_API_KEY",
+            "BATE_FALLBACK_API_KEY",
+            "BATE_UPDATE_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "aws_secret_access_key",
+            "AWS_SESSION_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "GITLAB_TOKEN",
+            "NPM_TOKEN",
+            "PYPI_TOKEN",
+            "HF_TOKEN",
+            "OPENAI_API_KEY",
+            "openai_api_key",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "OPENROUTER_API_KEY",
+            "STRIPE_SECRET_KEY",
+            "SLACK_BOT_TOKEN",
+            "DISCORD_TOKEN",
+            "DATABASE_URL",
+            "REDIS_URL",
+            "PGPASSWORD",
+            "MYSQL_PWD",
+            "CUSTOM_KEY",
+            "MY_API_KEY",
+            "APP_TOKEN",
+            "CLIENT_SECRET",
+            "DB_PASSWORD",
+            "ADMIN_PASSWD",
+            "SERVICE_PWD",
+            "OAUTH_CREDENTIAL",
+            "CLOUD_CREDENTIALS",
+            "SSH_PRIVATE_KEY",
+            "PROXY_AUTH",
+            "API_BEARER",
+            "SESSION_COOKIE",
+            "JWT_SIGNING_KEY",
+        ] {
+            assert!(
+                is_sensitive_env_name(sensitive),
+                "expected {sensitive} to be sensitive"
+            );
+        }
+
+        for safe in [
+            "PATH",
+            "HOME",
+            "USER",
+            "SHELL",
+            "TERM",
+            "LANG",
+            "PWD",
+            "OLDPWD",
+            "BATE_MODEL",
+            "BATE_WORK_DIR",
+            "RUST_LOG",
+            "TMPDIR",
+        ] {
+            assert!(
+                !is_sensitive_env_name(safe),
+                "expected {safe} not to be sensitive"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_sensitive_env_removes_all_sensitive_ambient_vars_on_command() {
+        let mut cmd = Command::new("/usr/bin/true");
+        strip_sensitive_env(&mut cmd);
+        let removed: Vec<&std::ffi::OsStr> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| v.is_none().then_some(k))
+            .collect();
+        for (k, _) in std::env::vars_os() {
+            let name = k.to_string_lossy();
+            if is_sensitive_env_name(&name) {
+                assert!(
+                    removed.contains(&k.as_os_str()),
+                    "sensitive ambient var {name} was not removed"
+                );
+            } else {
+                assert!(
+                    !removed.contains(&k.as_os_str()),
+                    "non-sensitive ambient var {name} was unexpectedly removed"
+                );
+            }
+        }
     }
 }

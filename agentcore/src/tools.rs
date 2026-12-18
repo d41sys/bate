@@ -408,6 +408,7 @@ pub fn run(
             check_shell_hardline(command)?;
             let secs = number("timeoutSecs").unwrap_or(120).clamp(1, 600);
             let mut cmd = Command::new("/bin/sh");
+            proto::safety::strip_sensitive_env(&mut cmd);
             cmd.arg("-c")
                 .arg(command)
                 .current_dir(dir)
@@ -431,7 +432,10 @@ pub fn run(
             let files_only = args.get("filesOnly").and_then(Value::as_bool) == Some(true);
             let flags = if files_only { "-rlEI" } else { "-rnEI" };
             let mut cmd = Command::new("grep");
-            cmd.arg(flags);
+            proto::safety::strip_sensitive_env(&mut cmd);
+            cmd.env_remove(crate::model::KEY)
+                .env_remove(crate::model::FALLBACK_KEY)
+                .arg(flags);
             if !files_only {
                 cmd.arg("--null");
             }

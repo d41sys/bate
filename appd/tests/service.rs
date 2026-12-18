@@ -5393,7 +5393,9 @@ fn a_bot_is_kept_in_its_folder_by_the_system_until_it_is_given_the_whole_disk() 
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
             .env("USER_TOKEN", "t0ken")
+            .env("USER_CUSTOM_VAR", "custom1")
             .env("BATE_MODEL_API_KEY", "sk-env")
+            .env("BATE_FALLBACK_API_KEY", "sk-fb")
             .env("BATE_MODEL", "m1");
     });
     let mut w = Window::connect(&home);
@@ -5438,6 +5440,10 @@ fn a_bot_is_kept_in_its_folder_by_the_system_until_it_is_given_the_whole_disk() 
     assert_eq!(probe(&mut w, &bot, "n4f", &read_tmp), "refused");
     // The service's environment may hold the user's tokens; the engine's own settings pass.
     assert_eq!(probe(&mut w, &bot, "n4g", "env USER_TOKEN"), "refused");
+    assert_eq!(
+        probe(&mut w, &bot, "n4g2", "env USER_CUSTOM_VAR"),
+        "refused"
+    );
     assert_eq!(probe(&mut w, &bot, "n4h", "env BATE_MODEL"), "ok");
     // The key stays in the service, which hands it over for each model call.
     let key = "env BATE_MODEL_API_KEY";
@@ -5472,7 +5478,13 @@ fn a_bot_is_kept_in_its_folder_by_the_system_until_it_is_given_the_whole_disk() 
     assert_eq!(probe(&mut w, &bot, "n7b", &socket), "ok");
     assert_eq!(probe(&mut w, &bot, "n7c", "keychain x"), "ok");
     assert_eq!(probe(&mut w, &bot, "n7d", &signal), "ok");
-    assert_eq!(probe(&mut w, &bot, "n7e", "env USER_TOKEN"), "ok");
+    // Sensitive env vars stay scrubbed even in whole-disk mode; non-sensitive vars pass.
+    assert_eq!(probe(&mut w, &bot, "n7e", "env USER_TOKEN"), "refused");
+    assert_eq!(
+        probe(&mut w, &bot, "n7e2", "env BATE_FALLBACK_API_KEY"),
+        "refused"
+    );
+    assert_eq!(probe(&mut w, &bot, "n7e3", "env USER_CUSTOM_VAR"), "ok");
     assert_eq!(probe(&mut w, &bot, "n7f", &read_tmp), "ok");
     fs::remove_file(&tmp).unwrap();
 

@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -236,6 +236,8 @@ pub fn install(staged: &Staged) -> io::Result<i32> {
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(paths::logs().join("appd.log"));
         let mut relaunch = Command::new(app.join(MACOS).join("appd"));
         relaunch.arg("launch").process_group(0).stdin(Stdio::null());

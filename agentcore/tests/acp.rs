@@ -2004,3 +2004,118 @@ fn client_terminal_scrubs_sensitive_ambient_env_and_redacts_approval_card() {
     }
     assert_eq!(bridge.request(Op::Stop), None);
 }
+
+#[test]
+fn acp_start_scrubs_agent_env_and_terminal_output_redacts_secrets() {
+    let pid = std::process::id();
+    let model_val = format!("synthetic-model-{pid}");
+    let fallback_val = format!("synthetic-fallback-{pid}");
+    let aws_val = format!("synthetic-aws-{pid}");
+    let github_val = format!("synthetic-gh-{pid}");
+    let synthetic_tok = ["ghp_", "Z9y8X7w6V5u4T3s2R1q0", "P9o8N7m6L5k4J3i2"].concat();
+
+    // Fake ACP agent that checks its own inherited env on startup, tries reading `.env`,
+    // and spawns a client terminal that prints a synthetic token to verify output redaction.
+    let agent_script = format!(
+        r#"#!/bin/sh
+say() {{ printf '%s\n' "$1"; }}
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> agent.log
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      say '{{"jsonrpc":"2.0","id":'"$id"',"result":{{"protocolVersion":1,"agentCapabilities":{{"loadSession":false,"mcpCapabilities":{{"http":false}}}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      say '{{"jsonrpc":"2.0","id":'"$id"',"result":{{"sessionId":"s1"}}}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      PROMPT_ID=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      env_report="m=$BATE_MODEL_API_KEY:f=$BATE_FALLBACK_API_KEY:a=$AWS_SECRET_ACCESS_KEY:g=$GITHUB_TOKEN"
+      say '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"'"$env_report"'"}}}}}}}}'
+      say '{{"jsonrpc":"2.0","id":501,"method":"fs/read_text_file","params":{{"sessionId":"s1","path":".env"}}}}'
+      ;;
+    *'"id":501'*)
+      say '{{"jsonrpc":"2.0","id":502,"method":"terminal/create","params":{{"sessionId":"s1","command":"/bin/sh","args":["-c","printf '\''tok=%s'\'' '\''{synthetic_tok}'\''"],"cwd":"."}}}}'
+      ;;
+    *'"id":502'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"terminalId":"\([^"]*\)".*/\1/p')
+      say '{{"jsonrpc":"2.0","id":503,"method":"terminal/wait_for_exit","params":{{"sessionId":"s1","terminalId":"'"$tid"'"}}}}'
+      ;;
+    *'"id":503'*)
+      say '{{"jsonrpc":"2.0","id":504,"method":"terminal/output","params":{{"sessionId":"s1","terminalId":"'"$tid"'"}}}}'
+      ;;
+    *'"id":504'*)
+      say '{{"jsonrpc":"2.0","id":'"$PROMPT_ID"',"result":{{"stopReason":"end_turn"}}}}'
+      ;;
+  esac
+done
+"#
+    );
+
+    let mut bridge = Bridge::start_custom(
+        "acp-parity",
+        &agent_script,
+        &[
+            ("BATE_ACP_CLIENT_FS", "1"),
+            ("BATE_MODEL_API_KEY", &model_val),
+            ("BATE_FALLBACK_API_KEY", &fallback_val),
+            ("AWS_SECRET_ACCESS_KEY", &aws_val),
+            ("GITHUB_TOKEN", &github_val),
+        ],
+        |dir| {
+            fs::write(dir.join(".env"), "TOP_SECRET=1\n").unwrap();
+        },
+    );
+
+    bridge.prompt("check parity");
+    let Event::Text { delta } = bridge.next() else {
+        panic!("expected agent env report text event");
+    };
+    assert_eq!(delta, "m=:f=:a=:g=");
+    for leaked in [
+        model_val.as_str(),
+        fallback_val.as_str(),
+        aws_val.as_str(),
+        github_val.as_str(),
+    ] {
+        assert!(!delta.contains(leaked), "{leaked} leaked into agent env");
+    }
+
+    // `.env` read is refused before asking a permission question; next event is the Run question.
+    let Event::Question {
+        question,
+        kind: Some(Kind::Run),
+        ..
+    } = bridge.next()
+    else {
+        panic!("expected Run Question after .env refusal");
+    };
+    assert_eq!(
+        bridge.request(Op::Answer {
+            question,
+            choice: "Approve".into(),
+        }),
+        None
+    );
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+
+    let env_reply = bridge.last_reply(501);
+    assert!(
+        env_reply.get("error").is_some(),
+        "expected error refusing .env read: {env_reply}"
+    );
+
+    let term_reply = bridge.last_reply(504);
+    let term_out = term_reply["result"]["output"].as_str().unwrap();
+    assert!(
+        !term_out.contains(&synthetic_tok),
+        "secret leaked in terminal/output: {term_out:?}"
+    );
+    assert!(
+        term_out.contains("[secret redaction:"),
+        "expected redaction notice in terminal/output: {term_out:?}"
+    );
+    assert_eq!(bridge.request(Op::Stop), None);
+}

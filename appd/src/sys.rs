@@ -16,11 +16,75 @@ use std::path::Path;
 pub static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "refusing to use symlink as private directory: {}",
+                        dir.display()
+                    ),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("path exists and is not a directory: {}", dir.display()),
+                ));
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+        }
+        Err(e) => return Err(e),
+    }
+    // Open with O_DIRECTORY | O_NOFOLLOW and fchmod the descriptor so a symlink race cannot
+    // redirect permissions onto another path.
+    Dir::open(dir)?.chmod(0o700)
+}
+
+/// Atomically writes `bytes` to `path` with mode `0o600`, refusing symlinks at `path` and
+/// creating the temporary sibling file with `O_CREAT | O_EXCL | O_NOFOLLOW`.
+pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("refusing to overwrite symlink: {}", path.display()),
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.exists() {
+        create_private_dir(parent)?;
+    }
+    let tmp = parent.join(format!(".bate-tmp-{}", random_hex(8)));
+    let result = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp)
+        .and_then(|mut file| {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            io::Write::write_all(&mut file, bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Runs `then` once, on a thread of its own, when the service is asked to stop (SIGTERM, SIGINT).
@@ -358,5 +422,94 @@ impl Dir {
             libc::closedir(stream);
             failed.map_or(Ok(names), Err)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("bate-sys-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn write_private_atomic_enforces_0600_and_rejects_symlinks() {
+        let dir = TempDir::new("write-private");
+        let file = dir.0.join("secret.json");
+
+        write_private_atomic(&file, b"{\"ok\":1}").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"{\"ok\":1}");
+        let mode = fs::symlink_metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // Overwriting an existing regular file keeps mode 0600 and replaces contents atomically.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private_atomic(&file, b"{\"ok\":2}").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"{\"ok\":2}");
+        let mode = fs::symlink_metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // A symlink at the destination path is refused and its target is untouched.
+        let target = dir.0.join("victim.txt");
+        fs::write(&target, "untouched").unwrap();
+        let link = dir.0.join("link.json");
+        symlink(&target, &link).unwrap();
+        let err = write_private_atomic(&link, b"clobber").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn create_private_dir_enforces_0700_and_rejects_symlinks() {
+        let dir = TempDir::new("private-dir");
+        let nested = dir.0.join("a/b");
+        create_private_dir(&nested).unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&nested).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        // Loosened existing directory is tightened back to 0700.
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o755)).unwrap();
+        create_private_dir(&nested).unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&nested).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        // A symlink pointing to an outside directory is refused without changing the target mode.
+        let target = dir.0.join("outside");
+        fs::create_dir_all(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.0.join("dir-link");
+        symlink(&target, &link).unwrap();
+        let err = create_private_dir(&link).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
     }
 }

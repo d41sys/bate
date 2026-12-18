@@ -425,14 +425,23 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
     );
     assert_eq!(c.ok("list_plugins", json!({}))["runningCount"], 0);
 
-    // Calling a tool lazily activates it -> runningCount == 1 -> hibernates back to 0!
+    // Calling a tool without explicit approval or permission grant is refused; with approval
+    // it lazily activates -> runningCount == 1 -> hibernates back to 0!
     let bot = c.ok("create_bot", json!({"name": "Chief"}))["bot"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let called = c.ok(
+    let unapproved = c.call(
         "call_plugin_tool",
         json!({"plugin": "notes-workspace", "bot": bot, "tool": "list_notes", "arguments": {}}),
+    );
+    assert_eq!(unapproved["success"], false, "{unapproved}");
+    assert_eq!(unapproved["code"], "approval_required", "{unapproved}");
+    assert_eq!(c.ok("list_plugins", json!({}))["runningCount"], 0);
+
+    let called = c.ok(
+        "call_plugin_tool",
+        json!({"plugin": "notes-workspace", "bot": bot, "tool": "list_notes", "arguments": {}, "approved": true}),
     );
     assert_eq!(called["isError"], false, "{called}");
     assert_eq!(c.ok("list_plugins", json!({}))["runningCount"], 1);
@@ -814,16 +823,13 @@ fn security_regressions_ssrf_redirects_allowlist_traversal_and_act_brief() {
 
     // 3. Daemon E2E: call_plugin_tool path traversal & invalid bot rejection + act_brief
     //    editableFields enforcement & non-builtin tool dispatch.
-    let mail_log = tmp.join("mail-send.jsonl");
-    let daemon = Daemon::start(
-        "sec-reg",
-        &[("BATE_MAIL_SEND_LOG", mail_log.to_str().unwrap())],
-    );
+    let daemon = Daemon::start("sec-reg", &[("BATE_MAIL_SEND_LOG", "mail-send.jsonl")]);
     let mut c = SockClient::connect(&daemon.home);
     let bot = c.ok("create_bot", json!({"name": "BriefBot"}))["bot"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
+    let mail_log = daemon.home.join("bots").join(&bot).join("mail-send.jsonl");
 
     // Install official mail-calendar plugin so we can test real non-builtin plugin dispatch via act_brief.
     c.ok(

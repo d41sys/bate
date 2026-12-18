@@ -2,9 +2,10 @@
 //! are hashed as they arrive and written to a file (or read into memory), never more than `max`
 //! of them are taken, and every redirect hop is validated against the URL policy.
 
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -44,6 +45,7 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 /// What was downloaded.
+#[derive(Debug)]
 pub struct Got {
     pub sha256: String,
     pub size: u64,
@@ -416,7 +418,14 @@ pub fn to_file(
     if body.content_length().is_some_and(|n| n > max) {
         return Err(too_big());
     }
-    let mut file = File::create(path).map_err(|e| err("cannot write the download", &e))?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| err("cannot write the download", &e))?;
     let (mut hash, mut buf, mut size) = (Context::new(&SHA256), [0u8; 64 << 10], 0u64);
     let mut reader = body.as_reader();
     loop {
@@ -704,7 +713,33 @@ mod tests {
             hex(ring::digest::digest(&SHA256, b"hello").as_ref())
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
         std::fs::remove_file(&path).unwrap();
+        handle.join().unwrap();
+
+        // `to_file` refuses writing through a symlink (`O_NOFOLLOW`) and leaves the target intact.
+        let (base, handle) = serve(|_| {
+            vec!["HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".into()]
+        });
+        let target =
+            std::env::temp_dir().join(format!("appd-download-target-{}", std::process::id()));
+        let link = std::env::temp_dir().join(format!("appd-download-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = to_file(&a, &format!("{base}/start"), 64, &link, |_| {}).unwrap_err();
+        assert!(err.contains("cannot write the download"), "{err}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&target);
         handle.join().unwrap();
     }
 }

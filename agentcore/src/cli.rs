@@ -642,6 +642,7 @@ struct TurnParams {
 
 fn build_cli_command(p: &TurnParams) -> Command {
     let mut cmd = Command::new(&p.program);
+    proto::safety::strip_sensitive_env(&mut cmd);
     cmd.current_dir(&p.work)
         .env_remove(crate::model::KEY)
         .env_remove(crate::model::FALLBACK_KEY)

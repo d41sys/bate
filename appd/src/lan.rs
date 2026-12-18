@@ -14,9 +14,10 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -284,7 +285,7 @@ impl Lan {
         state.magic_dns = magic_dns;
         let flag = Arc::new(AtomicBool::new(true));
         state.on = Some(flag.clone());
-        let _ = fs::write(mark, "");
+        let _ = sys::write_private_atomic(&mark, b"");
         let lan = self.clone();
         *serving = Some(thread::spawn(move || {
             lan.accept(listener, Arc::new(config), flag)
@@ -1053,13 +1054,14 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     || ["webhookSecret", "webhookHmacHeader", "webhookRateLimit"]
                         .iter()
                         .any(|k| f.get(*k).is_some()))
-            // The person at the window decides whether answers are checked, auto-routed, or
+            // The person at the window decides whether answers are checked, fast-routed, or
             // which browser profile a bot uses: a device cannot change those.
             || cmd == "set_bot"
                 && [
                     "check",
                     "checkModel",
                     "checkBot",
+                    "fastModel",
                     "autoRouteFast",
                     "browserProfile",
                 ]
@@ -1143,12 +1145,10 @@ fn recv(s: &Session) -> Answer {
 }
 
 fn save(devices: &[Device]) -> Result<(), String> {
+    sys::create_private_dir(&dir()).map_err(|e| format!("devices not saved: {e}"))?;
     let path = dir().join("devices.json");
-    let tmp = path.with_extension("tmp");
     let bytes = serde_json::to_vec(devices).map_err(|e| e.to_string())?;
-    fs::write(&tmp, bytes)
-        .and_then(|()| fs::rename(&tmp, &path))
-        .map_err(|e| format!("devices not saved: {e}"))
+    sys::write_private_atomic(&path, &bytes).map_err(|e| format!("devices not saved: {e}"))
 }
 
 /// Whether the TLS library takes this private key. `/usr/bin/openssl` (LibreSSL) writes the
@@ -1175,8 +1175,33 @@ fn tls(names: &str) -> io::Result<(ServerConfig, String)> {
         || !kept.is_some_and(|pem| usable(&pem))
         || fs::read_to_string(&made_for).ok().as_deref() != Some(names)
     {
+        sys::create_private_dir(&dir())?;
+        for target in [&cert, &key] {
+            if fs::symlink_metadata(target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "refusing to write TLS material through symlink: {}",
+                        target.display()
+                    ),
+                ));
+            }
+        }
         // A few tries: an unusable key eight times running is not chance, and is reported below.
         for _ in 0..8 {
+            match fs::remove_file(&key) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            // Pre-create `key.pem` with mode `0o600` and `O_NOFOLLOW` before invoking `openssl` so
+            // private key bytes are never written to a world-readable file.
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&key)?;
             let made = std::process::Command::new("/usr/bin/openssl")
                 .args([
                     "req",
@@ -1205,7 +1230,7 @@ fn tls(names: &str) -> io::Result<(ServerConfig, String)> {
                 break;
             }
         }
-        fs::write(&made_for, names)?;
+        sys::write_private_atomic(&made_for, names.as_bytes())?;
     }
     if key.exists() {
         let pem = fs::read_to_string(&key)?;
@@ -2512,11 +2537,14 @@ mod tests {
     }
 
     #[test]
-    fn filter_lan_frame_refuses_set_bot_auto_route_fast() {
+    fn filter_lan_frame_refuses_set_bot_auto_route_fast_and_fast_model() {
         for payload in [
             r#"{"id":"1","type":"set_bot","bot":"b1","autoRouteFast":true}"#,
             r#"{"id":"2","type":"set_bot","bot":"b1","autoRouteFast":false}"#,
             r#"{"id":"3","type":"set_bot","bot":"b1","autoRouteFast":null}"#,
+            r#"{"id":"4","type":"set_bot","bot":"b1","fastModel":"fast-tier"}"#,
+            r#"{"id":"5","type":"set_bot","bot":"b1","fastModel":""}"#,
+            r#"{"id":"6","type":"set_bot","bot":"b1","fastModel":null}"#,
         ] {
             match filter_lan_frame(payload.as_bytes()) {
                 LanFrame::Refused(raw) => {
@@ -2529,7 +2557,7 @@ mod tests {
             }
         }
         // Other allowed `set_bot` fields still pass through.
-        let allowed = br#"{"id":"4","type":"set_bot","bot":"b1","name":"Renamed"}"#;
+        let allowed = br#"{"id":"7","type":"set_bot","bot":"b1","name":"Renamed"}"#;
         assert!(matches!(filter_lan_frame(allowed), LanFrame::Forward(_)));
     }
 
