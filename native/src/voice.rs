@@ -557,17 +557,18 @@ fn run_subprocess_worker(
         let _ = cv.wait_timeout(guard, wait_for);
     };
 
-    {
+    let was_cancelled = {
         let (lock, _) = &*control;
         let mut ctrl = lock.lock().unwrap_or_else(|e| e.into_inner());
         ctrl.child_pid = None;
         drop(ctrl.stdin.take());
-    }
+        cancelled || ctrl.cancelled
+    };
 
     let stdout_bytes = stdout_thread.join().unwrap_or_default();
     let stderr_bytes = stderr_thread.join().unwrap_or_default();
 
-    if cancelled {
+    if was_cancelled {
         on_event(VoiceEvent::Cancelled);
         return;
     }
