@@ -85,6 +85,7 @@ const NETWORK: &str = r#"
 (allow network-outbound (remote ip (string-append "localhost:" (param "PROXY"))))
 (allow network-outbound (remote ip (string-append "localhost:" (param "SERVICE"))))
 (allow network-outbound (remote ip (string-append "localhost:" (param "BRIDGE"))))
+(allow network-outbound (remote ip (string-append "localhost:" (param "CRED_PROXY"))))
 (deny network-inbound (local ip))
 (deny network-bind (local ip))
 (deny mach-lookup
@@ -102,6 +103,8 @@ pub struct Egress<'a> {
     pub service: Option<u16>,
     /// The bot's per-session loopback MCP bridge port, for installed ACP agents.
     pub bridge: Option<u16>,
+    /// The service's loopback blind credential-swapping proxy port, for HTTP connectors.
+    pub cred_proxy: Option<u16>,
     /// The proxy's user name for this process: the service says which hosts it may reach.
     pub key: &'a str,
 }
@@ -459,6 +462,7 @@ fn sandbox_command_with_extra(
             ("PROXY", e.proxy),
             ("SERVICE", e.service.unwrap_or(e.proxy)),
             ("BRIDGE", e.bridge.unwrap_or(e.proxy)),
+            ("CRED_PROXY", e.cred_proxy.unwrap_or(e.proxy)),
         ];
         for (name, port) in ports {
             command.arg("-D").arg(format!("{name}={port}"));
@@ -559,6 +563,9 @@ impl LandlockPolicy {
             }
             if let Some(bridge) = e.bridge {
                 ports.push(bridge);
+            }
+            if let Some(cred_proxy) = e.cred_proxy {
+                ports.push(cred_proxy);
             }
             ports.sort_unstable();
             ports.dedup();
@@ -791,6 +798,7 @@ mod tests {
             proxy: 41000,
             service: Some(41001),
             bridge: Some(41002),
+            cred_proxy: Some(41003),
             key: "k1",
         };
         let policy = LandlockPolicy::for_bot(
@@ -802,7 +810,10 @@ mod tests {
         );
         assert!(policy.validate(app).is_ok());
         assert!(policy.deny_network_bind);
-        assert_eq!(policy.allowed_tcp_connect_ports, vec![41000, 41001, 41002]);
+        assert_eq!(
+            policy.allowed_tcp_connect_ports,
+            vec![41000, 41001, 41002, 41003]
+        );
         assert!(policy.read_write_paths.contains(&folder));
         assert!(policy.read_write_paths.contains(&work.to_path_buf()));
 
@@ -1013,6 +1024,7 @@ mod tests {
             proxy: 1,
             service: None,
             bridge: None,
+            cred_proxy: None,
             key: "testkey",
         };
         let mut cmd =
@@ -1149,6 +1161,7 @@ for name in [
             proxy: 1,
             service: None,
             bridge: None,
+            cred_proxy: None,
             key: "k",
         };
         let mut held = sandbox_command(
