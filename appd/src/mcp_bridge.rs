@@ -947,7 +947,7 @@ pub fn tool_schemas() -> Value {
         },
         {
             "name": "browser",
-            "description": "Drive this bot's isolated Chrome browser (supports model-blind Secrets via `secret` or `vault_fill` with `vault:<name>`, coordinate `click_at`, and `screenshot`).",
+            "description": "Drive this bot's isolated Chrome browser (supports model-blind Secrets via `secret` or `vault_fill` with `vault:<name>`, coordinate `click_at`, `screenshot`, and structured `navigator.modelContext` page tools via `page_tools` and `call_page_tool`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -966,7 +966,9 @@ pub fn tool_schemas() -> Value {
                     "direction": {"type": "string"},
                     "key": {"type": "string"},
                     "option": {"type": "string"},
-                    "seconds": {"type": "integer"}
+                    "seconds": {"type": "integer"},
+                    "name": {"type": "string"},
+                    "arguments": {"type": "object"}
                 },
                 "required": ["action"]
             }
@@ -986,7 +988,7 @@ pub fn tool_schemas() -> Value {
         },
         {
             "name": "apple",
-            "description": "Read or act in Apple apps (Mail, Calendar, Reminders, Notes, Contacts, Messages) under this bot's permissions.",
+            "description": "Read or act in Apple apps (Mail, Calendar, Reminders, Notes, Contacts, Messages, Shortcuts) under this bot's permissions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

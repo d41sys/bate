@@ -596,7 +596,7 @@ fn browser_schema() -> &'static Value {
     static SCHEMA: OnceLock<Value> = OnceLock::new();
     SCHEMA.get_or_init(|| {
         json!({"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["open", "look", "click", "click_at", "type", "vault_fill", "scroll", "press", "select", "back", "forward", "reload", "wait", "wait_for", "screenshot", "tabs", "open_tab", "switch_tab", "close_tab", "hover", "page_watch_hash"]},
+            "action": {"type": "string", "enum": ["open", "look", "click", "click_at", "type", "vault_fill", "scroll", "press", "select", "back", "forward", "reload", "wait", "wait_for", "screenshot", "tabs", "open_tab", "switch_tab", "close_tab", "hover", "page_watch_hash", "page_tools", "call_page_tool"]},
             "url": {"type": "string", "description": "For `open`, `open_tab`, `page_watch_hash`: an http or https address"},
             "element": {"type": "integer", "description": "For `click`, `type`, `select`, `hover`, and optionally `press`: the element's number"},
             "x": {"type": "number", "description": "For `click_at`: horizontal viewport coordinate (0 to 16384)"},
@@ -614,7 +614,9 @@ fn browser_schema() -> &'static Value {
             "seconds": {"type": "integer", "minimum": 1, "maximum": 10, "description": "For `wait` or `wait_for` timeout"},
             "tab": {"type": "integer", "description": "For `switch_tab` or `close_tab`: 1-based tab index"},
             "profile": {"type": "string", "description": "Optional browser sub-profile name (`default`, `work`, `ephemeral`)"},
-            "som": {"type": "boolean", "description": "For `screenshot`: draw numbered Set-of-Mark overlays matching element indices"}},
+            "som": {"type": "boolean", "description": "For `screenshot`: draw numbered Set-of-Mark overlays matching element indices"},
+            "name": {"type": "string", "description": "For `call_page_tool`: exact page tool name discovered via `page_tools`"},
+            "arguments": {"type": "object", "description": "For `call_page_tool`: optional JSON object of arguments for the page tool"}},
             "required": ["action"]})
     })
 }
@@ -757,7 +759,7 @@ fn tool_list(
                     "required": ["names"]}}}));
         }
         list.push(json!({"type": "function", "function": {"name": BROWSER,
-            "description": "Use your own web browser, which the user can watch. Read actions (`open`, `look`, `scroll`, `back`, `forward`, `reload`, `wait`, `wait_for`, `screenshot` (PNG attached inline), `tabs`, `page_watch_hash`) are Tier-1; mutating actions (`click`, `click_at` viewport coordinates `(x, y)` for canvas or custom controls, `type`, `vault_fill` with opaque `vault:<name>` secret ref, `press`, `select`, `hover`, `open_tab`, `switch_tab`, `close_tab`) are Tier-2; form submits and payment/delete/send actions are Tier-3 hard-stops. Supports named `profile` (`default`, `work`, `ephemeral`).",
+            "description": "Use your own web browser, which the user can watch. Read actions (`open`, `look`, `scroll`, `back`, `forward`, `reload`, `wait`, `wait_for`, `screenshot` (PNG attached inline), `tabs`, `page_watch_hash`, `page_tools` to discover `navigator.modelContext` page tools) are Tier-1; mutating actions (`click`, `click_at` viewport coordinates `(x, y)` for canvas or custom controls, `type`, `vault_fill` with opaque `vault:<name>` secret ref, `press`, `select`, `hover`, `open_tab`, `switch_tab`, `close_tab`, `call_page_tool` to invoke a `navigator.modelContext` page tool) are Tier-2; form submits and payment/delete/send actions are Tier-3 hard-stops. Supports named `profile` (`default`, `work`, `ephemeral`).",
             "parameters": browser_schema()}}));
         list.push(json!({"type": "function", "function": {"name": BROWSER_VAULT_FILL,
             "description": "Blindly fill an editable web form input or textarea matched by CSS `selector` using an opaque `vault:<name>` reference to a saved Secret. The service resolves the value from the Keychain and fills it only on its saved host (HTTPS or localhost/127.0.0.1). You never see the value.",
@@ -3283,6 +3285,7 @@ impl Turn {
                 | "screenshot"
                 | "tabs"
                 | "page_watch_hash"
+                | "page_tools"
         );
         // What the card says is all of what the page will be given: nothing is cut.
         let title = match action_name.as_str() {
@@ -3368,9 +3371,17 @@ impl Turn {
             "close_tab" => format!("Browser: close tab {}", arg("tab")),
             "hover" => format!("Browser: hover element {}", arg("element")),
             "page_watch_hash" => format!("Browser: watch hash {}", arg("url")),
+            "page_tools" => "Browser: list page tools".to_owned(),
+            "call_page_tool" => {
+                let raw_name = args.get("name").and_then(Value::as_str).unwrap_or("");
+                let name = proto::browser::validate_page_tool_name(raw_name)?;
+                let arguments =
+                    proto::browser::validate_page_tool_arguments(args.get("arguments"))?;
+                proto::browser::describe_call_page_tool(&name, &arguments)
+            }
             other => {
                 return Err(format!(
-                    "`{other}` is not an action: open, look, click, click_at, type, vault_fill, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash."
+                    "`{other}` is not an action: open, look, click, click_at, type, vault_fill, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover, page_watch_hash, page_tools or call_page_tool."
                 ));
             }
         };
@@ -3378,6 +3389,14 @@ impl Turn {
         let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
         let (kind, target) = if is_read {
             (Kind::BrowserRead, format!("browser_read:{action_name}"))
+        } else if action_name == "call_page_tool" {
+            let name = proto::browser::validate_page_tool_name(
+                args.get("name").and_then(Value::as_str).unwrap_or(""),
+            )?;
+            (
+                Kind::BrowserAct,
+                proto::browser::call_page_tool_target(&name),
+            )
         } else if submit {
             (
                 Kind::BrowserAct,

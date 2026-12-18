@@ -3186,7 +3186,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
         wrapped(
             "browser",
             &nonce,
-            "`fly` is not an action: open, look, click, click_at, type, vault_fill, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover or page_watch_hash."
+            "`fly` is not an action: open, look, click, click_at, type, vault_fill, scroll, press, select, back, forward, reload, wait, wait_for, screenshot, tabs, open_tab, switch_tab, close_tab, hover, page_watch_hash, page_tools or call_page_tool."
         )
     );
 }
@@ -3225,6 +3225,11 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
             json!({"action": "screenshot"}),
             "Browser: take a screenshot",
         ),
+        (json!({"action": "page_tools"}), "Browser: list page tools"),
+        (
+            json!({"action": "call_page_tool", "name": "search_catalog", "arguments": {"q": "tea"}}),
+            r#"Browser: call page tool search_catalog with {"q":"tea"}"#,
+        ),
         // The card shows all of what is typed.
         (
             json!({"action": "type", "element": 2, "text": long!()}),
@@ -3254,9 +3259,16 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
         };
         let act = args["action"].as_str().unwrap();
         let (want_kind, want_target) = match act {
-            "scroll" | "forward" | "reload" | "wait" | "screenshot" => {
+            "scroll" | "forward" | "reload" | "wait" | "screenshot" | "page_tools" => {
                 (Kind::BrowserRead, format!("browser_read:{act}"))
             }
+            "call_page_tool" => (
+                Kind::BrowserAct,
+                format!(
+                    "browser_act:call_page_tool:{}",
+                    args["name"].as_str().unwrap()
+                ),
+            ),
             _ => (Kind::BrowserAct, format!("browser_act:{act}")),
         };
         assert_eq!(
@@ -3310,7 +3322,9 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
             "switch_tab",
             "close_tab",
             "hover",
-            "page_watch_hash"
+            "page_watch_hash",
+            "page_tools",
+            "call_page_tool"
         ])
     );
 }
@@ -3538,6 +3552,7 @@ fn an_apple_app_tool_shows_the_exact_recipient_and_text_and_runs_only_what_was_a
         "reminders",
         "calendar",
         "contacts",
+        "shortcuts",
     ] {
         assert!(offered.contains(&tool), "{tool}");
     }

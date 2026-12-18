@@ -2693,4 +2693,24 @@ mod tests {
             assert_eq!(parsed["code"], "forbidden");
         }
     }
+
+    #[test]
+    fn shortcuts_and_page_tool_commands_are_refused_over_lan() {
+        for cmd in [
+            "run_shortcut",
+            "list_shortcuts",
+            "shortcuts",
+            "call_page_tool",
+            "page_tools",
+        ] {
+            let frame = json!({"id": "s1", "type": cmd, "bot": "b1"});
+            let LanFrame::Refused(err) = filter_lan_frame(frame.to_string().as_bytes()) else {
+                panic!("{cmd} must be refused over LAN");
+            };
+            let parsed: Value = serde_json::from_str(&err).unwrap();
+            assert_eq!(parsed["code"], "forbidden");
+            assert_eq!(parsed["command"], cmd);
+        }
+    }
+
 }
