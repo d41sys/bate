@@ -5979,9 +5979,7 @@ impl Core {
                     m.remove(&c.name);
                 }
                 self.forget_connector_grants(&bot, &c.name, false);
-                if let Some(cp) = &self.cred_proxy {
-                    cp.revoke_bot(&bot);
-                }
+                self.revoke_idle_grants(&bot);
                 self.connectors_changed(&bot);
                 Ok(Some(json!({"connector": c})))
             }
@@ -6118,9 +6116,7 @@ impl Core {
                     m.remove(name);
                 }
                 self.forget_connector_grants(&bot, name, true);
-                if let Some(cp) = &self.cred_proxy {
-                    cp.revoke_bot(&bot);
-                }
+                self.revoke_idle_grants(&bot);
                 self.connectors_changed(&bot);
                 Ok(Some(json!({})))
             }
@@ -11806,12 +11802,21 @@ impl Core {
         }
     }
 
+    /// Revokes the credential-proxy grants of a bot that has no running engine. A running
+    /// engine keeps the grants it was given that are still current: `engine_connectors`
+    /// revokes the stale ones once it has registered the new set.
+    fn revoke_idle_grants(&self, bot: &str) {
+        if !self.engines.contains_key(bot)
+            && let Some(cp) = &self.cred_proxy
+        {
+            cp.revoke_bot(bot);
+        }
+    }
+
     /// Revokes credential-proxy grants when a bot's secrets change and pushes refreshed
     /// connectors to a running engine if the bot has any HTTP connectors.
     fn on_secrets_changed(&mut self, bot: &str) {
-        if let Some(cp) = &self.cred_proxy {
-            cp.revoke_bot(bot);
-        }
+        self.revoke_idle_grants(bot);
         let has_http = self
             .store
             .connectors_without_secrets(bot)
@@ -11827,17 +11832,19 @@ impl Core {
 
     /// Rewrites an enabled non-OAuth HTTP connector with Keychain headers to route through
     /// [`cred_proxy::CredProxy`], replacing raw header secrets with opaque placeholders so
-    /// `agentcore` never holds raw Keychain secrets. Fails closed on error.
-    fn proxy_http_connector(&self, bot: &str, c: &mut Connector) {
+    /// `agentcore` never holds raw Keychain secrets. Fails closed on error. Returns the id of
+    /// the grant the connector now uses, if it got one; a grant already registered for the same
+    /// connector, address and secrets is reused so a running engine keeps its placeholders.
+    fn proxy_http_connector(&self, bot: &str, c: &mut Connector) -> Option<String> {
         let Transport::Http { url, headers } = &mut c.transport else {
-            return;
+            return None;
         };
         if headers.is_empty() {
-            return;
+            return None;
         }
         if !c.enabled {
             headers.clear();
-            return;
+            return None;
         }
         let Some(cp) = &self.cred_proxy else {
             log!(
@@ -11846,7 +11853,7 @@ impl Core {
             );
             headers.clear();
             c.enabled = false;
-            return;
+            return None;
         };
         let (origin, path_and_query, host) = match cred_proxy::split_origin_and_path(url) {
             Ok(parts) => parts,
@@ -11857,12 +11864,13 @@ impl Core {
                 );
                 headers.clear();
                 c.enabled = false;
-                return;
+                return None;
             }
         };
-        let Some(primary_key) = primary_credential_header(headers) else {
-            return;
-        };
+        let primary_key = primary_credential_header(headers)?;
+        // A grant is reused only when its secrets are read from the Keychain on demand; a
+        // value held in memory for the grant's lifetime may have changed.
+        let reusable = std::cell::Cell::new(true);
         let bot_secrets = self.store.secrets_scoped(bot).unwrap_or_default();
         let headers_account = keychain::connector_headers_account(bot, &c.name);
         let keychain_has_headers = keychain::get_silent(&headers_account)
@@ -11908,6 +11916,7 @@ impl Core {
             let fallback = if keychain_has_headers {
                 None
             } else {
+                reusable.set(false);
                 Some(inner_val.to_owned())
             };
             let resolver: cred_proxy::SecretResolver = Arc::new(move || {
@@ -11939,7 +11948,7 @@ impl Core {
                     log!("bot {bot}: connector `{}` disabled: {why}", c.name);
                     headers.clear();
                     c.enabled = false;
-                    return;
+                    return None;
                 }
             };
 
@@ -11955,7 +11964,7 @@ impl Core {
                     log!("bot {bot}: connector `{}` disabled: {why}", c.name);
                     headers.clear();
                     c.enabled = false;
-                    return;
+                    return None;
                 }
             };
             extra_prefixes.push(prefix);
@@ -11967,15 +11976,25 @@ impl Core {
             });
         }
 
-        let handle = match cp.register_grant(cred_proxy::GrantSpec {
-            bot: bot.to_owned(),
-            secret_name: primary_label,
-            upstream_origin: origin,
-            allowed_hosts: vec![host],
-            header_name: primary_key.clone(),
-            resolver: primary_resolver,
-            extra_headers: extra_specs,
-        }) {
+        let fingerprint = reusable.get().then(|| {
+            let mut f = format!("{}\n{origin}\n{primary_key}={primary_label}", c.name);
+            for e in &extra_specs {
+                f.push_str(&format!("\n{}={}", e.header_name, e.secret_name));
+            }
+            f
+        });
+        let handle = match cp.register_grant_keyed(
+            fingerprint,
+            cred_proxy::GrantSpec {
+                bot: bot.to_owned(),
+                secret_name: primary_label,
+                upstream_origin: origin,
+                allowed_hosts: vec![host],
+                header_name: primary_key.clone(),
+                resolver: primary_resolver,
+                extra_headers: extra_specs,
+            },
+        ) {
             Ok(h) => h,
             Err(why) => {
                 log!(
@@ -11984,7 +12003,7 @@ impl Core {
                 );
                 headers.clear();
                 c.enabled = false;
-                return;
+                return None;
             }
         };
 
@@ -12003,6 +12022,7 @@ impl Core {
         }
         *url = format!("{}{}", handle.proxy_base_url, path_and_query);
         *headers = proxied_headers;
+        Some(handle.grant_id)
     }
 
     /// The bot's connectors as its engine is to see them: one that signs in is reached through
@@ -12011,9 +12031,6 @@ impl Core {
     /// with opaque placeholder tokens so the engine never holds raw Keychain secrets.
     fn engine_connectors(&self, bot: &str) -> rusqlite::Result<Vec<Connector>> {
         let mut connectors = self.store.connectors(bot)?;
-        if let Some(cp) = &self.cred_proxy {
-            cp.revoke_bot(bot);
-        }
         for c in connectors.iter_mut().filter(|c| c.oauth) {
             let key = self.store.oauth_key(bot, &c.name, &sys::random_hex(16))?;
             // Until the user is signed in there is nothing to reach: an engine does not try,
@@ -12057,10 +12074,19 @@ impl Core {
         }
         // Route non-OAuth HTTP connectors that carry headers through the blind loopback
         // credential-swapping proxy so `agentcore` never receives raw Keychain secrets.
+        // A running engine holds the placeholders of the grants it was given, so a grant whose
+        // connector and secrets are unchanged stays; only the stale ones go, once the new set
+        // is registered.
+        let mut live = Vec::new();
         for c in &mut connectors {
-            if matches!(&c.transport, Transport::Http { headers, .. } if !headers.is_empty()) {
-                self.proxy_http_connector(bot, c);
+            if matches!(&c.transport, Transport::Http { headers, .. } if !headers.is_empty())
+                && let Some(id) = self.proxy_http_connector(bot, c)
+            {
+                live.push(id);
             }
+        }
+        if let Some(cp) = &self.cred_proxy {
+            cp.revoke_bot_except(bot, &live);
         }
         if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
             connectors.retain(|c| c.name != "bate");

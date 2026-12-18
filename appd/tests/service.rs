@@ -31705,6 +31705,57 @@ fn remote_http_connector_routes_through_cred_proxy_without_exposing_keychain_sec
         assert_eq!(seen[1].2, vault_secret);
     }
 
+    // 2b. A change to another connector leaves a running engine's grants that are still
+    // current working, and revokes the one of a connector that is gone.
+    let lines_before = fs::read_to_string(&conn_log).unwrap().lines().count();
+    w.ok(
+        "delete_connector",
+        json!({"bot": bot, "name": "remote_vault"}),
+    );
+    eventually("engine receives the smaller connector set", || {
+        fs::read_to_string(&conn_log)
+            .ok()
+            .is_some_and(|s| s.lines().count() > lines_before)
+    });
+    let after_line = fs::read_to_string(&conn_log)
+        .unwrap()
+        .lines()
+        .last()
+        .unwrap()
+        .to_owned();
+    let after: Value = serde_json::from_str(&after_line).unwrap();
+    let kept = after["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "remote_hdr")
+        .unwrap();
+    assert_eq!(kept["transport"]["url"], url1, "{after_line}");
+    assert_eq!(
+        kept["transport"]["headers"]["Authorization"], auth1,
+        "{after_line}"
+    );
+    let still = raw_http(
+        host1,
+        &format!(
+            "POST /{path1} HTTP/1.1\r\n\
+             Host: {host1}\r\n\
+             Authorization: {auth1}\r\n\
+             Content-Length: 2\r\n\r\n{{}}"
+        ),
+    );
+    assert!(still.starts_with("HTTP/1.1 200 OK"), "{still}");
+    let gone = raw_http(
+        host2,
+        &format!(
+            "POST /{path2} HTTP/1.1\r\n\
+             Host: {host2}\r\n\
+             X-API-Key: {key2}\r\n\
+             Content-Length: 2\r\n\r\n{{}}"
+        ),
+    );
+    assert!(gone.starts_with("HTTP/1.1 403 Forbidden"), "{gone}");
+
     // 3. Deleting the bot immediately revokes all CredProxy grants -> 403 Forbidden.
     w.ok("delete_bot", json!({"bot": bot}));
     let after_delete = raw_http(

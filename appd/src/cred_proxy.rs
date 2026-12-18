@@ -24,7 +24,7 @@ use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Prefix of every opaque placeholder token issued by [`CredProxy`].
 pub const PLACEHOLDER_PREFIX: &str = "bate-cred-";
@@ -131,6 +131,8 @@ struct ExtraHeader {
 #[derive(Clone)]
 struct Grant {
     bot: String,
+    /// Same value, same bot: the grant is reused instead of registered anew.
+    fingerprint: Option<String>,
     secret_name: String,
     upstream_origin: String,
     allowed_hosts: Vec<String>,
@@ -189,13 +191,19 @@ impl CredProxy {
         };
         let stop_flag = Arc::clone(&stop);
         let accept = thread::spawn(move || {
+            let mut failures = 0u32;
             while !stop_flag.load(Ordering::Acquire) {
                 let Ok((stream, _)) = listener.accept() else {
                     if stop_flag.load(Ordering::Acquire) {
                         break;
                     }
+                    // A persistent error (for example no file descriptors left) must not
+                    // spin a core: wait, longer each time, up to a second.
+                    failures = failures.saturating_add(1);
+                    thread::sleep(accept_backoff(failures));
                     continue;
                 };
+                failures = 0;
                 if stop_flag.load(Ordering::Acquire) {
                     break;
                 }
@@ -230,7 +238,38 @@ impl CredProxy {
     }
 
     /// Registers a new scoped grant and returns its opaque placeholder token and proxy URL.
+    #[cfg(test)]
     pub fn register_grant(&self, spec: GrantSpec) -> Result<GrantHandle, String> {
+        self.register_grant_keyed(None, spec)
+    }
+
+    /// Like [`Self::register_grant`], but a live grant of the same bot registered under the
+    /// same `fingerprint` is returned as it is, so placeholders already handed out stay valid.
+    /// The fingerprint must name everything the grant is scoped by except secret values the
+    /// resolvers read on demand.
+    pub fn register_grant_keyed(
+        &self,
+        fingerprint: Option<String>,
+        spec: GrantSpec,
+    ) -> Result<GrantHandle, String> {
+        if let Some(fp) = &fingerprint {
+            let table = self.grants.read().unwrap_or_else(|e| e.into_inner());
+            let found = table
+                .iter()
+                .find(|(_, g)| g.bot == spec.bot && g.fingerprint.as_deref() == Some(fp.as_str()));
+            if let Some((id, g)) = found {
+                return Ok(GrantHandle {
+                    grant_id: id.clone(),
+                    placeholder: g.placeholder.clone(),
+                    proxy_base_url: format!("{}/proxy/{id}", self.base_url()),
+                    extra_placeholders: g
+                        .extra_headers
+                        .iter()
+                        .map(|e| (e.header_name.clone(), e.placeholder.clone()))
+                        .collect(),
+                });
+            }
+        }
         if spec.bot.trim().is_empty() {
             return Err("grant `bot` must not be empty".into());
         }
@@ -302,6 +341,7 @@ impl CredProxy {
         let proxy_base_url = format!("{}/proxy/{grant_id}", self.base_url());
         let grant = Grant {
             bot: spec.bot,
+            fingerprint,
             secret_name,
             upstream_origin,
             allowed_hosts,
@@ -329,6 +369,14 @@ impl CredProxy {
         before - table.len()
     }
 
+    /// Revokes every grant of `bot` whose id is not in `keep`. Returns how many were removed.
+    pub fn revoke_bot_except(&self, bot: &str, keep: &[String]) -> usize {
+        let mut table = self.grants.write().unwrap_or_else(|e| e.into_inner());
+        let before = table.len();
+        table.retain(|id, grant| grant.bot != bot || keep.contains(id));
+        before - table.len()
+    }
+
     /// Revokes one grant by id. Returns `true` if a grant was removed.
     #[cfg(test)]
     pub fn revoke_grant(&self, grant_id: &str) -> bool {
@@ -352,6 +400,11 @@ impl Drop for CredProxy {
             let _ = handle.join();
         }
     }
+}
+
+/// How long the accept loop waits after `failures` accept errors in a row.
+fn accept_backoff(failures: u32) -> Duration {
+    Duration::from_millis(10u64 << failures.saturating_sub(1).min(7)).min(Duration::from_secs(1))
 }
 
 /// Splits an `http://` or `https://` URL into `(origin, path_and_query, canonical_host)`.
@@ -1143,7 +1196,7 @@ fn handle_connection(stream: &TcpStream, ctx: &ProxyCtx) {
     }
 
     // 7. Collect and scrub response headers before consuming body.
-    let mut out_headers = Vec::new();
+    let mut out_headers: Vec<(String, String)> = Vec::new();
     for (name, val) in response.headers() {
         let lower = name.as_str().to_ascii_lowercase();
         if is_hop_by_hop_header(&lower) {
@@ -1157,18 +1210,45 @@ fn handle_connection(stream: &TcpStream, ctx: &ProxyCtx) {
         }
     }
 
-    // 8. Cap response body size (bounded memory) and scrub secrets from body.
+    // 8a. A server-sent event stream goes through as it comes, line by line, scrubbed. It ends
+    // when the upstream closes it, when it is idle too long, or when the engine goes away.
+    let is_stream = out_headers.iter().any(|(n, v)| {
+        n.eq_ignore_ascii_case("content-type")
+            && v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/event-stream")
+    });
+    if is_stream {
+        out_headers.retain(|(n, _)| !n.eq_ignore_ascii_case("content-length"));
+        stream_response(
+            stream,
+            status_code,
+            &out_headers,
+            response.into_body().into_reader(),
+            &secrets_to_scrub,
+        );
+        return;
+    }
+
+    // 8b. Cap response body size (bounded memory) and time, and scrub secrets from the body.
     let mut raw_resp_body = Vec::new();
     let limit = (ctx.max_resp_body as u64).saturating_add(1);
-    if response
-        .into_body()
-        .into_reader()
-        .take(limit)
-        .read_to_end(&mut raw_resp_body)
-        .is_err()
-    {
-        write_error(stream, 502, "failed reading upstream response");
-        return;
+    let deadline = Instant::now() + UPSTREAM_TIMEOUT;
+    let mut reader = response.into_body().into_reader().take(limit);
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => raw_resp_body.extend_from_slice(&chunk[..n]),
+            Err(_) => {
+                write_error(stream, 502, "failed reading upstream response");
+                return;
+            }
+        }
+        if Instant::now() >= deadline {
+            write_error(stream, 502, "upstream response too slow");
+            return;
+        }
     }
     if raw_resp_body.len() > ctx.max_resp_body {
         write_error(stream, 502, "upstream response too large");
@@ -1177,6 +1257,63 @@ fn handle_connection(stream: &TcpStream, ctx: &ProxyCtx) {
     let clean_body = scrub_body(raw_resp_body, &secrets_to_scrub);
 
     write_response(stream, status_code, &out_headers, &clean_body);
+}
+
+/// Longest line of a streamed response; a longer one ends the stream, since a secret cut at
+/// the limit could not be scrubbed.
+const MAX_STREAM_LINE: u64 = 1024 * 1024;
+
+fn stream_response(
+    mut stream: &TcpStream,
+    status: u16,
+    headers: &[(String, String)],
+    upstream: impl Read,
+    secrets: &[(String, String)],
+) {
+    let mut head = format!("HTTP/1.1 {status} {}\r\n", reason_phrase(status));
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("connection: close\r\n\r\n");
+    if stream.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    let mut upstream = BufReader::new(upstream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = upstream
+            .by_ref()
+            .take(MAX_STREAM_LINE + 1)
+            .read_until(b'\n', &mut line);
+        match read {
+            Ok(0) | Err(_) => return,
+            Ok(_) if line.len() as u64 > MAX_STREAM_LINE => return,
+            Ok(_) => {}
+        }
+        let clean = scrub_body(std::mem::take(&mut line), secrets);
+        if stream.write_all(&clean).is_err() || stream.flush().is_err() {
+            return;
+        }
+    }
+}
+
+/// Settings of the client that reaches the upstream. It never uses a proxy from the
+/// environment (`ALL_PROXY`, `HTTPS_PROXY`, ...): the address checks in [`PublicOnlyResolver`]
+/// are on the target, and with a proxy they would be on the proxy. A stream is bounded by how
+/// long it is idle, not by its total length.
+fn upstream_config(policy: Policy) -> ureq::config::Config {
+    ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .https_only(policy.https_only)
+        .timeout_resolve(Some(UPSTREAM_TIMEOUT))
+        .timeout_connect(Some(UPSTREAM_TIMEOUT))
+        .timeout_send_request(Some(UPSTREAM_TIMEOUT))
+        .timeout_recv_response(Some(UPSTREAM_TIMEOUT))
+        .timeout_per_read(Some(UPSTREAM_TIMEOUT))
+        .build()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1190,12 +1327,7 @@ fn forward_upstream(
     extra_wire_headers: &[(String, String)],
     body: &[u8],
 ) -> Result<ureq::http::Response<ureq::Body>, (u16, String)> {
-    let config = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .https_only(policy.https_only)
-        .timeout_global(Some(UPSTREAM_TIMEOUT))
-        .build();
+    let config = upstream_config(policy);
     let agent = if policy.enforce_ssrf {
         let resolver: PublicOnlyResolver = PublicOnlyResolver::default();
         ureq::Agent::with_parts(
@@ -1949,5 +2081,165 @@ mod tests {
                 .windows(b"[secret tok]".len())
                 .any(|w| w == b"[secret tok]")
         );
+    }
+
+    #[test]
+    fn upstream_client_ignores_proxy_environment() {
+        const CHILD: &str = "BATE_PROXY_ENV_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            // The default client reads the variable (so the guard is meaningful) ...
+            assert!(ureq::config::Config::default().proxy().is_some());
+            // ... the upstream client never does.
+            for policy in [Policy::strict(), Policy::default()] {
+                assert!(upstream_config(policy).proxy().is_none());
+            }
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cred_proxy::tests::upstream_client_ignores_proxy_environment",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .env("ALL_PROXY", "http://127.0.0.1:9")
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn event_stream_passes_through_line_by_line_with_secrets_scrubbed() {
+        use std::sync::mpsc;
+        let secret = format!("real-tok-{}", sys::random_hex(8));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let upstream_port = listener.local_addr().unwrap().port();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let echo = secret.clone();
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = read_head(&conn).unwrap();
+            conn.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+            )
+            .unwrap();
+            conn.write_all(format!("data: one {echo}\n\n").as_bytes())
+                .unwrap();
+            conn.flush().unwrap();
+            // The second event is sent only after the client has read the first one, so the
+            // proxy cannot be holding the response back until the upstream closes.
+            gate_rx.recv().unwrap();
+            conn.write_all(b"data: two\n\n").unwrap();
+        });
+        let proxy = CredProxy::start_with_policy(Policy {
+            https_only: false,
+            enforce_ssrf: false,
+        })
+        .unwrap();
+        let grant = proxy
+            .register_grant(GrantSpec {
+                bot: "bot-a".into(),
+                secret_name: "api_token".into(),
+                upstream_origin: format!("http://127.0.0.1:{upstream_port}"),
+                allowed_hosts: vec!["127.0.0.1".into()],
+                header_name: "Authorization".into(),
+                resolver: resolver_of(&secret),
+                extra_headers: Vec::new(),
+            })
+            .unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            client,
+            "GET /proxy/{}/sse HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\n\r\n",
+            grant.grant_id,
+            proxy.port(),
+            grant.placeholder
+        )
+        .unwrap();
+        let mut reader = BufReader::new(client);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("HTTP/1.1 200"), "{line}");
+        let mut head = String::new();
+        loop {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            head.push_str(&line.to_ascii_lowercase());
+        }
+        assert!(head.contains("text/event-stream"), "{head}");
+        assert!(!head.contains("content-length"), "{head}");
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "data: one [secret api_token]\n");
+        gate_tx.send(()).unwrap();
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "\ndata: two\n\n");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn keyed_grant_is_reused_and_only_stale_grants_are_revoked() {
+        let proxy = CredProxy::start_with_policy(Policy::strict()).unwrap();
+        let spec = |bot: &str, host: &str| GrantSpec {
+            bot: bot.into(),
+            secret_name: "t".into(),
+            upstream_origin: format!("https://{host}"),
+            allowed_hosts: vec![host.into()],
+            header_name: "Authorization".into(),
+            resolver: resolver_of("secret-value"),
+            extra_headers: vec![ExtraHeaderSpec {
+                header_name: "X-Key".into(),
+                secret_name: "k".into(),
+                resolver: resolver_of("other-value"),
+                scrub: true,
+            }],
+        };
+        let a = proxy
+            .register_grant_keyed(Some("a".into()), spec("bot", "a.example.com"))
+            .unwrap();
+        let again = proxy
+            .register_grant_keyed(Some("a".into()), spec("bot", "a.example.com"))
+            .unwrap();
+        assert_eq!(a, again);
+        let other_bot = proxy
+            .register_grant_keyed(Some("a".into()), spec("bot2", "a.example.com"))
+            .unwrap();
+        assert_ne!(a.grant_id, other_bot.grant_id);
+        let b = proxy
+            .register_grant_keyed(Some("b".into()), spec("bot", "b.example.com"))
+            .unwrap();
+        let unkeyed = proxy.register_grant(spec("bot", "a.example.com")).unwrap();
+        assert_ne!(a.grant_id, unkeyed.grant_id);
+        assert_eq!(proxy.grant_count(), 4);
+        assert_eq!(
+            proxy.revoke_bot_except("bot", std::slice::from_ref(&a.grant_id)),
+            2
+        );
+        assert_eq!(proxy.grant_count(), 2);
+        assert!(!proxy.revoke_grant(&b.grant_id));
+        assert!(proxy.revoke_grant(&a.grant_id));
+        assert!(proxy.revoke_grant(&other_bot.grant_id));
+    }
+
+    #[test]
+    fn accept_backoff_grows_and_stops_at_one_second() {
+        let waits: Vec<_> = (1..=12).map(accept_backoff).collect();
+        assert!(waits.windows(2).all(|w| w[0] <= w[1]));
+        assert!(waits[0] >= Duration::from_millis(10));
+        assert_eq!(waits[11], Duration::from_secs(1));
     }
 }
