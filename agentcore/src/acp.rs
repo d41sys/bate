@@ -4,6 +4,7 @@
 //! agent's standard input and output. The agent keeps its own model, login and tools; this
 //! only translates.
 
+use crate::safety::is_sensitive_env_name;
 use crate::tools::{OUTPUT_CAP, kill_group, lock};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{APPROVE, DENY, Kind};

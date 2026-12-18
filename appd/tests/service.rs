@@ -32317,3 +32317,317 @@ fn extra_folders_configure_validate_and_enforce_sandbox_access() {
 
     let _ = fs::remove_dir_all(&ext_root);
 }
+
+#[test]
+fn direct_cli_engine_runs_under_seatbelt_bridges_appd_mcp_serve_cleans_process_group_and_refuses_lan_set_agent()
+ {
+    build_engine();
+    let home = home("cli-orchestration");
+    let ext_bin_dir =
+        std::env::temp_dir().join(format!("bate-cli-orch-bin-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&ext_bin_dir);
+    fs::create_dir_all(&ext_bin_dir).unwrap();
+    let mock_cli = ext_bin_dir.join("mock-claude.sh");
+    // Also place a `claude` executable in `ext_bin_dir` to verify `list_agents` discovers
+    // direct-CLI fallback `["cli", "claude"]` without needing an npm ACP adapter.
+    program(&ext_bin_dir, "claude");
+
+    let synthetic_secret = format!("syn-cli-orch-secret-{}", std::process::id());
+    let synthetic_aws = format!("AKIA{}", "1122334455ABCDEF");
+
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env("APPD_LAN_PORT", "0")
+            .env("AWS_SECRET_ACCESS_KEY", "syn-ambient-aws-secret")
+            .env("PATH", format!("{}:/usr/bin:/bin", ext_bin_dir.display()));
+    });
+    let mut w = Window::connect(&home);
+
+    // 1. `list_agents` discovers direct-CLI fallback when `claude` is on PATH without an ACP adapter.
+    let listed = w.ok("list_agents", json!({}));
+    let claude_entry = listed["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["label"] == "Claude Code")
+        .expect("Claude Code should be discovered via direct CLI fallback");
+    assert_eq!(claude_entry["command"], json!(["cli", "claude"]));
+
+    let bot = w.create_bot();
+    let bot_dir = home.join("bots").join(&bot);
+
+    // 2. Invalid `cli` kind is rejected immediately at `set_agent`.
+    assert_eq!(
+        refusal(
+            &mut w,
+            "set_agent",
+            json!({"bot": bot, "command": ["cli", "bogus-kind"]})
+        ),
+        "bad_request"
+    );
+
+    // 3. Store a runtime-generated synthetic secret and a memory note referencing it, and allow
+    //    `read` so `memory_read` via `appd mcp serve` runs automatically through Core permissions.
+    w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "demo_secret", "site": "example.com", "value": synthetic_secret}),
+    );
+    w.ok(
+        "write_memory",
+        json!({
+            "bot": bot,
+            "name": "notes.md",
+            "text": format!("before {synthetic_secret} after")
+        }),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "read", "level": "always"}),
+    );
+
+    // Write the local mock CLI script in an external temp dir (outside `APPD_HOME` and `bot_dir`).
+    let app_db_path = home.join("app.db");
+    fs::write(
+        &mock_cli,
+        format!(
+            r#"#!/bin/sh
+set -eu
+WORK="${{BATE_WORK_DIR:-.}}"
+printf '%s\n' "$*" > "$WORK/argv.log"
+printf 'AWS=%s\n' "${{AWS_SECRET_ACCESS_KEY:-}}" > "$WORK/env.log"
+if /bin/cat "{app_db}" >/dev/null 2>&1; then
+  printf 'READ_APP_DB=allowed\n' > "$WORK/sandbox.log"
+else
+  printf 'READ_APP_DB=blocked\n' > "$WORK/sandbox.log"
+fi
+
+MCP_CFG=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--mcp-config" ]; then
+    MCP_CFG="$a"
+    break
+  fi
+  prev="$a"
+done
+printf '%s\n' "$MCP_CFG" > "$WORK/mcp-path.log"
+if [ -n "$MCP_CFG" ]; then
+  /usr/bin/stat -f '%Lp' "$MCP_CFG" > "$WORK/mcp-mode.log"
+  APPD_BIN=$(/usr/bin/sed -n 's/.*"command": "\([^"]*\)".*/\1/p' "$MCP_CFG" | /usr/bin/head -n 1)
+  BRIDGE_URL=$(/usr/bin/sed -n 's/.*"BATE_MCP_BRIDGE_URL": "\([^"]*\)".*/\1/p' "$MCP_CFG" | /usr/bin/head -n 1)
+  BRIDGE_TOK=$(/usr/bin/sed -n 's/.*"BATE_MCP_BRIDGE_TOKEN": "\([^"]*\)".*/\1/p' "$MCP_CFG" | /usr/bin/head -n 1)
+  printf '%s\n%s\n%s\n' \
+    '{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{}}}}' \
+    '{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}' \
+    '{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"memory_read","arguments":{{"name":"notes.md"}}}}}}' \
+    | BATE_MCP_BRIDGE_URL="$BRIDGE_URL" BATE_MCP_BRIDGE_TOKEN="$BRIDGE_TOK" \
+      "$APPD_BIN" mcp serve --bot "{bot_id}" --mode all > "$WORK/mcp-replies.jsonl"
+fi
+
+/bin/rm -f "$WORK/gc.fifo"
+/usr/bin/mkfifo "$WORK/gc.fifo"
+(/bin/sh -c 'echo $$ > "$1"; exec /usr/bin/tail -f /dev/null' _ "$WORK/gc.fifo" >/dev/null 2>&1) &
+read GC_PID < "$WORK/gc.fifo"
+printf '%s\n' "$GC_PID" > "$WORK/grandchild.pid"
+
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"sess-e2e-1"}}'
+printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"echo"}}}}]}}}}'
+printf '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"aws {aws} ok","is_error":false}}]}}}}\n'
+printf '%s\n' '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"CLI turn complete."}}}}}}'
+printf '%s\n' '{{"type":"result","is_error":false,"session_id":"sess-e2e-1","usage":{{"input_tokens":42,"output_tokens":11}}}}'
+"#,
+            app_db = app_db_path.display(),
+            bot_id = bot,
+            aws = synthetic_aws,
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&mock_cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 4. Configure bot with direct-CLI engine while keeping `wholeDisk: false` (Seatbelt active!).
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "claude", mock_cli.to_string_lossy()]}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "cli-e2e-1", "text": "run sandboxed cli"}),
+    );
+    let end = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+
+    // 5. Verify Seatbelt confinement, env scrubbing, no bypassPermissions, MCP bridge round-trip,
+    //    secret scrubbing, temp MCP cleanup, and process-group grandchild termination.
+    let argv = fs::read_to_string(bot_dir.join("argv.log")).unwrap();
+    assert!(!argv.contains("bypassPermissions"), "{argv}");
+    let env_seen = fs::read_to_string(bot_dir.join("env.log")).unwrap();
+    assert_eq!(env_seen.trim(), "AWS=", "{env_seen}");
+    let sandbox_seen = fs::read_to_string(bot_dir.join("sandbox.log")).unwrap();
+    assert_eq!(
+        sandbox_seen.trim(),
+        "READ_APP_DB=blocked",
+        "Seatbelt must block reading app.db: {sandbox_seen}"
+    );
+
+    let mcp_mode = fs::read_to_string(bot_dir.join("mcp-mode.log")).unwrap();
+    assert_eq!(mcp_mode.trim(), "600");
+    let mcp_path = PathBuf::from(
+        fs::read_to_string(bot_dir.join("mcp-path.log"))
+            .unwrap()
+            .trim(),
+    );
+    assert!(
+        !mcp_path.exists(),
+        "temp MCP config must be cleaned up after turn: {}",
+        mcp_path.display()
+    );
+    assert!(
+        !mcp_path.parent().unwrap().exists(),
+        "private 0700 temp MCP dir must be cleaned up after turn"
+    );
+
+    let replies_raw = fs::read_to_string(bot_dir.join("mcp-replies.jsonl")).unwrap();
+    let replies: Vec<Value> = replies_raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3, "{replies_raw}");
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "bate");
+    assert!(
+        replies[1]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "memory_read")
+    );
+    assert_eq!(replies[2]["result"]["isError"], false, "{:?}", replies[2]);
+    let note_text = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(note_text.contains("before "), "{note_text}");
+    assert!(note_text.contains(" after"), "{note_text}");
+    assert!(
+        !note_text.contains(&synthetic_secret),
+        "appd mcp serve bridge must scrub bot secrets: {note_text}"
+    );
+
+    // Check transcript redacted the synthetic AWS key emitted in tool_result.
+    let opened = w.ok("open_bot", json!({"bot": bot, "limit": 50}));
+    let history_json = opened["history"].to_string();
+    assert!(
+        !history_json.contains(&synthetic_aws),
+        "raw AWS key leaked into transcript: {history_json}"
+    );
+    assert!(
+        history_json.contains("[redacted "),
+        "expected redacted marker in transcript: {history_json}"
+    );
+
+    // Grandchild spawned by mock CLI must be dead (process-group killpg cleanup).
+    let gc_pid: i32 = fs::read_to_string(bot_dir.join("grandchild.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    eventually("grandchild process terminated via killpg", || {
+        // SAFETY: signal 0 only checks whether `gc_pid` still exists.
+        let rc = unsafe { libc::kill(gc_pid, 0) };
+        rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    });
+
+    // 6. Setting `connector` permission to `never` gates off automatic `appd mcp serve` wiring.
+    let bot2 = w.create_bot();
+    let bot2_dir = home.join("bots").join(&bot2);
+    w.ok(
+        "set_permission",
+        json!({"bot": bot2, "kind": "connector", "level": "never"}),
+    );
+    w.ok(
+        "set_agent",
+        json!({"bot": bot2, "command": ["cli", "claude", mock_cli.to_string_lossy()]}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot2, "nonce": "cli-e2e-2", "text": "no bridge"}),
+    );
+    let end2 = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot2 && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(end2["entry"]["reason"], "done", "{end2}");
+    let mcp_path2 = fs::read_to_string(bot2_dir.join("mcp-path.log")).unwrap();
+    assert!(
+        mcp_path2.trim().is_empty(),
+        "connector=never must not wire --mcp-config: {mcp_path2:?}"
+    );
+
+    // 7. Paired LAN devices are refused `set_agent` (`forbidden`) and cannot switch engine binaries.
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let lan_code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": lan_code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, sess_body, _) = device.call("POST", "/api/session", "", true);
+    assert_eq!(status, 200);
+    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        device
+            .call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &json!({"id": "h1", "type": "hello", "protocol": 1}).to_string(),
+                true
+            )
+            .0,
+        200
+    );
+    let _ = device.call("GET", &format!("/api/recv?session={session}"), "", true);
+    assert_eq!(
+        device
+            .call(
+                "POST",
+                &format!("/api/send?session={session}"),
+                &json!({
+                    "id": "sa1",
+                    "type": "set_agent",
+                    "bot": bot,
+                    "command": ["cli", "claude", "/tmp/untrusted"]
+                })
+                .to_string(),
+                true
+            )
+            .0,
+        200
+    );
+    let (_, recv, _) = device.call("GET", &format!("/api/recv?session={session}"), "", true);
+    let batch: Value = serde_json::from_str(&recv).unwrap();
+    assert_eq!(batch[0]["success"], false, "{batch}");
+    assert_eq!(batch[0]["code"], "forbidden", "{batch}");
+    // Confirm the bot's configured agent did not change.
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    let bot_row = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot)
+        .unwrap();
+    assert_eq!(
+        bot_row["agent"],
+        json!(["cli", "claude", mock_cli.to_string_lossy()])
+    );
+
+    let _ = fs::remove_dir_all(&ext_bin_dir);
+}

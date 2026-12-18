@@ -1164,6 +1164,60 @@ struct SecretMatch {
     placeholder: &'static str,
 }
 
+/// Returns `true` when an ambient environment variable name is likely to carry credentials,
+/// tokens, keys, or secrets and must be stripped before spawning child processes.
+pub fn is_sensitive_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if upper.starts_with("AWS_") {
+        return true;
+    }
+    if matches!(
+        upper.as_str(),
+        "BATE_MODEL_API_KEY"
+            | "BATE_FALLBACK_API_KEY"
+            | "BATE_UPDATE_KEY"
+            | "GITHUB_TOKEN"
+            | "GH_TOKEN"
+            | "GITLAB_TOKEN"
+            | "NPM_TOKEN"
+            | "PYPI_TOKEN"
+            | "HF_TOKEN"
+            | "OPENAI_API_KEY"
+            | "ANTHROPIC_API_KEY"
+            | "GEMINI_API_KEY"
+            | "GOOGLE_API_KEY"
+            | "OPENROUTER_API_KEY"
+            | "STRIPE_SECRET_KEY"
+            | "SLACK_BOT_TOKEN"
+            | "DISCORD_TOKEN"
+            | "DATABASE_URL"
+            | "REDIS_URL"
+            | "PGPASSWORD"
+            | "MYSQL_PWD"
+    ) {
+        return true;
+    }
+    const SENSITIVE_SUFFIXES: &[&str] = &[
+        "_KEY",
+        "_API_KEY",
+        "_TOKEN",
+        "_SECRET",
+        "_PASSWORD",
+        "_PASSWD",
+        "_PWD",
+        "_CREDENTIAL",
+        "_CREDENTIALS",
+        "_PRIVATE_KEY",
+        "_AUTH",
+        "_BEARER",
+        "_COOKIE",
+        "_SIGNING_KEY",
+    ];
+    SENSITIVE_SUFFIXES
+        .iter()
+        .any(|suffix| upper.ends_with(suffix))
+}
+
 /// Redacts high-confidence secrets and private keys from tool output in a single linear `O(n)`
 /// pass over ASCII anchor prefixes, returning `(redacted_text, distinct_kinds_in_order)`.
 /// Returns the original text untouched and an empty list when nothing matches.
