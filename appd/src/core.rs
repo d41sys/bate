@@ -44,8 +44,8 @@ use crate::mcp_bridge::{
 };
 use crate::proxy::{self, Upstream};
 use crate::store::{
-    CheckWith, Conversation, Kept, Ledger, MailCheck, NewMail, Owner, ProviderProfile, Queued,
-    Store, prompt_text_hash,
+    CheckWith, Conversation, DismissOutbox, Kept, Ledger, MailCheck, NewMail, OwnedOwner, Owner,
+    ProviderProfile, Queued, Store, prompt_text_hash,
 };
 use crate::sys::{self, log, now_ms};
 use crate::tokens;
@@ -56,6 +56,14 @@ use crate::{
 use crate::{
     limit, login_path, memory, paths, precheck, roles, schedule, skills, store, undo, update,
 };
+
+/// Prepared recipe install work produced off `Core::run` for `install_recipe`.
+pub struct PreparedRecipeInstall {
+    pub recipe: crate::recipes::Recipe,
+    pub routine: Routine,
+    pub connectors: Vec<Connector>,
+    pub resolved_plugins: Vec<Value>,
+}
 
 pub enum Msg {
     ClientConnected {
@@ -110,12 +118,66 @@ pub enum Msg {
     UpdateDue,
     /// What came of reading the feed: a release staged, nothing new, or why not.
     Update(Result<Option<update::Staged>, String>),
-    /// A skill of the catalog is installed in a bot, or why not.
+    /// A skill (from disk, another bot, or the catalog) is installed in a bot, or why not.
     SkillInstalled {
         client: u64,
         id: Value,
+        command: &'static str,
         bot: String,
         result: Result<proto::skills::Skill, Refusal>,
+    },
+    /// A workplace's files were re-fingerprinted off `Core::run` for `approve_workplace`.
+    WorkplaceApproved {
+        client: u64,
+        id: Value,
+        name: String,
+        archive: Option<String>,
+        result: Result<store::Workplace, String>,
+    },
+    /// A bot file was read, verified, and had its notes/skills staged off `Core::run`.
+    BotImported {
+        client: u64,
+        id: Value,
+        bot_id: String,
+        result: Result<botfile::Checked, Refusal>,
+    },
+    /// A single-change undo finished off the core thread.
+    ChangeUndone {
+        client: u64,
+        id: Value,
+        bot: String,
+        change_id: String,
+        conversation: String,
+        copies: Vec<Kept>,
+        outcome: undo::ChangeUndoOutcome,
+    },
+    /// Memory files on disk were scanned off `Core::run` for `search_memory`; commit the diff
+    /// then run the FTS query off-thread.
+    MemorySearchSynced {
+        client: u64,
+        id: Value,
+        bot: Option<String>,
+        project_id: Option<String>,
+        text: String,
+        limit: usize,
+        upserts: Vec<(OwnedOwner, String, String, u64)>,
+        deletes: Vec<(OwnedOwner, String)>,
+    },
+    /// Matching memory note files were scanned (and deleted when not dry-run) off `Core::run`.
+    MemoryForgotten {
+        client: u64,
+        id: Value,
+        bot: String,
+        query: String,
+        dry_run: bool,
+        result: Result<(Vec<String>, Vec<Kept>), Refusal>,
+    },
+    /// A recipe and its installed plugin dependencies were resolved off `Core::run`.
+    RecipeInstalled {
+        client: u64,
+        id: Value,
+        bot: String,
+        result: Result<Box<PreparedRecipeInstall>, Refusal>,
     },
     /// How far a workplace's downloads are.
     WorkplaceProgress {
@@ -1334,7 +1396,9 @@ pub struct Core {
     mcp_inflight: HashMap<String, McpInflight>,
     /// Bots whose folder is on its way to the Trash: they take no command and start no engine.
     deleting: HashSet<String>,
-    /// Bots currently running an off-thread `undo_turn`.
+    /// Fresh bot ids currently being staged off `Core::run` by `import_bot`.
+    importing: HashSet<String>,
+    /// Bots currently running an off-thread `undo_turn` or `undo_change`.
     undoing: HashSet<String>,
     /// The proxy that holds each limited bot's browser to its hosts. Chrome cannot send a key, so
     /// each such bot has a listener of its own, shut down when the bot is deleted or the service
@@ -1482,6 +1546,7 @@ impl Core {
             mcp_pending: HashMap::new(),
             mcp_inflight: HashMap::new(),
             deleting: HashSet::new(),
+            importing: HashSet::new(),
             undoing: HashSet::new(),
             browser_proxies: HashMap::new(),
             lan,
@@ -2181,16 +2246,236 @@ impl Core {
             Msg::SkillInstalled {
                 client,
                 id,
+                command,
                 bot,
                 result,
             } => {
                 let result = result.and_then(|skill| {
+                    if self.deleting.contains(&bot)
+                        || self.store.bot(&bot).map_err(internal)?.is_none()
+                    {
+                        return Err(("no_such_bot", format!("no bot `{bot}`")));
+                    }
                     // Installing a skill puts it on, also in place of one that was off.
                     (self.store.set_skill_off(&bot, &skill.name, false)).map_err(internal)?;
                     self.skills_changed(&bot);
                     Ok(json!({"skill": skill}))
                 });
-                self.reply(client, &id, "install_skill_catalog", result);
+                self.reply(client, &id, command, result);
+            }
+            Msg::WorkplaceApproved {
+                client,
+                id,
+                name,
+                archive,
+                result,
+            } => {
+                let reply = result
+                    .map_err(|e| ("invalid_workplace", e))
+                    .and_then(|mut row| {
+                        let Some(old) = self.store.workplace(&name).map_err(internal)? else {
+                            return Err(("no_such_workplace", format!("no workplace `{name}`")));
+                        };
+                        // The files are approved as they are; the archive it was installed from
+                        // stays pinned.
+                        row.archive = old.archive.or(archive);
+                        self.store.put_workplace(&row).map_err(internal)?;
+                        self.workplace_approved(&name);
+                        self.broadcast(&json!({"type": "workplaces_changed"}));
+                        Ok(json!({}))
+                    });
+                self.reply(client, &id, "approve_workplace", reply);
+            }
+            Msg::BotImported {
+                client,
+                id,
+                bot_id,
+                result,
+            } => {
+                self.importing.remove(&bot_id);
+                let reply = result.and_then(|file| {
+                    match botfile::commit_import(&self.store, &bot_id, file, now_ms()) {
+                        Ok(bot) => {
+                            self.broadcast(&json!({"type": "bots_changed"}));
+                            Ok(json!({
+                                "bot": self.bot_info(
+                                    &bot.id,
+                                    serde_json::to_value(&bot).expect("serializable"),
+                                ),
+                            }))
+                        }
+                        Err(e) => {
+                            let dir = paths::bot_dir(&bot_id);
+                            thread::spawn(move || {
+                                let _ = fs::remove_dir_all(&dir);
+                            });
+                            Err(("invalid_bot_file", e))
+                        }
+                    }
+                });
+                self.reply(client, &id, "import_bot", reply);
+            }
+            Msg::ChangeUndone {
+                client,
+                id,
+                bot,
+                change_id,
+                conversation,
+                copies,
+                outcome,
+            } => {
+                self.undoing.remove(&bot);
+                for b in &outcome.backups {
+                    if let Err(e) = self.store.keep(Owner::Bot(&bot), b) {
+                        log!("bot {bot}: undo version not kept: {e}");
+                    }
+                }
+                let reply = match outcome.result {
+                    Ok(()) => {
+                        if self.deleting.contains(&bot)
+                            || self.store.bot(&bot).ok().flatten().is_none()
+                        {
+                            Err(("no_such_bot", format!("no bot `{bot}`")))
+                        } else {
+                            match self.store.set_undone(&change_id, now_ms()) {
+                                Ok(()) => {
+                                    let place = memory::Place::bot(&bot);
+                                    let now = now_ms();
+                                    for copy in &copies {
+                                        if let Some(name) = place.note_name_of(&copy.path) {
+                                            match &copy.earlier {
+                                                Some(bytes) => {
+                                                    let sha = proto::undo::digest(bytes);
+                                                    let _ = self.store.upsert_memory_provenance(
+                                                        &bot, &name, &sha, "user", now,
+                                                    );
+                                                }
+                                                None => {
+                                                    let _ = self
+                                                        .store
+                                                        .delete_memory_provenance(&bot, &name);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    self.record(
+                                        &bot,
+                                        &conversation,
+                                        json!({"type": "undone", "undo": change_id}),
+                                    );
+                                    // It may be a note.
+                                    self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
+                                    if let Ok(Some(Project {
+                                        id: Some(project), ..
+                                    })) = self.project_of(&bot)
+                                    {
+                                        self.broadcast(&json!({
+                                            "type": "memory_changed",
+                                            "projectId": project,
+                                        }));
+                                    }
+                                    Ok(json!({}))
+                                }
+                                Err(e) => Err(internal(e)),
+                            }
+                        }
+                    }
+                    Err(undo::Failure::Changed(path)) => {
+                        Err(("changed", format!("{path} is no longer as the bot left it")))
+                    }
+                    Err(undo::Failure::Other(e)) => Err(("internal", e)),
+                };
+                self.reply(client, &id, "undo_change", reply);
+            }
+            Msg::MemorySearchSynced {
+                client,
+                id,
+                bot,
+                project_id,
+                text,
+                limit,
+                upserts,
+                deletes,
+            } => {
+                if let Err(e) = self.store.apply_memory_sync(&upserts, &deletes) {
+                    self.reply(client, &id, "search_memory", Err(internal(e)));
+                    return;
+                }
+                let db_path = paths::db();
+                self.reply_later(client, &id, "search_memory", move || {
+                    let ro = Store::open_readonly(&db_path).map_err(internal)?;
+                    let hits = ro
+                        .search_memory(bot.as_deref(), project_id.as_deref(), &text, limit)
+                        .map_err(internal)?;
+                    Ok(json!({"hits": hits}))
+                });
+            }
+            Msg::MemoryForgotten {
+                client,
+                id,
+                bot,
+                query,
+                dry_run,
+                result,
+            } => {
+                let reply = result.and_then(|(matched_notes, backups)| {
+                    if self.deleting.contains(&bot)
+                        || self.store.bot(&bot).map_err(internal)?.is_none()
+                    {
+                        return Err(("no_such_bot", format!("no bot `{bot}`")));
+                    }
+                    if !dry_run {
+                        for copy in &backups {
+                            let _ = self.store.keep(Owner::Bot(&bot), copy);
+                        }
+                        for name in &matched_notes {
+                            let _ = self.store.delete_memory_entry(Owner::Bot(&bot), name);
+                            let _ = self.store.delete_memory_provenance(&bot, name);
+                        }
+                        if !matched_notes.is_empty() {
+                            self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
+                        }
+                    }
+                    let redacted_transcripts = self
+                        .store
+                        .forget_transcript(&bot, &query, dry_run)
+                        .map_err(internal)?;
+                    Ok(json!({
+                        "removedNotes": matched_notes,
+                        "redactedTranscripts": redacted_transcripts,
+                        "dryRun": dry_run,
+                    }))
+                });
+                self.reply(client, &id, "forget_memory", reply);
+            }
+            Msg::RecipeInstalled {
+                client,
+                id,
+                bot,
+                result,
+            } => {
+                let reply = result.and_then(|prepared| {
+                    if self.deleting.contains(&bot)
+                        || self.store.bot(&bot).map_err(internal)?.is_none()
+                    {
+                        return Err(("no_such_bot", format!("no bot `{bot}`")));
+                    }
+                    for conn in &prepared.connectors {
+                        let _ = self.store.put_connector(&bot, conn);
+                    }
+                    self.store
+                        .put_routine(&bot, &prepared.routine)
+                        .map_err(internal)?;
+                    self.next_due = 0;
+                    self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
+                    self.connectors_changed(&bot);
+                    Ok(json!({
+                        "recipe": prepared.recipe,
+                        "routine": prepared.routine,
+                        "resolvedPlugins": prepared.resolved_plugins,
+                    }))
+                });
+                self.reply(client, &id, "install_recipe", reply);
             }
             Msg::WorkplacePrepared {
                 client,
@@ -3549,13 +3834,16 @@ impl Core {
             }
             "list_workplaces" => Ok(Some(json!({"workplaces": self.list_workplaces()?}))),
             "preview_workplace" => {
-                let from = std::path::Path::new(str_field(f, "path")?);
-                let manifest = workplaces::preview(from)?;
-                Ok(Some(json!({
-                    "manifest": manifest,
-                    "downloadBytes": manifest.download_bytes(),
-                    "hosts": manifest.hosts(),
-                })))
+                let from = PathBuf::from(str_field(f, "path")?);
+                self.reply_later(client, id, "preview_workplace", move || {
+                    let manifest = workplaces::preview(&from)?;
+                    Ok(json!({
+                        "manifest": manifest,
+                        "downloadBytes": manifest.download_bytes(),
+                        "hosts": manifest.hosts(),
+                    }))
+                });
+                Ok(None)
             }
             "install_workplace" => {
                 let source = std::path::PathBuf::from(str_field(f, "path")?);
@@ -3622,6 +3910,7 @@ impl Core {
                     let _ = tx.send(Msg::SkillInstalled {
                         client,
                         id,
+                        command: "install_skill_catalog",
                         bot,
                         result,
                     });
@@ -3674,17 +3963,23 @@ impl Core {
                 Ok(None)
             }
             "approve_workplace" => {
-                let name = str_field(f, "name")?;
-                let Some(old) = self.store.workplace(name).map_err(internal)? else {
+                let name = str_field(f, "name")?.to_owned();
+                let Some(old) = self.store.workplace(&name).map_err(internal)? else {
                     return Err(("no_such_workplace", format!("no workplace `{name}`")));
                 };
-                let mut row = workplaces::approve(name).map_err(|e| ("invalid_workplace", e))?;
-                // The files are approved as they are; the archive it was installed from stays pinned.
-                row.archive = old.archive;
-                self.store.put_workplace(&row).map_err(internal)?;
-                self.workplace_approved(name);
-                self.broadcast(&json!({"type": "workplaces_changed"}));
-                Ok(Some(json!({})))
+                let archive = old.archive;
+                let (tx, id) = (self.tx.clone(), id.clone());
+                thread::spawn(move || {
+                    let result = workplaces::approve(&name);
+                    let _ = tx.send(Msg::WorkplaceApproved {
+                        client,
+                        id,
+                        name,
+                        archive,
+                        result,
+                    });
+                });
+                Ok(None)
             }
             "remove_workplace" => {
                 let name = str_field(f, "name")?;
@@ -3895,19 +4190,27 @@ impl Core {
             }
             "install_skill" => {
                 let bot = self.bot_of(f)?;
-                let skill = skills::install(&bot, &self.skill_source(f)?)
-                    .map_err(|e| ("invalid_skill", e))?;
-                // Installing a skill puts it on, also in place of one that was off.
-                self.store
-                    .set_skill_off(&bot, &skill.name, false)
-                    .map_err(internal)?;
-                self.skills_changed(&bot);
-                Ok(Some(json!({"skill": skill})))
+                let source = self.skill_source(f)?;
+                let (tx, id) = (self.tx.clone(), id.clone());
+                thread::spawn(move || {
+                    let result = skills::install(&bot, &source).map_err(|e| ("invalid_skill", e));
+                    let _ = tx.send(Msg::SkillInstalled {
+                        client,
+                        id,
+                        command: "install_skill",
+                        bot,
+                        result,
+                    });
+                });
+                Ok(None)
             }
             "preview_skill" => {
-                let preview =
-                    skills::preview(&self.skill_source(f)?).map_err(|e| ("invalid_skill", e))?;
-                Ok(Some(json!(preview)))
+                let source = self.skill_source(f)?;
+                self.reply_later(client, id, "preview_skill", move || {
+                    let preview = skills::preview(&source).map_err(|e| ("invalid_skill", e))?;
+                    Ok(json!(preview))
+                });
+                Ok(None)
             }
             "delete_skill" => {
                 let bot = self.bot_of(f)?;
@@ -4035,7 +4338,7 @@ impl Core {
                 let notes = memory::deleted(&place, &self.store).map_err(|e| ("internal", e))?;
                 Ok(Some(json!({"notes": notes})))
             }
-            "undo_change" => self.undo_change(f),
+            "undo_change" => self.undo_change(client, id, f),
             "preview_undo_turn" => self.preview_undo_turn(client, id, f),
             "undo_turn" => self.undo_turn(client, id, f),
             "list_changes" => {
@@ -4583,10 +4886,10 @@ impl Core {
                     .get_mut(&client)
                     .ok_or_else(|| bad("this window is gone"))?
                     .uploads;
-                let id = match f.get("upload").and_then(Value::as_str) {
-                    Some(id) => match uploads.get(id) {
-                        Some(u) if u.bot == bot => id.to_owned(),
-                        _ => return Err(bad(format!("no upload `{id}` for this bot"))),
+                let upload_id = match f.get("upload").and_then(Value::as_str) {
+                    Some(uid) => match uploads.get(uid) {
+                        Some(u) if u.bot == bot => uid.to_owned(),
+                        _ => return Err(bad(format!("no upload `{uid}` for this bot"))),
                     },
                     None => {
                         let name = str_field(f, "name")?;
@@ -4597,21 +4900,21 @@ impl Core {
                                 attach::MAX_UPLOADS
                             )));
                         }
-                        let id = sys::random_hex(8);
+                        let uid = sys::random_hex(8);
                         uploads.insert(
-                            id.clone(),
+                            uid.clone(),
                             attach::Upload {
                                 bot: bot.clone(),
                                 name: name.to_owned(),
                                 bytes: Vec::new(),
                             },
                         );
-                        id
+                        uid
                     }
                 };
-                let upload = uploads.get_mut(&id).expect("just found or made");
+                let upload = uploads.get_mut(&upload_id).expect("just found or made");
                 if upload.bytes.len() + data.len() > attach::MAX_BYTES {
-                    uploads.remove(&id);
+                    uploads.remove(&upload_id);
                     return Err(bad(format!(
                         "a file may be at most {} MiB",
                         attach::MAX_BYTES >> 20
@@ -4619,12 +4922,15 @@ impl Core {
                 }
                 upload.bytes.extend_from_slice(&data);
                 if !last {
-                    return Ok(Some(json!({"upload": id})));
+                    return Ok(Some(json!({"upload": upload_id})));
                 }
-                let upload = uploads.remove(&id).expect("just used");
-                let path = attach::save(&bot, &upload.name, &upload.bytes, full_path)
-                    .map_err(|e| ("internal", format!("the file was not saved: {e}")))?;
-                Ok(Some(json!({"path": path})))
+                let upload = uploads.remove(&upload_id).expect("just used");
+                self.reply_later(client, id, "attach", move || {
+                    let path = attach::save(&bot, &upload.name, &upload.bytes, full_path)
+                        .map_err(|e| ("internal", format!("the file was not saved: {e}")))?;
+                    Ok(json!({"path": path}))
+                });
+                Ok(None)
             }
             "export_chat" => {
                 let bot = self.bot_of(f)?;
@@ -4656,75 +4962,112 @@ impl Core {
                     .map_err(internal)?
                     .expect("checked")
                     .name;
-                let (history, _) = self
-                    .store
-                    .history(&conversation, i64::MAX, i64::MAX)
-                    .map_err(internal)?;
-                let secrets: Vec<(&str, &str)> = self
+                let secrets: Vec<(String, String)> = self
                     .secret_cache
                     .values()
-                    .flat_map(|entries| entries.iter().map(|(n, v)| (n.as_str(), v.as_str())))
+                    .flat_map(|entries| entries.iter().map(|(n, v)| (n.clone(), v.clone())))
                     .collect();
-                let path = attach::export_with(
-                    &bot,
-                    &name,
-                    &conversation,
-                    &history,
-                    opts,
-                    &secrets,
-                    now_ms(),
-                )
-                .map_err(|e| ("export_failed", e.to_string()))?;
-                Ok(Some(json!({"path": path})))
+                let db_path = paths::db();
+                let now = now_ms();
+                self.reply_later(client, id, "export_chat", move || {
+                    let ro = Store::open_readonly(&db_path).map_err(internal)?;
+                    let (history, _) = ro
+                        .history(&conversation, i64::MAX, i64::MAX)
+                        .map_err(internal)?;
+                    let secret_refs: Vec<(&str, &str)> = secrets
+                        .iter()
+                        .map(|(n, v)| (n.as_str(), v.as_str()))
+                        .collect();
+                    let path = attach::export_with(
+                        &bot,
+                        &name,
+                        &conversation,
+                        &history,
+                        opts,
+                        &secret_refs,
+                        now,
+                    )
+                    .map_err(|e| ("export_failed", e.to_string()))?;
+                    Ok(json!({"path": path}))
+                });
+                Ok(None)
             }
             "export_bot" => {
                 let bot = self.bot_of(f)?;
                 let notes = f.get("notes").and_then(Value::as_bool).unwrap_or(false);
-                let secrets: Vec<(&str, &str)> = self
-                    .secret_cache
-                    .get(&bot)
-                    .map(|cached| {
-                        cached
-                            .iter()
-                            .map(|(n, v)| (n.as_str(), v.as_str()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let exported = botfile::export(&self.store, &bot, notes, now_ms(), &secrets)
+                let snapshot = botfile::ExportSnapshot::load(&self.store, &bot)
                     .map_err(|e| ("export_failed", e))?;
-                let check: Vec<Value> = (exported.check.into_iter())
-                    .map(|(name, command)| json!({"name": name, "command": command}))
-                    .collect();
-                Ok(Some(json!({
-                    "path": exported.path,
-                    "check": check,
-                    "warnings": exported.warnings,
-                })))
+                let secrets: Vec<(String, String)> =
+                    self.secret_cache.get(&bot).cloned().unwrap_or_default();
+                let now = now_ms();
+                self.reply_later(client, id, "export_bot", move || {
+                    let secret_refs: Vec<(&str, &str)> = secrets
+                        .iter()
+                        .map(|(n, v)| (n.as_str(), v.as_str()))
+                        .collect();
+                    let exported = botfile::export_snapshot(snapshot, notes, now, &secret_refs)
+                        .map_err(|e| ("export_failed", e))?;
+                    let check: Vec<Value> = (exported.check.into_iter())
+                        .map(|(name, command)| json!({"name": name, "command": command}))
+                        .collect();
+                    Ok(json!({
+                        "path": exported.path,
+                        "check": check,
+                        "warnings": exported.warnings,
+                    }))
+                });
+                Ok(None)
             }
             "preview_bot_file" => {
-                let path = std::path::Path::new(str_field(f, "path")?);
-                let (file, sha256) =
-                    botfile::read(path, now_ms()).map_err(|e| ("invalid_bot_file", e))?;
-                Ok(Some(botfile::preview(&file, &sha256)))
+                let path = PathBuf::from(str_field(f, "path")?);
+                let now = now_ms();
+                self.reply_later(client, id, "preview_bot_file", move || {
+                    let (file, sha256) =
+                        botfile::read(&path, now).map_err(|e| ("invalid_bot_file", e))?;
+                    Ok(botfile::preview(&file, &sha256))
+                });
+                Ok(None)
             }
             "import_bot" => {
-                let path = std::path::Path::new(str_field(f, "path")?);
-                let shown = str_field(f, "sha256")?;
-                let (file, sha256) =
-                    botfile::read(path, now_ms()).map_err(|e| ("invalid_bot_file", e))?;
-                // What was read now is not what the person was shown: nothing is made.
-                if sha256 != shown {
-                    return Err((
-                        "bot_file_changed",
-                        "the file changed after it was shown: look at it again".into(),
-                    ));
-                }
-                let bot = botfile::import(&self.store, file, now_ms())
-                    .map_err(|e| ("invalid_bot_file", e))?;
-                self.broadcast(&json!({"type": "bots_changed"}));
-                Ok(Some(
-                    json!({"bot": self.bot_info(&bot.id, serde_json::to_value(&bot).expect("serializable"))}),
-                ))
+                let path = PathBuf::from(str_field(f, "path")?);
+                let shown = str_field(f, "sha256")?.to_owned();
+                // Reserve a fresh bot id up front so concurrent imports cannot collide.
+                let bot_id = loop {
+                    let candidate = sys::random_hex(4);
+                    let dir = paths::bot_dir(&candidate);
+                    if !self.importing.contains(&candidate)
+                        && self.store.bot(&candidate).map_err(internal)?.is_none()
+                        && fs::symlink_metadata(&dir).is_err()
+                    {
+                        break candidate;
+                    }
+                };
+                self.importing.insert(bot_id.clone());
+                let (tx, id) = (self.tx.clone(), id.clone());
+                let now = now_ms();
+                thread::spawn(move || {
+                    let result = (|| -> Result<botfile::Checked, Refusal> {
+                        let (file, sha256) =
+                            botfile::read(&path, now).map_err(|e| ("invalid_bot_file", e))?;
+                        // What was read now is not what the person was shown: nothing is made.
+                        if sha256 != shown {
+                            return Err((
+                                "bot_file_changed",
+                                "the file changed after it was shown: look at it again".into(),
+                            ));
+                        }
+                        botfile::write_import_files(&bot_id, &file)
+                            .map_err(|e| ("invalid_bot_file", e))?;
+                        Ok(file)
+                    })();
+                    let _ = tx.send(Msg::BotImported {
+                        client,
+                        id,
+                        bot_id,
+                        result,
+                    });
+                });
+                Ok(None)
             }
             "set_bot" => {
                 let bot = self.bot_of(f)?;
@@ -4995,7 +5338,7 @@ impl Core {
                 Ok(Some(json!({"hits": hits})))
             }
             "search_memory" => {
-                let text = str_field(f, "text")?.trim();
+                let text = str_field(f, "text")?.trim().to_owned();
                 if text.is_empty() || text.len() > 200 {
                     return Err(bad("`text` must be 1 to 200 bytes"));
                 }
@@ -5024,42 +5367,101 @@ impl Core {
                     .get("limit")
                     .and_then(Value::as_u64)
                     .unwrap_or(50)
-                    .min(200);
+                    .min(200) as usize;
+                let mut places: Vec<(OwnedOwner, memory::Place)> = Vec::new();
                 if let Some(ref bot_id) = bot {
-                    self.sync_memory_place(store::Owner::Bot(bot_id), &memory::Place::bot(bot_id));
+                    places.push((OwnedOwner::Bot(bot_id.clone()), memory::Place::bot(bot_id)));
                 } else if let Some(ref proj) = project {
-                    if let Some(id) = proj.id.as_deref() {
-                        self.sync_memory_place(
-                            store::Owner::Project(id),
-                            &memory::Place::project(&proj.folder),
-                        );
+                    if let Some(pid) = proj.id.as_deref() {
+                        places.push((
+                            OwnedOwner::Project(pid.to_owned()),
+                            memory::Place::project(&proj.folder),
+                        ));
                     }
                 } else {
                     if let Ok(bots) = self.store.bots() {
                         for b in bots {
-                            self.sync_memory_place(
-                                store::Owner::Bot(&b.id),
-                                &memory::Place::bot(&b.id),
-                            );
+                            places.push((OwnedOwner::Bot(b.id.clone()), memory::Place::bot(&b.id)));
                         }
                     }
                     if let Ok(projects) = self.store.projects() {
                         for p in projects {
-                            if let Some(id) = p.id.as_deref() {
-                                self.sync_memory_place(
-                                    store::Owner::Project(id),
-                                    &memory::Place::project(&p.folder),
-                                );
+                            if let Some(pid) = p.id.as_deref() {
+                                places.push((
+                                    OwnedOwner::Project(pid.to_owned()),
+                                    memory::Place::project(&p.folder),
+                                ));
                             }
                         }
                     }
                 }
-                let project_id = project.as_ref().and_then(|p| p.id.as_deref());
-                let hits = self
-                    .store
-                    .search_memory(bot.as_deref(), project_id, text, limit as usize)
-                    .map_err(internal)?;
-                Ok(Some(json!({"hits": hits})))
+                let project_id = project.and_then(|p| p.id);
+                let db_path = paths::db();
+                let (tx, id) = (self.tx.clone(), id.clone());
+                thread::spawn(move || {
+                    let ro = match Store::open_readonly(&db_path) {
+                        Ok(ro) => ro,
+                        Err(e) => {
+                            let _ = tx.send(Msg::Replied {
+                                client,
+                                id,
+                                command: "search_memory",
+                                result: Err(internal(e)),
+                            });
+                            return;
+                        }
+                    };
+                    let mut upserts = Vec::new();
+                    let mut deletes = Vec::new();
+                    for (owner, place) in places {
+                        let Ok(disk) = memory::list(&place) else {
+                            continue;
+                        };
+                        let Ok(indexed) = ro.indexed_memory(owner.as_owner()) else {
+                            continue;
+                        };
+                        let indexed: HashMap<String, u64> = indexed.into_iter().collect();
+                        let mut present = HashSet::with_capacity(disk.len());
+                        for note in disk {
+                            present.insert(note.name.clone());
+                            if indexed.get(&note.name).copied() == Some(note.modified_ms) {
+                                continue;
+                            }
+                            if let Ok(Some(content)) = memory::read(&place, &note.name) {
+                                upserts.push((owner.clone(), note.name, content, note.modified_ms));
+                            }
+                        }
+                        for name in indexed.keys() {
+                            if !present.contains(name) {
+                                deletes.push((owner.clone(), name.clone()));
+                            }
+                        }
+                    }
+                    if upserts.is_empty() && deletes.is_empty() {
+                        let result = ro
+                            .search_memory(bot.as_deref(), project_id.as_deref(), &text, limit)
+                            .map(|hits| json!({"hits": hits}))
+                            .map_err(internal);
+                        let _ = tx.send(Msg::Replied {
+                            client,
+                            id,
+                            command: "search_memory",
+                            result,
+                        });
+                    } else {
+                        let _ = tx.send(Msg::MemorySearchSynced {
+                            client,
+                            id,
+                            bot,
+                            project_id,
+                            text,
+                            limit,
+                            upserts,
+                            deletes,
+                        });
+                    }
+                });
+                Ok(None)
             }
             "lan_status" => Ok(Some(self.lan.status())),
             "set_lan" => {
@@ -5787,50 +6189,51 @@ impl Core {
             }
             "forget_memory" => {
                 let bot = self.bot_of(f)?;
-                let query = str_field(f, "text")?.trim();
+                let query = str_field(f, "text")?.trim().to_owned();
                 if query.is_empty() || query.len() > 200 {
                     return Err(bad("`text` must be 1 to 200 bytes"));
                 }
                 let dry_run = f.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
-                let place = memory::Place::bot(&bot);
-                let matched_notes =
-                    memory::matching(&place, query).map_err(|e| ("internal", e.to_string()))?;
-                if !dry_run {
-                    for name in &matched_notes {
-                        if let Ok(Some(before)) = memory::current(&place, name) {
-                            let copy = Kept {
-                                id: format!("forget-{}", sys::random_hex(6)),
-                                bot: Some(bot.clone()),
-                                conversation: String::new(),
-                                path: place.path(name),
-                                earlier: Some(before),
-                                after: None,
-                                who: "user",
-                                at: now_ms(),
-                                change: None,
-                                copies: 1,
-                                turn_id: None,
-                                undone: false,
-                            };
-                            let _ = self.store.keep(Owner::Bot(&bot), &copy);
-                        }
-                        let _ = memory::delete(&place, name);
-                        let _ = self.store.delete_memory_entry(Owner::Bot(&bot), name);
-                        let _ = self.store.delete_memory_provenance(&bot, name);
-                    }
-                    if !matched_notes.is_empty() {
-                        self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
-                    }
-                }
-                let redacted_transcripts = self
-                    .store
-                    .forget_transcript(&bot, query, dry_run)
-                    .map_err(internal)?;
-                Ok(Some(json!({
-                    "removedNotes": matched_notes,
-                    "redactedTranscripts": redacted_transcripts,
-                    "dryRun": dry_run,
-                })))
+                let (tx, id) = (self.tx.clone(), id.clone());
+                thread::spawn(move || {
+                    let place = memory::Place::bot(&bot);
+                    let result = memory::matching(&place, &query)
+                        .map_err(|e| ("internal", e.to_string()))
+                        .map(|matched_notes| {
+                            let mut backups = Vec::new();
+                            if !dry_run {
+                                for name in &matched_notes {
+                                    if let Ok(Some(before)) = memory::current(&place, name) {
+                                        backups.push(Kept {
+                                            id: format!("forget-{}", sys::random_hex(6)),
+                                            bot: Some(bot.clone()),
+                                            conversation: String::new(),
+                                            path: place.path(name),
+                                            earlier: Some(before),
+                                            after: None,
+                                            who: "user",
+                                            at: now_ms(),
+                                            change: None,
+                                            copies: 1,
+                                            turn_id: None,
+                                            undone: false,
+                                        });
+                                    }
+                                    let _ = memory::delete(&place, name);
+                                }
+                            }
+                            (matched_notes, backups)
+                        });
+                    let _ = tx.send(Msg::MemoryForgotten {
+                        client,
+                        id,
+                        bot,
+                        query,
+                        dry_run,
+                        result,
+                    });
+                });
+                Ok(None)
             }
             "get_notifications" => {
                 let policy = self.store.notification_policy().map_err(internal)?;
@@ -5929,17 +6332,20 @@ impl Core {
                 Ok(None)
             }
             "list_plugins" => {
-                let installed = crate::plugins::list_installed();
-                let (active, count) = self
-                    .plugins
-                    .try_lock()
-                    .map(|s| (s.active_ids(), s.active_count()))
-                    .unwrap_or_default();
-                Ok(Some(json!({
-                    "plugins": installed,
-                    "running": active,
-                    "runningCount": count,
-                })))
+                let sup = self.plugins.clone();
+                self.reply_later(client, id, "list_plugins", move || {
+                    let installed = crate::plugins::list_installed();
+                    let (active, count) = sup
+                        .try_lock()
+                        .map(|s| (s.active_ids(), s.active_count()))
+                        .unwrap_or_default();
+                    Ok(json!({
+                        "plugins": installed,
+                        "running": active,
+                        "runningCount": count,
+                    }))
+                });
+                Ok(None)
             }
             "preview_plugin" => {
                 let path = std::path::PathBuf::from(str_field(f, "path")?);
@@ -6063,72 +6469,87 @@ impl Core {
                 Ok(None)
             }
             "list_recipes" => {
-                let recipes = crate::recipes::list_all();
-                Ok(Some(json!({"recipes": recipes})))
+                self.reply_later(client, id, "list_recipes", || {
+                    let recipes = crate::recipes::list_all();
+                    Ok(json!({"recipes": recipes}))
+                });
+                Ok(None)
             }
             "install_recipe" => {
                 let bot = self.bot_of(f)?;
-                let recipe = match f.get("recipeId").and_then(Value::as_str) {
-                    Some(rid) => crate::recipes::list_all()
-                        .into_iter()
-                        .find(|r| r.id == rid)
-                        .ok_or(("no_such_recipe", format!("no recipe `{rid}`")))?,
-                    None => {
-                        let markdown = str_field(f, "markdown")?;
-                        crate::recipes::parse(markdown).map_err(bad)?
-                    }
+                let source = match f.get("recipeId").and_then(Value::as_str) {
+                    Some(rid) => Ok(rid.to_owned()),
+                    None => Err(str_field(f, "markdown")?.to_owned()),
                 };
-                let installed_plugins = crate::plugins::list_installed();
-                let mut resolved_plugins = Vec::new();
-                for pid in &recipe.plugins {
-                    if let Some(inst) = installed_plugins.iter().find(|p| p.id == *pid) {
-                        let command = crate::plugins::resolve_server_command(inst)
-                            .to_string_lossy()
-                            .into_owned();
-                        let args = crate::plugins::resolve_server_args(inst);
-                        let mut env = inst.manifest.server.env.clone();
-                        env.entry("BATE_APPD_SOCK".to_owned())
-                            .or_insert_with(|| paths::socket().to_string_lossy().into_owned());
-                        env.entry("BATE_BOT_ID".to_owned())
-                            .or_insert_with(|| bot.clone());
-                        let conn = proto::connectors::Connector {
-                            name: inst.id.clone(),
-                            enabled: true,
-                            transport: proto::connectors::Transport::Stdio { command, args, env },
-                            oauth: false,
-                            client_id: None,
-                            signed_in: None,
-                            tool_filter: None,
-                        };
-                        let _ = self.store.put_connector(&bot, &conn);
-                        resolved_plugins.push(json!({"id": pid, "status": "attached"}));
-                    } else {
-                        resolved_plugins.push(json!({"id": pid, "status": "builtin_or_pending"}));
-                    }
-                }
-                let mut routine = crate::recipes::to_routine(&recipe);
-                routine.id = Some(sys::random_hex(4));
+                let sock = paths::socket().to_string_lossy().into_owned();
+                let (tx, id) = (self.tx.clone(), id.clone());
                 let now = now_ms();
-                if let Some(raw_s) = &routine.schedule {
-                    let s =
-                        crate::schedule::normalize(raw_s).map_err(|e| ("invalid_routine", e))?;
-                    let anchor = crate::schedule::anchor_today(&s, now)
-                        .map_err(|e| ("invalid_routine", e))?;
-                    routine.next_run_ms = crate::schedule::Slots::new(&s, &anchor)
-                        .map_err(|e| ("invalid_routine", e))?
-                        .next_after(now);
-                    routine.anchor = Some(anchor);
-                    routine.schedule = Some(s);
-                }
-                self.store.put_routine(&bot, &routine).map_err(internal)?;
-                self.next_due = 0;
-                self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
-                self.connectors_changed(&bot);
-                Ok(Some(json!({
-                    "recipe": recipe,
-                    "routine": routine,
-                    "resolvedPlugins": resolved_plugins,
-                })))
+                thread::spawn(move || {
+                    let result = (|| -> Result<Box<PreparedRecipeInstall>, Refusal> {
+                        let recipe = match source {
+                            Ok(rid) => crate::recipes::list_all()
+                                .into_iter()
+                                .find(|r| r.id == rid)
+                                .ok_or(("no_such_recipe", format!("no recipe `{rid}`")))?,
+                            Err(markdown) => crate::recipes::parse(&markdown).map_err(bad)?,
+                        };
+                        let installed_plugins = crate::plugins::list_installed();
+                        let mut connectors = Vec::new();
+                        let mut resolved_plugins = Vec::new();
+                        for pid in &recipe.plugins {
+                            if let Some(inst) = installed_plugins.iter().find(|p| p.id == *pid) {
+                                let command = crate::plugins::resolve_server_command(inst)
+                                    .to_string_lossy()
+                                    .into_owned();
+                                let args = crate::plugins::resolve_server_args(inst);
+                                let mut env = inst.manifest.server.env.clone();
+                                env.entry("BATE_APPD_SOCK".to_owned())
+                                    .or_insert_with(|| sock.clone());
+                                env.entry("BATE_BOT_ID".to_owned())
+                                    .or_insert_with(|| bot.clone());
+                                connectors.push(Connector {
+                                    name: inst.id.clone(),
+                                    enabled: true,
+                                    transport: Transport::Stdio { command, args, env },
+                                    oauth: false,
+                                    client_id: None,
+                                    signed_in: None,
+                                    tool_filter: None,
+                                });
+                                resolved_plugins.push(json!({"id": pid, "status": "attached"}));
+                            } else {
+                                resolved_plugins
+                                    .push(json!({"id": pid, "status": "builtin_or_pending"}));
+                            }
+                        }
+                        let mut routine = crate::recipes::to_routine(&recipe);
+                        routine.id = Some(sys::random_hex(4));
+                        if let Some(raw_s) = &routine.schedule {
+                            let s = crate::schedule::normalize(raw_s)
+                                .map_err(|e| ("invalid_routine", e))?;
+                            let anchor = crate::schedule::anchor_today(&s, now)
+                                .map_err(|e| ("invalid_routine", e))?;
+                            routine.next_run_ms = crate::schedule::Slots::new(&s, &anchor)
+                                .map_err(|e| ("invalid_routine", e))?
+                                .next_after(now);
+                            routine.anchor = Some(anchor);
+                            routine.schedule = Some(s);
+                        }
+                        Ok(Box::new(PreparedRecipeInstall {
+                            recipe,
+                            routine,
+                            connectors,
+                            resolved_plugins,
+                        }))
+                    })();
+                    let _ = tx.send(Msg::RecipeInstalled {
+                        client,
+                        id,
+                        bot,
+                        result,
+                    });
+                });
+                Ok(None)
             }
             "list_step_frames" => {
                 let bot = self.bot_of(f)?;
@@ -6163,18 +6584,86 @@ impl Core {
             }
             "get_step_frame" => {
                 let bot = self.bot_of(f)?;
-                let frame_id = str_field(f, "frameId")?;
+                let frame_id = str_field(f, "frameId")?.to_owned();
                 let (frame, filename) = self
                     .store
-                    .step_frame_file(&bot, frame_id)
+                    .step_frame_file(&bot, &frame_id)
                     .map_err(internal)?
                     .ok_or_else(|| ("no_such_frame", format!("no step frame `{frame_id}`")))?;
-                let bytes = filmstrip::read_frame_bytes(&paths::bot_dir(&bot), &filename)
-                    .map_err(|_| ("no_such_frame", format!("no step frame `{frame_id}`")))?;
-                Ok(Some(json!({
-                    "frame": frame,
-                    "data": filmstrip::encode_base64(&bytes),
-                })))
+                let bot_dir = paths::bot_dir(&bot);
+                self.reply_later(client, id, "get_step_frame", move || {
+                    let bytes = filmstrip::read_frame_bytes(&bot_dir, &filename)
+                        .map_err(|_| ("no_such_frame", format!("no step frame `{frame_id}`")))?;
+                    Ok(json!({
+                        "frame": frame,
+                        "data": filmstrip::encode_base64(&bytes),
+                    }))
+                });
+                Ok(None)
+            }
+            "list_outbox" => {
+                let bot = match f.get("bot") {
+                    None | Some(Value::Null) => None,
+                    Some(_) => Some(self.bot_of(f)?),
+                };
+                let dead_only = match f.get("deadOnly") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(bad("`deadOnly` must be true or false")),
+                };
+                let rows = self
+                    .store
+                    .list_outbox(bot.as_deref(), dead_only)
+                    .map_err(internal)?;
+                let entries: Vec<Value> = rows
+                    .into_iter()
+                    .map(|r| {
+                        json!({
+                            "id": r.id,
+                            "bot": r.bot,
+                            "routineId": r.routine_id,
+                            "channel": r.kind,
+                            "attempts": r.attempts,
+                            "nextRetryMs": r.next_retry_ms,
+                            "lastError": r.last_error,
+                            "deadLettered": r.dead_lettered,
+                            "createdAt": r.created_at,
+                        })
+                    })
+                    .collect();
+                Ok(Some(json!({"entries": entries})))
+            }
+            "retry_outbox" => {
+                let entry_id = f
+                    .get("entryId")
+                    .and_then(Value::as_i64)
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| bad("`entryId` must be a whole number above 0"))?;
+                if self.outbox_inflight.contains(&entry_id) {
+                    return Err(("busy", "that delivery is already being sent".into()));
+                }
+                if !self.store.retry_outbox(entry_id).map_err(internal)? {
+                    return Err(("no_such_outbox", format!("no outbox entry `{entry_id}`")));
+                }
+                self.outbox_due = 0;
+                let _ = self.run_due_outbox();
+                Ok(Some(json!({})))
+            }
+            "dismiss_outbox" => {
+                let entry_id = f
+                    .get("entryId")
+                    .and_then(Value::as_i64)
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| bad("`entryId` must be a whole number above 0"))?;
+                match self.store.dismiss_outbox(entry_id).map_err(internal)? {
+                    DismissOutbox::Deleted => Ok(Some(json!({}))),
+                    DismissOutbox::NotFound => {
+                        Err(("no_such_outbox", format!("no outbox entry `{entry_id}`")))
+                    }
+                    DismissOutbox::NotDeadLettered => {
+                        Err(bad("only dead-lettered outbox entries can be dismissed"))
+                    }
+                }
             }
             _ => Err(("unknown_command", format!("unknown command `{command}`"))),
         }
@@ -7533,9 +8022,9 @@ impl Core {
 
     /// Where a memory command works: the notes of the project `projectId` if given, else the
     /// bot's own. Also the frame that tells the windows of a change there.
-    /// `undo_change`: puts back every file a bot's `write`, `edit` or `apply_patch` changed (see
-    /// "Undo" in PROTOCOL.md).
-    fn undo_change(&mut self, f: &Value) -> Reply {
+    /// `undo_change`: puts back every file a bot's `write`, `edit` or `apply_patch` changed on a
+    /// worker thread (see "Undo" in PROTOCOL.md).
+    fn undo_change(&mut self, client: u64, id: &Value, f: &Value) -> Reply {
         let bot = self.bot_of(f)?;
         if self.undoing.contains(&bot) {
             return Err((
@@ -7543,9 +8032,9 @@ impl Core {
                 "another undo is already running for this bot".into(),
             ));
         }
-        let id = str_field(f, "change")?;
+        let change_id = str_field(f, "change")?.to_owned();
         let force = f.get("force").and_then(Value::as_bool).unwrap_or(false);
-        let copies = self.store.change(&bot, id).map_err(internal)?;
+        let copies = self.store.change(&bot, &change_id).map_err(internal)?;
         let Some(kept) = copies.first() else {
             return Err((
                 "no_such_change",
@@ -7555,48 +8044,25 @@ impl Core {
         if kept.undone {
             return Err(bad("that change was undone already"));
         }
+        let conversation = kept.conversation.clone();
         // The folders the bot may change; a link in them is looked through now, and never again.
         let roots = self.undo_roots(&bot);
         let whole = self.store.whole_disk(&bot).map_err(internal)?;
-        match undo::undo(&self.store, &bot, &copies, &roots, whole, force) {
-            Ok(()) => {}
-            Err(undo::Failure::Changed(path)) => {
-                return Err(("changed", format!("{path} is no longer as the bot left it")));
-            }
-            Err(undo::Failure::Other(e)) => return Err(("internal", e)),
-        }
-        self.store.set_undone(id, now_ms()).map_err(internal)?;
-        let place = memory::Place::bot(&bot);
-        let now = now_ms();
-        for copy in &copies {
-            if let Some(name) = place.note_name_of(&copy.path) {
-                match &copy.earlier {
-                    Some(bytes) => {
-                        let sha = proto::undo::digest(bytes);
-                        let _ = self
-                            .store
-                            .upsert_memory_provenance(&bot, &name, &sha, "user", now);
-                    }
-                    None => {
-                        let _ = self.store.delete_memory_provenance(&bot, &name);
-                    }
-                }
-            }
-        }
-        self.record(
-            &bot,
-            &kept.conversation,
-            json!({"type": "undone", "undo": id}),
-        );
-        // It may be a note.
-        self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
-        if let Ok(Some(Project {
-            id: Some(project), ..
-        })) = self.project_of(&bot)
-        {
-            self.broadcast(&json!({"type": "memory_changed", "projectId": project}));
-        }
-        Ok(Some(json!({})))
+        self.undoing.insert(bot.clone());
+        let (tx, id) = (self.tx.clone(), id.clone());
+        thread::spawn(move || {
+            let outcome = undo::undo_change(&copies, &roots, whole, force);
+            let _ = tx.send(Msg::ChangeUndone {
+                client,
+                id,
+                bot,
+                change_id,
+                conversation,
+                copies,
+                outcome,
+            });
+        });
+        Ok(None)
     }
 
     /// The notes a request is about, the event that says they changed, and whose copies of

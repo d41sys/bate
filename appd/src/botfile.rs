@@ -242,30 +242,59 @@ pub struct ExportResult {
     pub warnings: Vec<String>,
 }
 
+/// Snapshot of the database rows needed to export a bot off the core thread.
+pub struct ExportSnapshot {
+    bot: String,
+    name: String,
+    profile: Profile,
+    routines: Vec<Routine>,
+    connectors: Vec<Connector>,
+}
+
+impl ExportSnapshot {
+    pub fn load(store: &Store, bot: &str) -> Result<Self, String> {
+        let row = store.bot(bot).map_err(err)?.ok_or("no such bot")?;
+        let profile = store.profile(bot).map_err(err)?;
+        let routines = store.routines(bot).map_err(err)?;
+        let connectors = store.connectors_without_secrets(bot).map_err(err)?;
+        Ok(Self {
+            bot: bot.to_owned(),
+            name: row.name,
+            profile,
+            routines,
+            connectors,
+        })
+    }
+}
+
 /// Writes the bot's file to `exports/` in the service's home and gives its path, the
 /// connectors whose command went in with arguments (name and the command line as written),
 /// and any redaction warnings produced while scrubbing secrets. What the import would refuse
 /// is refused here too.
-pub fn export(
-    store: &Store,
-    bot: &str,
+pub fn export_snapshot(
+    snapshot: ExportSnapshot,
     notes: bool,
     now: u64,
     secrets: &[(&str, &str)],
 ) -> Result<ExportResult, String> {
-    let row = store.bot(bot).map_err(err)?.ok_or("no such bot")?;
-    let profile = store.profile(bot).map_err(err)?;
+    let ExportSnapshot {
+        bot,
+        name,
+        profile,
+        routines,
+        connectors,
+    } = snapshot;
     let mut file = BotFile {
         format: FORMAT.into(),
         version: VERSION,
-        name: row.name,
+        name,
         instructions: profile.instructions,
         avatar: profile.avatar,
         color: profile.color,
-        skills: skills_of(bot)?,
+        skills: skills_of(&bot)?,
         // A start after another bot names a bot of this Mac: it does not travel, and a routine
         // with nothing else to start it would not load.
-        routines: (store.routines(bot).map_err(err)?.into_iter())
+        routines: (routines.into_iter())
             // A routine that only a watch starts reads a connector of this Mac: it does not travel.
             .filter(|r| r.schedule.is_some() || r.webhook || r.chat)
             .map(|r| FileRoutine {
@@ -279,8 +308,8 @@ pub fn export(
                 dedupe_history: r.dedupe_history,
             })
             .collect(),
-        notes: if notes { notes_of(bot)? } else { Vec::new() },
-        connectors: (store.connectors(bot).map_err(err)?.into_iter())
+        notes: if notes { notes_of(&bot)? } else { Vec::new() },
+        connectors: (connectors.into_iter())
             .map(|c| FileConnector {
                 name: c.name,
                 address: match c.transport {
@@ -310,7 +339,7 @@ pub fn export(
     let dir = paths::home().join("exports");
     sys::create_private_dir(&dir).map_err(err)?;
     let path =
-        write_new(&dir, bot, now, &bytes).map_err(|e| format!("the file was not written: {e}"))?;
+        write_new(&dir, &bot, now, &bytes).map_err(|e| format!("the file was not written: {e}"))?;
     Ok(ExportResult {
         path: path.to_string_lossy().into_owned(),
         check: to_check,
@@ -1605,24 +1634,13 @@ fn free_name(name: &str, taken: &[String]) -> String {
         .expect("the numbers do not run out")
 }
 
-/// Makes the bot: its folder with notes and skills, then its rows in one transaction. If any
-/// part fails, no row and no folder is left.
-pub fn import(store: &Store, file: Checked, now: u64) -> Result<BotRow, String> {
-    let taken: Vec<String> = (store.bots().map_err(err)?.into_iter())
-        .map(|b| b.name.to_lowercase())
-        .collect();
-    let name = free_name(&file.name, &taken);
-    // A fresh id: never one with a row or a folder, whose folder a failure would remove.
-    let (id, dir) = loop {
-        let id = sys::random_hex(4);
-        let dir = paths::bot_dir(&id);
-        if store.bot(&id).map_err(err)?.is_none() && fs::symlink_metadata(&dir).is_err() {
-            break (id, dir);
-        }
-    };
-    let made = (|| {
+/// Writes an imported bot's folder, notes, and skills on a worker thread. On any error, removes
+/// the newly created folder so nothing is left behind.
+pub fn write_import_files(id: &str, file: &Checked) -> Result<(), String> {
+    let dir = paths::bot_dir(id);
+    let written = (|| {
         sys::create_private_dir(&dir).map_err(|e| format!("cannot make the bot's folder: {e}"))?;
-        let place = Place::bot(&id);
+        let place = Place::bot(id);
         for n in &file.notes {
             memory::write(&place, &n.name, n.text.as_bytes())
                 .map_err(|e| format!("cannot write the note {}: {e}", short(&n.name)))?;
@@ -1632,23 +1650,32 @@ pub fn import(store: &Store, file: Checked, now: u64) -> Result<BotRow, String> 
                 .iter()
                 .map(|f| (&*f.path, &*f.text, f.runnable))
                 .collect();
-            skills::install_texts(&id, &skill.name, &files)?;
+            skills::install_texts(id, &skill.name, &files)?;
         }
-        let connectors: Vec<Connector> = file.connectors.iter().map(|(c, _)| c.clone()).collect();
-        store
-            .create_bot_with(
-                &id,
-                &name,
-                now,
-                Some((&file.profile, &file.routines, &connectors)),
-            )
-            .map_err(err)
+        Ok(())
     })();
-    if made.is_err() {
-        // Ours alone: nothing has run in it.
+    if written.is_err() {
         let _ = fs::remove_dir_all(&dir);
     }
-    made
+    written
+}
+
+/// Inserts an imported bot's rows in one transaction after its files have been staged in
+/// `paths::bot_dir(id)`.
+pub fn commit_import(store: &Store, id: &str, file: Checked, now: u64) -> Result<BotRow, String> {
+    let taken: Vec<String> = (store.bots().map_err(err)?.into_iter())
+        .map(|b| b.name.to_lowercase())
+        .collect();
+    let name = free_name(&file.name, &taken);
+    let connectors: Vec<Connector> = file.connectors.iter().map(|(c, _)| c.clone()).collect();
+    store
+        .create_bot_with(
+            id,
+            &name,
+            now,
+            Some((&file.profile, &file.routines, &connectors)),
+        )
+        .map_err(err)
 }
 
 /// Versioned end-to-end encrypted envelope for a bot snapshot (Wave 24C sync foundation).

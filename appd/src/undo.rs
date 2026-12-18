@@ -3,7 +3,7 @@
 //! folder for a link at any moment, so every folder on the way is opened without following a
 //! link (`sys::Dir`) and the file is replaced by a new one, not written through.
 
-use crate::store::{Kept, Owner, Store};
+use crate::store::Kept;
 use crate::sys::{Dir, now_ms, random_hex};
 use proto::undo::MAX_FILE;
 use ring::digest::{Context, SHA256};
@@ -46,6 +46,14 @@ pub struct TurnFilePreview {
 /// persist them in SQLite.
 pub struct TurnUndoOutcome {
     pub reverted: usize,
+    pub backups: Vec<Kept>,
+    pub result: Result<(), Failure>,
+}
+
+/// Result of running a single-change undo off the core thread. `backups` holds `"user"` versions
+/// of any files replaced before completion (or before a mid-apply I/O failure) so the core thread
+/// can persist them in SQLite.
+pub struct ChangeUndoOutcome {
     pub backups: Vec<Kept>,
     pub result: Result<(), Failure>,
 }
@@ -159,45 +167,6 @@ fn look_reader(mut reader: impl Read, mode: u32, max_hash: u64) -> io::Result<No
         bytes: (bytes.len() as u64 <= MAX_FILE).then_some(bytes),
         mode: Some(mode),
     })
-}
-
-/// Puts the file `at` as `earlier` has it (`None`: removes it), keeping what it replaces as a
-/// copy of the user's own change, so that this can be undone in turn.
-fn replace(
-    store: &Store,
-    owner: Owner,
-    kept: &Kept,
-    place: (&Dir, &str),
-    now: &Now,
-    earlier: Option<&[u8]>,
-) -> Result<(), Failure> {
-    let (dir, name) = place;
-    if let Some(bytes) = &now.bytes {
-        let copy = Kept {
-            id: random_hex(8),
-            conversation: kept.conversation.clone(),
-            path: kept.path.clone(),
-            earlier: Some(bytes.clone()),
-            after: None,
-            who: "user",
-            at: now_ms(),
-            change: None,
-            copies: 1,
-            turn_id: None,
-            bot: None,
-            undone: false,
-        };
-        store
-            .keep(owner, &copy)
-            .map_err(|e| Failure::Other(e.to_string()))?;
-    }
-    match earlier {
-        Some(bytes) => dir.put(name, bytes, now.mode.or(Some(0o644)))?,
-        None => {
-            dir.remove(name)?;
-        }
-    }
-    Ok(())
 }
 
 fn inspect_path(
@@ -425,25 +394,35 @@ pub fn undo_turn(copies: &[Kept], roots: &[PathBuf], whole: bool, force: bool) -
     }
 }
 
-/// Undoes the change of `bot` whose copies are `copies` (every file of one call). Without
-/// `force`, only while each file is as the change left it: all are looked at before any is
-/// touched, so a file changed since leaves every one of them as it is.
-pub fn undo(
-    store: &Store,
-    bot: &str,
+/// Undoes the change whose copies are `copies` (every file of one call) off the core thread.
+/// Without `force`, only while each file is as the change left it: all are looked at before any
+/// is touched, so a file changed since leaves every one of them as it is.
+pub fn undo_change(
     copies: &[Kept],
     roots: &[PathBuf],
     whole: bool,
     force: bool,
-) -> Result<(), Failure> {
+) -> ChangeUndoOutcome {
     let mut found = Vec::with_capacity(copies.len());
     for kept in copies {
-        let (place, now) = inspect_path(&kept.path, roots, whole)?;
+        let (place, now) = match inspect_path(&kept.path, roots, whole) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return ChangeUndoOutcome {
+                    backups: Vec::new(),
+                    result: Err(e.into()),
+                };
+            }
+        };
         if !force && now.sum != kept.after {
-            return Err(Failure::Changed(kept.path.clone()));
+            return ChangeUndoOutcome {
+                backups: Vec::new(),
+                result: Err(Failure::Changed(kept.path.clone())),
+            };
         }
         found.push((kept, place, now));
     }
+    let mut backups = Vec::new();
     for (kept, place, now) in found {
         let earlier = kept.earlier.as_deref();
         // Nothing to remove where the change made a file that is not there (forced).
@@ -452,11 +431,47 @@ pub fn undo(
         }
         let (dir, name) = match place {
             Some(place) => place,
-            None => parent(&kept.path, roots, whole, true)?,
+            None => match parent(&kept.path, roots, whole, true) {
+                Ok(place) => place,
+                Err(e) => {
+                    return ChangeUndoOutcome {
+                        backups,
+                        result: Err(e.into()),
+                    };
+                }
+            },
         };
-        replace(store, Owner::Bot(bot), kept, (&dir, &name), &now, earlier)?;
+        let applied = match earlier {
+            Some(bytes) => dir.put(&name, bytes, now.mode.or(Some(0o644))),
+            None => dir.remove(&name).map(|_| ()),
+        };
+        if let Err(e) = applied {
+            return ChangeUndoOutcome {
+                backups,
+                result: Err(e.into()),
+            };
+        }
+        if let Some(bytes) = now.bytes {
+            backups.push(Kept {
+                id: random_hex(8),
+                conversation: kept.conversation.clone(),
+                path: kept.path.clone(),
+                earlier: Some(bytes),
+                after: None,
+                who: "user",
+                at: now_ms(),
+                change: None,
+                copies: 1,
+                turn_id: None,
+                bot: None,
+                undone: false,
+            });
+        }
     }
-    Ok(())
+    ChangeUndoOutcome {
+        backups,
+        result: Ok(()),
+    }
 }
 
 #[cfg(test)]

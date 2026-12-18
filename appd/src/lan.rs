@@ -1014,6 +1014,8 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "retry_connector",
     "list_step_frames",
     "get_step_frame",
+    // Read-only routine delivery outbox metadata (omits message body, chat id, and secrets).
+    "list_outbox",
 ];
 
 enum LanFrame {
@@ -1658,6 +1660,9 @@ mod tests {
         "get_routine_notepad",
         "set_routine_notepad",
         "list_browser_profiles",
+        // Paired devices cannot trigger outbound channel deliveries or clear dead-letter records.
+        "retry_outbox",
+        "dismiss_outbox",
     ];
 
     /// The commands the service knows: the arms of the `match` in `Core::request`, read from its
@@ -2668,5 +2673,24 @@ mod tests {
             io::ErrorKind::WouldBlock,
             "refused commands must never reach appd.sock"
         );
+    }
+
+    #[test]
+    fn outbox_list_is_allowed_and_mutations_are_refused_over_lan() {
+        let allowed = br#"{"id":"1","type":"list_outbox","deadOnly":true}"#;
+        assert!(matches!(filter_lan_frame(allowed), LanFrame::Forward(_)));
+
+        for (id, body) in [
+            ("2", r#"{"id":"2","type":"retry_outbox","entryId":1}"#),
+            ("3", r#"{"id":"3","type":"dismiss_outbox","entryId":1}"#),
+        ] {
+            let LanFrame::Refused(err) = filter_lan_frame(body.as_bytes()) else {
+                panic!("expected outbox mutation to be refused over LAN: {body}");
+            };
+            let parsed: Value = serde_json::from_str(&err).unwrap();
+            assert_eq!(parsed["id"], id);
+            assert_eq!(parsed["success"], false);
+            assert_eq!(parsed["code"], "forbidden");
+        }
     }
 }

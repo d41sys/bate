@@ -29,6 +29,30 @@ pub enum Owner<'a> {
     Project(&'a str),
 }
 
+/// Owned counterpart to [`Owner`], for sending sync batches across threads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnedOwner {
+    Bot(String),
+    Project(String),
+}
+
+impl OwnedOwner {
+    pub fn as_owner(&self) -> Owner<'_> {
+        match self {
+            Self::Bot(id) => Owner::Bot(id),
+            Self::Project(id) => Owner::Project(id),
+        }
+    }
+}
+
+/// Outcome of dismissing a `delivery_outbox` entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DismissOutbox {
+    Deleted,
+    NotDeadLettered,
+    NotFound,
+}
+
 /// A file as it was before a change (`file_copies`, see "Undo" in PROTOCOL.md).
 pub struct Kept {
     /// What the engine named it, or the service for a copy of its own.
@@ -1694,6 +1718,17 @@ impl Store {
         Ok(Store(conn))
     }
 
+    /// Opens an existing WAL database read-only for off-thread queries without contending with
+    /// the single writer on `Core::run`.
+    pub fn open_readonly(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Store(conn))
+    }
+
     /// A new bot has one conversation.
     pub fn create_bot(&self, id: &str, name: &str, now: u64) -> Result<BotRow> {
         self.create_bot_with(id, name, now, None)
@@ -3218,6 +3253,37 @@ impl Store {
             .prepare_cached("SELECT name, modified_ms FROM memory_index WHERE owner_key = ?1")?;
         let rows = stmt.query_map([owner_key], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect()
+    }
+
+    /// Applies a batch of memory-index upserts and deletions in a single transaction.
+    pub fn apply_memory_sync(
+        &self,
+        upserts: &[(OwnedOwner, String, String, u64)],
+        deletes: &[(OwnedOwner, String)],
+    ) -> Result<()> {
+        if upserts.is_empty() && deletes.is_empty() {
+            return Ok(());
+        }
+        let tx = self.0.unchecked_transaction()?;
+        {
+            let mut upsert_stmt = tx.prepare_cached(
+                "INSERT INTO memory_index(owner_key, bot, project, name, text, modified_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT(owner_key, name) DO UPDATE SET text = excluded.text, modified_ms = excluded.modified_ms",
+            )?;
+            for (owner, name, text, modified_ms) in upserts {
+                let (owner_key, bot, project) = owner_parts(owner.as_owner());
+                upsert_stmt.execute(params![owner_key, bot, project, name, text, modified_ms])?;
+            }
+            let mut delete_stmt =
+                tx.prepare_cached("DELETE FROM memory_index WHERE owner_key = ?1 AND name = ?2")?;
+            for (owner, name) in deletes {
+                let (owner_key, ..) = owner_parts(owner.as_owner());
+                delete_stmt.execute(params![owner_key, name])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Searches indexed memory notes across bots and projects with structured filters, pinned
@@ -5762,15 +5828,83 @@ impl Store {
         Ok(())
     }
 
+    /// Lists outbox rows, optionally filtered to one `bot` and/or only dead-lettered entries,
+    /// oldest first.
+    pub fn list_outbox(&self, bot: Option<&str>, dead_only: bool) -> Result<Vec<OutboxRow>> {
+        match (bot, dead_only) {
+            (Some(bot), true) => {
+                let mut stmt = self.0.prepare_cached(
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+                     FROM delivery_outbox WHERE bot = ?1 AND dead_lettered = 1 ORDER BY id ASC",
+                )?;
+                let rows = stmt.query_map([bot], outbox_row_from)?;
+                rows.collect()
+            }
+            (Some(bot), false) => {
+                let mut stmt = self.0.prepare_cached(
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+                     FROM delivery_outbox WHERE bot = ?1 ORDER BY id ASC",
+                )?;
+                let rows = stmt.query_map([bot], outbox_row_from)?;
+                rows.collect()
+            }
+            (None, true) => {
+                let mut stmt = self.0.prepare_cached(
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+                     FROM delivery_outbox WHERE dead_lettered = 1 ORDER BY id ASC",
+                )?;
+                let rows = stmt.query_map([], outbox_row_from)?;
+                rows.collect()
+            }
+            (None, false) => {
+                let mut stmt = self.0.prepare_cached(
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+                     FROM delivery_outbox ORDER BY id ASC",
+                )?;
+                let rows = stmt.query_map([], outbox_row_from)?;
+                rows.collect()
+            }
+        }
+    }
+
+    /// Resets an outbox row so it retries immediately (`dead_lettered = 0`, `attempts = 0`,
+    /// `next_retry_ms = 0`). Returns `Ok(true)` if the row existed.
+    pub fn retry_outbox(&self, id: i64) -> Result<bool> {
+        let changed = self.0.execute(
+            "UPDATE delivery_outbox \
+             SET dead_lettered = 0, attempts = 0, next_retry_ms = 0 \
+             WHERE id = ?1",
+            [id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Deletes a dead-lettered outbox row. Refuses active (non-dead-lettered) rows.
+    pub fn dismiss_outbox(&self, id: i64) -> Result<DismissOutbox> {
+        let tx = self.0.unchecked_transaction()?;
+        let dead: Option<i64> = tx
+            .query_row(
+                "SELECT dead_lettered FROM delivery_outbox WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let outcome = match dead {
+            None => DismissOutbox::NotFound,
+            Some(0) => DismissOutbox::NotDeadLettered,
+            Some(_) => {
+                tx.execute("DELETE FROM delivery_outbox WHERE id = ?1", [id])?;
+                DismissOutbox::Deleted
+            }
+        };
+        tx.commit()?;
+        Ok(outcome)
+    }
+
     /// All outbox rows belonging to `bot`, oldest first.
     #[cfg(test)]
     pub fn outbox_for_bot(&self, bot: &str) -> Result<Vec<OutboxRow>> {
-        let mut stmt = self.0.prepare_cached(
-            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
-             FROM delivery_outbox WHERE bot = ?1 ORDER BY id ASC",
-        )?;
-        let rows = stmt.query_map([bot], outbox_row_from)?;
-        rows.collect()
+        self.list_outbox(Some(bot), false)
     }
 
     /// Inserts or updates provenance metadata for one bot memory note.
@@ -5855,15 +5989,10 @@ pub struct OutboxRow {
     pub kind: String,
     pub chat: String,
     pub text: String,
-    #[allow(dead_code)]
     pub attempts: u32,
-    #[allow(dead_code)]
     pub next_retry_ms: u64,
-    #[allow(dead_code)]
     pub last_error: String,
-    #[allow(dead_code)]
     pub dead_lettered: bool,
-    #[allow(dead_code)]
     pub created_at: u64,
 }
 
@@ -8792,6 +8921,94 @@ mod tests {
 
         let reopened = Store::open(&db_path).unwrap();
         assert_eq!(reopened.browser_profile("b1").unwrap(), "work");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn outbox_list_retry_dismiss_and_readonly_memory_sync() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-outbox-rpc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("app.db");
+
+        let store = Store::open(&db_path).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+        store.create_bot("b2", "Grace", 2).unwrap();
+
+        let id1 = store
+            .enqueue_outbox("b1", "r1", "telegram", "c1", "msg1", 100)
+            .unwrap();
+        let id2 = store
+            .enqueue_outbox("b2", "r2", "discord", "c2", "msg2", 200)
+            .unwrap();
+        store.dead_letter_outbox(id1, "http 500").unwrap();
+
+        assert_eq!(store.list_outbox(None, false).unwrap().len(), 2);
+        let dead = store.list_outbox(None, true).unwrap();
+        assert_eq!(dead.len(), 1);
+        assert_eq!(dead[0].id, id1);
+        assert_eq!(dead[0].bot, "b1");
+        assert_eq!(dead[0].last_error, "http 500");
+        assert!(dead[0].dead_lettered);
+        assert_eq!(store.list_outbox(Some("b2"), true).unwrap().len(), 0);
+        assert_eq!(store.list_outbox(Some("b2"), false).unwrap().len(), 1);
+
+        // Active (non-dead-lettered) entry cannot be dismissed.
+        assert_eq!(
+            store.dismiss_outbox(id2).unwrap(),
+            DismissOutbox::NotDeadLettered
+        );
+        assert_eq!(
+            store.dismiss_outbox(999_999).unwrap(),
+            DismissOutbox::NotFound
+        );
+
+        // Retrying a dead-lettered entry resets dead_lettered, attempts, and next_retry_ms.
+        assert!(store.retry_outbox(id1).unwrap());
+        assert!(!store.retry_outbox(999_999).unwrap());
+        let retried = store.outbox_row(id1).unwrap().unwrap();
+        assert!(!retried.dead_lettered);
+        assert_eq!(retried.attempts, 0);
+        assert_eq!(retried.next_retry_ms, 0);
+
+        // Dead-letter again and dismiss cleanly.
+        store.dead_letter_outbox(id1, "still down").unwrap();
+        assert_eq!(store.dismiss_outbox(id1).unwrap(), DismissOutbox::Deleted);
+        assert!(store.outbox_row(id1).unwrap().is_none());
+
+        // Single-transaction memory sync + read-only WAL query.
+        store
+            .apply_memory_sync(
+                &[
+                    (
+                        OwnedOwner::Bot("b1".into()),
+                        "alpha.md".into(),
+                        "quantum telemetry note".into(),
+                        1_000,
+                    ),
+                    (
+                        OwnedOwner::Bot("b1".into()),
+                        "beta.md".into(),
+                        "obsolete entry".into(),
+                        1_001,
+                    ),
+                ],
+                &[],
+            )
+            .unwrap();
+        let ro = Store::open_readonly(&db_path).unwrap();
+        let hits = ro.search_memory(Some("b1"), None, "quantum", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "alpha.md");
+
+        store
+            .apply_memory_sync(&[], &[(OwnedOwner::Bot("b1".into()), "beta.md".into())])
+            .unwrap();
+        assert_eq!(ro.indexed_memory(Owner::Bot("b1")).unwrap().len(), 1);
+
+        drop(ro);
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

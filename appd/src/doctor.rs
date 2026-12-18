@@ -19,7 +19,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{desktop, paths, skills, sys};
+use crate::{desktop, login_item, paths, skills, sys};
 
 /// Read and write timeout for probing the live service socket.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -200,6 +200,13 @@ pub fn status(json_output: bool) -> io::Result<()> {
 pub fn doctor(json_output: bool) -> io::Result<bool> {
     let explicit_engine = std::env::var_os("APPD_ENGINE").is_some_and(|v| !v.is_empty());
     let path_env = std::env::var_os("PATH");
+    let custom_home = std::env::var_os("APPD_HOME").is_some_and(|v| !v.is_empty());
+    let login_diag = if !custom_home || login_item::is_fake() || login_item::custom_id() {
+        let bundle = paths::bundle();
+        Some(login_item::diagnose(bundle.as_deref()))
+    } else {
+        None
+    };
     let report = collect_doctor(
         &paths::home(),
         &paths::run_dir(),
@@ -210,6 +217,7 @@ pub fn doctor(json_output: bool) -> io::Result<bool> {
         !explicit_engine,
         path_env.as_deref(),
         &desktop::exe(),
+        login_diag.as_ref(),
     );
     write_doctor(&mut io::stdout().lock(), &report, json_output)?;
     Ok(report.healthy)
@@ -296,6 +304,7 @@ fn collect_doctor(
     allow_engine_path_fallback: bool,
     path_env: Option<&OsStr>,
     helper_exe: &Path,
+    login_diag: Option<&login_item::Diagnosis>,
 ) -> DoctorReport {
     let checks = vec![
         check_home_dir(home, run, logs),
@@ -304,6 +313,7 @@ fn collect_doctor(
         check_delivery_outbox(db),
         check_engine(engine, allow_engine_path_fallback, path_env),
         check_helper(helper_exe),
+        check_login_item(login_diag),
         check_logs(logs),
         check_prompt_cache(db),
         check_skills(home, db, path_env),
@@ -659,6 +669,33 @@ fn check_helper(helper_exe: &Path) -> Check {
             status: CheckStatus::Warn,
             detail: format!("{} not installed", shown.display()),
         }
+    }
+}
+
+fn check_login_item(diag: Option<&login_item::Diagnosis>) -> Check {
+    let Some(d) = diag else {
+        return Check {
+            name: "login_item",
+            status: CheckStatus::Ok,
+            detail: "skipped (custom APPD_HOME uses a per-home launchd agent)".to_owned(),
+        };
+    };
+    let status = if d.in_applications == Some(false)
+        || d.status != "enabled"
+        || d.launchd_state == "spawn_failed"
+        || d.build_matches == Some(false)
+    {
+        CheckStatus::Warn
+    } else {
+        CheckStatus::Ok
+    };
+    Check {
+        name: "login_item",
+        status,
+        detail: format!(
+            "{} (status={}, launchd={}): {}",
+            d.label, d.status, d.launchd_state, d.hint
+        ),
     }
 }
 
@@ -1762,6 +1799,7 @@ mod tests {
             false,
             None,
             &dir.path().join("helper"),
+            None,
         );
         assert!(
             report.healthy,
@@ -1972,6 +2010,7 @@ mod tests {
             false,
             None,
             &dir.path().join("missing-helper"),
+            None,
         );
 
         assert!(report.healthy, "{report:?}");
@@ -1985,6 +2024,7 @@ mod tests {
                 "delivery_outbox",
                 "engine",
                 "helper",
+                "login_item",
                 "logs",
                 "prompt_cache",
                 "skills",
@@ -2468,5 +2508,60 @@ mod tests {
         let warn_sym = check_exports_perms(&home);
         assert_eq!(warn_sym.status, CheckStatus::Warn, "{}", warn_sym.detail);
         assert!(warn_sym.detail.contains("symlink"), "{}", warn_sym.detail);
+    }
+
+    #[test]
+    fn login_item_check_maps_diagnosis_states_and_skips_custom_home() {
+        let skipped = check_login_item(None);
+        assert_eq!(skipped.name, "login_item");
+        assert_eq!(skipped.status, CheckStatus::Ok);
+        assert!(
+            skipped.detail.contains("custom APPD_HOME"),
+            "{}",
+            skipped.detail
+        );
+
+        let ok_diag = login_item::Diagnosis {
+            label: "com.oursnever.bate.appd".into(),
+            custom_id: false,
+            in_applications: Some(true),
+            status: "enabled",
+            launchd_state: "running",
+            marker_build: Some("abc".into()),
+            bundle_build: Some("abc".into()),
+            build_matches: Some(true),
+            hint: "Login item is enabled and running.".into(),
+        };
+        let ok = check_login_item(Some(&ok_diag));
+        assert_eq!(ok.status, CheckStatus::Ok, "{}", ok.detail);
+        assert!(ok.detail.contains("status=enabled"), "{}", ok.detail);
+        assert!(ok.detail.contains("launchd=running"), "{}", ok.detail);
+
+        let mut approval_diag = ok_diag.clone();
+        approval_diag.status = "requires_approval";
+        approval_diag.hint = "Switch on Bate in System Settings.".into();
+        let approval = check_login_item(Some(&approval_diag));
+        assert_eq!(approval.status, CheckStatus::Warn, "{}", approval.detail);
+        assert!(
+            approval.detail.contains("System Settings"),
+            "{}",
+            approval.detail
+        );
+
+        let mut drift_diag = ok_diag.clone();
+        drift_diag.build_matches = Some(false);
+        drift_diag.hint = "Build mismatch.".into();
+        let drift = check_login_item(Some(&drift_diag));
+        assert_eq!(drift.status, CheckStatus::Warn, "{}", drift.detail);
+
+        let mut outside_diag = ok_diag.clone();
+        outside_diag.in_applications = Some(false);
+        let outside = check_login_item(Some(&outside_diag));
+        assert_eq!(outside.status, CheckStatus::Warn, "{}", outside.detail);
+
+        let mut spawn_diag = ok_diag;
+        spawn_diag.launchd_state = "spawn_failed";
+        let spawn = check_login_item(Some(&spawn_diag));
+        assert_eq!(spawn.status, CheckStatus::Warn, "{}", spawn.detail);
     }
 }
