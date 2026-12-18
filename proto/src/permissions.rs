@@ -114,6 +114,15 @@ pub fn is_hard_stop(kind: Kind, target: &str, title: &str) -> bool {
             if target_l.contains("submit:true") || target_l.contains("browser_act:submit") {
                 return true;
             }
+            // A page tool called on a page the service has not read has no origin to bind a
+            // grant to: asked every time.
+            if target
+                .strip_prefix(crate::browser::PAGE_TOOL_TARGET_PREFIX)
+                .and_then(|rest| rest.strip_prefix(crate::browser::UNKNOWN_ORIGIN))
+                .is_some_and(|rest| rest.starts_with(' '))
+            {
+                return true;
+            }
             // High-risk financial, destructive, publishing, or credential-granting controls.
             const BROWSER_STOP_WORDS: [&str; 14] = [
                 "checkout",
@@ -707,6 +716,23 @@ pub fn matches_command_prefix(grant_prefix: &str, command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_tool_on_an_unread_page_is_a_hard_stop_and_on_a_known_site_is_not() {
+        let tool = |origin: &str| format!("browser_act:call_page_tool:{origin} add_item");
+        assert!(is_hard_stop(Kind::BrowserAct, &tool("unknown"), ""));
+        assert!(!is_hard_stop(
+            Kind::BrowserAct,
+            &tool("https://shop.example.com"),
+            ""
+        ));
+        // A site whose name merely starts with the word is a known site.
+        assert!(!is_hard_stop(
+            Kind::BrowserAct,
+            &tool("https://unknown.example.com"),
+            ""
+        ));
+    }
 
     #[test]
     fn tier_3_hard_stops_cannot_be_bypassed_by_prompt_injection() {

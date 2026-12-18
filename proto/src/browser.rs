@@ -84,9 +84,37 @@ fn contains_nul(v: &serde_json::Value) -> bool {
     }
 }
 
-/// Canonical permission target for invoking a structured page tool.
-pub fn call_page_tool_target(name: &str) -> String {
-    format!("browser_act:call_page_tool:{name}")
+/// Scheme, host and port of a web page's address, lowercased (`https://shop.example.com:8443`),
+/// or `None` when `url` is not an `http` or `https` address with a host.
+pub fn page_origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    // Browsers read `\` as `/` in these addresses, so `evil.test\@good.test` is host `evil.test`.
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.to_ascii_lowercase();
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    Some(format!("{scheme}://{host}"))
+}
+
+/// Prefix of every page tool permission target; what follows is `<origin> <name>`.
+pub const PAGE_TOOL_TARGET_PREFIX: &str = "browser_act:call_page_tool:";
+
+/// Origin written in a page tool target when the page is not known (see [`page_origin`]).
+pub const UNKNOWN_ORIGIN: &str = "unknown";
+
+/// Canonical permission target for invoking a structured page tool: the page's origin and the
+/// tool's name, so that a grant holds for that site only and never for another that uses the
+/// same name. `page_url` is the address of the page the service last read.
+pub fn call_page_tool_target(page_url: Option<&str>, name: &str) -> String {
+    let origin = page_url
+        .and_then(page_origin)
+        .unwrap_or_else(|| UNKNOWN_ORIGIN.to_owned());
+    format!("{PAGE_TOOL_TARGET_PREFIX}{origin} {name}")
 }
 
 /// Plain-language permission card description for invoking a structured page tool.
@@ -265,8 +293,38 @@ mod tests {
         }
 
         assert_eq!(
-            call_page_tool_target("search_docs"),
-            "browser_act:call_page_tool:search_docs"
+            call_page_tool_target(
+                Some("HTTPS://Shop.Example.com:8443/cart?x=1#y"),
+                "search_docs"
+            ),
+            "browser_act:call_page_tool:https://shop.example.com:8443 search_docs"
+        );
+        assert_eq!(
+            call_page_tool_target(None, "search_docs"),
+            "browser_act:call_page_tool:unknown search_docs"
+        );
+        assert_eq!(
+            call_page_tool_target(Some("about:blank"), "search_docs"),
+            call_page_tool_target(None, "search_docs")
+        );
+        // Another site, port or scheme is another target; userinfo and backslash tricks do not
+        // change which host is named.
+        let a = call_page_tool_target(Some("https://a.test/"), "add_item");
+        for other in [
+            "https://b.test/",
+            "http://a.test/",
+            "https://a.test:444/",
+            "https://a.test.evil.test/",
+        ] {
+            assert_ne!(a, call_page_tool_target(Some(other), "add_item"), "{other}");
+        }
+        assert_eq!(
+            page_origin("https://user:pw@a.test/x").as_deref(),
+            Some("https://a.test")
+        );
+        assert_eq!(
+            page_origin("https://evil.test\\@a.test/").as_deref(),
+            Some("https://evil.test")
         );
         assert_eq!(
             describe_call_page_tool("search_docs", &serde_json::json!({})),

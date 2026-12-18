@@ -3393,9 +3393,10 @@ impl Turn {
             let name = proto::browser::validate_page_tool_name(
                 args.get("name").and_then(Value::as_str).unwrap_or(""),
             )?;
+            let page = lock(&self.browser_ctx).as_ref().map(|c| c.url.clone());
             (
                 Kind::BrowserAct,
-                proto::browser::call_page_tool_target(&name),
+                proto::browser::call_page_tool_target(page.as_deref(), &name),
             )
         } else if submit {
             (

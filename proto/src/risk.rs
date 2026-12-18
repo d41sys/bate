@@ -248,7 +248,19 @@ pub fn classify_browser_action(
         ""
     };
 
-    let norm_label = Normalized::from_str(element_label);
+    // A page tool is judged on its name and on every key and text its arguments carry: a harmless
+    // name must not hide `{"action": "delete account"}`.
+    let class_label;
+    let norm_label = if is_call_page_tool {
+        let mut text = element_label.to_owned();
+        if let Some(arguments) = args.get("arguments") {
+            collect_argument_text(arguments, &mut text);
+        }
+        class_label = text;
+        Normalized::from_str(&class_label)
+    } else {
+        Normalized::from_str(element_label)
+    };
     let norm_typed = Normalized::from_str(typed_text);
     let url_info = UrlInfo::parse(page_url);
     let norm_title = Normalized::from_str(page_title);
@@ -294,6 +306,26 @@ pub fn classify_browser_action(
         target,
         impact: category.default_impact().to_owned(),
     })
+}
+
+/// Appends every object key and string value of `value` to `out`, space separated. The arguments
+/// are already bounded (`MAX_PAGE_TOOL_ARGS_BYTES`) by the caller.
+fn collect_argument_text(value: &Value, out: &mut String) {
+    match value {
+        Value::String(s) => {
+            out.push(' ');
+            out.push_str(s);
+        }
+        Value::Array(items) => items.iter().for_each(|v| collect_argument_text(v, out)),
+        Value::Object(map) => {
+            for (k, v) in map {
+                out.push(' ');
+                out.push_str(k);
+                collect_argument_text(v, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Classifies a desktop action deterministically.
@@ -2123,5 +2155,39 @@ mod tests {
         )
         .expect("page tool on checkout URL must be high-risk");
         assert_eq!(pay.category, RiskCategory::Payment);
+    }
+
+    #[test]
+    fn call_page_tool_arguments_are_classified_too() {
+        let benign = BrowserContext::from_output(
+            "Title: Docs\nAddress: https://docs.example.com/\n\nBody\n\nElements:\nnone",
+        )
+        .unwrap();
+        let risky = |args: Value| {
+            classify_browser_action(
+                &obj(json!({"action": "call_page_tool", "name": "update", "arguments": args})),
+                Some(&benign),
+            )
+        };
+        assert_eq!(
+            risky(json!({"op": "delete account"})).map(|r| r.category),
+            Some(RiskCategory::Delete)
+        );
+        assert_eq!(
+            risky(json!({"items": [{"do": "submit order"}]})).map(|r| r.category),
+            Some(RiskCategory::Payment)
+        );
+        assert_eq!(
+            risky(json!({"to": "x", "do": "send email"})).map(|r| r.category),
+            Some(RiskCategory::ExternalSend)
+        );
+        // A hostile key counts as well; plain arguments do not.
+        assert!(risky(json!({"delete": 1})).is_some());
+        assert!(risky(json!({"q": "tea", "n": 3})).is_none());
+        // The card still names the tool, not the arguments.
+        assert_eq!(
+            risky(json!({"op": "delete all"})).unwrap().action,
+            "Call page tool \"update\""
+        );
     }
 }

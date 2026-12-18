@@ -3264,8 +3264,9 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
             }
             "call_page_tool" => (
                 Kind::BrowserAct,
+                // The grant is for the page last read, not for the name alone.
                 format!(
-                    "browser_act:call_page_tool:{}",
+                    "browser_act:call_page_tool:https://docs.example.com {}",
                     args["name"].as_str().unwrap()
                 ),
             ),
@@ -3283,7 +3284,9 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
         assert_eq!(&Value::Object(action.clone()), args);
         let done = Op::BrowserResult {
             request: request.clone(),
-            output: Some("Title: Example".into()),
+            output: Some(
+                "Title: Docs\nAddress: https://docs.example.com/page?q=1\n\nBody\n\nElements:\nnone".into(),
+            ),
             error: None,
             images: Vec::new(),
         };

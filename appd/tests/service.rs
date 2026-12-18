@@ -32075,3 +32075,89 @@ exit 1
         "denied shortcut must not run"
     );
 }
+
+#[test]
+fn a_device_on_the_network_cannot_approve_a_page_tool_card_but_can_deny_it() {
+    let home = home("page-tool-lan-approval");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"));
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    let lan = w.ok("set_lan", json!({"on": true}));
+    let port = lan["port"].as_u64().unwrap();
+    let code = w.ok("pair_device", json!({}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = Device::new(port);
+    let (status, _, cookie) = device.call(
+        "POST",
+        "/api/pair",
+        &json!({"code": code, "name": "Phone"}).to_string(),
+        true,
+    );
+    assert_eq!(status, 200);
+    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
+    let (status, body, _) = device.call("POST", "/api/session", "", true);
+    assert_eq!(status, 200);
+    let session = serde_json::from_str::<Value>(&body).unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let send = |device: &mut Device, frame: Value| {
+        let id = frame["id"].as_str().unwrap().to_owned();
+        let sent = device.call(
+            "POST",
+            &format!("/api/send?session={session}"),
+            &frame.to_string(),
+            true,
+        );
+        assert_eq!(sent.0, 200);
+        for _ in 0..8 {
+            let (_, recv, _) =
+                device.call("GET", &format!("/api/recv?session={session}"), "", true);
+            let batch: Value = serde_json::from_str(&recv).unwrap();
+            if let Some(found) = batch
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|m| m["id"] == id.as_str())
+            {
+                return found.clone();
+            }
+        }
+        panic!("no reply to {id}");
+    };
+    send(
+        &mut device,
+        json!({"id": "h1", "type": "hello", "protocol": 1}),
+    );
+
+    w.ok(
+        "prompt",
+        json!({
+            "bot": bot,
+            "nonce": "p1",
+            "text": "ask_apple browser_act browser_act:call_page_tool:https://a.test add_item"
+        }),
+    );
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    assert_eq!(asked["entry"]["kind"], "browser_act", "{asked}");
+    let qid = asked["entry"]["question"].as_str().unwrap().to_owned();
+
+    let reply = send(
+        &mut device,
+        json!({"id": "a1", "type": "answer", "bot": bot, "question": qid, "choice": "Approve"}),
+    );
+    assert_eq!(reply["success"], false, "{reply}");
+    assert_eq!(reply["code"], "forbidden", "{reply}");
+
+    let reply = send(
+        &mut device,
+        json!({"id": "d1", "type": "answer", "bot": bot, "question": qid, "choice": "Deny"}),
+    );
+    assert_eq!(reply["success"], true, "{reply}");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+}
