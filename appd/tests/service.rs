@@ -31319,3 +31319,128 @@ fn offloaded_rpcs_preserve_responses_and_keep_core_responsive() {
     );
     w.ok("approve_workplace", json!({"name": "offload-wp"}));
 }
+
+#[test]
+fn search_memory_hybrid_rrf_recalls_typos_and_forget_removes_vectors() {
+    let home = home("search-memory-hybrid-rrf");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    w.ok(
+        "write_memory",
+        json!({
+            "bot": bot,
+            "name": "auth-policy.md",
+            "text": "Use exponential backoff when refreshing OAuth2 authentication tokens via parseHTTPResponseHeader."
+        }),
+    );
+    w.ok(
+        "write_memory",
+        json!({
+            "bot": bot,
+            "name": "auth-overview.md",
+            "text": "General OAuth2 authentication overview for local tools."
+        }),
+    );
+    w.ok(
+        "write_memory",
+        json!({
+            "bot": bot,
+            "name": "kitchen.md",
+            "text": "Sourdough bread fermentation schedule with whole wheat flour."
+        }),
+    );
+
+    // Exact match returns `hybrid` ranked first ahead of partial semantic matches.
+    let exact = w.ok(
+        "search_memory",
+        json!({"bot": bot, "text": "authentication tokens"}),
+    )["hits"]
+        .clone();
+    let exact_arr = exact.as_array().unwrap();
+    assert!(!exact_arr.is_empty(), "{exact}");
+    assert_eq!(exact_arr[0]["name"], "auth-policy.md", "{exact}");
+    assert_eq!(exact_arr[0]["matchKind"], "hybrid", "{exact}");
+    assert!(exact_arr[0]["score"].as_f64().unwrap() > 0.0, "{exact}");
+
+    // Typo query misses FTS5 lexically, yet semantic vector BLOB + RRF recalls the right note.
+    let typo = w.ok(
+        "search_memory",
+        json!({"bot": bot, "text": "authentcation tokens"}),
+    )["hits"]
+        .clone();
+    let typo_arr = typo.as_array().unwrap();
+    assert!(!typo_arr.is_empty(), "expected semantic typo hit: {typo}");
+    assert_eq!(typo_arr[0]["name"], "auth-policy.md", "{typo}");
+    assert_eq!(typo_arr[0]["matchKind"], "semantic", "{typo}");
+    assert!(
+        typo_arr[0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("authentication tokens"),
+        "{typo}"
+    );
+
+    // CamelCase identifier query matches both trigram FTS5 and vector search (`hybrid`).
+    let camel = w.ok(
+        "search_memory",
+        json!({"bot": bot, "text": "http response header"}),
+    )["hits"]
+        .clone();
+    let camel_arr = camel.as_array().unwrap();
+    assert!(!camel_arr.is_empty(), "expected camelCase recall: {camel}");
+    assert_eq!(camel_arr[0]["name"], "auth-policy.md", "{camel}");
+    assert_eq!(camel_arr[0]["matchKind"], "hybrid", "{camel}");
+
+    // Morphological variant misses FTS5 lexically and is recalled semantically (`semantic`).
+    let morph = w.ok(
+        "search_memory",
+        json!({"bot": bot, "text": "parsing http responses"}),
+    )["hits"]
+        .clone();
+    let morph_arr = morph.as_array().unwrap();
+    assert!(
+        !morph_arr.is_empty(),
+        "expected morphological semantic recall: {morph}"
+    );
+    assert_eq!(morph_arr[0]["name"], "auth-policy.md", "{morph}");
+    assert_eq!(morph_arr[0]["matchKind"], "semantic", "{morph}");
+
+    // Unrelated query returns 0 hits (threshold suppresses false-positive noise).
+    let unrelated = w.ok(
+        "search_memory",
+        json!({"bot": bot, "text": "kubernetes pod eviction timeout"}),
+    )["hits"]
+        .clone();
+    assert!(
+        unrelated.as_array().unwrap().is_empty(),
+        "expected no noise hits, got {unrelated}"
+    );
+
+    // `forget_memory` removes both the note and its vector row so semantic search no longer recalls it.
+    let forgot = w.ok("forget_memory", json!({"bot": bot, "text": "OAuth2"}));
+    let removed = forgot["removedNotes"].as_array().unwrap();
+    assert_eq!(removed.len(), 2, "{forgot}");
+
+    let after_forget = w.ok(
+        "search_memory",
+        json!({"bot": bot, "text": "authentcation tokens"}),
+    )["hits"]
+        .clone();
+    assert!(
+        after_forget.as_array().unwrap().is_empty(),
+        "forgotten note must not be recalled semantically: {after_forget}"
+    );
+
+    // Verify directly in SQLite that `memory_vectors` only holds `kitchen.md` for this bot.
+    let conn = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let vec_count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM memory_vectors WHERE bot = ?1",
+            [bot.as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(vec_count, 1);
+}
