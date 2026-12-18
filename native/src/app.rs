@@ -87,7 +87,8 @@ impl Screen {
     /// resources of `State::watch`, the fields of `Forms`).
     pub fn prefix(self) -> Option<&'static str> {
         match self {
-            Screen::Chat | Screen::Activity => None,
+            Screen::Chat => None,
+            Screen::Activity => Some("activity:"),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
             Screen::Addons => Some("addons:"),
@@ -215,12 +216,14 @@ pub struct App {
     pub reading: Option<i64>,
     /// What is typed into the fields of the screens of settings and add-ons, and what is opened.
     pub forms: Forms,
+    pub activity: crate::activity::Page,
     pub settings: crate::settings::Page,
     pub bot_settings: crate::bot_settings::Page,
     pub addons: crate::addons::Page,
     pub connectors: crate::connectors::Page,
     pub skills: crate::skills::Page,
     pub workplaces: crate::workplaces::Page,
+    pub plugins: crate::plugins::Page,
     pub changes: crate::changes::Page,
     pub filmstrip: crate::filmstrip::Page,
     pub projects: crate::projects::Page,
@@ -292,12 +295,14 @@ impl App {
             acting: None,
             reading: None,
             forms: Forms::default(),
+            activity: Default::default(),
             settings: Default::default(),
             bot_settings: Default::default(),
             addons: Default::default(),
             connectors: Default::default(),
             skills: Default::default(),
             workplaces: Default::default(),
+            plugins: Default::default(),
             changes: Default::default(),
             filmstrip: Default::default(),
             projects: Default::default(),
@@ -403,6 +408,7 @@ impl App {
             self.send_all(requests);
         }
         crate::shell::after_lines(self, act);
+        crate::activity::after_lines(self);
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);
         crate::projects::after_lines(self);
@@ -692,7 +698,7 @@ impl App {
                 self.maybe_mark_seen();
                 Vec::new()
             }
-            Screen::Activity => Vec::new(),
+            Screen::Activity => crate::activity::enter(self),
         };
         self.send_all(requests);
         crate::pane::sync(self);
@@ -702,6 +708,11 @@ impl App {
     /// Returns the screen that was shown.
     fn leave_screen(&mut self) -> Screen {
         let shown = std::mem::replace(&mut self.screen, Screen::Chat);
+        if shown == Screen::Settings {
+            crate::forms::wipe_string(&mut self.settings.profile_api_key);
+        } else if shown == Screen::BotSettings {
+            crate::forms::wipe_string(&mut self.bot_settings.secret_value);
+        }
         if let Some(prefix) = shown.prefix() {
             self.state.unwatch(prefix);
             self.forms.forget_prefix(prefix);
@@ -1359,6 +1370,12 @@ impl App {
     /// Approves or dismisses an action on a declarative Actionable Brief Card.
     pub fn act_brief(&mut self, brief_id: &str, action_id: &str, decision: &str) {
         let requests = self.state.act_brief(brief_id, action_id, decision);
+        self.send_all(requests);
+    }
+
+    /// Approves or dismisses an action on a Brief Card belonging to an explicit `bot`.
+    pub fn act_brief_for(&mut self, bot: &str, brief_id: &str, action_id: &str, decision: &str) {
+        let requests = self.state.act_brief_for(bot, brief_id, action_id, decision);
         self.send_all(requests);
     }
 

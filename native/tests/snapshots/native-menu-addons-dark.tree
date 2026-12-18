@@ -190,14 +190,17 @@ generic @0,0,900,720
        text @288,340,580,18 t="A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
        generic @288,358,580,8
   generic @892,8,8,704
- menu #page-menu-list @280,53,160,94 lb="Pages of Add-ons" ovl side="bottom"
-  generic @280,53,160,94
-   menuitem #page-menu-list:0 @285,58,150,28 lb="Connectors" ck foc tab
+ menu #page-menu-list @280,53,162.3,122 lb="Pages of Add-ons" ovl side="bottom"
+  generic @280,53,162.3,122
+   menuitem #page-menu-list:0 @285,58,152.3,28 lb="Connectors" ck foc tab
     image @295,64,16,16 deco
-    text @319,64,106,16 t="Connectors"
-   menuitem #page-menu-list:1 @285,86,150,28 lb="Skills" ck=false tab
+    text @319,64,108.3,16 t="Connectors"
+   menuitem #page-menu-list:1 @285,86,152.3,28 lb="Skills" ck=false tab
     generic @295,92,16,16
-    text @319,92,106,16 t="Skills"
-   menuitem #page-menu-list:2 @285,114,150,28 lb="Workplaces" ck=false tab
+    text @319,92,108.3,16 t="Skills"
+   menuitem #page-menu-list:2 @285,114,152.3,28 lb="Workplaces" ck=false tab
     generic @295,120,16,16
-    text @319,120,106,16 t="Workplaces"
+    text @319,120,108.3,16 t="Workplaces"
+   menuitem #page-menu-list:3 @285,142,152.3,28 lb="Plugins & Recipes" ck=false tab
+    generic @295,148,16,16
+    text @319,148,108.3,16 t="Plugins & Recipes"

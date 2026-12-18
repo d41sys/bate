@@ -273,6 +273,23 @@ pub fn install(service: &Fixture) {
         json!({"secrets": secrets})
     });
     let h = Arc::clone(&held);
+    service.answer_with("put_secret", move |_, request| {
+        let id = request["bot"].as_str().unwrap_or_default().to_owned();
+        let name = request["name"].as_str().unwrap_or_default().to_owned();
+        let site = request["site"].as_str().unwrap_or_default().to_owned();
+        let mut held = h.lock().expect("lock");
+        let secrets = held
+            .secrets
+            .entry(id)
+            .or_insert_with(|| vec![json!({"name": "portal-login", "site": "portal.example.net"})]);
+        secrets.retain(|s| s["name"] != name);
+        secrets.push(json!({"name": name, "site": site}));
+        Reply {
+            data: json!({}),
+            then: vec![json!({"type": "secrets_changed", "bot": request["bot"]})],
+        }
+    });
+    let h = Arc::clone(&held);
     service.answer_with("remove_secret", move |_, request| {
         let id = request["bot"].as_str().unwrap_or_default().to_owned();
         if let Some(secrets) = h.lock().expect("lock").secrets.get_mut(&id) {

@@ -97,6 +97,10 @@ pub struct Dialog {
 #[derive(Debug, Default)]
 pub struct Page {
     pub ask: Option<Dialog>,
+    /// Routine ID whose `test_routine` dry-run preview is currently shown under its tile.
+    pub dry_run_open: Option<String>,
+    /// Validation error keyed by routine ID for the inline notepad form.
+    pub notepad_error: std::collections::HashMap<String, String>,
 }
 
 fn key(bot: &str, name: &str) -> String {
@@ -149,6 +153,30 @@ fn runs_open(bot: &str, id: &str) -> String {
 
 fn runs_prefix(bot: &str, id: &str) -> String {
     key(bot, &format!("runs:{id}:"))
+}
+
+fn dry_run_key(bot: &str, id: &str) -> String {
+    key(bot, &format!("dry-run:{id}"))
+}
+
+fn notepad_open(bot: &str, id: &str) -> String {
+    key(bot, &format!("notepad-open:{id}"))
+}
+
+fn notepad_list_key(bot: &str, id: &str) -> String {
+    key(bot, &format!("notepad:{id}:list"))
+}
+
+fn notepad_save_key(bot: &str, id: &str) -> String {
+    key(bot, &format!("notepad:{id}:save"))
+}
+
+fn notepad_key_field(bot: &str, id: &str) -> String {
+    key(bot, &format!("notepad:{id}:key"))
+}
+
+fn notepad_val_field(bot: &str, id: &str) -> String {
+    key(bot, &format!("notepad:{id}:val"))
 }
 
 fn open_bot(app: &App) -> Option<String> {
@@ -287,6 +315,30 @@ pub fn watch_arguments(text: &str) -> Result<Map<String, Value>, String> {
     }
 }
 
+/// Validates optional `outputSchema` JSON text for a routine: blank clears it, otherwise a JSON
+/// Schema object is required.
+pub fn parse_output_schema(text: &str) -> Result<Option<Value>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let parsed: Value = serde_json::from_str(text)
+        .map_err(|_| "Output schema must be valid JSON, like {\"type\": \"object\"}.".to_owned())?;
+    if !parsed.is_object() {
+        return Err("Output schema must be a JSON object, like {\"type\": \"object\"}.".to_owned());
+    }
+    Ok(Some(parsed))
+}
+
+/// Validates a routine notepad key (`1..=64` ASCII letters, digits, `.`, `_`, or `-`).
+pub fn valid_notepad_key(key: &str) -> bool {
+    let k = key.trim();
+    !k.is_empty()
+        && k.len() <= 64
+        && k.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// The tools of a connector to choose from for a watch, as the connector names them (`own`), each
 /// marked when the bot may not call it without asking (the service refuses such a watch when it
 /// is saved). Nothing when the bot's engine has not loaded the connector, so its tools are not
@@ -388,6 +440,32 @@ pub struct Check {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DryRunResult {
+    pub would_run: bool,
+    pub reason: Option<String>,
+    pub detail: Option<String>,
+    pub precheck_output: Option<String>,
+    pub watch_output: Option<String>,
+    pub rendered_prompt: Option<String>,
+    pub next_run_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NotepadEntry {
+    pub key: String,
+    pub value: String,
+    pub updated_at: i64,
+}
+
+#[derive(Deserialize)]
+struct NotepadListed {
+    #[serde(default)]
+    entries: Vec<NotepadEntry>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Routine {
@@ -401,6 +479,7 @@ pub struct Routine {
     pub chat: bool,
     pub precheck: Option<String>,
     pub watch: Option<Watch>,
+    pub output_schema: Option<Value>,
     pub deliver_channel: Option<String>,
     pub deliver_chat: Option<String>,
     pub hook_url: Option<String>,
@@ -551,6 +630,12 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
     set(app, "date", &once_date);
     set(app, "time", &once_time);
     set(app, "precheck", r.precheck.as_deref().unwrap_or(""));
+    let schema_text = r
+        .output_schema
+        .as_ref()
+        .and_then(|s| serde_json::to_string_pretty(s).ok())
+        .unwrap_or_default();
+    set(app, "output_schema", &schema_text);
     set(
         app,
         "tool",
@@ -775,6 +860,14 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
         r.remove("precheck");
     } else {
         r.insert("precheck".into(), json!(precheck));
+    }
+    match parse_output_schema(typed(app, "output_schema"))? {
+        Some(schema) => {
+            r.insert("outputSchema".into(), schema);
+        }
+        None => {
+            r.remove("outputSchema");
+        }
     }
     if let Some((ch, chat)) = d.deliver.split_once(':')
         && !ch.is_empty()
@@ -1180,6 +1273,9 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     if let Some(p) = r.precheck.as_deref().filter(|p| !p.is_empty()) {
         lines.push(code_line(k, "Checks first: ", p));
     }
+    if r.output_schema.is_some() {
+        lines.push(addons::small(k, "Structured output schema configured"));
+    }
     if r.chat {
         lines.push(addons::small(
             k,
@@ -1197,6 +1293,17 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     }
 
     let (id, bot_id) = (r.id.clone(), bot.id.clone());
+    let dry_run = {
+        let (id, bot) = (id.clone(), bot_id.clone());
+        addons::button(k, format!("routine-{id}-dry-run"), "Test run", "Test run").on_press(
+            move |app: &mut App| {
+                let dkey = dry_run_key(&bot, &id);
+                app.routines.dry_run_open = Some(id.clone());
+                app.state.unwatch(&dkey);
+                app.read_now(&dkey, "test_routine", json!({"bot": bot, "routineId": id}));
+            },
+        )
+    };
     let test = {
         let (id, bot) = (id.clone(), bot_id.clone());
         addons::button(k, format!("routine-{id}-test"), "Test", "Test").on_press(
@@ -1268,14 +1375,310 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
         )
     };
     let mut more = Vec::new();
+    if !r.id.is_empty() && app.routines.dry_run_open.as_deref() == Some(r.id.as_str()) {
+        more.push(dry_run_preview(app, k, &bot.id, &r.id));
+    }
     if !r.id.is_empty() {
         more.push(past_runs(app, k, &bot.id, &r.id));
+        more.push(notepad(app, k, &bot.id, &r.id));
     }
     addons::tile(
         k,
         format!("routine-{id}"),
-        addons::tile_line(addons::what_of(lines), vec![test, switch, menu]),
+        addons::tile_line(addons::what_of(lines), vec![dry_run, test, switch, menu]),
         more,
+    )
+}
+
+/// Inline preview card for a `test_routine` dry-run result.
+fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
+    let dkey = dry_run_key(bot, id);
+    let close_bot = bot.to_owned();
+    let close_id = id.to_owned();
+    let close = addons::button(
+        k,
+        format!("routine-{id}-dry-run-close"),
+        "Close dry-run preview",
+        "Close",
+    )
+    .on_press(move |app: &mut App| {
+        app.routines.dry_run_open = None;
+        app.state.unwatch(&dry_run_key(&close_bot, &close_id));
+    });
+    let mut body = col()
+        .key(format!("routine-{id}-dry-run-panel"))
+        .pad_xy(SPACE_3, SPACE_2)
+        .gap(SPACE_2)
+        .radius(RADIUS_M)
+        .fill(k.bg_soft_2)
+        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border));
+    if let Some(why) = app.state.pages.error(&dkey) {
+        return body
+            .child(
+                row()
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .child(
+                        words("Dry-run failed", SIZE_UI, LEADING, k.fg)
+                            .weight(WEIGHT_STRONG)
+                            .w(0.0)
+                            .grow(1.0),
+                    )
+                    .child(close),
+            )
+            .child(addons::small_error(k, why));
+    }
+    let Some(res) = app.state.pages.value::<DryRunResult>(&dkey) else {
+        return body.child(
+            row()
+                .gap(SPACE_2)
+                .align(Align::Center)
+                .child(
+                    words("Running dry-run…", SIZE_UI, LEADING, k.fg_muted)
+                        .w(0.0)
+                        .grow(1.0),
+                )
+                .child(close),
+        );
+    };
+    let verdict = if res.would_run {
+        badge(k, "Would run", true, k.tile_fill(), SPACE_2)
+    } else {
+        badge(k, "Would skip", false, k.tile_fill(), SPACE_2)
+    };
+    body = body.child(
+        row()
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .child(words("Dry-run preview", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
+            .child(verdict)
+            .child(el().w(0.0).grow(1.0))
+            .child(close),
+    );
+    if !res.would_run
+        && let Some(why) = skip_why(res.reason.as_deref(), res.detail.as_deref())
+    {
+        body = body.child(addons::small(k, &why));
+    }
+    if let Some(next_ms) = res.next_run_ms {
+        body = body.child(addons::small(
+            k,
+            &format!(
+                "Next scheduled run: {}",
+                times::day_time(&app.zone, next_ms, app.now)
+            ),
+        ));
+    }
+    if let Some(watch) = res.watch_output.as_deref().filter(|s| !s.is_empty()) {
+        body = body
+            .child(addons::small(k, "Watch output:"))
+            .child(addons::small_code(k, watch));
+    }
+    if let Some(pre) = res.precheck_output.as_deref().filter(|s| !s.is_empty()) {
+        body = body
+            .child(addons::small(k, "Precheck output:"))
+            .child(addons::small_code(k, pre));
+    }
+    if let Some(prompt) = res.rendered_prompt.as_deref().filter(|s| !s.is_empty()) {
+        body = body.child(addons::small(k, "Rendered prompt:")).child(
+            col()
+                .pad_xy(SPACE_2, SPACE_2)
+                .radius(RADIUS_S)
+                .fill(k.bg_field)
+                .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+                .child(words(prompt, SIZE_SMALL, LEADING_SMALL, k.fg)),
+        );
+    }
+    body
+}
+
+fn save_notepad_entry(app: &mut App, bot: &str, id: &str) {
+    let key_name = app
+        .forms
+        .value(&notepad_key_field(bot, id), "")
+        .trim()
+        .to_owned();
+    if !valid_notepad_key(&key_name) {
+        app.routines.notepad_error.insert(
+            id.to_owned(),
+            "Key must be 1 to 64 ASCII letters, digits, `.`, `_`, or `-`.".to_owned(),
+        );
+        return;
+    }
+    let val = app.forms.value(&notepad_val_field(bot, id), "").to_owned();
+    app.routines.notepad_error.remove(id);
+    let save_k = notepad_save_key(bot, id);
+    let list_k = notepad_list_key(bot, id);
+    app.state.pages.saves.edit(&save_k);
+    app.run(
+        &save_k,
+        "set_routine_notepad",
+        json!({"bot": bot, "routine": id, "key": key_name, "value": val}),
+        &[&list_k],
+    );
+}
+
+/// Durable routine scratchpad/notepad disclosure (`get_routine_notepad` / `set_routine_notepad`).
+fn notepad(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
+    let (toggle_bot, toggle_id) = (bot.to_owned(), id.to_owned());
+    disclosure(
+        app,
+        k,
+        &notepad_open(bot, id),
+        "Notepad",
+        0.0,
+        vec![addons::summary_text(k, "Notepad")],
+        || {
+            let list_k = notepad_list_key(bot, id);
+            let save_k = notepad_save_key(bot, id);
+            let key_f = notepad_key_field(bot, id);
+            let val_f = notepad_val_field(bot, id);
+            let pages = &app.state.pages;
+            let mut out = Vec::new();
+            if let Some(why) = pages.error(&list_k) {
+                out.push(forms::error(k, why).pad_xy(0.0, SPACE_2));
+            }
+            match pages.value::<NotepadListed>(&list_k) {
+                None if pages.error(&list_k).is_none() => {
+                    out.push(addons::note(k, "Loading notepad…").pad_xy(0.0, SPACE_2));
+                }
+                None => {}
+                Some(listed) if listed.entries.is_empty() => {
+                    out.push(
+                        addons::note(k, "No notepad entries yet. Entries persist across runs.")
+                            .pad_xy(0.0, SPACE_2),
+                    );
+                }
+                Some(listed) => {
+                    out.push(addons::inner_rows(
+                        listed
+                            .entries
+                            .iter()
+                            .map(|entry| {
+                                let (eb, ei, ek, ev) = (
+                                    bot.to_owned(),
+                                    id.to_owned(),
+                                    entry.key.clone(),
+                                    entry.value.clone(),
+                                );
+                                let (cb, ci, ck) = (
+                                    bot.to_owned(),
+                                    id.to_owned(),
+                                    entry.key.clone(),
+                                );
+                                let edit_btn = addons::button(
+                                    k,
+                                    format!("routine-{id}-notepad-edit-{}", entry.key),
+                                    &format!("Edit {}", entry.key),
+                                    "Edit",
+                                )
+                                .on_press(move |app: &mut App| {
+                                    app.forms.set(&notepad_key_field(&eb, &ei), &ek);
+                                    app.forms.set(&notepad_val_field(&eb, &ei), &ev);
+                                });
+                                let clear_btn = forms::action(
+                                    k,
+                                    format!("routine-{id}-notepad-clear-{}", entry.key),
+                                    "Clear",
+                                    Kind::Danger,
+                                    true,
+                                    true,
+                                )
+                                .on_press(move |app: &mut App| {
+                                    let sk = notepad_save_key(&cb, &ci);
+                                    let lk = notepad_list_key(&cb, &ci);
+                                    app.state.pages.saves.edit(&sk);
+                                    app.run(
+                                        &sk,
+                                        "set_routine_notepad",
+                                        json!({"bot": cb, "routine": ci, "key": ck, "value": Value::Null}),
+                                        &[&lk],
+                                    );
+                                });
+                                let when = times::day_time(&app.zone, entry.updated_at, app.now);
+                                addons::inner_line(vec![
+                                    col()
+                                        .w(0.0)
+                                        .grow(1.0)
+                                        .gap(SPACE_0)
+                                        .child(
+                                            row()
+                                                .gap(SPACE_2)
+                                                .align(Align::Center)
+                                                .child(addons::small_code(k, &entry.key))
+                                                .child(addons::small(k, &when)),
+                                        )
+                                        .child(words(&entry.value, SIZE_SMALL, LEADING_SMALL, k.fg)),
+                                    edit_btn,
+                                    clear_btn,
+                                ])
+                            })
+                            .collect(),
+                    ));
+                }
+            }
+            let (sb, si) = (bot.to_owned(), id.to_owned());
+            let (sb2, si2) = (bot.to_owned(), id.to_owned());
+            let mut form = col()
+                .key(format!("routine-{id}-notepad-form"))
+                .pad_xy(0.0, SPACE_2)
+                .gap(SPACE_2)
+                .child(labelled(
+                    k,
+                    "Key",
+                    forms::field(app, k, &key_f, "Notepad key", "")
+                        .placeholder("last_seen_id")
+                        .max_len(64)
+                        .on_submit(move |app: &mut App, _| save_notepad_entry(app, &sb, &si))
+                        .w_full(),
+                ))
+                .child(labelled(
+                    k,
+                    "Value",
+                    forms::area(app, k, &val_f, "Notepad value", "", 3)
+                        .placeholder("Value remembered across routine runs"),
+                ));
+            let mut buttons = vec![
+                forms::action(
+                    k,
+                    format!("routine-{id}-notepad-save"),
+                    "Save entry",
+                    Kind::Primary,
+                    true,
+                    true,
+                )
+                .on_press(move |app: &mut App| save_notepad_entry(app, &sb2, &si2)),
+            ];
+            if let Some(saved) = forms::saved(app, k, &save_k) {
+                buttons.push(saved);
+            }
+            form = form.child(forms::actions(buttons));
+            if let Some(err) = app
+                .routines
+                .notepad_error
+                .get(id)
+                .map(String::as_str)
+                .or_else(|| pages.saves.error(&save_k))
+            {
+                form = form.child(addons::small_error(k, err));
+            }
+            out.push(form);
+            out
+        },
+        move |app: &mut App| {
+            let open = app.forms.is_open(&notepad_open(&toggle_bot, &toggle_id));
+            let lk = notepad_list_key(&toggle_bot, &toggle_id);
+            if open {
+                app.watch(Resource::new(
+                    lk,
+                    "get_routine_notepad",
+                    json!({"bot": toggle_bot, "routine": toggle_id}),
+                    &["routines_changed"],
+                ));
+            } else {
+                app.state.unwatch(&lk);
+            }
+        },
     )
 }
 
@@ -1849,6 +2252,31 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
             "Runs before each run, without a model, in the bot's folder and under its limits. If it ends with 0, the bot runs and gets what it printed; any other end skips the run. Saving allows exactly this command for this routine, without asking again.",
         ));
     }
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        labelled(
+            k,
+            "Output schema (JSON, optional)",
+            forms::area(
+                app,
+                k,
+                &field_key("output_schema"),
+                "Output schema (JSON, optional)",
+                "",
+                4,
+            )
+            .placeholder(
+                "{\"type\": \"object\", \"properties\": {\"summary\": {\"type\": \"string\"}}}",
+            ),
+        ),
+    );
+    if !typed(app, "output_schema").trim().is_empty() {
+        flow.p(note(
+            k,
+            "When set, the routine validates its final structured output against this JSON Schema object and forwards it to downstream routines.",
+        ));
+    }
     let paired = paired_chats_of(app, &bot.id);
     if !paired.is_empty() || !d.deliver.is_empty() {
         let mut owned: Vec<(String, String)> =
@@ -2315,5 +2743,20 @@ mod tests {
         assert!(!time_ok("9:00"));
         assert!(!time_ok("09:60"));
         assert!(!time_ok(""));
+    }
+
+    #[test]
+    fn output_schema_and_notepad_key_validation() {
+        assert_eq!(parse_output_schema("   ").unwrap(), None);
+        assert_eq!(
+            parse_output_schema("{\"type\":\"object\"}").unwrap(),
+            Some(json!({"type": "object"}))
+        );
+        assert!(parse_output_schema("[1,2]").is_err());
+        assert!(parse_output_schema("{bad").is_err());
+        assert!(valid_notepad_key("last_seen_1.a-b"));
+        assert!(!valid_notepad_key(""));
+        assert!(!valid_notepad_key("has space"));
+        assert!(!valid_notepad_key(&"a".repeat(65)));
     }
 }

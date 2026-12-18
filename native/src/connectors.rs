@@ -62,6 +62,9 @@ pub struct Connector {
     pub client_id: Option<String>,
     pub signed_in: bool,
     pub error: Option<String>,
+    pub health: Option<String>,
+    pub consecutive_failures: u32,
+    pub retry_after_ms: Option<i64>,
     pub tools: Option<u64>,
     pub tool_names: Vec<String>,
     pub blocked: Vec<String>,
@@ -262,6 +265,9 @@ impl Connector {
                 .map(str::to_owned),
             signed_in: v["signedIn"].as_bool().unwrap_or(false),
             error: v["error"].as_str().map(str::to_owned),
+            health: v["health"].as_str().map(str::to_owned),
+            consecutive_failures: v["consecutiveFailures"].as_u64().unwrap_or(0) as u32,
+            retry_after_ms: v["retryAfterMs"].as_i64(),
             tools: v["tools"].as_u64(),
             tool_names: strings(&v["toolNames"]),
             blocked: strings(&v["blocked"]),
@@ -282,6 +288,9 @@ impl Connector {
         if let Some(o) = v.as_object_mut() {
             for gone in [
                 "error",
+                "health",
+                "consecutiveFailures",
+                "retryAfterMs",
                 "tools",
                 "toolNames",
                 "blocked",
@@ -335,6 +344,14 @@ fn address(t: &Transport) -> String {
     }
 }
 
+/// Whether a connector is enabled and currently in a failed, degraded, or open-circuit state
+/// that warrants a manual `retry_connector` action.
+pub fn needs_retry(c: &Connector) -> bool {
+    c.enabled
+        && (c.error.is_some()
+            || matches!(c.health.as_deref(), Some("degraded" | "open" | "failed")))
+}
+
 /// What a connector's line says: off, failed to load (and why), waiting for the sign-in, working
 /// (the engine loaded it), or no problem reported. An installed agent reports nothing, so it is
 /// never said to work.
@@ -344,6 +361,13 @@ pub fn state(c: &Connector, agent: bool) -> (String, bool) {
     }
     if let Some(why) = &c.error {
         return (format!("Could not start: {why}"), true);
+    }
+    match c.health.as_deref() {
+        Some("open") => return ("Disconnected (circuit open)".to_owned(), true),
+        Some("failed") => return ("Disconnected (failed)".to_owned(), true),
+        Some("degraded") => return ("Degraded connection".to_owned(), true),
+        Some("half_open") => return ("Reconnecting…".to_owned(), false),
+        _ => {}
     }
     if c.oauth && !c.signed_in {
         return ("On, but not signed in".to_owned(), true);
@@ -1004,6 +1028,22 @@ fn for_bot(app: &App, k: &Tokens, rid: &str, bot: &str, c: &Connector) -> V {
             addons::inline(k, &said)
         },
     ];
+    if needs_retry(c) {
+        let (retry_bot, retry_name) = (bot.to_owned(), c.name.clone());
+        let label = format!("Retry {} for {name}", c.name);
+        parts.push(
+            addons::button(k, format!("{key}-retry"), &label, "Retry").on_press(
+                move |app: &mut App| {
+                    act(
+                        app,
+                        "retry_connector",
+                        json!({"bot": retry_bot, "name": retry_name}),
+                        &retry_bot,
+                    )
+                },
+            ),
+        );
+    }
     if !c.to_confirm.is_empty() {
         let skip = c.name.chars().count() + 2;
         let names: Vec<String> = c
@@ -1669,5 +1709,47 @@ mod tests {
         ] {
             assert!(!http_form(bad).valid(), "{bad} should be rejected");
         }
+    }
+
+    #[test]
+    fn needs_retry_tracks_errors_and_circuit_health_and_sent_strips_health_fields() {
+        let open = Connector::from_value(&json!({
+            "name": "tracker",
+            "enabled": true,
+            "transport": {"type": "http", "url": "https://tracker.example.net/mcp"},
+            "health": "open",
+            "consecutiveFailures": 3,
+            "retryAfterMs": 1234567890
+        }))
+        .expect("connector");
+        assert!(needs_retry(&open));
+        assert_eq!(
+            state(&open, false),
+            ("Disconnected (circuit open)".into(), true)
+        );
+        let sent = open.sent();
+        assert!(sent.get("health").is_none());
+        assert!(sent.get("consecutiveFailures").is_none());
+        assert!(sent.get("retryAfterMs").is_none());
+
+        let disabled = Connector::from_value(&json!({
+            "name": "tracker",
+            "enabled": false,
+            "transport": {"type": "http", "url": "https://tracker.example.net/mcp"},
+            "error": "timed out",
+            "health": "failed"
+        }))
+        .expect("connector");
+        assert!(!needs_retry(&disabled));
+
+        let healthy = Connector::from_value(&json!({
+            "name": "tracker",
+            "enabled": true,
+            "transport": {"type": "http", "url": "https://tracker.example.net/mcp"},
+            "health": "healthy",
+            "tools": 2
+        }))
+        .expect("connector");
+        assert!(!needs_retry(&healthy));
     }
 }

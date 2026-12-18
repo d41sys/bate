@@ -28,6 +28,16 @@ pub struct Page {
     seen: Option<Seen>,
     /// The adapter row that was pressed, while its sheet or its answer is shown.
     pub ask: Option<Ask>,
+    /// Secret value being typed in the direct-add Secrets form; wiped immediately on submit/cancel/leave.
+    pub secret_value: String,
+    /// Client-side validation error for the direct-add Secrets form.
+    pub secret_error: Option<String>,
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        forms::wipe_string(&mut self.secret_value);
+    }
 }
 
 /// What of a bot a typed text stands for until it is saved.
@@ -36,6 +46,7 @@ struct Seen {
     look: (String, String, String, String, u32),
     hosts: Vec<String>,
     agent: Vec<String>,
+    fast_model: Option<String>,
 }
 
 impl Seen {
@@ -50,6 +61,7 @@ impl Seen {
             ),
             hosts: bot.network.clone().unwrap_or_default(),
             agent: bot.agent.clone().unwrap_or_default(),
+            fast_model: bot.fast_model.clone(),
         }
     }
 }
@@ -139,6 +151,18 @@ pub fn sync(app: &mut App) {
     if before.agent != now.agent {
         app.forms.forget(&key(&bot.id, "agent"));
         app.forms.set_open(&key(&bot.id, "other"), false);
+    }
+    if before.fast_model != now.fast_model {
+        app.forms.forget(&key(&bot.id, "fast-model-custom"));
+        app.forms.set_open(&key(&bot.id, "fast-model-other"), false);
+    }
+    if app.state.pages.saves.saved(&key(&bot.id, "secret-put")) {
+        app.state.pages.saves.edit(&key(&bot.id, "secret-put"));
+        forms::wipe_string(&mut app.bot_settings.secret_value);
+        app.bot_settings.secret_error = None;
+        app.forms.forget(&key(&bot.id, "secret-name"));
+        app.forms.forget(&key(&bot.id, "secret-site"));
+        app.forms.set_open(&key(&bot.id, "secret-add-open"), false);
     }
 }
 

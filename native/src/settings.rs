@@ -49,6 +49,13 @@ pub fn run_key(what: &str) -> String {
 
 const URL: &str = "settings:url";
 const KEY: &str = "settings:key";
+pub const PROFILE_ID: &str = "settings:profile:id";
+pub const PROFILE_NAME: &str = "settings:profile:name";
+pub const PROFILE_URL: &str = "settings:profile:url";
+pub const PROFILE_MODEL: &str = "settings:profile:model";
+pub const PROFILE_KEY_INPUT: &str = "settings:profile:key";
+const PROFILE_SAVE: &str = "settings:run:profile-save";
+const PROFILE_DELETE: &str = "settings:run:profile-delete";
 const QUIET_START: &str = "settings:quiet-start";
 const QUIET_END: &str = "settings:quiet-end";
 const SAVE: &str = "settings:run:save";
@@ -159,6 +166,15 @@ impl Look {
     }
 }
 
+/// State of the inline create/edit form for a named model-server profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileForm {
+    /// `None` when creating a new profile; `Some(id)` when editing an existing one.
+    pub editing: Option<String>,
+    /// Client-side validation error shown inside the form.
+    pub error: Option<String>,
+}
+
 /// What this screen holds besides what `App::forms` and `State::pages` keep.
 #[derive(Debug)]
 pub struct Page {
@@ -171,6 +187,10 @@ pub struct Page {
     pub recording: bool,
     /// Counts the times the network was opened or closed: a pairing code of before is not shown.
     pub pairing: u32,
+    /// Inline form for creating or editing a named model-server profile.
+    pub profile_form: Option<ProfileForm>,
+    /// Masked API key buffer for the inline profile form; wiped on submit, cancel, leave, and drop.
+    pub profile_api_key: String,
     /// How often the other devices are asked again while the screen is shown; none for a window
     /// that is not a person's (a picture, a test).
     every: Option<Duration>,
@@ -185,9 +205,17 @@ impl Default for Page {
             look: Look::System,
             recording: false,
             pairing: 0,
+            profile_form: None,
+            profile_api_key: String::new(),
             every: None,
             ticking: false,
         }
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        forms::wipe_string(&mut self.profile_api_key);
     }
 }
 
@@ -212,6 +240,8 @@ pub fn lan_resource() -> Resource {
 pub fn enter(app: &mut App) -> Vec<String> {
     app.settings.recording = false;
     app.settings.current = Section::Appearance;
+    app.settings.profile_form = None;
+    forms::wipe_string(&mut app.settings.profile_api_key);
     watch(
         app,
         CHATGPT,
@@ -331,6 +361,9 @@ pub fn after_lines(app: &mut App) {
     if saves.saved(NOTIFY_QUIET) {
         app.forms.forget(QUIET_START);
         app.forms.forget(QUIET_END);
+    }
+    if saves.saved(PROFILE_SAVE) {
+        close_profile_form(app);
     }
 }
 
@@ -742,6 +775,376 @@ pub fn parse_provider_profiles(value: &Value) -> Vec<ProviderProfile> {
         .unwrap_or_default()
 }
 
+/// Validates and builds the `set_provider_profile` JSON request payload.
+pub fn provider_profile_payload(
+    id: &str,
+    name: &str,
+    url: &str,
+    default_model: &str,
+    api_key: &str,
+) -> Result<Value, String> {
+    let id = id.trim();
+    if id.is_empty()
+        || id.len() > 40
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(
+            "Profile ID must be 1 to 40 lowercase letters, digits, `-`, or `_`.".to_owned(),
+        );
+    }
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 80 || name.contains(char::is_control) {
+        return Err("Profile name must be 1 to 80 characters on one line.".to_owned());
+    }
+    let url = url.trim();
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .unwrap_or("");
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty() || url.contains(char::is_whitespace) || url.contains(char::is_control) {
+        return Err("URL must be an http:// or https:// address with a host.".to_owned());
+    }
+    let model = default_model.trim();
+    if model.chars().count() > 200 || model.contains(char::is_control) {
+        return Err("Default model must be at most 200 characters on one line.".to_owned());
+    }
+    if api_key.contains(char::is_control) {
+        return Err("API key must be on one line.".to_owned());
+    }
+    let mut fields = serde_json::Map::new();
+    fields.insert("providerId".to_owned(), json!(id));
+    fields.insert("name".to_owned(), json!(name));
+    fields.insert("url".to_owned(), json!(url));
+    if model.is_empty() {
+        fields.insert("defaultModel".to_owned(), Value::Null);
+    } else {
+        fields.insert("defaultModel".to_owned(), json!(model));
+    }
+    let trimmed_key = api_key.trim();
+    if !trimmed_key.is_empty() {
+        fields.insert("apiKey".to_owned(), json!(trimmed_key));
+    }
+    Ok(Value::Object(fields))
+}
+
+fn open_add_profile_form(app: &mut App) {
+    app.state.pages.saves.clear(PROFILE_SAVE);
+    app.state.pages.saves.edit(PROFILE_SAVE);
+    app.forms.set(PROFILE_ID, "");
+    app.forms.set(PROFILE_NAME, "");
+    app.forms.set(PROFILE_URL, "");
+    app.forms.set(PROFILE_MODEL, "");
+    forms::wipe_string(&mut app.settings.profile_api_key);
+    app.settings.profile_form = Some(ProfileForm {
+        editing: None,
+        error: None,
+    });
+}
+
+fn open_edit_profile_form(app: &mut App, profile: &ProviderProfile) {
+    app.state.pages.saves.clear(PROFILE_SAVE);
+    app.state.pages.saves.edit(PROFILE_SAVE);
+    app.forms.set(PROFILE_ID, &profile.id);
+    app.forms.set(PROFILE_NAME, &profile.name);
+    app.forms.set(PROFILE_URL, &profile.url);
+    app.forms.set(
+        PROFILE_MODEL,
+        profile.default_model.as_deref().unwrap_or(""),
+    );
+    forms::wipe_string(&mut app.settings.profile_api_key);
+    app.settings.profile_form = Some(ProfileForm {
+        editing: Some(profile.id.clone()),
+        error: None,
+    });
+}
+
+fn close_profile_form(app: &mut App) {
+    app.settings.profile_form = None;
+    forms::wipe_string(&mut app.settings.profile_api_key);
+    for key in [PROFILE_ID, PROFILE_NAME, PROFILE_URL, PROFILE_MODEL] {
+        app.forms.forget(key);
+    }
+}
+
+fn save_profile_form(app: &mut App) {
+    let Some(editing) = app
+        .settings
+        .profile_form
+        .as_ref()
+        .map(|f| f.editing.clone())
+    else {
+        return;
+    };
+    let id = editing
+        .as_deref()
+        .unwrap_or_else(|| app.forms.value(PROFILE_ID, ""))
+        .to_owned();
+    let name = app.forms.value(PROFILE_NAME, "").to_owned();
+    let url = app.forms.value(PROFILE_URL, "").to_owned();
+    let model = app.forms.value(PROFILE_MODEL, "").to_owned();
+    let result = provider_profile_payload(&id, &name, &url, &model, &app.settings.profile_api_key);
+    match result {
+        Ok(fields) => {
+            forms::wipe_string(&mut app.settings.profile_api_key);
+            if let Some(form) = &mut app.settings.profile_form {
+                form.error = None;
+            }
+            app.state.pages.saves.edit(PROFILE_SAVE);
+            app.run(PROFILE_SAVE, "set_provider_profile", fields, &[PROVIDERS]);
+        }
+        Err(why) => {
+            if let Some(form) = &mut app.settings.profile_form {
+                form.error = Some(why);
+            }
+        }
+    }
+}
+
+fn provider_profiles_panel(app: &App, k: &Tokens, profiles: &[ProviderProfile]) -> V {
+    let mut header = row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(
+            words("Saved profiles", SIZE_SMALL, LEADING_SMALL, k.fg_muted)
+                .weight(500)
+                .w(0.0)
+                .grow(1.0),
+        )
+        .child(
+            small(k, "settings-provider-add", "Add profile", Kind::Fill, true)
+                .on_press(|app: &mut App| open_add_profile_form(app)),
+        );
+    if let Some(saved) =
+        forms::saved(app, k, PROFILE_SAVE).or_else(|| forms::saved(app, k, PROFILE_DELETE))
+    {
+        header = header.child(saved);
+    }
+    let mut section = col()
+        .key("settings-provider-profiles")
+        .pad_xy(0.0, SPACE_2)
+        .gap(SPACE_2)
+        .child(header);
+    for profile in profiles {
+        let mut title_row = row()
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .w(0.0)
+            .grow(1.0)
+            .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
+        if profile.has_key {
+            title_row = title_row.child(
+                controls::kit_cx(k.scheme, |cx| {
+                    weft_kit::Badge::new("Key saved")
+                        .tone(weft_kit::Tone::Neutral)
+                        .build(cx)
+                })
+                .pad_xy(SPACE_2, 0.0)
+                .radius(RADIUS_S),
+            );
+        }
+        let edit_profile = profile.clone();
+        let delete_id = profile.id.clone();
+        let actions = row()
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .shrink(0.0)
+            .child(
+                small(
+                    k,
+                    &format!("settings-provider-edit-{}", profile.id),
+                    "Edit",
+                    Kind::Fill,
+                    true,
+                )
+                .on_press(move |app: &mut App| open_edit_profile_form(app, &edit_profile)),
+            )
+            .child(
+                small(
+                    k,
+                    &format!("settings-provider-delete-{}", profile.id),
+                    "Delete",
+                    Kind::Danger,
+                    true,
+                )
+                .on_press(move |app: &mut App| {
+                    if app
+                        .settings
+                        .profile_form
+                        .as_ref()
+                        .and_then(|f| f.editing.as_deref())
+                        == Some(delete_id.as_str())
+                    {
+                        close_profile_form(app);
+                    }
+                    app.state.pages.saves.edit(PROFILE_DELETE);
+                    app.run(
+                        PROFILE_DELETE,
+                        "delete_provider_profile",
+                        json!({"providerId": delete_id}),
+                        &[PROVIDERS],
+                    );
+                }),
+            );
+        let top = row()
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .child(title_row)
+            .child(actions);
+        let subtitle = match (&profile.default_model, profile.url.is_empty()) {
+            (Some(model), false) => format!("{} · {model}", profile.url),
+            (Some(model), true) => model.clone(),
+            (None, _) => profile.url.clone(),
+        };
+        let mut card = col()
+            .key(format!("settings-provider-profile-{}", profile.id))
+            .pad_xy(SPACE_3, SPACE_2)
+            .gap(SPACE_0)
+            .radius(RADIUS_M)
+            .fill(k.bg_soft)
+            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+            .child(top);
+        if !subtitle.is_empty() {
+            card = card.child(words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+        }
+        section = section.child(card);
+    }
+    if let Some(form) = &app.settings.profile_form {
+        let is_edit = form.editing.is_some();
+        let heading = if let Some(id) = &form.editing {
+            format!("Edit profile ({id})")
+        } else {
+            "New profile".to_owned()
+        };
+        let mut card = col()
+            .key("settings-provider-form")
+            .pad_xy(SPACE_3, SPACE_3)
+            .gap(SPACE_2)
+            .radius(RADIUS_M)
+            .fill(k.bg_soft)
+            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+            .child(words(heading, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
+        if !is_edit {
+            card = card.child(
+                col()
+                    .gap(SPACE_1)
+                    .child(words("Profile ID", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(
+                        forms::field(app, k, PROFILE_ID, "Profile ID", "")
+                            .placeholder("local-server")
+                            .max_len(40)
+                            .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .w_full(),
+                    ),
+            );
+        }
+        card = card
+            .child(
+                col()
+                    .gap(SPACE_1)
+                    .child(words("Name", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(
+                        forms::field(app, k, PROFILE_NAME, "Profile name", "")
+                            .placeholder("Local server")
+                            .max_len(80)
+                            .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .w_full(),
+                    ),
+            )
+            .child(
+                col()
+                    .gap(SPACE_1)
+                    .child(words("URL", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(
+                        forms::field(app, k, PROFILE_URL, "Profile URL", "")
+                            .placeholder("http://127.0.0.1:1234/v1")
+                            .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .w_full(),
+                    ),
+            )
+            .child(
+                col()
+                    .gap(SPACE_1)
+                    .child(words(
+                        "Default model (optional)",
+                        SIZE_SMALL,
+                        LEADING_SMALL,
+                        k.fg_muted,
+                    ))
+                    .child(
+                        forms::field(app, k, PROFILE_MODEL, "Default model", "")
+                            .placeholder("optional")
+                            .max_len(200)
+                            .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .w_full(),
+                    ),
+            )
+            .child(
+                col()
+                    .gap(SPACE_1)
+                    .child(words(
+                        "API key (optional)",
+                        SIZE_SMALL,
+                        LEADING_SMALL,
+                        k.fg_muted,
+                    ))
+                    .child(
+                        forms::secret_field(
+                            k,
+                            PROFILE_KEY_INPUT,
+                            "Profile API key",
+                            &app.settings.profile_api_key,
+                            |app: &mut App, _, new| {
+                                app.state.pages.saves.edit(PROFILE_SAVE);
+                                app.settings.profile_api_key.clear();
+                                app.settings.profile_api_key.push_str(new);
+                            },
+                        )
+                        .placeholder(if is_edit {
+                            "(leave blank to keep saved key)"
+                        } else {
+                            "optional"
+                        })
+                        .on_submit(|app: &mut App, _| save_profile_form(app))
+                        .w_full(),
+                    ),
+            );
+        if let Some(why) = &form.error {
+            card = card.child(problem(k, why));
+        }
+        if let Some(err) = run_problem(app, k, PROFILE_SAVE) {
+            card = card.child(err);
+        }
+        card = card.child(forms::actions(vec![
+            forms::action(
+                k,
+                "settings-provider-save",
+                "Save profile",
+                Kind::Primary,
+                true,
+                true,
+            )
+            .on_press(|app: &mut App| save_profile_form(app)),
+            forms::action(
+                k,
+                "settings-provider-cancel",
+                "Cancel",
+                Kind::Fill,
+                true,
+                true,
+            )
+            .on_press(|app: &mut App| close_profile_form(app)),
+        ]));
+        section = section.child(card);
+    }
+    if let Some(err) = run_problem(app, k, PROFILE_DELETE) {
+        section = section.child(err);
+    }
+    section
+}
+
 /// Renders a compact list of saved model-server profiles, or `None` when `profiles` is empty.
 pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Option<V> {
     if profiles.is_empty() {
@@ -895,10 +1298,8 @@ fn model(app: &App, k: &Tokens) -> V {
         rows.push(forms::actions(buttons).pad_xy(0.0, SPACE_2));
         rows.extend(run_problem(app, k, REMOVE));
     }
-    if let Some(profiles) = app.state.pages.get(PROVIDERS).map(parse_provider_profiles)
-        && let Some(section) = provider_profiles_section(k, &profiles)
-    {
-        rows.push(section);
+    if let Some(profiles) = app.state.pages.get(PROVIDERS).map(parse_provider_profiles) {
+        rows.push(provider_profiles_panel(app, k, &profiles));
     }
     forms::group(k, Section::Model.id(), Section::Model.title(), rows)
 }
@@ -1330,6 +1731,52 @@ mod tests {
         assert_eq!(
             until_tomorrow_ms(Zone::Fixed(60), early),
             crate::times::Fixed(60).ms(2026, 12, 1, 8, 0) as u64
+        );
+    }
+
+    #[test]
+    fn provider_profile_payload_validates_fields_and_omits_blank_key() {
+        let key_val = format!("made-up-{}", 42);
+        let with_key = provider_profile_payload(
+            "local_1",
+            "Local server",
+            "http://127.0.0.1:1234/v1",
+            "fast-1",
+            &key_val,
+        )
+        .expect("valid profile with key");
+        assert_eq!(
+            with_key,
+            json!({
+                "providerId": "local_1",
+                "name": "Local server",
+                "url": "http://127.0.0.1:1234/v1",
+                "defaultModel": "fast-1",
+                "apiKey": key_val,
+            })
+        );
+        let without_key = provider_profile_payload(
+            "staging-2",
+            "Staging",
+            "https://models.example.net/v1",
+            "  ",
+            "",
+        )
+        .expect("valid profile without key");
+        assert_eq!(
+            without_key,
+            json!({
+                "providerId": "staging-2",
+                "name": "Staging",
+                "url": "https://models.example.net/v1",
+                "defaultModel": null,
+            })
+        );
+        assert!(provider_profile_payload("BadID", "Name", "https://example.net", "", "").is_err());
+        assert!(provider_profile_payload("ok", "", "https://example.net", "", "").is_err());
+        assert!(provider_profile_payload("ok", "Name", "ftp://example.net", "", "").is_err());
+        assert!(
+            provider_profile_payload("ok", "Name", "https://example.net", "", "bad\nkey").is_err()
         );
     }
 }
