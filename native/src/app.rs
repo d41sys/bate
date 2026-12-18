@@ -251,6 +251,7 @@ pub struct App {
     /// is this window, not the first.
     pub window: Option<WindowId>,
     voice: Box<dyn Voice>,
+    voice_ptt: crate::voice::VoiceController,
     proxy: OnceCell<Proxy<App>>,
 }
 
@@ -320,6 +321,7 @@ impl App {
             dismissed_version: None,
             window: None,
             voice: Box::new(SystemVoice::default()),
+            voice_ptt: crate::voice::VoiceController::default(),
             proxy: OnceCell::new(),
         };
         if let Some(bot) = want {
@@ -341,6 +343,8 @@ impl App {
         );
         if !self.follow_clock {
             app.voice = Box::new(crate::system::Quiet);
+        } else if let Some(backend) = self.voice_ptt.backend() {
+            app.voice_ptt.set_backend(backend);
         }
         app
     }
@@ -384,6 +388,16 @@ impl App {
     /// A voice other than the system's.
     pub fn set_voice(&mut self, voice: Box<dyn Voice>) {
         self.voice = voice;
+    }
+
+    /// Configures the local Push-to-Talk voice capture and transcription backend.
+    pub fn set_voice_backend(&mut self, backend: std::sync::Arc<dyn crate::voice::VoiceBackend>) {
+        self.voice_ptt.set_backend(backend);
+    }
+
+    /// Current state of the Push-to-Talk voice controller.
+    pub fn voice_state(&self) -> &crate::voice::VoiceState {
+        self.voice_ptt.state()
     }
 
     /// Current window clock in Unix milliseconds: live system time when following the clock,
@@ -566,6 +580,7 @@ impl App {
         self.flush_draft();
         // What was read aloud, and what was typed for a card, is for the bot it was in.
         self.stop_reading();
+        self.cancel_voice_ptt();
         let requests = self.state.open(bot, None);
         self.send_all(requests);
         self.forget_view();
@@ -599,6 +614,7 @@ impl App {
         self.flush_draft();
         self.go(Screen::Chat);
         self.stop_reading();
+        self.cancel_voice_ptt();
         self.state.close();
         self.forget_view();
         self.text.clear();
@@ -626,6 +642,8 @@ impl App {
             return;
         }
         self.flush_draft();
+        self.stop_reading();
+        self.cancel_voice_ptt();
         let requests = self.state.open(bot, Some(conversation));
         self.send_all(requests);
         self.forget_view();
@@ -751,6 +769,8 @@ impl App {
     pub fn new_conversation(&mut self) {
         self.flush_draft();
         self.leave_screen();
+        self.stop_reading();
+        self.cancel_voice_ptt();
         let requests = self.state.new_conversation();
         self.send_all(requests);
         self.forget_view();
@@ -1239,6 +1259,72 @@ impl App {
         }
     }
 
+    // ---- Push-to-Talk voice steering & barge-in ----
+
+    /// Activates, finishes, or cancels Push-to-Talk voice capture.
+    ///
+    /// Starting capture performs instant echo-safe barge-in: active read-aloud TTS is killed
+    /// first so speaker output cannot bleed into the microphone, and any running turn is stopped
+    /// via `abort` so the bot yields cleanly for live steering.
+    pub fn toggle_voice_ptt(&mut self, act: &mut Act) {
+        match self.voice_ptt.state() {
+            crate::voice::VoiceState::Idle | crate::voice::VoiceState::Error(_) => {
+                self.stop_reading();
+                if self.working() {
+                    self.stop();
+                }
+                act.focus(COMPOSER);
+                if self.voice_ptt.has_backend() {
+                    self.shell.dictation_error = None;
+                    if let Some(proxy) = self.proxy.get().cloned() {
+                        let _ = self.voice_ptt.start(move |generation, event| {
+                            proxy.send(move |app: &mut App, act| {
+                                app.on_voice_event(generation, event, act);
+                            });
+                        });
+                    } else {
+                        let _ = self.voice_ptt.start(|_, _| {});
+                    }
+                } else {
+                    crate::shell::dictate(self);
+                }
+            }
+            crate::voice::VoiceState::Listening => {
+                self.voice_ptt.stop_listening();
+            }
+            crate::voice::VoiceState::Transcribing => {
+                self.voice_ptt.cancel();
+            }
+        }
+    }
+
+    /// Cancels any active voice capture or transcription session.
+    pub fn cancel_voice_ptt(&mut self) {
+        self.voice_ptt.cancel();
+    }
+
+    /// Dismisses an inline voice error and returns to Idle.
+    pub fn dismiss_voice_error(&mut self) {
+        self.voice_ptt.dismiss_error();
+        self.shell.dictation_error = None;
+    }
+
+    /// Applies an asynchronous voice backend event and inserts completed transcription visibly
+    /// into the focused composer (never sending unshown text silently).
+    pub fn on_voice_event(
+        &mut self,
+        generation: u64,
+        event: crate::voice::VoiceEvent,
+        act: &mut Act,
+    ) {
+        if let Some(transcript) = self.voice_ptt.on_event(generation, event)
+            && !transcript.is_empty()
+        {
+            self.text = crate::voice::append_transcript(&self.text, &transcript);
+            act.focus(COMPOSER);
+        }
+    }
+
     // ---- Secrets ----
 
     /// The secret typed into the card of `question` so far.
@@ -1332,6 +1418,8 @@ impl App {
             if requests.is_empty() {
                 return false;
             }
+            self.stop_reading();
+            self.cancel_voice_ptt();
             self.send_all(requests);
             self.rewind_keep_lesson = false;
             self.to_end = true;
@@ -1345,6 +1433,8 @@ impl App {
         if requests.is_empty() {
             return false;
         }
+        self.stop_reading();
+        self.cancel_voice_ptt();
         self.send_all(requests);
         self.text.clear();
         self.draft_dirty = false;
@@ -1404,6 +1494,10 @@ impl App {
         }
         if self.screen != Screen::Chat {
             return false;
+        }
+        if self.voice_ptt.is_active() {
+            self.cancel_voice_ptt();
+            return true;
         }
         if let Some(question) = self.state.questions.first()
             && question.options.iter().any(|o| o == "Deny")
@@ -1550,6 +1644,8 @@ impl Replies {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.voice_ptt.cancel();
+        self.voice.stop();
         self.bridge.stop();
     }
 }

@@ -3,7 +3,10 @@
 //! speaks. The panels that pick files and the links that open are weft's (`Act::open_panel`,
 //! `Act::open_url`).
 
+use crate::voice::{kill_process_group, sanitize_tts_text};
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,20 +19,10 @@ pub trait Voice {
     fn stop(&self);
 }
 
-/// Neutralizes macOS Speech Synthesis Manager embedded commands (`[[...]]`) by separating
-/// consecutive `[` characters with a space, while leaving normal text and single `[brackets]`
-/// unchanged.
+/// Neutralizes macOS Speech Synthesis Manager embedded commands (`[[...]]`), strips control
+/// characters, neutralizes leading flag-like prefixes, and bounds length.
 fn safe_for_say(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut prev_open = false;
-    for ch in text.chars() {
-        if ch == '[' && prev_open {
-            out.push(' ');
-        }
-        out.push(ch);
-        prev_open = ch == '[';
-    }
-    out
+    sanitize_tts_text(text)
 }
 
 /// The system's own voice, through `say`: it speaks on the Mac with no network.
@@ -48,11 +41,15 @@ impl SystemVoice {
         done: Box<dyn FnOnce() + Send>,
     ) -> Result<(), String> {
         self.stop();
-        let mut child = Command::new(program)
-            .args(args)
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("No voice is available: {e}"))?;
         let mut stdin = child.stdin.take();
@@ -63,6 +60,7 @@ impl SystemVoice {
             .unwrap_or_else(|e| e.into_inner())
             .replace((generation, child));
         if let Some((_, mut prior)) = replaced {
+            kill_process_group(prior.id());
             let _ = prior.kill();
             let _ = prior.wait();
         }
@@ -105,6 +103,7 @@ impl Voice for SystemVoice {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some((_, mut child)) = child {
+            kill_process_group(child.id());
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -357,5 +356,72 @@ mod tests {
         rx_drop
             .recv_timeout(Duration::from_secs(5))
             .expect("dropping SystemVoice should stop its running child");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_kills_entire_tts_process_group() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+        let dir = TempDir(std::env::temp_dir().join(format!(
+            "bate-tts-pgid-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        )));
+        std::fs::create_dir_all(&dir.0).expect("create temp dir");
+        let pid_file = dir.0.join("tts-child.pid");
+        let script = format!("/bin/sleep 60 & echo $! > \"{}\"; wait", pid_file.display());
+
+        let voice = SystemVoice::default();
+        let (tx, rx) = mpsc::channel();
+        voice
+            .speak_with(
+                "/bin/sh",
+                &["-c", &script],
+                "hello",
+                Box::new(move || {
+                    let _ = tx.send(());
+                }),
+            )
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let grandchild_pid: i32 = loop {
+            if let Ok(contents) = std::fs::read_to_string(&pid_file)
+                && contents.ends_with('\n')
+                && let Ok(pid) = contents.trim().parse::<i32>()
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for child pid");
+            std::thread::yield_now();
+        };
+
+        voice.stop();
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("watcher should exit after stop");
+
+        let kill_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            // SAFETY: signal 0 performs only an existence check on `grandchild_pid`.
+            let alive = unsafe { libc::kill(grandchild_pid, 0) } == 0;
+            if !alive {
+                break;
+            }
+            assert!(
+                Instant::now() < kill_deadline,
+                "grandchild TTS process {grandchild_pid} survived killpg"
+            );
+            std::thread::yield_now();
+        }
     }
 }

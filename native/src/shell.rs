@@ -180,6 +180,7 @@ pub fn install_system(app: &mut App, home: std::path::PathBuf) {
     {
         app.shell.notifier = Box::new(notify::Dock);
         app.shell.dictation = Box::new(SystemDictation);
+        app.set_voice_backend(std::sync::Arc::new(crate::voice::MacVoiceBackend::default()));
         app.shell
             .quick
             .set_keys(Box::new(crate::quick_ask::SystemKeys));

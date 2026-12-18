@@ -27,6 +27,7 @@ use crate::state::Bot;
 use crate::talk;
 use crate::times;
 use crate::tokens::*;
+use crate::voice::{self, VoiceState};
 use weft::motion::{Motion, Repeat, Transition};
 use weft::{
     Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Reorder, Role, Shadow, col, el, list,
@@ -772,6 +773,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     waiting =
         waiting.children(crate::first_run::chat_banner(app, k, bot).map(|b| column_in(lane, b)));
     waiting = waiting.children(crate::shell::dictation_error(app, k).map(|e| column_in(lane, e)));
+    waiting = waiting.children(voice_error_notice(app, k).map(|e| column_in(lane, e)));
     waiting = waiting.children(talk::banner(app, k, bot));
     waiting = waiting.children(talk::browser_banner(app, k, bot));
     waiting = waiting.children(talk::ephemeral_banner(app, k));
@@ -1895,19 +1897,38 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     )
     .tip("Attach files")
     .on_press_with(|app: &mut App, act| app.choose_files(act));
+    let (dictate_label, dictate_tip, dictate_fill, dictate_ink) = match app.voice_state() {
+        VoiceState::Listening => (
+            "Stop listening",
+            "Stop listening and transcribe (Esc to cancel)",
+            k.warn_soft,
+            k.warn,
+        ),
+        VoiceState::Transcribing => (
+            "Cancel transcription",
+            "Transcribing… Click or press Esc to cancel",
+            k.bg_soft_2,
+            k.fg_muted,
+        ),
+        VoiceState::Idle | VoiceState::Error(_) => (
+            "Dictate",
+            "Dictate with the system's Dictation (on this Mac)",
+            Color::TRANSPARENT,
+            k.fg_muted,
+        ),
+    };
     let dictate = round(
         k,
         crate::shell::DICTATE,
-        "Dictate",
-        Color::TRANSPARENT,
+        dictate_label,
+        dictate_fill,
         Glyph::Mic,
-        k.fg_muted,
+        dictate_ink,
         false,
     )
-    .tip("Dictate with the system's Dictation (on this Mac)")
+    .tip(dictate_tip)
     .on_press_with(|app: &mut App, act| {
-        act.focus(COMPOSER);
-        crate::shell::dictate(app);
+        app.toggle_voice_ptt(act);
     });
     let plan_toggle = (!agent).then(|| {
         let on = app.plan_mode;
@@ -1952,6 +1973,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
             b
         }
     });
+    let voice_status = voice_status_badge(app, k);
     // With no way to reach a model there is the sign-in instead of the model.
     let model = (crate::first_run::needed(app) != Some(true))
         .then(|| lists::model_chip(app, k).on_press(|app: &mut App| app.toggle(Popover::Model)));
@@ -1981,6 +2003,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                         .child(attach)
                         .child(dictate)
                         .children(plan_toggle)
+                        .children(voice_status)
                         .child(el().grow(1.0))
                         .children(context_ctl)
                         .children(model)
@@ -1990,6 +2013,86 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         ))
         // The page's foot is the starters' (`.chat.fresh`), not the box's.
         .children((!starters::fresh(app)).then(|| el().h(SPACE_5).shrink(0.0)))
+}
+
+/// Compact inline pill next to the microphone button while Push-to-Talk is active.
+fn voice_status_badge(app: &App, k: &Tokens) -> Option<V> {
+    match app.voice_state() {
+        VoiceState::Listening => Some(
+            row()
+                .key(voice::VOICE_STATUS)
+                .role(Role::Status)
+                .gap(SPACE_1)
+                .align(Align::Center)
+                .h(CONTROL_H_SMALL)
+                .pad_xy(SPACE_2, 0.0)
+                .radius(RADIUS_PILL)
+                .fill(k.warn_soft)
+                .child(
+                    el().size(6.0, 6.0)
+                        .radius(RADIUS_PILL)
+                        .fill(k.warn)
+                        .enter(breathing()),
+                )
+                .child(
+                    text("Listening…")
+                        .font_size(SIZE_SMALL)
+                        .line_height(LEADING_SMALL)
+                        .weight(500)
+                        .color(k.warn),
+                ),
+        ),
+        VoiceState::Transcribing => Some(
+            row()
+                .key(voice::VOICE_STATUS)
+                .role(Role::Status)
+                .align(Align::Center)
+                .h(CONTROL_H_SMALL)
+                .pad_xy(SPACE_2, 0.0)
+                .radius(RADIUS_PILL)
+                .fill(k.bg_soft_2)
+                .child(
+                    text("Transcribing…")
+                        .font_size(SIZE_SMALL)
+                        .line_height(LEADING_SMALL)
+                        .weight(500)
+                        .color(k.fg_muted),
+                ),
+        ),
+        VoiceState::Idle | VoiceState::Error(_) => None,
+    }
+}
+
+/// Inline dismissible alert above the composer when Push-to-Talk capture or permission fails.
+fn voice_error_notice(app: &App, k: &Tokens) -> Option<V> {
+    let why = match app.voice_state() {
+        VoiceState::Error(msg) => msg.as_str(),
+        _ => return None,
+    };
+    Some(
+        row()
+            .key(voice::VOICE_ERROR)
+            .role(Role::Alert)
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .pad_xy(0.0, SPACE_1)
+            .child(controls::words(why, SIZE_UI, LEADING, k.danger).grow(1.0))
+            .child(
+                controls::button(k, voice::VOICE_ERROR_DISMISS.to_owned(), "Dismiss", false)
+                    .h(CONTROL_H_SMALL)
+                    .pad_xy(SPACE_2, 0.0)
+                    .fill(k.bg_soft_2)
+                    .hover_fill(k.bg_soft_3)
+                    .on_press(|app: &mut App| app.dismiss_voice_error())
+                    .child(
+                        text("Dismiss")
+                            .font_size(SIZE_SMALL)
+                            .line_height(LEADING_SMALL)
+                            .weight(500)
+                            .color(k.fg),
+                    ),
+            ),
+    )
 }
 
 /// `button.round`: one sign in a circle.
@@ -2006,6 +2109,8 @@ pub(crate) fn round(
         k.ink.mix(k.bg, 0.16)
     } else if fill == Color::TRANSPARENT {
         k.bg_hover
+    } else if fill == k.warn_soft {
+        k.warn_soft.mix(k.warn, 0.14)
     } else {
         k.bg_soft_3
     };
