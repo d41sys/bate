@@ -1729,6 +1729,21 @@ impl Store {
         Ok(Store(conn))
     }
 
+    /// Opens the existing database for a short write from a worker thread (a kept copy that must
+    /// be stored before a file changes), waiting for the writer on `Core::run` instead of
+    /// failing. It migrates and resets nothing: only `Store::open` does that.
+    pub fn open_writer(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.pragma_update(None, "secure_delete", true)?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        Ok(Store(conn))
+    }
+
     /// A new bot has one conversation.
     pub fn create_bot(&self, id: &str, name: &str, now: u64) -> Result<BotRow> {
         self.create_bot_with(id, name, now, None)

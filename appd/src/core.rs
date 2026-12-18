@@ -160,6 +160,8 @@ pub enum Msg {
         project_id: Option<String>,
         text: String,
         limit: usize,
+        /// `Core::forgets` when the scan began.
+        forgets: u64,
         upserts: Vec<(OwnedOwner, String, String, u64)>,
         deletes: Vec<(OwnedOwner, String)>,
     },
@@ -170,7 +172,7 @@ pub enum Msg {
         bot: String,
         query: String,
         dry_run: bool,
-        result: Result<(Vec<String>, Vec<Kept>), Refusal>,
+        result: Result<Vec<String>, Refusal>,
     },
     /// A recipe and its installed plugin dependencies were resolved off `Core::run`.
     RecipeInstalled {
@@ -1396,6 +1398,9 @@ pub struct Core {
     mcp_inflight: HashMap<String, McpInflight>,
     /// Bots whose folder is on its way to the Trash: they take no command and start no engine.
     deleting: HashSet<String>,
+    /// Counts the `forget_memory` commands that deleted notes: a `search_memory` scan that began
+    /// before one may hold notes that are gone.
+    forgets: u64,
     /// Fresh bot ids currently being staged off `Core::run` by `import_bot`.
     importing: HashSet<String>,
     /// Bots currently running an off-thread `undo_turn` or `undo_change`.
@@ -1546,6 +1551,7 @@ impl Core {
             mcp_pending: HashMap::new(),
             mcp_inflight: HashMap::new(),
             deleting: HashSet::new(),
+            forgets: 0,
             importing: HashSet::new(),
             undoing: HashSet::new(),
             browser_proxies: HashMap::new(),
@@ -2254,6 +2260,8 @@ impl Core {
                     if self.deleting.contains(&bot)
                         || self.store.bot(&bot).map_err(internal)?.is_none()
                     {
+                        // The thread wrote into a folder of a bot that is gone meanwhile.
+                        skills::drop_orphan(&bot, &skill.name);
                         return Err(("no_such_bot", format!("no bot `{bot}`")));
                     }
                     // Installing a skill puts it on, also in place of one that was off.
@@ -2325,11 +2333,6 @@ impl Core {
                 outcome,
             } => {
                 self.undoing.remove(&bot);
-                for b in &outcome.backups {
-                    if let Err(e) = self.store.keep(Owner::Bot(&bot), b) {
-                        log!("bot {bot}: undo version not kept: {e}");
-                    }
-                }
                 let reply = match outcome.result {
                     Ok(()) => {
                         if self.deleting.contains(&bot)
@@ -2394,9 +2397,28 @@ impl Core {
                 project_id,
                 text,
                 limit,
-                upserts,
+                forgets,
+                mut upserts,
                 deletes,
             } => {
+                // A `forget_memory` that landed since the scan removed notes it read: indexing
+                // one again would bring back what the person asked to forget.
+                if forgets != self.forgets {
+                    let projects = self.store.projects().unwrap_or_default();
+                    upserts.retain(|(owner, name, _, _)| {
+                        let place = match owner {
+                            OwnedOwner::Bot(bot) => memory::Place::bot(bot),
+                            OwnedOwner::Project(id) => {
+                                let found = projects.iter().find(|p| p.id.as_deref() == Some(id));
+                                match found {
+                                    Some(p) => memory::Place::project(&p.folder),
+                                    None => return false,
+                                }
+                            }
+                        };
+                        matches!(memory::current(&place, name), Ok(Some(_)))
+                    });
+                }
                 if let Err(e) = self.store.apply_memory_sync(&upserts, &deletes) {
                     self.reply(client, &id, "search_memory", Err(internal(e)));
                     return;
@@ -2418,21 +2440,19 @@ impl Core {
                 dry_run,
                 result,
             } => {
-                let reply = result.and_then(|(matched_notes, backups)| {
+                let reply = result.and_then(|matched_notes| {
                     if self.deleting.contains(&bot)
                         || self.store.bot(&bot).map_err(internal)?.is_none()
                     {
                         return Err(("no_such_bot", format!("no bot `{bot}`")));
                     }
                     if !dry_run {
-                        for copy in &backups {
-                            let _ = self.store.keep(Owner::Bot(&bot), copy);
-                        }
                         for name in &matched_notes {
                             let _ = self.store.delete_memory_entry(Owner::Bot(&bot), name);
                             let _ = self.store.delete_memory_provenance(&bot, name);
                         }
                         if !matched_notes.is_empty() {
+                            self.forgets += 1;
                             self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
                         }
                     }
@@ -5397,6 +5417,7 @@ impl Core {
                 }
                 let project_id = project.and_then(|p| p.id);
                 let db_path = paths::db();
+                let forgets = self.forgets;
                 let (tx, id) = (self.tx.clone(), id.clone());
                 thread::spawn(move || {
                     let ro = match Store::open_readonly(&db_path) {
@@ -5456,6 +5477,7 @@ impl Core {
                             project_id,
                             text,
                             limit,
+                            forgets,
                             upserts,
                             deletes,
                         });
@@ -6194,35 +6216,42 @@ impl Core {
                     return Err(bad("`text` must be 1 to 200 bytes"));
                 }
                 let dry_run = f.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
-                let (tx, id) = (self.tx.clone(), id.clone());
+                let (tx, id, db_path) = (self.tx.clone(), id.clone(), paths::db());
                 thread::spawn(move || {
                     let place = memory::Place::bot(&bot);
                     let result = memory::matching(&place, &query)
                         .map_err(|e| ("internal", e.to_string()))
-                        .map(|matched_notes| {
-                            let mut backups = Vec::new();
-                            if !dry_run {
-                                for name in &matched_notes {
-                                    if let Ok(Some(before)) = memory::current(&place, name) {
-                                        backups.push(Kept {
-                                            id: format!("forget-{}", sys::random_hex(6)),
-                                            bot: Some(bot.clone()),
-                                            conversation: String::new(),
-                                            path: place.path(name),
-                                            earlier: Some(before),
-                                            after: None,
-                                            who: "user",
-                                            at: now_ms(),
-                                            change: None,
-                                            copies: 1,
-                                            turn_id: None,
-                                            undone: false,
-                                        });
-                                    }
-                                    let _ = memory::delete(&place, name);
-                                }
+                        .and_then(|matched_notes| {
+                            if dry_run || matched_notes.is_empty() {
+                                return Ok(matched_notes);
                             }
-                            (matched_notes, backups)
+                            // Every note's version is kept before any note is deleted: a copy
+                            // that cannot be stored deletes nothing.
+                            let store = Store::open_writer(&db_path).map_err(internal)?;
+                            for name in &matched_notes {
+                                let before = memory::current(&place, name)
+                                    .map_err(|e| ("internal", e.to_string()))?;
+                                let Some(before) = before else { continue };
+                                let copy = Kept {
+                                    id: format!("forget-{}", sys::random_hex(6)),
+                                    bot: Some(bot.clone()),
+                                    conversation: String::new(),
+                                    path: place.path(name),
+                                    earlier: Some(before),
+                                    after: None,
+                                    who: "user",
+                                    at: now_ms(),
+                                    change: None,
+                                    copies: 1,
+                                    turn_id: None,
+                                    undone: false,
+                                };
+                                store.keep(Owner::Bot(&bot), &copy).map_err(internal)?;
+                            }
+                            for name in &matched_notes {
+                                let _ = memory::delete(&place, name);
+                            }
+                            Ok(matched_notes)
                         });
                     let _ = tx.send(Msg::MemoryForgotten {
                         client,
@@ -8049,9 +8078,18 @@ impl Core {
         let roots = self.undo_roots(&bot);
         let whole = self.store.whole_disk(&bot).map_err(internal)?;
         self.undoing.insert(bot.clone());
-        let (tx, id) = (self.tx.clone(), id.clone());
+        let (tx, id, db_path) = (self.tx.clone(), id.clone(), paths::db());
         thread::spawn(move || {
-            let outcome = undo::undo_change(&copies, &roots, whole, force);
+            // Each version is kept here, from a connection of its own, before its file is
+            // replaced: a copy that cannot be stored leaves the file as it is.
+            let outcome = match Store::open_writer(&db_path) {
+                Ok(store) => undo::undo_change(&copies, &roots, whole, force, |b| {
+                    store.keep(Owner::Bot(&bot), b).map_err(|e| e.to_string())
+                }),
+                Err(e) => undo::ChangeUndoOutcome {
+                    result: Err(undo::Failure::Other(format!("the store is not open: {e}"))),
+                },
+            };
             let _ = tx.send(Msg::ChangeUndone {
                 client,
                 id,

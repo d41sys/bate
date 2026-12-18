@@ -1171,6 +1171,17 @@ pub fn delete(bot: &str, name: &str) -> io::Result<bool> {
     Ok(found)
 }
 
+/// Takes back a skill an install wrote for a bot that was deleted meanwhile, and the empty
+/// folders the install made for it (`remove_dir` takes none that holds anything).
+pub fn drop_orphan(bot: &str, name: &str) {
+    if let Err(e) = delete(bot, name) {
+        log!("bot {bot}: skill `{name}` of a deleted bot not removed: {e}");
+    }
+    let dir = paths::bot_dir(bot);
+    let _ = fs::remove_dir(dir.join(DIR));
+    let _ = fs::remove_dir(dir);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

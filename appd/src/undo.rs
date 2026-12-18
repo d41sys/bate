@@ -50,11 +50,8 @@ pub struct TurnUndoOutcome {
     pub result: Result<(), Failure>,
 }
 
-/// Result of running a single-change undo off the core thread. `backups` holds `"user"` versions
-/// of any files replaced before completion (or before a mid-apply I/O failure) so the core thread
-/// can persist them in SQLite.
+/// Result of running a single-change undo off the core thread.
 pub struct ChangeUndoOutcome {
-    pub backups: Vec<Kept>,
     pub result: Result<(), Failure>,
 }
 
@@ -402,6 +399,7 @@ pub fn undo_change(
     roots: &[PathBuf],
     whole: bool,
     force: bool,
+    mut keep: impl FnMut(&Kept) -> Result<(), String>,
 ) -> ChangeUndoOutcome {
     let mut found = Vec::with_capacity(copies.len());
     for kept in copies {
@@ -409,20 +407,17 @@ pub fn undo_change(
             Ok(pair) => pair,
             Err(e) => {
                 return ChangeUndoOutcome {
-                    backups: Vec::new(),
                     result: Err(e.into()),
                 };
             }
         };
         if !force && now.sum != kept.after {
             return ChangeUndoOutcome {
-                backups: Vec::new(),
                 result: Err(Failure::Changed(kept.path.clone())),
             };
         }
         found.push((kept, place, now));
     }
-    let mut backups = Vec::new();
     for (kept, place, now) in found {
         let earlier = kept.earlier.as_deref();
         // Nothing to remove where the change made a file that is not there (forced).
@@ -435,24 +430,15 @@ pub fn undo_change(
                 Ok(place) => place,
                 Err(e) => {
                     return ChangeUndoOutcome {
-                        backups,
                         result: Err(e.into()),
                     };
                 }
             },
         };
-        let applied = match earlier {
-            Some(bytes) => dir.put(&name, bytes, now.mode.or(Some(0o644))),
-            None => dir.remove(&name).map(|_| ()),
-        };
-        if let Err(e) = applied {
-            return ChangeUndoOutcome {
-                backups,
-                result: Err(e.into()),
-            };
-        }
+        // The version on disk is kept before it is replaced: if it cannot be kept, the file is
+        // left as it is.
         if let Some(bytes) = now.bytes {
-            backups.push(Kept {
+            let backup = Kept {
                 id: random_hex(8),
                 conversation: kept.conversation.clone(),
                 path: kept.path.clone(),
@@ -465,13 +451,24 @@ pub fn undo_change(
                 turn_id: None,
                 bot: None,
                 undone: false,
-            });
+            };
+            if let Err(e) = keep(&backup) {
+                return ChangeUndoOutcome {
+                    result: Err(Failure::Other(format!("the version was not kept: {e}"))),
+                };
+            }
+        }
+        let applied = match earlier {
+            Some(bytes) => dir.put(&name, bytes, now.mode.or(Some(0o644))),
+            None => dir.remove(&name).map(|_| ()),
+        };
+        if let Err(e) = applied {
+            return ChangeUndoOutcome {
+                result: Err(e.into()),
+            };
         }
     }
-    ChangeUndoOutcome {
-        backups,
-        result: Ok(()),
-    }
+    ChangeUndoOutcome { result: Ok(()) }
 }
 
 #[cfg(test)]

@@ -15111,6 +15111,65 @@ fn text_of(path: impl AsRef<Path>) -> String {
     fs::read_to_string(path).unwrap()
 }
 
+/// Makes the store refuse every new kept copy, as a full disk would.
+fn refuse_kept_copies(home: &Path) {
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_copies BEFORE INSERT ON file_copies \
+         BEGIN SELECT RAISE(ABORT, 'no room'); END;",
+    )
+    .unwrap();
+}
+
+fn allow_kept_copies(home: &Path) {
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch("DROP TRIGGER no_copies;").unwrap();
+}
+
+#[test]
+fn undo_leaves_the_file_as_it_is_when_the_version_on_disk_cannot_be_kept() {
+    let home = home("undo-keep-fails");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let edited = dir.join("a.txt");
+    fs::write(&edited, "old").unwrap();
+    let id = change(&mut w, &bot, "n1", &edited, "new");
+
+    refuse_kept_copies(&home);
+    let args = json!({"bot": bot, "change": id});
+    assert_eq!(refused(&mut w, "undo_change", args.clone()), "internal");
+    assert_eq!(text_of(&edited), "new");
+
+    // Once it can be kept, the same undo goes through and the version it replaced is kept.
+    allow_kept_copies(&home);
+    w.ok("undo_change", args);
+    assert_eq!(text_of(&edited), "old");
+}
+
+#[test]
+fn forget_memory_deletes_no_note_when_its_version_cannot_be_kept() {
+    let home = home("forget-keep-fails");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "tea.md", "text": "tea is nice"}),
+    );
+
+    refuse_kept_copies(&home);
+    let args = json!({"bot": bot, "text": "tea", "dryRun": false});
+    assert_eq!(refused(&mut w, "forget_memory", args.clone()), "internal");
+    assert_eq!(names_of(&mut w, &bot), ["tea.md"]);
+
+    allow_kept_copies(&home);
+    let applied = w.ok("forget_memory", args);
+    assert_eq!(applied["removedNotes"], json!(["tea.md"]));
+    assert!(names_of(&mut w, &bot).is_empty());
+}
+
 #[test]
 fn undo_puts_back_the_earlier_text_or_removes_a_file_the_change_made_and_stays_undone_after_a_restart()
  {
