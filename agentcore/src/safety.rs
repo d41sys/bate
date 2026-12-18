@@ -1166,6 +1166,10 @@ struct SecretMatch {
 
 /// Returns `true` when an ambient environment variable name is likely to carry credentials,
 /// tokens, keys, or secrets and must be stripped before spawning child processes.
+///
+/// INTEGRATION: byte-identical to `proto::safety::is_sensitive_env_name`, which `proto` does
+/// not yet expose on this branch. Once it does, delete this function and put
+/// `pub use proto::safety::is_sensitive_env_name;` in its place.
 pub fn is_sensitive_env_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     if upper.starts_with("AWS_") {

@@ -774,6 +774,15 @@ fn build_cli_command_in(
     p: &TurnParams,
     mcp_temp_base: &Path,
 ) -> io::Result<(Command, Option<TempMcpConfig>)> {
+    if p.mode == TurnMode::Plan && matches!(p.kind, Kind::Pi | Kind::Omp | Kind::OpenCode) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "plan mode cannot be enforced for {}: it would run with write access; turn plan mode off or use a different agent",
+                p.kind.default_bin()
+            ),
+        ));
+    }
     let mut cmd = Command::new(&p.program);
     proto::safety::strip_sensitive_env(&mut cmd);
     cmd.current_dir(&p.work)
@@ -795,8 +804,20 @@ fn build_cli_command_in(
                 "--verbose",
                 "--include-partial-messages",
             ]);
-            if p.mode == TurnMode::Plan {
-                cmd.args(["--permission-mode", "plan"]);
+            // Headless, nobody can answer a permission prompt, so what is not allowed here is
+            // denied. Act: edits are accepted (the engine's sandbox confines them to the folders
+            // the bot may write) and only Bate's own bridged tools are pre-approved, because the
+            // service asks the person before it runs them. Shell and other tools stay denied.
+            match p.mode {
+                TurnMode::Plan => {
+                    cmd.args(["--permission-mode", "plan"]);
+                }
+                TurnMode::Act => {
+                    cmd.args(["--permission-mode", "acceptEdits"]);
+                    if p.connectors.iter().any(|c| c.name == "bate" && c.enabled) {
+                        cmd.args(["--allowedTools", "mcp__bate"]);
+                    }
+                }
             }
             if !p
                 .extra_args
@@ -1355,8 +1376,13 @@ mod tests {
             "must never skip permissions: {args:?}"
         );
         assert!(
-            !args.contains(&"--permission-mode"),
-            "act mode should not force a bypass permission mode: {args:?}"
+            args.windows(2)
+                .any(|w| w == ["--permission-mode", "acceptEdits"]),
+            "act mode must accept edits only: {args:?}"
+        );
+        assert!(
+            !args.contains(&"--allowedTools"),
+            "no bridge, nothing pre-approved: {args:?}"
         );
 
         let plan = sample_turn_params(Kind::Claude, TurnMode::Plan, Some("sess-1"));
@@ -1367,6 +1393,46 @@ mod tests {
             args.windows(2).any(|w| w == ["--permission-mode", "plan"]),
             "plan mode must pass --permission-mode plan: {args:?}"
         );
+    }
+
+    #[test]
+    fn claude_act_preapproves_only_the_bate_bridge() {
+        let mut act = sample_turn_params(Kind::Claude, TurnMode::Act, None);
+        act.connectors = vec![Connector {
+            name: "bate".into(),
+            enabled: true,
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+            transport: Transport::Stdio {
+                command: "/usr/bin/true".into(),
+                args: Vec::new(),
+                env: Default::default(),
+            },
+        }];
+        let (cmd, _guard) = build_cli_command(&act).unwrap();
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--allowedTools", "mcp__bate"]),
+            "{args:?}"
+        );
+        assert!(!args.contains(&"Bash"), "{args:?}");
+    }
+
+    #[test]
+    fn plan_mode_is_refused_for_kinds_that_cannot_enforce_it() {
+        for kind in [Kind::Pi, Kind::Omp, Kind::OpenCode] {
+            let err = build_cli_command(&sample_turn_params(kind, TurnMode::Plan, None))
+                .err()
+                .expect("plan mode must be refused");
+            assert!(err.to_string().contains("plan mode"), "{err}");
+            assert!(
+                build_cli_command(&sample_turn_params(kind, TurnMode::Act, None)).is_ok(),
+                "act mode still runs"
+            );
+        }
     }
 
     #[test]

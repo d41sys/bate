@@ -7471,11 +7471,15 @@ impl Core {
         };
         self.counter += 1;
         let generation = self.counter;
-        let mcp_bridge = if cli_args.is_some() {
+        // Of the direct CLI kinds only Claude reads connectors; the others get no bridge.
+        let mcp_bridge = if let Some(cli) = cli_args {
+            let reads_connectors = cli.first().is_some_and(|k| {
+                k.eq_ignore_ascii_case("claude") || k.eq_ignore_ascii_case("claude-code")
+            });
             let bate_disabled = connectors.iter().any(|c| c.name == "bate" && !c.enabled);
             let connector_never =
                 self.store.level(bot, Kind::Connector).map_err(internal)? == Level::Never;
-            if !bate_disabled && !connector_never {
+            if reads_connectors && !bate_disabled && !connector_never {
                 match std::env::current_exe() {
                     Ok(appd_exe) => Some(
                         BridgeHandle::start_stdio(
