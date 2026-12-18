@@ -1,13 +1,13 @@
-//! Local Push-to-Talk voice capture, on-device transcription, and TTS text hardening for the
+//! Local click-to-dictate voice capture, on-device transcription, and TTS text hardening for the
 //! native macOS window.
 //!
 //! Capture and transcription run strictly off the UI thread behind [`VoiceBackend`], using
 //! macOS on-device Speech recognition (`requiresOnDeviceRecognition = true`) in production and a
 //! deterministic in-memory [`MockVoiceBackend`] in tests (zero real microphone, zero sleeps).
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ pub const MAX_TRANSCRIPT_BYTES: usize = 8 * 1024;
 pub const MAX_STDERR_BYTES: usize = 2 * 1024;
 /// Maximum UTF-8 bytes accepted for local read-aloud TTS input.
 pub const MAX_TTS_BYTES: usize = 16 * 1024;
-/// Maximum wall-clock duration a single Push-to-Talk capture may stay open before timing out.
+/// Maximum wall-clock duration a single click-to-dictate capture may stay open before timing out.
 pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Maximum time waited after stopping capture for final on-device transcription output.
 pub const FINALIZE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -32,7 +32,7 @@ pub const VOICE_ERROR: &str = "voice-error";
 /// Element key for the inline voice error dismiss button.
 pub const VOICE_ERROR_DISMISS: &str = "voice-error-dismiss";
 
-/// Current state of the native Push-to-Talk voice controller.
+/// Current state of the native click-to-dictate voice controller.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum VoiceState {
     #[default]
@@ -45,6 +45,10 @@ pub enum VoiceState {
 /// Asynchronous lifecycle event produced by a [`VoiceBackend`] worker thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VoiceEvent {
+    /// The microphone is open: capture has really begun.
+    Listening,
+    /// This backend cannot run on this Mac; the system's Dictation is used instead.
+    Unavailable,
     Transcribing,
     Transcript(String),
     Error(String),
@@ -54,7 +58,7 @@ pub enum VoiceEvent {
 /// Callback invoked by a [`VoiceBackend`] off the UI thread when capture state changes.
 pub type VoiceCallback = Box<dyn Fn(VoiceEvent) + Send + Sync>;
 
-/// An active Push-to-Talk capture session returned by [`VoiceBackend::start`].
+/// An active click-to-dictate capture session returned by [`VoiceBackend::start`].
 pub trait VoiceSession: Send {
     /// Stops microphone capture and requests final transcription output.
     fn finish(&mut self);
@@ -183,7 +187,7 @@ pub fn append_transcript(draft: &str, transcript: &str) -> String {
     }
 }
 
-/// State machine driving Push-to-Talk voice input in the native window.
+/// State machine driving click-to-dictate voice input in the native window.
 #[derive(Default)]
 pub struct VoiceController {
     state: VoiceState,
@@ -214,6 +218,11 @@ impl VoiceController {
             VoiceState::Error(msg) => Some(msg.as_str()),
             _ => None,
         }
+    }
+
+    /// Whether `generation` is the session that was started last.
+    pub fn is_current(&self, generation: u64) -> bool {
+        generation == self.generation
     }
 
     pub fn has_backend(&self) -> bool {
@@ -302,6 +311,7 @@ impl VoiceController {
             return None;
         }
         match event {
+            VoiceEvent::Listening => None,
             VoiceEvent::Transcribing => {
                 if matches!(self.state, VoiceState::Listening) {
                     self.state = VoiceState::Transcribing;
@@ -324,7 +334,7 @@ impl VoiceController {
                 self.state = VoiceState::Error(display);
                 None
             }
-            VoiceEvent::Cancelled => {
+            VoiceEvent::Cancelled | VoiceEvent::Unavailable => {
                 self.session = None;
                 self.state = VoiceState::Idle;
                 None
@@ -383,13 +393,33 @@ impl Drop for SubprocessSession {
     }
 }
 
-/// Runs a local subprocess off the UI thread with `env_clear()`, `.process_group(0)` + `killpg`,
+/// What a helper program may see of the environment: where the person's files and temporary
+/// files are (the toolchain needs both) and the system's own programs. Nothing else.
+fn safe_env(cmd: &mut Command) -> &mut Command {
+    cmd.env_clear().env("PATH", "/usr/bin:/bin");
+    for key in ["HOME", "TMPDIR"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd
+}
+
+/// The helper says on stderr, as a whole line, that the microphone is open.
+const READY_LINE: &[u8] = b"bate-voice-ready\n";
+
+/// Runs a local subprocess off the UI thread with a minimal environment (`safe_env`), `.process_group(0)` + `killpg`,
 /// stdin-EOF stop signalling, and bounded stdout/stderr collection.
 pub struct SubprocessVoiceBackend {
     program: String,
     args: Vec<String>,
     capture_timeout: Duration,
     finalize_timeout: Duration,
+    /// A check that the program can run at all, and the sign the program gives once the
+    /// microphone is open. Set, the backend reports [`VoiceEvent::Unavailable`] when the check or
+    /// the start fails, and [`VoiceEvent::Listening`] when the program says it is ready; unset,
+    /// it reports neither.
+    preflight: Option<(String, Vec<String>)>,
 }
 
 impl SubprocessVoiceBackend {
@@ -399,7 +429,13 @@ impl SubprocessVoiceBackend {
             args,
             capture_timeout: CAPTURE_TIMEOUT,
             finalize_timeout: FINALIZE_TIMEOUT,
+            preflight: None,
         }
+    }
+
+    pub fn with_preflight(mut self, program: impl Into<String>, args: Vec<String>) -> Self {
+        self.preflight = Some((program.into(), args));
+        self
     }
 
     pub fn with_timeouts(mut self, capture: Duration, finalize: Duration) -> Self {
@@ -425,11 +461,13 @@ impl VoiceBackend for SubprocessVoiceBackend {
         let args = self.args.clone();
         let capture_timeout = self.capture_timeout;
         let finalize_timeout = self.finalize_timeout;
+        let preflight = self.preflight.clone();
 
         std::thread::spawn(move || {
             run_subprocess_worker(
                 program,
                 args,
+                preflight,
                 capture_timeout,
                 finalize_timeout,
                 worker_control,
@@ -444,14 +482,42 @@ impl VoiceBackend for SubprocessVoiceBackend {
 fn run_subprocess_worker(
     program: String,
     args: Vec<String>,
+    preflight: Option<(String, Vec<String>)>,
     capture_timeout: Duration,
     finalize_timeout: Duration,
     control: Arc<(Mutex<SubprocessControl>, Condvar)>,
     on_event: VoiceCallback,
 ) {
+    let on_event = Arc::new(on_event);
+    let emit = {
+        let on_event = Arc::clone(&on_event);
+        move |ev: VoiceEvent| (*on_event)(ev)
+    };
+    let announces = preflight.is_some();
+    if let Some((check, check_args)) = &preflight {
+        let mut probe = Command::new(check);
+        safe_env(probe.args(check_args))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        probe.process_group(0);
+        if !probe.status().is_ok_and(|status| status.success()) {
+            emit(VoiceEvent::Unavailable);
+            return;
+        }
+        let cancelled = control
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancelled;
+        if cancelled {
+            emit(VoiceEvent::Cancelled);
+            return;
+        }
+    }
     let mut cmd = Command::new(&program);
-    cmd.args(&args)
-        .env_clear()
+    safe_env(cmd.args(&args))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -460,8 +526,12 @@ fn run_subprocess_worker(
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
+        Err(_) if announces => {
+            emit(VoiceEvent::Unavailable);
+            return;
+        }
         Err(e) => {
-            on_event(VoiceEvent::Error(format!(
+            emit(VoiceEvent::Error(format!(
                 "Could not start local voice capture: {e}"
             )));
             return;
@@ -480,7 +550,7 @@ fn run_subprocess_worker(
             kill_process_group(pid);
             let _ = child.kill();
             let _ = child.wait();
-            on_event(VoiceEvent::Cancelled);
+            emit(VoiceEvent::Cancelled);
             return;
         }
         ctrl.child_pid = Some(pid);
@@ -500,15 +570,38 @@ fn run_subprocess_worker(
         }
         buf
     });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut err) = stderr {
-            let _ = (&mut err)
-                .take(MAX_STDERR_BYTES as u64)
-                .read_to_end(&mut buf);
-        }
-        buf
-    });
+    let ready = Arc::new(AtomicBool::new(!announces));
+    let stderr_thread = {
+        let ready = Arc::clone(&ready);
+        let emit = emit.clone();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(err) = stderr {
+                let mut reader = BufReader::new(err);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    // Bounded per line; what does not fit in `buf` is read and dropped, so the
+                    // helper never blocks on a full pipe.
+                    let read = (&mut reader)
+                        .take(MAX_STDERR_BYTES as u64)
+                        .read_until(b'\n', &mut line);
+                    if !matches!(read, Ok(n) if n > 0) {
+                        break;
+                    }
+                    if line == READY_LINE {
+                        if !ready.swap(true, Ordering::SeqCst) {
+                            emit(VoiceEvent::Listening);
+                        }
+                    } else if buf.len() < MAX_STDERR_BYTES {
+                        let room = MAX_STDERR_BYTES - buf.len();
+                        buf.extend_from_slice(&line[..line.len().min(room)]);
+                    }
+                }
+            }
+            buf
+        })
+    };
 
     let started = Instant::now();
     let mut finalize_deadline: Option<Instant> = None;
@@ -569,24 +662,24 @@ fn run_subprocess_worker(
     let stderr_bytes = stderr_thread.join().unwrap_or_default();
 
     if was_cancelled {
-        on_event(VoiceEvent::Cancelled);
+        emit(VoiceEvent::Cancelled);
         return;
     }
     if timed_out {
-        on_event(VoiceEvent::Error(
+        emit(VoiceEvent::Error(
             "Voice capture timed out before transcription finished.".to_owned(),
         ));
         return;
     }
     let Some(status) = status else {
-        on_event(VoiceEvent::Error(
+        emit(VoiceEvent::Error(
             "Local voice capture stopped unexpectedly.".to_owned(),
         ));
         return;
     };
     if status.success() {
         let transcript = sanitize_transcript(&stdout_bytes);
-        on_event(VoiceEvent::Transcript(transcript));
+        emit(VoiceEvent::Transcript(transcript));
         return;
     }
 
@@ -604,6 +697,12 @@ fn run_subprocess_worker(
                 .to_owned()
         }
         Some(6) => "No microphone input device is available.".to_owned(),
+        _ if announces && !ready.load(Ordering::SeqCst) => {
+            // The helper stopped before the microphone opened, and not for a reason of the person's
+            // own (a refused permission, a missing language): this Mac cannot run it.
+            emit(VoiceEvent::Unavailable);
+            return;
+        }
         _ => {
             let detail = sanitize_transcript(&stderr_bytes);
             if detail.is_empty() {
@@ -613,10 +712,10 @@ fn run_subprocess_worker(
             }
         }
     };
-    on_event(VoiceEvent::Error(message));
+    emit(VoiceEvent::Error(message));
 }
 
-/// Local macOS Push-to-Talk backend powered by `AVFoundation` + on-device `SFSpeechRecognizer`
+/// Local macOS click-to-dictate backend powered by `AVFoundation` + on-device `SFSpeechRecognizer`
 /// (`requiresOnDeviceRecognition = true`). Never sends audio to any cloud endpoint.
 #[cfg(target_os = "macos")]
 pub struct MacVoiceBackend {
@@ -713,6 +812,7 @@ do {
     task.cancel()
     exit(6)
 }
+FileHandle.standardError.write("bate-voice-ready\n".data(using: .utf8)!)
 
 while FileHandle.standardInput.availableData.count > 0 {}
 
@@ -739,6 +839,11 @@ impl Default for MacVoiceBackend {
             inner: SubprocessVoiceBackend::new(
                 "/usr/bin/swift",
                 vec!["-e".to_owned(), ON_DEVICE_PTT_SWIFT.to_owned()],
+            )
+            // The toolchain may be absent (it comes with Xcode or the Command Line Tools).
+            .with_preflight(
+                "/usr/bin/xcrun",
+                vec!["--find".to_owned(), "swift".to_owned()],
             ),
         }
     }
@@ -757,6 +862,7 @@ impl VoiceBackend for MacVoiceBackend {
 struct MockInner {
     start_error: Option<String>,
     on_finish: Option<VoiceEvent>,
+    hold_listening: bool,
     active_callback: Option<Arc<VoiceCallback>>,
 }
 
@@ -796,6 +902,15 @@ impl MockVoiceBackend {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .on_finish = event;
+    }
+
+    /// While set, `start()` succeeds without saying the microphone is open (the person's
+    /// permission or the toolchain is still pending); `deliver(VoiceEvent::Listening)` opens it.
+    pub fn set_hold_listening(&self, hold: bool) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hold_listening = hold;
     }
 
     /// Delivers `event` to the currently active session callback, if any.
@@ -858,6 +973,9 @@ impl VoiceBackend for MockVoiceBackend {
         self.started.fetch_add(1, Ordering::SeqCst);
         let callback = Arc::new(on_event);
         inner.active_callback = Some(Arc::clone(&callback));
+        if !inner.hold_listening {
+            callback(VoiceEvent::Listening);
+        }
         Ok(Box::new(MockSession {
             finished: Arc::clone(&self.finished),
             cancelled: Arc::clone(&self.cancelled),
@@ -891,6 +1009,10 @@ mod tests {
         assert_eq!(ctrl.state(), &VoiceState::Listening);
         assert!(ctrl.is_listening());
         assert_eq!(mock.started_count(), 1);
+        let (opened_gen, opened) = rx.recv().expect("the microphone is reported open");
+        assert_eq!((opened_gen, &opened), (generation, &VoiceEvent::Listening));
+        assert_eq!(ctrl.on_event(opened_gen, opened), None);
+        assert_eq!(ctrl.state(), &VoiceState::Listening);
 
         assert!(ctrl.stop_listening());
         assert_eq!(ctrl.state(), &VoiceState::Transcribing);
@@ -1015,7 +1137,7 @@ mod tests {
             "/bin/sh",
             vec![
                 "-c".to_owned(),
-                "cat >/dev/null; printf 'heard %s\\n' \"${HOME:-empty}\"".to_owned(),
+                "cat >/dev/null; printf 'heard %s %s %s\\n' \"$HOME\" \"$PATH\" \"${LOGNAME:-empty}\"".to_owned(),
             ],
         );
         let (tx, rx) = mpsc::channel();
@@ -1028,7 +1150,12 @@ mod tests {
         let ev = rx
             .recv_timeout(Duration::from_secs(5))
             .expect("transcript event");
-        assert_eq!(ev, VoiceEvent::Transcript("heard empty".to_owned()));
+        // Only the person's home, and the system's own programs, are seen; no other variable.
+        let home = std::env::var("HOME").expect("HOME");
+        assert_eq!(
+            ev,
+            VoiceEvent::Transcript(format!("heard {home} /usr/bin:/bin empty"))
+        );
     }
 
     #[cfg(unix)]

@@ -1,4 +1,4 @@
-//! Headless GUI & state integration tests for native Push-to-Talk voice steering,
+//! Headless GUI & state integration tests for native click-to-dictate voice steering,
 //! instant echo-safe barge-in interruption, and local read-aloud TTS lifecycle.
 
 #![cfg(feature = "gui")]
@@ -6,7 +6,7 @@
 mod support;
 
 use native::app::COMPOSER;
-use native::shell;
+use native::shell::{self, Dictation};
 use native::system::Voice;
 use native::voice::{
     MockVoiceBackend, VOICE_ERROR, VOICE_ERROR_DISMISS, VOICE_STATUS, VoiceEvent, VoiceState,
@@ -70,8 +70,9 @@ fn ptt_barge_in_aborts_running_turn_and_halts_active_tts() {
     settle(&mut w.rt, |a| a.working());
     assert!(requests_of(&w.service, "abort").is_empty());
 
-    // Activating Push-to-Talk must immediately stop TTS AND dispatch `abort`.
+    // Activating click-to-dictate must immediately stop TTS AND dispatch `abort`.
     press(&mut w, shell::DICTATE);
+    settle(&mut w.rt, |a| a.reading.is_none());
 
     assert_eq!(
         tts.stopped_count(),
@@ -243,4 +244,86 @@ fn escape_cancels_active_ptt_and_tts_stops_on_submit_and_conversation_switch() {
         "starting a new conversation must stop active TTS"
     );
     assert_eq!(w.rt.state().reading, None);
+}
+
+#[derive(Clone, Default)]
+struct CountingDictation(Arc<AtomicUsize>);
+
+impl Dictation for CountingDictation {
+    fn start(&self) -> Result<(), String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_failed_start_leaves_the_running_turn_and_the_reading_alone() {
+    let mut w = opened("b1");
+    let tts = RecordingVoice::default();
+    let mock = MockVoiceBackend::default();
+    mock.set_start_error(Some("Microphone access is denied.".to_owned()));
+    w.rt.update(|app, _| {
+        app.set_voice(Box::new(tts.clone()));
+        app.set_voice_backend(Arc::new(mock.clone()));
+        app.read_aloud(14, "Reading a reply aloud.");
+    });
+    w.service
+        .say("b1", json!({"type": "turn_start", "nonce": "live-1"}));
+    settle(&mut w.rt, |a| a.working());
+
+    press(&mut w, shell::DICTATE);
+
+    assert!(matches!(w.rt.state().voice_state(), VoiceState::Error(_)));
+    assert!(w.rt.state().working(), "the turn is still running");
+    assert_eq!(w.rt.state().reading, Some(14));
+    assert_eq!(tts.stopped_count(), 0);
+    assert!(requests_of(&w.service, "abort").is_empty());
+}
+
+#[test]
+fn the_turn_yields_only_when_the_microphone_is_open() {
+    let mut w = opened("b1");
+    let tts = RecordingVoice::default();
+    let mock = MockVoiceBackend::default();
+    mock.set_hold_listening(true);
+    w.rt.update(|app, _| {
+        app.set_voice(Box::new(tts.clone()));
+        app.set_voice_backend(Arc::new(mock.clone()));
+        app.read_aloud(14, "Reading a reply aloud.");
+    });
+    w.service
+        .say("b1", json!({"type": "turn_start", "nonce": "live-1"}));
+    settle(&mut w.rt, |a| a.working());
+
+    press(&mut w, shell::DICTATE);
+    assert_eq!(w.rt.state().voice_state(), &VoiceState::Listening);
+    assert!(w.rt.state().working());
+    assert_eq!(w.rt.state().reading, Some(14));
+    assert!(requests_of(&w.service, "abort").is_empty());
+
+    mock.deliver(VoiceEvent::Listening);
+    settle(&mut w.rt, |a| a.reading.is_none());
+    w.service
+        .wait_request(|r| r["type"] == "abort" && r["bot"] == "b1");
+    assert_eq!(tts.stopped_count(), 1);
+}
+
+#[test]
+fn an_unavailable_backend_falls_back_to_the_systems_dictation() {
+    let mut w = opened("b1");
+    let mock = MockVoiceBackend::default();
+    mock.set_hold_listening(true);
+    let dictation = CountingDictation::default();
+    w.rt.update(|app, _| {
+        app.shell.dictation = Box::new(dictation.clone());
+        app.set_voice_backend(Arc::new(mock.clone()));
+    });
+
+    press(&mut w, shell::DICTATE);
+    assert_eq!(dictation.0.load(Ordering::SeqCst), 0);
+
+    mock.deliver(VoiceEvent::Unavailable);
+    settle(&mut w.rt, |a| *a.voice_state() == VoiceState::Idle);
+    assert_eq!(dictation.0.load(Ordering::SeqCst), 1);
+    assert!(!has_key(&mut w.rt, VOICE_ERROR));
 }

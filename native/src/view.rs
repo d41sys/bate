@@ -1912,7 +1912,11 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         ),
         VoiceState::Idle | VoiceState::Error(_) => (
             "Dictate",
-            "Dictate with the system's Dictation (on this Mac)",
+            if app.has_voice_backend() {
+                "Dictate with speech recognition on this Mac (click to start, click again to stop)"
+            } else {
+                "Dictate with the system's Dictation (on this Mac)"
+            },
             Color::TRANSPARENT,
             k.fg_muted,
         ),
@@ -2015,7 +2019,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .children((!starters::fresh(app)).then(|| el().h(SPACE_5).shrink(0.0)))
 }
 
-/// Compact inline pill next to the microphone button while Push-to-Talk is active.
+/// Compact inline pill next to the microphone button while click-to-dictate is active.
 fn voice_status_badge(app: &App, k: &Tokens) -> Option<V> {
     match app.voice_state() {
         VoiceState::Listening => Some(
@@ -2063,7 +2067,7 @@ fn voice_status_badge(app: &App, k: &Tokens) -> Option<V> {
     }
 }
 
-/// Inline dismissible alert above the composer when Push-to-Talk capture or permission fails.
+/// Inline dismissible alert above the composer when click-to-dictate capture or permission fails.
 fn voice_error_notice(app: &App, k: &Tokens) -> Option<V> {
     let why = match app.voice_state() {
         VoiceState::Error(msg) => msg.as_str(),

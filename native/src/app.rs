@@ -390,12 +390,17 @@ impl App {
         self.voice = voice;
     }
 
-    /// Configures the local Push-to-Talk voice capture and transcription backend.
+    /// Configures the local click-to-dictate voice capture and transcription backend.
     pub fn set_voice_backend(&mut self, backend: std::sync::Arc<dyn crate::voice::VoiceBackend>) {
         self.voice_ptt.set_backend(backend);
     }
 
-    /// Current state of the Push-to-Talk voice controller.
+    /// Whether the window records and transcribes by itself (else the system's Dictation).
+    pub fn has_voice_backend(&self) -> bool {
+        self.voice_ptt.has_backend()
+    }
+
+    /// Current state of the click-to-dictate voice controller.
     pub fn voice_state(&self) -> &crate::voice::VoiceState {
         self.voice_ptt.state()
     }
@@ -1259,20 +1264,17 @@ impl App {
         }
     }
 
-    // ---- Push-to-Talk voice steering & barge-in ----
+    // ---- Click-to-dictate voice steering & barge-in ----
 
-    /// Activates, finishes, or cancels Push-to-Talk voice capture.
+    /// Starts, finishes, or cancels voice capture: one click starts it, the next one stops it.
     ///
-    /// Starting capture performs instant echo-safe barge-in: active read-aloud TTS is killed
-    /// first so speaker output cannot bleed into the microphone, and any running turn is stopped
-    /// via `abort` so the bot yields cleanly for live steering.
+    /// Barge-in comes only once the microphone is really open (`barge_in`): until then a
+    /// running turn and a read-aloud go on, so a start that fails costs the person nothing. The
+    /// system's Dictation is used when there is no on-device backend, or when it cannot run on
+    /// this Mac.
     pub fn toggle_voice_ptt(&mut self, act: &mut Act) {
         match self.voice_ptt.state() {
             crate::voice::VoiceState::Idle | crate::voice::VoiceState::Error(_) => {
-                self.stop_reading();
-                if self.working() {
-                    self.stop();
-                }
                 act.focus(COMPOSER);
                 if self.voice_ptt.has_backend() {
                     self.shell.dictation_error = None;
@@ -1286,7 +1288,7 @@ impl App {
                         let _ = self.voice_ptt.start(|_, _| {});
                     }
                 } else {
-                    crate::shell::dictate(self);
+                    self.dictate_with_system();
                 }
             }
             crate::voice::VoiceState::Listening => {
@@ -1295,6 +1297,23 @@ impl App {
             crate::voice::VoiceState::Transcribing => {
                 self.voice_ptt.cancel();
             }
+        }
+    }
+
+    /// The system's Dictation starts; when it does, the bot and the voice yield to it.
+    fn dictate_with_system(&mut self) {
+        crate::shell::dictate(self);
+        if self.shell.dictation_error.is_none() {
+            self.barge_in();
+        }
+    }
+
+    /// The microphone is open: the voice that reads aloud is stopped, so that it is not heard
+    /// by the microphone, and a running turn is stopped, so that the bot yields.
+    fn barge_in(&mut self) {
+        self.stop_reading();
+        if self.working() {
+            self.stop();
         }
     }
 
@@ -1317,6 +1336,18 @@ impl App {
         event: crate::voice::VoiceEvent,
         act: &mut Act,
     ) {
+        let current = self.voice_ptt.is_current(generation);
+        match event {
+            crate::voice::VoiceEvent::Listening if current && self.voice_ptt.is_listening() => {
+                self.barge_in();
+            }
+            crate::voice::VoiceEvent::Unavailable if current => {
+                self.voice_ptt.on_event(generation, event);
+                self.dictate_with_system();
+                return;
+            }
+            _ => {}
+        }
         if let Some(transcript) = self.voice_ptt.on_event(generation, event)
             && !transcript.is_empty()
         {
