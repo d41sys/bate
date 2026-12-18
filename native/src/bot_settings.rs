@@ -15,12 +15,15 @@ use crate::bot_settings_rows::{Ctx, key};
 use crate::bot_settings_usage as usage;
 use crate::forms;
 use crate::resource::Resource;
-use crate::state::Bot;
+use crate::state::{Bot, ExtraFolder};
 use crate::tokens::*;
 use serde_json::json;
 use weft::{Cx, El, col, el};
 
 type V = El<App>;
+
+/// Panel tag for choosing an extra sandbox folder in a bot's Settings.
+pub const EXTRA_FOLDER_PANEL: &str = "bot-settings-extra-folder";
 
 #[derive(Debug, Default)]
 pub struct Page {
@@ -32,6 +35,8 @@ pub struct Page {
     pub secret_value: String,
     /// Client-side validation error for the direct-add Secrets form.
     pub secret_error: Option<String>,
+    /// Whether the "Add folder" control creates a read-write mount (defaults to read-only).
+    pub extra_folder_writable: bool,
 }
 
 impl Drop for Page {
@@ -47,6 +52,7 @@ struct Seen {
     hosts: Vec<String>,
     agent: Vec<String>,
     fast_model: Option<String>,
+    extra_folders: Vec<ExtraFolder>,
 }
 
 impl Seen {
@@ -62,8 +68,18 @@ impl Seen {
             hosts: bot.network.clone().unwrap_or_default(),
             agent: bot.agent.clone().unwrap_or_default(),
             fast_model: bot.fast_model.clone(),
+            extra_folders: bot.extra_folders.clone().unwrap_or_default(),
         }
     }
+}
+
+/// Fills the extra-folder path field when the person picks a directory from the system panel.
+pub fn chosen_extra_folder(app: &mut App, path: &std::path::Path) {
+    let Some(id) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
+        return;
+    };
+    let path = path.to_string_lossy().into_owned();
+    app.forms.set(&key(&id, "extra-folder-path"), &path);
 }
 
 /// The screen is shown: what it needs is asked for (`State::watch`, keys start `bot:`).
@@ -163,6 +179,10 @@ pub fn sync(app: &mut App) {
         app.forms.forget(&key(&bot.id, "secret-name"));
         app.forms.forget(&key(&bot.id, "secret-site"));
         app.forms.set_open(&key(&bot.id, "secret-add-open"), false);
+    }
+    if before.extra_folders != now.extra_folders {
+        app.forms.forget(&key(&bot.id, "extra-folder-path"));
+        app.bot_settings.extra_folder_writable = false;
     }
 }
 

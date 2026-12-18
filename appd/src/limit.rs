@@ -173,6 +173,9 @@ fn prepare_tmp(folder: &Path) -> io::Result<PathBuf> {
     Ok(folder.join(".tmp"))
 }
 
+/// Maximum number of extra host folders a single bot may mount inside its sandbox.
+pub const MAX_EXTRA_FOLDERS: usize = 16;
+
 /// An additional host folder granted to a sandboxed bot process.
 /// Defaults to `read_only: true` via [`ExtraFolder::read_only`] so extra mounts cannot write
 /// outside the bot's folder and project folder unless explicitly allowed.
@@ -254,6 +257,15 @@ pub fn validate_extra_folder(path: &Path) -> Result<String, String> {
     if segments.is_empty() {
         return Err("extra folder path cannot be `/`".to_owned());
     }
+    if matches!(
+        segments.as_slice(),
+        [a] if a == "users" || a == "home" || a == "root"
+    ) || matches!(
+        segments.as_slice(),
+        [a, _] if a == "users" || a == "home"
+    ) {
+        return Err("extra folder path cannot be a home directory".to_owned());
+    }
     for blocked in SENSITIVE_SEGMENTS {
         if segments.windows(blocked.len()).any(|window| {
             window
@@ -267,6 +279,72 @@ pub fn validate_extra_folder(path: &Path) -> Result<String, String> {
         }
     }
     Ok(raw.trim_end_matches('/').to_owned())
+}
+
+/// Why `folder` cannot be mounted as an extra folder, for a user whose home is `user` and a
+/// service whose data is in `app`.
+fn refused_extra_folder(folder: &Path, user: Option<&Path>, app: &Path) -> Option<&'static str> {
+    if folder.parent().is_none() || user.is_some_and(|home| home.starts_with(folder)) {
+        Some("your home folder, or a folder above it, cannot be mounted as an extra folder")
+    } else if app.starts_with(folder) {
+        Some("that folder holds Bate's own data")
+    } else if folder.starts_with(app) {
+        Some("a folder inside Bate's own data cannot be mounted as an extra folder")
+    } else {
+        None
+    }
+}
+
+/// Validates and canonicalizes a user-chosen extra folder path.
+///
+/// Expands a leading `~/`, checks the path before and after canonicalization so symlinks cannot
+/// escape into sensitive directories, the user's home root, or Bate's own data directory, and
+/// ensures the resolved target exists and is a directory.
+pub fn resolve_extra_folder(chosen: &str) -> Result<PathBuf, String> {
+    let user = std::env::var_os("HOME").map(PathBuf::from);
+    resolve_extra_folder_with_homes(chosen, user.as_deref(), &paths::home())
+}
+
+fn resolve_extra_folder_with_homes(
+    chosen: &str,
+    user: Option<&Path>,
+    app: &Path,
+) -> Result<PathBuf, String> {
+    if chosen.is_empty() {
+        return Err("extra folder path must not be empty".to_owned());
+    }
+    if chosen.chars().any(char::is_control) {
+        return Err("extra folder path must not contain control characters".to_owned());
+    }
+    if chosen == "~" {
+        return Err("extra folder path cannot be a home directory".to_owned());
+    }
+    let expanded = if let Some(rest) = chosen.strip_prefix("~/") {
+        let Some(home) = user else {
+            return Err("cannot expand `~/` without HOME".to_owned());
+        };
+        if rest.is_empty() || rest.chars().all(|c| c == '/') {
+            return Err("extra folder path cannot be a home directory".to_owned());
+        }
+        home.join(rest)
+    } else {
+        PathBuf::from(chosen)
+    };
+    validate_extra_folder(&expanded)?;
+    let canonical = expanded
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", expanded.display()))?;
+    if !canonical.is_dir() {
+        return Err(format!("{} is not a folder", canonical.display()));
+    }
+    validate_extra_folder(&canonical)?;
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let user_real = user.map(real);
+    let app_real = real(app);
+    if let Some(why) = refused_extra_folder(&canonical, user_real.as_deref(), &app_real) {
+        return Err(why.to_owned());
+    }
+    Ok(canonical)
 }
 
 /// Renders escaped Seatbelt SBPL subpath allow rules for `folders`.
@@ -399,12 +477,31 @@ fn sandbox_command_with_extra(
     app: &Path,
     egress: Option<&Egress>,
 ) -> io::Result<Command> {
+    if extra_folders.len() > MAX_EXTRA_FOLDERS {
+        return Err(io::Error::other(format!(
+            "at most {MAX_EXTRA_FOLDERS} extra folders per bot"
+        )));
+    }
+    let app = app.canonicalize()?;
+    let user_home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|p| p.canonicalize().unwrap_or(p));
     // Validate extra folders before and after canonicalization so symlinks cannot escape into
-    // sensitive credential directories, and Seatbelt sees real paths.
+    // sensitive credential directories, home root, or Bate's own data, and Seatbelt sees real paths.
     let mut resolved_extra = Vec::with_capacity(extra_folders.len());
     for extra in extra_folders {
         validate_extra_folder(&extra.path).map_err(io::Error::other)?;
         let canonical = extra.path.canonicalize()?;
+        if !canonical.is_dir() {
+            return Err(io::Error::other(format!(
+                "{} is not a folder",
+                canonical.display()
+            )));
+        }
+        validate_extra_folder(&canonical).map_err(io::Error::other)?;
+        if let Some(why) = refused_extra_folder(&canonical, user_home.as_deref(), &app) {
+            return Err(io::Error::other(why));
+        }
         let entry = if extra.read_only {
             ExtraFolder::read_only(canonical)
         } else {
@@ -422,7 +519,6 @@ fn sandbox_command_with_extra(
         folder.canonicalize()?,
         work.canonicalize()?,
     );
-    let app = app.canonicalize()?;
     let tmp = prepare_tmp(&folder)?;
     let param = |name: &str, path: &Path| {
         let mut param = OsString::from(format!("{name}="));
@@ -431,7 +527,8 @@ fn sandbox_command_with_extra(
     };
     // Without one, the program again: the sandbox needs a value, and that is let through anyway.
     let read = read.map_or(Ok(program.clone()), Path::canonicalize)?;
-    let policy = LandlockPolicy::for_bot(&program, &folder, &work, Some(&read), egress);
+    let policy = LandlockPolicy::for_bot(&program, &folder, &work, Some(&read), egress)
+        .with_extra_folders(&resolved_extra);
     policy.validate(&app).map_err(io::Error::other)?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
     let profile = match egress {
@@ -578,6 +675,18 @@ impl LandlockPolicy {
             timeout_secs: 120,
             max_output_bytes: 64 * 1024,
         }
+    }
+
+    /// Adds validated extra host folders to the Landlock policy.
+    pub fn with_extra_folders(mut self, extra_folders: &[ExtraFolder]) -> Self {
+        for extra in extra_folders {
+            if extra.read_only {
+                self.read_only_paths.push(extra.path.clone());
+            } else {
+                self.read_write_paths.push(extra.path.clone());
+            }
+        }
+        self
     }
 
     /// Validates that no read-write path grants access to filesystem roots or `app_home`.
@@ -1238,6 +1347,11 @@ for name in [
             "/",
             "///",
             "/.",
+            "/Users",
+            "/Users/alice",
+            "/home",
+            "/home/alice",
+            "/root",
             "/Users/alice/../bob",
             "/Users/alice/..",
             "/Users/alice/docs\0evil",
@@ -1287,5 +1401,148 @@ for name in [
 
         let bad = Path::new(OsStr::from_bytes(b"/tmp/extra-\xff-dir"));
         assert!(validate_extra_folder(bad).is_err());
+    }
+
+    #[test]
+    fn resolve_extra_folder_rejects_home_app_data_files_and_sensitive_symlinks() {
+        let root = TempDir::new("resolve-extra");
+        let fake_home = root.join("u");
+        let fake_app = fake_home.join("Library/Application Support/Bate");
+        let allowed = fake_home.join("docs");
+        let ssh = fake_home.join(".ssh");
+        let link_to_ssh = fake_home.join("innocent-link");
+        let link_to_app = fake_home.join("app-link");
+        let file = fake_home.join("notes.txt");
+        for dir in [&fake_home, &fake_app, &allowed, &ssh] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(&file, "hi").unwrap();
+        symlink(&ssh, &link_to_ssh).unwrap();
+        symlink(&fake_app, &link_to_app).unwrap();
+
+        // Tilde expansion resolves to canonical path.
+        let resolved =
+            resolve_extra_folder_with_homes("~/docs", Some(&fake_home), &fake_app).unwrap();
+        assert_eq!(resolved, allowed.canonicalize().unwrap());
+
+        // Home root, tilde, app data, enclosing Library, regular file, and symlinks are refused.
+        for bad in [
+            "~",
+            "~/",
+            "~/.ssh",
+            fake_home.to_str().unwrap(),
+            fake_app.to_str().unwrap(),
+            fake_home.join("Library").to_str().unwrap(),
+            link_to_ssh.to_str().unwrap(),
+            link_to_app.to_str().unwrap(),
+            file.to_str().unwrap(),
+        ] {
+            assert!(
+                resolve_extra_folder_with_homes(bad, Some(&fake_home), &fake_app).is_err(),
+                "expected `{bad}` to be refused"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sandbox_exec_enforces_extra_folder_read_only_and_read_write() {
+        let root = TempDir::new("extra-seatbelt");
+        let app = root.join("app");
+        let bot = root.join("bot");
+        let ro_dir = root.join("shared-ro");
+        let rw_dir = root.join("shared-rw");
+        let outside = root.join("outside");
+        let ssh_dir = root.join(".ssh");
+        let ssh_link = root.join("link-ssh");
+        for dir in [&app, &bot, &ro_dir, &rw_dir, &outside, &ssh_dir] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        symlink(&ssh_dir, &ssh_link).unwrap();
+        let ro_file = ro_dir.join("ref.txt");
+        let rw_file = rw_dir.join("work.txt");
+        let outside_file = outside.join("secret.txt");
+        fs::write(&ro_file, "RO_DATA").unwrap();
+        fs::write(&rw_file, "RW_INIT").unwrap();
+        fs::write(&outside_file, "OUTSIDE_SECRET").unwrap();
+
+        let extras = vec![
+            ExtraFolder::read_only(&ro_dir),
+            ExtraFolder {
+                path: rw_dir.clone(),
+                read_only: false,
+            },
+        ];
+
+        // 1. Reading RO extra folder succeeds.
+        let mut cmd =
+            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
+                .unwrap();
+        let out = cmd
+            .args(["-c", &format!("cat '{}'", ro_file.display())])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "RO_DATA");
+
+        // 2. Writing into RO extra folder is denied by Seatbelt.
+        let ro_write = ro_dir.join("nope.txt");
+        let mut cmd =
+            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
+                .unwrap();
+        let out = cmd
+            .args(["-c", &format!("echo x > '{}'", ro_write.display())])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "write to read-only extra folder must fail"
+        );
+        assert!(!ro_write.exists());
+
+        // 3. Reading and writing RW extra folder both succeed.
+        let rw_out = rw_dir.join("written.txt");
+        let mut cmd =
+            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
+                .unwrap();
+        let out = cmd
+            .args([
+                "-c",
+                &format!(
+                    "cat '{}' && echo OK > '{}'",
+                    rw_file.display(),
+                    rw_out.display()
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "RW_INIT");
+        assert_eq!(fs::read_to_string(&rw_out).unwrap().trim(), "OK");
+
+        // 4. Unmounted sibling outside folder remains denied.
+        let mut cmd =
+            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
+                .unwrap();
+        let out = cmd
+            .args(["-c", &format!("cat '{}'", outside_file.display())])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "outside folder must stay denied");
+
+        // 5. Symlink pointing to `.ssh` is refused before launching sandbox-exec.
+        let bad = vec![ExtraFolder::read_only(&ssh_link)];
+        assert!(
+            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &bad, &app, None)
+                .is_err()
+        );
     }
 }

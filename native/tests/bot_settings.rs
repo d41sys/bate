@@ -226,6 +226,98 @@ fn browser_profile_selector_lists_presets_and_saves_changes_via_set_bot() {
 }
 
 #[test]
+fn extra_folders_hydrate_render_badges_and_save_via_set_bot() {
+    let service = Fixture::start(Data::sample());
+    install(&service);
+    service.change(|d| {
+        d.bots[0]["extraFolders"] = json!([
+            {"path": "/Users/alice/reference", "readOnly": true}
+        ]);
+    });
+    let app = App::new(
+        Bridge::start(service.socket().to_path_buf()),
+        Zone::Fixed(0),
+        Some(picture_now()),
+        Some("b1"),
+    );
+    let mut rt = runtime(app, (1180.0, 760.0), 1.0, false);
+    settle(&mut rt, native::window::picture_ready);
+    let mut w = World { rt, service };
+    go_page(&mut w, SETTINGS_PAGE);
+    settle(&mut w.rt, |a| {
+        ["permissions", "usage", "secrets", "agents"]
+            .iter()
+            .all(|n| a.state.pages.get(&k("b1", n)).is_some())
+            && a.state.idle()
+    });
+    w.rt.finish_rows();
+
+    // Hydrated read-only folder renders with its path and Read-only badge.
+    assert!(shows(&mut w.rt, "Extra folders"));
+    assert!(shows(&mut w.rt, "/Users/alice/reference"));
+    assert!(shows(&mut w.rt, "Read-only"));
+    assert!(on(&mut w, &k("b1", "extra-folder-ro")));
+    assert!(disabled(&mut w, &k("b1", "extra-folder-add")));
+
+    // Toggle Read-only off, type a second folder, and add it as Read & write.
+    press(&mut w, &k("b1", "extra-folder-ro"));
+    assert!(!on(&mut w, &k("b1", "extra-folder-ro")));
+    replace(&mut w, &k("b1", "extra-folder-path"), "/Users/alice/shared");
+    press(&mut w, &k("b1", "extra-folder-add"));
+    assert_eq!(
+        the_request(&w, "set_bot"),
+        json!({
+            "bot": "b1",
+            "extraFolders": [
+                {"path": "/Users/alice/reference", "readOnly": true},
+                {"path": "/Users/alice/shared", "readOnly": false}
+            ]
+        })
+    );
+    bot_is(&mut w, |b| {
+        b.extra_folders.as_ref().is_some_and(|v| v.len() == 2)
+    });
+    saved(&mut w, &k("b1", "extra-folders"));
+    assert!(shows(&mut w.rt, "/Users/alice/shared"));
+    assert!(shows(&mut w.rt, "Read & write"));
+    // Input clears and Read-only resets to safe default ON after save.
+    assert_eq!(node(&mut w, &k("b1", "extra-folder-path"))["value"], "");
+    assert!(on(&mut w, &k("b1", "extra-folder-ro")));
+
+    // Remove the first folder and verify the updated `set_bot` frame.
+    press(&mut w, &k("b1", "extra-folder-remove-0"));
+    let all = requests_waiting(&w, "set_bot", 2);
+    assert_eq!(
+        all[1],
+        json!({
+            "bot": "b1",
+            "extraFolders": [
+                {"path": "/Users/alice/shared", "readOnly": false}
+            ]
+        })
+    );
+    bot_is(&mut w, |b| {
+        b.extra_folders
+            .as_ref()
+            .is_some_and(|v| v.len() == 1 && v[0].path == "/Users/alice/shared")
+    });
+
+    // Server refusal (e.g., forbidden path) renders inline under Extra folders.
+    w.service.refuse(
+        "set_bot",
+        "bad_request",
+        "extra folder path `~/.ssh` points into a sensitive credential directory",
+    );
+    replace(&mut w, &k("b1", "extra-folder-path"), "~/.ssh");
+    press(&mut w, &k("b1", "extra-folder-add"));
+    failed(&mut w, &k("b1", "extra-folders"));
+    assert!(shows(
+        &mut w.rt,
+        "extra folder path `~/.ssh` points into a sensitive credential directory"
+    ));
+}
+
+#[test]
 fn pause_stops_the_bot_and_resume_lets_it_go_on() {
     let mut w = settings("b1");
     assert!(shows(&mut w.rt, "Pause this bot"));

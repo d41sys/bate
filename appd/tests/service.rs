@@ -32161,3 +32161,159 @@ fn a_device_on_the_network_cannot_approve_a_page_tool_card_but_can_deny_it() {
     assert_eq!(reply["success"], true, "{reply}");
     w.wait_for(|f| f["entry"]["type"] == "turn_end");
 }
+
+#[test]
+fn extra_folders_configure_validate_and_enforce_sandbox_access() {
+    let home = home("extra-folders");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"));
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // External sibling directories outside APPD_HOME.
+    let ext_root =
+        std::env::temp_dir().join(format!("appd-extra-folders-ext-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&ext_root);
+    let ro_dir = ext_root.join("shared-ro");
+    let rw_dir = ext_root.join("shared-rw");
+    let outside_dir = ext_root.join("outside");
+    let fake_ssh = ext_root.join(".ssh");
+    let ssh_link = ext_root.join("innocent-link");
+    for d in [&ro_dir, &rw_dir, &outside_dir, &fake_ssh] {
+        fs::create_dir_all(d).unwrap();
+    }
+    std::os::unix::fs::symlink(&fake_ssh, &ssh_link).unwrap();
+    let ro_canon = ro_dir.canonicalize().unwrap();
+    let rw_canon = rw_dir.canonicalize().unwrap();
+    let ro_file = ro_canon.join("ref.txt");
+    let rw_file = rw_canon.join("work.txt");
+    let outside_file = outside_dir.canonicalize().unwrap().join("secret.txt");
+    fs::write(&ro_file, "ro").unwrap();
+    fs::write(&rw_file, "rw").unwrap();
+    fs::write(&outside_file, "secret").unwrap();
+
+    // Initially empty in both `open_bot` and `list_bots`.
+    assert_eq!(
+        w.ok("open_bot", json!({"bot": bot}))["bot"]["extraFolders"],
+        json!([])
+    );
+    assert_eq!(
+        w.ok("list_bots", json!({}))["bots"][0]["extraFolders"],
+        json!([])
+    );
+
+    // Before configuring extraFolders, both folders are denied inside the sandbox.
+    assert_eq!(
+        probe(&mut w, &bot, "n1", &format!("read {}", ro_file.display())),
+        "refused"
+    );
+    assert_eq!(
+        probe(&mut w, &bot, "n2", &format!("read {}", rw_file.display())),
+        "refused"
+    );
+
+    // Forbidden, relative, non-existent, symlink-to-sensitive, APPD_HOME, duplicate, and >16 entries are refused.
+    for bad in [
+        json!([{"path": "~/.ssh", "readOnly": true}]),
+        json!([{"path": "/", "readOnly": true}]),
+        json!([{"path": "relative/path", "readOnly": true}]),
+        json!([{"path": ext_root.join("does-not-exist"), "readOnly": true}]),
+        json!([{"path": ssh_link, "readOnly": true}]),
+        json!([{"path": home.0, "readOnly": true}]),
+        json!([{"path": ro_dir, "readOnly": true}, {"path": ro_canon, "readOnly": false}]),
+        json!("not-a-list"),
+    ] {
+        assert_eq!(
+            refused(&mut w, "set_bot", json!({"bot": bot, "extraFolders": bad})),
+            "bad_request",
+            "expected bad_request for {bad}"
+        );
+    }
+    let mut too_many = Vec::new();
+    for i in 0..17 {
+        let d = ext_root.join(format!("cap-{i}"));
+        fs::create_dir_all(&d).unwrap();
+        too_many.push(json!({"path": d, "readOnly": true}));
+    }
+    assert_eq!(
+        refused(
+            &mut w,
+            "set_bot",
+            json!({"bot": bot, "extraFolders": too_many})
+        ),
+        "bad_request"
+    );
+
+    // Configure one Read-Only and one Read-Write extra folder.
+    w.ok(
+        "set_bot",
+        json!({
+            "bot": bot,
+            "extraFolders": [
+                {"path": ro_dir, "readOnly": true},
+                {"path": rw_dir, "readOnly": false}
+            ]
+        }),
+    );
+    wait_for_stop(&mut w);
+
+    let expected = json!([
+        {"path": ro_canon.to_string_lossy(), "readOnly": true},
+        {"path": rw_canon.to_string_lossy(), "readOnly": false},
+    ]);
+    assert_eq!(
+        w.ok("open_bot", json!({"bot": bot}))["bot"]["extraFolders"],
+        expected
+    );
+    assert_eq!(
+        w.ok("list_bots", json!({}))["bots"][0]["extraFolders"],
+        expected
+    );
+
+    // Next turn spawns with Seatbelt rules for extraFolders:
+    // RO allows read and denies write; RW allows both; unmounted sibling stays denied.
+    assert_eq!(
+        probe(&mut w, &bot, "n3", &format!("read {}", ro_file.display())),
+        "ok"
+    );
+    let ro_write = ro_canon.join("blocked.txt");
+    assert_eq!(
+        probe(&mut w, &bot, "n4", &format!("write {}", ro_write.display())),
+        "refused"
+    );
+    assert!(!ro_write.exists());
+    assert_eq!(
+        probe(&mut w, &bot, "n5", &format!("read {}", rw_file.display())),
+        "ok"
+    );
+    let rw_write = rw_canon.join("created.txt");
+    assert_eq!(
+        probe(&mut w, &bot, "n6", &format!("write {}", rw_write.display())),
+        "ok"
+    );
+    assert!(rw_write.exists());
+    assert_eq!(
+        probe(
+            &mut w,
+            &bot,
+            "n7",
+            &format!("read {}", outside_file.display())
+        ),
+        "refused"
+    );
+
+    // Clearing extraFolders stops the idle engine and revokes access on the next turn.
+    w.ok("set_bot", json!({"bot": bot, "extraFolders": []}));
+    wait_for_stop(&mut w);
+    assert_eq!(
+        w.ok("open_bot", json!({"bot": bot}))["bot"]["extraFolders"],
+        json!([])
+    );
+    assert_eq!(
+        probe(&mut w, &bot, "n8", &format!("read {}", ro_file.display())),
+        "refused"
+    );
+
+    let _ = fs::remove_dir_all(&ext_root);
+}

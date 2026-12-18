@@ -1056,8 +1056,9 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     || ["webhookSecret", "webhookHmacHeader", "webhookRateLimit"]
                         .iter()
                         .any(|k| f.get(*k).is_some()))
-            // The person at the window decides whether answers are checked, fast-routed, or
-            // which browser profile a bot uses: a device cannot change those.
+            // The person at the window decides whether answers are checked, fast-routed, which
+            // browser profile a bot uses, and which extra host folders are mounted into its
+            // sandbox: a device on the network must never change those or expand sandbox mounts.
             || cmd == "set_bot"
                 && [
                     "check",
@@ -1066,6 +1067,7 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     "fastModel",
                     "autoRouteFast",
                     "browserProfile",
+                    "extraFolders",
                 ]
                     .iter()
                     .any(|k| f.get(*k).is_some()))
@@ -2563,6 +2565,28 @@ mod tests {
         }
         // Other allowed `set_bot` fields still pass through.
         let allowed = br#"{"id":"7","type":"set_bot","bot":"b1","name":"Renamed"}"#;
+        assert!(matches!(filter_lan_frame(allowed), LanFrame::Forward(_)));
+    }
+
+    #[test]
+    fn filter_lan_frame_refuses_set_bot_extra_folders() {
+        for payload in [
+            r#"{"id":"1","type":"set_bot","bot":"b1","extraFolders":[{"path":"/tmp/shared","readOnly":true}]}"#,
+            r#"{"id":"2","type":"set_bot","bot":"b1","extraFolders":[{"path":"/tmp/shared","readOnly":false}]}"#,
+            r#"{"id":"3","type":"set_bot","bot":"b1","extraFolders":[]}"#,
+            r#"{"id":"4","type":"set_bot","bot":"b1","extraFolders":null}"#,
+        ] {
+            match filter_lan_frame(payload.as_bytes()) {
+                LanFrame::Refused(raw) => {
+                    let v: Value = serde_json::from_str(&raw).unwrap();
+                    assert_eq!(v["command"], "set_bot");
+                    assert_eq!(v["success"], false);
+                    assert_eq!(v["code"], "forbidden");
+                }
+                _ => panic!("expected LanFrame::Refused for {payload}"),
+            }
+        }
+        let allowed = br#"{"id":"5","type":"set_bot","bot":"b1","name":"StillAllowed"}"#;
         assert!(matches!(filter_lan_frame(allowed), LanFrame::Forward(_)));
     }
 
