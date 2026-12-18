@@ -804,9 +804,9 @@ impl App {
     }
 
     /// Sends `mark_seen` once per `(bot, conversation, revision)` when the open conversation is
-    /// visible on `Screen::Chat`.
+    /// visible on `Screen::Chat` and Bate is the app in front (PROTOCOL.md: `mark_seen`).
     pub fn maybe_mark_seen(&mut self) {
-        if self.screen != Screen::Chat || !self.state.loaded {
+        if self.screen != Screen::Chat || !self.state.loaded || !self.shell.notifier.frontmost() {
             return;
         }
         let Some(open) = &self.state.open else {

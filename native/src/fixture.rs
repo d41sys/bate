@@ -26,6 +26,9 @@ pub fn day_start() -> i64 {
     Fixed(0).ms(2026, 11, 30, 9, 30)
 }
 
+/// A picture of one pixel, base64, for a step frame the data gives no picture for.
+const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
 /// The world the service answers with.
 #[derive(Debug, Clone, Default)]
 pub struct Data {
@@ -1082,7 +1085,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                         .step_frame_data
                         .get(frame_id)
                         .cloned()
-                        .unwrap_or_else(|| "iVBORw0KGgo=".to_owned());
+                        .unwrap_or_else(|| ONE_PIXEL_PNG.to_owned());
                     json!({"frame": frame, "data": data})
                 }
                 None => {

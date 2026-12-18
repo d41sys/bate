@@ -13,6 +13,11 @@ use weft::{Align, Cross, El, Justify, Placement, Role, Shadow, Side, col, el, ov
 
 type V = El<App>;
 
+/// The popover's width: a popover and room at its two edges.
+const PANEL_W: f32 = POPOVER_W + SPACE_6;
+/// The height of the bar of the budget.
+const METER_H: f32 = SPACE_1 + SPACE_0;
+
 /// Key of the Context Inspector popover.
 pub const POPOVER: &str = "context-popover";
 /// Key of the fallback compact context button shown when no meter fullness has arrived yet.
@@ -108,7 +113,7 @@ pub fn popover(app: &App, k: &Tokens) -> V {
                 .gap(SPACE_2),
         )
         .on_dismiss(|app: &mut App| app.close_popover())
-        .w(POPOVER_W + 40.0)
+        .w(PANEL_W)
         .gap(SPACE_2)
         .pad(SPACE_3)
         .fill(k.bg_raised)
@@ -172,7 +177,7 @@ fn report_body(report: &ContextReport, k: &Tokens) -> V {
         || (report.compaction_threshold > 0 && report.total_tokens >= report.compaction_threshold)
         || ratio >= super::RING_NEAR;
     let bar_ink = if near { k.warn } else { k.ink };
-    let bar_w = POPOVER_W + 40.0 - 2.0 * SPACE_3;
+    let bar_w = PANEL_W - 2.0 * SPACE_3;
 
     let mut body = col().gap(SPACE_2);
 
@@ -194,14 +199,18 @@ fn report_body(report: &ContextReport, k: &Tokens) -> V {
             .weight(500),
         );
     let track = row()
-        .h(6.0)
+        .h(METER_H)
         .w_full()
         .radius(RADIUS_S)
         .fill(k.bg_soft_2)
         .clip()
         .child(
-            el().h(6.0)
-                .w((bar_w * ratio as f32).max(if report.total_tokens > 0 { 2.0 } else { 0.0 }))
+            el().h(METER_H)
+                .w((bar_w * ratio as f32).max(if report.total_tokens > 0 {
+                    SPACE_0
+                } else {
+                    0.0
+                }))
                 .radius(RADIUS_S)
                 .fill(bar_ink),
         );

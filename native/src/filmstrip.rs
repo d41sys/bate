@@ -22,6 +22,8 @@ pub const PREV: &str = "filmstrip-prev";
 pub const NEXT: &str = "filmstrip-next";
 /// Element key of the refresh button.
 pub const REFRESH: &str = "filmstrip-refresh";
+/// Height of the picture of the selected frame.
+const PICTURE_H: f32 = TIP_W;
 /// Element key of the close button.
 pub const CLOSE: &str = "filmstrip-close";
 
@@ -35,6 +37,8 @@ pub struct Page {
     pub frames: Vec<StepFrame>,
     pub selected: Option<String>,
     pub payload: Option<StepFramePayload>,
+    /// The picture of `payload`, made once when it arrives: `None` if its data is not an image.
+    pub picture: Option<weft::Picture>,
     pub loading_list: bool,
     pub loading_frame: bool,
     pub error: Option<String>,
@@ -121,6 +125,7 @@ pub fn select(app: &mut App, frame_id: &str) {
     }
     app.filmstrip.selected = Some(frame_id.to_owned());
     app.filmstrip.payload = None;
+    app.filmstrip.picture = None;
     app.filmstrip.loading_frame = true;
     app.filmstrip.frame_replies = app.state.pages.replies(FRAME_KEY);
     app.filmstrip.error = None;
@@ -175,6 +180,7 @@ pub fn after_lines(app: &mut App) {
             } else {
                 app.filmstrip.selected = None;
                 app.filmstrip.payload = None;
+                app.filmstrip.picture = None;
                 app.filmstrip.loading_frame = false;
             }
         }
@@ -187,6 +193,13 @@ pub fn after_lines(app: &mut App) {
             app.filmstrip.error = Some(err.to_owned());
         } else if let Some(val) = app.state.pages.get(FRAME_KEY).cloned() {
             app.filmstrip.payload = parse_frame_payload(&val);
+            app.filmstrip.picture = app
+                .filmstrip
+                .payload
+                .as_ref()
+                .and_then(|p| crate::attach::unbase64(&p.data))
+                .filter(|bytes| weft::Picture::validate_bytes(bytes).is_ok())
+                .map(weft::Picture::from_bytes);
         }
     }
 }
@@ -524,19 +537,24 @@ pub fn panel(app: &App, cx: &Cx, k: &Tokens) -> Option<El<App>> {
                     LEADING_SMALL,
                     k.fg_muted,
                 ));
-            } else if let Some(payload) = &app.filmstrip.payload {
+            } else if let Some(picture) = &app.filmstrip.picture {
+                box_el = box_el.child(
+                    weft::image::<App>(picture)
+                        .key("filmstrip-picture")
+                        .label(format!("Step frame {}", frame_meta(selected_frame)))
+                        .fit(weft::ImageFit::Contain)
+                        .w_full()
+                        .h(PICTURE_H),
+                );
+            } else if app.filmstrip.payload.is_some() {
                 box_el = box_el.child(
                     words(
-                        format!(
-                            "Captured frame ready · {} ({} encoded chars)",
-                            frame_meta(&payload.frame),
-                            payload.data.len()
-                        ),
+                        "This frame is not a picture that can be shown.",
                         SIZE_SMALL,
                         LEADING_SMALL,
                         k.fg_muted,
                     )
-                    .key("filmstrip-payload-ready")
+                    .key("filmstrip-payload-unreadable")
                     .role(Role::Status),
                 );
             }

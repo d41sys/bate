@@ -306,7 +306,7 @@ fn filmstrip_mounts_in_conversation_fetches_frames_and_scrubs() {
     assert!(shows(&mut w.rt, "Step filmstrip"));
     assert!(shows(&mut w.rt, "1 / 2"));
     assert!(shows(&mut w.rt, "Browser: Orchard Home"));
-    assert!(shows(&mut w.rt, "Captured frame ready"));
+    assert!(w.rt.state().filmstrip.picture.is_some());
 
     // Scrub forward to frame-2.
     assert!(w.rt.press_key("filmstrip-next"));

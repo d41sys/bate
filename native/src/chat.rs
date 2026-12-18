@@ -925,15 +925,19 @@ pub fn fold(items: &[Item]) -> Vec<Shown> {
     shown
 }
 
-/// Returns the prompt `nonce` (turn id) of the turn containing `shown[index]`, if any.
+/// Returns the prompt `nonce` (turn id) of the turn containing `shown[index]`: that of the nearest
+/// prompt of the person's before it, and `None` when that prompt has no nonce (an earlier turn's
+/// nonce is never given for it).
 pub fn turn_nonce_at(shown: &[Shown], index: usize) -> Option<&str> {
-    shown[..=index.min(shown.len().saturating_sub(1))]
+    let last = index.min(shown.len().checked_sub(1)?);
+    shown[..=last]
         .iter()
         .rev()
         .find_map(|s| match s {
-            Shown::Item(Item::User(said)) if !said.nonce.is_empty() => Some(said.nonce.as_str()),
+            Shown::Item(Item::User(said)) => Some(said.nonce.as_str()),
             _ => None,
         })
+        .filter(|nonce| !nonce.is_empty())
 }
 
 /// Whether `parts` holds at least one succeeded file-editing call with an active undo copy.
@@ -1321,6 +1325,19 @@ mod tests {
                 (None, false)
             ]
         );
+    }
+
+    #[test]
+    fn a_turn_without_its_own_nonce_is_not_given_an_earlier_turns() {
+        let shown = fold(&[
+            Item::User(user(1, "one", "n1")),
+            reply(2, "a"),
+            Item::User(user(3, "two", "")),
+            reply(4, "b"),
+        ]);
+        assert_eq!(turn_nonce_at(&shown, 1), Some("n1"));
+        assert_eq!(turn_nonce_at(&shown, 3), None);
+        assert_eq!(turn_nonce_at(&[], 0), None);
     }
 
     #[test]

@@ -250,6 +250,14 @@ pub enum Msg {
         request: String,
         result: Result<browser::Output, String>,
     },
+    /// Browser screenshots written to the bot's filmstrip folder by a thread of their own; the
+    /// rows are stored here.
+    BrowserFramesStaged {
+        bot: String,
+        generation: u64,
+        label: String,
+        frames: Vec<filmstrip::Staged>,
+    },
     /// What came of an action in one of the user's Apple apps.
     Applied {
         bot: String,
@@ -1930,36 +1938,30 @@ impl Core {
                     );
                     return;
                 }
-                let Some((conversation, routine, mut step_index)) = self
+                if self
                     .engines
                     .get(&bot)
-                    .filter(|r| r.generation == generation)
-                    .map(|r| (r.conversation.clone(), r.routine.clone(), r.filmstrip_step))
-                else {
+                    .is_none_or(|r| r.generation != generation)
+                {
                     return;
-                };
+                }
                 let (output, images, error) = match result {
                     Ok(out) => {
                         if !out.images.is_empty() && !self.deleting.contains(&bot) {
-                            let recorded = record_browser_filmstrip(
-                                &self.store,
-                                &paths::bot_dir(&bot),
-                                &bot,
-                                (!conversation.is_empty()).then_some(conversation.as_str()),
-                                routine.as_deref(),
-                                &mut step_index,
-                                &out.text,
-                                &out.images,
-                                now_ms(),
-                            );
-                            if recorded > 0
-                                && let Some(r) = self
-                                    .engines
-                                    .get_mut(&bot)
-                                    .filter(|r| r.generation == generation)
-                            {
-                                r.filmstrip_step = step_index;
-                            }
+                            let (images, text) = (out.images.clone(), out.text.clone());
+                            let (tx, bot, dir) =
+                                (self.tx.clone(), bot.clone(), paths::bot_dir(&bot));
+                            std::thread::spawn(move || {
+                                let frames = stage_browser_frames(&dir, &images);
+                                if !frames.is_empty() {
+                                    let _ = tx.send(Msg::BrowserFramesStaged {
+                                        bot,
+                                        generation,
+                                        label: browser_filmstrip_label(&text),
+                                        frames,
+                                    });
+                                }
+                            });
                         }
                         (Some(out.text), out.images, None)
                     }
@@ -1973,6 +1975,37 @@ impl Core {
                 };
                 if let Err((_, e)) = self.send_op(&bot, op, Waiter::Quiet) {
                     log!("bot {bot}: browser result not sent: {e}");
+                }
+            }
+            Msg::BrowserFramesStaged {
+                bot,
+                generation,
+                label,
+                frames,
+            } => {
+                let dir = paths::bot_dir(&bot);
+                let Some(run) = self
+                    .engines
+                    .get_mut(&bot)
+                    .filter(|r| r.generation == generation && !self.deleting.contains(&bot))
+                else {
+                    let names: Vec<String> = frames.into_iter().map(|f| f.filename).collect();
+                    std::thread::spawn(move || filmstrip::remove_files(&dir, &names));
+                    return;
+                };
+                let conversation = (!run.conversation.is_empty()).then(|| run.conversation.clone());
+                let (_, stale) = commit_browser_frames(
+                    &self.store,
+                    &bot,
+                    conversation.as_deref(),
+                    run.routine.as_deref(),
+                    &mut run.filmstrip_step,
+                    &label,
+                    frames,
+                    now_ms(),
+                );
+                if !stale.is_empty() {
+                    std::thread::spawn(move || filmstrip::remove_files(&dir, &stale));
                 }
             }
             Msg::Applied {
@@ -17619,51 +17652,58 @@ fn browser_filmstrip_label(output_text: &str) -> String {
     }
 }
 
-/// Records inline browser screenshot images from `Msg::Browsed` into the bot's visual step
-/// filmstrip, advancing `step_index` for each frame accepted by [`filmstrip::record`].
+/// Writes inline browser screenshot images from `Msg::Browsed` into the bot's filmstrip folder,
+/// scaling down one over the frame limit. Reads, writes and waits for a process: runs on a
+/// thread of its own. The rows are stored by [`commit_browser_frames`].
+fn stage_browser_frames(bot_dir: &Path, images: &[proto::Image]) -> Vec<filmstrip::Staged> {
+    images
+        .iter()
+        .filter_map(|image| {
+            let bytes = filmstrip::fit(attach::base64(&image.data)?)?;
+            filmstrip::stage(bot_dir, &bytes).ok()
+        })
+        .collect()
+}
+
+/// Stores the rows of `staged` frames, advancing `step_index` for each one stored. Returns how
+/// many were stored and the files to remove: those evicted and those that could not be stored.
 #[allow(clippy::too_many_arguments)]
-fn record_browser_filmstrip(
+fn commit_browser_frames(
     store: &Store,
-    bot_dir: &Path,
     bot: &str,
     conversation: Option<&str>,
     routine_id: Option<&str>,
     step_index: &mut u32,
-    output_text: &str,
-    images: &[proto::Image],
+    label: &str,
+    staged: Vec<filmstrip::Staged>,
     now: u64,
-) -> usize {
-    let label = browser_filmstrip_label(output_text);
+) -> (usize, Vec<String>) {
     let mut recorded = 0usize;
-    for image in images {
-        let Some(bytes) = attach::base64(&image.data) else {
-            continue;
-        };
-        if bytes.is_empty() || bytes.len() > filmstrip::MAX_FRAME_BYTES {
-            continue;
-        }
-        let mime = filmstrip::detect_image_mime(&bytes)
-            .map(|(m, _)| m)
-            .unwrap_or(image.media_type.as_str());
-        if filmstrip::record(
+    let mut drop = Vec::new();
+    for frame in staged {
+        match filmstrip::commit(
             store,
-            bot_dir,
             bot,
             conversation,
             routine_id,
             *step_index,
-            &label,
-            mime,
-            &bytes,
+            label,
+            &frame,
             now,
-        )
-        .is_ok()
-        {
-            *step_index = step_index.saturating_add(1);
-            recorded += 1;
+            filmstrip::MAX_FILMSTRIP_BYTES,
+        ) {
+            Ok((_, evicted)) => {
+                drop.extend(evicted);
+                *step_index = step_index.saturating_add(1);
+                recorded += 1;
+            }
+            Err(e) => {
+                log!("bot {bot}: step frame not stored: {e}");
+                drop.push(frame.filename);
+            }
         }
     }
-    recorded
+    (recorded, drop)
 }
 
 /// The core thread never waits (`docs/agents/contract.md`). This reads the service's source and
@@ -17971,17 +18011,21 @@ mod waits {
         ];
 
         let mut step = 0u32;
-        let recorded = super::record_browser_filmstrip(
+        let staged = super::stage_browser_frames(&bot_dir, &images);
+        assert_eq!(staged.len(), 2);
+        let (recorded, drop) = super::commit_browser_frames(
             &store,
-            &bot_dir,
             &bot.id,
             Some(&conv.id),
             None,
             &mut step,
-            "Title: Orchard Dashboard\nAddress: https://orchard.example/status\nElements:\n",
-            &images,
+            &super::browser_filmstrip_label(
+                "Title: Orchard Dashboard\nAddress: https://orchard.example/status\nElements:\n",
+            ),
+            staged,
             2_000,
         );
+        assert!(drop.is_empty());
         assert_eq!(recorded, 2);
         assert_eq!(step, 2);
 

@@ -96,6 +96,146 @@ pub fn record(
     )
 }
 
+/// A thumbnail written under `<bot_dir>/filmstrip/` whose row is not yet stored.
+pub struct Staged {
+    pub filename: String,
+    pub mime: &'static str,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// Checks `bytes` and writes them privately into `<bot_dir>/filmstrip/`. Touches the disk only,
+/// so a thread of its own can do it; [`commit`] then stores the row.
+pub fn stage(bot_dir: &Path, bytes: &[u8]) -> Result<Staged, String> {
+    if bytes.is_empty() {
+        return Err("step frame payload must not be empty".into());
+    }
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(format!("step frame exceeds {MAX_FRAME_BYTES} byte limit"));
+    }
+    let Some((mime, ext)) = detect_image_mime(bytes) else {
+        return Err("unsupported image format (expected PNG, JPEG, or WebP)".into());
+    };
+    let filename = format!("sf_{}.{ext}", sys::random_hex(8));
+    check_filename(&filename)?;
+    let sha256 = download::hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
+    sys::create_private_dir(bot_dir).map_err(|e| format!("cannot prepare bot directory: {e}"))?;
+    let root = sys::Dir::open(bot_dir).map_err(|e| format!("cannot open bot directory: {e}"))?;
+    let dir = root
+        .subdir(DIR, true)
+        .map_err(|e| format!("cannot open filmstrip directory: {e}"))?;
+    dir.put(&filename, bytes, Some(0o600))
+        .map_err(|e| format!("cannot write step frame: {e}"))?;
+    Ok(Staged {
+        filename,
+        mime,
+        sha256,
+        bytes: bytes.len() as u64,
+    })
+}
+
+/// Longest edges tried, in order, when a picture is over [`MAX_FRAME_BYTES`].
+const SHRINK_EDGES: [u32; 4] = [1600, 1280, 960, 640];
+
+/// `bytes` as a picture of at most [`MAX_FRAME_BYTES`]: unchanged if it fits, else scaled down
+/// by the system's `sips` into a JPEG with a shorter longest edge until it fits. `None` when it
+/// cannot be made to fit. Waits for a process: call it on a thread of its own.
+pub fn fit(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    if bytes.len() <= MAX_FRAME_BYTES {
+        return Some(bytes);
+    }
+    let (_, ext) = detect_image_mime(&bytes)?;
+    let work = std::env::temp_dir().join(format!("appd-shrink-{}", sys::random_hex(8)));
+    sys::create_private_dir(&work).ok()?;
+    let shrunk = shrink(&work, ext, &bytes);
+    let _ = fs::remove_dir_all(&work);
+    shrunk
+}
+
+/// Runs `sips` in `work` on `bytes` for each of [`SHRINK_EDGES`] until the JPEG fits.
+fn shrink(work: &Path, ext: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    let (from, to) = (work.join(format!("in.{ext}")), work.join("out.jpg"));
+    fs::write(&from, bytes).ok()?;
+    SHRINK_EDGES.iter().find_map(|edge| {
+        let status = {
+            let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+            std::process::Command::new("/usr/bin/sips")
+                .args(["-Z", &edge.to_string(), "-s", "format", "jpeg"])
+                .args(["-s", "formatOptions", "70"])
+                .arg(&from)
+                .arg("--out")
+                .arg(&to)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .ok()?
+        };
+        let out = fs::read(&to).ok().filter(|_| status.success())?;
+        (out.len() <= MAX_FRAME_BYTES && detect_image_mime(&out).is_some()).then_some(out)
+    })
+}
+
+/// Removes staged or evicted frame files from `<bot_dir>/filmstrip/`.
+pub fn remove_files(bot_dir: &Path, filenames: &[String]) {
+    let Ok(root) = sys::Dir::open(bot_dir) else {
+        return;
+    };
+    let Ok(dir) = root.subdir(DIR, false) else {
+        return;
+    };
+    for name in filenames {
+        if check_filename(name).is_ok() {
+            let _ = dir.remove(name);
+        }
+    }
+}
+
+/// Stores the row of a staged frame and drops the oldest rows of `bot` until at most
+/// `max_bytes` are kept. Returns the frame and the files of the evicted rows. The caller removes
+/// the evicted files, and the staged file when this fails, with [`remove_files`].
+#[allow(clippy::too_many_arguments)]
+pub fn commit(
+    store: &Store,
+    bot: &str,
+    conversation: Option<&str>,
+    routine_id: Option<&str>,
+    step_index: u32,
+    label: &str,
+    staged: &Staged,
+    now: u64,
+    max_bytes: u64,
+) -> Result<(StepFrame, Vec<String>), String> {
+    if staged.bytes > max_bytes {
+        return Err("step frame exceeds filmstrip capacity".into());
+    }
+    let label = clean_label(label)?;
+    let id = staged
+        .filename
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let frame = StepFrame {
+        id,
+        conversation: conversation.map(str::to_owned),
+        routine_id: routine_id.map(str::to_owned),
+        step_index,
+        label,
+        mime: staged.mime.to_owned(),
+        bytes: staged.bytes,
+        sha256: staged.sha256.clone(),
+        at_ms: now,
+    };
+    if let Err(e) = store.insert_step_frame(bot, &frame, &staged.filename) {
+        return Err(format!("cannot store step frame: {e}"));
+    }
+    let evicted = store
+        .prune_step_frames(bot, max_bytes)
+        .map_err(|e| format!("cannot prune step frames: {e}"))?;
+    Ok((frame, evicted))
+}
+
 /// Records one thumbnail in `bot`'s filmstrip and evicts oldest frames until total retained bytes
 /// for `bot` are at most `max_bytes`.
 #[allow(clippy::too_many_arguments)]
@@ -112,62 +252,37 @@ pub fn record_with_cap(
     now: u64,
     max_bytes: u64,
 ) -> Result<StepFrame, String> {
-    if bytes.is_empty() {
-        return Err("step frame payload must not be empty".into());
-    }
-    if bytes.len() > MAX_FRAME_BYTES {
-        return Err(format!("step frame exceeds {MAX_FRAME_BYTES} byte limit"));
-    }
-    if bytes.len() as u64 > max_bytes {
+    if bytes.len() as u64 > max_bytes && bytes.len() <= MAX_FRAME_BYTES {
         return Err("step frame exceeds filmstrip capacity".into());
     }
-    let Some((detected_mime, ext)) = detect_image_mime(bytes) else {
-        return Err("unsupported image format (expected PNG, JPEG, or WebP)".into());
-    };
-    if detected_mime != mime {
+    let staged = stage(bot_dir, bytes)?;
+    if staged.mime != mime {
+        remove_files(bot_dir, std::slice::from_ref(&staged.filename));
         return Err(format!(
-            "step frame MIME `{mime}` does not match image bytes (`{detected_mime}`)"
+            "step frame MIME `{mime}` does not match image bytes (`{}`)",
+            staged.mime
         ));
     }
-    let label = clean_label(label)?;
-    let id = format!("sf_{}", sys::random_hex(8));
-    let filename = format!("{id}.{ext}");
-    check_filename(&filename)?;
-    let sha256 = download::hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
-
-    sys::create_private_dir(bot_dir).map_err(|e| format!("cannot prepare bot directory: {e}"))?;
-    let root = sys::Dir::open(bot_dir).map_err(|e| format!("cannot open bot directory: {e}"))?;
-    let dir = root
-        .subdir(DIR, true)
-        .map_err(|e| format!("cannot open filmstrip directory: {e}"))?;
-    dir.put(&filename, bytes, Some(0o600))
-        .map_err(|e| format!("cannot write step frame: {e}"))?;
-
-    let frame = StepFrame {
-        id,
-        conversation: conversation.map(str::to_owned),
-        routine_id: routine_id.map(str::to_owned),
+    match commit(
+        store,
+        bot,
+        conversation,
+        routine_id,
         step_index,
         label,
-        mime: detected_mime.to_owned(),
-        bytes: bytes.len() as u64,
-        sha256,
-        at_ms: now,
-    };
-    if let Err(e) = store.insert_step_frame(bot, &frame, &filename) {
-        let _ = dir.remove(&filename);
-        return Err(format!("cannot store step frame: {e}"));
-    }
-
-    let evicted = store
-        .prune_step_frames(bot, max_bytes)
-        .map_err(|e| format!("cannot prune step frames: {e}"))?;
-    for old in evicted {
-        if check_filename(&old).is_ok() {
-            let _ = dir.remove(&old);
+        &staged,
+        now,
+        max_bytes,
+    ) {
+        Ok((frame, evicted)) => {
+            remove_files(bot_dir, &evicted);
+            Ok(frame)
+        }
+        Err(e) => {
+            remove_files(bot_dir, std::slice::from_ref(&staged.filename));
+            Err(e)
         }
     }
-    Ok(frame)
 }
 
 /// Reads bounded thumbnail bytes for `filename` strictly inside `<bot_dir>/filmstrip/`.

@@ -28,6 +28,38 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Standard base64, padded or not; `None` if `text` is not.
+pub fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    let pad = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 0 && (!bytes.len().is_multiple_of(4) || pad > 2) {
+        return None;
+    }
+    let body = &bytes[..bytes.len() - pad];
+    if body.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len() * 3 / 4);
+    let (mut bits, mut held) = (0u32, 0u32);
+    for &c in body {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(v);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push((bits >> held) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// A file on its way: what is left to send, and the id the service gave it after its first part.
 #[derive(Debug)]
 pub struct Transfer {
@@ -87,6 +119,15 @@ mod tests {
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"hello"), "aGVsbG8=");
         assert_eq!(base64(&[0xff, 0xef]), "/+8=");
+    }
+
+    #[test]
+    fn unbase64_reads_what_base64_writes() {
+        for bytes in [&b""[..], b"f", b"fo", b"foo", &[0xff, 0xef, 0x00, 0x10]] {
+            assert_eq!(unbase64(&base64(bytes)).as_deref(), Some(bytes));
+        }
+        assert_eq!(unbase64("Zm8").as_deref(), Some(&b"fo"[..]));
+        assert!(unbase64("not base64!").is_none());
     }
 
     #[test]
