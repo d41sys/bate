@@ -6,7 +6,7 @@
 //! 4. Memory FTS search UI (`search_memory`)
 //! 5. Direct secret vault add (`put_secret`) with immediate secret buffer wiping
 //! 6. Connector retry (`retry_connector`) & Briefs History (`list_briefs`, `act_brief`)
-//! 7. Plugins & Recipes panel (`list_plugins`, `preview_plugin`, `install_plugin`,
+//! 7. Bundles & Recipes panel (`list_plugins`, `preview_plugin`, `install_plugin`,
 //!    `list_recipes`, `install_recipe`)
 
 #![cfg(feature = "gui")]
@@ -105,12 +105,12 @@ fn provider_profile_crud_sends_set_and_delete_and_wipes_key_buffer() {
     let made_up_key = format!("tok-{}", 81234);
     type_into(&mut w, settings::PROFILE_KEY_INPUT, &made_up_key);
     press(&mut w, "settings-provider-save");
-    // Secret buffer must be wiped immediately after submit.
+    idle(&mut w);
+    // The typed key is wiped once the save succeeded and the form closed.
     assert!(
         w.rt.state().settings.profile_api_key.is_empty(),
-        "profile API key buffer must be cleared immediately on send"
+        "profile API key buffer must be cleared after a successful save"
     );
-    idle(&mut w);
 
     let set_reqs = requests_of(&w.service, "set_provider_profile");
     assert_eq!(set_reqs.len(), 1);
@@ -222,13 +222,13 @@ fn bot_settings_fast_model_auto_route_and_direct_secret_put_work_and_wipe_secret
     assert_eq!(w.rt.state().bot_settings.secret_value, made_up_secret);
 
     press(&mut w, "bot:b1:secret-save");
-    // Secret value must be wiped immediately after submit and absent from `app.forms`.
+    idle(&mut w);
+    // The secret value is wiped once the save succeeded and absent from `app.forms`.
     assert!(
         w.rt.state().bot_settings.secret_value.is_empty(),
-        "secret_value buffer must be cleared immediately on send"
+        "secret_value buffer must be cleared after a successful save"
     );
     assert_eq!(w.rt.state().forms.typed("bot:b1:secret-value"), None);
-    idle(&mut w);
 
     let put_reqs = requests_of(&w.service, "put_secret");
     assert_eq!(put_reqs.len(), 1);
@@ -570,7 +570,7 @@ fn plugins_and_recipes_panel_lists_previews_and_installs_bundles_and_recipes() {
     );
 
     press(&mut w, "addons");
-    go_addons_page(&mut w, "Plugins & Recipes");
+    go_addons_page(&mut w, "Bundles & Recipes");
     idle(&mut w);
 
     assert!(shows(&mut w.rt, "Weather Kit"));

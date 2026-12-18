@@ -1,4 +1,4 @@
-//! The Plugins & Recipes tab of Add-ons: lists installed `.mcpb` capability bundles (`list_plugins`)
+//! The Bundles & Recipes tab of Add-ons: lists installed `.mcpb` capability bundles (`list_plugins`)
 //! and workflow recipes (`list_recipes`), previews and installs local `.mcpb` bundles with SHA-256
 //! verification (`preview_plugin`, `install_plugin`), and installs recipes onto a chosen bot
 //! (`install_recipe`).
@@ -144,7 +144,7 @@ pub fn install_recipe_fields(bot: &str, recipe_id: &str) -> Result<Value, String
     Ok(json!({"bot": bot, "recipeId": recipe_id}))
 }
 
-/// Enters the Plugins & Recipes tab: watches `list_plugins` and `list_recipes`.
+/// Enters the Bundles & Recipes tab: watches `list_plugins` and `list_recipes`.
 pub fn enter(app: &mut App) -> Vec<String> {
     let default_bot = app
         .state
@@ -184,7 +184,7 @@ pub fn after_lines(app: &mut App) {
                     .as_str()
                     .or(v["plugin"]["id"].as_str())
             })
-            .unwrap_or("Plugin")
+            .unwrap_or("Bundle")
             .to_owned();
         app.state.pages.saves.edit(INSTALL_PLUGIN_KEY);
         app.plugins.plugin_notice = Some(format!("Installed {name}."));
@@ -303,7 +303,7 @@ fn needs_summary(needs: &PluginNeeds) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// Renders the Plugins & Recipes tab body inside Add-ons.
+/// Renders the Bundles & Recipes tab body inside Add-ons.
 pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     let mut flow = Flow::new();
     let reload = controls::ghost(
@@ -317,14 +317,14 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     flow.push(
         SPACE_5,
         SPACE_2,
-        forms::head(k, "Installed plugins", Some(reload)),
+        forms::head(k, "Installed bundles", Some(reload)),
     );
 
     let plugins_listed = app.state.pages.value::<PluginsListed>(PLUGINS_KEY);
     if let Some(why) = app.state.pages.error(PLUGINS_KEY) {
         flow.p(addons::error_line(k, why));
     } else if plugins_listed.is_none() {
-        flow.p(addons::note(k, "Loading plugins…"));
+        flow.p(addons::note(k, "Loading bundles…"));
     }
 
     let installed_ids: Vec<String> = plugins_listed
@@ -336,7 +336,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         if listed.plugins.is_empty() {
             flow.p(addons::note(
                 k,
-                "No plugins installed yet. Preview and install a local .mcpb bundle below.",
+                "No bundles installed yet. Preview and install a local .mcpb bundle below.",
             ));
         } else {
             let tiles: Vec<V> = listed
@@ -394,11 +394,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     }
 
     // ---- Bundle Preview & Install ----
-    flow.push(
-        SPACE_4,
-        SPACE_2,
-        forms::head(k, "Install a plugin bundle", None),
-    );
+    flow.push(SPACE_4, SPACE_2, forms::head(k, "Install a bundle", None));
     let mut install_card = col()
         .key("addons-plugins-install-card")
         .pad_xy(SPACE_3, SPACE_3)
@@ -417,7 +413,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                 ))
                 .child(
                     forms::field(app, k, PATH_FIELD, "Bundle path", "")
-                        .placeholder("/path/to/plugin.mcpb")
+                        .placeholder("/path/to/bundle.mcpb")
                         .on_submit(|app: &mut App, _| request_preview(app))
                         .w_full(),
                 ),
@@ -466,9 +462,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
             let install_path = app.plugins.preview_path.clone();
             let install_sha = diff.sha256.clone();
             let verb = if diff.is_update {
-                "Update plugin"
+                "Update bundle"
             } else {
-                "Install plugin"
+                "Install bundle"
             };
             let title = if diff.manifest.name.trim().is_empty() {
                 diff.manifest.id.clone()
@@ -551,7 +547,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
             ]));
             flow.push(SPACE_1, SPACE_2, preview_card);
         } else if app.state.pages.error(PREVIEW_KEY).is_none() {
-            flow.p(addons::note(k, "Inspecting plugin bundle…"));
+            flow.p(addons::note(k, "Inspecting bundle…"));
         }
     }
 

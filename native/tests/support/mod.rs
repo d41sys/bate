@@ -231,7 +231,7 @@ pub fn go_page(w: &mut World, item: usize) {
 
 /// A page of Add-ons, by name, from its title's menu.
 pub fn go_addons_page(w: &mut World, name: &str) {
-    let item = ["Connectors", "Skills", "Workplaces", "Plugins & Recipes"]
+    let item = ["Connectors", "Skills", "Workplaces", "Bundles & Recipes"]
         .iter()
         .position(|p| *p == name)
         .expect("a page of Add-ons");

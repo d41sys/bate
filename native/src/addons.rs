@@ -36,7 +36,7 @@ impl Tab {
             Tab::Connectors => "Connectors",
             Tab::Skills => "Skills",
             Tab::Workplaces => "Workplaces",
-            Tab::Plugins => "Plugins & Recipes",
+            Tab::Plugins => "Bundles & Recipes",
         }
     }
 }

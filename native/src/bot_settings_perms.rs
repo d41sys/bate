@@ -355,8 +355,7 @@ fn submit_secret_form(app: &mut App, bot_id: &str) {
     let payload = put_secret_payload(bot_id, &name, &site, &app.bot_settings.secret_value);
     match payload {
         Ok(fields) => {
-            // Wipe the secret buffer immediately so it is never echoed or retained in UI state.
-            forms::wipe_string(&mut app.bot_settings.secret_value);
+            // The typed secret stays until the save succeeds, so a refusal can be retried.
             app.bot_settings.secret_error = None;
             let secrets_k = key(bot_id, "secrets");
             let put_k = key(bot_id, "secret-put");

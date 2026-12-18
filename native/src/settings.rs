@@ -888,7 +888,7 @@ fn save_profile_form(app: &mut App) {
     let result = provider_profile_payload(&id, &name, &url, &model, &app.settings.profile_api_key);
     match result {
         Ok(fields) => {
-            forms::wipe_string(&mut app.settings.profile_api_key);
+            // The typed key stays until the save succeeds, so a refusal can be retried.
             if let Some(form) = &mut app.settings.profile_form {
                 form.error = None;
             }
