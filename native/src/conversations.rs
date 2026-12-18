@@ -18,6 +18,12 @@ pub struct Conversation {
     pub name: String,
     pub pinned: bool,
     pub archived: bool,
+    /// Off-the-record temporary conversation that expires after idle timeout unless promoted.
+    #[serde(default)]
+    pub ephemeral: bool,
+    /// Unix milliseconds when an idle ephemeral conversation expires; absent otherwise.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
     /// The bot works in it now.
     pub busy: bool,
 }
@@ -73,6 +79,8 @@ mod tests {
             name: String::new(),
             pinned: false,
             archived: false,
+            ephemeral: false,
+            expires_at: None,
             busy: false,
         }
     }

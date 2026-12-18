@@ -534,7 +534,7 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
         .pad_xy(0.0, SPACE_1)
         .children(waiting.iter().map(|p| {
             let nonce = p.nonce.clone();
-            row()
+            let mut pill = row()
                 .key(format!("queued-{}", p.nonce))
                 .gap(SPACE_1)
                 .align(Align::Center)
@@ -548,35 +548,95 @@ pub fn queue(waiting: &[Queued], k: &Tokens) -> V {
                 })
                 .radius(RADIUS_M)
                 .fill(k.fill())
-                .child(sign(Glyph::Clock, SIZE_SMALL, k.fg_muted).shrink(0.0))
-                .child(
-                    text(&p.text)
-                        .max_lines(1)
-                        .min_w(0.0)
-                        .shrink(1.0)
-                        .font_size(SIZE_SMALL)
-                        .line_height(LEADING)
-                        .color(k.fg),
-                )
-                .child(
+                .child(sign(Glyph::Clock, SIZE_SMALL, k.fg_muted).shrink(0.0));
+            if p.mode.as_deref() == Some("plan") {
+                pill = pill.child(
                     row()
-                        .key(format!("unqueue-{}", p.nonce))
-                        .role(Role::Button)
-                        .label(format!("Remove from the queue: {}", p.text))
-                        .h(CONTROL_H_SMALL)
                         .shrink(0.0)
-                        .pad_xy(SPACE_2, 0.0)
-                        .radius(RADIUS_M)
-                        .hover_fill(k.fill_hover())
-                        .animate(Motion::ease(FAST))
-                        .cursor(Cursor::Pointer)
-                        .focusable()
-                        .focus_ring(k.accent)
-                        .align(Align::Center)
-                        .on_press(move |app: &mut App| app.remove_queued(&nonce))
-                        .child(sign(Glyph::X, SIZE_SMALL, k.fg)),
-                )
+                        .pad_xy(SPACE_1, 0.0)
+                        .radius(RADIUS_S)
+                        .fill(k.bg_soft_2)
+                        .child(
+                            text("Plan")
+                                .font_size(SIZE_SMALL)
+                                .line_height(LEADING_SMALL)
+                                .weight(WEIGHT_STRONG)
+                                .color(k.fg_muted),
+                        ),
+                );
+            }
+            pill.child(
+                text(&p.text)
+                    .max_lines(1)
+                    .min_w(0.0)
+                    .shrink(1.0)
+                    .font_size(SIZE_SMALL)
+                    .line_height(LEADING)
+                    .color(k.fg),
+            )
+            .child(
+                row()
+                    .key(format!("unqueue-{}", p.nonce))
+                    .role(Role::Button)
+                    .label(format!("Remove from the queue: {}", p.text))
+                    .h(CONTROL_H_SMALL)
+                    .shrink(0.0)
+                    .pad_xy(SPACE_2, 0.0)
+                    .radius(RADIUS_M)
+                    .hover_fill(k.fill_hover())
+                    .animate(Motion::ease(FAST))
+                    .cursor(Cursor::Pointer)
+                    .focusable()
+                    .focus_ring(k.accent)
+                    .align(Align::Center)
+                    .on_press(move |app: &mut App| app.remove_queued(&nonce))
+                    .child(sign(Glyph::X, SIZE_SMALL, k.fg)),
+            )
         }))
+}
+
+/// Key of the Resume queue button shown while a bot's prompt queue is paused after `abort`.
+pub const RESUME_QUEUE: &str = "resume-queue";
+
+/// Compact status banner over the composer when the bot's prompt queue is paused (`queuePaused`).
+pub fn queue_paused_banner(app: &App, k: &Tokens) -> Option<V> {
+    if !app.state.queue_paused {
+        return None;
+    }
+    let paused_bot = app.bot().is_some_and(|b| b.paused);
+    let words = "Queue paused after stopping the last turn.";
+    Some(
+        row()
+            .key("queue-paused-banner")
+            .role(Role::Status)
+            .label(words)
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .justify(Justify::SpaceBetween)
+            .pad_xy(SPACE_4, SPACE_2)
+            .radius(RADIUS_M)
+            .fill(k.warn_soft)
+            .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.warn.with_alpha(0.32)))
+            .child(
+                text(words)
+                    .font_size(SIZE_SMALL)
+                    .line_height(LEADING_SMALL)
+                    .weight(500)
+                    .color(k.warn)
+                    .w(0.0)
+                    .grow(1.0),
+            )
+            .child(
+                controls::small(
+                    k,
+                    RESUME_QUEUE.to_owned(),
+                    "Resume queue",
+                    "Resume queue",
+                    paused_bot,
+                )
+                .on_press(|app: &mut App| app.resume_queue()),
+            ),
+    )
 }
 
 #[cfg(test)]

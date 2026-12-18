@@ -17,6 +17,8 @@ type V = El<App>;
 pub const RESUME: &str = "resume";
 /// The key of the Hand back button in the chat browser takeover banner.
 pub const HAND_BACK: &str = "hand-back-browser";
+/// The key of the Keep conversation (Promote) button on an ephemeral conversation banner.
+pub const PROMOTE: &str = "promote-conversation";
 
 /// The person resumes the bot: `set_paused` with `paused: false`; `bots_changed` follows, and the
 /// banner goes with it. A refusal is said under the banner.
@@ -124,4 +126,44 @@ pub fn browser_banner(app: &App, k: &Tokens, bot: &Bot) -> Option<V> {
         out = out.child(column_in(crate::starters::lane(app), failure));
     }
     Some(out.pad_xy(0.0, SPACE_1))
+}
+
+/// Compact Zinc banner shown while the open conversation is temporary (ephemeral), with a
+/// "Keep conversation" action calling `promote_conversation`.
+pub fn ephemeral_banner(app: &App, k: &Tokens) -> Option<V> {
+    let conv = app.open_conversation_meta()?;
+    if !conv.ephemeral {
+        return None;
+    }
+    let words = "Temporary conversation — off the record and not saved to memory.";
+    let line = row()
+        .key("ephemeral-banner")
+        .role(Role::Status)
+        .label(words)
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .justify(Justify::SpaceBetween)
+        .pad_xy(SPACE_4, SPACE_2)
+        .radius(RADIUS_M)
+        .fill(k.bg_soft)
+        .shadow(Shadow::inset(0.0, 0.0, 0.0, 1.0, k.border))
+        .child(
+            text(words)
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING_SMALL)
+                .color(k.fg_muted)
+                .w(0.0)
+                .grow(1.0),
+        )
+        .child(
+            forms::action(k, PROMOTE, "Keep conversation", Kind::Fill, true, true)
+                .on_press(|app: &mut App| app.promote_open_conversation()),
+        );
+    Some(
+        col()
+            .key("ephemeral-box")
+            .shrink(0.0)
+            .pad_xy(0.0, SPACE_1)
+            .child(column_in(crate::starters::lane(app), line)),
+    )
 }

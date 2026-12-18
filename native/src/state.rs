@@ -173,6 +173,18 @@ pub struct State {
     /// The prompts the service holds for the open conversation until the bot is free, in the order
     /// they go.
     pub queue: Vec<Queued>,
+    /// Whether the open bot's queue is paused after an `abort` until resumed (`resume_queue`).
+    pub queue_paused: bool,
+    /// Last unsent draft fetched from the service for the open conversation (`open_bot` / `get_draft`).
+    pub draft: Option<String>,
+    /// Monotonic counter bumped whenever the service delivers a draft for the open conversation.
+    pub draft_synced: u64,
+    /// Latest read-only context breakdown (`context_report`) for the open conversation.
+    pub context_report: Option<ContextReport>,
+    /// True while a `context_report` request is in flight.
+    pub context_report_loading: bool,
+    /// Error from the latest `context_report` request (shown inside the inspector, not the banner).
+    pub context_report_error: Option<String>,
     /// The conversations that are not idle, as the service last listed them; `None` until it has.
     pub attention: Option<Vec<AttentionItem>>,
     /// The models the service offers; empty until it has said, or when it offers none.
@@ -237,6 +249,17 @@ enum Asked {
         bot: String,
         conversation: String,
     },
+    ContextReport {
+        bot: String,
+        conversation: Option<String>,
+    },
+    Draft {
+        bot: String,
+        conversation: Option<String>,
+    },
+    ResumeQueue {
+        bot: String,
+    },
     Attention,
     Answer {
         question: String,
@@ -280,6 +303,9 @@ enum Asked {
     },
     /// `prompt`, `abort`: nothing to do with the reply but keep a refusal.
     Other,
+    /// Background sync commands (`mark_seen`, `set_draft`): ignore refusals so they never replace
+    /// the window's error banner.
+    Quiet,
 }
 
 /// The requests whose reply replaces what the last one gave.
@@ -290,6 +316,8 @@ enum Slot {
     Conversations,
     Open,
     Queue,
+    ContextReport,
+    Draft,
     Attention,
     Models,
 }
@@ -302,11 +330,14 @@ impl Asked {
             Asked::Conversations { .. } => Some(Slot::Conversations),
             Asked::Open => Some(Slot::Open),
             Asked::Queue { .. } => Some(Slot::Queue),
+            Asked::ContextReport { .. } => Some(Slot::ContextReport),
+            Asked::Draft { .. } => Some(Slot::Draft),
             Asked::Attention => Some(Slot::Attention),
             Asked::Models => Some(Slot::Models),
             Asked::Hello
             | Asked::Older { .. }
             | Asked::NewConversation { .. }
+            | Asked::ResumeQueue { .. }
             | Asked::Answer { .. }
             | Asked::Rewind { .. }
             | Asked::Prompt { .. }
@@ -316,7 +347,8 @@ impl Asked {
             | Asked::Attach { .. }
             | Asked::Fetch { .. }
             | Asked::Run { .. }
-            | Asked::Other => None,
+            | Asked::Other
+            | Asked::Quiet => None,
         }
     }
 }
@@ -366,11 +398,108 @@ pub struct Attachment {
 pub struct Queued {
     pub nonce: String,
     pub text: String,
+    #[serde(default)]
+    pub mode: Option<String>,
 }
+
+/// One aggregate category in a `context_report` breakdown.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextSegment {
+    pub kind: String,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub tokens: u64,
+}
+
+/// Read-only context window breakdown returned by `context_report`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextReport {
+    #[serde(default)]
+    pub segments: Vec<ContextSegment>,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub context_limit: u64,
+    #[serde(default)]
+    pub output_reservation: u64,
+    #[serde(default)]
+    pub input_room: u64,
+    #[serde(default)]
+    pub compaction_threshold: u64,
+    #[serde(default)]
+    pub auto_compaction_pending: bool,
+    #[serde(default)]
+    pub bytes_per_token: f64,
+}
+
+/// File format for `export_chat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportFormat {
+    #[default]
+    Markdown,
+    Json,
+}
+
+impl ExportFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExportFormat::Markdown => "markdown",
+            ExportFormat::Json => "json",
+        }
+    }
+}
+
+/// Options sent with `export_chat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExportOptions {
+    pub format: ExportFormat,
+    pub include_tools: bool,
+    pub include_thinking: bool,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            format: ExportFormat::Markdown,
+            include_tools: true,
+            include_thinking: false,
+        }
+    }
+}
+
+/// One affected file entry in a `preview_undo_turn` response.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnUndoFile {
+    pub path: String,
+    pub action: String,
+    #[serde(default)]
+    pub conflict: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Pre-flight check result returned by `preview_undo_turn`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnUndoPreview {
+    pub turn_id: String,
+    #[serde(default)]
+    pub files: Vec<TurnUndoFile>,
+    #[serde(default)]
+    pub can_undo: bool,
+}
+
+/// Maximum UTF-8 byte size accepted by `set_draft` (64 KiB, PROTOCOL.md).
+pub const MAX_DRAFT_BYTES: usize = 65_536;
 
 /// The reply to `open_bot`. The history is built into the conversation's items as it is read, so
 /// that a long one is never held as JSON values or as a list of entries beside its items.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Opened {
     conversation: String,
     history: History,
@@ -380,6 +509,10 @@ struct Opened {
     questions: Vec<Question>,
     #[serde(default)]
     queue: Vec<Queued>,
+    #[serde(default)]
+    queue_paused: bool,
+    #[serde(default)]
+    draft: Option<String>,
 }
 
 /// What the entries of a history make: the items, the number of the last entry and whether the
@@ -468,9 +601,18 @@ struct Items {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Waiting {
     #[serde(default)]
     queue: Vec<Queued>,
+    #[serde(default)]
+    queue_paused: bool,
+}
+
+#[derive(Deserialize)]
+struct DraftReply {
+    #[serde(default)]
+    draft: String,
 }
 
 #[derive(Deserialize)]
@@ -550,6 +692,12 @@ impl State {
             live: Vec::new(),
             questions: Vec::new(),
             queue: Vec::new(),
+            queue_paused: false,
+            draft: None,
+            draft_synced: 0,
+            context_report: None,
+            context_report_loading: false,
+            context_report_error: None,
             attention: None,
             models: Vec::new(),
             models_error: None,
@@ -679,6 +827,13 @@ impl State {
                     Vec::new()
                 }
             }
+            Some("draft_changed") => {
+                if self.of_open(frame) {
+                    self.ask_draft().into_iter().collect()
+                } else {
+                    Vec::new()
+                }
+            }
             Some("workplace_progress") => {
                 if let (Some(done), Some(total)) = (frame["done"].as_u64(), frame["total"].as_u64())
                 {
@@ -750,8 +905,15 @@ impl State {
         self.live.clear();
         self.questions.clear();
         self.queue.clear();
+        self.queue_paused = false;
+        self.draft = None;
+        self.context_report = None;
+        self.context_report_loading = false;
+        self.context_report_error = None;
         self.answering.clear();
         self.latest.remove(&Slot::Open);
+        self.latest.remove(&Slot::ContextReport);
+        self.latest.remove(&Slot::Draft);
         if self.connection != Connection::Connected {
             return Vec::new();
         }
@@ -775,19 +937,49 @@ impl State {
         self.live.clear();
         self.questions.clear();
         self.queue.clear();
+        self.queue_paused = false;
+        self.draft = None;
+        self.context_report = None;
+        self.context_report_loading = false;
+        self.context_report_error = None;
         self.answering.clear();
         self.latest.remove(&Slot::Open);
+        self.latest.remove(&Slot::ContextReport);
+        self.latest.remove(&Slot::Draft);
     }
 
     /// The person sends `text` to the open conversation; `nonce` is new for each message (the
     /// service sends a nonce to the engine once).
     pub fn send(&mut self, text: &str, nonce: &str) -> Vec<String> {
+        self.send_with_mode(text, nonce, false)
+    }
+
+    /// Sends `text` to the open conversation, optionally in read-only `"plan"` mode.
+    pub fn send_with_mode(&mut self, text: &str, nonce: &str, plan_mode: bool) -> Vec<String> {
         let Some(mut fields) = self.target() else {
             return Vec::new();
         };
         fields["nonce"] = json!(nonce);
         fields["text"] = json!(text);
+        if plan_mode {
+            fields["mode"] = json!("plan");
+        }
         vec![self.request(Asked::Other, "prompt", fields)]
+    }
+
+    /// Tells the service the person has seen the open conversation up to its newest entry.
+    pub fn mark_seen(&mut self) -> Vec<String> {
+        let Some(open) = self.open.clone() else {
+            return Vec::new();
+        };
+        if self.connection != Connection::Connected {
+            return Vec::new();
+        }
+        let mut fields = json!({"bot": open.bot});
+        if let Some(conversation) = open.conversation {
+            fields["conversation"] = json!(conversation);
+        }
+        vec![self.request(Asked::Quiet, "mark_seen", fields)]
     }
 
     /// The person stops the turn that runs.
@@ -811,6 +1003,75 @@ impl State {
             "new_conversation",
             fields,
         )]
+    }
+
+    /// Starts a new temporary (ephemeral) off-the-record conversation with the open bot.
+    pub fn new_ephemeral_conversation(&mut self) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let fields = json!({"bot": open.bot, "ephemeral": true});
+        vec![self.request(
+            Asked::NewConversation { bot: open.bot },
+            "new_conversation",
+            fields,
+        )]
+    }
+
+    /// Saves an ephemeral conversation permanently (`promote_conversation`).
+    pub fn promote_conversation(&mut self, conversation: &str) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let fields = json!({"bot": open.bot, "conversation": conversation});
+        vec![self.request(Asked::Other, "promote_conversation", fields)]
+    }
+
+    /// Requests a read-only context window breakdown for the open conversation (`context_report`).
+    pub fn context_report(&mut self) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let mut fields = json!({"bot": open.bot});
+        if let Some(conversation) = &open.conversation {
+            fields["conversation"] = json!(conversation);
+        }
+        self.context_report_loading = true;
+        self.context_report_error = None;
+        let asked = Asked::ContextReport {
+            bot: open.bot,
+            conversation: open.conversation,
+        };
+        vec![self.request(asked, "context_report", fields)]
+    }
+
+    /// Clears an abort-paused queue on the open bot (`resume_queue`).
+    pub fn resume_queue(&mut self) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let fields = json!({"bot": open.bot});
+        vec![self.request(Asked::ResumeQueue { bot: open.bot }, "resume_queue", fields)]
+    }
+
+    /// Reads the persisted unsent draft for the open conversation (`get_draft`).
+    pub fn get_draft(&mut self) -> Vec<String> {
+        if self.connection != Connection::Connected {
+            return Vec::new();
+        }
+        self.ask_draft().into_iter().collect()
+    }
+
+    /// Persists or clears the unsent composer draft for `(bot, conversation)` (`set_draft`).
+    pub fn set_draft(&mut self, bot: &str, conversation: Option<&str>, text: &str) -> Vec<String> {
+        if self.connection != Connection::Connected || text.len() > MAX_DRAFT_BYTES {
+            return Vec::new();
+        }
+        let mut fields = json!({"bot": bot, "text": text});
+        if let Some(conversation) = conversation {
+            fields["conversation"] = json!(conversation);
+        }
+        vec![self.request(Asked::Quiet, "set_draft", fields)]
     }
 
     /// The person answers `question` of the open conversation with `choice`, one of its options.
@@ -935,17 +1196,42 @@ impl State {
     /// The person sends a message of theirs again (Retry): the conversation goes back to just
     /// before `entry` (its `nonce`), then `text` is sent as a new message under `nonce`.
     pub fn retry(&mut self, entry: &str, text: &str, nonce: &str) -> Vec<String> {
-        self.go_back(entry, text, nonce, false, "prompt")
+        self.retry_with_lesson(entry, text, nonce, false)
+    }
+
+    /// `retry`, optionally preserving a summary lesson from the rewound branch (`keepLesson`).
+    pub fn retry_with_lesson(
+        &mut self,
+        entry: &str,
+        text: &str,
+        nonce: &str,
+        keep_lesson: bool,
+    ) -> Vec<String> {
+        self.go_back(entry, text, nonce, false, "prompt", keep_lesson, false)
     }
 
     /// The person sends `text` in the place of the message `entry` (Edit): the conversation goes
     /// back to just before it, then the words go in as a new message under `nonce` or, with
     /// `steer`, into the turn that runs. They stay in the message box until the service has them.
     pub fn replace(&mut self, entry: &str, text: &str, nonce: &str, steer: bool) -> Vec<String> {
-        let command = if steer { "steer" } else { "prompt" };
-        self.go_back(entry, text, nonce, true, command)
+        self.replace_with_options(entry, text, nonce, steer, false, false)
     }
 
+    /// `replace`, optionally keeping a lesson from the rewound branch and/or sending in Plan mode.
+    pub fn replace_with_options(
+        &mut self,
+        entry: &str,
+        text: &str,
+        nonce: &str,
+        steer: bool,
+        keep_lesson: bool,
+        plan_mode: bool,
+    ) -> Vec<String> {
+        let command = if steer { "steer" } else { "prompt" };
+        self.go_back(entry, text, nonce, true, command, keep_lesson, plan_mode)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn go_back(
         &mut self,
         entry: &str,
@@ -953,6 +1239,8 @@ impl State {
         nonce: &str,
         edit: bool,
         command: &'static str,
+        keep_lesson: bool,
+        plan_mode: bool,
     ) -> Vec<String> {
         let Some(mut rewind) = self.target() else {
             return Vec::new();
@@ -960,9 +1248,15 @@ impl State {
         let mut fields = rewind.clone();
         rewind["entry"] = json!(entry);
         rewind["fork"] = json!(false);
+        if keep_lesson {
+            rewind["keepLesson"] = json!(true);
+        }
         fields["text"] = json!(text);
         if command == "prompt" {
             fields["nonce"] = json!(nonce);
+            if plan_mode {
+                fields["mode"] = json!("plan");
+            }
         }
         let follow = Follow {
             command,
@@ -976,12 +1270,20 @@ impl State {
     /// The person forks the conversation from before the message `entry`: the one the service
     /// makes is opened when it answers, with `text` in the message box.
     pub fn fork(&mut self, entry: &str, text: &str) -> Vec<String> {
+        self.fork_with_lesson(entry, text, false)
+    }
+
+    /// `fork`, optionally preserving a summary lesson from the discarded branch (`keepLesson`).
+    pub fn fork_with_lesson(&mut self, entry: &str, text: &str, keep_lesson: bool) -> Vec<String> {
         let Some(open) = self.connected_open() else {
             return Vec::new();
         };
         let mut fields = json!({"bot": open.bot, "entry": entry, "fork": true});
         if let Some(conversation) = open.conversation {
             fields["conversation"] = json!(conversation);
+        }
+        if keep_lesson {
+            fields["keepLesson"] = json!(true);
         }
         let asked = Asked::Fork {
             bot: open.bot,
@@ -1018,6 +1320,27 @@ impl State {
             return Vec::new();
         };
         let mut fields = json!({"bot": open.bot});
+        if let Some(conversation) = &open.conversation {
+            fields["conversation"] = json!(conversation);
+        }
+        let asked = Asked::Export {
+            bot: open.bot,
+            conversation: open.conversation.unwrap_or_default(),
+        };
+        vec![self.request(asked, "export_chat", fields)]
+    }
+
+    /// Saves the open conversation with explicit format and inclusion options (`export_chat`).
+    pub fn export_chat_with(&mut self, opts: ExportOptions) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let mut fields = json!({
+            "bot": open.bot,
+            "format": opts.format.as_str(),
+            "includeTools": opts.include_tools,
+            "includeThinking": opts.include_thinking,
+        });
         if let Some(conversation) = &open.conversation {
             fields["conversation"] = json!(conversation);
         }
@@ -1182,6 +1505,20 @@ impl State {
             conversation,
         };
         Some(self.request(asked, "list_queue", fields))
+    }
+
+    /// The open conversation's saved draft (`get_draft`).
+    fn ask_draft(&mut self) -> Option<String> {
+        let open = self.open.clone()?;
+        let mut fields = json!({"bot": open.bot});
+        if let Some(conversation) = &open.conversation {
+            fields["conversation"] = json!(conversation);
+        }
+        let asked = Asked::Draft {
+            bot: open.bot,
+            conversation: open.conversation,
+        };
+        Some(self.request(asked, "get_draft", fields))
     }
 
     /// Asks for `resource` again, if a screen still wants it.
@@ -1372,6 +1709,22 @@ impl State {
                     self.models_error = Some(text.to_owned());
                     return Vec::new();
                 }
+                Asked::ContextReport { bot, conversation } => {
+                    let here = self.open.as_ref().is_some_and(|open| {
+                        open.bot == *bot
+                            && conversation
+                                .as_deref()
+                                .is_none_or(|c| open.conversation.as_deref() == Some(c))
+                    });
+                    if here {
+                        self.context_report_loading = false;
+                        self.context_report_error = Some(text.to_owned());
+                    }
+                    return Vec::new();
+                }
+                Asked::Draft { .. } | Asked::Quiet => {
+                    return Vec::new();
+                }
                 // A message sent again that the service refuses is not lost.
                 Asked::Prompt { text: words, edit } if !edit => {
                     self.compose = Some(Composed {
@@ -1533,6 +1886,42 @@ impl State {
                 });
                 if here && let Some(waiting) = self.read::<Waiting>("list_queue", data) {
                     self.queue = waiting.queue;
+                    self.queue_paused = waiting.queue_paused;
+                }
+                Vec::new()
+            }
+            Asked::ContextReport { bot, conversation } => {
+                let here = self.open.as_ref().is_some_and(|open| {
+                    open.bot == bot
+                        && conversation
+                            .as_deref()
+                            .is_none_or(|c| open.conversation.as_deref() == Some(c))
+                });
+                if here {
+                    self.context_report_loading = false;
+                    if let Some(report) = self.read::<ContextReport>("context_report", data) {
+                        self.context_report = Some(report);
+                        self.context_report_error = None;
+                    }
+                }
+                Vec::new()
+            }
+            Asked::Draft { bot, conversation } => {
+                let here = self.open.as_ref().is_some_and(|open| {
+                    open.bot == bot
+                        && conversation
+                            .as_deref()
+                            .is_none_or(|c| open.conversation.as_deref() == Some(c))
+                });
+                if here && let Some(reply) = self.read::<DraftReply>("get_draft", data) {
+                    self.draft = (!reply.draft.is_empty()).then_some(reply.draft);
+                    self.draft_synced = self.draft_synced.wrapping_add(1);
+                }
+                Vec::new()
+            }
+            Asked::ResumeQueue { bot } => {
+                if self.is_open(&bot) {
+                    self.queue_paused = false;
                 }
                 Vec::new()
             }
@@ -1562,7 +1951,7 @@ impl State {
                 self.pages.saves.done(&key, value);
                 then.iter().filter_map(|key| self.refetch(key)).collect()
             }
-            Asked::Other => Vec::new(),
+            Asked::Other | Asked::Quiet => Vec::new(),
         }
     }
 
@@ -1585,6 +1974,8 @@ impl State {
             more,
             questions,
             queue,
+            queue_paused,
+            draft,
         } = opened;
         // What came while the reply was awaited may be in it or not.
         for (of, row) in std::mem::take(&mut self.live) {
@@ -1604,6 +1995,9 @@ impl State {
         self.answering
             .retain(|asked| self.questions.iter().any(|q| q.question == *asked));
         self.queue = queue;
+        self.queue_paused = queue_paused;
+        self.draft = draft.filter(|d| !d.is_empty());
+        self.draft_synced = self.draft_synced.wrapping_add(1);
         self.loaded = true;
         if let Some(open) = &mut self.open {
             open.conversation = Some(conversation);
@@ -2471,7 +2865,8 @@ mod tests {
             state.queue,
             [Queued {
                 nonce: "n9".into(),
-                text: "later".into()
+                text: "later".into(),
+                mode: None,
             }]
         );
     }
@@ -2683,5 +3078,151 @@ mod tests {
         state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":9,"version":"   "}"#);
         assert_eq!(state.service_version, None);
         assert_eq!(state.version_mismatch(), None);
+    }
+
+    #[test]
+    fn mark_seen_and_plan_mode_and_ephemeral_promote_build_exact_rpc_frames() {
+        let mut state = opened();
+
+        let seen = find(&state.mark_seen(), "mark_seen");
+        assert_eq!(seen["bot"], "b1");
+        assert_eq!(seen["conversation"], "c1");
+        // Quiet refusal does not overwrite the window's error banner.
+        state.line(&refused(&seen, "gone"));
+        assert_eq!(state.error, None);
+
+        let plan_prompt = find(
+            &state.send_with_mode("inspect only", "n-plan", true),
+            "prompt",
+        );
+        assert_eq!(plan_prompt["bot"], "b1");
+        assert_eq!(plan_prompt["conversation"], "c1");
+        assert_eq!(plan_prompt["nonce"], "n-plan");
+        assert_eq!(plan_prompt["text"], "inspect only");
+        assert_eq!(plan_prompt["mode"], "plan");
+
+        let act_prompt = find(&state.send_with_mode("do work", "n-act", false), "prompt");
+        assert!(act_prompt.get("mode").is_none());
+
+        let eph = find(&state.new_ephemeral_conversation(), "new_conversation");
+        assert_eq!(eph["bot"], "b1");
+        assert_eq!(eph["ephemeral"], true);
+
+        let promote = find(
+            &state.promote_conversation("c-temp"),
+            "promote_conversation",
+        );
+        assert_eq!(promote["bot"], "b1");
+        assert_eq!(promote["conversation"], "c-temp");
+    }
+
+    #[test]
+    fn context_report_tracks_loading_segments_and_non_banner_errors() {
+        let mut state = opened();
+        let ask = find(&state.context_report(), "context_report");
+        assert_eq!(ask["bot"], "b1");
+        assert_eq!(ask["conversation"], "c1");
+        assert!(state.context_report_loading);
+        assert_eq!(state.context_report_error, None);
+
+        state.line(&ok(
+            &ask,
+            json!({
+                "segments": [
+                    {"kind": "instructions", "bytes": 4000, "tokens": 1000},
+                    {"kind": "history", "bytes": 20000, "tokens": 5000}
+                ],
+                "totalTokens": 6000,
+                "contextLimit": 200000,
+                "outputReservation": 16000,
+                "inputRoom": 184000,
+                "compactionThreshold": 147200,
+                "autoCompactionPending": true,
+                "bytesPerToken": 4.0
+            }),
+        ));
+        assert!(!state.context_report_loading);
+        let report = state.context_report.as_ref().expect("report loaded");
+        assert_eq!(report.total_tokens, 6000);
+        assert_eq!(report.segments.len(), 2);
+        assert!(report.auto_compaction_pending);
+
+        let fail_ask = find(&state.context_report(), "context_report");
+        state.line(&refused(&fail_ask, "not supported"));
+        assert!(!state.context_report_loading);
+        assert_eq!(state.context_report_error.as_deref(), Some("not supported"));
+        assert_eq!(state.error, None, "inspector errors stay out of the banner");
+    }
+
+    #[test]
+    fn rewind_keep_lesson_export_options_draft_sync_and_resume_queue_frames() {
+        let mut state = opened();
+
+        let retry = find(
+            &state.retry_with_lesson("n0", "try again", "n1", true),
+            "rewind",
+        );
+        assert_eq!(retry["entry"], "n0");
+        assert_eq!(retry["fork"], false);
+        assert_eq!(retry["keepLesson"], true);
+
+        let fork = find(&state.fork_with_lesson("n0", "branch", true), "rewind");
+        assert_eq!(fork["entry"], "n0");
+        assert_eq!(fork["fork"], true);
+        assert_eq!(fork["keepLesson"], true);
+
+        let edit = find(
+            &state.replace_with_options("n0", "revised", "n2", false, true, true),
+            "rewind",
+        );
+        assert_eq!(edit["keepLesson"], true);
+        let next = state.line(&ok(&edit, json!({"lesson": "Keep it short."})));
+        let follow_prompt = find(&next, "prompt");
+        assert_eq!(follow_prompt["mode"], "plan");
+
+        let export = find(
+            &state.export_chat_with(ExportOptions {
+                format: ExportFormat::Json,
+                include_tools: false,
+                include_thinking: true,
+            }),
+            "export_chat",
+        );
+        assert_eq!(export["format"], "json");
+        assert_eq!(export["includeTools"], false);
+        assert_eq!(export["includeThinking"], true);
+
+        // Draft sync: set_draft, draft_changed -> get_draft, and hydration.
+        let save = find(
+            &state.set_draft("b1", Some("c1"), "unsent note"),
+            "set_draft",
+        );
+        assert_eq!(save["bot"], "b1");
+        assert_eq!(save["conversation"], "c1");
+        assert_eq!(save["text"], "unsent note");
+
+        let refetch = state
+            .line(&json!({"type": "draft_changed", "bot": "b1", "conversation": "c1"}).to_string());
+        let get = find(&refetch, "get_draft");
+        let before_sync = state.draft_synced;
+        state.line(&ok(&get, json!({"draft": "from another window"})));
+        assert_eq!(state.draft.as_deref(), Some("from another window"));
+        assert_ne!(state.draft_synced, before_sync);
+
+        // Queue paused & resume_queue.
+        let q_changed = state
+            .line(&json!({"type": "queue_changed", "bot": "b1", "conversation": "c1"}).to_string());
+        let list_q = find(&q_changed, "list_queue");
+        state.line(&ok(
+            &list_q,
+            json!({"queue": [{"nonce": "q1", "text": "next", "mode": "plan"}], "queuePaused": true}),
+        ));
+        assert!(state.queue_paused);
+        assert_eq!(state.queue[0].mode.as_deref(), Some("plan"));
+
+        let resume = find(&state.resume_queue(), "resume_queue");
+        assert_eq!(resume["bot"], "b1");
+        state.line(&ok(&resume, json!({"queuePaused": false})));
+        assert!(!state.queue_paused);
     }
 }

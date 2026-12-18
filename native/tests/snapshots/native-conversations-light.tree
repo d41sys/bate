@@ -275,7 +275,10 @@ generic @0,0,900,720
         image @307,657,16,16 deco
        button #dictate @334,650,30,30 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @341,657,16,16 deco
-       generic @368,665,327.22,0
+       checkbox #plan-mode-toggle @368,650,56.99,30 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
+        image @376,659,12,12 deco
+        text @392,657,24.99,16 t="Plan"
+       generic @428.99,665,266.22,0
        image #meter @699.22,650,24,30 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
         generic @703.22,657,16,16
          image @703.22,657,16,16 deco
@@ -287,7 +290,7 @@ generic @0,0,900,720
         image @833,657,16,16 deco dis
     generic @264,688,628,24
   generic @892,8,8,704
- dialog #conversations-popover @568,51,300,422 lb="Conversations of this bot" ovl side="bottom"
+ dialog #conversations-popover @568,51,300,512 lb="Conversations of this bot" ovl side="bottom"
   list #talks @576,59,284,210 lb="Conversations" sc=0,0,0,0 end
    listitem #talk-c-b1 @576,59,284,44
     button #talk-pick-c-b1 @576,59,242,44 lb="Notes about the orchard" foc tab
@@ -337,14 +340,20 @@ generic @0,0,900,720
    text @588,283,88.37,18 t="Show archived"
    generic @828,282.5,20,19
     generic @832,285.5,13,13
-  generic @576,315,284,150
+  generic @576,315,284,240
    button #foot-new @576,315,284,30 lb="New conversation" tab
     text @588,321,108.09,18 t="New conversation"
-   button #foot-find @576,345,284,30 lb="Find in chat" tab
-    text @588,351,70.24,18 t="Find in chat"
-   button #foot-export @576,375,284,30 lb="Export chat" tab
-    text @588,381,69.61,18 t="Export chat"
-   button #foot-changes @576,405,284,30 lb="Show changes" tab tip="What the bot changed in its folder, as a diff to comment on"
-    text @588,411,88,18 t="Show changes"
-   button #foot-compact @576,435,284,30 lb="Compact this conversation" tab tip="Have the bot go on from a summary of the older messages, to make room in what it can hold; the chat here stays whole"
-    text @588,441,161.83,18 t="Compact this conversation"
+   button #foot-new-ephemeral @576,345,284,30 lb="New temporary conversation" tab tip="Off the record: expires after 24 h unless you keep it"
+    text @588,351,174.16,18 t="New temporary conversation"
+   button #foot-find @576,375,284,30 lb="Find in chat" tab
+    text @588,381,70.24,18 t="Find in chat"
+   button #foot-export @576,405,284,30 lb="Export chat" tab
+    text @588,411,69.61,18 t="Export chat"
+   button #foot-changes @576,435,284,30 lb="Show changes" tab tip="What the bot changed in its folder, as a diff to comment on"
+    text @588,441,88,18 t="Show changes"
+   button #foot-filmstrip @576,465,284,30 lb="Step filmstrip" tab tip="Visual audit screenshots captured during browser or desktop steps"
+    text @588,471,80.94,18 t="Step filmstrip"
+   button #foot-context @576,495,284,30 lb="Context breakdown" tab tip="Inspect how much context system, memory, skills and history use"
+    text @588,501,117.43,18 t="Context breakdown"
+   button #foot-compact @576,525,284,30 lb="Compact this conversation" tab tip="Have the bot go on from a summary of the older messages, to make room in what it can hold; the chat here stays whole"
+    text @588,531,161.83,18 t="Compact this conversation"

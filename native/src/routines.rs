@@ -1340,6 +1340,21 @@ fn past_runs(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                             })
                             .collect(),
                     ));
+                    let (f_bot, f_id) = (bot.to_owned(), id.to_owned());
+                    out.push(
+                        row().pad_xy(0.0, SPACE_1).child(
+                            controls::ghost(
+                                k,
+                                format!("routine-filmstrip-{id}"),
+                                "Step filmstrip",
+                                "Step filmstrip",
+                                false,
+                            )
+                            .on_press(move |app: &mut App| {
+                                crate::filmstrip::open_for_routine(app, &f_bot, &f_id);
+                            }),
+                        ),
+                    );
                 }
             }
             out
@@ -1468,6 +1483,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .or_else(|| pages.saves.error(&save_key(&bot.id)));
     if let Some(why) = failed {
         flow.p(addons::error_line(k, why).key("routines-error"));
+    }
+    if let Some(strip_panel) = crate::filmstrip::panel(app, cx, k) {
+        flow.push(SPACE_2, SPACE_2, strip_panel);
     }
     let later: Vec<Later> = pages
         .get(&key(&bot.id, "later"))

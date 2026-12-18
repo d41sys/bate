@@ -26,6 +26,9 @@ pub fn day_start() -> i64 {
     Fixed(0).ms(2026, 11, 30, 9, 30)
 }
 
+/// A picture of one pixel, base64, for a step frame the data gives no picture for.
+const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
 /// The world the service answers with.
 #[derive(Debug, Clone, Default)]
 pub struct Data {
@@ -42,6 +45,14 @@ pub struct Data {
     pub questions: HashMap<String, Vec<Value>>,
     /// The messages that wait for each bot's turn to end: `{nonce, text}`.
     pub queue: HashMap<String, Vec<Value>>,
+    /// Bots whose prompt queue is currently paused after an abort (`queuePaused`).
+    pub queue_paused: HashMap<String, bool>,
+    /// Saved unsent drafts keyed by conversation id (`get_draft` / `set_draft`).
+    pub drafts: HashMap<String, String>,
+    /// Captured step filmstrip frames keyed by bot id (`list_step_frames`).
+    pub step_frames: HashMap<String, Vec<Value>>,
+    /// Encoded thumbnail data keyed by frame id (`get_step_frame`).
+    pub step_frame_data: HashMap<String, String>,
     /// Items `list_attention` says besides the ones the bots' own questions and turns make.
     pub more_attention: Vec<Value>,
     /// The models `list_models` says.
@@ -942,31 +953,146 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 .map_or(usize::MAX, |l| l as usize)
                 .min(inner.data.page.unwrap_or(usize::MAX));
             let start = end.saturating_sub(size);
+            let conv_id = wanted.unwrap_or(&here);
+            let queue_paused = inner
+                .data
+                .queue_paused
+                .get(bot_id)
+                .copied()
+                .unwrap_or(false);
+            let draft_field = inner
+                .data
+                .drafts
+                .get(conv_id)
+                .filter(|d| !d.is_empty())
+                .map(|d| format!(r#","draft":{}"#, json!(d)))
+                .unwrap_or_default();
             // The history is written straight from the transcript: a long one is not copied.
             let reply = format!(
-                r#"{{"id":{},"type":"response","command":"open_bot","success":true,"data":{{"bot":{bot},"conversation":{},"history":{},"more":{},"questions":{},"queue":{}}}}}"#,
+                r#"{{"id":{},"type":"response","command":"open_bot","success":true,"data":{{"bot":{bot},"conversation":{},"history":{},"more":{},"questions":{},"queue":{},"queuePaused":{}{draft_field}}}}}"#,
                 request["id"],
-                json!(wanted.unwrap_or(&here)),
+                json!(conv_id),
                 serde_json::to_string(&rows[start..end]).expect("rows are JSON"),
                 start > 0,
                 json!(questions),
                 json!(queue),
+                queue_paused,
             );
             return (reply, frames);
         }
         "new_conversation" => {
             // It is listed, as the service lists it: with no title until the first reply.
             let clock = inner.clock;
-            let id = format!("{}-new", conversation_of(bot_id));
+            let ephemeral = request["ephemeral"].as_bool().unwrap_or(false);
+            let id = if ephemeral {
+                format!("{}-ephemeral", conversation_of(bot_id))
+            } else {
+                format!("{}-new", conversation_of(bot_id))
+            };
             let all = talks_of(&mut inner.data, bot_id, clock);
             if !all.iter().any(|c| c["id"] == id) {
-                all.push(
-                    json!({"id": id, "bot": bot_id, "createdAt": clock, "touchedAt": clock,
-                    "title": "", "name": "", "pinned": false, "archived": false, "busy": false}),
-                );
+                let mut conv = json!({"id": id, "bot": bot_id, "createdAt": clock, "touchedAt": clock,
+                    "title": "", "name": "", "pinned": false, "archived": false, "ephemeral": ephemeral, "busy": false});
+                if ephemeral {
+                    conv["expiresAt"] = json!(clock + 86_400_000);
+                }
+                all.push(conv);
             }
             frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
-            json!({"conversation": id})
+            let mut out = json!({"conversation": id, "ephemeral": ephemeral});
+            if ephemeral {
+                out["expiresAt"] = json!(clock + 86_400_000);
+            }
+            out
+        }
+        "promote_conversation" => {
+            let clock = inner.clock;
+            let all = talks_of(&mut inner.data, bot_id, clock);
+            let mut promoted = false;
+            if let Some(talk) = all.iter_mut().find(|c| c["id"] == request["conversation"])
+                && talk["ephemeral"] == true
+            {
+                talk["ephemeral"] = json!(false);
+                if let Some(obj) = talk.as_object_mut() {
+                    obj.remove("expiresAt");
+                }
+                promoted = true;
+                frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
+            }
+            json!({"promoted": promoted})
+        }
+        "mark_seen" => json!({}),
+        "context_report" => json!({
+            "segments": [
+                {"kind": "instructions", "bytes": 4800, "tokens": 1200},
+                {"kind": "memory", "bytes": 3200, "tokens": 800},
+                {"kind": "skills", "bytes": 2400, "tokens": 600},
+                {"kind": "history", "bytes": 40000, "tokens": 10000},
+            ],
+            "totalTokens": 12600,
+            "contextLimit": 200000,
+            "outputReservation": 16000,
+            "inputRoom": 184000,
+            "compactionThreshold": 147200,
+            "autoCompactionPending": false,
+            "bytesPerToken": 4.0,
+        }),
+        "get_draft" => {
+            let here = conversation_of(bot_id);
+            let conv = request["conversation"].as_str().unwrap_or(&here);
+            let draft = inner.data.drafts.get(conv).cloned().unwrap_or_default();
+            json!({"draft": draft})
+        }
+        "set_draft" => {
+            let here = conversation_of(bot_id);
+            let conv = request["conversation"].as_str().unwrap_or(&here).to_owned();
+            let text = request["text"].as_str().unwrap_or_default().to_owned();
+            if text.is_empty() {
+                inner.data.drafts.remove(&conv);
+            } else {
+                inner.data.drafts.insert(conv.clone(), text);
+            }
+            frames.push(json!({"type": "draft_changed", "bot": bot_id, "conversation": conv}));
+            json!({})
+        }
+        "resume_queue" => {
+            inner.data.queue_paused.insert(bot_id.to_owned(), false);
+            frames.push(json!({"type": "queue_changed", "bot": bot_id,
+                "conversation": conversation_of(bot_id)}));
+            json!({"queuePaused": false})
+        }
+        "list_step_frames" => {
+            let frames_list = inner
+                .data
+                .step_frames
+                .get(bot_id)
+                .cloned()
+                .unwrap_or_default();
+            json!({"frames": frames_list})
+        }
+        "get_step_frame" => {
+            let frame_id = request["frameId"].as_str().unwrap_or_default();
+            let found = inner
+                .data
+                .step_frames
+                .get(bot_id)
+                .and_then(|list| list.iter().find(|f| f["id"] == frame_id))
+                .cloned();
+            match found {
+                Some(frame) => {
+                    let data = inner
+                        .data
+                        .step_frame_data
+                        .get(frame_id)
+                        .cloned()
+                        .unwrap_or_else(|| ONE_PIXEL_PNG.to_owned());
+                    json!({"frame": frame, "data": data})
+                }
+                None => {
+                    failure = Some("no such step frame");
+                    json!({})
+                }
+            }
         }
         "list_later" => {
             let conversation = request["conversation"].as_str();
@@ -1032,7 +1158,10 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             json!({})
         }
         "search" => search(&inner, request),
-        "list_queue" => json!({"queue": inner.data.queue.get(bot_id).cloned().unwrap_or_default()}),
+        "list_queue" => json!({
+            "queue": inner.data.queue.get(bot_id).cloned().unwrap_or_default(),
+            "queuePaused": inner.data.queue_paused.get(bot_id).copied().unwrap_or(false),
+        }),
         "remove_queued" => {
             if let Some(queue) = inner.data.queue.get_mut(bot_id) {
                 queue.retain(|q| q["nonce"] != request["nonce"]);
@@ -1097,7 +1226,12 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "export_chat" => {
             let here = conversation_of(bot_id);
             let id = request["conversation"].as_str().unwrap_or(&here);
-            json!({"path": format!("/exports/{id}.md")})
+            let ext = if request["format"].as_str() == Some("json") {
+                "json"
+            } else {
+                "md"
+            };
+            json!({"path": format!("/exports/{id}.{ext}")})
         }
         "compact" => json!({}),
         "rewind" => {
@@ -1194,6 +1328,42 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         }
         "list_changes" => sample_changes(),
         "read_change" => sample_change(request["path"].as_str().unwrap_or_default()),
+        "preview_undo_turn" => {
+            let turn_id = request["turnId"].as_str().unwrap_or_default();
+            if turn_id == "n3" {
+                json!({
+                    "turnId": turn_id,
+                    "files": [
+                        {"path": "notes/index.md", "action": "restore", "conflict": true, "reason": "file changed after turn"}
+                    ],
+                    "canUndo": false
+                })
+            } else {
+                json!({
+                    "turnId": turn_id,
+                    "files": [
+                        {"path": "notes/plums.md", "action": "delete", "conflict": false}
+                    ],
+                    "canUndo": true
+                })
+            }
+        }
+        "undo_turn" => {
+            let turn_id = request["turnId"].as_str().unwrap_or_default();
+            if turn_id == "n3" && request["force"] != true {
+                let reply = json!({"id": request["id"], "type": "response", "command": command,
+                    "success": false, "error": "notes/index.md is no longer as the bot left it",
+                    "code": "changed"});
+                return (reply.to_string(), frames);
+            }
+            let undo_id = if turn_id == "n3" { "k7" } else { "k6" };
+            frames.push(record(
+                &mut inner,
+                bot_id,
+                json!({"type": "undone", "undo": undo_id}),
+            ));
+            json!({"turnId": turn_id, "reverted": 1})
+        }
         "undo_change" => {
             // `k7` was written over after the edit: only a forced Undo goes through.
             if request["change"] == "k7" && request["force"] != true {

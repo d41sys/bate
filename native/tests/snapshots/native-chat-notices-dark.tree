@@ -285,7 +285,10 @@ generic @0,0,1000,700
         image @307,637,16,16 deco
        button #dictate @334,630,30,30 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
         image @341,637,16,16 deco
-       generic @368,645,526,0
+       checkbox #plan-mode-toggle @368,630,56.99,30 lb="Plan mode off" ck=false tab tip="Plan mode: read-only planning turn without mutating tools"
+        image @376,639,12,12 deco
+        text @392,637,24.99,16 t="Plan"
+       generic @428.99,645,465.01,0
        image #meter @898,630,24,30 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
         generic @902,637,16,16
          image @902,637,16,16 deco

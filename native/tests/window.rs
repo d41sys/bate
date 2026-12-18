@@ -1575,10 +1575,19 @@ fn export_compact_and_new_conversation_send_their_commands() {
     assert!(w.rt.press_key("conversation-chip"));
     w.rt.finish_rows();
     assert!(w.rt.press_key("foot-export"));
+    w.rt.finish_rows();
+    assert!(w.rt.press_key("export-confirm"));
     let export = w.service.wait_request(|r| r["type"] == "export_chat");
     assert_eq!(
         asked(&export),
-        json!({"type": "export_chat", "bot": "b1", "conversation": "c-b1"})
+        json!({
+            "type": "export_chat",
+            "bot": "b1",
+            "conversation": "c-b1",
+            "format": "markdown",
+            "includeTools": true,
+            "includeThinking": false
+        })
     );
     settle(&mut w.rt, |a| a.state.saved.is_some());
     w.rt.finish_rows();

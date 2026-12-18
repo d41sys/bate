@@ -255,6 +255,10 @@ pub enum Entry {
     Fork {
         nonce: String,
     },
+    /// Summary of a rewound branch kept when `rewind` ran with `keepLesson: true`.
+    RewindLesson {
+        lesson: String,
+    },
     /// How full the model is: `used` tokens of the `size` it holds.
     Context {
         used: u64,
@@ -343,6 +347,10 @@ pub enum Item {
     Forked {
         id: i64,
     },
+    RewindLesson {
+        id: i64,
+        lesson: String,
+    },
     BriefCard {
         id: i64,
         brief_id: String,
@@ -365,6 +373,7 @@ impl Item {
             | Item::Retrying { id, .. }
             | Item::Fallback { id, .. }
             | Item::BriefCard { id, .. }
+            | Item::RewindLesson { id, .. }
             | Item::Forked { id } => *id,
         }
     }
@@ -381,6 +390,7 @@ impl Item {
             Item::Retrying { .. } => "retrying",
             Item::Fallback { .. } => "fallback",
             Item::BriefCard { .. } => "brief_card",
+            Item::RewindLesson { .. } => "rewind_lesson",
             Item::Forked { .. } => "forked",
         }
     }
@@ -653,6 +663,10 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
             }
         }
         Entry::Fork { .. } => items.push(Item::Forked { id }),
+        Entry::RewindLesson { lesson } => items.push(Item::RewindLesson {
+            id,
+            lesson: lesson.clone(),
+        }),
         // These changed what came before (`late`), or make nothing in the conversation.
         Entry::TurnStart { .. }
         | Entry::ToolEnd { .. }
@@ -909,6 +923,29 @@ pub fn fold(items: &[Item]) -> Vec<Shown> {
         }
     }
     shown
+}
+
+/// Returns the prompt `nonce` (turn id) of the turn containing `shown[index]`: that of the nearest
+/// prompt of the person's before it, and `None` when that prompt has no nonce (an earlier turn's
+/// nonce is never given for it).
+pub fn turn_nonce_at(shown: &[Shown], index: usize) -> Option<&str> {
+    let last = index.min(shown.len().checked_sub(1)?);
+    shown[..=last]
+        .iter()
+        .rev()
+        .find_map(|s| match s {
+            Shown::Item(Item::User(said)) => Some(said.nonce.as_str()),
+            _ => None,
+        })
+        .filter(|nonce| !nonce.is_empty())
+}
+
+/// Whether `parts` holds at least one succeeded file-editing call with an active undo copy.
+pub fn has_undoable_changes(parts: &[Part]) -> bool {
+    parts.iter().any(|p| match p {
+        Part::Tool(c) => c.undo.is_some() && !c.undone && c.is_error != Some(true),
+        Part::Thinking { .. } => false,
+    })
 }
 
 /// How a kind of call is counted and said.
@@ -1288,6 +1325,19 @@ mod tests {
                 (None, false)
             ]
         );
+    }
+
+    #[test]
+    fn a_turn_without_its_own_nonce_is_not_given_an_earlier_turns() {
+        let shown = fold(&[
+            Item::User(user(1, "one", "n1")),
+            reply(2, "a"),
+            Item::User(user(3, "two", "")),
+            reply(4, "b"),
+        ]);
+        assert_eq!(turn_nonce_at(&shown, 1), Some("n1"));
+        assert_eq!(turn_nonce_at(&shown, 3), None);
+        assert_eq!(turn_nonce_at(&[], 0), None);
     }
 
     #[test]

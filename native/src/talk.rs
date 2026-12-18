@@ -6,11 +6,16 @@
 //! own handlers call the functions named here (`open_find`, `to_end`, `took_in`, `forget`).
 
 mod banner;
+pub mod context;
 mod find;
 mod jump;
 mod meter;
 
-pub use banner::{HAND_BACK, banner, browser_banner, hand_back, resume};
+pub use banner::{HAND_BACK, PROMOTE, banner, browser_banner, ephemeral_banner, hand_back, resume};
+pub use context::{
+    BUTTON as CONTEXT_BUTTON, POPOVER as CONTEXT_POPOVER, REFRESH as CONTEXT_REFRESH,
+    button as context_button, popover as context_popover,
+};
 pub use find::{
     BAR as FIND, Find, INPUT as FIND_INPUT, bar as find_bar, close_find, item_at, marked,
     open_find, reach, step, typed,

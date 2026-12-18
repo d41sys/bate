@@ -9,11 +9,12 @@ use crate::attach::MAX;
 use crate::attention;
 use crate::bridge::Bridge;
 use crate::chat::{self, Item, Shown};
+use crate::conversations::Conversation;
 use crate::forms::Forms;
 use crate::models::{self, EFFORTS};
 use crate::nav;
 use crate::resource::Resource;
-use crate::state::{Bot, Change, Connection, State};
+use crate::state::{Bot, Change, Connection, ExportOptions, State};
 use crate::system::{SystemVoice, Voice, readable};
 use crate::times::{Calendar, Fixed};
 use crate::zone::Zone;
@@ -136,6 +137,10 @@ pub enum Popover {
     Model,
     /// The pages of the screen shown, from its title.
     Pages,
+    /// Read-only context window breakdown (`context_report`).
+    Context,
+    /// Export options (`format`, `includeTools`, `includeThinking`).
+    Export,
 }
 
 /// A secret as it is typed into a card, and whether the card shows it.
@@ -169,6 +174,22 @@ pub struct App {
     pub whole: HashMap<i64, bool>,
     /// What is typed in the message box.
     pub text: String,
+    /// When true, the next prompt is sent with `"mode": "plan"` (read-only planning turn).
+    pub plan_mode: bool,
+    /// When true, `rewind` sends `"keepLesson": true` to preserve a summary of the discarded branch.
+    pub rewind_keep_lesson: bool,
+    /// Options chosen in the Export popover (`format`, `includeTools`, `includeThinking`).
+    pub export_options: ExportOptions,
+    /// Unsent composer text changed locally since the last `set_draft` flush.
+    draft_dirty: bool,
+    /// Monotonic counter used to coalesce debounced `set_draft` saves.
+    draft_gen: u64,
+    /// Last `state.draft_synced` generation applied to `self.text`.
+    draft_seen_sync: u64,
+    /// Last `(bot, conversation, text)` saved via `set_draft` to avoid echoing our own writes.
+    draft_last_sent: Option<(String, String, String)>,
+    /// Last `(bot, conversation, revision)` for which `mark_seen` was sent.
+    seen_sent: Option<(String, String, u64)>,
     nonce_prefix: String,
     sent: u64,
     was_loaded: bool,
@@ -201,6 +222,7 @@ pub struct App {
     pub skills: crate::skills::Page,
     pub workplaces: crate::workplaces::Page,
     pub changes: crate::changes::Page,
+    pub filmstrip: crate::filmstrip::Page,
     pub projects: crate::projects::Page,
     pub talk: crate::talk::Page,
     pub later: crate::later::Page,
@@ -248,6 +270,14 @@ impl App {
             calls: HashMap::new(),
             whole: HashMap::new(),
             text: String::new(),
+            plan_mode: false,
+            rewind_keep_lesson: false,
+            export_options: ExportOptions::default(),
+            draft_dirty: false,
+            draft_gen: 0,
+            draft_seen_sync: 0,
+            draft_last_sent: None,
+            seen_sent: None,
             nonce_prefix: format!("w{}-{started:x}", std::process::id()),
             sent: 0,
             was_loaded: false,
@@ -269,6 +299,7 @@ impl App {
             skills: Default::default(),
             workplaces: Default::default(),
             changes: Default::default(),
+            filmstrip: Default::default(),
             projects: Default::default(),
             talk: Default::default(),
             later: Default::default(),
@@ -385,8 +416,37 @@ impl App {
             crate::bot_settings::sync(self);
         }
         crate::changes::after(self);
+        crate::filmstrip::after_lines(self);
         crate::palette::after_lines(self);
         crate::newbot::after(self);
+        // Hydrate composer draft when the service delivers one (`open_bot` or `draft_changed`),
+        // without clobbering active local edits or an edit-rewind in progress.
+        if self.state.draft_synced != self.draft_seen_sync {
+            self.draft_seen_sync = self.state.draft_synced;
+            if self.editing.is_none() && !self.draft_dirty {
+                let incoming = self.state.draft.as_deref().unwrap_or_default();
+                let open_ids = self
+                    .state
+                    .open
+                    .as_ref()
+                    .and_then(|o| o.conversation.as_ref().map(|c| (o.bot.clone(), c.clone())));
+                let echoed = open_ids.as_ref().is_some_and(|(b, c)| {
+                    self.draft_last_sent
+                        .as_ref()
+                        .is_some_and(|(sb, sc, st)| sb == b && sc == c && st == incoming)
+                });
+                if !echoed && (self.text.is_empty() || !incoming.is_empty()) {
+                    self.text = incoming.to_owned();
+                    if let Some((b, c)) = open_ids {
+                        self.draft_last_sent = Some((b, c, incoming.to_owned()));
+                    }
+                }
+            }
+        }
+        // Mark the open conversation seen on focus/load and whenever new entries arrive while open.
+        if self.screen == Screen::Chat && self.state.loaded && !self.state.running {
+            self.maybe_mark_seen();
+        }
         // A conversation just read starts at its end, unless a hit of it waits to be shown.
         if self.state.loaded && !self.was_loaded && !self.talk.find.reaching() {
             self.to_end = true;
@@ -494,14 +554,19 @@ impl App {
         if self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
             // Back from another screen to the conversation that was open: it is still read.
             self.to_end = true;
+            self.maybe_mark_seen();
             return;
         }
+        self.flush_draft();
         // What was read aloud, and what was typed for a card, is for the bot it was in.
         self.stop_reading();
         let requests = self.state.open(bot, None);
         self.send_all(requests);
         self.forget_view();
         self.text.clear();
+        self.draft_dirty = false;
+        self.draft_last_sent = None;
+        self.seen_sent = None;
         self.refold();
         self.was_loaded = false;
     }
@@ -525,11 +590,15 @@ impl App {
 
     /// The open bot is gone (deleted): no bot is open, and the sheet says so.
     pub fn close_bot(&mut self) {
+        self.flush_draft();
         self.go(Screen::Chat);
         self.stop_reading();
         self.state.close();
         self.forget_view();
         self.text.clear();
+        self.draft_dirty = false;
+        self.draft_last_sent = None;
+        self.seen_sent = None;
         self.refold();
         self.was_loaded = false;
     }
@@ -546,13 +615,18 @@ impl App {
         if same {
             if shown != Screen::Chat {
                 self.to_end = true;
+                self.maybe_mark_seen();
             }
             return;
         }
+        self.flush_draft();
         let requests = self.state.open(bot, Some(conversation));
         self.send_all(requests);
         self.forget_view();
         self.text.clear();
+        self.draft_dirty = false;
+        self.draft_last_sent = None;
+        self.seen_sent = None;
         self.refold();
         self.was_loaded = false;
     }
@@ -593,6 +667,9 @@ impl App {
         if self.screen == to || needs_bot || (to.of_project() && self.project.is_none()) {
             return;
         }
+        if self.screen == Screen::Chat {
+            self.flush_draft();
+        }
         self.close_popover();
         self.leave_screen();
         self.screen = to;
@@ -612,6 +689,7 @@ impl App {
             Screen::ProjectSettings => crate::project_settings::enter(self),
             Screen::Chat => {
                 self.to_end = true;
+                self.maybe_mark_seen();
                 Vec::new()
             }
             Screen::Activity => Vec::new(),
@@ -646,10 +724,13 @@ impl App {
         self.calls.clear();
         self.whole.clear();
         self.editing = None;
+        self.rewind_keep_lesson = false;
+        self.plan_mode = false;
         self.secrets.clear();
         self.close_popover();
         crate::talk::forget(self);
         crate::changes::forget(self);
+        crate::filmstrip::forget(self);
         crate::later::leave(self);
         crate::later::follow(self);
         crate::mail::follow(self);
@@ -657,10 +738,144 @@ impl App {
 
     /// The person starts a new conversation with the open bot.
     pub fn new_conversation(&mut self) {
+        self.flush_draft();
         self.leave_screen();
         let requests = self.state.new_conversation();
         self.send_all(requests);
         self.forget_view();
+        self.text.clear();
+        self.draft_dirty = false;
+        self.draft_last_sent = None;
+        self.seen_sent = None;
+    }
+
+    /// Starts a new temporary (ephemeral) off-the-record conversation with the open bot.
+    pub fn new_ephemeral_conversation(&mut self) {
+        self.flush_draft();
+        self.leave_screen();
+        let requests = self.state.new_ephemeral_conversation();
+        self.send_all(requests);
+        self.forget_view();
+        self.text.clear();
+        self.draft_dirty = false;
+        self.draft_last_sent = None;
+        self.seen_sent = None;
+    }
+
+    /// Metadata of the open conversation from `list_conversations`, if known.
+    pub fn open_conversation_meta(&self) -> Option<&Conversation> {
+        let conv = self.state.open.as_ref()?.conversation.as_deref()?;
+        self.state.conversations.iter().find(|c| c.id == conv)
+    }
+
+    /// Promotes an ephemeral conversation to a permanent conversation (`promote_conversation`).
+    pub fn promote_conversation(&mut self, conversation: &str) {
+        let requests = self.state.promote_conversation(conversation);
+        self.send_all(requests);
+    }
+
+    /// Promotes the currently open ephemeral conversation to permanent.
+    pub fn promote_open_conversation(&mut self) {
+        if let Some(conv) = self
+            .state
+            .open
+            .as_ref()
+            .and_then(|o| o.conversation.clone())
+        {
+            self.promote_conversation(&conv);
+        }
+    }
+
+    /// Toggles read-only Plan mode (`mode: "plan"`) for the next prompt.
+    pub fn toggle_plan_mode(&mut self) {
+        self.plan_mode = !self.plan_mode;
+    }
+
+    /// Requests a fresh `context_report` for the open conversation.
+    pub fn refresh_context_report(&mut self) {
+        let requests = self.state.context_report();
+        self.send_all(requests);
+    }
+
+    /// Resumes an abort-paused prompt queue on the open bot (`resume_queue`).
+    pub fn resume_queue(&mut self) {
+        let requests = self.state.resume_queue();
+        self.send_all(requests);
+    }
+
+    /// Sends `mark_seen` once per `(bot, conversation, revision)` when the open conversation is
+    /// visible on `Screen::Chat` and Bate is the app in front (PROTOCOL.md: `mark_seen`).
+    pub fn maybe_mark_seen(&mut self) {
+        if self.screen != Screen::Chat || !self.state.loaded || !self.shell.notifier.frontmost() {
+            return;
+        }
+        let Some(open) = &self.state.open else {
+            return;
+        };
+        let Some(conv) = open.conversation.as_ref() else {
+            return;
+        };
+        let stamp = (open.bot.clone(), conv.clone(), self.state.revision);
+        if self.seen_sent.as_ref() == Some(&stamp) {
+            return;
+        }
+        let requests = self.state.mark_seen();
+        if !requests.is_empty() {
+            self.seen_sent = Some(stamp);
+            self.send_all(requests);
+        }
+    }
+
+    /// Updates composer text and schedules a debounced `set_draft` sync (skipped while editing an
+    /// earlier message so the saved conversation draft is not overwritten).
+    pub fn type_composer(&mut self, new: &str) {
+        if self.text == new {
+            return;
+        }
+        self.text = new.to_owned();
+        if self.editing.is_some() || self.state.open.is_none() {
+            return;
+        }
+        self.draft_dirty = true;
+        self.draft_gen = self.draft_gen.wrapping_add(1);
+        let gen_id = self.draft_gen;
+        if let Some(proxy) = self.proxy.get().cloned() {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(450));
+                proxy.send(move |app: &mut App, _| {
+                    if app.draft_gen == gen_id && app.draft_dirty {
+                        app.flush_draft();
+                    }
+                });
+            });
+        }
+    }
+
+    /// Immediately persists any unsaved composer draft for the open conversation via `set_draft`.
+    pub fn flush_draft(&mut self) {
+        if !self.draft_dirty || self.editing.is_some() {
+            return;
+        }
+        let Some(open) = self.state.open.clone() else {
+            self.draft_dirty = false;
+            return;
+        };
+        let conv = open.conversation.clone();
+        let text = self.text.clone();
+        let key = (
+            open.bot.clone(),
+            conv.clone().unwrap_or_default(),
+            text.clone(),
+        );
+        self.draft_dirty = false;
+        if self.draft_last_sent.as_ref() == Some(&key) {
+            return;
+        }
+        let requests = self.state.set_draft(&open.bot, conv.as_deref(), &text);
+        if !requests.is_empty() {
+            self.draft_last_sent = Some(key);
+            self.send_all(requests);
+        }
     }
 
     /// What the next message says: the box's words, with the files that went to the service
@@ -708,8 +923,10 @@ impl App {
             return;
         }
         let nonce = self.nonce();
-        let requests = self.state.retry(entry, text, &nonce);
+        let keep = self.rewind_keep_lesson;
+        let requests = self.state.retry_with_lesson(entry, text, &nonce, keep);
         self.send_all(requests);
+        self.rewind_keep_lesson = false;
         self.to_end = true;
     }
 
@@ -757,6 +974,7 @@ impl App {
     /// Cancel, on the line that says a message is being edited.
     pub fn cancel_edit(&mut self) {
         self.editing = None;
+        self.rewind_keep_lesson = false;
         self.text.clear();
     }
 
@@ -766,9 +984,11 @@ impl App {
         if !self.free() || !self.can_go_back() {
             return;
         }
-        let requests = self.state.fork(entry, text);
+        let keep = self.rewind_keep_lesson;
+        let requests = self.state.fork_with_lesson(entry, text, keep);
         self.send_all(requests);
         self.editing = None;
+        self.rewind_keep_lesson = false;
     }
 
     /// The bot goes on from a summary of the older messages: offered while it can take one.
@@ -807,6 +1027,8 @@ impl App {
             self.model_query.clear();
             let requests = self.state.ask_models();
             self.send_all(requests);
+        } else if list == Popover::Context {
+            self.refresh_context_report();
         }
     }
 
@@ -886,6 +1108,13 @@ impl App {
     pub fn export_chat(&mut self) {
         let requests = self.state.export_chat();
         self.send_all(requests);
+    }
+
+    /// Exports the open conversation using the options currently selected in `export_options`.
+    pub fn export_chat_with_options(&mut self) {
+        let requests = self.state.export_chat_with(self.export_options);
+        self.send_all(requests);
+        self.close_popover();
     }
 
     // ---- Files ----
@@ -1082,25 +1311,39 @@ impl App {
         }
         let nonce = self.nonce();
         let steered = (steer && working && !agent) || instead;
+        let plan_mode = self.plan_mode && !agent;
         if let Some(entry) = self.editing.clone() {
-            requests.extend(self.state.replace(&entry, &message, &nonce, steered));
+            let keep = self.rewind_keep_lesson;
+            requests.extend(
+                self.state
+                    .replace_with_options(&entry, &message, &nonce, steered, keep, plan_mode),
+            );
             if requests.is_empty() {
                 return false;
             }
             self.send_all(requests);
+            self.rewind_keep_lesson = false;
             self.to_end = true;
             return true;
         }
         if steered {
             requests.extend(self.state.steer(&message));
         } else {
-            requests.extend(self.state.send(&message, &nonce));
+            requests.extend(self.state.send_with_mode(&message, &nonce, plan_mode));
         }
         if requests.is_empty() {
             return false;
         }
         self.send_all(requests);
         self.text.clear();
+        self.draft_dirty = false;
+        if let Some(open) = &self.state.open {
+            self.draft_last_sent = Some((
+                open.bot.clone(),
+                open.conversation.clone().unwrap_or_default(),
+                String::new(),
+            ));
+        }
         self.state.files.clear();
         self.state.compacted = false;
         self.to_end = true;
@@ -1136,6 +1379,10 @@ impl App {
     /// conversation are overlays: weft gives them the key first.
     pub fn escape(&mut self) -> bool {
         if crate::changes::escape(self) || crate::pane::escape(self) {
+            return true;
+        }
+        if self.filmstrip.open {
+            crate::filmstrip::close(self);
             return true;
         }
         if self.screen != Screen::Chat {
