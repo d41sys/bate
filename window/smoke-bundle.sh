@@ -43,6 +43,7 @@ check_runtime() {
 }
 
 check_runtime "$app"
+codesign -d --entitlements :- "$app" 2> /dev/null | grep -q 'com.apple.security.device.audio-input' || fail "microphone entitlement missing on: $app"
 check_runtime "$app/Contents/MacOS/appd"
 check_runtime "$app/Contents/MacOS/agentcore"
 check_runtime "$app/Contents/Helpers/Bate Helper.app"

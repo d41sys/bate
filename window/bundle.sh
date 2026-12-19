@@ -101,8 +101,10 @@ for program in appd agentcore; do
 done
 # shellcheck disable=SC2086
 codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options "$app/Contents/Helpers/Bate Helper.app"
+# The window records speech (through a child it starts, which macOS counts as the window's own
+# request): the hardened runtime denies the microphone to a program without this entitlement.
 # shellcheck disable=SC2086
-codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options "$app"
+codesign --force --sign "$identity" ${keychain:+--keychain "$keychain"} $sign_options --entitlements window/bundle/audio-input.entitlements "$app"
 for signed in "$app/Contents/MacOS/appd" "$app/Contents/MacOS/agentcore" "$app/Contents/Helpers/Bate Helper.app" "$app"; do
     codesign --verify --strict "$signed"
 done

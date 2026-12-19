@@ -16,6 +16,7 @@ pub mod service;
 pub mod state;
 pub mod system;
 pub mod times;
+pub mod voice;
 pub mod zone;
 
 #[cfg(feature = "gui")]
