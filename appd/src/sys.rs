@@ -168,6 +168,14 @@ pub fn random_hex(bytes: usize) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A random 64-bit number.
+pub fn random_u64() -> u64 {
+    let mut buf = [0u8; 8];
+    // SAFETY: the pointer and length describe `buf`.
+    unsafe { libc::arc4random_buf(buf.as_mut_ptr().cast(), buf.len()) };
+    u64::from_le_bytes(buf)
+}
+
 /// This Mac's name on the network, without `.local`.
 pub fn hostname() -> String {
     let mut buf = [0u8; 256];

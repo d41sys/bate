@@ -9445,6 +9445,9 @@ struct Telegram {
     files: TelegramFiles,
     /// When `true`, `sendMessage` returns HTTP 500 with an error description echoing the bot token.
     fail_send: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// When `true`, the next `sendMessage` returns HTTP 429 asking to retry after 1 second, and
+    /// the flag clears.
+    rate_limit_next: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The id of the next update.
     next: std::sync::atomic::AtomicI64,
 }
@@ -9468,6 +9471,8 @@ impl Telegram {
             >::new())),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );
+        let rate_limit_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rate_limit_flag = rate_limit_next.clone();
         let (queue, log, log_raw, typing_log, cb_log, file_map, fail_send_flag) = (
             updates.clone(),
             sent.clone(),
@@ -9552,7 +9557,16 @@ impl Telegram {
                         (200, json!({"ok": true, "result": pending(&queue)}))
                     }
                     Some("sendMessage") => {
-                        if fail_send_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                        if rate_limit_flag.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            (
+                                429,
+                                json!({
+                                    "ok": false,
+                                    "description": "Too Many Requests: retry after 1",
+                                    "parameters": {"retry_after": 1},
+                                }),
+                            )
+                        } else if fail_send_flag.load(std::sync::atomic::Ordering::SeqCst) {
                             (
                                 500,
                                 json!({
@@ -9622,6 +9636,7 @@ impl Telegram {
             callbacks_answered,
             files,
             fail_send,
+            rate_limit_next,
             next: std::sync::atomic::AtomicI64::new(1000),
         }
     }
@@ -27140,12 +27155,81 @@ fn mac_sleep_missed_run_aggregation_records_summary_without_backoff() {
 }
 
 #[test]
+fn routine_delivery_rate_limited_waits_the_asked_time_then_delivers_once() {
+    let (home, telegram) = (home("outbox-rate-limit"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base)
+            .env("BATE_OUTBOX_RETRY_MS", "10")
+            .env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+    let created = w.ok(
+        "set_routine",
+        json!({
+            "bot": bot,
+            "routine": {
+                "name": "RateLimited",
+                "prompt": "say Slow down digest",
+                "enabled": true,
+                "webhook": true,
+                "chat": false,
+                "deliverChannel": "telegram",
+                "deliverChat": "7",
+            }
+        }),
+    );
+    let routine_id = created["routine"]["id"].as_str().unwrap().to_owned();
+
+    telegram
+        .rate_limit_next
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    w.ok("run_routine", json!({"bot": bot, "routineId": routine_id}));
+    eventually("rate-limited failure recorded", || {
+        let listed = w.ok("list_outbox", json!({"bot": bot}));
+        let entry = &listed["entries"][0];
+        if entry["attempts"] != 1 {
+            return false;
+        }
+        // The next try is at least the asked second after the entry was made, though the
+        // test setting alone says 10 ms.
+        let (next, created) = (
+            entry["nextRetryMs"].as_u64().unwrap(),
+            entry["createdAt"].as_u64().unwrap(),
+        );
+        assert!(next >= created + 1000, "{entry}");
+        assert_eq!(entry["deadLettered"], false, "{entry}");
+        true
+    });
+    let delivered = telegram.heard(7, 2);
+    assert!(delivered.contains("Slow down digest"), "{delivered}");
+    eventually("outbox row deleted after delivery", || {
+        w.ok("list_outbox", json!({"bot": bot}))["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    assert_eq!(telegram.sent.lock().unwrap().len(), 2, "delivered twice");
+}
+
+#[test]
 fn routine_delivery_outbox_scrubs_retries_and_dead_letters() {
     let (home, telegram) = (home("outbox-retry-dlq"), Telegram::start());
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
             .env("BATE_TELEGRAM_API", &telegram.base)
-            .env("BATE_OUTBOX_RETRY_MS", "200,100,100")
+            .env("BATE_OUTBOX_RETRY_MS", "200")
             .env("APPD_LAN_PORT", "0");
     });
     let mut w = Window::connect(&home);
@@ -27275,15 +27359,15 @@ fn routine_delivery_outbox_scrubs_retries_and_dead_letters() {
         read_outbox().is_empty()
     });
 
-    // 3. Permanent HTTP 500 -> initial attempt + 3 retries fail -> dead_lettered = 1 + doctor warn.
+    // 3. Permanent HTTP 500 -> eight attempts fail -> dead_lettered = 1 + doctor warn.
     telegram
         .fail_send
         .store(true, std::sync::atomic::Ordering::SeqCst);
     w.ok("run_routine", json!({"bot": bot, "routineId": routine_id}));
-    eventually("outbox row dead-lettered after 3 retries", || {
+    eventually("outbox row dead-lettered after 8 attempts", || {
         read_outbox()
             .iter()
-            .any(|(_, attempts, _, dead)| *dead == 1 && *attempts == 4)
+            .any(|(_, attempts, _, dead)| *dead == 1 && *attempts == 8)
     });
     let dead_rows = read_outbox();
     assert_eq!(dead_rows.len(), 1, "{dead_rows:?}");
@@ -30972,7 +31056,7 @@ fn outbox_rpcs_list_retry_dismiss_and_lan_guard() {
     let _service = Service::start_with(&home, |c| {
         c.env("APPD_ENGINE", home.join("fake-engine"))
             .env("BATE_TELEGRAM_API", &telegram.base)
-            .env("BATE_OUTBOX_RETRY_MS", "50,50,50")
+            .env("BATE_OUTBOX_RETRY_MS", "50")
             .env("APPD_LAN_PORT", "0");
     });
     let mut w = Window::connect(&home);
@@ -31043,7 +31127,7 @@ fn outbox_rpcs_list_retry_dismiss_and_lan_guard() {
     assert_eq!(entry["bot"], bot);
     assert_eq!(entry["routineId"], routine_id);
     assert_eq!(entry["channel"], "telegram");
-    assert_eq!(entry["attempts"], 4);
+    assert_eq!(entry["attempts"], 8);
     assert_eq!(entry["nextRetryMs"], 0);
     assert_eq!(entry["deadLettered"], true);
     assert!(entry["createdAt"].as_u64().unwrap() > 0);

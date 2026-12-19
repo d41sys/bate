@@ -331,7 +331,7 @@ pub enum Msg {
     /// Outcome of a tracked routine delivery sent off `Core::run`.
     OutboxResult {
         id: i64,
-        result: Result<(), String>,
+        result: Result<(), channels::DeliveryError>,
     },
     /// A tool call arriving over a bot's per-session loopback MCP bridge.
     McpBridgeCall(BridgeCall),
@@ -9835,7 +9835,7 @@ impl Core {
                 return TICK;
             }
         };
-        let delays = channels::outbox_retry_delays_ms();
+        let fixed = channels::outbox_fixed_wait_ms();
         for row in due {
             if self.outbox_inflight.contains(&row.id) {
                 continue;
@@ -9859,7 +9859,14 @@ impl Core {
                 }
                 Err(e) => {
                     let err = self.scrub_outbox_error(&row.bot, kind, e.to_string());
-                    let _ = self.store.record_outbox_failure(row.id, &err, now, &delays);
+                    let _ = self.store.record_outbox_failure(
+                        row.id,
+                        &err,
+                        now,
+                        channels::FailClass::Transient,
+                        fixed,
+                        sys::random_u64(),
+                    );
                     continue;
                 }
             }
@@ -9882,7 +9889,14 @@ impl Core {
                 }
                 Err(e) => {
                     let err = self.scrub_outbox_error(&row.bot, kind, e.to_string());
-                    let _ = self.store.record_outbox_failure(row.id, &err, now, &delays);
+                    let _ = self.store.record_outbox_failure(
+                        row.id,
+                        &err,
+                        now,
+                        channels::FailClass::Transient,
+                        fixed,
+                        sys::random_u64(),
+                    );
                 }
             }
         }
@@ -9899,7 +9913,7 @@ impl Core {
         Duration::from_millis(self.outbox_due.saturating_sub(now)).min(TICK)
     }
 
-    fn on_outbox_result(&mut self, id: i64, result: Result<(), String>) {
+    fn on_outbox_result(&mut self, id: i64, result: Result<(), channels::DeliveryError>) {
         self.outbox_inflight.remove(&id);
         self.outbox_due = 0;
         let row = match self.store.outbox_row(id) {
@@ -9913,13 +9927,16 @@ impl Core {
                     log!("bot {}: delivery outbox {id} not deleted: {e}", row.bot);
                 }
             }
-            Err(raw_err) => {
-                let err = self.scrub_outbox_error(&row.bot, &row.kind, raw_err);
-                let delays = channels::outbox_retry_delays_ms();
-                match self
-                    .store
-                    .record_outbox_failure(id, &err, now_ms(), &delays)
-                {
+            Err(failed) => {
+                let err = self.scrub_outbox_error(&row.bot, &row.kind, failed.message);
+                match self.store.record_outbox_failure(
+                    id,
+                    &err,
+                    now_ms(),
+                    failed.class,
+                    channels::outbox_fixed_wait_ms(),
+                    sys::random_u64(),
+                ) {
                     Ok(true) => log!(
                         "bot {}: routine {} delivery to {} dead-lettered: {err}",
                         row.bot,
