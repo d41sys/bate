@@ -44,6 +44,7 @@ mod push;
 mod recipes;
 mod report;
 mod roles;
+mod run_diff;
 mod schedule;
 mod skills;
 mod store;

@@ -92,8 +92,13 @@ fn world() -> Held {
     h.routines.insert("b2".into(), Vec::new());
     h.runs = vec![
         json!({"atMs": ago(600), "outcome": "sent", "by": "schedule",
-            "tokens": {"input": 18200, "cached": 12000, "output": 640}}),
-        json!({"atMs": ago(2040), "outcome": "sent", "by": "user"}),
+            "tokens": {"input": 18200, "cached": 12000, "output": 640},
+            "structuredOutput": {"open": 3, "items": [{"title": "Fix the updater"}, {"title": "Check the manifest"}]},
+            "diff": {"changes": [
+                {"path": "open", "before": "2", "after": "3"},
+                {"path": "items[1]", "after": "{\"title\":\"Check the manifest\"}"}]}}),
+        json!({"atMs": ago(2040), "outcome": "sent", "by": "user",
+            "structuredOutput": {"open": 2, "items": [{"title": "Fix the updater"}]}}),
         json!({"atMs": ago(3480), "outcome": "skipped", "reason": "busy"}),
     ];
     let note = |name: &str, text: &str, minutes: i64| Note {

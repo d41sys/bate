@@ -408,6 +408,8 @@ pub struct Run {
     pub detail: Option<String>,
     pub by: Option<String>,
     pub tokens: Option<crate::bot_settings_usage::Tally>,
+    pub structured_output: Option<Value>,
+    pub diff: Option<proto::routines::RunDiff>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1739,7 +1741,11 @@ fn past_runs(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                                         .justify(Justify::End)
                                         .child(outcome_badge(k, x)),
                                 );
-                                addons::inner_line(parts)
+                                let mut lines = vec![addons::inner_line(parts)];
+                                if let Some(result) = &x.structured_output {
+                                    lines.push(result_view(app, k, bot, id, x, result));
+                                }
+                                col().children(lines)
                             })
                             .collect(),
                     ));
@@ -1783,6 +1789,59 @@ fn past_runs(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
             }
         },
     )
+}
+
+/// Most characters of a result on its one line.
+const RESULT_LINE_CHARS: usize = 120;
+
+/// A run's structured result: its one line, which opens to the whole of it as indented JSON, and
+/// what changed since the run before.
+fn result_view(app: &App, k: &Tokens, bot: &str, id: &str, run: &Run, result: &Value) -> V {
+    let compact = result.to_string();
+    let line = match compact.char_indices().nth(RESULT_LINE_CHARS) {
+        Some((i, _)) => format!("Result: {}…", &compact[..i]),
+        None => format!("Result: {compact}"),
+    };
+    let mut out = vec![addons::details(
+        app,
+        k,
+        &key(bot, &format!("run-result:{id}:{}", run.at_ms)),
+        "Result",
+        vec![addons::summary_text(k, &line)],
+        || {
+            let whole = serde_json::to_string_pretty(result).unwrap_or(compact.clone());
+            vec![
+                controls::mono(&whole, SIZE_SMALL, LEADING_SMALL, k.fg)
+                    .selectable()
+                    .pad_xy(0.0, SPACE_1),
+            ]
+        },
+    )];
+    if let Some(diff) = &run.diff {
+        out.push(addons::small(k, "Changed since last run"));
+        if diff.changes.is_empty() {
+            out.push(addons::small(k, "Nothing changed."));
+        }
+        for c in &diff.changes {
+            let what = match (&c.before, &c.after) {
+                (Some(before), Some(after)) => format!("changed from {before} to {after}"),
+                (None, Some(after)) => format!("added {after}"),
+                (Some(before), None) => format!("removed {before}"),
+                (None, None) => "changed".to_owned(),
+            };
+            out.push(
+                rich([span(c.path.clone()).mono(), span(format!(" {what}"))])
+                    .font_size(SIZE_SMALL)
+                    .line_height(LEADING_SMALL)
+                    .color(k.fg_muted)
+                    .selectable(),
+            );
+        }
+        if diff.truncated {
+            out.push(addons::small(k, "More changes are not shown."));
+        }
+    }
+    col().pad_xy(0.0, SPACE_1).children(out)
 }
 
 fn later_rows(app: &App, k: &Tokens, bot: &str, later: &[Later]) -> V {

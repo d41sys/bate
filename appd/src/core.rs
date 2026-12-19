@@ -3943,9 +3943,9 @@ impl Core {
                 if !routines.iter().any(|r| r.id.as_deref() == Some(id)) {
                     return Err(("no_such_routine", "no such routine".into()));
                 }
-                Ok(Some(
-                    json!({"runs": self.store.runs(&bot, id).map_err(internal)?}),
-                ))
+                let mut runs = self.store.runs(&bot, id).map_err(internal)?;
+                crate::run_diff::add_diffs(&mut runs);
+                Ok(Some(json!({"runs": runs})))
             }
             "delete_routine" => {
                 let bot = self.bot_of(f)?;
@@ -17636,6 +17636,7 @@ fn run_of(outcome: RunOutcome, error: Option<String>) -> RoutineRun {
         structured_output: None,
         missed_count: None,
         first_missed_at_ms: None,
+        diff: None,
     }
 }
 

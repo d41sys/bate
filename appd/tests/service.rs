@@ -25096,6 +25096,83 @@ for raw in sys.stdin:
 }
 
 #[test]
+fn a_routine_run_lists_what_its_structured_result_changed_since_the_run_before() {
+    let home = home("run-diff");
+    let script_path = home.join("diff-fake-engine");
+    let script = r#"#!/usr/bin/env python3
+import json, sys
+
+print(json.dumps({"type": "ready", "protocol": 1}), flush=True)
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    ok = {"type": "response", "id": req["id"]}
+    if req["type"] == "start":
+        print(json.dumps(ok), flush=True)
+        print(json.dumps({"type": "session", "session": "s1"}), flush=True)
+    elif req["type"] == "stop":
+        print(json.dumps(ok), flush=True)
+        break
+    elif req["type"] == "prompt":
+        with open("prompts.log", "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+        n = sum(1 for _ in open("prompts.log", encoding="utf-8"))
+        print(json.dumps(ok), flush=True)
+        print(json.dumps({"type": "turn_start", "nonce": req["nonce"]}), flush=True)
+        payload = {"status": "ok", "items": [{"title": "first"}, {"title": "run %d" % n}]}
+        print(json.dumps({"type": "structured_output", "value": payload}), flush=True)
+        print(json.dumps({"type": "turn_end", "reason": "done"}), flush=True)
+    else:
+        print(json.dumps(ok), flush=True)
+"#;
+    fs::write(&script_path, script).unwrap();
+    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", &script_path);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let id = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {
+            "name": "Report",
+            "prompt": "emit structured data",
+            "enabled": true,
+            "schedule": {"frequency": "daily", "time": "09:00", "timezone": "UTC"},
+            "outputSchema": {"type": "object", "properties": {"status": {"type": "string"}}, "required": ["status"]}
+        }}),
+    )["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    for wanted in 1..=2 {
+        let r = w.ok("run_routine", json!({"bot": bot, "routineId": id}));
+        assert!(r["skipped"].is_null(), "{r}");
+        eventually("the run has its structured result", || {
+            runs_of(&mut w, &bot, &id)
+                .iter()
+                .filter(|r| r.get("structuredOutput").is_some())
+                .count()
+                == wanted
+        });
+    }
+    let runs = runs_of(&mut w, &bot, &id);
+    assert_eq!(
+        runs[0]["diff"],
+        json!({"changes": [{"path": "items[1].title", "before": "\"run 1\"", "after": "\"run 2\""}]}),
+        "{runs:?}"
+    );
+    assert!(
+        runs[1].get("diff").is_none(),
+        "no older run to compare: {runs:?}"
+    );
+}
+
+#[test]
 fn preview_skill_reports_safety_warnings_only_when_suspicious() {
     let home = home("skill-safety-scan");
     let _service = Service::start(&home);
