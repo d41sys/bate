@@ -90,7 +90,7 @@ pub fn stage(bot_dir: &Path, bytes: &[u8]) -> Result<Staged, String> {
     let filename = format!("sf_{}.{ext}", sys::random_hex(8));
     check_filename(&filename)?;
     let sha256 = download::hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
-    sys::create_private_dir(bot_dir).map_err(|e| format!("cannot prepare bot directory: {e}"))?;
+    // The bot folder is not made here: a bot being deleted must not get its folder back.
     let root = sys::Dir::open(bot_dir).map_err(|e| format!("cannot open bot directory: {e}"))?;
     let dir = root
         .subdir(DIR, true)
@@ -296,6 +296,7 @@ mod tests {
         if bytes.len() as u64 > max_bytes && bytes.len() <= MAX_FRAME_BYTES {
             return Err("step frame exceeds filmstrip capacity".into());
         }
+        fs::create_dir_all(bot_dir).unwrap();
         let staged = stage(bot_dir, bytes)?;
         if staged.mime != mime {
             remove_files(bot_dir, std::slice::from_ref(&staged.filename));

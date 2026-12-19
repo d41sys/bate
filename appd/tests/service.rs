@@ -11136,7 +11136,8 @@ impl FakeHelper {
                     }
                     ("screenshot", Some("GatedApp")) => {
                         // Answers only when the test says so: a file gate, not a sleep.
-                        while !gate.exists() {
+                        let deadline = Instant::now() + TIMEOUT;
+                        while !gate.exists() && Instant::now() < deadline {
                             std::thread::sleep(Duration::from_millis(20));
                         }
                         json!({"type": "reply", "id": id, "output": "A picture of GatedApp.", "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})
@@ -24416,7 +24417,7 @@ fn big_png() -> Vec<u8> {
 }
 
 #[test]
-fn a_desktop_screenshot_joins_the_filmstrip_shrunk_to_fit_and_a_deleted_bots_leaves_no_file() {
+fn a_desktop_screenshot_joins_the_filmstrip_shrunk_to_fit_and_a_deleted_bot_keeps_no_file() {
     let home = home("filmstrip-desktop");
     let me = std::env::current_exe().unwrap();
     let _service = Service::start_with(&home, |c| {
@@ -24472,7 +24473,9 @@ fn a_desktop_screenshot_joins_the_filmstrip_shrunk_to_fit_and_a_deleted_bots_lea
         assert_eq!(sha256_of(&bytes), big["sha256"].as_str().unwrap());
     }
 
-    // A frame still being staged when its bot is deleted leaves no file behind.
+    // After a bot is deleted while its picture is on the way, its folder holds no file. (The
+    // answer ends in an error, so the removal of a staged frame is checked by the unit test
+    // `staged_frames_of_a_deleted_bot_or_a_stale_turn...` in core.rs.)
     w.ok(
         "prompt",
         json!({"bot": bot, "nonce": "s3", "text": "desktop screenshot GatedApp"}),
