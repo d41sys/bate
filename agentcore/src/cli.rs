@@ -774,7 +774,7 @@ fn build_cli_command_in(
     p: &TurnParams,
     mcp_temp_base: &Path,
 ) -> io::Result<(Command, Option<TempMcpConfig>)> {
-    if p.mode == TurnMode::Plan && matches!(p.kind, Kind::Pi | Kind::Omp | Kind::OpenCode) {
+    if p.mode == TurnMode::Plan && p.kind == Kind::OpenCode {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
@@ -858,6 +858,16 @@ fn build_cli_command_in(
         }
         Kind::Pi | Kind::Omp => {
             cmd.args(["-p", "--mode", "json"]);
+            if p.mode == TurnMode::Plan {
+                // Read-only tools only. `pi` takes `--tools` as an allowlist. `omp` treats it as
+                // additive unless `--no-tools` makes the named built-in tools the only ones, and
+                // it knows no `ls` and has no `find` without a judge model: it names `glob`.
+                if p.kind == Kind::Omp {
+                    cmd.args(["--no-tools", "--tools", "read,grep,glob"]);
+                } else {
+                    cmd.args(["--tools", "read,grep,find,ls"]);
+                }
+            }
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
             }
@@ -1422,17 +1432,40 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_is_refused_for_kinds_that_cannot_enforce_it() {
-        for kind in [Kind::Pi, Kind::Omp, Kind::OpenCode] {
-            let err = build_cli_command(&sample_turn_params(kind, TurnMode::Plan, None))
-                .err()
-                .expect("plan mode must be refused");
-            assert!(err.to_string().contains("plan mode"), "{err}");
+    fn pi_and_omp_plan_turns_are_limited_to_read_only_tools_and_opencode_plan_is_refused() {
+        for kind in [Kind::Pi, Kind::Omp] {
+            let plan = build_cli_command(&sample_turn_params(kind, TurnMode::Plan, None))
+                .unwrap()
+                .0;
+            let args: Vec<&str> = plan.get_args().map(|a| a.to_str().unwrap()).collect();
+            let tail: Vec<&str> = args
+                .iter()
+                .copied()
+                .skip_while(|a| *a != "--no-tools" && *a != "--tools")
+                .take_while(|a| *a != "--")
+                .collect();
+            let want: &[&str] = if kind == Kind::Omp {
+                &["--no-tools", "--tools", "read,grep,glob"]
+            } else {
+                &["--tools", "read,grep,find,ls"]
+            };
+            assert_eq!(&tail[..want.len()], want, "{kind:?}: {args:?}");
+            let act = build_cli_command(&sample_turn_params(kind, TurnMode::Act, None))
+                .unwrap()
+                .0;
+            let args: Vec<&str> = act.get_args().map(|a| a.to_str().unwrap()).collect();
             assert!(
-                build_cli_command(&sample_turn_params(kind, TurnMode::Act, None)).is_ok(),
-                "act mode still runs"
+                !args.contains(&"--tools") && !args.contains(&"--no-tools"),
+                "{kind:?}: {args:?}"
             );
         }
+        let err = build_cli_command(&sample_turn_params(Kind::OpenCode, TurnMode::Plan, None))
+            .err()
+            .expect("plan mode must be refused");
+        assert!(err.to_string().contains("plan mode"), "{err}");
+        assert!(
+            build_cli_command(&sample_turn_params(Kind::OpenCode, TurnMode::Act, None)).is_ok()
+        );
     }
 
     #[test]
