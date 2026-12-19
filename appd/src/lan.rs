@@ -989,6 +989,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "get_helper",
     "list_agents",
     "get_permissions",
+    "list_approvals",
     "set_permission",
     "block_tool",
     "delete_grant",

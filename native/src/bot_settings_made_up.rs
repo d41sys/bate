@@ -187,6 +187,19 @@ pub fn install(service: &Fixture) {
             .or_insert_with(permissions)
             .clone()
     });
+    // The newest first, as the service lists them.
+    service.answer(
+        "list_approvals",
+        json!({"chainOk": true, "entries": [
+            {"id": 3, "conversation": null, "at": 0, "kind": "run", "target": "git status",
+                "decision": "allowed", "scope": "always", "answeredBy": "rule"},
+            {"id": 2, "conversation": "c-b1-plums", "at": 0, "kind": "write",
+                "target": "notes/plums.md", "decision": "denied", "scope": "once",
+                "answeredBy": "device"},
+            {"id": 1, "conversation": null, "at": 0, "kind": "read", "target": "notes/pears.md",
+                "decision": "revoked", "scope": "always", "answeredBy": "window"},
+        ]}),
+    );
     let h = Arc::clone(&held);
     service.answer_with("set_permission", move |_, request| {
         let id = request["bot"].as_str().unwrap_or_default().to_owned();

@@ -4769,6 +4769,177 @@ fn the_service_runs_an_apple_action_with_the_text_as_arguments_and_returns_what_
 }
 
 #[test]
+fn every_approval_decision_is_kept_and_a_changed_row_shows() {
+    let home = home("approval-log");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let list = |w: &mut Window, fields: Value| {
+        let mut fields = fields;
+        fields["bot"] = json!(bot);
+        w.ok("list_approvals", fields)
+    };
+    let row = |e: &Value| {
+        (
+            e["kind"].as_str().unwrap().to_owned(),
+            e["target"].as_str().unwrap().to_owned(),
+            e["decision"].as_str().unwrap().to_owned(),
+            e["scope"].as_str().unwrap().to_owned(),
+            e["answeredBy"].as_str().unwrap().to_owned(),
+        )
+    };
+    let tuple = |a: &str, b: &str, c: &str, d: &str, e: &str| {
+        (a.into(), b.into(), c.into(), d.into(), e.into())
+    };
+    assert_eq!(list(&mut w, json!({}))["entries"], json!([]));
+
+    assert_eq!(
+        act(&mut w, &bot, "n1", "run ls", Some("Approve")),
+        "chose Approve"
+    );
+    assert_eq!(
+        act(&mut w, &bot, "n2", "run pwd", Some("Deny")),
+        "chose Deny"
+    );
+    assert_eq!(
+        act(&mut w, &bot, "n3", "run git status", Some("Always")),
+        "chose Approve"
+    );
+    // The standing grant answers without asking.
+    assert_eq!(
+        act(&mut w, &bot, "n4", "run git status", None),
+        "chose Approve"
+    );
+    w.ok(
+        "delete_grant",
+        json!({"bot": bot, "kind": "run", "target": "git status"}),
+    );
+    // A secret-shaped word in a target does not reach the row.
+    let secret = format!("ghp_{}", "madeUpWordForTheLedger0123456789ab");
+    assert_eq!(
+        act(
+            &mut w,
+            &bot,
+            "n5",
+            &format!("run echo {secret}"),
+            Some("Approve")
+        ),
+        "chose Approve"
+    );
+
+    // So is a password in the address of a target.
+    let word = format!("pw{}", "madeupword98765");
+    let url = format!("https://user:{word}@example.test/x");
+    assert_eq!(
+        act(
+            &mut w,
+            &bot,
+            "n6",
+            &format!("run curl {url}"),
+            Some("Approve")
+        ),
+        "chose Approve"
+    );
+    assert!(!list(&mut w, json!({})).to_string().contains(&word));
+    // Dropped again so the rows below are the ones listed.
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "DELETE FROM approval_log WHERE id = (SELECT MAX(id) FROM approval_log)",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+
+    let listed = list(&mut w, json!({}));
+    assert_eq!(listed["chainOk"], true);
+    let entries = listed["entries"].as_array().unwrap();
+    let rows: Vec<_> = entries.iter().map(row).collect();
+    assert_eq!(
+        rows,
+        [
+            tuple(
+                "run",
+                "echo [redacted github_token]",
+                "allowed",
+                "once",
+                "window"
+            ),
+            tuple("run", "git status", "revoked", "always", "window"),
+            tuple("run", "git status", "allowed", "always", "rule"),
+            tuple("run", "git status", "allowed", "always", "window"),
+            tuple("run", "pwd", "denied", "once", "window"),
+            tuple("run", "ls", "allowed", "once", "window"),
+        ]
+    );
+    assert!(!listed.to_string().contains(&secret));
+    assert!(entries[0]["conversation"].is_string());
+    assert!(entries[0]["at"].as_u64().unwrap() > 0);
+
+    // Newest first, in pages: `limit` is kept in 1 to 200, `before` goes on from an id.
+    let page = list(&mut w, json!({"limit": 2}));
+    assert_eq!(page["entries"].as_array().unwrap().len(), 2);
+    let next = list(
+        &mut w,
+        json!({"limit": 0, "before": page["entries"][1]["id"]}),
+    );
+    assert_eq!(next["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(next["entries"][0]["target"], "git status");
+    assert_eq!(next["chainOk"], true);
+    assert_eq!(
+        list(&mut w, json!({"limit": 100000}))["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+
+    // A row changed in the database shows.
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE approval_log SET decision = 'allowed' WHERE target = 'pwd' AND bot = ?1",
+            [&bot],
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    assert_eq!(list(&mut w, json!({}))["chainOk"], false);
+    // The oldest row of a log that was never pruned is checked too.
+    let mut service = _service;
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE approval_log SET decision = 'denied' WHERE target = 'pwd' AND bot = ?1",
+        [&bot],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE approval_log SET target = 'rm' WHERE target = 'ls' AND bot = ?1",
+        [&bot],
+    )
+    .unwrap();
+    drop(db);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    assert_eq!(list(&mut w, json!({}))["chainOk"], false);
+
+    // Deleting the bot deletes its rows.
+    w.ok("delete_bot", json!({"bot": bot}));
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let left: i64 = db
+        .query_row("SELECT COUNT(*) FROM approval_log", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
 fn always_is_refused_for_a_question_that_is_not_about_an_action() {
     let home = home("always-plain");
     let _service = Service::start(&home);
@@ -19875,6 +20046,23 @@ fn a_check_the_worker_would_ask_about_asks_the_person_with_the_command_and_who_a
     assert!(told.contains("FAILED"), "{told}");
     assert_eq!(d.runs(), 2);
     assert_eq!(d.check(&mut w, 1)["state"], "failed");
+    // Both answers are in the worker's approval log, newest first.
+    let log = w.ok("list_approvals", json!({"bot": d.bo}));
+    let rows: Vec<_> = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["target"].as_str().unwrap(),
+                e["decision"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [("echo ran >> runs; exit 1", "allowed"), (command, "denied")]
+    );
 }
 
 #[test]

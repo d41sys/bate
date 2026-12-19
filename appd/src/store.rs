@@ -481,6 +481,8 @@ CREATE TABLE IF NOT EXISTS network(bot TEXT PRIMARY KEY REFERENCES bots(id) ON D
 CREATE TABLE IF NOT EXISTS agents(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, command TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS permissions(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, level TEXT NOT NULL, PRIMARY KEY(bot, kind));
 CREATE TABLE IF NOT EXISTS grants(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'exact', PRIMARY KEY(bot, kind, target));
+CREATE TABLE IF NOT EXISTS approval_log(id INTEGER PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, at INTEGER NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, decision TEXT NOT NULL, scope TEXT NOT NULL, answered_by TEXT NOT NULL, hash TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_approval_log_bot ON approval_log(bot, id);
 CREATE TABLE IF NOT EXISTS conversation_grants(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'exact', PRIMARY KEY(conversation, kind, target));
 CREATE TABLE IF NOT EXISTS usage(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, day TEXT NOT NULL, conversation TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, day, conversation));
 CREATE TABLE IF NOT EXISTS token_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, source TEXT NOT NULL, model TEXT NOT NULL, input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, at INTEGER NOT NULL);
@@ -571,6 +573,7 @@ const BOT_TABLES: &[&str] = &[
     "agents",
     "permissions",
     "grants",
+    "approval_log",
     "blocked_tools",
     "read_tools",
     "routines",
@@ -1598,6 +1601,134 @@ impl Default for TokenLimit {
             daily_spend_cents: Some(crate::tokens::DEFAULT_DAILY_SPEND_CENTS),
         }
     }
+}
+
+/// How many rows of its approval log a bot keeps.
+const APPROVAL_LOG_KEEP: usize = 5000;
+
+/// What was decided about a permission question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Allowed,
+    Denied,
+    Revoked,
+}
+
+impl Decision {
+    fn as_str(self) -> &'static str {
+        match self {
+            Decision::Allowed => "allowed",
+            Decision::Denied => "denied",
+            Decision::Revoked => "revoked",
+        }
+    }
+}
+
+/// How far a decision reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalScope {
+    Once,
+    Conversation,
+    Always,
+}
+
+impl ApprovalScope {
+    fn as_str(self) -> &'static str {
+        match self {
+            ApprovalScope::Once => "once",
+            ApprovalScope::Conversation => "conversation",
+            ApprovalScope::Always => "always",
+        }
+    }
+}
+
+/// Who settled a permission question; `Rule` when a standing grant answered without asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnsweredBy {
+    Window,
+    Device,
+    Channel,
+    Rule,
+}
+
+impl AnsweredBy {
+    fn as_str(self) -> &'static str {
+        match self {
+            AnsweredBy::Window => "window",
+            AnsweredBy::Device => "device",
+            AnsweredBy::Channel => "channel",
+            AnsweredBy::Rule => "rule",
+        }
+    }
+}
+
+/// One row of a bot's approval log.
+pub struct ApprovalEntry {
+    pub id: i64,
+    pub conversation: Option<String>,
+    pub at: u64,
+    pub kind: String,
+    pub target: String,
+    pub decision: String,
+    pub scope: String,
+    pub answered_by: String,
+}
+
+impl ApprovalEntry {
+    fn hash_after(&self, prev: &str) -> String {
+        approval_hash(
+            prev,
+            self.conversation.as_deref(),
+            self.at,
+            &self.kind,
+            &self.target,
+            &self.decision,
+            &self.scope,
+            &self.answered_by,
+        )
+    }
+
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "id": self.id,
+            "conversation": self.conversation,
+            "at": self.at,
+            "kind": self.kind,
+            "target": self.target,
+            "decision": self.decision,
+            "scope": self.scope,
+            "answeredBy": self.answered_by,
+        })
+    }
+}
+
+/// SHA-256 (hex) of the previous row's hash and this row's fields.
+#[allow(clippy::too_many_arguments)]
+fn approval_hash(
+    prev: &str,
+    conversation: Option<&str>,
+    at: u64,
+    kind: &str,
+    target: &str,
+    decision: &str,
+    scope: &str,
+    by: &str,
+) -> String {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    for part in [
+        prev,
+        conversation.unwrap_or(""),
+        &at.to_string(),
+        kind,
+        target,
+        decision,
+        scope,
+        by,
+    ] {
+        ctx.update(&(part.len() as u64).to_le_bytes());
+        ctx.update(part.as_bytes());
+    }
+    crate::download::hex(ctx.finish().as_ref())
 }
 
 fn json<T: Serialize>(v: &T) -> String {
@@ -5061,6 +5192,108 @@ impl Store {
         .collect()
     }
 
+    /// Appends one settled permission question to the bot's approval log, chained to the row
+    /// before it by SHA-256, and keeps the newest `APPROVAL_LOG_KEEP` rows. The target is stored
+    /// with credential shapes removed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn log_approval(
+        &self,
+        bot: &str,
+        conversation: Option<&str>,
+        at_ms: u64,
+        kind: Kind,
+        target: &str,
+        decision: Decision,
+        scope: ApprovalScope,
+        answered_by: AnsweredBy,
+    ) -> Result<()> {
+        let kind = serde_json::to_value(kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let target = proto::safety::redact_tool_secrets(target).0;
+        let tx = self.0.unchecked_transaction()?;
+        let prev: String = tx
+            .query_row(
+                "SELECT hash FROM approval_log WHERE bot = ?1 ORDER BY id DESC LIMIT 1",
+                [bot],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let (decision, scope, by) = (decision.as_str(), scope.as_str(), answered_by.as_str());
+        let hash = approval_hash(
+            &prev,
+            conversation,
+            at_ms,
+            &kind,
+            &target,
+            decision,
+            scope,
+            by,
+        );
+        tx.execute(
+            "INSERT INTO approval_log(bot, conversation, at, kind, target, decision, scope, answered_by, hash) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![bot, conversation, at_ms, kind, target, decision, scope, by, hash],
+        )?;
+        tx.execute(
+            "DELETE FROM approval_log WHERE bot = ?1 AND id <= \
+             (SELECT id FROM approval_log WHERE bot = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+            params![bot, APPROVAL_LOG_KEEP],
+        )?;
+        tx.commit()
+    }
+
+    /// A bot's approval log, newest first: up to `limit` entries with an id below `before`, and
+    /// whether every link of the bot's whole chain still matches its rows. A log that holds
+    /// `APPROVAL_LOG_KEEP` rows may have had older rows pruned: its oldest row then starts the
+    /// chain; a shorter one is checked from the very first row.
+    pub fn approvals(
+        &self,
+        bot: &str,
+        limit: usize,
+        before: Option<i64>,
+    ) -> Result<(Vec<ApprovalEntry>, bool)> {
+        let count: usize = self.0.query_row(
+            "SELECT COUNT(*) FROM approval_log WHERE bot = ?1",
+            [bot],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, conversation, at, kind, target, decision, scope, answered_by, hash \
+             FROM approval_log WHERE bot = ?1 ORDER BY id",
+        )?;
+        let mut rows = stmt.query([bot])?;
+        let mut page = std::collections::VecDeque::new();
+        let mut ok = true;
+        let mut prev: Option<String> = (count < APPROVAL_LOG_KEEP).then(String::new);
+        while let Some(r) = rows.next()? {
+            let entry = ApprovalEntry {
+                id: r.get(0)?,
+                conversation: r.get(1)?,
+                at: r.get(2)?,
+                kind: r.get(3)?,
+                target: r.get(4)?,
+                decision: r.get(5)?,
+                scope: r.get(6)?,
+                answered_by: r.get(7)?,
+            };
+            let hash: String = r.get(8)?;
+            if let Some(prev) = &prev {
+                ok &= hash == entry.hash_after(prev);
+            }
+            prev = Some(hash);
+            if before.is_none_or(|b| entry.id < b) {
+                if page.len() == limit {
+                    page.pop_front();
+                }
+                page.push_back(entry);
+            }
+        }
+        Ok((page.into_iter().rev().collect(), ok))
+    }
+
     pub fn delete_grant(
         &self,
         bot: &str,
@@ -7161,6 +7394,51 @@ mod tests {
         let mut listed: Vec<String> = BOT_TABLES.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(with_bot, listed);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_approval_log_keeps_the_newest_rows_and_the_rest_still_chains() {
+        let dir = std::env::temp_dir().join(format!("appd-store-approvals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        store.create_bot("b", "Bo", 1).unwrap();
+        assert!(BOT_TABLES.contains(&"approval_log"));
+        for n in 0..APPROVAL_LOG_KEEP + 3 {
+            store
+                .log_approval(
+                    "a",
+                    None,
+                    n as u64 + 1,
+                    Kind::Run,
+                    &format!("cmd {n}"),
+                    Decision::Allowed,
+                    ApprovalScope::Once,
+                    AnsweredBy::Window,
+                )
+                .unwrap();
+        }
+        store
+            .log_approval(
+                "b",
+                None,
+                1,
+                Kind::Run,
+                "other",
+                Decision::Denied,
+                ApprovalScope::Once,
+                AnsweredBy::Channel,
+            )
+            .unwrap();
+        let (all, ok) = store.approvals("a", usize::MAX, None).unwrap();
+        assert_eq!(all.len(), APPROVAL_LOG_KEEP);
+        assert_eq!(all[0].target, format!("cmd {}", APPROVAL_LOG_KEEP + 2));
+        assert_eq!(all.last().unwrap().target, "cmd 3");
+        assert!(ok, "pruning the oldest rows does not break the chain");
+        let (b, ok) = store.approvals("b", 10, None).unwrap();
+        assert_eq!((b.len(), ok), (1, true), "each bot has its own chain");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

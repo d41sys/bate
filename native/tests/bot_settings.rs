@@ -859,6 +859,42 @@ fn what_is_allowed_in_one_conversation_names_the_conversation_and_ends_with_it()
 }
 
 #[test]
+fn the_approval_history_says_what_was_decided_and_by_whom() {
+    let mut w = settings("b1");
+    assert!(has_key(&mut w.rt, "group-history"));
+    assert!(shows(&mut w.rt, "git status"));
+    assert!(shows(&mut w.rt, "Allowed always, by a standing permission"));
+    assert!(shows(&mut w.rt, "Denied once, from a paired device"));
+    assert!(shows(&mut w.rt, "Removed always, in this window"));
+    assert_eq!(
+        the_request(&w, "list_approvals"),
+        json!({"bot": "b1", "limit": 50})
+    );
+}
+
+#[test]
+fn a_history_that_does_not_match_its_record_is_said_so() {
+    let mut w = settings("b1");
+    assert!(!shows(&mut w.rt, "does not match its record"));
+    w.service.answer(
+        "list_approvals",
+        json!({"chainOk": false, "entries": [
+            {"id": 1, "at": 0, "kind": "run", "target": "ls", "decision": "allowed",
+                "scope": "once", "answeredBy": "window"}]}),
+    );
+    w.service
+        .send(json!({"type": "approvals_changed", "bot": "b1"}));
+    settle(&mut w.rt, |a| {
+        a.state
+            .pages
+            .value::<native::bot_settings_perms::Approvals>(&k("b1", "approvals"))
+            .is_some_and(|p| !p.chain_ok)
+    });
+    w.rt.finish_rows();
+    assert!(shows(&mut w.rt, "does not match its record"));
+}
+
+#[test]
 fn a_conversation_with_no_title_yet_is_said_so() {
     let mut w = settings("b1");
     w.service.answer(
