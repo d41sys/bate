@@ -119,10 +119,6 @@ pub const FALLBACK_KEY: &str = "BATE_FALLBACK_API_KEY";
 /// The release signing key: never crosses into any child process.
 pub(crate) const UPDATE_KEY: &str = "BATE_UPDATE_KEY";
 
-/// What a limited engine gets of the service's environment, besides `ALLOWED_BATE`:
-/// the rest may hold the user's tokens.
-const PASSED: [&str; 7] = ["PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "SHELL", "TERM"];
-
 /// The `BATE_*` settings an engine itself reads. Other `BATE_*` variables belong to the service
 /// (signing keys, channel endpoints, internal test hooks) and must not cross into limited
 /// processes.
@@ -153,7 +149,7 @@ fn allowed_env(name: &str) -> bool {
         return true;
     }
     !proto::safety::is_sensitive_env_name(name)
-        && (PASSED.contains(&name) || ALLOWED_BATE.contains(&name))
+        && (proto::safety::is_base_env_name(name) || ALLOWED_BATE.contains(&name))
 }
 
 /// Creates or opens `folder/.tmp` without following symlinks and forces mode `0o700` on the
@@ -505,13 +501,8 @@ fn command_inner(
             ));
         }
         let mut command = Command::new(program);
-        proto::safety::strip_sensitive_env(&mut command);
-        command
-            .current_dir(folder)
-            .env_remove(KEY)
-            .env_remove(FALLBACK_KEY)
-            .env_remove(UPDATE_KEY)
-            .env(WORK, work);
+        proto::safety::apply_child_env(&mut command, ALLOWED_BATE);
+        command.current_dir(folder).env(WORK, work);
         return Ok(command);
     }
     sandbox_command_with_extra(
@@ -664,8 +655,8 @@ fn sandbox_command_with_extra(
             command.arg("-D").arg(format!("{name}={port}"));
         }
         let proxy = format!("http://{}:x@127.0.0.1:{}", e.key, e.proxy);
-        for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-            command.env(name, &proxy).env(name.to_lowercase(), &proxy);
+        for name in proto::safety::PROXY_ENV {
+            command.env(name, &proxy);
         }
     }
     command.arg(&program);
@@ -1074,20 +1065,15 @@ mod tests {
         ] {
             assert!(!allowed_env(blocked), "{blocked} should be blocked");
         }
-        // Even in whole-disk mode, model, fallback, update signing keys, and any ambient
-        // sensitive env vars are stripped.
+        // Even in whole-disk mode only the base list and the engine settings are passed.
         let tmp = TempDir::new("whole-disk-env");
         let cmd = command(Path::new("/bin/sh"), &tmp.0, &tmp.0, None, true, None).unwrap();
         let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
-        assert!(envs.contains(&(OsStr::new("BATE_MODEL_API_KEY"), None)));
-        assert!(envs.contains(&(OsStr::new("BATE_FALLBACK_API_KEY"), None)));
-        assert!(envs.contains(&(OsStr::new("BATE_UPDATE_KEY"), None)));
-        for (k, _) in std::env::vars_os() {
-            if proto::safety::is_sensitive_env_name(&k.to_string_lossy()) {
+        for (k, v) in &envs {
+            if v.is_some() {
                 assert!(
-                    envs.contains(&(k.as_os_str(), None)),
-                    "whole-disk mode missed sensitive ambient var {:?}",
-                    k
+                    allowed_env(&k.to_string_lossy()) || *k == OsStr::new(WORK),
+                    "whole-disk mode passed {k:?}"
                 );
             }
         }

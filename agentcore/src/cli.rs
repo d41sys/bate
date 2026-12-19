@@ -3,7 +3,7 @@
 //! without needing an npm ACP adapter. Speaks the exact same Bate engine protocol (`PROTOCOL.md`)
 //! on stdin/stdout as `agentcore` and `agentcore acp`.
 
-use crate::safety::{is_sensitive_env_name, redact_tool_secrets};
+use crate::safety::redact_tool_secrets;
 use crate::tools::{OUTPUT_CAP, kill_group};
 use proto::connectors::{Connector, Transport};
 use proto::{
@@ -11,7 +11,6 @@ use proto::{
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -312,16 +311,6 @@ fn read_bounded_stderr(mut reader: impl Read, cap: usize) -> String {
         format!("{redacted}…[truncated]")
     } else {
         redacted
-    }
-}
-
-fn scrub_sensitive_env<'a>(cmd: &mut Command, keys: impl IntoIterator<Item = &'a OsStr>) {
-    cmd.env_remove(crate::model::KEY)
-        .env_remove(crate::model::FALLBACK_KEY);
-    for key in keys {
-        if key.to_str().is_some_and(is_sensitive_env_name) {
-            cmd.env_remove(key);
-        }
     }
 }
 
@@ -784,15 +773,12 @@ fn build_cli_command_in(
         ));
     }
     let mut cmd = Command::new(&p.program);
-    proto::safety::strip_sensitive_env(&mut cmd);
+    proto::safety::apply_child_env(&mut cmd, &proto::safety::PROXY_ENV);
     cmd.current_dir(&p.work)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-
-    let env_keys: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
-    scrub_sensitive_env(&mut cmd, env_keys.iter().map(OsString::as_os_str));
 
     let mut mcp_guard = None;
     match p.kind {
@@ -1499,56 +1485,6 @@ mod tests {
             args.windows(2).any(|w| w == ["--sandbox", "read-only"]),
             "plan codex turn must use --sandbox read-only: {args:?}"
         );
-    }
-
-    #[test]
-    fn ambient_sensitive_env_vars_are_scrubbed_from_child_command() {
-        let mut cmd = Command::new("true");
-        let ambient = [
-            "PATH",
-            "HOME",
-            "RUST_LOG",
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_SESSION_TOKEN",
-            "GITHUB_TOKEN",
-            "OPENAI_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "DATABASE_URL",
-            "CUSTOM_API_TOKEN",
-            "SERVICE_SECRET",
-            "BATE_MCP_BRIDGE_TOKEN",
-        ];
-        scrub_sensitive_env(&mut cmd, ambient.iter().map(OsStr::new));
-
-        let removed: HashSet<&str> = cmd
-            .get_envs()
-            .filter(|&(_, v)| v.is_none())
-            .map(|(k, _)| k.to_str().unwrap())
-            .collect();
-        for expected in [
-            crate::model::KEY,
-            crate::model::FALLBACK_KEY,
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_SESSION_TOKEN",
-            "GITHUB_TOKEN",
-            "OPENAI_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "DATABASE_URL",
-            "CUSTOM_API_TOKEN",
-            "SERVICE_SECRET",
-            "BATE_MCP_BRIDGE_TOKEN",
-        ] {
-            assert!(
-                removed.contains(expected),
-                "expected {expected} to be scrubbed, got: {removed:?}"
-            );
-        }
-        for kept in ["PATH", "HOME", "RUST_LOG"] {
-            assert!(
-                !removed.contains(kept),
-                "non-sensitive env {kept} should not be removed"
-            );
-        }
     }
 
     #[test]

@@ -478,7 +478,7 @@ fn run_bounded_unzip(
     stderr_cap: u64,
     timeout: Duration,
 ) -> Result<(), String> {
-    proto::safety::strip_sensitive_env(cmd);
+    proto::safety::apply_child_env(cmd, &[]);
     let mut child = {
         let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
         cmd.stdin(Stdio::null())

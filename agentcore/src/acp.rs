@@ -7,9 +7,9 @@
 use crate::tools::{OUTPUT_CAP, kill_group, lock};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{APPROVE, DENY, Kind};
+use proto::safety::apply_child_env;
 #[cfg(test)]
 use proto::safety::is_sensitive_env_name;
-use proto::safety::strip_sensitive_env;
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -2210,15 +2210,13 @@ impl Bridge {
             None => crate::work_dir(),
         };
         let mut cmd = Command::new(command);
-        strip_sensitive_env(&mut cmd);
+        apply_child_env(&mut cmd, &proto::safety::PROXY_ENV);
         cmd.args(args)
             .current_dir(&dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
-            .env_remove(crate::model::KEY)
-            .env_remove(crate::model::FALLBACK_KEY);
+            .process_group(0);
         for (name, value) in env {
             if name != crate::model::KEY && name != crate::model::FALLBACK_KEY {
                 cmd.env(name, value);
@@ -2293,11 +2291,9 @@ impl Bridge {
 
 fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
     let mut command = Command::new(program);
-    strip_sensitive_env(&mut command);
+    apply_child_env(&mut command, &proto::safety::PROXY_ENV);
     command
         .args(args)
-        .env_remove(crate::model::KEY)
-        .env_remove(crate::model::FALLBACK_KEY)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // The agent's own diagnostics go where ours go: into the service's log.

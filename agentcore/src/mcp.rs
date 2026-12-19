@@ -829,11 +829,9 @@ impl Server {
         let link = match &connector.transport {
             Transport::Stdio { command, args, env } => {
                 let mut cmd = Command::new(command);
-                proto::safety::strip_sensitive_env(&mut cmd);
+                proto::safety::apply_child_env(&mut cmd, &proto::safety::PROXY_ENV);
                 let mut child = cmd
                     .args(args)
-                    .env_remove(crate::model::KEY)
-                    .env_remove(crate::model::FALLBACK_KEY)
                     .envs(env)
                     .current_dir(dir)
                     .stdin(Stdio::piped())

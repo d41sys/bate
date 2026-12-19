@@ -1090,6 +1090,96 @@ fn answer(engine: &mut Engine, choice: &str) -> Vec<Event> {
     events
 }
 
+/// Names of the variables in a file written by `env > file`: one `NAME=value` per line starts a
+/// name (a value may span lines, so only lines that look like a name count).
+fn env_names(file: &Path) -> Vec<String> {
+    fs::read_to_string(file)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, _)| k)
+        .filter(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_run_command_sees_only_the_base_environment() {
+    let dir = workdir("run-env");
+    let model = Model::serve(vec![
+        vec![call("c1", "run", json!({"command": "env > seen.txt"}))],
+        vec![text("Done.")],
+    ]);
+    let env = [
+        ("ACME_PRIVATE_THING", "made-up-1"),
+        ("ACME_DEPLOY_PAT", "made-up-2"),
+        // The model server is on loopback, which the proxy setting must not catch.
+        ("HTTPS_PROXY", "http://127.0.0.1:9"),
+        ("NO_PROXY", "127.0.0.1"),
+    ];
+    let mut engine = Engine::start_with(&dir, &model, &env);
+    engine.open_new();
+    engine.prompt("go");
+    answer(&mut engine, "Approve");
+    engine.until(is_turn_end);
+    let names = env_names(&dir.join("seen.txt"));
+    assert!(names.iter().any(|n| n == "PATH"), "{names:?}");
+    // The egress proxy the service sets for a limited engine still reaches its commands.
+    assert!(names.iter().any(|n| n == "HTTPS_PROXY"), "{names:?}");
+    // `env` itself and the shell add `PWD`, `OLDPWD`, `SHLVL` and `_`.
+    for name in &names {
+        assert!(
+            proto::safety::is_base_env_name(name)
+                || name == "HTTPS_PROXY"
+                || ["PWD", "OLDPWD", "SHLVL", "_"].contains(&name.as_str()),
+            "{name} reached the command: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn a_connector_gets_the_variables_it_declares_and_no_other_ambient_one() {
+    let dir = workdir("mcp-env");
+    let script = dir.join("env-mcp");
+    fs::write(
+        &script,
+        FAKE_MCP.replace(
+            "*'\"method\":\"tools/call\"'*) ",
+            "*'\"method\":\"tools/call\"'*) env > mcp-env.txt\n      ",
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let model = Model::serve(vec![
+        vec![call("c1", "fake__echo", json!({"text": "hi"}))],
+        vec![text("Done.")],
+    ]);
+    let env = [
+        ("ACME_PRIVATE_THING", "made-up-1"),
+        ("HTTPS_PROXY", "http://127.0.0.1:9"),
+        ("NO_PROXY", "127.0.0.1"),
+    ];
+    let mut engine = Engine::start_with(&dir, &model, &env);
+    engine.open_new();
+    let Transport::Stdio { command, args, .. } = stdio(&script) else {
+        unreachable!()
+    };
+    let declared = Transport::Stdio {
+        command,
+        args,
+        env: [("ACME_DECLARED".to_owned(), "made-up-3".to_owned())].into(),
+    };
+    let connectors = vec![connector("fake", declared)];
+    assert_eq!(engine.request(Op::Connectors { connectors }), None);
+    engine.prompt_as("n1", "echo hi");
+    answer(&mut engine, "Approve");
+    engine.until(is_turn_end);
+    let seen = fs::read_to_string(dir.join("mcp-env.txt")).unwrap();
+    assert!(seen.contains("ACME_DECLARED=made-up-3"), "{seen}");
+    assert!(!seen.contains("ACME_PRIVATE_THING"), "{seen}");
+    assert!(seen.contains("HTTPS_PROXY=http://127.0.0.1:9"), "{seen}");
+}
+
 #[test]
 fn a_stdio_connector_lists_its_tools_and_each_call_asks_first() {
     let dir = workdir("mcp-stdio");
@@ -2259,14 +2349,14 @@ fn a_command_the_model_runs_does_not_get_the_model_servers_key() {
         )],
         vec![text("Done.")],
     ]);
-    let env = [("BATE_MODEL_API_KEY", "sk-secret"), ("OTHER", "kept")];
+    let env = [("BATE_MODEL_API_KEY", "sk-secret"), ("OTHER", "dropped")];
     let mut engine = Engine::start_with(&dir, &model, &env);
     engine.open_new();
     engine.prompt("print it");
     answer(&mut engine, "Approve");
     let events = engine.until(is_turn_end);
     assert!(
-        matches!(&events[0], Event::ToolEnd { output, .. } if output == "key= other=kept\n"),
+        matches!(&events[0], Event::ToolEnd { output, .. } if output == "key= other=\n"),
         "{events:?}"
     );
 }
