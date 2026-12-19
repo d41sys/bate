@@ -22664,6 +22664,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
         [
             "home_dir",
             "socket",
+            "core_loop",
             "database",
             "delivery_outbox",
             "engine",
@@ -22680,6 +22681,7 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     );
     assert_eq!(check_status(&doc, "home_dir"), "warn");
     assert_eq!(check_status(&doc, "socket"), "warn");
+    assert_eq!(check_status(&doc, "core_loop"), "ok");
     assert_eq!(check_status(&doc, "database"), "warn");
     assert_eq!(check_status(&doc, "delivery_outbox"), "ok");
     assert_eq!(check_status(&doc, "engine"), "ok");
