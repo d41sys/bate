@@ -23085,6 +23085,345 @@ fn loopback_mcp_bridge_authenticates_enforces_approvals_and_shuts_down() {
     });
 }
 
+/// A mock `claude` that reports the `bate` server with the status in `status` (default
+/// `connected`), then, when the bot's folder has `calls.jsonl`, sends those JSON-RPC lines to the
+/// bridge through `appd mcp serve` and keeps the replies in `replies.jsonl`.
+fn mock_approving_claude(dir: &Path, bot: &str) -> PathBuf {
+    let path = dir.join("mock-claude.sh");
+    fs::write(
+        &path,
+        r#"#!/bin/sh
+set -eu
+WORK="${BATE_WORK_DIR:-.}"
+printf '%s\n' "$*" > "$WORK/argv.log"
+STATUS=connected
+[ -f "$WORK/status" ] && STATUS=$(/bin/cat "$WORK/status")
+printf '{"type":"system","subtype":"init","session_id":"s1","mcp_servers":[{"name":"bate","status":"%s"}]}\n' "$STATUS"
+if [ "$STATUS" != connected ]; then
+  exec /bin/sleep 600
+fi
+MCP_CFG=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--mcp-config" ]; then MCP_CFG="$a"; break; fi
+  prev="$a"
+done
+if [ -n "$MCP_CFG" ] && [ -f "$WORK/calls.jsonl" ]; then
+  APPD_BIN=$(/usr/bin/sed -n 's/.*"command": "\([^"]*\)".*/\1/p' "$MCP_CFG" | /usr/bin/head -n 1)
+  BRIDGE_URL=$(/usr/bin/sed -n 's/.*"BATE_MCP_BRIDGE_URL": "\([^"]*\)".*/\1/p' "$MCP_CFG" | /usr/bin/head -n 1)
+  BRIDGE_TOK=$(/usr/bin/sed -n 's/.*"BATE_MCP_BRIDGE_TOKEN": "\([^"]*\)".*/\1/p' "$MCP_CFG" | /usr/bin/head -n 1)
+  { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'; /bin/cat "$WORK/calls.jsonl"; } \
+    | BATE_MCP_BRIDGE_URL="$BRIDGE_URL" BATE_MCP_BRIDGE_TOKEN="$BRIDGE_TOK" \
+      "$APPD_BIN" mcp serve --bot "@BOT@" --mode all > "$WORK/replies.jsonl"
+fi
+printf '%s\n' '{"type":"result","is_error":false,"session_id":"s1","usage":{"input_tokens":1,"output_tokens":1}}'
+"#
+        .replace("@BOT@", bot),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The JSON each `approve` call (ids from 10) was answered, in order, from the mock's replies.
+fn approve_answers(bot_dir: &Path) -> Vec<Value> {
+    let text = fs::read_to_string(bot_dir.join("replies.jsonl")).unwrap();
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|r| r["id"].as_u64().is_some_and(|id| id >= 10))
+        .map(|r| {
+            assert_eq!(r["result"]["isError"], false, "{r}");
+            serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        })
+        .collect()
+}
+
+fn approve_call(id: u64, tool: &str, input: Value) -> String {
+    json!({
+        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": {"name": "approve", "arguments": {
+            "tool_name": tool, "input": input, "tool_use_id": format!("toolu_{id}")
+        }}
+    })
+    .to_string()
+}
+
+#[test]
+fn claude_cli_shell_and_web_tools_ask_the_person_through_the_approve_tool() {
+    build_engine();
+    let home = home("cli-approve");
+    let bin = std::env::temp_dir().join(format!("bate-cli-approve-bin-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&bin);
+    fs::create_dir_all(&bin).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot);
+    let mock = mock_approving_claude(&bin, &bot);
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "claude", mock.to_string_lossy()]}),
+    );
+    let turn = |w: &mut Window, nonce: &str, mode: Option<&str>| {
+        let mut req = json!({"bot": bot, "nonce": nonce, "text": "go"});
+        if let Some(mode) = mode {
+            req["mode"] = json!(mode);
+        }
+        w.ok("prompt", req);
+    };
+    let ended = |w: &mut Window| {
+        w.wait_for(|f| {
+            f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+        })
+    };
+    let key = format!("AKIA{}", "1122334455ABCDEF");
+
+    // 1. A shell command opens a question and waits; Approve answers the allow JSON, with the
+    //    CLI's own input. The question, the transcript and the frames hold no secret.
+    let command = format!("echo {key}");
+    fs::write(
+        dir.join("calls.jsonl"),
+        approve_call(10, "Bash", json!({"command": command})) + "\n",
+    )
+    .unwrap();
+    turn(&mut w, "n1", None);
+    let asked = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "question"
+    });
+    assert!(!asked.to_string().contains(&key), "{asked}");
+    assert_eq!(asked["entry"]["kind"], "run", "{asked}");
+    assert_eq!(asked["entry"]["mcpBridge"], true, "{asked}");
+    assert!(
+        asked["entry"]["target"]
+            .as_str()
+            .unwrap()
+            .starts_with("echo ")
+    );
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    assert!(!open["questions"].to_string().contains(&key), "{open}");
+    // The turn is waiting on the person: the question is still open.
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    assert_eq!(open["questions"].as_array().unwrap().len(), 1, "{open}");
+    let qid = asked["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": qid, "choice": "Approve"}),
+    );
+    assert_eq!(ended(&mut w)["entry"]["reason"], "done");
+    let argv = fs::read_to_string(dir.join("argv.log")).unwrap();
+    assert!(
+        argv.contains("--permission-prompt-tool mcp__bate__approve"),
+        "{argv}"
+    );
+    assert!(argv.contains("--strict-mcp-config"), "{argv}");
+    let answers = approve_answers(&dir);
+    assert_eq!(answers[0]["behavior"], "allow", "{answers:?}");
+    assert_eq!(answers[0]["updatedInput"]["command"], command.as_str());
+    let history = w.ok("open_bot", json!({"bot": bot, "limit": 100}))["history"].to_string();
+    assert!(
+        !history.contains(&key),
+        "secret in the transcript: {history}"
+    );
+    assert!(history.contains("bate__approve"), "{history}");
+
+    // 2. Deny answers the deny JSON.
+    fs::write(
+        dir.join("calls.jsonl"),
+        approve_call(10, "Bash", json!({"command": "rm -r build"})) + "\n",
+    )
+    .unwrap();
+    turn(&mut w, "n2", None);
+    let asked = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "question"
+    });
+    let qid = asked["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": qid, "choice": "Deny"}),
+    );
+    ended(&mut w);
+    let answers = approve_answers(&dir);
+    assert_eq!(answers[0]["behavior"], "deny", "{answers:?}");
+    assert!(answers[0]["message"].as_str().unwrap().contains("denied"));
+
+    // 3. Any other tool always asks, even where the level of `run` is `always`.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "run", "level": "always"}),
+    );
+    fs::write(
+        dir.join("calls.jsonl"),
+        approve_call(10, "Task", json!({"prompt": "go"})) + "\n",
+    )
+    .unwrap();
+    turn(&mut w, "n3", None);
+    let asked = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "question"
+    });
+    assert_eq!(asked["entry"]["kind"], "hard_stop", "{asked}");
+    let qid = asked["entry"]["question"].as_str().unwrap().to_owned();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": qid, "choice": "Deny"}),
+    );
+    ended(&mut w);
+
+    // 4. `never`, plan mode and an input too large for the answer deny without a question.
+    //    Calls are made one after the other, so a question would stop the turn.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "run", "level": "never"}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_read", "level": "never"}),
+    );
+    let calls = [
+        approve_call(10, "Bash", json!({"command": "ls"})),
+        approve_call(11, "WebFetch", json!({"url": "https://example.com/"})),
+        approve_call(12, "WebSearch", json!({"query": "bate"})),
+        approve_call(13, "Bash", json!({"command": "x".repeat(5000)})),
+    ];
+    fs::write(dir.join("calls.jsonl"), calls.join("\n") + "\n").unwrap();
+    turn(&mut w, "n4", None);
+    assert_eq!(ended(&mut w)["entry"]["reason"], "done");
+    let answers = approve_answers(&dir);
+    assert_eq!(answers.len(), 4, "{answers:?}");
+    for a in &answers {
+        assert_eq!(a["behavior"], "deny", "{answers:?}");
+    }
+    assert!(
+        answers[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not allowed")
+    );
+    assert!(
+        answers[3]["message"]
+            .as_str()
+            .unwrap()
+            .contains("too large")
+    );
+
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "run", "level": "always"}),
+    );
+    fs::write(
+        dir.join("calls.jsonl"),
+        approve_call(10, "Bash", json!({"command": "ls"})) + "\n",
+    )
+    .unwrap();
+    turn(&mut w, "n5", Some("plan"));
+    assert_eq!(ended(&mut w)["entry"]["reason"], "done");
+    let answers = approve_answers(&dir);
+    assert_eq!(answers[0]["behavior"], "deny", "{answers:?}");
+    let argv = fs::read_to_string(dir.join("argv.log")).unwrap();
+    assert!(!argv.contains("--permission-prompt-tool"), "{argv}");
+    assert!(!argv.contains("--strict-mcp-config"), "{argv}");
+    assert!(
+        w.ok("open_bot", json!({"bot": bot}))["questions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // 5. A `bate` server that did not connect ends the turn with an error that says so.
+    fs::remove_file(dir.join("calls.jsonl")).unwrap();
+    fs::write(dir.join("status"), "failed").unwrap();
+    turn(&mut w, "n6", None);
+    let end = ended(&mut w);
+    assert_eq!(end["entry"]["reason"], "error", "{end}");
+    let error = end["entry"]["error"].as_str().unwrap();
+    assert!(
+        error.contains("`bate` tool server is not connected"),
+        "{error}"
+    );
+    assert!(error.contains("failed"), "{error}");
+
+    let _ = fs::remove_dir_all(&bin);
+}
+
+#[test]
+fn a_paused_bot_answers_the_approve_tool_deny_without_a_question() {
+    use std::net::TcpStream;
+
+    let home = home("approve-paused");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok("set_agent", json!({"bot": bot, "command": ["mock-acp"]}));
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let log = home.join("bots").join(&bot).join("connectors.log");
+    eventually("connectors logged", || log.exists());
+    let line = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .last()
+        .unwrap()
+        .to_owned();
+    let op: Value = serde_json::from_str(&line).unwrap();
+    let bate = op["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "bate")
+        .unwrap();
+    let port: u16 = bate["transport"]["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://127.0.0.1:")
+        .unwrap()
+        .strip_suffix("/mcp")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let auth = bate["transport"]["headers"]["Authorization"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let post = |body: &str| -> Value {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        serde_json::from_str(resp.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let verdict = |reply: &Value| -> Value {
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "run", "level": "always"}),
+    );
+    let call = approve_call(1, "Bash", json!({"command": "ls"}));
+    assert_eq!(verdict(&post(&call))["behavior"], "allow");
+
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    let denied = verdict(&post(&call));
+    assert_eq!(denied["behavior"], "deny", "{denied}");
+    assert!(
+        denied["message"].as_str().unwrap().contains("paused"),
+        "{denied}"
+    );
+    assert!(
+        w.ok("open_bot", json!({"bot": bot}))["questions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[test]
 fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
     let home = home("status-doctor");
@@ -33663,7 +34002,7 @@ fi
 read GC_PID < "$WORK/gc.fifo"
 printf '%s\n' "$GC_PID" > "$WORK/grandchild.pid"
 
-printf '%s\n' '{{"type":"system","subtype":"init","session_id":"sess-e2e-1"}}'
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"sess-e2e-1","mcp_servers":[{{"name":"bate","status":"connected"}}]}}'
 printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"echo"}}}}]}}}}'
 printf '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1","content":"aws {aws} ok","is_error":false}}]}}}}\n'
 printf '%s\n' '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"CLI turn complete."}}}}}}'
