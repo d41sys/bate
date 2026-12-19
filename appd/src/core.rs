@@ -285,7 +285,7 @@ pub enum Msg {
         generation: u64,
         request: String,
         label: Option<String>,
-        result: Result<(String, Option<Vec<u8>>), String>,
+        result: Result<(String, Option<filmstrip::Staged>), String>,
     },
     /// The helper app connected, quit, or its permissions changed.
     HelperChanged,
@@ -2172,32 +2172,7 @@ impl Core {
                 generation,
                 label,
                 frames,
-            } => {
-                let dir = paths::bot_dir(&bot);
-                let Some(run) = self
-                    .engines
-                    .get_mut(&bot)
-                    .filter(|r| r.generation == generation && !self.deleting.contains(&bot))
-                else {
-                    let names: Vec<String> = frames.into_iter().map(|f| f.filename).collect();
-                    std::thread::spawn(move || filmstrip::remove_files(&dir, &names));
-                    return;
-                };
-                let conversation = (!run.conversation.is_empty()).then(|| run.conversation.clone());
-                let (_, stale) = commit_browser_frames(
-                    &self.store,
-                    &bot,
-                    conversation.as_deref(),
-                    run.routine.as_deref(),
-                    &mut run.filmstrip_step,
-                    &label,
-                    frames,
-                    now_ms(),
-                );
-                if !stale.is_empty() {
-                    std::thread::spawn(move || filmstrip::remove_files(&dir, &stale));
-                }
-            }
+            } => self.commit_staged_frames(&bot, generation, &label, frames),
             Msg::Applied {
                 bot,
                 generation,
@@ -2245,7 +2220,7 @@ impl Core {
                 generation,
                 request,
                 label,
-                result,
+                mut result,
             } => {
                 if let Ok((output, _)) = &result
                     && let Some(ctx) = DesktopContext::from_output(output)
@@ -2255,41 +2230,25 @@ impl Core {
                         .or_default()
                         .insert(ctx.app.to_ascii_lowercase(), ctx);
                 }
-                let Some((conversation, routine, step_index)) = self
-                    .engines
-                    .get_mut(&bot)
-                    .filter(|r| r.generation == generation)
-                    .map(|r| {
-                        let step = r.filmstrip_step;
-                        if result.as_ref().is_ok_and(|(_, png)| png.is_some()) {
-                            r.filmstrip_step = r.filmstrip_step.saturating_add(1);
-                        }
-                        (r.conversation.clone(), r.routine.clone(), step)
-                    })
-                else {
-                    return;
+                let staged: Vec<filmstrip::Staged> = match &mut result {
+                    Ok((_, staged)) => staged.take().into_iter().collect(),
+                    Err(_) => Vec::new(),
                 };
+                self.commit_staged_frames(
+                    &bot,
+                    generation,
+                    label.as_deref().unwrap_or("Desktop screenshot"),
+                    staged,
+                );
+                if self
+                    .engines
+                    .get(&bot)
+                    .is_none_or(|r| r.generation != generation)
+                {
+                    return;
+                }
                 let (output, error) = match result {
-                    Ok((output, png)) => {
-                        if let Some(bytes) = png
-                            && !self.deleting.contains(&bot)
-                        {
-                            let label = label.as_deref().unwrap_or("Desktop screenshot");
-                            let _ = filmstrip::record(
-                                &self.store,
-                                &paths::bot_dir(&bot),
-                                &bot,
-                                (!conversation.is_empty()).then_some(conversation.as_str()),
-                                routine.as_deref(),
-                                step_index,
-                                label,
-                                "image/png",
-                                &bytes,
-                                now_ms(),
-                            );
-                        }
-                        (Some(output), None)
-                    }
+                    Ok((output, _)) => (Some(output), None),
                     Err(e) => (None, Some(e)),
                 };
                 let op = Op::DesktopResult {
@@ -12807,6 +12766,41 @@ impl Core {
         Ok(all)
     }
 
+    /// Stores the rows of frames staged by a thread of its own for `bot`'s current step and
+    /// removes, on a thread of its own, the files evicted or not stored. Frames for a bot that
+    /// is being deleted or a stale turn are only removed.
+    fn commit_staged_frames(
+        &mut self,
+        bot: &str,
+        generation: u64,
+        label: &str,
+        frames: Vec<filmstrip::Staged>,
+    ) {
+        if frames.is_empty() {
+            return;
+        }
+        let dir = paths::bot_dir(bot);
+        let run = self.engines.get_mut(bot).map(|r| StepRun {
+            generation: r.generation,
+            conversation: &r.conversation,
+            routine: r.routine.as_deref(),
+            step: &mut r.filmstrip_step,
+        });
+        let remove = settle_staged_frames(
+            &self.store,
+            bot,
+            run,
+            self.deleting.contains(bot),
+            generation,
+            label,
+            frames,
+            now_ms(),
+        );
+        if !remove.is_empty() {
+            std::thread::spawn(move || filmstrip::remove_files(&dir, &remove));
+        }
+    }
+
     /// The engine asks for an action in other apps: checked here, done by the helper app on a
     /// thread of its own, and answered with `desktop_result` when done.
     fn on_desktop(&mut self, bot: &str, request: String, action: &serde_json::Map<String, Value>) {
@@ -12857,8 +12851,15 @@ impl Core {
             let result = link
                 .call_with_picture(&bot, call, full_path)
                 .map(|(text, png)| {
-                    let png = png.filter(|b| b.len() <= filmstrip::MAX_FRAME_BYTES);
-                    (browser::redact(&text, &secrets), png)
+                    let staged = png.and_then(|png| {
+                        let staged = filmstrip::fit(png)
+                            .and_then(|png| filmstrip::stage(&paths::bot_dir(&bot), &png).ok());
+                        if staged.is_none() {
+                            log!("bot {bot}: desktop screenshot not added to the filmstrip");
+                        }
+                        staged
+                    });
+                    (browser::redact(&text, &secrets), staged)
                 })
                 .map_err(|err| browser::redact(&err, &secrets));
             let _ = tx.send(Msg::Desktopped {
@@ -18378,6 +18379,46 @@ fn commit_browser_frames(
     (recorded, drop)
 }
 
+/// The running turn of a bot, as far as its filmstrip goes.
+struct StepRun<'a> {
+    generation: u64,
+    conversation: &'a str,
+    routine: Option<&'a str>,
+    step: &'a mut u32,
+}
+
+/// Stores the rows of `frames` staged for the turn `generation` of `bot`, and returns the files to
+/// remove. All of them when the bot is gone or being deleted or its turn is not the one that took
+/// the picture; else those evicted or not stored.
+#[allow(clippy::too_many_arguments)]
+fn settle_staged_frames(
+    store: &Store,
+    bot: &str,
+    run: Option<StepRun<'_>>,
+    deleting: bool,
+    generation: u64,
+    label: &str,
+    frames: Vec<filmstrip::Staged>,
+    now: u64,
+) -> Vec<String> {
+    let Some(run) = run.filter(|r| r.generation == generation && !deleting) else {
+        log!("bot {bot}: staged step frames dropped: the bot or its turn is gone");
+        return frames.into_iter().map(|f| f.filename).collect();
+    };
+    let conversation = (!run.conversation.is_empty()).then_some(run.conversation);
+    commit_browser_frames(
+        store,
+        bot,
+        conversation,
+        run.routine,
+        run.step,
+        label,
+        frames,
+        now,
+    )
+    .1
+}
+
 /// The core thread never waits (`docs/agents/contract.md`). This reads the service's source and
 /// holds that as far as names show it: a call that waits, or a call of a function that does, is
 /// on a thread of its own or listed in `ALLOWED`. It cannot see a wait behind a closure kept for
@@ -18651,6 +18692,78 @@ mod waits {
                 ("plain-model".into(), None),
             ]
         );
+    }
+
+    #[test]
+    fn staged_frames_of_a_deleted_bot_or_a_stale_turn_are_removed_and_a_live_ones_stored() {
+        let dir = std::env::temp_dir().join(format!("appd-core-settle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let store = super::Store::open(&dir.join("app.db")).expect("store");
+        let bot = store.create_bot("b-settle", "Settle", 1000).expect("bot");
+        let bot_dir = dir.join("bot");
+        std::fs::create_dir_all(&bot_dir).expect("bot dir");
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&[0u8; 16]);
+        let files = |bot_dir: &std::path::Path| {
+            std::fs::read_dir(bot_dir.join("filmstrip"))
+                .map(|d| d.count())
+                .unwrap_or_default()
+        };
+        let rows = || {
+            store
+                .list_step_frames(&bot.id, None, None, 10)
+                .unwrap()
+                .len()
+        };
+        let mut step = 5u32;
+        let settle =
+            |step: &mut u32, deleting: bool, run_generation: u64, bot_dir: &std::path::Path| {
+                let staged = vec![super::filmstrip::stage(bot_dir, &png).expect("stage")];
+                let run = super::StepRun {
+                    generation: run_generation,
+                    conversation: "c1",
+                    routine: None,
+                    step,
+                };
+                super::settle_staged_frames(
+                    &store,
+                    &bot.id,
+                    Some(run),
+                    deleting,
+                    1,
+                    "Shot",
+                    staged,
+                    2_000,
+                )
+            };
+
+        // A bot being deleted, and a turn that is not the one that took the picture: no row,
+        // and the file is among those to remove.
+        for (deleting, run_generation) in [(true, 1), (false, 2)] {
+            let remove = settle(&mut step, deleting, run_generation, &bot_dir);
+            assert_eq!(remove.len(), 1);
+            assert_eq!((rows(), step), (0, 5));
+            assert_eq!(files(&bot_dir), 1);
+            super::filmstrip::remove_files(&bot_dir, &remove);
+            assert_eq!(files(&bot_dir), 0);
+        }
+
+        // A bot that is gone altogether.
+        let staged = vec![super::filmstrip::stage(&bot_dir, &png).expect("stage")];
+        let remove =
+            super::settle_staged_frames(&store, &bot.id, None, false, 1, "Shot", staged, 2_000);
+        assert_eq!((remove.len(), rows()), (1, 0));
+        super::filmstrip::remove_files(&bot_dir, &remove);
+        assert_eq!(files(&bot_dir), 0);
+
+        // A live turn: the row is stored with the step number, which advances; the file stays.
+        let remove = settle(&mut step, false, 1, &bot_dir);
+        assert!(remove.is_empty());
+        let frames = store.list_step_frames(&bot.id, None, None, 10).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!((frames[0].step_index, step), (5, 6));
+        assert_eq!(files(&bot_dir), 1);
     }
 
     #[test]

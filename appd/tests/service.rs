@@ -11092,6 +11092,7 @@ impl FakeHelper {
         let _ = writeln!(out, "{status}");
         let calls: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
         let (seen, input) = (calls.clone(), stream.try_clone().unwrap());
+        let gate = home.join("helper.gate");
         std::thread::spawn(move || {
             for line in BufReader::new(input).lines() {
                 let Ok(line) = line else { break };
@@ -11129,6 +11130,14 @@ impl FakeHelper {
                     ("look", Some("Gone")) => break,
                     ("screenshot", Some("FilmstripApp")) => {
                         json!({"type": "reply", "id": id, "output": "A picture of FilmstripApp.", "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})
+                    }
+                    ("screenshot", Some("BigApp")) => {
+                        json!({"type": "reply", "id": id, "output": "A picture of BigApp.", "png": base64_of(&big_png())})
+                    }
+                    ("screenshot", Some("GatedApp")) => {
+                        // Answers only when the test says so: a file gate, not a sleep.
+                        within(TIMEOUT, "the test to open the gate", || gate.exists());
+                        json!({"type": "reply", "id": id, "output": "A picture of GatedApp.", "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})
                     }
                     ("screenshot" | "screen", _) => {
                         json!({"type": "reply", "id": id, "output": "A picture of window 5.", "png": "aGVsbG8="})
@@ -24309,6 +24318,195 @@ fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() 
         )
         .unwrap();
     assert_eq!(remaining, 0);
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    bytes
+        .chunks(3)
+        .flat_map(|c| {
+            let n = (u32::from(c[0]) << 16)
+                | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*c.get(2).unwrap_or(&0));
+            (0..4).map(move |i| {
+                if i <= c.len() {
+                    ABC[(n >> (18 - 6 * i) & 63) as usize] as char
+                } else {
+                    '='
+                }
+            })
+        })
+        .collect()
+}
+
+fn unbase64(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in text.bytes().filter(|c| *c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        acc = acc << 6 | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    out
+}
+
+/// A valid 640x640 PNG of about 1.2 MB: a gradient in stored (uncompressed) blocks.
+fn big_png() -> Vec<u8> {
+    const SIDE: usize = 640;
+    let mut raw = Vec::with_capacity(SIDE * (SIDE * 3 + 1));
+    for y in 0..SIDE {
+        raw.push(0);
+        for x in 0..SIDE {
+            raw.extend_from_slice(&[(x / 3) as u8, (y / 3) as u8, ((x + y) / 6) as u8]);
+        }
+    }
+    let mut z = vec![0x78, 0x01];
+    let mut chunks = raw.chunks(65535).peekable();
+    while let Some(block) = chunks.next() {
+        z.push(u8::from(chunks.peek().is_none()));
+        z.extend_from_slice(&(block.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(block.len() as u16)).to_le_bytes());
+        z.extend_from_slice(block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &raw {
+        a = (a + u32::from(*byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend_from_slice(&(b << 16 | a).to_be_bytes());
+    let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        let mut crc = !0u32;
+        for byte in &body {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    crc >> 1 ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&(!crc).to_be_bytes());
+    };
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut head = (SIDE as u32).to_be_bytes().to_vec();
+    head.extend_from_slice(&(SIDE as u32).to_be_bytes());
+    head.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &head);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+#[test]
+fn a_desktop_screenshot_joins_the_filmstrip_shrunk_to_fit_and_a_deleted_bot_keeps_no_file() {
+    let home = home("filmstrip-desktop");
+    let me = std::env::current_exe().unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", &me);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "desktop", "level": "always"}),
+    );
+    let _helper = FakeHelper::connect(&home, true, true, false);
+    eventually("helper connected", || {
+        w.ok("get_helper", json!({}))["connected"] == true
+    });
+    let frames = |w: &mut Window| w.ok("list_step_frames", json!({"bot": bot}))["frames"].clone();
+
+    // A small picture is stored as it is, with the first step number.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "s1", "text": "desktop screenshot FilmstripApp"}),
+    );
+    eventually("the small frame", || {
+        !frames(&mut w).as_array().unwrap().is_empty()
+    });
+    assert_eq!(frames(&mut w)[0]["stepIndex"], 0);
+    assert_eq!(frames(&mut w)[0]["bytes"], 68);
+
+    // A picture over 512 KiB is shrunk by the system tool (`sips`), and the bytes the window
+    // gets are the bytes the row describes.
+    if Path::new("/usr/bin/sips").exists() {
+        assert!(big_png().len() > 512 * 1024);
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "s2", "text": "desktop screenshot BigApp"}),
+        );
+        eventually("the shrunk frame", || {
+            frames(&mut w).as_array().unwrap().len() == 2
+        });
+        let listed = frames(&mut w);
+        let big = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["label"] == "Screenshot: BigApp")
+            .unwrap_or_else(|| panic!("{listed}"))
+            .clone();
+        assert!(big["bytes"].as_u64().unwrap() <= 512 * 1024, "{big}");
+        let got = w.ok("get_step_frame", json!({"bot": bot, "frameId": big["id"]}));
+        let bytes = unbase64(got["data"].as_str().unwrap());
+        assert_eq!(bytes.len() as u64, big["bytes"].as_u64().unwrap());
+        assert_eq!(sha256_of(&bytes), big["sha256"].as_str().unwrap());
+    }
+
+    // After a bot is deleted while its picture is on the way, its folder holds no file. (The
+    // answer ends in an error, so the removal of a staged frame is checked by the unit test
+    // `staged_frames_of_a_deleted_bot_or_a_stale_turn...` in core.rs.)
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "s3", "text": "desktop screenshot GatedApp"}),
+    );
+    eventually("the helper to hold the call", || {
+        _helper
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c["app"] == "GatedApp")
+    });
+    w.ok("delete_bot", json!({"bot": bot}));
+    fs::write(home.join("helper.gate"), "").unwrap();
+    // The helper answers in order, so once another bot's picture is in its filmstrip, the
+    // deleted bot's answer has been handled.
+    let other = w.create_bot();
+    w.ok(
+        "set_permission",
+        json!({"bot": other, "kind": "desktop", "level": "always"}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": other, "nonce": "s4", "text": "desktop screenshot FilmstripApp"}),
+    );
+    eventually("the other bot's frame", || {
+        !w.ok("list_step_frames", json!({"bot": other}))["frames"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    let dir = home.join("bots").join(&bot).join("filmstrip");
+    let left = fs::read_dir(&dir).map(|d| d.count()).unwrap_or_default();
+    assert_eq!(left, 0, "files left in {}", dir.display());
 }
 
 #[test]
