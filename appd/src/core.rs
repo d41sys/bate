@@ -18611,6 +18611,16 @@ mod waits {
     }
 
     #[test]
+    fn a_frames_name_for_the_heartbeat_is_its_command_without_arguments() {
+        let name = |frame: serde_json::Value| super::Msg::ClientFrame { id: 1, frame }.name();
+        let secret = "arg-value-123";
+        let named = name(serde_json::json!({"type": "set_bot", "id": "7", "text": secret}));
+        assert_eq!(named, "ClientFrame set_bot");
+        let long = name(serde_json::json!({"type": "x".repeat(100)}));
+        assert_eq!(long, format!("ClientFrame {}", "x".repeat(40)));
+    }
+
+    #[test]
     fn effort_ladder_and_server_model_context_parsing() {
         for e in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
             assert!(super::check_model("gpt-5", Some(e)).is_ok(), "{e}");

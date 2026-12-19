@@ -3,7 +3,10 @@
 
 use std::borrow::Cow;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU64,
+    Ordering::{Acquire, Relaxed, Release},
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,11 +31,11 @@ pub fn stall_limit() -> Duration {
 
 pub struct Heartbeat {
     start: Instant,
-    /// Milliseconds after `start` of the last mark.
-    mark: AtomicU64,
     /// The core is handling something; while it waits for a message it is not.
     busy: AtomicBool,
-    name: Mutex<Cow<'static, str>>,
+    /// The last mark, as milliseconds after `start`, with the name it was made for: one lock,
+    /// so that a reader never pairs a name with another message's time.
+    mark: Mutex<(u64, Cow<'static, str>)>,
     last: AtomicU64,
     longest: AtomicU64,
     /// When the last stall began, in milliseconds since 1970; 0 when none.
@@ -44,9 +47,8 @@ impl Heartbeat {
     pub fn new() -> Heartbeat {
         Heartbeat {
             start: Instant::now(),
-            mark: AtomicU64::new(0),
             busy: AtomicBool::new(false),
-            name: Mutex::new(Cow::Borrowed("start")),
+            mark: Mutex::new((0, Cow::Borrowed("start"))),
             last: AtomicU64::new(0),
             longest: AtomicU64::new(0),
             last_at: AtomicU64::new(0),
@@ -64,9 +66,9 @@ impl Heartbeat {
         if name.len() > MAX_NAME {
             name = Cow::Owned(name.chars().take(MAX_NAME).collect());
         }
-        *self.name.lock().unwrap_or_else(|e| e.into_inner()) = name;
-        self.mark.store(self.elapsed_ms(), Relaxed);
-        self.busy.store(true, Relaxed);
+        *self.mark.lock().unwrap_or_else(|e| e.into_inner()) = (self.elapsed_ms(), name);
+        // After the mark: a reader that sees `busy` sees this mark or a later one.
+        self.busy.store(true, Release);
     }
 
     /// The core waits for its next message.
@@ -76,15 +78,14 @@ impl Heartbeat {
 
     /// One reading by the watcher; logs once per stall, as `core: stalled for N s in <name>`.
     fn check(&self, limit: Duration, seen: &mut Option<u64>) {
-        if !self.busy.load(Relaxed) {
+        if !self.busy.load(Acquire) {
             return;
         }
-        let mark = self.mark.load(Relaxed);
+        let (mark, name) = self.mark.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let age = self.elapsed_ms().saturating_sub(mark);
         if age < limit.as_millis() as u64 {
             return;
         }
-        let name = self.name.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if *seen != Some(mark) {
             *seen = Some(mark);
             self.last_at.store(now_ms().saturating_sub(age), Relaxed);
@@ -157,7 +158,7 @@ mod tests {
         let beat = Arc::new(Heartbeat::new());
         watch(
             beat.clone(),
-            Duration::from_millis(20),
+            Duration::from_millis(250),
             Duration::from_millis(5),
         );
         let (tx, rx) = mpsc::channel();
@@ -187,7 +188,7 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         };
         assert_eq!(held["lastStallIn"], "Stall");
-        assert!(held["lastStallMs"].as_u64().unwrap() >= 20, "{held}");
+        assert!(held["lastStallMs"].as_u64().unwrap() >= 250, "{held}");
         assert!(held["lastStallAt"].as_u64().unwrap() > 0);
         release.send(()).unwrap();
         drop(tx);
