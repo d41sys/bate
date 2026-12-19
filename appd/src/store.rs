@@ -1275,7 +1275,10 @@ const FILTER_ONLY_SNIPPET_CHARS: usize = 80;
 const MEMORY_RANK_CANDIDATE_CAP: usize = 2_000;
 /// Most notes whose text the vector pass reads, after ranking every vector by cosine alone.
 const MEMORY_VECTOR_CANDIDATE_CAP: usize = 200;
-/// Match scores closer than this are a tie.
+/// Added to the text score of a note that has the query's words side by side, in order.
+const PHRASE_BONUS: f64 = 0.2;
+/// Text and vector match scores are rounded to the nearest multiple of this; notes with the same
+/// rounded score are tied and ranked alike (so recency can order them).
 const SCORE_STEP: f64 = 0.05;
 
 /// Whether `needle` can be answered directly by SQLite FTS5's `trigram` tokenizer without
@@ -3445,14 +3448,13 @@ impl Store {
         }
         struct LexicalRankRow {
             key: NoteKey,
-            score: f64,
+            bucket: i64,
             modified_ms: u64,
             name: String,
         }
         struct VectorRankRow {
             key: NoteKey,
-            similarity: f32,
-            pinned: bool,
+            bucket: i64,
             modified_ms: u64,
             name: String,
         }
@@ -3522,16 +3524,19 @@ impl Store {
                 s
             };
             let pinned = proto::memory::parse_frontmatter(&text).meta.pinned;
-            // Match score only: recency is its own list in the fusion below. Rounded, so that
-            // a hair of difference in length or wording is a tie and not a ranking.
+            // Match score only (recency is its own list in the fusion below), rounded to the
+            // nearest `SCORE_STEP`: a hair of difference in length or wording is a tie.
+            let phrase = parsed.positive_lower.len() > 1
+                && text_lower.contains(&parsed.positive_lower.join(" "));
             let lex_score = bm25_raw.map_or(0.0, |raw| {
                 let mag = (-raw).max(0.0);
-                (mag / (1.0 + mag) / SCORE_STEP).round()
-            });
+                mag / (1.0 + mag)
+            }) + if phrase { PHRASE_BONUS } else { 0.0 };
+            let lex_score = (lex_score / SCORE_STEP).round() as i64;
             let key = (owner_key, name.clone());
             lexical_ranked.push(LexicalRankRow {
                 key: key.clone(),
-                score: lex_score,
+                bucket: lex_score,
                 modified_ms,
                 name: name.clone(),
             });
@@ -3604,12 +3609,15 @@ impl Store {
         }
 
         lexical_ranked.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
+            b.bucket
+                .cmp(&a.bucket)
                 .then_with(|| b.modified_ms.cmp(&a.modified_ms))
                 .then_with(|| a.name.cmp(&b.name))
         });
-        let lexical_keys: Vec<NoteKey> = lexical_ranked.into_iter().map(|r| r.key).collect();
+        let lexical_keys: Vec<(NoteKey, i64)> = lexical_ranked
+            .into_iter()
+            .map(|r| (r.key, r.bucket))
+            .collect();
 
         let mut vector_ranked: Vec<VectorRankRow> = Vec::new();
         let mut query_vec: Option<Vec<f32>> = None;
@@ -3675,8 +3683,8 @@ impl Store {
                     let pinned = proto::memory::parse_frontmatter(&text).meta.pinned;
                     vector_ranked.push(VectorRankRow {
                         key: key.clone(),
-                        similarity: sim,
-                        pinned,
+                        // Rounded to the nearest `SCORE_STEP`, like the text score.
+                        bucket: (f64::from(sim) / SCORE_STEP).round() as i64,
                         modified_ms,
                         name: name.clone(),
                     });
@@ -3691,16 +3699,18 @@ impl Store {
                     });
                 }
                 vector_ranked.sort_by(|a, b| {
-                    ((b.similarity / SCORE_STEP as f32).round())
-                        .total_cmp(&(a.similarity / SCORE_STEP as f32).round())
-                        .then_with(|| b.pinned.cmp(&a.pinned))
+                    b.bucket
+                        .cmp(&a.bucket)
                         .then_with(|| b.modified_ms.cmp(&a.modified_ms))
                         .then_with(|| a.name.cmp(&b.name))
                 });
                 query_vec = Some(qv);
             }
         }
-        let vector_keys: Vec<NoteKey> = vector_ranked.into_iter().map(|r| r.key).collect();
+        let vector_keys: Vec<(NoteKey, i64)> = vector_ranked
+            .into_iter()
+            .map(|r| (r.key, r.bucket))
+            .collect();
 
         // Recency is a list of its own: pinned notes first, then the newest.
         let mut by_recency: Vec<(&NoteKey, &MemoryCandidate)> = candidates.iter().collect();
@@ -8197,7 +8207,7 @@ mod tests {
         assert!(filter_only[0].snippet.chars().count() <= FILTER_ONLY_SNIPPET_CHARS);
         assert!(filter_only[0].snippet.ends_with('…'));
 
-        // Pinned note from Jan 10 outranks stale non-pinned note from Feb 10 when now is Mar 20.
+        // The pinned note from Jan 10 outranks the non-pinned note from Feb 10.
         let ranked = store
             .search_memory(Some("a"), None, "Architecture -staging", 10)
             .unwrap();
@@ -9395,7 +9405,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_note_with_the_exact_phrase_outranks_a_newer_note_with_one_of_its_words() {
+    fn an_older_note_with_the_exact_phrase_outranks_newer_notes_with_all_its_words() {
         let dir =
             std::env::temp_dir().join(format!("appd-store-recency-mem-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -9403,7 +9413,11 @@ mod tests {
         let store = Store::open(&dir.join("app.db")).unwrap();
         store.create_bot("a", "Ada", 1).unwrap();
         let day = proto::memory::DAY_MS;
-        let now = proto::memory::utc_day_start_ms("2026-03-20").unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        // Every note has all four query words; only the old one has the phrase.
         let notes = [
             (
                 "old-exact.md",
@@ -9411,14 +9425,19 @@ mod tests {
                 200,
             ),
             (
-                "new-party.md",
-                "Office party: the release cake is ordered and balloons arrive Friday.",
+                "new-a.md",
+                "Tag the release, then revert it only if the smoke test fails.",
                 1,
             ),
             (
-                "new-standup.md",
-                "Standup: the release is on track, nothing else to report today.",
-                2,
+                "new-b.md",
+                "Release notes: revert the broken change, then tag the release.",
+                3,
+            ),
+            (
+                "new-c.md",
+                "Plan: tag the release on Friday; revert it if the dashboard turns red.",
+                5,
             ),
         ];
         for (name, text, age) in notes {
@@ -9429,6 +9448,7 @@ mod tests {
         let hits = store
             .search_memory(Some("a"), None, "revert the release tag", 10)
             .unwrap();
+        assert_eq!(hits.len(), 4, "{hits:?}");
         assert_eq!(hits[0].name, "old-exact.md", "{hits:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }

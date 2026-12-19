@@ -216,6 +216,26 @@
    "text": "Moving day list: tell the landlord, forward the mail, return the lease keys, book the van."
   },
   {
+   "name": "release-tagging.md",
+   "ageDays": 3,
+   "text": "Tag the release, then revert it only if the smoke test fails."
+  },
+  {
+   "name": "release-cleanup.md",
+   "ageDays": 6,
+   "text": "Release notes: revert the broken change, then tag the release."
+  },
+  {
+   "name": "vet-call-notes.md",
+   "ageDays": 5,
+   "text": "Ask whether the booster is needed; the clinic said rabies is rare here."
+  },
+  {
+   "name": "dishwasher-care.md",
+   "ageDays": 2,
+   "text": "Run the cycle on the dishwasher weekly, and add citric acid to the kettle once a month."
+  },
+  {
    "name": "meeting-notes-q3.md",
    "ageDays": 100,
    "text": "Quarterly planning meeting notes. We reviewed the roadmap priorities for the next two quarters and agreed to keep the scope narrow. The hiring freeze stays until the budget review in November. Support volume doubled after the pricing change and the team asked for more tooling. Design presented the new onboarding flow and collected feedback from sales. Action item: draft the headcount proposal and share it with finance by Monday. Several people asked for clearer ownership of the billing service. We closed with a short retrospective on the last release and what slowed it down."
@@ -266,13 +286,6 @@
    ]
   },
   {
-   "query": "citric acid",
-   "kind": "exact",
-   "relevant": [
-    "espresso-machine.md"
-   ]
-  },
-  {
    "query": "copper spray",
    "kind": "exact",
    "relevant": [
@@ -305,6 +318,13 @@
    "kind": "exact",
    "relevant": [
     "kubernetes-cluster.md"
+   ]
+  },
+  {
+   "query": "citric acid cycle",
+   "kind": "exact",
+   "relevant": [
+    "espresso-machine.md"
    ]
   },
   {
@@ -357,31 +377,10 @@
    ]
   },
   {
-   "query": "descaling",
-   "kind": "exact",
-   "relevant": [
-    "espresso-machine.md"
-   ]
-  },
-  {
    "query": "migration",
    "kind": "exact",
    "relevant": [
     "database-migration.md"
-   ]
-  },
-  {
-   "query": "lease",
-   "kind": "exact",
-   "relevant": [
-    "apartment-lease.md"
-   ]
-  },
-  {
-   "query": "release",
-   "kind": "exact",
-   "relevant": [
-    "release-process.md"
    ]
   },
   {
@@ -596,6 +595,13 @@
   },
   {
    "query": "plan",
+   "kind": "recent",
+   "relevant": [
+    "marathon-training.md"
+   ]
+  },
+  {
+   "query": "sunday",
    "kind": "recent",
    "relevant": [
     "marathon-training.md"

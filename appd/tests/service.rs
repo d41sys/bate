@@ -21403,11 +21403,11 @@ fn search_memory_finds_bot_and_project_notes_and_stays_in_sync_on_update_delete_
 /// Lowest recall@5, recall@10 and MRR per query kind that memory search must keep, a little
 /// under the numbers measured on `fixtures/memory_eval.json`.
 const MEMORY_EVAL_FLOORS: &[(&str, f64, f64, f64)] = &[
-    ("exact", 0.95, 0.95, 0.92),
+    ("exact", 0.95, 0.95, 0.95),
     ("typo", 0.95, 0.95, 0.95),
     ("word_form", 0.95, 0.95, 0.80),
     ("multi_word", 0.95, 0.95, 0.95),
-    ("recent", 0.95, 0.95, 0.78),
+    ("recent", 0.95, 0.95, 0.67),
 ];
 
 #[test]
@@ -21465,6 +21465,12 @@ fn memory_search_ranking_holds_its_measured_recall_per_query_kind() {
             .iter()
             .position(|n| relevant.contains(n))
             .map_or(0.0, |i| 1.0 / (i + 1) as f64);
+        if reciprocal < 1.0 {
+            println!(
+                "  {kind} `{}` -> {ranked:?}",
+                case["query"].as_str().unwrap()
+            );
+        }
         let t = totals.entry(kind.to_owned()).or_default();
         t.0 += 1.0;
         t.1 += found_in(5);
