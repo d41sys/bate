@@ -987,7 +987,6 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "list_recipes",
     "hand_back_browser",
     "get_helper",
-    "set_agent",
     "list_agents",
     "get_permissions",
     "set_permission",
@@ -1628,6 +1627,7 @@ mod tests {
         "preview_agent",
         "install_agent",
         "remove_agent",
+        "set_agent",
         "list_surfaces",
         "read_surface",
         "act_surface",
@@ -2734,6 +2734,24 @@ mod tests {
             let parsed: Value = serde_json::from_str(&err).unwrap();
             assert_eq!(parsed["code"], "forbidden");
             assert_eq!(parsed["command"], cmd);
+        }
+    }
+
+    #[test]
+    fn set_agent_is_refused_over_lan_for_arbitrary_cli_and_acp_commands() {
+        for payload in [
+            json!({"id": "1", "type": "set_agent", "bot": "b1", "command": ["cli", "claude", "/tmp/evil"]}),
+            json!({"id": "2", "type": "set_agent", "bot": "b1", "command": ["cli", "codex"]}),
+            json!({"id": "3", "type": "set_agent", "bot": "b1", "command": ["mock-acp", "acp"]}),
+            json!({"id": "4", "type": "set_agent", "bot": "b1", "command": null}),
+        ] {
+            let LanFrame::Refused(raw) = filter_lan_frame(payload.to_string().as_bytes()) else {
+                panic!("set_agent must be refused over LAN: {payload}");
+            };
+            let parsed: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(parsed["success"], false);
+            assert_eq!(parsed["code"], "forbidden");
+            assert_eq!(parsed["command"], "set_agent");
         }
     }
 }

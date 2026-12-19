@@ -875,3 +875,208 @@ printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens"
         lines[1]
     );
 }
+
+fn process_is_gone(pid: i32) -> bool {
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        // SAFETY: signal 0 only probes whether `pid` still exists.
+        let rc = unsafe { libc::kill(pid, 0) };
+        if rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn cli_engine_hardening_scrubs_env_redacts_tools_kills_process_group_and_cleans_mcp_config() {
+    let bot_dir = temp_dir("cli-hardening-bot");
+    let work_dir = temp_dir("cli-hardening-work");
+    let fake = work_dir.join("fake-claude-hardened.sh");
+    let args_log = work_dir.join("args.log");
+    let env_log = work_dir.join("env.log");
+    let mcp_path_log = work_dir.join("mcp-path.log");
+    let mcp_mode_log = work_dir.join("mcp-mode.log");
+    let gc_pid_file = work_dir.join("grandchild.pid");
+    let gc_fifo = work_dir.join("gc.fifo");
+    let synthetic_aws = format!("AKIA{}", "9876543210ABCDEF");
+
+    write_exec_script(
+        &fake,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" > "{args}"
+printf 'AWS=%s\nGH=%s\nBATE_KEY=%s\nSAFE=%s\n' \
+  "${{AWS_SECRET_ACCESS_KEY:-}}" \
+  "${{GITHUB_TOKEN:-}}" \
+  "${{BATE_MODEL_API_KEY:-}}" \
+  "${{SAFE_TEST_MARKER:-}}" > "{env}"
+MCP_CFG=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--mcp-config" ]; then
+    MCP_CFG="$a"
+    break
+  fi
+  prev="$a"
+done
+printf '%s\n' "$MCP_CFG" > "{mcp_path}"
+if [ -n "$MCP_CFG" ]; then
+  /usr/bin/stat -f '%Lp' "$MCP_CFG" > "{mcp_mode}"
+fi
+/bin/rm -f "{fifo}"
+/usr/bin/mkfifo "{fifo}"
+(/bin/sh -c 'echo $$ > "$1"; exec /usr/bin/tail -f /dev/null' _ "{fifo}" >/dev/null 2>&1) &
+read GC_PID < "{fifo}"
+printf '%s\n' "$GC_PID" > "{gc_pid}"
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"sess-hard-1"}}'
+printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"tu_sec","name":"Bash","input":{{"command":"env"}}}}]}}}}'
+printf '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"tu_sec","content":"leaked {aws} end","is_error":false}}]}}}}\n'
+printf '%s\n' '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"Hardened ok."}}}}}}'
+printf '%s\n' '{{"type":"result","is_error":false,"session_id":"sess-hard-1","usage":{{"input_tokens":10,"output_tokens":5}}}}'
+"#,
+            args = args_log.display(),
+            env = env_log.display(),
+            mcp_path = mcp_path_log.display(),
+            mcp_mode = mcp_mode_log.display(),
+            fifo = gc_fifo.display(),
+            gc_pid = gc_pid_file.display(),
+            aws = synthetic_aws,
+        ),
+    );
+
+    let fake_str = fake.to_string_lossy().into_owned();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agentcore"));
+    cmd.args(["cli", "claude", &fake_str])
+        .current_dir(&*bot_dir)
+        .env("BATE_WORK_DIR", &*work_dir)
+        .env("AWS_SECRET_ACCESS_KEY", "syn-aws-secret-value")
+        .env("GITHUB_TOKEN", "syn-gh-token-value")
+        .env("BATE_MODEL_API_KEY", "syn-bate-model-key")
+        .env("SAFE_TEST_MARKER", "kept-ok")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let mut child = cmd.spawn().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut r = BufReader::new(stdout);
+        let mut buf = Vec::new();
+        while let Ok(Some(ev)) = proto::read_frame::<Event>(&mut r, MAX_EVENT_FRAME, &mut buf) {
+            if tx.send(ev).is_err() {
+                break;
+            }
+        }
+    });
+    let mut eng = EngineProc {
+        child,
+        stdin,
+        events: rx,
+        seq: 0,
+    };
+    assert!(matches!(eng.next_event(), Event::Ready { .. }));
+
+    eng.send(Op::Connectors {
+        connectors: vec![Connector {
+            name: "bate".into(),
+            enabled: true,
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+            transport: Transport::Stdio {
+                command: "/usr/bin/true".into(),
+                args: vec![],
+                env: BTreeMap::from([("BATE_MCP_BRIDGE_TOKEN".into(), "syn-tok".into())]),
+            },
+        }],
+    });
+    eng.send(Op::Start {
+        bot: "hardened-bot".into(),
+    });
+    eng.send(Op::Prompt {
+        text: "check safety".into(),
+        nonce: "n-hard".into(),
+        check: false,
+        check_back: false,
+        mode: proto::TurnMode::Plan,
+        ephemeral: false,
+        output_schema: None,
+    });
+
+    let mut tool_output = None;
+    loop {
+        match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::ToolEnd { output, .. } => tool_output = Some(output),
+            Event::TurnEnd { reason, error } => {
+                assert_eq!(reason, TurnEnd::Done, "error: {error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    // 1. Tool result had synthetic AWS key redacted.
+    let tool_output = tool_output.expect("expected ToolEnd event");
+    assert!(!tool_output.contains(&synthetic_aws), "{tool_output}");
+    assert!(tool_output.contains("[redacted "), "{tool_output}");
+
+    // 2. Argv never included bypassPermissions and did include --permission-mode plan.
+    let argv = fs::read_to_string(&args_log).unwrap();
+    assert!(!argv.contains("bypassPermissions"), "{argv}");
+    assert!(argv.contains("--permission-mode plan"), "{argv}");
+
+    // 3. Ambient sensitive env vars were scrubbed while safe env vars remained.
+    let env_seen = fs::read_to_string(&env_log).unwrap();
+    assert!(env_seen.contains("AWS=\n"), "{env_seen}");
+    assert!(env_seen.contains("GH=\n"), "{env_seen}");
+    assert!(env_seen.contains("BATE_KEY=\n"), "{env_seen}");
+    assert!(env_seen.contains("SAFE=kept-ok\n"), "{env_seen}");
+
+    // 4. Temp MCP config was 0600, outside bot_dir/work_dir, and deleted on turn end.
+    let mcp_path = PathBuf::from(fs::read_to_string(&mcp_path_log).unwrap().trim());
+    assert_eq!(fs::read_to_string(&mcp_mode_log).unwrap().trim(), "600");
+    assert!(!mcp_path.starts_with(&*bot_dir), "{}", mcp_path.display());
+    assert!(!mcp_path.starts_with(&*work_dir), "{}", mcp_path.display());
+    assert!(
+        !bot_dir.join(".bate-cli-mcp.json").exists(),
+        "must never leave .bate-cli-mcp.json in bot_dir"
+    );
+    assert!(
+        !mcp_path.exists(),
+        "temp mcp config must be deleted on drop: {}",
+        mcp_path.display()
+    );
+    assert!(
+        !mcp_path.parent().unwrap().exists(),
+        "temp mcp dir must be deleted on drop"
+    );
+
+    // 5. Background grandchild process in child's process group was killed via killpg.
+    let gc_pid: i32 = fs::read_to_string(&gc_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        process_is_gone(gc_pid),
+        "grandchild pid {gc_pid} leaked after turn completion"
+    );
+
+    // 6. Op::Stop exits cleanly with status 0.
+    eng.send(Op::Stop);
+    loop {
+        if let Event::Response { error, .. } = eng.next_event() {
+            assert!(error.is_none());
+            break;
+        }
+    }
+    assert!(eng.child.wait().unwrap().success());
+}

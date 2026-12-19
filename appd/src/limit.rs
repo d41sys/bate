@@ -385,6 +385,19 @@ pub fn extra_folder_rules(folders: &[ExtraFolder]) -> Result<String, String> {
     Ok(rules)
 }
 
+/// Renders escaped Seatbelt SBPL literal read-only rules for specific files (such as an
+/// installed CLI binary or the `appd` executable for `appd mcp serve`). Never grants writes or
+/// directory traversal (`subpath`).
+pub fn extra_read_file_rules(files: &[PathBuf]) -> Result<String, String> {
+    let mut rules = String::new();
+    for file in files {
+        let validated = validate_extra_folder(file)?;
+        let escaped = escape_sbpl_string(&validated);
+        let _ = writeln!(rules, "(allow file-read* (literal \"{escaped}\"))");
+    }
+    Ok(rules)
+}
+
 /// The command that starts engine `program` in `folder`, limited to it and to `work` (the
 /// folder of the bot's project, or `folder` again) unless `whole_disk`. `read`: one more
 /// folder it may read, which the service has checked (a workplace's). With `egress` it reaches
@@ -412,6 +425,31 @@ pub fn command_with_extra_folders(
     whole_disk: bool,
     egress: Option<&Egress>,
 ) -> io::Result<Command> {
+    command_with_extra_paths(
+        program,
+        folder,
+        work,
+        read,
+        extra_folders,
+        &[],
+        whole_disk,
+        egress,
+    )
+}
+
+/// Like [`command_with_extra_folders`], also granting validated single-file read-only literals
+/// (`extra_read_files`, e.g., a direct-CLI binary and `appd` for `appd mcp serve`).
+#[allow(clippy::too_many_arguments)]
+pub fn command_with_extra_paths(
+    program: &Path,
+    folder: &Path,
+    work: &Path,
+    read: Option<&Path>,
+    extra_folders: &[ExtraFolder],
+    extra_read_files: &[PathBuf],
+    whole_disk: bool,
+    egress: Option<&Egress>,
+) -> io::Result<Command> {
     command_inner(
         program,
         folder,
@@ -419,6 +457,7 @@ pub fn command_with_extra_folders(
         &paths::home(),
         read,
         extra_folders,
+        extra_read_files,
         whole_disk,
         egress,
     )
@@ -441,6 +480,7 @@ pub(crate) fn command_with_app(
         app_home,
         read,
         &[],
+        &[],
         whole_disk,
         egress,
     )
@@ -454,6 +494,7 @@ fn command_inner(
     app_home: &Path,
     read: Option<&Path>,
     extra_folders: &[ExtraFolder],
+    extra_read_files: &[PathBuf],
     whole_disk: bool,
     egress: Option<&Egress>,
 ) -> io::Result<Command> {
@@ -473,7 +514,16 @@ fn command_inner(
             .env(WORK, work);
         return Ok(command);
     }
-    sandbox_command_with_extra(program, folder, work, read, extra_folders, app_home, egress)
+    sandbox_command_with_extra(
+        program,
+        folder,
+        work,
+        read,
+        extra_folders,
+        extra_read_files,
+        app_home,
+        egress,
+    )
 }
 
 #[cfg(test)]
@@ -485,15 +535,17 @@ fn sandbox_command(
     app: &Path,
     egress: Option<&Egress>,
 ) -> io::Result<Command> {
-    sandbox_command_with_extra(program, folder, work, read, &[], app, egress)
+    sandbox_command_with_extra(program, folder, work, read, &[], &[], app, egress)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sandbox_command_with_extra(
     program: &Path,
     folder: &Path,
     work: &Path,
     read: Option<&Path>,
     extra_folders: &[ExtraFolder],
+    extra_read_files: &[PathBuf],
     app: &Path,
     egress: Option<&Egress>,
 ) -> io::Result<Command> {
@@ -548,6 +600,21 @@ fn sandbox_command_with_extra(
         folder.canonicalize()?,
         work.canonicalize()?,
     );
+    let mut resolved_read_files = Vec::with_capacity(extra_read_files.len());
+    for file in extra_read_files {
+        validate_extra_folder(file).map_err(io::Error::other)?;
+        let canonical = file.canonicalize()?;
+        validate_extra_folder(&canonical).map_err(io::Error::other)?;
+        if canonical.starts_with(&app) && !canonical.starts_with(&folder) {
+            return Err(io::Error::other(
+                "extra read file cannot point inside Bate's service data directory",
+            ));
+        }
+        if !resolved_read_files.contains(&canonical) {
+            resolved_read_files.push(canonical);
+        }
+    }
+    let extra_file_rules = extra_read_file_rules(&resolved_read_files).map_err(io::Error::other)?;
     let tmp = prepare_tmp(&folder)?;
     let param = |name: &str, path: &Path| {
         let mut param = OsString::from(format!("{name}="));
@@ -556,13 +623,16 @@ fn sandbox_command_with_extra(
     };
     // Without one, the program again: the sandbox needs a value, and that is let through anyway.
     let read = read.map_or(Ok(program.clone()), Path::canonicalize)?;
-    let policy = LandlockPolicy::for_bot(&program, &folder, &work, Some(&read), egress)
+    let mut policy = LandlockPolicy::for_bot(&program, &folder, &work, Some(&read), egress)
         .with_extra_folders(&resolved_extra);
+    policy
+        .read_only_paths
+        .extend(resolved_read_files.iter().cloned());
     policy.validate(&app).map_err(io::Error::other)?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
     let profile = match egress {
-        Some(_) => [PROFILE, &extra_rules, NETWORK].concat(),
-        None => [PROFILE, &extra_rules].concat(),
+        Some(_) => [PROFILE, &extra_rules, &extra_file_rules, NETWORK].concat(),
+        None => [PROFILE, &extra_rules, &extra_file_rules].concat(),
     };
     command
         .args(["-p", &profile, "-D"])
@@ -1523,7 +1593,16 @@ for name in [
         }
         let extras = [ExtraFolder::read_only(&chosen)];
         let spawn = |extras: &[ExtraFolder]| {
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, extras, &app, None)
+            sandbox_command_with_extra(
+                Path::new("/bin/sh"),
+                &bot,
+                &bot,
+                None,
+                extras,
+                &[],
+                &app,
+                None,
+            )
         };
         assert!(spawn(&extras).is_ok());
         // The bot can write the parent: it swaps the folder for a link to another one.
@@ -1566,9 +1645,17 @@ for name in [
         ];
 
         // 1. Reading RO extra folder succeeds.
-        let mut cmd =
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
-                .unwrap();
+        let mut cmd = sandbox_command_with_extra(
+            Path::new("/bin/sh"),
+            &bot,
+            &bot,
+            None,
+            &extras,
+            &[],
+            &app,
+            None,
+        )
+        .unwrap();
         let out = cmd
             .args(["-c", &format!("cat '{}'", ro_file.display())])
             .output()
@@ -1582,9 +1669,17 @@ for name in [
 
         // 2. Writing into RO extra folder is denied by Seatbelt.
         let ro_write = ro_dir.join("nope.txt");
-        let mut cmd =
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
-                .unwrap();
+        let mut cmd = sandbox_command_with_extra(
+            Path::new("/bin/sh"),
+            &bot,
+            &bot,
+            None,
+            &extras,
+            &[],
+            &app,
+            None,
+        )
+        .unwrap();
         let out = cmd
             .args(["-c", &format!("echo x > '{}'", ro_write.display())])
             .output()
@@ -1597,9 +1692,17 @@ for name in [
 
         // 3. Reading and writing RW extra folder both succeed.
         let rw_out = rw_dir.join("written.txt");
-        let mut cmd =
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
-                .unwrap();
+        let mut cmd = sandbox_command_with_extra(
+            Path::new("/bin/sh"),
+            &bot,
+            &bot,
+            None,
+            &extras,
+            &[],
+            &app,
+            None,
+        )
+        .unwrap();
         let out = cmd
             .args([
                 "-c",
@@ -1620,9 +1723,17 @@ for name in [
         assert_eq!(fs::read_to_string(&rw_out).unwrap().trim(), "OK");
 
         // 4. Unmounted sibling outside folder remains denied.
-        let mut cmd =
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &extras, &app, None)
-                .unwrap();
+        let mut cmd = sandbox_command_with_extra(
+            Path::new("/bin/sh"),
+            &bot,
+            &bot,
+            None,
+            &extras,
+            &[],
+            &app,
+            None,
+        )
+        .unwrap();
         let out = cmd
             .args(["-c", &format!("cat '{}'", outside_file.display())])
             .output()
@@ -1632,8 +1743,101 @@ for name in [
         // 5. Symlink pointing to `.ssh` is refused before launching sandbox-exec.
         let bad = vec![ExtraFolder::read_only(&ssh_link)];
         assert!(
-            sandbox_command_with_extra(Path::new("/bin/sh"), &bot, &bot, None, &bad, &app, None)
-                .is_err()
+            sandbox_command_with_extra(
+                Path::new("/bin/sh"),
+                &bot,
+                &bot,
+                None,
+                &bad,
+                &[],
+                &app,
+                None
+            )
+            .is_err()
         );
+    }
+
+    #[test]
+    fn extra_read_files_emits_literal_only_and_rejects_app_home_and_credential_targets() {
+        let dir = TempDir::new("extra-read-files");
+        let app = dir.join("app");
+        let folder = app.join("bots/b1");
+        let work = dir.join("work");
+        let external = dir.join("ext");
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&external).unwrap();
+
+        let prog = Path::new("/bin/sh");
+        let ext_bin = external.join("tool.sh");
+        fs::write(&ext_bin, "#!/bin/sh\necho ok\n").unwrap();
+        fs::set_permissions(&ext_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let rules = extra_read_file_rules(std::slice::from_ref(&ext_bin)).unwrap();
+        assert!(rules.contains("(allow file-read* (literal \""), "{rules}");
+        assert!(!rules.contains("file-write*"), "{rules}");
+        assert!(!rules.contains("subpath"), "{rules}");
+
+        // Rejects file inside app_home (outside bot folder), even via symlink.
+        let secret_db = app.join("app.db");
+        fs::write(&secret_db, "sqlite").unwrap();
+        assert!(
+            sandbox_command_with_extra(
+                prog,
+                &folder,
+                &work,
+                None,
+                &[],
+                std::slice::from_ref(&secret_db),
+                &app,
+                None,
+            )
+            .is_err()
+        );
+        let link_to_db = external.join("link-db");
+        symlink(&secret_db, &link_to_db).unwrap();
+        assert!(
+            sandbox_command_with_extra(
+                prog,
+                &folder,
+                &work,
+                None,
+                &[],
+                std::slice::from_ref(&link_to_db),
+                &app,
+                None,
+            )
+            .is_err()
+        );
+
+        // Rejects credential directories.
+        assert!(extra_read_file_rules(&[PathBuf::from("/Users/alice/.ssh/id_rsa")]).is_err());
+        assert!(
+            extra_read_file_rules(&[PathBuf::from(
+                "/Users/alice/Library/Keychains/login.keychain"
+            )])
+            .is_err()
+        );
+
+        // Valid external executable file is allowed read-only inside Seatbelt.
+        let mut cmd = sandbox_command_with_extra(
+            prog,
+            &folder,
+            &work,
+            None,
+            &[],
+            std::slice::from_ref(&ext_bin),
+            &app,
+            None,
+        )
+        .unwrap();
+        cmd.arg(&ext_bin);
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
     }
 }

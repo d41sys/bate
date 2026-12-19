@@ -355,12 +355,13 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
             id="bot-engine"
             icon={chosen ? <BrandGlyph namespace="agent" id={chosen.label} /> : undefined}
             title="Engine"
-            hint={chosen ? <code>{chosen.path}</code> : undefined}
+            hint={inShell ? (chosen ? <code>{chosen.path}</code> : undefined) : "Only Bate's own window changes this."}
             error={choice === OTHER ? undefined : error("agent")}
             saved={choice !== OTHER && saved("agent")}
           >
             <select
               value={choice}
+              disabled={!inShell}
               onChange={(e) => {
                 edit("agent");
                 setOther(e.target.value === OTHER);
@@ -372,7 +373,7 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
               <option value={OTHER}>Other…</option>
             </select>
           </Setting>
-          {choice === OTHER && (
+          {inShell && choice === OTHER && (
             <form onSubmit={(e) => { e.preventDefault(); run("agent", request("set_agent", { bot: bot.id, command: words.length ? words : null })); }}>
               <Setting id="bot-agent" title="Command" hint="The program, then its arguments. It uses its own login, model and tools." error={error("agent")} saved={saved("agent")}>
                 <input id="bot-agent" aria-describedby="bot-agent-hint" placeholder="opencode acp" value={agent} onChange={(e) => (edit("agent"), setAgent(e.target.value))} />

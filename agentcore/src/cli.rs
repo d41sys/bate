@@ -3,18 +3,28 @@
 //! without needing an npm ACP adapter. Speaks the exact same Bate engine protocol (`PROTOCOL.md`)
 //! on stdin/stdout as `agentcore` and `agentcore acp`.
 
-use crate::tools::OUTPUT_CAP;
+use crate::safety::{is_sensitive_env_name, redact_tool_secrets};
+use crate::tools::{OUTPUT_CAP, kill_group};
 use proto::connectors::{Connector, Transport};
-use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd};
+use proto::{
+    Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, PROTOCOL, Request, Tokens, TurnEnd, TurnMode,
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::io::{self, BufRead, BufReader};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
+
+/// Maximum stderr bytes kept in memory for CLI failure diagnostics; remaining bytes are drained.
+const STDERR_CAP: usize = OUTPUT_CAP;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -111,8 +121,20 @@ fn out(event: &Event) {
 fn kill_child() {
     let pid = CHILD_PID.swap(0, Ordering::SeqCst);
     if pid > 0 {
-        // SAFETY: SIGKILL to our own spawned CLI child process.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        kill_group(pid);
+    }
+}
+
+/// Ensures the child's entire process group (including any grandchildren) is terminated when the
+/// turn exits, errors, aborts, or unwinds.
+struct ChildGroupGuard(i32);
+
+impl Drop for ChildGroupGuard {
+    fn drop(&mut self) {
+        let _ = CHILD_PID.compare_exchange(self.0, 0, Ordering::SeqCst, Ordering::SeqCst);
+        if self.0 > 0 {
+            kill_group(self.0);
+        }
     }
 }
 
@@ -158,8 +180,44 @@ fn cap_text(s: &str) -> String {
     format!("{}…[truncated]", &s[..end])
 }
 
-/// Write Bate's enabled connectors to a temporary Claude-compatible `mcpServers` JSON file.
-fn write_claude_mcp_config(bot_dir: &Path, connectors: &[Connector]) -> Option<PathBuf> {
+/// RAII guard for a per-turn private `0o700` directory holding a `0o600` MCP config file.
+/// Removed automatically when the turn finishes.
+struct TempMcpConfig {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl TempMcpConfig {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempMcpConfig {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+fn write_private_mcp_file(path: &Path, body: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    file.write_all(body)?;
+    file.flush()?;
+    Ok(())
+}
+
+/// Write Bate's enabled connectors to a per-turn `0o600` Claude-compatible `mcpServers` JSON file
+/// inside a private `0o700` temporary directory, never inside the bot workspace.
+fn write_claude_mcp_config_in(
+    base_dir: &Path,
+    connectors: &[Connector],
+) -> io::Result<Option<TempMcpConfig>> {
     let mut servers = serde_json::Map::new();
     for c in connectors {
         if !c.enabled {
@@ -188,14 +246,82 @@ fn write_claude_mcp_config(bot_dir: &Path, connectors: &[Connector]) -> Option<P
         servers.insert(c.name.clone(), entry);
     }
     if servers.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let path = bot_dir.join(".bate-cli-mcp.json");
-    let body = json!({"mcpServers": servers});
-    if std::fs::write(&path, serde_json::to_vec_pretty(&body).ok()?).is_ok() {
-        Some(path)
+
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let rand = crate::session::new_id().unwrap_or_else(|_| format!("{seq}"));
+    let dir = base_dir.join(format!("bate-cli-mcp-{}-{seq}-{rand}", std::process::id()));
+    DirBuilder::new().mode(0o700).create(&dir)?;
+    if let Err(e) = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)) {
+        let _ = fs::remove_dir(&dir);
+        return Err(e);
+    }
+
+    let path = dir.join("mcp.json");
+    let body = serde_json::to_vec_pretty(&json!({"mcpServers": servers}))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if let Err(e) = write_private_mcp_file(&path, &body) {
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(&dir);
+        return Err(e);
+    }
+    Ok(Some(TempMcpConfig { dir, path }))
+}
+
+fn format_tool_output(raw: String) -> String {
+    let (redacted, kinds) = redact_tool_secrets(&raw);
+    let capped = cap_text(&redacted);
+    if kinds.is_empty() {
+        capped
     } else {
-        None
+        format!(
+            "{capped}\n[secret redaction: removed {} before sending to the model]",
+            kinds.join(", ")
+        )
+    }
+}
+
+fn read_bounded_stderr(mut reader: impl Read, cap: usize) -> String {
+    let mut kept = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0u8; 4096];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if kept.len() < cap {
+                    let room = cap - kept.len();
+                    let take = n.min(room);
+                    kept.extend_from_slice(&chunk[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&kept);
+    let (redacted, _) = redact_tool_secrets(&text);
+    if truncated {
+        format!("{redacted}…[truncated]")
+    } else {
+        redacted
+    }
+}
+
+fn scrub_sensitive_env<'a>(cmd: &mut Command, keys: impl IntoIterator<Item = &'a OsStr>) {
+    cmd.env_remove(crate::model::KEY)
+        .env_remove(crate::model::FALLBACK_KEY);
+    for key in keys {
+        if key.to_str().is_some_and(is_sensitive_env_name) {
+            cmd.env_remove(key);
+        }
     }
 }
 
@@ -239,7 +365,7 @@ impl ParseState {
         if self.ended_tools.insert(call.clone()) {
             out(&Event::ToolEnd {
                 call,
-                output: cap_text(&output),
+                output: format_tool_output(output),
                 is_error,
                 undo: None,
             });
@@ -630,8 +756,8 @@ struct TurnParams {
     program: String,
     extra_args: Vec<String>,
     work: PathBuf,
-    bot_dir: PathBuf,
     prompt: String,
+    mode: TurnMode,
     instructions: String,
     model: Option<String>,
     session_id: Option<String>,
@@ -640,16 +766,35 @@ struct TurnParams {
     aborted: Arc<AtomicBool>,
 }
 
-fn build_cli_command(p: &TurnParams) -> Command {
+fn build_cli_command(p: &TurnParams) -> io::Result<(Command, Option<TempMcpConfig>)> {
+    build_cli_command_in(p, &std::env::temp_dir())
+}
+
+fn build_cli_command_in(
+    p: &TurnParams,
+    mcp_temp_base: &Path,
+) -> io::Result<(Command, Option<TempMcpConfig>)> {
+    if p.mode == TurnMode::Plan && matches!(p.kind, Kind::Pi | Kind::Omp | Kind::OpenCode) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "plan mode cannot be enforced for {}: it would run with write access; turn plan mode off or use a different agent",
+                p.kind.default_bin()
+            ),
+        ));
+    }
     let mut cmd = Command::new(&p.program);
     proto::safety::strip_sensitive_env(&mut cmd);
     cmd.current_dir(&p.work)
-        .env_remove(crate::model::KEY)
-        .env_remove(crate::model::FALLBACK_KEY)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
 
+    let env_keys: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
+    scrub_sensitive_env(&mut cmd, env_keys.iter().map(OsString::as_os_str));
+
+    let mut mcp_guard = None;
     match p.kind {
         Kind::Claude => {
             cmd.args([
@@ -658,9 +803,22 @@ fn build_cli_command(p: &TurnParams) -> Command {
                 "stream-json",
                 "--verbose",
                 "--include-partial-messages",
-                "--permission-mode",
-                "bypassPermissions",
             ]);
+            // Headless, nobody can answer a permission prompt, so what is not allowed here is
+            // denied. Act: edits are accepted (the engine's sandbox confines them to the folders
+            // the bot may write) and only Bate's own bridged tools are pre-approved, because the
+            // service asks the person before it runs them. Shell and other tools stay denied.
+            match p.mode {
+                TurnMode::Plan => {
+                    cmd.args(["--permission-mode", "plan"]);
+                }
+                TurnMode::Act => {
+                    cmd.args(["--permission-mode", "acceptEdits"]);
+                    if p.connectors.iter().any(|c| c.name == "bate" && c.enabled) {
+                        cmd.args(["--allowedTools", "mcp__bate"]);
+                    }
+                }
+            }
             if !p
                 .extra_args
                 .iter()
@@ -678,8 +836,9 @@ fn build_cli_command(p: &TurnParams) -> Command {
             if let Some(sid) = &p.session_id {
                 cmd.args(["--resume", sid]);
             }
-            if let Some(cfg) = write_claude_mcp_config(&p.bot_dir, &p.connectors) {
-                cmd.arg("--mcp-config").arg(cfg);
+            if let Some(cfg) = write_claude_mcp_config_in(mcp_temp_base, &p.connectors)? {
+                cmd.arg("--mcp-config").arg(cfg.path());
+                mcp_guard = Some(cfg);
             }
         }
         Kind::Codex => {
@@ -688,9 +847,11 @@ fn build_cli_command(p: &TurnParams) -> Command {
                 cmd.args(["resume", sid]);
             }
             cmd.args(["--json", "--skip-git-repo-check"]);
-            if p.session_id.is_none() {
-                cmd.args(["--sandbox", "workspace-write"]);
-            }
+            let sandbox = match p.mode {
+                TurnMode::Act => "workspace-write",
+                TurnMode::Plan => "read-only",
+            };
+            cmd.args(["--sandbox", sandbox]);
             if let Some(m) = &p.model {
                 cmd.args(["--model", m]);
             }
@@ -719,16 +880,18 @@ fn build_cli_command(p: &TurnParams) -> Command {
     }
     cmd.args(&p.extra_args);
     cmd.arg("--").arg(&p.prompt);
-    cmd
+    Ok((cmd, mcp_guard))
 }
 
-fn spawn_cli_turn(p: &TurnParams) -> io::Result<Child> {
-    build_cli_command(p).spawn()
+fn spawn_cli_turn(p: &TurnParams) -> io::Result<(Child, Option<TempMcpConfig>)> {
+    let (mut cmd, mcp_guard) = build_cli_command(p)?;
+    let child = cmd.spawn()?;
+    Ok((child, mcp_guard))
 }
 
 fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
-    let mut child = match spawn_cli_turn(&p) {
-        Ok(c) => c,
+    let (mut child, _mcp_guard) = match spawn_cli_turn(&p) {
+        Ok(pair) => pair,
         Err(e) => {
             let _ = tx.send(Input::TurnDone(TurnOutcome {
                 session_id: p.session_id,
@@ -740,7 +903,9 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
             return;
         }
     };
-    CHILD_PID.store(child.id() as i32, Ordering::SeqCst);
+    let child_pid = child.id() as i32;
+    CHILD_PID.store(child_pid, Ordering::SeqCst);
+    let _child_guard = ChildGroupGuard(child_pid);
 
     let Some(stdout) = child.stdout.take() else {
         kill_child();
@@ -754,12 +919,9 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
         return;
     };
     let stderr = child.stderr.take();
-    let stderr_handle = thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(mut s) = stderr {
-            let _ = io::Read::read_to_string(&mut s, &mut buf);
-        }
-        buf
+    let stderr_handle = thread::spawn(move || match stderr {
+        Some(s) => read_bounded_stderr(s, STDERR_CAP),
+        None => String::new(),
     });
 
     let mut st = ParseState {
@@ -774,7 +936,8 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
     }
 
     let status = child.wait();
-    CHILD_PID.store(0, Ordering::SeqCst);
+    drop(_child_guard);
+    drop(_mcp_guard);
     let stderr_text = stderr_handle.join().unwrap_or_default();
 
     // Close any tools whose end event was omitted by the CLI.
@@ -805,9 +968,10 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
             error: None,
         }
     } else if let Some(msg) = st.error {
+        let (redacted, _) = redact_tool_secrets(&msg);
         Event::TurnEnd {
             reason: TurnEnd::Error,
-            error: Some(msg),
+            error: Some(cap_text(&redacted)),
         }
     } else if let Ok(s) = status
         && !s.success()
@@ -929,7 +1093,9 @@ pub fn run(args: &[String]) -> i32 {
                     instructions = text;
                     ok(id);
                 }
-                Op::Prompt { text, nonce, .. } => {
+                Op::Prompt {
+                    text, nonce, mode, ..
+                } => {
                     if running_abort.is_some() {
                         err(id, "a turn is already running");
                         continue;
@@ -943,8 +1109,8 @@ pub fn run(args: &[String]) -> i32 {
                         program: spec.program.clone(),
                         extra_args: spec.extra_args.clone(),
                         work: work.clone(),
-                        bot_dir: bot_dir.clone(),
                         prompt: text,
+                        mode,
                         instructions: instructions.clone(),
                         model: model.clone(),
                         session_id: session_id.clone(),
@@ -962,6 +1128,14 @@ pub fn run(args: &[String]) -> i32 {
                     }
                     ok(id);
                 }
+                Op::Stop => {
+                    if let Some(flag) = &running_abort {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    kill_child();
+                    ok(id);
+                    break;
+                }
                 Op::ContextReport => err(
                     id,
                     "context inspection is only supported by Bate's own engine",
@@ -969,6 +1143,7 @@ pub fn run(args: &[String]) -> i32 {
                 // Operations handled by Bate's own engine that are no-ops for external CLIs.
                 Op::StepLimit { .. }
                 | Op::FallbackModel { .. }
+                | Op::FastModel { .. }
                 | Op::WebSearch { .. }
                 | Op::SkillFolders { .. }
                 | Op::SkillsOff { .. }
@@ -1138,8 +1313,8 @@ mod tests {
                 program: kind.default_bin().into(),
                 extra_args: vec!["--profile".into(), "fast".into()],
                 work: PathBuf::from("."),
-                bot_dir: PathBuf::from("."),
                 prompt: "--help".into(),
+                mode: TurnMode::Act,
                 instructions: String::new(),
                 model: Some("test-model".into()),
                 session_id: Some("sess-1".into()),
@@ -1147,7 +1322,7 @@ mod tests {
                 connectors: Vec::new(),
                 aborted: Arc::new(AtomicBool::new(false)),
             };
-            let cmd = build_cli_command(&params);
+            let (cmd, _guard) = build_cli_command(&params).unwrap();
             let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
             let tail = &args[args.len() - 4..];
             assert_eq!(
@@ -1168,5 +1343,284 @@ mod tests {
         );
         assert!(st.started_tools.contains("mcp_1"));
         assert!(st.ended_tools.contains("mcp_1"));
+    }
+
+    fn sample_turn_params(kind: Kind, mode: TurnMode, session_id: Option<&str>) -> TurnParams {
+        TurnParams {
+            kind,
+            program: kind.default_bin().into(),
+            extra_args: Vec::new(),
+            work: PathBuf::from("."),
+            prompt: "hello".into(),
+            mode,
+            instructions: String::new(),
+            model: None,
+            session_id: session_id.map(str::to_owned),
+            pi_session_file: None,
+            connectors: Vec::new(),
+            aborted: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn claude_command_never_includes_bypass_permissions_and_uses_plan_mode() {
+        let act = sample_turn_params(Kind::Claude, TurnMode::Act, None);
+        let (cmd, _guard) = build_cli_command(&act).unwrap();
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(
+            !args.contains(&"bypassPermissions"),
+            "must never pass bypassPermissions: {args:?}"
+        );
+        assert!(
+            !args.contains(&"--dangerously-skip-permissions"),
+            "must never skip permissions: {args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--permission-mode", "acceptEdits"]),
+            "act mode must accept edits only: {args:?}"
+        );
+        assert!(
+            !args.contains(&"--allowedTools"),
+            "no bridge, nothing pre-approved: {args:?}"
+        );
+
+        let plan = sample_turn_params(Kind::Claude, TurnMode::Plan, Some("sess-1"));
+        let (cmd, _guard) = build_cli_command(&plan).unwrap();
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(!args.contains(&"bypassPermissions"), "{args:?}");
+        assert!(
+            args.windows(2).any(|w| w == ["--permission-mode", "plan"]),
+            "plan mode must pass --permission-mode plan: {args:?}"
+        );
+    }
+
+    #[test]
+    fn claude_act_preapproves_only_the_bate_bridge() {
+        let mut act = sample_turn_params(Kind::Claude, TurnMode::Act, None);
+        act.connectors = vec![Connector {
+            name: "bate".into(),
+            enabled: true,
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+            transport: Transport::Stdio {
+                command: "/usr/bin/true".into(),
+                args: Vec::new(),
+                env: Default::default(),
+            },
+        }];
+        let (cmd, _guard) = build_cli_command(&act).unwrap();
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--allowedTools", "mcp__bate"]),
+            "{args:?}"
+        );
+        assert!(!args.contains(&"Bash"), "{args:?}");
+    }
+
+    #[test]
+    fn plan_mode_is_refused_for_kinds_that_cannot_enforce_it() {
+        for kind in [Kind::Pi, Kind::Omp, Kind::OpenCode] {
+            let err = build_cli_command(&sample_turn_params(kind, TurnMode::Plan, None))
+                .err()
+                .expect("plan mode must be refused");
+            assert!(err.to_string().contains("plan mode"), "{err}");
+            assert!(
+                build_cli_command(&sample_turn_params(kind, TurnMode::Act, None)).is_ok(),
+                "act mode still runs"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_resume_preserves_sandbox_workspace_write_and_plan_uses_read_only() {
+        let fresh = sample_turn_params(Kind::Codex, TurnMode::Act, None);
+        let (cmd, _) = build_cli_command(&fresh).unwrap();
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--sandbox", "workspace-write"]),
+            "fresh codex turn missing sandbox: {args:?}"
+        );
+
+        let resumed = sample_turn_params(Kind::Codex, TurnMode::Act, Some("thr-99"));
+        let (cmd, _) = build_cli_command(&resumed).unwrap();
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(
+            args.windows(2).any(|w| w == ["resume", "thr-99"]),
+            "missing resume args: {args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--sandbox", "workspace-write"]),
+            "resumed codex turn must keep --sandbox workspace-write: {args:?}"
+        );
+
+        let plan = sample_turn_params(Kind::Codex, TurnMode::Plan, Some("thr-99"));
+        let (cmd, _) = build_cli_command(&plan).unwrap();
+        let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(
+            args.windows(2).any(|w| w == ["--sandbox", "read-only"]),
+            "plan codex turn must use --sandbox read-only: {args:?}"
+        );
+    }
+
+    #[test]
+    fn ambient_sensitive_env_vars_are_scrubbed_from_child_command() {
+        let mut cmd = Command::new("true");
+        let ambient = [
+            "PATH",
+            "HOME",
+            "RUST_LOG",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "GITHUB_TOKEN",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "DATABASE_URL",
+            "CUSTOM_API_TOKEN",
+            "SERVICE_SECRET",
+            "BATE_MCP_BRIDGE_TOKEN",
+        ];
+        scrub_sensitive_env(&mut cmd, ambient.iter().map(OsStr::new));
+
+        let removed: HashSet<&str> = cmd
+            .get_envs()
+            .filter(|&(_, v)| v.is_none())
+            .map(|(k, _)| k.to_str().unwrap())
+            .collect();
+        for expected in [
+            crate::model::KEY,
+            crate::model::FALLBACK_KEY,
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "GITHUB_TOKEN",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "DATABASE_URL",
+            "CUSTOM_API_TOKEN",
+            "SERVICE_SECRET",
+            "BATE_MCP_BRIDGE_TOKEN",
+        ] {
+            assert!(
+                removed.contains(expected),
+                "expected {expected} to be scrubbed, got: {removed:?}"
+            );
+        }
+        for kept in ["PATH", "HOME", "RUST_LOG"] {
+            assert!(
+                !removed.contains(kept),
+                "non-sensitive env {kept} should not be removed"
+            );
+        }
+    }
+
+    #[test]
+    fn temp_mcp_config_is_0600_rejects_symlinks_and_cleans_up_on_drop() {
+        use std::collections::BTreeMap;
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!(
+            "bate-cli-mcp-unit-{}-{}",
+            std::process::id(),
+            crate::session::new_id().unwrap()
+        ));
+        fs::create_dir_all(&base).unwrap();
+
+        // 1. Symlink refusal via O_NOFOLLOW + create_new(true).
+        let target = base.join("victim.txt");
+        fs::write(&target, "untouched").unwrap();
+        let link = base.join("link.json");
+        symlink(&target, &link).unwrap();
+        assert!(
+            write_private_mcp_file(&link, b"overwritten").is_err(),
+            "must reject symlink target"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
+
+        let dangling = base.join("dangling.json");
+        symlink(base.join("nonexistent.txt"), &dangling).unwrap();
+        assert!(
+            write_private_mcp_file(&dangling, b"payload").is_err(),
+            "must reject dangling symlink"
+        );
+        assert!(!base.join("nonexistent.txt").exists());
+
+        // 2. Private 0o700 dir, 0o600 config file, and automatic cleanup on drop.
+        let mut env = BTreeMap::new();
+        env.insert("SECRET_TOKEN".to_owned(), "syn-value".to_owned());
+        let connectors = vec![Connector {
+            name: "bate".into(),
+            enabled: true,
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+            transport: Transport::Stdio {
+                command: "/usr/bin/true".into(),
+                args: vec!["--flag".into()],
+                env,
+            },
+        }];
+
+        let guard = write_claude_mcp_config_in(&base, &connectors)
+            .unwrap()
+            .expect("enabled connector should produce config");
+        let dir_path = guard.dir.clone();
+        let file_path = guard.path().to_path_buf();
+
+        let dir_mode = fs::metadata(&dir_path).unwrap().permissions().mode() & 0o777;
+        let file_mode = fs::metadata(&file_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "private dir must be 0700");
+        assert_eq!(file_mode, 0o600, "mcp config file must be 0600");
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&file_path).unwrap()).unwrap();
+        assert_eq!(parsed["mcpServers"]["bate"]["command"], "/usr/bin/true");
+
+        drop(guard);
+        assert!(
+            !file_path.exists(),
+            "temp mcp config file must be removed on drop"
+        );
+        assert!(
+            !dir_path.exists(),
+            "temp mcp config dir must be removed on drop"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tool_output_is_redacted_and_stderr_is_bounded_and_redacted() {
+        // Construct a synthetic high-confidence secret at runtime (no literal credential).
+        let aws_key = format!("AKIA{}", "1234567890ABCDEF");
+        let raw_tool = format!("fetched config aws={aws_key} ok");
+        let out = format_tool_output(raw_tool);
+        assert!(!out.contains(&aws_key), "raw secret leaked: {out}");
+        assert!(
+            out.contains("[redacted "),
+            "missing redaction marker: {out}"
+        );
+        assert!(
+            out.contains("[secret redaction: removed"),
+            "missing redaction notice: {out}"
+        );
+
+        // Oversized stderr (2x STDERR_CAP) is capped and drained, with secrets redacted.
+        let mut big_stderr = format!("prefix {aws_key} ");
+        big_stderr.push_str(&"x".repeat(STDERR_CAP * 2));
+        let bounded = read_bounded_stderr(big_stderr.as_bytes(), STDERR_CAP);
+        assert!(!bounded.contains(&aws_key), "stderr leaked secret");
+        assert!(
+            bounded.ends_with("…[truncated]"),
+            "expected truncation marker"
+        );
+        assert!(
+            bounded.len() <= STDERR_CAP + 64,
+            "stderr exceeded bound: {} bytes",
+            bounded.len()
+        );
     }
 }

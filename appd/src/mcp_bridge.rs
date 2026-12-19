@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -35,6 +36,11 @@ const MAX_PENDING_EVENTS: usize = 64;
 const ERR_SERVER: i64 = -32000;
 const ERR_FORBIDDEN: i64 = -32003;
 const ERR_INVALID_PARAMS: i64 = -32602;
+
+/// Environment variables passed to a sandboxed `appd mcp serve` stdio bridge process so it
+/// forwards calls to this bot's per-session loopback bridge instead of `appd.sock`.
+pub const BRIDGE_URL_ENV: &str = "BATE_MCP_BRIDGE_URL";
+pub const BRIDGE_TOKEN_ENV: &str = "BATE_MCP_BRIDGE_TOKEN";
 
 fn negotiate_version(requested: Option<&str>) -> &'static str {
     if requested == Some("2025-06-18") {
@@ -143,6 +149,7 @@ pub struct BridgeHandle {
     port: u16,
     token: String,
     stop: Arc<AtomicBool>,
+    stdio: Option<(PathBuf, String, McpMode)>,
 }
 
 #[derive(Clone)]
@@ -161,6 +168,28 @@ struct BridgeCtx {
 impl BridgeHandle {
     /// Starts a new loopback-only (`127.0.0.1:0`) MCP HTTP server for `(bot, generation)`.
     pub fn start(bot: String, generation: u64, tx: Sender<Msg>) -> io::Result<BridgeHandle> {
+        Self::start_inner(bot, generation, tx, None)
+    }
+
+    /// Starts a per-session loopback MCP bridge whose [`connector`](Self::connector) spawns
+    /// `appd mcp serve --bot <bot> --mode <mode>` over stdio backed by this loopback bridge.
+    pub fn start_stdio(
+        bot: String,
+        generation: u64,
+        tx: Sender<Msg>,
+        appd_exe: PathBuf,
+        mode: McpMode,
+    ) -> io::Result<BridgeHandle> {
+        let bot_for_stdio = bot.clone();
+        Self::start_inner(bot, generation, tx, Some((appd_exe, bot_for_stdio, mode)))
+    }
+
+    fn start_inner(
+        bot: String,
+        generation: u64,
+        tx: Sender<Msg>,
+        stdio: Option<(PathBuf, String, McpMode)>,
+    ) -> io::Result<BridgeHandle> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
         let token = sys::random_hex(32);
@@ -196,7 +225,12 @@ impl BridgeHandle {
                 });
             }
         });
-        Ok(BridgeHandle { port, token, stop })
+        Ok(BridgeHandle {
+            port,
+            token,
+            stop,
+            stdio,
+        })
     }
 
     pub fn port(&self) -> u16 {
@@ -207,9 +241,39 @@ impl BridgeHandle {
         format!("http://127.0.0.1:{}/mcp", self.port)
     }
 
-    /// Synthetic HTTP MCP connector injected into the installed agent's ACP `mcpServers`.
+    /// Whether this handle exposes a stdio `appd mcp serve` self-bridge connector.
+    pub fn is_stdio(&self) -> bool {
+        self.stdio.is_some()
+    }
+
+    /// Synthetic MCP connector injected into an installed agent's `Op::Connectors` list.
     /// Never written to SQLite or global agent config files.
     pub fn connector(&self) -> Connector {
+        if let Some((appd_exe, bot, mode)) = &self.stdio {
+            let mut env = BTreeMap::new();
+            env.insert(BRIDGE_URL_ENV.to_owned(), self.url());
+            env.insert(BRIDGE_TOKEN_ENV.to_owned(), self.token.clone());
+            return Connector {
+                name: "bate".to_owned(),
+                enabled: true,
+                transport: Transport::Stdio {
+                    command: appd_exe.to_string_lossy().into_owned(),
+                    args: vec![
+                        "mcp".to_owned(),
+                        "serve".to_owned(),
+                        "--bot".to_owned(),
+                        bot.clone(),
+                        "--mode".to_owned(),
+                        mode.as_str().to_owned(),
+                    ],
+                    env,
+                },
+                oauth: false,
+                client_id: None,
+                signed_in: None,
+                tool_filter: None,
+            };
+        }
         let mut headers = BTreeMap::new();
         headers.insert("Authorization".to_owned(), format!("Bearer {}", self.token));
         Connector {

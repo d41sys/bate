@@ -15,8 +15,8 @@
 
 #[allow(unused_imports)]
 pub use proto::safety::{
-    InjectionFinding, InjectionSeverity, REMOVED_SPECIAL_TOKEN, scan_injection,
-    strip_special_tokens,
+    InjectionFinding, InjectionSeverity, REMOVED_SPECIAL_TOKEN, is_sensitive_env_name,
+    scan_injection, strip_special_tokens,
 };
 
 use std::borrow::Cow;

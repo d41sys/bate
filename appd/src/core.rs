@@ -767,17 +767,92 @@ struct KnownAgent {
     adapter: Option<&'static str>,
 }
 
+/// Direct headless CLI kinds supported by `agentcore cli <kind> ...`.
+const DIRECT_CLI_KINDS: &[&str] = &[
+    "claude",
+    "claude-code",
+    "codex",
+    "pi",
+    "omp",
+    "oh-my-pi",
+    "opencode",
+];
+
+fn is_supported_cli_kind(kind: &str) -> bool {
+    DIRECT_CLI_KINDS
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(kind))
+}
+
+fn cli_default_bin(kind: &str) -> Option<&'static str> {
+    match kind.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => Some("claude"),
+        "codex" => Some("codex"),
+        "pi" => Some("pi"),
+        "omp" | "oh-my-pi" => Some("omp"),
+        "opencode" => Some("opencode"),
+        _ => None,
+    }
+}
+
+/// If `command` configures a direct headless CLI engine (`["cli", "<kind>", ...]`), returns the
+/// arguments to pass after `agentcore cli`.
+fn direct_cli_args(command: &[String]) -> Option<&[String]> {
+    let first = command.first()?.as_str();
+    if first != "cli" {
+        return None;
+    }
+    let kind = command.get(1)?.as_str();
+    is_supported_cli_kind(kind).then_some(&command[1..])
+}
+
+/// Returns the binary name or path that `agentcore cli <cli_args...>` will execute.
+fn direct_cli_program(cli_args: &[String]) -> Option<&str> {
+    let kind = cli_args.first()?.as_str();
+    match cli_args.get(1).map(String::as_str) {
+        None | Some("--") => cli_default_bin(kind),
+        Some(arg) if arg.starts_with('-') => cli_default_bin(kind),
+        Some(prog) => Some(prog),
+    }
+}
+
+/// Returns the executable name to look up on `PATH` for a `KnownAgent` command entry.
+fn agent_lookup_program<'a>(command: &[&'a str]) -> &'a str {
+    if command.first() == Some(&"cli")
+        && let Some(kind) = command.get(1)
+    {
+        return match command.get(2).copied() {
+            Some(arg) if arg != "--" && !arg.starts_with('-') => arg,
+            _ => cli_default_bin(kind).unwrap_or(kind),
+        };
+    }
+    command[0]
+}
+
+/// Resolves a direct-CLI executable path without blocking on a login shell.
+fn resolve_cli_program_nonblocking(prog: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let candidate = Path::new(prog);
+    if candidate.is_absolute() {
+        return candidate.exists().then(|| candidate.to_path_buf());
+    }
+    project_server::on_path_in(path, prog)
+}
+
 const KNOWN_AGENTS: [KnownAgent; 4] = [
     KnownAgent {
         label: "Claude Code",
-        // The adapter's newer program name first.
-        commands: &[&["claude-agent-acp"], &["claude-code-acp"]],
+        // The adapter's newer program name first, then direct headless CLI fallback.
+        commands: &[
+            &["claude-agent-acp"],
+            &["claude-code-acp"],
+            &["cli", "claude"],
+        ],
         install: Some("npm install -g @agentclientprotocol/claude-agent-acp"),
         adapter: Some("claude-agent-acp"),
     },
     KnownAgent {
         label: "Codex",
-        commands: &[&["codex-acp"]],
+        commands: &[&["codex-acp"], &["cli", "codex"]],
         install: Some("npm install -g @agentclientprotocol/codex-acp"),
         adapter: Some("codex-acp"),
     },
@@ -4775,6 +4850,12 @@ impl Core {
                         "`command` is a program and up to 63 arguments, or null for Bate's own engine",
                     ));
                 }
+                if let Some(c) = &command
+                    && c[0] == "cli"
+                    && direct_cli_args(c).is_none()
+                {
+                    return Err(bad("unsupported direct CLI engine kind"));
+                }
                 if self.store.agent(&bot).map_err(internal)? != command {
                     if self.checking(&bot) || self.engines.get(&bot).is_some_and(|r| r.busy) {
                         return Err(("busy", "the bot is in a turn; stop it first".into()));
@@ -4804,7 +4885,8 @@ impl Core {
                     let (mut agents, mut missing) = (Vec::new(), Vec::new());
                     for known in KNOWN_AGENTS {
                         let found = known.commands.iter().find_map(|command| {
-                            Some((command, project_server::on_path_in(path, command[0])?))
+                            let lookup = agent_lookup_program(command);
+                            Some((command, project_server::on_path_in(path, lookup)?))
                         });
                         // Bate's own copy of the adapter, if it has one: used when the person has none.
                         let copy = known.adapter.map(|name| {
@@ -7374,7 +7456,8 @@ impl Core {
         let whole_disk = self.store.whole_disk(bot).map_err(internal)?;
         let extra_folders = self.store.extra_folders(bot).map_err(internal)?;
         let agent = self.store.agent(bot).map_err(internal)?;
-        if agent.is_some() && !whole_disk {
+        let cli_args = agent.as_deref().and_then(direct_cli_args);
+        if agent.is_some() && cli_args.is_none() && !whole_disk {
             return Err((
                 "engine_failed",
                 "an installed agent, its program and its login lie outside the folder this bot may read: give it the whole disk to run it"
@@ -7388,7 +7471,35 @@ impl Core {
         };
         self.counter += 1;
         let generation = self.counter;
-        let mcp_bridge = if agent.is_some() {
+        // Of the direct CLI kinds only Claude reads connectors; the others get no bridge.
+        let mcp_bridge = if let Some(cli) = cli_args {
+            let reads_connectors = cli.first().is_some_and(|k| {
+                k.eq_ignore_ascii_case("claude") || k.eq_ignore_ascii_case("claude-code")
+            });
+            let bate_disabled = connectors.iter().any(|c| c.name == "bate" && !c.enabled);
+            let connector_never =
+                self.store.level(bot, Kind::Connector).map_err(internal)? == Level::Never;
+            if reads_connectors && !bate_disabled && !connector_never {
+                match std::env::current_exe() {
+                    Ok(appd_exe) => Some(
+                        BridgeHandle::start_stdio(
+                            bot.to_owned(),
+                            generation,
+                            self.tx.clone(),
+                            appd_exe,
+                            McpMode::All,
+                        )
+                        .map_err(failed)?,
+                    ),
+                    Err(_) => Some(
+                        BridgeHandle::start(bot.to_owned(), generation, self.tx.clone())
+                            .map_err(failed)?,
+                    ),
+                }
+            } else {
+                None
+            }
+        } else if agent.is_some() {
             Some(BridgeHandle::start(bot.to_owned(), generation, self.tx.clone()).map_err(failed)?)
         } else {
             None
@@ -7405,6 +7516,23 @@ impl Core {
             cred_proxy: self.cred_proxy.as_ref().map(cred_proxy::CredProxy::port),
             key,
         });
+        let cli_path = cli_args.map(|_| login_path::current_nonblocking());
+        let mut extra_read_files = Vec::new();
+        if !whole_disk
+            && let Some(cli) = cli_args
+            && let Some(path) = cli_path.as_deref()
+        {
+            if let Some(prog) = direct_cli_program(cli)
+                && let Some(resolved) = resolve_cli_program_nonblocking(prog, path)
+            {
+                extra_read_files.push(resolved);
+            }
+            if mcp_bridge.is_some()
+                && let Ok(exe) = std::env::current_exe()
+            {
+                extra_read_files.push(exe);
+            }
+        }
         let conversation = match conversation {
             Some(c) => c.to_owned(),
             None => self.current_conversation(bot)?,
@@ -7415,19 +7543,27 @@ impl Core {
             input,
             mut output,
             stderr,
-        } = limit::command_with_extra_folders(
+        } = limit::command_with_extra_paths(
             &engine_program(),
             &dir,
             &work,
             read.as_deref(),
             &extra_folders,
+            &extra_read_files,
             whole_disk,
             egress.as_ref(),
         )
         .map(|mut command| {
-            // The engine program's other half: it runs the agent and translates. The agent may be
-            // a script that needs `node`, which only the user's login shell has on its `PATH`.
-            if let Some(agent) = &agent {
+            // Direct headless CLI engine runs inside Seatbelt (`limit::command_with_extra_paths`)
+            // and never blocks `Core::run` on a login shell probe.
+            if let Some(cli) = cli_args {
+                command
+                    .arg("cli")
+                    .args(cli)
+                    .env("PATH", cli_path.as_deref().unwrap_or_default());
+            } else if let Some(agent) = &agent {
+                // The engine program's other half: it runs the ACP agent and translates. The agent
+                // may be a script that needs `node`, which only the user's login shell has on `PATH`.
                 command
                     .arg("acp")
                     .args(agent)
@@ -12219,8 +12355,13 @@ impl Core {
             cp.revoke_bot_except(bot, &live);
         }
         if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
-            connectors.retain(|c| c.name != "bate");
-            connectors.push(bridge.connector());
+            let suppress_stdio = bridge.is_stdio()
+                && (connectors.iter().any(|c| c.name == "bate" && !c.enabled)
+                    || self.store.level(bot, Kind::Connector)? == Level::Never);
+            if !suppress_stdio {
+                connectors.retain(|c| c.name != "bate");
+                connectors.push(bridge.connector());
+            }
         }
         Ok(connectors)
     }
