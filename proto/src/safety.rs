@@ -616,6 +616,703 @@ pub fn scan_injection(text: &str) -> Vec<InjectionFinding> {
     findings
 }
 
+// ---------------------------------------------------------------------------
+// Tool-output secret and private-key redaction
+// ---------------------------------------------------------------------------
+
+const PEM_BEGIN_PREFIX: &[u8] = b"-----BEGIN ";
+const PEM_END_PREFIX: &[u8] = b"-----END ";
+const PEM_DASHES: &[u8] = b"-----";
+const PEM_OPTIONAL_WORDS: &[&[u8]] = &[
+    b"RSA ",
+    b"EC ",
+    b"OPENSSH ",
+    b"DSA ",
+    b"ENCRYPTED ",
+    b"PGP ",
+];
+const PEM_HEADER_NAMES: &[&[u8]] = &[
+    b"Proc-Type:",
+    b"DEK-Info:",
+    b"Version:",
+    b"Comment:",
+    b"Hash:",
+    b"Charset:",
+    b"MessageID:",
+];
+
+const URL_SCHEMES: &[&[u8]] = &[
+    b"https://",
+    b"http://",
+    b"postgresql://",
+    b"postgres://",
+    b"mysql://",
+    b"rediss://",
+    b"redis://",
+    b"mongodb+srv://",
+    b"mongodb://",
+    b"amqps://",
+    b"amqp://",
+];
+
+struct SecretMatch {
+    /// Optional byte range immediately before `replace_start` (such as a URL username) to scan
+    /// for embedded secrets before flushing. Guaranteed free of `/` so recursion depth is at most
+    /// 1 and total scanning remains linear `O(n)`.
+    rescan_prefix: Option<(usize, usize)>,
+    replace_start: usize,
+    replace_end: usize,
+    next_i: usize,
+    kind: &'static str,
+    placeholder: &'static str,
+}
+
+/// Redacts high-confidence secrets and private keys from tool output in a single linear `O(n)`
+/// pass over ASCII anchor prefixes, returning `(redacted_text, distinct_kinds_in_order)`.
+/// Returns the original text untouched and an empty list when nothing matches.
+pub fn redact_tool_secrets(text: &str) -> (String, Vec<&'static str>) {
+    scan_tool_secrets(text).unwrap_or_else(|| (text.to_owned(), Vec::new()))
+}
+
+/// Redacts secrets from every string in `value` (keys are left as they are), for tool input that
+/// is shown to the person or stored.
+pub fn redact_tool_json(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => Value::String(redact_tool_secrets(s).0),
+        Value::Array(items) => Value::Array(items.iter().map(redact_tool_json).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), redact_tool_json(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Redacts secrets from a tool output string and, when any were removed, appends a single-line
+/// notice listing the distinct redacted kinds in order of first appearance.
+pub fn redact_tool_output(raw: String) -> String {
+    match scan_tool_secrets(&raw) {
+        None => raw,
+        Some((redacted, kinds)) => format!(
+            "{redacted}\n[secret redaction: removed {} before sending to the model]",
+            kinds.join(", ")
+        ),
+    }
+}
+
+fn scan_tool_secrets(text: &str) -> Option<(String, Vec<&'static str>)> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut out: Option<String> = None;
+    let mut kinds: Vec<&'static str> = Vec::new();
+    let mut last_flushed = 0usize;
+    let mut xox_bad_until = 0usize;
+    let mut i = 0usize;
+
+    while i < len {
+        let matched = match bytes[i] {
+            b'-' => match_pem_private_key(bytes, i),
+            b'A' => match_aws_key(bytes, i)
+                .or_else(|| match_cloud_api_key(bytes, i))
+                .or_else(|| match_url_credential(bytes, i)),
+            b'g' => match_hosting_token(bytes, i),
+            b's' => match_sk_api_key(bytes, i),
+            b'r' => match_rk_api_key(bytes, i).or_else(|| match_url_credential(bytes, i)),
+            b'x' => match_xox_api_key(bytes, i, &mut xox_bad_until),
+            b'h' | b'H' | b'p' | b'P' | b'm' | b'M' | b'R' | b'a' => match_url_credential(bytes, i),
+            _ => None,
+        };
+
+        if let Some(m) = matched {
+            let buf = out.get_or_insert_with(|| String::with_capacity(len));
+            if let Some((user_start, user_end)) = m.rescan_prefix
+                && user_start < user_end
+                && let Some((redacted_user, user_kinds)) =
+                    scan_tool_secrets(&text[user_start..user_end])
+            {
+                buf.push_str(&text[last_flushed..user_start]);
+                buf.push_str(&redacted_user);
+                buf.push_str(&text[user_end..m.replace_start]);
+                for k in user_kinds {
+                    if !kinds.contains(&k) {
+                        kinds.push(k);
+                    }
+                }
+            } else {
+                buf.push_str(&text[last_flushed..m.replace_start]);
+            }
+            buf.push_str(m.placeholder);
+            if !kinds.contains(&m.kind) {
+                kinds.push(m.kind);
+            }
+            last_flushed = m.replace_end;
+            i = m.next_i;
+        } else {
+            i += 1;
+        }
+    }
+
+    out.map(|mut buf| {
+        buf.push_str(&text[last_flushed..]);
+        (buf, kinds)
+    })
+}
+
+fn is_dash_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
+
+fn has_word_boundary_before(bytes: &[u8], i: usize) -> bool {
+    i == 0 || !is_word_byte(bytes[i - 1])
+}
+
+fn pem_match(start: usize, end: usize) -> SecretMatch {
+    SecretMatch {
+        rescan_prefix: None,
+        replace_start: start,
+        replace_end: end,
+        next_i: end,
+        kind: "private_key",
+        placeholder: "[redacted private_key]",
+    }
+}
+
+fn api_key_match(start: usize, end: usize) -> SecretMatch {
+    SecretMatch {
+        rescan_prefix: None,
+        replace_start: start,
+        replace_end: end,
+        next_i: end,
+        kind: "api_key",
+        placeholder: "[redacted api_key]",
+    }
+}
+
+fn match_pem_private_key(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !bytes[i..].starts_with(PEM_BEGIN_PREFIX) {
+        return None;
+    }
+    let label_start = i + PEM_BEGIN_PREFIX.len();
+    let mut p = label_start;
+    loop {
+        let mut matched_word = false;
+        for &word in PEM_OPTIONAL_WORDS {
+            if bytes[p..].starts_with(word) {
+                p += word.len();
+                matched_word = true;
+                break;
+            }
+        }
+        if !matched_word {
+            break;
+        }
+    }
+    let label_end = if bytes[p..].starts_with(b"PRIVATE KEY-----") {
+        p + b"PRIVATE KEY".len()
+    } else if &bytes[label_start..p] == b"PGP " && bytes[p..].starts_with(b"PRIVATE KEY BLOCK-----")
+    {
+        p + b"PRIVATE KEY BLOCK".len()
+    } else {
+        return None;
+    };
+    let label = &bytes[label_start..label_end];
+    let header_end = label_end + PEM_DASHES.len();
+
+    // Detect `read`-style line-number prefixes (`     1\t`) immediately before `-----BEGIN `.
+    let scan_back = i.saturating_sub(32);
+    let begin_line_start = bytes[scan_back..i]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(scan_back, |nl| scan_back + nl + 1);
+    let line_numbered = (begin_line_start == 0 || bytes[begin_line_start - 1] == b'\n')
+        && is_line_number_prefix(&bytes[begin_line_start..i]);
+
+    // Check trailing bytes on the BEGIN line.
+    let mut q = header_end;
+    while q < bytes.len() && matches!(bytes[q], b' ' | b'\t') {
+        q += 1;
+    }
+    let mut cursor = if q == bytes.len() {
+        return Some(pem_match(i, header_end));
+    } else if bytes[q] == b'\n' {
+        q + 1
+    } else if bytes[q] == b'\r' && q + 1 < bytes.len() && bytes[q + 1] == b'\n' {
+        q + 2
+    } else if bytes[q] == b'\r' && q + 1 == bytes.len() {
+        return Some(pem_match(i, header_end));
+    } else if bytes[q..].starts_with(b"\\n") || bytes[q..].starts_with(b"\\r\\n") {
+        // JSON-escaped PEM block (e.g. service-account JSON or `kubectl get secret -o json`).
+        let start = if bytes[q..].starts_with(b"\\r\\n") {
+            q + 4
+        } else {
+            q + 2
+        };
+        let end = scan_escaped_pem_body(bytes, start, header_end, label);
+        return Some(pem_match(i, end));
+    } else {
+        // Non-whitespace on the same line: accept single-line PEM only when valid
+        // base64/spaces lead directly into the matching END marker.
+        while q < bytes.len()
+            && (bytes[q].is_ascii_alphanumeric()
+                || matches!(bytes[q], b'+' | b'/' | b'=' | b' ' | b'\t'))
+        {
+            q += 1;
+        }
+        let end_len = PEM_END_PREFIX.len() + label.len() + PEM_DASHES.len();
+        if q + end_len <= bytes.len() && is_pem_end_marker(&bytes[q..q + end_len], label) {
+            return Some(pem_match(i, q + end_len));
+        }
+        return Some(pem_match(i, header_end));
+    };
+
+    let mut block_end = header_end;
+    let mut saw_header = false;
+    let mut saw_body = false;
+
+    while cursor < bytes.len() {
+        let (line_end, next_cursor) = next_line_bounds(bytes, cursor);
+        let Some((trimmed, trimmed_abs_end)) =
+            pem_line_slice(bytes, cursor, line_end, line_numbered)
+        else {
+            break;
+        };
+
+        if is_pem_end_marker(trimmed, label) {
+            block_end = trimmed_abs_end;
+            break;
+        }
+        if trimmed.is_empty() {
+            if saw_header && !saw_body && next_cursor < bytes.len() {
+                let (peek_end, _) = next_line_bounds(bytes, next_cursor);
+                if let Some((peek_trimmed, _)) =
+                    pem_line_slice(bytes, next_cursor, peek_end, line_numbered)
+                    && (is_pem_end_marker(peek_trimmed, label) || is_pem_base64_line(peek_trimmed))
+                {
+                    cursor = next_cursor;
+                    continue;
+                }
+            }
+            break;
+        }
+        if !saw_body && is_pem_header_line(trimmed) {
+            saw_header = true;
+            block_end = trimmed_abs_end;
+            cursor = next_cursor;
+            continue;
+        }
+        if is_pem_base64_line(trimmed) {
+            saw_body = true;
+            block_end = trimmed_abs_end;
+            cursor = next_cursor;
+            continue;
+        }
+        break;
+    }
+
+    Some(pem_match(i, block_end))
+}
+
+fn next_line_bounds(bytes: &[u8], start: usize) -> (usize, usize) {
+    match bytes[start..].iter().position(|&b| b == b'\n') {
+        Some(rel) => (start + rel, start + rel + 1),
+        None => (bytes.len(), bytes.len()),
+    }
+}
+
+fn scan_escaped_pem_body(
+    bytes: &[u8],
+    mut cursor: usize,
+    mut block_end: usize,
+    label: &[u8],
+) -> usize {
+    let mut saw_header = false;
+    let mut saw_body = false;
+
+    while cursor < bytes.len() {
+        let (seg_end, next_cursor, has_nl) = next_escaped_pem_segment(bytes, cursor);
+        let (trimmed, trimmed_abs_end) = trim_hspace_slice(bytes, cursor, seg_end);
+
+        if is_pem_end_marker(trimmed, label) {
+            return trimmed_abs_end;
+        }
+        if trimmed.is_empty() {
+            if saw_header && !saw_body && has_nl && next_cursor < bytes.len() {
+                let (peek_end, _, _) = next_escaped_pem_segment(bytes, next_cursor);
+                let (peek_trimmed, _) = trim_hspace_slice(bytes, next_cursor, peek_end);
+                if is_pem_end_marker(peek_trimmed, label) || is_pem_base64_line(peek_trimmed) {
+                    cursor = next_cursor;
+                    continue;
+                }
+            }
+            break;
+        }
+        if !saw_body && is_pem_header_line(trimmed) {
+            saw_header = true;
+            block_end = trimmed_abs_end;
+            if !has_nl {
+                break;
+            }
+            cursor = next_cursor;
+            continue;
+        }
+        if is_pem_base64_line(trimmed) {
+            saw_body = true;
+            block_end = trimmed_abs_end;
+            if !has_nl {
+                break;
+            }
+            cursor = next_cursor;
+            continue;
+        }
+        break;
+    }
+
+    block_end
+}
+
+fn next_escaped_pem_segment(bytes: &[u8], start: usize) -> (usize, usize, bool) {
+    let mut p = start;
+    while p < bytes.len() {
+        if bytes[p..].starts_with(b"\\r\\n") {
+            return (p, p + 4, true);
+        }
+        if bytes[p..].starts_with(b"\\n") {
+            return (p, p + 2, true);
+        }
+        if matches!(bytes[p], b'"' | b'\n' | b'\r') || bytes[p..].starts_with(b"\\\"") {
+            return (p, p, false);
+        }
+        p += 1;
+    }
+    (bytes.len(), bytes.len(), false)
+}
+
+fn trim_hspace_slice(bytes: &[u8], mut start: usize, mut end: usize) -> (&[u8], usize) {
+    while start < end && matches!(bytes[start], b' ' | b'\t') {
+        start += 1;
+    }
+    while end > start && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    (&bytes[start..end], end)
+}
+
+fn is_line_number_prefix(prefix: &[u8]) -> bool {
+    let mut p = 0;
+    while p < prefix.len() && prefix[p] == b' ' {
+        p += 1;
+    }
+    let digits_start = p;
+    while p < prefix.len() && prefix[p].is_ascii_digit() {
+        p += 1;
+    }
+    p > digits_start && p + 1 == prefix.len() && prefix[p] == b'\t'
+}
+
+fn pem_line_slice(
+    bytes: &[u8],
+    line_start: usize,
+    line_end: usize,
+    line_numbered: bool,
+) -> Option<(&[u8], usize)> {
+    let mut end = line_end;
+    if end > line_start && bytes[end - 1] == b'\r' {
+        end -= 1;
+    }
+    let mut start = line_start;
+    if line_numbered {
+        let mut p = start;
+        while p < end && bytes[p] == b' ' {
+            p += 1;
+        }
+        let digits_start = p;
+        while p < end && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p == digits_start || p >= end || bytes[p] != b'\t' {
+            return None;
+        }
+        start = p + 1;
+    }
+    while start < end && matches!(bytes[start], b' ' | b'\t') {
+        start += 1;
+    }
+    while end > start && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    Some((&bytes[start..end], end))
+}
+
+fn is_pem_end_marker(trimmed: &[u8], label: &[u8]) -> bool {
+    trimmed.len() == PEM_END_PREFIX.len() + label.len() + PEM_DASHES.len()
+        && trimmed.starts_with(PEM_END_PREFIX)
+        && trimmed.ends_with(PEM_DASHES)
+        && &trimmed[PEM_END_PREFIX.len()..trimmed.len() - PEM_DASHES.len()] == label
+}
+
+fn is_pem_header_line(trimmed: &[u8]) -> bool {
+    PEM_HEADER_NAMES.iter().any(|&name| {
+        trimmed.len() >= name.len()
+            && trimmed[..name.len()].eq_ignore_ascii_case(name)
+            && trimmed[name.len()..]
+                .iter()
+                .all(|&b| matches!(b, b'\t' | 0x20..=0x7E))
+    })
+}
+
+fn is_pem_base64_line(trimmed: &[u8]) -> bool {
+    !trimmed.is_empty()
+        && trimmed
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
+fn is_aws_doc_placeholder(token: &[u8]) -> bool {
+    let prefix = &token[..4];
+    let middle = &token[4..13];
+    let suffix = &token[13..];
+    suffix == b"EXAMPLE"
+        && ((middle == b"IOSFODNN7" && (prefix == b"AKIA" || prefix == b"ASIA"))
+            || (middle == b"I44QH8DHB" && prefix == b"AKIA"))
+}
+
+fn match_aws_key(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !has_word_boundary_before(bytes, i) || i + 20 > bytes.len() {
+        return None;
+    }
+    let slice = &bytes[i..i + 20];
+    if !slice.starts_with(b"AKIA") && !slice.starts_with(b"ASIA") {
+        return None;
+    }
+    if !slice[4..]
+        .iter()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return None;
+    }
+    if i + 20 < bytes.len() && is_word_byte(bytes[i + 20]) {
+        return None;
+    }
+    if is_aws_doc_placeholder(slice) {
+        return None;
+    }
+    Some(SecretMatch {
+        rescan_prefix: None,
+        replace_start: i,
+        replace_end: i + 20,
+        next_i: i + 20,
+        kind: "aws_key",
+        placeholder: "[redacted aws_key]",
+    })
+}
+
+fn match_hosting_token(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !has_word_boundary_before(bytes, i) {
+        return None;
+    }
+    let rest = &bytes[i..];
+    let prefix_len = if rest.starts_with(b"ghp_")
+        || rest.starts_with(b"gho_")
+        || rest.starts_with(b"ghu_")
+        || rest.starts_with(b"ghs_")
+        || rest.starts_with(b"ghr_")
+    {
+        4
+    } else if rest.starts_with(b"github_pat_") {
+        11
+    } else {
+        return None;
+    };
+    let body_start = i + prefix_len;
+    let mut end = body_start;
+    while end < bytes.len() && is_word_byte(bytes[end]) {
+        end += 1;
+    }
+    if end - body_start < 30 {
+        return None;
+    }
+    Some(SecretMatch {
+        rescan_prefix: None,
+        replace_start: i,
+        replace_end: end,
+        next_i: end,
+        kind: "github_token",
+        placeholder: "[redacted github_token]",
+    })
+}
+
+fn match_sk_api_key(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !has_word_boundary_before(bytes, i) {
+        return None;
+    }
+    let rest = &bytes[i..];
+    if rest.starts_with(b"sk-ant-api") {
+        let body_start = i + 10;
+        let mut end = body_start;
+        while end < bytes.len() && is_dash_token_byte(bytes[end]) {
+            end += 1;
+        }
+        if end - body_start >= 20 {
+            return Some(api_key_match(i, end));
+        }
+    } else if rest.starts_with(b"sk-proj-") {
+        let body_start = i + 8;
+        let mut end = body_start;
+        while end < bytes.len() && is_dash_token_byte(bytes[end]) {
+            end += 1;
+        }
+        if end - body_start >= 20 {
+            return Some(api_key_match(i, end));
+        }
+    } else if rest.starts_with(b"sk_live_") {
+        return match_alnum_prefixed_api_key(bytes, i, 8, 16);
+    }
+    None
+}
+
+fn match_rk_api_key(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !has_word_boundary_before(bytes, i) || !bytes[i..].starts_with(b"rk_live_") {
+        return None;
+    }
+    match_alnum_prefixed_api_key(bytes, i, 8, 16)
+}
+
+fn match_alnum_prefixed_api_key(
+    bytes: &[u8],
+    i: usize,
+    prefix_len: usize,
+    min_body: usize,
+) -> Option<SecretMatch> {
+    let body_start = i + prefix_len;
+    let mut end = body_start;
+    while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+        end += 1;
+    }
+    if end - body_start < min_body {
+        return None;
+    }
+    if end < bytes.len() && is_word_byte(bytes[end]) {
+        return None;
+    }
+    Some(api_key_match(i, end))
+}
+
+fn match_xox_api_key(bytes: &[u8], i: usize, xox_bad_until: &mut usize) -> Option<SecretMatch> {
+    if i < *xox_bad_until || !has_word_boundary_before(bytes, i) {
+        return None;
+    }
+    let rest = &bytes[i..];
+    if !(rest.starts_with(b"xoxb-")
+        || rest.starts_with(b"xoxp-")
+        || rest.starts_with(b"xoxa-")
+        || rest.starts_with(b"xoxr-"))
+    {
+        return None;
+    }
+    let body_start = i + 5;
+    let mut end = body_start;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-') {
+        end += 1;
+    }
+    if end < bytes.len() && is_word_byte(bytes[end]) {
+        *xox_bad_until = end;
+        return None;
+    }
+    if end - body_start < 20 {
+        return None;
+    }
+    Some(api_key_match(i, end))
+}
+
+fn match_cloud_api_key(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if !has_word_boundary_before(bytes, i) || i + 39 > bytes.len() {
+        return None;
+    }
+    if !bytes[i..].starts_with(b"AIza") {
+        return None;
+    }
+    let end = i + 39;
+    if !bytes[i + 4..end].iter().all(|&b| is_dash_token_byte(b)) {
+        return None;
+    }
+    if end < bytes.len() && is_dash_token_byte(bytes[end]) {
+        return None;
+    }
+    Some(api_key_match(i, end))
+}
+
+fn match_url_credential(bytes: &[u8], i: usize) -> Option<SecretMatch> {
+    if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+        return None;
+    }
+    let rest = &bytes[i..];
+    let scheme_len = URL_SCHEMES
+        .iter()
+        .copied()
+        .find(|&s| rest.len() >= s.len() && rest[..s.len()].eq_ignore_ascii_case(s))?
+        .len();
+    let auth_start = i + scheme_len;
+    let mut p = auth_start;
+    let mut first_colon: Option<usize> = None;
+    let mut at_pos: Option<usize> = None;
+
+    while p < bytes.len() {
+        let b = bytes[p];
+        if b == b'@' {
+            at_pos = Some(p);
+            break;
+        }
+        if b.is_ascii_whitespace() || matches!(b, b'/' | b'?' | b'#' | b'"' | b'\'' | b'`' | b'\\')
+        {
+            return None;
+        }
+        if first_colon.is_none() {
+            if b == b':' {
+                first_colon = Some(p);
+            } else if matches!(
+                b,
+                b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'<' | b'>' | b',' | b';'
+            ) {
+                return None;
+            }
+        }
+        p += 1;
+    }
+
+    let colon = first_colon?;
+    let at = at_pos?;
+    let host_start = at + 1;
+    if host_start >= bytes.len()
+        || !(bytes[host_start].is_ascii_alphanumeric() || bytes[host_start] == b'[')
+    {
+        return None;
+    }
+    let pass_start = colon + 1;
+    let pass_str = std::str::from_utf8(&bytes[pass_start..at]).ok()?;
+    if pass_str.chars().count() < 3 || is_url_password_placeholder(pass_str) {
+        return None;
+    }
+    Some(SecretMatch {
+        rescan_prefix: Some((auth_start, colon)),
+        replace_start: pass_start,
+        replace_end: at,
+        next_i: host_start,
+        kind: "url_credential",
+        placeholder: "[redacted url_credential]",
+    })
+}
+
+fn is_url_password_placeholder(pass: &str) -> bool {
+    pass.eq_ignore_ascii_case("pass")
+        || pass.eq_ignore_ascii_case("password")
+        || pass.eq_ignore_ascii_case("changeme")
+        || pass.eq_ignore_ascii_case("<password>")
+        || pass.bytes().all(|b| b == b'*')
+        || (pass.starts_with("${") && pass.ends_with('}') && pass.len() >= 3)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

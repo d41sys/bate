@@ -3,7 +3,7 @@
 //! without needing an npm ACP adapter. Speaks the exact same Bate engine protocol (`PROTOCOL.md`)
 //! on stdin/stdout as `agentcore` and `agentcore acp`.
 
-use crate::safety::redact_tool_secrets;
+use crate::safety::{redact_tool_json, redact_tool_secrets};
 use crate::tools::{OUTPUT_CAP, kill_group};
 use proto::connectors::{Connector, Transport};
 use proto::{
@@ -323,6 +323,9 @@ struct ParseState {
     usage: Option<Tokens>,
     error: Option<String>,
     next_call_seq: u64,
+    /// The turn asks through the `bate` server, so the CLI's first `system` message must show it
+    /// connected.
+    expect_bridge: bool,
 }
 
 impl ParseState {
@@ -333,6 +336,7 @@ impl ParseState {
 
     fn emit_tool_start(&mut self, call: String, tool: String, args: Value) {
         if self.started_tools.insert(call.clone()) {
+            let args = redact_tool_json(&args);
             let map = match args {
                 Value::Object(m) => m,
                 Value::Null => serde_json::Map::new(),
@@ -385,6 +389,23 @@ fn handle_claude(v: &Value, st: &mut ParseState) {
         st.session_id = Some(sid.to_owned());
     }
     match v["type"].as_str().unwrap_or("") {
+        "system" if v["subtype"] == "init" && st.expect_bridge => {
+            st.expect_bridge = false;
+            let status = v["mcp_servers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|s| s["name"] == "bate")
+                .and_then(|s| s["status"].as_str());
+            if status != Some("connected") {
+                let seen = status.unwrap_or("missing");
+                st.error = Some(format!(
+                    "the `bate` tool server is not connected (status: {}), so shell and web tools cannot ask you; the turn was stopped",
+                    cap_text(seen)
+                ));
+                kill_child();
+            }
+        }
         "stream_event" => {
             let ev = &v["event"];
             if ev["type"] == "content_block_delta" {
@@ -755,6 +776,11 @@ struct TurnParams {
     aborted: Arc<AtomicBool>,
 }
 
+/// True when Bate's own tool bridge is among the turn's connectors.
+fn bridge_on(p: &TurnParams) -> bool {
+    p.connectors.iter().any(|c| c.name == "bate" && c.enabled)
+}
+
 fn build_cli_command(p: &TurnParams) -> io::Result<(Command, Option<TempMcpConfig>)> {
     build_cli_command_in(p, &std::env::temp_dir())
 }
@@ -793,15 +819,19 @@ fn build_cli_command_in(
             // Headless, nobody can answer a permission prompt, so what is not allowed here is
             // denied. Act: edits are accepted (the engine's sandbox confines them to the folders
             // the bot may write) and only Bate's own bridged tools are pre-approved, because the
-            // service asks the person before it runs them. Shell and other tools stay denied.
+            // service asks the person before it runs them. With the bridge on, the CLI asks the
+            // bridge's `approve` tool about every other tool, so the person's permission levels
+            // decide shell and web work; `--strict-mcp-config` keeps other MCP servers out.
             match p.mode {
                 TurnMode::Plan => {
                     cmd.args(["--permission-mode", "plan"]);
                 }
                 TurnMode::Act => {
                     cmd.args(["--permission-mode", "acceptEdits"]);
-                    if p.connectors.iter().any(|c| c.name == "bate" && c.enabled) {
+                    if bridge_on(p) {
                         cmd.args(["--allowedTools", "mcp__bate"]);
+                        cmd.args(["--permission-prompt-tool", "mcp__bate__approve"]);
+                        cmd.arg("--strict-mcp-config");
                     }
                 }
             }
@@ -922,6 +952,7 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
 
     let mut st = ParseState {
         session_id: p.session_id.clone(),
+        expect_bridge: p.kind == Kind::Claude && p.mode == TurnMode::Act && bridge_on(&p),
         ..ParseState::default()
     };
     let mut reader = BufReader::new(stdout);
@@ -1415,6 +1446,71 @@ mod tests {
             "{args:?}"
         );
         assert!(!args.contains(&"Bash"), "{args:?}");
+    }
+
+    fn claude_asks_through_the_bridge_only_in_act_with_the_bridge_on() {
+        let bridge = Connector {
+            name: "bate".into(),
+            enabled: true,
+            oauth: false,
+            client_id: None,
+            signed_in: None,
+            tool_filter: None,
+            transport: Transport::Stdio {
+                command: "/usr/bin/true".into(),
+                args: Vec::new(),
+                env: Default::default(),
+            },
+        };
+        let has = |mode: TurnMode, connectors: Vec<Connector>| {
+            let mut p = sample_turn_params(Kind::Claude, mode, None);
+            p.connectors = connectors;
+            let (cmd, _guard) = build_cli_command(&p).unwrap();
+            let args: Vec<String> = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let tool = args
+                .windows(2)
+                .any(|w| w == ["--permission-prompt-tool", "mcp__bate__approve"]);
+            (tool, args.iter().any(|a| a == "--strict-mcp-config"))
+        };
+        assert_eq!(has(TurnMode::Act, vec![bridge.clone()]), (true, true));
+        assert_eq!(has(TurnMode::Plan, vec![bridge.clone()]), (false, false));
+        assert_eq!(has(TurnMode::Act, Vec::new()), (false, false));
+        let mut off = bridge;
+        off.enabled = false;
+        assert_eq!(has(TurnMode::Act, vec![off]), (false, false));
+    }
+
+    #[test]
+    fn init_message_must_show_the_bate_server_connected() {
+        let init = |servers: &str| {
+            let mut st = ParseState {
+                expect_bridge: true,
+                ..ParseState::default()
+            };
+            let line = format!(
+                r#"{{"type":"system","subtype":"init","session_id":"s","mcp_servers":{servers}}}"#
+            );
+            handle_line(Kind::Claude, &line, &mut st);
+            st.error
+        };
+        assert_eq!(init(r#"[{"name":"bate","status":"connected"}]"#), None);
+        let failed = init(r#"[{"name":"bate","status":"failed"}]"#).expect("error");
+        assert!(
+            failed.contains("`bate` tool server is not connected"),
+            "{failed}"
+        );
+        assert!(init("[]").is_some());
+        // Without the bridge the message is not checked.
+        let mut st = ParseState::default();
+        handle_line(
+            Kind::Claude,
+            r#"{"type":"system","subtype":"init","mcp_servers":[]}"#,
+            &mut st,
+        );
+        assert_eq!(st.error, None);
     }
 
     #[test]

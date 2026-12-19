@@ -1123,6 +1123,19 @@ pub fn tool_schemas() -> Value {
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
+            "name": "approve",
+            "description": "Permission prompt for a headless `claude` command-line turn: asks this bot's permissions, and the person where they say so, whether a shell, web or other tool may run. Answers one JSON object, `{\"behavior\":\"allow\",\"updatedInput\":...}` or `{\"behavior\":\"deny\",\"message\":...}`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tool_name": {"type": "string"},
+                    "input": {"type": "object"},
+                    "tool_use_id": {"type": "string"}
+                },
+                "required": ["tool_name", "input"]
+            }
+        },
+        {
             "name": "message_bot",
             "description": "Send a message to a peer bot in this bot's project.",
             "inputSchema": {

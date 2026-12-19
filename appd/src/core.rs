@@ -11224,6 +11224,7 @@ impl Core {
                 ))
             }
             "list_peers" => Ok((Kind::Connector, "peers".into(), "List project peers".into())),
+            "approve" => classify_approve(arguments),
             "message_bot" => {
                 let to = arg_str("to").ok_or("`to` is required")?;
                 if arg_str("text").is_none() {
@@ -11292,17 +11293,17 @@ impl Core {
         reply: McpReply,
     ) {
         if self.is_paused(&bot) {
-            self.deliver_mcp_reply(reply, Err("the bot is paused".into()));
+            self.deliver_mcp_reply(reply, mcp_refusal(&tool, "the bot is paused".into()));
             return;
         }
         if let Some(why) = self.token_stop(&bot, false) {
-            self.deliver_mcp_reply(reply, Err(why));
+            self.deliver_mcp_reply(reply, mcp_refusal(&tool, why));
             return;
         }
         let (kind, target, title) = match self.classify_mcp_bridge(&bot, &tool, &arguments) {
             Ok(parsed) => parsed,
             Err(why) => {
-                self.deliver_mcp_reply(reply, Err(why));
+                self.deliver_mcp_reply(reply, mcp_refusal(&tool, why));
                 return;
             }
         };
@@ -11347,17 +11348,12 @@ impl Core {
                     serde_json::to_value(Event::ToolStart {
                         call: call_id.clone(),
                         tool: format!("bate__{tool}"),
-                        args: arguments,
+                        args: shown_mcp_args(&tool, arguments),
                     })
                     .expect("serializable"),
                 );
-                self.finish_mcp_bridge(
-                    &bot,
-                    &conversation,
-                    call_id,
-                    Err("not allowed by this bot's permissions".into()),
-                    reply,
-                );
+                let refusal = mcp_refusal(&tool, "not allowed by this bot's permissions".into());
+                self.finish_mcp_bridge(&bot, &conversation, call_id, refusal, reply);
             }
             Some(APPROVE) => {
                 self.run_mcp_bridge_tool(&bot, &conversation, tool, arguments, reply, false);
@@ -11375,6 +11371,9 @@ impl Core {
                 })
                 .expect("serializable");
                 entry["mcpBridge"] = json!(true);
+                if tool == "approve" && matches!(kind, Kind::Write | Kind::Run) {
+                    entry["folder"] = json!(self.work_folder(&bot));
+                }
                 let mut inspect = vec![title.as_str(), target.as_str(), tool.as_str()];
                 if let Some(url) = arguments.get("url").and_then(Value::as_str) {
                     inspect.push(url);
@@ -11497,18 +11496,13 @@ impl Core {
                 conversation,
                 serde_json::to_value(Event::ToolStart {
                     call: call_id.clone(),
+                    args: shown_mcp_args(&pending.tool, pending.arguments),
                     tool: format!("bate__{}", pending.tool),
-                    args: pending.arguments,
                 })
                 .expect("serializable"),
             );
-            self.finish_mcp_bridge(
-                bot,
-                conversation,
-                call_id,
-                Err("denied by user".into()),
-                pending.reply,
-            );
+            let refusal = mcp_refusal(&pending.tool, "denied by user".into());
+            self.finish_mcp_bridge(bot, conversation, call_id, refusal, pending.reply);
         } else {
             // A card that carried a risk was answered `Approve` just now: that is a person
             // approving this very call.
@@ -11548,11 +11542,29 @@ impl Core {
             serde_json::to_value(Event::ToolStart {
                 call: call_id.clone(),
                 tool: full_tool,
-                args: arguments.clone(),
+                args: shown_mcp_args(&tool, arguments.clone()),
             })
             .expect("serializable"),
         );
         match tool.as_str() {
+            "approve" => {
+                // The CLI gets its own input back, as the allow answer needs it; the transcript
+                // only learns that it was allowed.
+                let input = arguments.get("input").cloned().unwrap_or(Value::Null);
+                let verdict = json!({"behavior": "allow", "updatedInput": input}).to_string();
+                self.record(
+                    bot,
+                    conversation,
+                    serde_json::to_value(Event::ToolEnd {
+                        call: call_id,
+                        output: "allowed".into(),
+                        is_error: false,
+                        undo: None,
+                    })
+                    .expect("serializable"),
+                );
+                self.deliver_mcp_reply(reply, Ok(verdict));
+            }
             "memory_list" => {
                 let res = memory::list(&memory::Place::bot(bot))
                     .map(|notes| {
@@ -17725,6 +17737,104 @@ impl Start {
     }
 }
 
+/// Most bytes of the `approve` tool's allow answer, input included.
+const APPROVE_ANSWER_MAX: usize = 4096;
+
+/// What a refused bridge call answers: the `approve` tool answers a deny verdict, which the CLI
+/// reads; every other tool fails.
+fn mcp_refusal(tool: &str, why: String) -> Result<String, String> {
+    match tool {
+        "approve" => Ok(json!({"behavior": "deny", "message": why}).to_string()),
+        _ => Err(why),
+    }
+}
+
+/// The arguments of a bridge call as the transcript may keep them: an `approve` input is the
+/// CLI's tool input, so secrets are removed from it.
+fn shown_mcp_args(
+    tool: &str,
+    args: serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
+    if tool != "approve" {
+        return args;
+    }
+    match proto::safety::redact_tool_json(&Value::Object(args)) {
+        Value::Object(shown) => shown,
+        _ => serde_json::Map::new(),
+    }
+}
+
+/// Maps a tool the `claude` CLI asks about to the permission kind that decides it: a shell tool is
+/// `run` with the command as target, the web tools are the web (browser read) kind, a file
+/// write is a `write`, and any other tool always asks. Text shown and stored is redacted.
+fn classify_approve(
+    arguments: &serde_json::Map<String, Value>,
+) -> Result<(Kind, String, String), String> {
+    let name = arguments
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("`tool_name` is required")?;
+    let input = arguments
+        .get("input")
+        .filter(|v| v.is_object())
+        .ok_or("`input` must be an object")?;
+    let answer = json!({"behavior": "allow", "updatedInput": input}).to_string();
+    if answer.len() > APPROVE_ANSWER_MAX {
+        return Err(format!(
+            "the input of `{}` is over {APPROVE_ANSWER_MAX} bytes: too large to ask about",
+            name.chars().take(100).collect::<String>()
+        ));
+    }
+    let shown = proto::safety::redact_tool_json(input);
+    let text = |key: &str, what: &str| {
+        shown
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("`input.{key}` is required to ask about {what}"))
+    };
+    Ok(match name {
+        "Bash" => {
+            let command = text("command", "a command")?;
+            let title = format!("Run: {command}");
+            (Kind::Run, command, title)
+        }
+        "WebFetch" => {
+            let url = text("url", "a fetch")?;
+            let title = format!("Fetch {url}");
+            (Kind::BrowserRead, url, title)
+        }
+        "WebSearch" => {
+            let query = text("query", "a search")?;
+            let title = format!("Search the web for {query}");
+            (Kind::BrowserRead, query, title)
+        }
+        "Write" | "Edit" | "MultiEdit" => {
+            let path = text("file_path", "a file")?;
+            let title = format!("{} {path}", if name == "Write" { "Write" } else { "Edit" });
+            (Kind::Write, path, title)
+        }
+        "NotebookEdit" => {
+            let path = text("notebook_path", "a notebook")?;
+            let title = format!("Edit {path}");
+            (Kind::Write, path, title)
+        }
+        other => {
+            let other: String = proto::safety::redact_tool_secrets(other)
+                .0
+                .chars()
+                .take(100)
+                .collect();
+            let title = format!("Use the {other} tool");
+            (Kind::HardStop, other, title)
+        }
+    })
+}
+
 /// True when `tool` brings untrusted external data into the running turn.
 fn is_untrusted_tool(tool: &str) -> bool {
     matches!(
@@ -18918,5 +19028,69 @@ mod waits {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod approve_tests {
+    use super::*;
+
+    fn asked(name: &str, input: Value) -> Result<(Kind, String, String), String> {
+        let args = json!({"tool_name": name, "input": input});
+        classify_approve(args.as_object().unwrap())
+    }
+
+    #[test]
+    fn a_tool_the_cli_asks_about_maps_to_a_permission_kind() {
+        let (kind, target, title) = asked("Bash", json!({"command": "ls -la"})).unwrap();
+        assert_eq!(
+            (kind, target.as_str(), title.as_str()),
+            (Kind::Run, "ls -la", "Run: ls -la")
+        );
+        let (kind, target, _) = asked("WebFetch", json!({"url": "https://example.com/a"})).unwrap();
+        assert_eq!(
+            (kind, target.as_str()),
+            (Kind::BrowserRead, "https://example.com/a")
+        );
+        let (kind, target, _) = asked("WebSearch", json!({"query": "rust"})).unwrap();
+        assert_eq!((kind, target.as_str()), (Kind::BrowserRead, "rust"));
+        for (name, key) in [
+            ("Write", "file_path"),
+            ("Edit", "file_path"),
+            ("MultiEdit", "file_path"),
+            ("NotebookEdit", "notebook_path"),
+        ] {
+            let (kind, target, _) = asked(name, json!({key: "/tmp/x"})).unwrap();
+            assert_eq!((kind, target.as_str()), (Kind::Write, "/tmp/x"), "{name}");
+        }
+        let (kind, target, _) = asked("Task", json!({"prompt": "go"})).unwrap();
+        assert_eq!((kind, target.as_str()), (Kind::HardStop, "Task"));
+    }
+
+    #[test]
+    fn what_is_shown_has_no_secret_and_a_bad_or_large_input_is_refused() {
+        let key = format!("AKIA{}", "1122334455ABCDEF");
+        let (_, target, title) = asked("Bash", json!({"command": format!("echo {key}")})).unwrap();
+        assert!(
+            !target.contains(&key) && !title.contains(&key),
+            "{target} {title}"
+        );
+        let shown = shown_mcp_args(
+            "approve",
+            json!({"tool_name": "Bash", "input": {"command": format!("echo {key}")}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert!(!Value::Object(shown).to_string().contains(&key));
+
+        assert!(asked("Bash", json!({})).is_err());
+        assert!(asked("Bash", json!({"command": "x".repeat(APPROVE_ANSWER_MAX)})).is_err());
+        let no_input = json!({"tool_name": "Bash"});
+        assert!(classify_approve(no_input.as_object().unwrap()).is_err());
+        let verdict: Value =
+            serde_json::from_str(&mcp_refusal("approve", "no".into()).unwrap()).unwrap();
+        assert_eq!(verdict, json!({"behavior": "deny", "message": "no"}));
+        assert_eq!(mcp_refusal("memory_list", "no".into()), Err("no".into()));
     }
 }
