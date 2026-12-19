@@ -5,7 +5,6 @@
 use crate::{paths, sys};
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -206,7 +205,7 @@ const SENSITIVE_SEGMENTS: &[&[&str]] = &[
 ];
 
 /// Entries of a read-write extra folder that run code later outside the sandbox (a git hook, a
-/// shell or editor setting). Writes to them stay denied. `*` stands for one or more path
+/// shell or editor setting), at any depth below the folder. Writes to them stay denied. `*` stands for one or more path
 /// segments, so `.git/modules/*/hooks` covers nested submodules.
 const WRITE_PROTECTED: &[&[&str]] = &[
     &[".git", "hooks"],
@@ -465,7 +464,7 @@ pub fn extra_folder_rules(folders: &[ExtraFolder]) -> Result<String, String> {
         }
         if !folder.read_only {
             for segments in WRITE_PROTECTED {
-                deny_entry(&mut rules, "file-write*", validated, segments, false);
+                deny_entry(&mut rules, "file-write*", validated, segments, true);
             }
         }
     }
@@ -794,79 +793,6 @@ fn refused(folder: &Path, user: Option<&Path>, app: &Path) -> Option<&'static st
     }
 }
 
-/// Paths a split folder grant resolves to.
-#[derive(Default)]
-struct Grant {
-    read_only: Vec<PathBuf>,
-    read_write: Vec<PathBuf>,
-}
-
-/// Splits the grant on `dir` around the protected `patterns` (segment lists, `*` for one or more
-/// segments, where a one-segment pattern naming a credential is denied altogether and any other
-/// is read-only). Returns false, adding nothing, when no entry below `dir` is protected, so the
-/// caller grants `dir` whole.
-fn split_grant(dir: &Path, patterns: &[Vec<&str>], read_only: bool, out: &mut Grant) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    let mut kept = Vec::new();
-    let mut split = false;
-    let mut found = Grant::default();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let mut here = false; // protected at this entry
-        let mut next: Vec<Vec<&str>> = Vec::new();
-        for pattern in patterns {
-            let [first, rest @ ..] = pattern.as_slice() else {
-                continue;
-            };
-            if *first == "*" {
-                next.push(pattern.clone());
-                if !rest.is_empty() {
-                    next.push(rest.to_vec());
-                }
-            } else if *first == name {
-                if rest.is_empty() {
-                    here = true;
-                } else {
-                    next.push(rest.to_vec());
-                }
-            }
-        }
-        if here {
-            split = true;
-            if credential_names().any(|c| c == name) {
-                continue;
-            }
-            found.read_only.push(path);
-        } else if !next.is_empty() && path.is_dir() && !path.is_symlink() {
-            let mut inner = Grant::default();
-            if split_grant(&path, &next, read_only, &mut inner) {
-                split = true;
-                found.read_only.append(&mut inner.read_only);
-                found.read_write.append(&mut inner.read_write);
-            } else {
-                kept.push(path);
-            }
-        } else {
-            kept.push(path);
-        }
-    }
-    if !split {
-        return false;
-    }
-    if read_only {
-        out.read_only.extend(kept);
-    } else {
-        out.read_write.extend(kept);
-    }
-    out.read_only.append(&mut found.read_only);
-    out.read_write.append(&mut found.read_write);
-    true
-}
-
 /// Cross-platform Linux Landlock LSM policy builder for headless Linux deployments (ABI v4+:
 /// filesystem path jail and TCP connect/bind port restriction matching macOS Seatbelt's `PROFILE`
 /// and `NETWORK` rules). On Linux kernels >= 5.13/6.7 this builds the exact ruleset applied in
@@ -931,27 +857,16 @@ impl LandlockPolicy {
         }
     }
 
-    /// Adds validated extra host folders to the Landlock policy.
-    ///
-    /// Landlock cannot deny below a granted folder, so a folder holding protected entries is
-    /// split: its other entries get the folder's access, protected write entries get read-only
-    /// and credential places get nothing. Only entries that exist now are covered.
+    /// Adds validated extra host folders to the Landlock policy, whole. Landlock cannot deny
+    /// below a granted folder, so the protected entries of an extra folder (see
+    /// [`protected_names`]) are enforced by the macOS limit only.
     pub fn with_extra_folders(mut self, extra_folders: &[ExtraFolder]) -> Self {
         for extra in extra_folders {
-            let mut patterns: Vec<Vec<&str>> = credential_names().map(|name| vec![name]).collect();
-            if !extra.read_only {
-                patterns.extend(WRITE_PROTECTED.iter().map(|p| p.to_vec()));
+            if extra.read_only {
+                self.read_only_paths.push(extra.path.clone());
+            } else {
+                self.read_write_paths.push(extra.path.clone());
             }
-            let mut grant = Grant::default();
-            if !split_grant(&extra.path, &patterns, extra.read_only, &mut grant) {
-                if extra.read_only {
-                    grant.read_only.push(extra.path.clone());
-                } else {
-                    grant.read_write.push(extra.path.clone());
-                }
-            }
-            self.read_only_paths.append(&mut grant.read_only);
-            self.read_write_paths.append(&mut grant.read_write);
         }
         self
     }
@@ -1111,6 +1026,7 @@ impl LandlockPolicy {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+    use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     struct TempDir(PathBuf);
@@ -1585,7 +1501,7 @@ for name in [
             "(allow file-read* (subpath \"/Users/alice/ref \\\"docs\\\" \\\\ v1\"))\n"
         ));
         assert!(!ro_rules.contains("file-write*"));
-        assert!(ro_rules.contains("(deny file-read* (regex \"^/Users/alice/ref"));
+        assert!(!ro_rules.contains("(allow file-write*"));
 
         let combined = extra_folder_rules(&[ro, rw]).unwrap();
         let grants = concat!(
@@ -1596,16 +1512,7 @@ for name in [
         assert!(combined.starts_with(grants), "grants come before denials");
         let denials = &combined[grants.len()..];
         assert!(!denials.contains("(allow"));
-        assert!(denials.contains(
-            "(deny file-write* (regex \"^/Users/alice/shared work/\\\\.git/hooks(/.*)?$\"))\n"
-        ));
-        assert!(denials.contains(
-            "(deny file-write* (regex \"^/Users/alice/shared work/\\\\.git/modules/.+/hooks(/.*)?$\"))\n"
-        ));
-        assert!(denials.contains(
-            "(deny file-read* (regex \"^/Users/alice/shared work/(.*/)?\\\\.ssh(/.*)?$\"))\n"
-        ));
-        // Only the read-write folder has write denials.
+        // Write denials only for the read-write folder.
         assert_eq!(
             denials.matches("deny file-write*").count(),
             WRITE_PROTECTED.len()
@@ -1671,83 +1578,20 @@ for name in [
         assert!(!sh(&format!("mkdir -p '{}'", at(".git/hooks"))));
         fs::create_dir(rw.join(".git/hooks")).unwrap();
         assert!(!sh(&format!("echo x > '{}'", at(".git/hooks/pre-push"))));
+        // Nested repositories, also ones made after the start, are protected; other writes work.
+        fs::create_dir_all(rw.join("pkg/.git/hooks")).unwrap();
+        assert!(!sh(&format!("echo x > '{}'", at("pkg/.git/hooks/x"))));
+        assert!(!sh(&format!("echo x >> '{}'", at("pkg/.git/config"))));
+        assert!(sh(&format!(
+            "mkdir -p '{}' && echo ok > '{}'",
+            at("later/src"),
+            at("later/src/a.rs")
+        )));
+        assert!(!sh(&format!("mkdir -p '{}'", at("later/.git/hooks"))));
+        assert!(sh(&format!("echo ok > '{}'", at("pkg/lib.rs"))));
         // Credentials inside the folder are unreadable.
         assert!(!sh(&format!("cat '{}'", at(".ssh/id"))));
         assert!(sh(&format!("cat '{}'", at(".git/config"))));
-    }
-
-    #[test]
-    fn landlock_splits_a_folder_around_its_protected_entries() {
-        let root = TempDir::new("landlock-split");
-        let dir = root.0.clone();
-        for sub in [
-            ".git/hooks",
-            ".git/refs",
-            ".git/modules/m/hooks",
-            ".git/modules/m/objects",
-            ".ssh",
-            "src",
-        ] {
-            fs::create_dir_all(dir.join(sub)).unwrap();
-        }
-        fs::write(dir.join(".git/config"), "").unwrap();
-        fs::write(dir.join(".envrc"), "").unwrap();
-        fs::write(dir.join("README"), "").unwrap();
-        let policy = |read_only| {
-            LandlockPolicy::for_bot(
-                Path::new("/bin/true"),
-                Path::new("/nonexistent-bot"),
-                Path::new("/nonexistent-bot"),
-                None,
-                None,
-            )
-            .with_extra_folders(&[ExtraFolder {
-                path: dir.clone(),
-                read_only,
-            }])
-        };
-        let rw = policy(false);
-        let has = |paths: &[PathBuf], rel: &str| paths.contains(&dir.join(rel));
-        for rel in ["README", "src", ".git/refs", ".git/modules/m/objects"] {
-            assert!(has(&rw.read_write_paths, rel), "{rel} stays writable");
-        }
-        for rel in [
-            ".git/hooks",
-            ".git/config",
-            ".git/modules/m/hooks",
-            ".envrc",
-        ] {
-            assert!(has(&rw.read_only_paths, rel), "{rel} is read-only");
-            assert!(!has(&rw.read_write_paths, rel));
-        }
-        for rel in [".ssh", ".git", ""] {
-            assert!(!has(&rw.read_write_paths, rel), "{rel:?} not granted whole");
-        }
-        assert!(
-            !has(&rw.read_only_paths, ".ssh"),
-            "credentials get no grant"
-        );
-
-        let ro = policy(true);
-        assert!(has(&ro.read_only_paths, "src") && has(&ro.read_only_paths, ".git"));
-        assert!(!has(&ro.read_only_paths, ".ssh") && !has(&ro.read_only_paths, ""));
-        assert!(!has(&ro.read_write_paths, "src"));
-
-        // A folder with nothing protected is granted whole.
-        let plain = TempDir::new("landlock-plain");
-        fs::write(plain.0.join("a"), "").unwrap();
-        let whole = LandlockPolicy::for_bot(
-            Path::new("/bin/true"),
-            Path::new("/nonexistent-bot"),
-            Path::new("/nonexistent-bot"),
-            None,
-            None,
-        )
-        .with_extra_folders(&[ExtraFolder {
-            path: plain.0.clone(),
-            read_only: false,
-        }]);
-        assert!(whole.read_write_paths.contains(&plain.0));
     }
 
     #[test]
