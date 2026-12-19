@@ -1832,7 +1832,7 @@ fn format_output_schema_warning(schema: &Value, structured: Option<&Value>) -> O
                 .to_owned(),
         );
     };
-    let violations = crate::schema::validate(schema, sc);
+    let violations = proto::schema::validate(schema, sc);
     if violations.is_empty() {
         return None;
     }

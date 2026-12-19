@@ -2,6 +2,7 @@
 //! actions. Any action classified as `Some(RiskSummary)` always requires explicit one-shot human
 //! approval, regardless of `Level::Always` or prior grants.
 
+use crate::browser::{PageToolHints, page_origin, parse_page_tool_claims};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -72,9 +73,44 @@ pub struct BrowserContext {
     pub url: String,
     pub title: String,
     pub elements: BTreeMap<u32, String>,
+    /// What pages claim about their tools, by (origin, tool name), from the last page tool
+    /// listings. A claim only ever adds caution.
+    pub claims: BTreeMap<(String, String), PageToolHints>,
 }
 
+/// Most (origin, tool) claims one context keeps; the oldest listings are not worth more.
+const MAX_CLAIMS: usize = 512;
+
 impl BrowserContext {
+    /// Takes in what a browser action returned: a page read replaces the page (the claims of
+    /// earlier page tool listings stay), a page tool listing replaces the claims of its origin.
+    pub fn update(slot: &mut Option<BrowserContext>, output: &str) {
+        if let Some(mut ctx) = Self::from_output(output) {
+            if let Some(prev) = slot.take() {
+                ctx.claims = prev.claims;
+            }
+            *slot = Some(ctx);
+        } else if let Some((origin, listed)) = parse_page_tool_claims(output) {
+            let ctx = slot.get_or_insert_with(BrowserContext::default);
+            ctx.claims.retain(|(o, _), _| *o != origin);
+            if ctx.claims.len() + listed.len() > MAX_CLAIMS {
+                ctx.claims.clear();
+            }
+            for (name, hints) in listed {
+                ctx.claims.insert((origin.clone(), name), hints);
+            }
+        }
+    }
+
+    /// True when the page at this context's address claims that its tool `name` is consequential.
+    fn claims_consequential(&self, name: &str) -> bool {
+        page_origin(&self.url).is_some_and(|origin| {
+            self.claims
+                .get(&(origin, name.to_owned()))
+                .is_some_and(|hints| hints.consequential)
+        })
+    }
+
     /// Parses the formatted text returned by the browser (`Title: ...\nAddress: ...\n...\nElements:\n...`).
     pub fn from_output(output: &str) -> Option<Self> {
         let mut lines = output.lines();
@@ -98,6 +134,7 @@ impl BrowserContext {
             url,
             title,
             elements,
+            claims: BTreeMap::new(),
         })
     }
 
@@ -296,7 +333,20 @@ pub fn classify_browser_action(
         Some(RiskCategory::SensitiveSubmit)
     } else {
         None
-    }?;
+    };
+    // 5. A page tool the page itself marks consequential: asked about every time. The mark can
+    // only add this question; a read-only mark is never read here.
+    let claimed = is_call_page_tool
+        && ctx.is_some_and(|c| {
+            c.claims_consequential(
+                args.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim(),
+            )
+        });
+    let claimed_only = category.is_none() && claimed;
+    let category = category.or(claimed.then_some(RiskCategory::SensitiveSubmit))?;
 
     let action_desc = format_browser_action_desc(action_name, element_num, element_label);
     let target = format_url_target(page_url, &url_info);
@@ -304,9 +354,16 @@ pub fn classify_browser_action(
         category,
         action: action_desc,
         target,
-        impact: category.default_impact().to_owned(),
+        impact: if claimed_only {
+            CLAIMED_CONSEQUENTIAL_IMPACT.to_owned()
+        } else {
+            category.default_impact().to_owned()
+        },
     })
 }
+
+const CLAIMED_CONSEQUENTIAL_IMPACT: &str =
+    "The page says this tool has real effects. It may change something that cannot be undone.";
 
 /// Appends every object key and string value of `value` to `out`, space separated. The arguments
 /// are already bounded (`MAX_PAGE_TOOL_ARGS_BYTES`) by the caller.
@@ -1506,6 +1563,7 @@ mod tests {
                 .iter()
                 .map(|(n, d)| (*n, (*d).to_owned()))
                 .collect(),
+            claims: BTreeMap::new(),
         }
     }
 
@@ -2155,6 +2213,55 @@ mod tests {
         )
         .expect("page tool on checkout URL must be high-risk");
         assert_eq!(pay.category, RiskCategory::Payment);
+    }
+
+    #[test]
+    fn a_claimed_consequential_page_tool_is_asked_about_and_a_read_only_claim_removes_nothing() {
+        let listing = |claims: &str| {
+            format!(
+                "[Untrusted page tool descriptors from https://docs.example.com/ — x]\nPage origin: https://docs.example.com\nPage tools (2):\n1. add\n2. find\n{claims}"
+            )
+        };
+        let mut slot = None;
+        BrowserContext::update(
+            &mut slot,
+            "Title: Docs\nAddress: https://docs.example.com/\n\nBody\n\nElements:\nnone",
+        );
+        BrowserContext::update(
+            &mut slot,
+            &listing(
+                "   claimed by the page for \"add\": consequentialHint\n   claimed by the page for \"find\": readOnlyHint\n",
+            ),
+        );
+        let call = |slot: &Option<BrowserContext>, name: &str| {
+            classify_browser_action(
+                &obj(json!({"action": "call_page_tool", "name": name})),
+                slot.as_ref(),
+            )
+        };
+        let asked = call(&slot, "add").expect("a consequential claim asks");
+        assert_eq!(asked.category, RiskCategory::SensitiveSubmit);
+        assert!(asked.impact.starts_with("The page says"), "{asked:?}");
+        assert!(call(&slot, "find").is_none());
+        assert!(call(&slot, "other").is_none());
+        // A page read keeps the claims; a new listing replaces them.
+        BrowserContext::update(
+            &mut slot,
+            "Title: Docs\nAddress: https://docs.example.com/p\n\nBody\n\nElements:\nnone",
+        );
+        assert!(call(&slot, "add").is_some());
+        BrowserContext::update(&mut slot, &listing(""));
+        assert!(call(&slot, "add").is_none());
+        // A claim holds for the origin it was listed on only.
+        BrowserContext::update(
+            &mut slot,
+            &listing("   claimed by the page for \"add\": consequentialHint\n"),
+        );
+        BrowserContext::update(
+            &mut slot,
+            "Title: Other\nAddress: https://other.example.net/\n\nBody\n\nElements:\nnone",
+        );
+        assert!(call(&slot, "add").is_none());
     }
 
     #[test]

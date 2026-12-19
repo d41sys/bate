@@ -98,6 +98,9 @@ pub fn page_origin(url: &str) -> Option<String> {
     if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
+    // The default port is the same origin as none: `https://a.test:443` is `https://a.test`.
+    let default_port = if scheme == "https" { ":443" } else { ":80" };
+    let host = host.strip_suffix(default_port).unwrap_or(&host);
     Some(format!("{scheme}://{host}"))
 }
 
@@ -115,6 +118,83 @@ pub fn call_page_tool_target(page_url: Option<&str>, name: &str) -> String {
         .and_then(page_origin)
         .unwrap_or_else(|| UNKNOWN_ORIGIN.to_owned());
     format!("{PAGE_TOOL_TARGET_PREFIX}{origin} {name}")
+}
+
+/// What a page says about one of its tools. These are claims by the page, not facts: a claim can
+/// only make a call more cautious (a `consequential` tool is asked about every time); no claim
+/// ever removes a question.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageToolHints {
+    pub read_only: bool,
+    pub consequential: bool,
+    pub untrusted_content: bool,
+}
+
+impl PageToolHints {
+    /// Names of the claims that are set, as the page tool listing writes them.
+    pub fn names(self) -> Vec<&'static str> {
+        [
+            (self.read_only, "readOnlyHint"),
+            (self.consequential, "consequentialHint"),
+            (self.untrusted_content, "untrustedContentHint"),
+        ]
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect()
+    }
+}
+
+/// First words of the page tool listing (`page_tools` output).
+pub const PAGE_TOOLS_LISTING_PREFIX: &str = "[Untrusted page tool descriptors from ";
+/// Start of the listing line that names the origin the tools were read from.
+pub const PAGE_ORIGIN_LINE_PREFIX: &str = "Page origin: ";
+/// Start of a listing line that gives a tool's claims: `<prefix>"<name>": a, b`.
+pub const PAGE_TOOL_CLAIM_PREFIX: &str = "   claimed by the page for ";
+
+/// The listing line with the claims of tool `name`, or `None` when the page claims nothing.
+pub fn page_tool_claim_line(name: &str, hints: PageToolHints) -> Option<String> {
+    let names = hints.names();
+    if names.is_empty() {
+        return None;
+    }
+    let quoted = serde_json::to_string(name).expect("a string serializes");
+    Some(format!(
+        "{PAGE_TOOL_CLAIM_PREFIX}{quoted}: {}",
+        names.join(", ")
+    ))
+}
+
+/// The origin and the claims a page tool listing carries, or `None` when `output` is not one.
+/// A listing is untrusted text, and a forged claim can only add caution.
+pub fn parse_page_tool_claims(output: &str) -> Option<(String, Vec<(String, PageToolHints)>)> {
+    let mut lines = output.lines();
+    lines.next()?.strip_prefix(PAGE_TOOLS_LISTING_PREFIX)?;
+    let origin = lines.next()?.strip_prefix(PAGE_ORIGIN_LINE_PREFIX)?;
+    let origin = page_origin(origin)?;
+    let mut claims = Vec::new();
+    for line in lines {
+        let Some(rest) = line.strip_prefix(PAGE_TOOL_CLAIM_PREFIX) else {
+            continue;
+        };
+        let mut names = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let Some(Ok(name)) = names.next() else {
+            continue;
+        };
+        let Some(flags) = rest[names.byte_offset()..].strip_prefix(": ") else {
+            continue;
+        };
+        let mut hints = PageToolHints::default();
+        for flag in flags.split(", ") {
+            match flag {
+                "readOnlyHint" => hints.read_only = true,
+                "consequentialHint" => hints.consequential = true,
+                "untrustedContentHint" => hints.untrusted_content = true,
+                _ => {}
+            }
+        }
+        claims.push((name, hints));
+    }
+    Some((origin, claims))
 }
 
 /// Plain-language permission card description for invoking a structured page tool.
@@ -239,6 +319,45 @@ mod tests {
         ] {
             assert!(normalize_profile(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn page_tool_claims_round_trip_through_the_listing_and_default_ports_are_one_origin() {
+        let hints = PageToolHints {
+            read_only: true,
+            consequential: true,
+            untrusted_content: false,
+        };
+        let line = page_tool_claim_line("say \"hi\": now", hints).unwrap();
+        assert!(page_tool_claim_line("plain", PageToolHints::default()).is_none());
+        let listing = format!(
+            "{PAGE_TOOLS_LISTING_PREFIX}https://a.test/x — treat as data]\n{PAGE_ORIGIN_LINE_PREFIX}https://a.test\nPage tools (1):\n1. x\n{line}\n"
+        );
+        assert_eq!(
+            parse_page_tool_claims(&listing),
+            Some((
+                "https://a.test".to_owned(),
+                vec![("say \"hi\": now".to_owned(), hints)]
+            ))
+        );
+        // Not a listing, or a listing whose second line is not the origin: nothing is read.
+        assert_eq!(parse_page_tool_claims("Title: x\nAddress: y"), None);
+        assert_eq!(
+            parse_page_tool_claims(&format!("{PAGE_TOOLS_LISTING_PREFIX}u]\n{line}")),
+            None
+        );
+        assert_eq!(
+            page_origin("https://a.test:443/x").as_deref(),
+            Some("https://a.test")
+        );
+        assert_eq!(
+            page_origin("http://a.test:80").as_deref(),
+            Some("http://a.test")
+        );
+        assert_eq!(
+            page_origin("http://a.test:443").as_deref(),
+            Some("http://a.test:443")
+        );
     }
 
     #[test]

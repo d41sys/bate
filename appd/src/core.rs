@@ -1164,7 +1164,9 @@ fn browser_risk_binding(
             format!("Browser: press {key}"),
             "browser_act:press".to_owned(),
         )),
-        browser::Action::CallPageTool { name, arguments } => Some((
+        browser::Action::CallPageTool {
+            name, arguments, ..
+        } => Some((
             proto::browser::describe_call_page_tool(name, arguments),
             proto::browser::call_page_tool_target(page_url, name),
         )),
@@ -2113,10 +2115,12 @@ impl Core {
                 request,
                 result,
             } => {
-                if let Ok(output) = &result
-                    && let Some(ctx) = BrowserContext::from_output(&output.text)
-                {
-                    self.browser_ctx.insert(bot.clone(), ctx);
+                if let Ok(output) = &result {
+                    let mut slot = self.browser_ctx.remove(&bot);
+                    BrowserContext::update(&mut slot, &output.text);
+                    if let Some(ctx) = slot {
+                        self.browser_ctx.insert(bot.clone(), ctx);
+                    }
                 }
                 if let Some(inflight) = self.mcp_inflight.remove(&request) {
                     self.finish_mcp_bridge(
@@ -11603,7 +11607,12 @@ impl Core {
                 if tool == "browser_vault_fill" {
                     args.insert("action".into(), Value::String("vault_fill".into()));
                 }
-                let prepared = browser::Action::parse(&args).and_then(|action| {
+                let prepared = browser::Action::parse(&args).and_then(|mut action| {
+                    // A call that is asked about each time (high risk) was approved to get here.
+                    let asked =
+                        proto::risk::classify_browser_action(&args, self.browser_ctx.get(bot))
+                            .is_some();
+                    self.stamp_page_tool(bot, &mut action, asked);
                     let secrets = self.secrets_of(bot)?;
                     self.start_browser(bot)?;
                     Ok((action, secrets))
@@ -12599,12 +12608,13 @@ impl Core {
         let prepared = self
             .authorize_privileged(bot, Kind::Connector, BROWSER_TARGET)
             .and_then(|()| browser::Action::parse(action))
-            .and_then(|parsed| {
+            .and_then(|mut parsed| {
                 if let browser::Action::CallPageTool { name, .. } = &parsed {
                     let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
                     let target = proto::browser::call_page_tool_target(page, name);
                     self.authorize_privileged(bot, Kind::BrowserAct, &target)?;
                 }
+                let mut confirmed = false;
                 if let Some(summary) =
                     proto::risk::classify_browser_action(action, self.browser_ctx.get(bot))
                 {
@@ -12618,7 +12628,9 @@ impl Core {
                     if !approved {
                         return Err(risk_blocked_error(&summary));
                     }
+                    confirmed = true;
                 }
+                self.stamp_page_tool(bot, &mut parsed, confirmed);
                 let secrets = self.secrets_of(bot)?;
                 let active = self
                     .store
@@ -12669,6 +12681,22 @@ impl Core {
             cancelled,
             secrets,
         });
+    }
+
+    /// Sets what only the service knows about a page tool call: the origin of the page the
+    /// approval card showed (the one this service last read for `bot`), and whether a person
+    /// approved this very call. The engine never sets either.
+    fn stamp_page_tool(&self, bot: &str, action: &mut browser::Action, confirmed_now: bool) {
+        if let browser::Action::CallPageTool {
+            origin, confirmed, ..
+        } = action
+        {
+            *origin = self
+                .browser_ctx
+                .get(bot)
+                .and_then(|ctx| proto::browser::page_origin(&ctx.url));
+            *confirmed = confirmed_now;
+        }
     }
 
     fn start_browser_profile(&mut self, bot: &str, profile_name: &str) -> Result<(), String> {

@@ -26,6 +26,7 @@ pub mod reveal;
 pub mod risk;
 pub mod routines;
 pub mod safety;
+pub mod schema;
 pub mod secrets;
 #[cfg(target_os = "macos")]
 pub mod signer;
