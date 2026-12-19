@@ -32403,6 +32403,48 @@ fn extra_folders_configure_validate_and_enforce_sandbox_access() {
 }
 
 #[test]
+fn plan_turn_on_a_direct_pi_engine_runs_with_read_only_tools() {
+    build_engine();
+    let home = home("cli-pi-plan");
+    let bin_dir = std::env::temp_dir().join(format!("bate-cli-pi-plan-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&bin_dir);
+    fs::create_dir_all(&bin_dir).unwrap();
+    let mock = bin_dir.join("mock-pi.sh");
+    fs::write(
+        &mock,
+        r#"#!/bin/sh
+printf '%s\n' "$*" > "${BATE_WORK_DIR:-.}/argv.log"
+printf '%s\n' '{"type":"session","id":"pi-plan-1"}'
+printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Plan ready."}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","usage":{"input":5,"output":3}}}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&mock, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "pi", mock.to_string_lossy()]}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "pi-plan-1", "text": "plan it", "mode": "plan"}),
+    );
+    let end = w.wait_for(|f| {
+        f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+    });
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let argv = fs::read_to_string(home.join("bots").join(&bot).join("argv.log")).unwrap();
+    assert!(argv.contains("--tools read,grep,find,ls"), "{argv}");
+    let _ = fs::remove_dir_all(&bin_dir);
+}
+
+#[test]
 fn direct_cli_engine_runs_under_seatbelt_bridges_appd_mcp_serve_cleans_process_group_and_refuses_lan_set_agent()
  {
     build_engine();
