@@ -4815,7 +4815,7 @@ fn every_approval_decision_is_kept_and_a_changed_row_shows() {
         json!({"bot": bot, "kind": "run", "target": "git status"}),
     );
     // A secret-shaped word in a target does not reach the row.
-    let secret = format!("sk-{}", "madeupword12345678");
+    let secret = format!("ghp_{}", "madeUpWordForTheLedger0123456789ab");
     assert_eq!(
         act(
             &mut w,
@@ -4827,6 +4827,32 @@ fn every_approval_decision_is_kept_and_a_changed_row_shows() {
         "chose Approve"
     );
 
+    // So is a password in the address of a target.
+    let word = format!("pw{}", "madeupword98765");
+    let url = format!("https://user:{word}@example.test/x");
+    assert_eq!(
+        act(
+            &mut w,
+            &bot,
+            "n6",
+            &format!("run curl {url}"),
+            Some("Approve")
+        ),
+        "chose Approve"
+    );
+    assert!(!list(&mut w, json!({})).to_string().contains(&word));
+    // Dropped again so the rows below are the ones listed.
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "DELETE FROM approval_log WHERE id = (SELECT MAX(id) FROM approval_log)",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+
     let listed = list(&mut w, json!({}));
     assert_eq!(listed["chainOk"], true);
     let entries = listed["entries"].as_array().unwrap();
@@ -4834,7 +4860,13 @@ fn every_approval_decision_is_kept_and_a_changed_row_shows() {
     assert_eq!(
         rows,
         [
-            tuple("run", "echo [redacted]", "allowed", "once", "window"),
+            tuple(
+                "run",
+                "echo [redacted github_token]",
+                "allowed",
+                "once",
+                "window"
+            ),
             tuple("run", "git status", "revoked", "always", "window"),
             tuple("run", "git status", "allowed", "always", "rule"),
             tuple("run", "git status", "allowed", "always", "window"),

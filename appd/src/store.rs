@@ -5211,7 +5211,7 @@ impl Store {
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default();
-        let target = crate::attach::redact_credentials(target);
+        let target = proto::safety::redact_tool_secrets(target).0;
         let tx = self.0.unchecked_transaction()?;
         let prev: String = tx
             .query_row(
