@@ -2430,6 +2430,7 @@ mod tests {
             structured_output: None,
             missed_count: None,
             first_missed_at_ms: None,
+            diff: None,
         };
         let insert_routine = |id: &str, name: &str, enabled: bool, prompt: &str| {
             let r = Routine {

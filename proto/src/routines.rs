@@ -152,6 +152,35 @@ pub struct RoutineRun {
     /// Unix milliseconds of the earliest missed slot in an aggregated `missed` run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_missed_at_ms: Option<u64>,
+    /// Output only, set by the service when it lists runs: what changed in `structuredOutput`
+    /// since the next older run that has one. Missing for a run without a structured result or
+    /// with no older one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<RunDiff>,
+}
+
+/// The changed leaves of a run's structured result against the run before.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunDiff {
+    /// At most 32, in the order of the result.
+    pub changes: Vec<RunChange>,
+    /// There were more changes than `changes` holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// One changed leaf: `before` is missing for an added value, `after` for a removed one. Each is
+/// compact JSON, cut to 200 characters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunChange {
+    /// `items[2].title`, or `$` for the whole result.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 /// Output only: a scheduled routine whose last runs failed is held to fewer runs.
@@ -1794,6 +1823,7 @@ mod tests {
             structured_output: None,
             missed_count: Some(4),
             first_missed_at_ms: Some(1_767_250_800_000),
+            diff: None,
         };
         let encoded = serde_json::to_value(&missed).unwrap();
         assert_eq!(encoded["missedCount"], 4);

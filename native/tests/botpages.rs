@@ -316,6 +316,43 @@ fn past_runs_are_read_when_opened_and_say_how_each_went() {
 }
 
 #[test]
+fn a_run_with_a_structured_result_shows_it_and_what_changed_since_the_run_before() {
+    let mut w = routines();
+    w.service.answer(
+        "list_routine_runs",
+        json!({"runs": [
+            {"atMs": picture_now() - 60_000, "outcome": "sent",
+                "structuredOutput": {"open": 3, "items": ["a"]},
+                "diff": {"changes": [
+                    {"path": "open", "before": "2", "after": "3"},
+                    {"path": "items[0]", "after": "\"a\""},
+                    {"path": "old", "before": "true"}], "truncated": true}},
+            {"atMs": picture_now() - 120_000, "outcome": "sent",
+                "structuredOutput": {"open": 2}},
+            {"atMs": picture_now() - 180_000, "outcome": "sent"}]}),
+    );
+    press(&mut w, "routines:b1:runs-open:r1/summary");
+    quiet(&mut w);
+    assert!(said(&mut w, "Result: {\"items\":[\"a\"],\"open\":3}"));
+    assert!(said(&mut w, "Result: {\"open\":2}"));
+    assert!(said(&mut w, "Changed since last run"));
+    assert!(said_part(&mut w, "open changed from 2 to 3"));
+    assert!(said_part(&mut w, "items[0] added \"a\""));
+    assert!(said_part(&mut w, "old removed true"));
+    assert!(said(&mut w, "More changes are not shown."));
+    assert!(!said_part(&mut w, "\"open\": 3"), "closed until asked");
+    let first = format!(
+        "routines:b1:run-result:r1:{}/summary",
+        picture_now() - 60_000
+    );
+    press(&mut w, &first);
+    assert!(
+        said_part(&mut w, "\"open\": 3"),
+        "the whole result, indented"
+    );
+}
+
+#[test]
 fn a_routine_with_no_past_runs_says_so() {
     let mut w = routines();
     w.service.answer("list_routine_runs", json!({"runs": []}));
