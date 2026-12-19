@@ -643,12 +643,13 @@ fn fallback_api_key_is_stripped_from_child_commands_and_redacted_from_errors() {
     let mut h = Harness::start(&dir, &primary.url, Some(primary_key.clone()), &env);
     h.open_new("primary-model");
 
-    // Turn 1: shell tool command must not inherit BATE_FALLBACK_API_KEY or BATE_MODEL_API_KEY.
+    // Turn 1: shell tool command must not inherit BATE_FALLBACK_API_KEY or BATE_MODEL_API_KEY,
+    // nor a variable outside the base list.
     let ev1 = h.run_prompt("n1", "check env");
     assert!(
         ev1.iter().any(|e| matches!(
             e,
-            Event::ToolEnd { output, is_error: false, .. } if output == "fb= prim= other=kept\n"
+            Event::ToolEnd { output, is_error: false, .. } if output == "fb= prim= other=\n"
         )),
         "{ev1:?}"
     );
