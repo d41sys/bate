@@ -335,11 +335,11 @@ fn earlier_text(path: &Path) -> Option<Option<String>> {
 
 fn check_acp_path_in(work: &Path, raw: &str, for_write: bool) -> Result<PathBuf, String> {
     if raw == "~" || raw.starts_with("~/") {
-        crate::safety::check_credential_path(Path::new(raw))?;
+        proto::safety::check_credential_path(Path::new(raw))?;
         crate::safety::check_workspace_path(Path::new(raw), work, for_write)?;
     }
     let resolved = work.join(raw);
-    crate::safety::check_credential_path(&resolved)?;
+    proto::safety::check_credential_path(&resolved)?;
     crate::safety::check_workspace_path(&resolved, work, for_write)?;
     Ok(resolved)
 }
@@ -657,7 +657,7 @@ fn read_text_file_in(
     if out.len() > OUTPUT_CAP {
         out.truncate(out.floor_char_boundary(OUTPUT_CAP));
     }
-    Ok(crate::safety::redact_tool_output(out))
+    Ok(proto::safety::redact_tool_output(out))
 }
 
 fn write_text_file(path: &str, content: &str) -> Result<Option<KeptWrite>, String> {
@@ -2071,7 +2071,7 @@ impl Bridge {
                 let result = {
                     let state = lock(&term.shared.state);
                     json!({
-                        "output": crate::safety::redact_tool_output(state.buf.text()),
+                        "output": proto::safety::redact_tool_output(state.buf.text()),
                         "truncated": state.buf.truncated,
                         "exitStatus": state.exit.as_ref().map_or(Value::Null, exit_status_json),
                     })

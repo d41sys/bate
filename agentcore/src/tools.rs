@@ -1,10 +1,8 @@
 //! The engine's tools: `read`, `write`, `edit`, `run`, `search`, `find_files`, `apply_patch`, `web_fetch`.
 
-use crate::safety::{
-    WorkspaceIgnore, check_credential_path, check_credential_search_root, check_shell_hardline,
-    check_workspace_path,
-};
+use crate::safety::{WorkspaceIgnore, check_shell_hardline, check_workspace_path};
 use proto::permissions::Kind;
+use proto::safety::{check_credential_path, check_credential_search_root};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -1404,7 +1402,7 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
     if body.len() <= max_bytes {
         return Ok(body);
     }
-    let (body, _) = crate::safety::redact_tool_secrets(&body);
+    let (body, _) = proto::safety::redact_tool_secrets(&body);
     if body.len() <= max_bytes {
         return Ok(body);
     }
@@ -3101,7 +3099,7 @@ fn redact_spill_file(path: &Path) -> Option<(usize, String)> {
         .read_to_end(&mut raw_bytes)
         .ok()?;
     let raw = String::from_utf8_lossy(&raw_bytes);
-    let (redacted, kinds) = crate::safety::redact_tool_secrets(&raw);
+    let (redacted, kinds) = proto::safety::redact_tool_secrets(&raw);
     if kinds.is_empty() {
         return None;
     }
