@@ -1001,6 +1001,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "search",
     "search_memory",
     "get_update",
+    "service_health",
     "check_update",
     "list_models",
     "list_providers",
