@@ -88,16 +88,34 @@ pub fn is_base_env_name(name: &str) -> bool {
     BASE_ENV.contains(&name) || name.starts_with("LC_")
 }
 
-/// The ambient environment a child process gets: the base list plus the named `extra` variables
-/// that are set. A name [`is_sensitive_env_name`] matches is never passed, even as an extra.
-pub fn child_env(extra: &[&str]) -> Vec<(OsString, OsString)> {
-    std::env::vars_os()
-        .filter(|(key, _)| {
-            key.to_str().is_some_and(|name| {
-                !is_sensitive_env_name(name) && (is_base_env_name(name) || extra.contains(&name))
-            })
+/// The egress proxy variables the service gives a limited engine. A program the engine starts
+/// is passed them (as `extra` of [`apply_child_env`]) so that it reaches the network the same way.
+pub const PROXY_ENV: [&str; 6] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+];
+
+/// The pairs of `vars` a child process gets: the base list plus the named `extra` variables.
+/// A name [`is_sensitive_env_name`] matches is never passed, even as an extra.
+pub fn filter_child_env(
+    vars: impl Iterator<Item = (OsString, OsString)>,
+    extra: &[&str],
+) -> Vec<(OsString, OsString)> {
+    vars.filter(|(key, _)| {
+        key.to_str().is_some_and(|name| {
+            !is_sensitive_env_name(name) && (is_base_env_name(name) || extra.contains(&name))
         })
-        .collect()
+    })
+    .collect()
+}
+
+/// [`filter_child_env`] over the ambient environment.
+pub fn child_env(extra: &[&str]) -> Vec<(OsString, OsString)> {
+    filter_child_env(std::env::vars_os(), extra)
 }
 
 /// Clears the environment of `cmd` and sets back [`child_env`]. Call it before setting anything
@@ -934,13 +952,33 @@ mod tests {
 
     #[test]
     fn listed_extra_that_matches_the_deny_list_is_not_passed() {
-        // `PATH` is set everywhere; an extra that is sensitive by name never is.
-        let env = child_env(&["BATE_MODEL_API_KEY", "ACME_PAT", "PATH"]);
-        assert!(env.iter().any(|(k, _)| k == "PATH"));
-        for (k, _) in &env {
-            assert!(!is_sensitive_env_name(&k.to_string_lossy()));
-        }
-        assert!(is_base_env_name("LC_ALL") && !is_base_env_name("LCX"));
-        assert!(is_sensitive_env_name("ACME_PAT") && is_sensitive_env_name("SSH_AUTH_SOCK"));
+        let pairs = [
+            ("PATH", "/bin"),
+            ("LC_ALL", "C"),
+            ("ACME_PAT", "made-up"),
+            ("BATE_MODEL_API_KEY", "made-up"),
+            ("SSH_AUTH_SOCK", "made-up"),
+            ("ACME_LISTED", "made-up"),
+            ("ACME_UNLISTED", "made-up"),
+            ("HTTPS_PROXY", "http://127.0.0.1:1"),
+        ];
+        let vars = || {
+            pairs
+                .iter()
+                .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        };
+        let extra = [
+            "ACME_LISTED",
+            "ACME_PAT",
+            "BATE_MODEL_API_KEY",
+            "SSH_AUTH_SOCK",
+        ];
+        let got: Vec<String> = filter_child_env(vars(), &extra)
+            .into_iter()
+            .map(|(k, _)| k.into_string().unwrap())
+            .collect();
+        assert_eq!(got, ["PATH", "LC_ALL", "ACME_LISTED"]);
+        let got = filter_child_env(vars(), &PROXY_ENV);
+        assert!(got.iter().any(|(k, _)| k == "HTTPS_PROXY"));
     }
 }

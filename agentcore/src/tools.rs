@@ -408,7 +408,7 @@ pub fn run(
             check_shell_hardline(command)?;
             let secs = number("timeoutSecs").unwrap_or(120).clamp(1, 600);
             let mut cmd = Command::new("/bin/sh");
-            proto::safety::apply_child_env(&mut cmd, &[]);
+            proto::safety::apply_child_env(&mut cmd, &proto::safety::PROXY_ENV);
             cmd.arg("-c").arg(command).current_dir(dir);
             match capture(cmd, Duration::from_secs(secs), control, true)? {
                 (out, Some(0)) => Ok(out),
@@ -428,7 +428,7 @@ pub fn run(
             let files_only = args.get("filesOnly").and_then(Value::as_bool) == Some(true);
             let flags = if files_only { "-rlEI" } else { "-rnEI" };
             let mut cmd = Command::new("grep");
-            proto::safety::apply_child_env(&mut cmd, &[]);
+            proto::safety::apply_child_env(&mut cmd, &proto::safety::PROXY_ENV);
             cmd.arg(flags);
             if !files_only {
                 cmd.arg("--null");

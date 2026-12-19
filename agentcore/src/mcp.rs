@@ -829,7 +829,7 @@ impl Server {
         let link = match &connector.transport {
             Transport::Stdio { command, args, env } => {
                 let mut cmd = Command::new(command);
-                proto::safety::apply_child_env(&mut cmd, &[]);
+                proto::safety::apply_child_env(&mut cmd, &proto::safety::PROXY_ENV);
                 let mut child = cmd
                     .args(args)
                     .envs(env)

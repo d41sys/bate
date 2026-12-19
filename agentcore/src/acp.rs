@@ -2210,7 +2210,7 @@ impl Bridge {
             None => crate::work_dir(),
         };
         let mut cmd = Command::new(command);
-        apply_child_env(&mut cmd, &[]);
+        apply_child_env(&mut cmd, &proto::safety::PROXY_ENV);
         cmd.args(args)
             .current_dir(&dir)
             .stdin(Stdio::null())
@@ -2291,7 +2291,7 @@ impl Bridge {
 
 fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
     let mut command = Command::new(program);
-    apply_child_env(&mut command, &[]);
+    apply_child_env(&mut command, &proto::safety::PROXY_ENV);
     command
         .args(args)
         .stdin(Stdio::piped())

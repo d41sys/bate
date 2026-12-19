@@ -1113,6 +1113,9 @@ fn a_run_command_sees_only_the_base_environment() {
     let env = [
         ("ACME_PRIVATE_THING", "made-up-1"),
         ("ACME_DEPLOY_PAT", "made-up-2"),
+        // The model server is on loopback, which the proxy setting must not catch.
+        ("HTTPS_PROXY", "http://127.0.0.1:9"),
+        ("NO_PROXY", "127.0.0.1"),
     ];
     let mut engine = Engine::start_with(&dir, &model, &env);
     engine.open_new();
@@ -1121,10 +1124,13 @@ fn a_run_command_sees_only_the_base_environment() {
     engine.until(is_turn_end);
     let names = env_names(&dir.join("seen.txt"));
     assert!(names.iter().any(|n| n == "PATH"), "{names:?}");
+    // The egress proxy the service sets for a limited engine still reaches its commands.
+    assert!(names.iter().any(|n| n == "HTTPS_PROXY"), "{names:?}");
     // `env` itself and the shell add `PWD`, `OLDPWD`, `SHLVL` and `_`.
     for name in &names {
         assert!(
             proto::safety::is_base_env_name(name)
+                || name == "HTTPS_PROXY"
                 || ["PWD", "OLDPWD", "SHLVL", "_"].contains(&name.as_str()),
             "{name} reached the command: {names:?}"
         );
@@ -1148,7 +1154,11 @@ fn a_connector_gets_the_variables_it_declares_and_no_other_ambient_one() {
         vec![call("c1", "fake__echo", json!({"text": "hi"}))],
         vec![text("Done.")],
     ]);
-    let env = [("ACME_PRIVATE_THING", "made-up-1")];
+    let env = [
+        ("ACME_PRIVATE_THING", "made-up-1"),
+        ("HTTPS_PROXY", "http://127.0.0.1:9"),
+        ("NO_PROXY", "127.0.0.1"),
+    ];
     let mut engine = Engine::start_with(&dir, &model, &env);
     engine.open_new();
     let Transport::Stdio { command, args, .. } = stdio(&script) else {
@@ -1167,6 +1177,7 @@ fn a_connector_gets_the_variables_it_declares_and_no_other_ambient_one() {
     let seen = fs::read_to_string(dir.join("mcp-env.txt")).unwrap();
     assert!(seen.contains("ACME_DECLARED=made-up-3"), "{seen}");
     assert!(!seen.contains("ACME_PRIVATE_THING"), "{seen}");
+    assert!(seen.contains("HTTPS_PROXY=http://127.0.0.1:9"), "{seen}");
 }
 
 #[test]

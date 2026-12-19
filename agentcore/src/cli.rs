@@ -773,7 +773,7 @@ fn build_cli_command_in(
         ));
     }
     let mut cmd = Command::new(&p.program);
-    proto::safety::apply_child_env(&mut cmd, &[]);
+    proto::safety::apply_child_env(&mut cmd, &proto::safety::PROXY_ENV);
     cmd.current_dir(&p.work)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

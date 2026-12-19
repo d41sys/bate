@@ -655,8 +655,8 @@ fn sandbox_command_with_extra(
             command.arg("-D").arg(format!("{name}={port}"));
         }
         let proxy = format!("http://{}:x@127.0.0.1:{}", e.key, e.proxy);
-        for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-            command.env(name, &proxy).env(name.to_lowercase(), &proxy);
+        for name in proto::safety::PROXY_ENV {
+            command.env(name, &proxy);
         }
     }
     command.arg(&program);
