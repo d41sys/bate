@@ -206,7 +206,8 @@ fn a_group_has_the_heading_the_space_and_the_rows_of_the_stylesheet() {
         ("group-devices", "group-paired"),
         ("group-paired", "group-helper"),
         ("group-helper", "group-quick"),
-        ("group-quick", "group-updates"),
+        ("group-quick", "group-shortcuts"),
+        ("group-shortcuts", "group-updates"),
         ("group-updates", "group-notifications"),
         ("group-notifications", "group-report"),
     ] {
